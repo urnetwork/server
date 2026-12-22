@@ -42,10 +42,23 @@ import (
 
 const userPayPackCredits = 25
 
+// What Dana buys by card in PAY-1, in the $5 steps credits are sold in.
+const userPay1CardCredits = 10
+
+// What Dana buys with an invoice in Monero in PAY-1.
+const userPay1CoinCredits = 5
+
 // The store legs buy Compute Mini (DESIGN-SECOND-PASS entry 23, §48.5; PAY-1 as the entry changes it, whose whole new
 // text is the integration test developer's): each period is a subscription lot of its 5 compute credits on this
 // stack, whose catalog prices no cpu-1, so the mail enclave's month fails closed to none.
 const userPayStoreTierCredits = 5
+
+// PAY-1's enclave: 5.184 credits a month reserved, of which it runs two minutes.
+const (
+	userPay1RoomHourly = 7_200_000
+	userPay1RoomMonth  = 720 * userPay1RoomHourly
+	userPay1RoomDebit  = userPayRoomSeconds * userPay1RoomHourly / 3600
+)
 
 const (
 	userPayAppleReportPath = "/subscription/verify-apple-transaction"
@@ -57,12 +70,52 @@ func TestE2eUserPay3(t *testing.T) {
 	runUserPayEnclaveKeeper(t)
 }
 
+// The stock front doors PAY-1 is driven through, set where the build has the
+// stock ur beside the test (user_pay1_laptop_test.go).
+var newUserPay1Front func(t *testing.T) *userPay1Front
+
+type userPay1Front struct {
+	newWorld func(testing.TB) *computeLedgerWorld
+	stores   *computetest.FakeStoresSettings
+	open     func(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam) userPay1Doors
+}
+
+// Dana's laptop in PAY-1.
+type userPay1Doors interface {
+	// Buys credits by card in the desktop app and pays the page it opens.
+	payByCard(ctx context.Context, credits int64) (intentId string, err error)
+	// Asks the desktop app, then ur, for an invoice in Monero: the one both show.
+	coinInvoice(ctx context.Context, credits int64) *sidecar.ComputeInvoice
+	// Reads the balance, the spend, the charges and the months' statements in the
+	// app, ur, MCP and the Bot, against dana's own device.
+	checkWhereItWent(ctx context.Context, dana *sidecar.ComputeClient, months []string)
+	close()
+}
+
 // PAY-1's hosted ledger scenario. All three stores credit Dana's Team through
-// their real API mounts. Dana and Cleo read the resulting ledger as their own
-// enrolled devices after the test meters three kinds of work.
+// their real API mounts, and an invoice in Monero does. Dana and Cleo read the
+// resulting ledger as their own enrolled devices after the test meters three kinds of work, and Dana reads it
+// again on the laptop's app, terminal, MCP client and Bot.
 func TestE2eUserPay1(t *testing.T) {
 	qualification := readUserPay1Qualification(t)
-	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	newWorld, stores := newComputeLedgerWorld, computetest.DefaultFakeStoresSettings()
+	var front *userPay1Front
+	if newUserPay1Front != nil {
+		front = newUserPay1Front(t)
+	}
+	if front != nil {
+		newWorld, stores = front.newWorld, front.stores
+	} else if qualification != nil {
+		t.Fatal("PAY-1's schedule row needs the stock ur beside the test: build it with sidecar_native_s5")
+	}
+	var payByCoin func(context.Context, *computeLedgerStripeFixture, *sidecar.ComputeClient, *sidecar.ComputeClient, func() *sidecar.ComputeInvoice)
+	var coinAmount int64
+	if newUserPay1Coin != nil {
+		payByCoin, coinAmount = newUserPay1Coin(t), userPay1CoinCredits*computeLedgerCredit
+	} else if qualification != nil {
+		t.Fatal("PAY-1's schedule row pays an invoice in Monero: build it with sidecar_testhooks")
+	}
+	childOutput, ranChild := runComputeLedgerStripeWithStores(t, nil, newWorld, sidecar.RealClock{}, stores, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		if qualification != nil {
 			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) {
 				qualification.storeFaults.Add(1)
@@ -155,28 +208,55 @@ func TestE2eUserPay1(t *testing.T) {
 				t.Fatalf("packs in market %d: %v", market, err)
 			}
 			if market == sidecar.ComputeMarketStripe && !slices.ContainsFunc(packs, func(pack *sidecar.ComputePack) bool {
-				return pack.Market == market && !pack.Monthly && pack.Credits == userPayPackCredits && pack.ProductId == ""
+				return pack.Market == market && !pack.Monthly && pack.Credits == userPay1CardCredits && pack.ProductId == ""
 			}) {
-				t.Fatalf("Stripe did not offer its %d-credit pack", userPayPackCredits)
+				t.Fatalf("Stripe did not offer its %d-credit pack", userPay1CardCredits)
 			}
 			if !slices.ContainsFunc(packs, func(pack *sidecar.ComputePack) bool {
 				return pack.Market == market && pack.Monthly && pack.Tier == sidecar.ComputeTierMini && pack.ProductId == productId
 			}) {
 				t.Fatalf("market %d did not offer Compute Mini", market)
 			}
+			// a phone's store sells the plan, never credits
+			if market != sidecar.ComputeMarketStripe && slices.ContainsFunc(packs, func(pack *sidecar.ComputePack) bool {
+				return !pack.Monthly || pack.Tier == 0
+			}) {
+				t.Fatalf("market %d offered credits: %+v", market, packs)
+			}
 		}
-		const packAmount = userPayPackCredits * computeLedgerCredit
+		const packAmount = userPay1CardCredits * computeLedgerCredit
 		const storeAmount = userPayStoreTierCredits * computeLedgerCredit
-		intentId, stripeLot := world.purchase(ctx, dana, &sidecar.ComputeCheckoutArgs{Credits: userPayPackCredits})
+		pay := func() (string, error) {
+			return world.pay(ctx, dana, &sidecar.ComputeCheckoutArgs{Credits: userPay1CardCredits}, "integration-card")
+		}
+		var laptop userPay1Doors
+		if front != nil {
+			laptop = front.open(ctx, world, team)
+			defer laptop.close()
+			pay = func() (string, error) { return laptop.payByCard(ctx, userPay1CardCredits) }
+		}
+		intentId, stripeLot := world.purchaseThrough(ctx, dana, userPay1CardCredits, pay)
 		world.checkCharge(intentId, packAmount, 0)
+		if payByCoin != nil {
+			payByCoin(ctx, world, dana, cleoClient, func() *sidecar.ComputeInvoice {
+				if laptop != nil {
+					return laptop.coinInvoice(ctx, userPay1CoinCredits)
+				}
+				invoice, err := dana.Invoice(ctx, userPay1CoinCredits, "xmr")
+				if err != nil {
+					t.Fatalf("Dana's invoice in Monero: %v", err)
+				}
+				return invoice
+			})
+		}
 		buyUserPayStorePacks(ctx, world, team, cleo, productId)
 		afterCleoCompute, err := computemodel.ComputeAccountGet(world.env, ctx, cleo.PersonalNetworkId)
 		if err != nil || !reflect.DeepEqual(beforeCleoCompute, afterCleoCompute) {
 			t.Fatalf("purchases changed the separate network's compute account: before %+v, after %+v, %v", beforeCleoCompute, afterCleoCompute, err)
 		}
 		balance, err := dana.Balance(ctx)
-		if err != nil || balance == nil || balance.AvailableNanoUsd != packAmount+2*storeAmount || balance.HeldNanoUsd != 0 {
-			t.Fatalf("balance after three purchases: %+v, %v", balance, err)
+		if err != nil || balance == nil || balance.AvailableNanoUsd != packAmount+coinAmount+2*storeAmount || balance.HeldNanoUsd != 0 {
+			t.Fatalf("balance after the purchases: %+v, %v", balance, err)
 		}
 		checkStatementNames(userPay1AfterPurchases)
 
@@ -187,28 +267,38 @@ func TestE2eUserPay1(t *testing.T) {
 		danaCall := world.settleInference(ctx, danaDevice, danaInference)
 		cleoCall := world.settleInference(ctx, cleoDevice, cleoInference)
 		searchId := settleUserPaySearch(ctx, world, cleoDevice, cleoSearch)
+		roomId := runUserPay1Room(ctx, world, danaDevice, dana)
 		egressId := settleUserPayMidnightEgress(ctx, world, danaDevice, danaEgress)
-		world.book(ctx, networkId, 4)
+		world.book(ctx, networkId, 5)
 		world.book(ctx, networkId, 0)
 
-		const total = danaInference + cleoInference + cleoSearch + danaEgress
+		const total = danaInference + cleoInference + cleoSearch + danaEgress + userPay1RoomDebit
 		balance, err = dana.Balance(ctx)
-		if err != nil || balance == nil || balance.BalanceNanoUsd != packAmount+2*storeAmount-total ||
+		if err != nil || balance == nil || balance.BalanceNanoUsd != packAmount+coinAmount+2*storeAmount-total ||
 			balance.AvailableNanoUsd != balance.BalanceNanoUsd || balance.HeldNanoUsd != 0 || balance.PromoNanoUsd != 0 {
-			t.Fatalf("balance after the four charges: %+v, %v", balance, err)
+			t.Fatalf("balance after the five charges: %+v, %v", balance, err)
 		}
 		inferenceUnits := sidecar.ComputeUnits{InputTokens: 100, OutputTokens: 20}
 		want := map[sidecar.Id]userPayCharge{
 			danaCall.OpKey: {sidecar.ComputeChargeKindInference, danaDevice.MemberId, danaInference, inferenceUnits},
 			cleoCall.OpKey: {sidecar.ComputeChargeKindInference, cleoDevice.MemberId, cleoInference, inferenceUnits},
 			searchId:       {sidecar.ComputeChargeKindWebSearch, cleoDevice.MemberId, cleoSearch, sidecar.ComputeUnits{Searches: 1}},
+			roomId:         {sidecar.ComputeChargeKindEnclaveRun, danaDevice.MemberId, userPay1RoomDebit, sidecar.ComputeUnits{Seconds: userPayRoomSeconds}},
 			egressId:       {sidecar.ComputeChargeKindEnclaveHostEgress, danaDevice.MemberId, danaEgress, sidecar.ComputeUnits{EgressBytes: userPayEgressBytes}},
 		}
 		charges := readUserPaySpend(ctx, t, dana, want)
 		readUserPaySpend(ctx, t, cleoClient, map[sidecar.Id]userPayCharge{
 			cleoCall.OpKey: want[cleoCall.OpKey], searchId: want[searchId],
 		})
-		checkUserPayStatements(ctx, world, dana, charges, deviceNames, stripeLot.CreateTime, packAmount, storeAmount, balance.BalanceNanoUsd)
+		checkUserPayStatements(ctx, world, dana, charges, deviceNames, stripeLot.CreateTime, packAmount, coinAmount, storeAmount, balance.BalanceNanoUsd)
+		checkUserPayMemberStatement(ctx, world, cleoClient, cleoDevice.MemberId, 2)
+		if laptop != nil {
+			months := []string{stripeLot.CreateTime.UTC().Format("2006-01")}
+			if month := world.clock.Now().UTC().Format("2006-01"); month != months[0] {
+				months = append(months, month)
+			}
+			laptop.checkWhereItWent(ctx, dana, months)
+		}
 		checkStatementNames(userPay1AfterStatement)
 		checkUserPayChargeback(ctx, world, danaDevice, dana, intentId, stripeLot, balance.BalanceNanoUsd-packAmount)
 		checkStatementNames(userPay1AfterChargeback)
@@ -228,8 +318,12 @@ func TestE2eUserPay1(t *testing.T) {
 
 // The enrolled Owner spends campaign credit before purchasing and refunding paid credit.
 func TestE2eUserPay2(t *testing.T) {
+	run := readUserPayRun(t, "PAY-2", 1)
 	defer publishUserPaySearchTerms()()
-	runComputeLedgerStripeTest(t, nil, runUserPayCampaign)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		runUserPayCampaign(ctx, run, world)
+	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, cleo *WorldPerson, productId string) {
@@ -468,7 +562,15 @@ func checkUserPayChargeback(ctx context.Context, world *computeLedgerStripeFixtu
 
 func checkUserPayClosedPurchase(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, client *sidecar.ComputeClient, productId string) {
 	world.t.Helper()
-	answer, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, nil)
+	// The deletion's store steps read both phones' subscriptions first. A closure they did not cover changes nothing.
+	covered, err := computeledger.ComputeStoreSubscriptionsOf(world.env, ctx, world.settings, team.NetworkId)
+	if err != nil || covered == nil || covered.Truncated || len(covered.AppStoreTransactionIds) != 1 || len(covered.GooglePlayPurchaseTokens) != 1 {
+		world.t.Fatalf("the closing network's store subscriptions: %+v, %v", covered, err)
+	}
+	if _, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, nil); !errors.Is(err, computeledger.ErrComputeCloseStoresChanged) {
+		world.t.Fatalf("a closure that checked no store subscription: %v", err)
+	}
+	answer, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, covered)
 	if err != nil || answer == nil || !answer.ClosedNow {
 		world.t.Fatalf("close the buyer's compute account: %+v, %v", answer, err)
 	}
@@ -481,8 +583,8 @@ func checkUserPayClosedPurchase(ctx context.Context, world *computeLedgerStripeF
 		world.t.Fatalf("purchase for the closed network: %q, %v", status, err)
 	}
 	notices := world.markets.AppStore.Notifications()
-	notice := notices.Last("ONE_TIME_CHARGE")
-	if notice == nil {
+	notice := notices.Last("SUBSCRIBED/INITIAL_BUY")
+	if notice == nil || len(notice.DeliveryStatuses) != 0 {
 		world.t.Fatal("the App Store did not notify the closed buyer's charge")
 	}
 	if status, err := notices.Deliver(ctx, notice.Id); err != nil || status != http.StatusOK {
@@ -502,45 +604,7 @@ func waitForUserPayCreditRace(ctx context.Context, world *computeLedgerStripeFix
 		return err
 	}
 	return db.Tx(ctx, func(tx operator.DbTx) error {
-		if err := computemodel.ComputeFenceInTx(world.env, ctx, tx, networkId); err != nil {
-			return err
-		}
-		launch()
-		tick := time.NewTicker(10 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			rows, err := tx.Query(ctx, `
-				SELECT count(DISTINCT waiter.pid)
-				FROM pg_locks AS holder
-				JOIN pg_locks AS waiter
-				  ON (waiter.locktype, waiter.database, waiter.classid, waiter.objid, waiter.objsubid)
-				   = (holder.locktype, holder.database, holder.classid, holder.objid, holder.objsubid)
-				WHERE holder.pid = pg_backend_pid() AND holder.locktype = 'advisory'
-				  AND holder.granted AND NOT waiter.granted
-			`)
-			if err != nil {
-				return err
-			}
-			var waiting int
-			if rows.Next() {
-				err = rows.Scan(&waiting)
-			}
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if waiting == 2 {
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-tick.C:
-			}
-		}
+		return holdUserPayFence(ctx, tx, world.env, networkId, 2, launch)
 	}, operator.DbIsolationReadCommitted, operator.DbRetryNone)
 }
 
@@ -585,7 +649,7 @@ func settleUserPayMidnightEgress(ctx context.Context, world *computeLedgerStripe
 		world.t.Fatal(err)
 	}
 	world.clock.AdvanceTo(midnight.Add(time.Second))
-	answer, err := computeledger.ComputeWriteSettled(world.env, ctx, world.settings, &computeledger.ComputeSettledWrite{
+	report := &computeledger.ComputeSettledWrite{
 		NetworkId: identity.NetworkId, OpKey: opKey, Kind: computemodel.ComputeChargeKindEnclaveHostEgress,
 		SubjectRef: enclaveId, SidecarId: identity.SidecarId, MemberId: &device.MemberId, EnclaveId: &enclaveId,
 		Provider: int16(computeservice.ComputeProviderCodeReference), StartTime: start,
@@ -593,10 +657,17 @@ func settleUserPayMidnightEgress(ctx context.Context, world *computeLedgerStripe
 			AmountNanoUsd: amount, CostNanoUsd: amount / 2, Units: computemodel.ComputeUnits{EgressBytes: userPayEgressBytes},
 			EndTime: midnight, SettleTime: world.clock.Now(),
 		},
-	})
-	if err != nil || answer == nil || !answer.Written {
-		world.t.Fatalf("host-egress report across UTC midnight: %+v, %v", answer, err)
 	}
+	writeUserPayAcrossFailover(ctx, world, identity.NetworkId, func(ctx context.Context) (bool, error) {
+		answer, err := computeledger.ComputeWriteSettled(world.env, ctx, world.settings, report)
+		if err != nil {
+			return false, err
+		}
+		if !answer.StartTime.Equal(start) || answer.Outcome == nil || answer.Outcome.AmountNanoUsd != amount {
+			return false, fmt.Errorf("the charge that stands is another: %+v", answer)
+		}
+		return answer.Written, nil
+	})
 	return opKey
 }
 
@@ -665,8 +736,59 @@ func readUserPaySpend(ctx context.Context, t testing.TB, client *sidecar.Compute
 	return page.Charges
 }
 
+// Dana reserves her enclave's month and stops it two minutes in. The balance leaves the open month out, and what it
+// didn't use comes back.
+func runUserPay1Room(ctx context.Context, world *computeLedgerStripeFixture, device *sidecart3.T3Device, dana *sidecar.ComputeClient) sidecar.Id {
+	t := world.t
+	t.Helper()
+	grid := world.settings.EnclaveInterval
+	world.clock.AdvanceTo(world.clock.Now().UTC().Truncate(grid).Add(grid))
+	before, err := dana.Balance(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooms := newPayEnclaves(world.computeLedgerWorld, device, userPay1RoomHourly)
+	room := rooms.launch(ctx, protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS, true)
+	open, err := dana.BalanceView(ctx)
+	if err != nil || open.AvailableNanoUsd != before.AvailableNanoUsd-userPay1RoomMonth || len(open.Reserves) != 1 ||
+		open.Reserves[0].EnclaveId != room.Ref.EnclaveId || open.Reserves[0].AmountNanoUsd != userPay1RoomMonth {
+		t.Fatalf("the reserved month on Dana's balance: %+v after %+v, %v", open, before, err)
+	}
+	return rooms.closeFirstSlot(ctx, room, userPayRoomSeconds*time.Second)
+}
+
+// A Member's statements hold their own charges, and neither the network's lots nor its reserved months.
+func checkUserPayMemberStatement(ctx context.Context, world *computeLedgerStripeFixture, client *sidecar.ComputeClient, memberId sidecar.Id, charges int64) {
+	t := world.t
+	t.Helper()
+	page, err := client.Charges(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	months := map[string]bool{}
+	for _, charge := range page.Charges {
+		months[charge.Charge.StartTime.UTC().Format("2006-01")] = true
+	}
+	var count int64
+	for month := range months {
+		statement, err := client.Statement(ctx, month)
+		if err != nil || len(statement.Lots) != 0 || len(statement.Reserves) != 0 {
+			t.Fatalf("a Member's statement for %s: %+v, %v", month, statement, err)
+		}
+		for _, view := range statement.Rows {
+			if view.Row.MemberId == nil || *view.Row.MemberId != memberId {
+				t.Fatalf("a Member's statement shows another member's charge: %+v", view.Row)
+			}
+			count += view.Row.Count
+		}
+	}
+	if count != charges {
+		t.Fatalf("a Member's statements hold %d charges, want %d", count, charges)
+	}
+}
+
 func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixture, client *sidecar.ComputeClient, charges []*sidecar.ComputeChargeViewRow,
-	deviceNames map[sidecar.Id]string, purchaseTime time.Time, packAmount int64, storeAmount int64, balance int64) {
+	deviceNames map[sidecar.Id]string, purchaseTime time.Time, packAmount, coinAmount, storeAmount, balance int64) {
 	world.t.Helper()
 	months := map[string]bool{purchaseTime.UTC().Format("2006-01"): true}
 	type lineKey struct {
@@ -681,6 +803,7 @@ func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixtu
 		want[lineKey{row.Kind, *row.MemberId, row.StartTime.UTC().Format(time.DateOnly)}] = charge
 	}
 	seenMarkets := map[sidecar.ComputeMarket]bool{}
+	var reserved []*sidecar.ComputeReserve
 	var credited, remaining, spent int64
 	for month := range months {
 		statement, err := client.Statement(ctx, month)
@@ -688,10 +811,13 @@ func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixtu
 			world.t.Fatalf("statement for %s: %+v, %v", month, statement, err)
 		}
 		for _, lot := range statement.Lots {
-			// Stripe's pack a purchase lot; each store's Compute Mini period a subscription grant
-			wantKind, wantAmount := sidecar.ComputeLotKindPurchase, packAmount
-			if lot.Market != sidecar.ComputeMarketStripe {
-				wantKind, wantAmount = sidecar.ComputeLotKindSubscription, storeAmount
+			// Stripe's pack and the invoice are purchase lots; each store's Compute Mini period is a subscription grant
+			wantKind, wantAmount := sidecar.ComputeLotKindSubscription, storeAmount
+			switch lot.Market {
+			case sidecar.ComputeMarketStripe:
+				wantKind, wantAmount = sidecar.ComputeLotKindPurchase, packAmount
+			case sidecar.ComputeMarketCrypto:
+				wantKind, wantAmount = sidecar.ComputeLotKindPurchase, coinAmount
 			}
 			if seenMarkets[lot.Market] || lot.Kind != wantKind ||
 				lot.AmountNanoUsd != wantAmount || lot.RemainingNanoUsd < 0 || lot.RemainingNanoUsd > wantAmount || lot.ReversedTime != nil {
@@ -700,6 +826,12 @@ func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixtu
 			seenMarkets[lot.Market] = true
 			credited += lot.AmountNanoUsd
 			remaining += lot.RemainingNanoUsd
+		}
+		for _, view := range statement.Reserves {
+			if view.Enclave == nil || view.Enclave.Trust != sidecar.ComputeNameUnknown {
+				world.t.Fatalf("the statement named an enclave this device can't resolve: %+v", view.Enclave)
+			}
+			reserved = append(reserved, view.Reserve)
 		}
 		for _, view := range statement.Rows {
 			row := view.Row
@@ -727,7 +859,15 @@ func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixtu
 			spent += row.AmountNanoUsd
 		}
 	}
-	if len(seenMarkets) != 3 || !seenMarkets[sidecar.ComputeMarketStripe] || !seenMarkets[sidecar.ComputeMarketAppStore] ||
+	if len(reserved) != 1 || reserved[0].Open || reserved[0].AmountNanoUsd != userPay1RoomMonth || reserved[0].DrawnNanoUsd != userPay1RoomDebit ||
+		reserved[0].ReturnedNanoUsd != userPay1RoomMonth-userPay1RoomDebit || reserved[0].LeftNanoUsd != 0 {
+		world.t.Fatalf("the statements' reserved months: %+v", reserved)
+	}
+	wantMarkets := 3
+	if 0 < coinAmount {
+		wantMarkets = 4
+	}
+	if len(seenMarkets) != wantMarkets || seenMarkets[sidecar.ComputeMarketCrypto] != (0 < coinAmount) || !seenMarkets[sidecar.ComputeMarketStripe] || !seenMarkets[sidecar.ComputeMarketAppStore] ||
 		!seenMarkets[sidecar.ComputeMarketGooglePlay] || len(want) != 0 || credited-spent != remaining || remaining != balance {
 		world.t.Fatalf("statements did not reconcile: markets %v, unwritten charges %d, credited %d, spent %d, remaining %d, balance %d",
 			seenMarkets, len(want), credited, spent, remaining, balance)

@@ -1,0 +1,343 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The worker's two deletions of a hosted store, for the TIER storage cases, at the ledger's own time: a deleted
+// repo's shred 7 days on, and a suspended network's store 30 days on. Both run as taskworker runs them, each job
+// queueing the next, over the running evs's objects and the ledger's rows.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	operator "github.com/urnetwork/operator-core"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/gkmservice"
+	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/work"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarrestore"
+)
+
+// The worker's queue with evs's shred and the suspended store's deletion registered.
+type userTierStorageJobs struct {
+	t         testing.TB
+	world     *userTierStorageWorld
+	worker    *evsConcurrencyWorker
+	host      sidecar.ServiceHost
+	tasks     *sidecartest.FakeTasks
+	closeGate func()
+	// The jobs' own errors, which the queue would only retry.
+	runErrors []error
+}
+
+// Starts the queue at the ledger's now with the deletion's hourly chain queued, as a taskworker's start queues it.
+func newUserTierStorageJobs(ctx context.Context, t testing.TB, world *userTierStorageWorld) *userTierStorageJobs {
+	t.Helper()
+	worker, err := newEvsConcurrencyWorker(world.World)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, closeGate, err := world.T3().AddGate("tier-storage-jobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := &userTierStorageJobs{t: t, world: world, worker: worker, host: *worker.host, closeGate: closeGate,
+		tasks: sidecartest.NewFakeTasks(world.clock, sidecartest.NewFaultQueue(), nil)}
+	self.host.Clock, self.host.Tasks = world.clock, self.tasks
+	shred := &evsservice.EvsShredDeps{
+		Deletions: evsservice.NewAclEvsAuthState(gate, nil),
+		ShredGroup: func(ctx context.Context, cluster sidecar.BlobCluster, repoId sidecar.Id, final bool) error {
+			return gkmservice.ShredGroup(ctx, &self.host, cluster, repoId, final, nil)
+		},
+	}
+	self.register(evsservice.EvsShredTaskName, func(ctx context.Context, args []byte) error {
+		_, err := evsservice.RunShred(ctx, &self.host, shred, args)
+		return err
+	})
+	first, err := self.host.Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletion := &sidecarrestore.DowngradeGraceDeleteDeps{
+		Storage: &sidecarrestore.StorageSuspensionDeps{Host: &self.host, Ledger: world.settings, Evs: evsservice.DefaultEvsSettings()},
+		Blobs:   self.host.Blobs, Tasks: self.tasks, Budget: self.host.Budget, Clock: world.clock,
+		Sequencer: model.NewConfigLogSequencer(first, nil, nil), Paused: func() bool { return false },
+	}
+	start := sidecarrestore.DowngradeGraceDeleteStartRequest(world.clock.Now())
+	self.register(start.Name, func(ctx context.Context, args []byte) error {
+		return sidecarrestore.RunDowngradeGraceDeleteJob(ctx, deletion, args)
+	})
+	if err := self.tasks.Schedule(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	return self
+}
+
+func (self *userTierStorageJobs) register(name string, run sidecar.TaskFunction) {
+	self.tasks.Register(name, func(ctx context.Context, args []byte) error {
+		err := run(ctx, args)
+		if err != nil {
+			self.runErrors = append(self.runErrors, err)
+		}
+		return err
+	})
+}
+
+func (self *userTierStorageJobs) close() {
+	self.closeGate()
+	self.worker.close()
+}
+
+// Runs every job due at the ledger's now.
+func (self *userTierStorageJobs) run(ctx context.Context) {
+	self.t.Helper()
+	if _, err := self.tasks.RunDue(ctx); err != nil {
+		self.t.Fatal(err)
+	}
+	if err := errors.Join(self.runErrors...); err != nil {
+		self.t.Fatalf("a deletion job failed: %v", err)
+	}
+}
+
+// The repo's object as its cluster holds it.
+func (self *userTierStorageJobs) repo(ctx context.Context, networkId server.Id, repoId sidecar.Id) *protocol.EvsRepoObject {
+	self.t.Helper()
+	first, err := self.host.Blobs.FirstCluster()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	read, err := sidecarrestore.ReadPlacedRepo(ctx, self.host.Blobs, first, networkId, repoId)
+	if err != nil || read.Object == nil {
+		self.t.Fatalf("read the repo's object: %+v, %v", read, err)
+	}
+	return read.Object
+}
+
+// Deletes the owner's repo as they do with ur, and queues the shred evs's DELETE queues: 7 days and 10 minutes on.
+// Returns when it was deleted.
+func (self *userTierStorageJobs) deleteRepo(ctx context.Context, owner *userTierStorageOwner, repoId sidecar.Id) time.Time {
+	self.t.Helper()
+	client, err := owner.laptop.EvsClient()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if err := client.Repo(repoId).Delete(ctx, false); err != nil {
+		self.t.Fatalf("delete the repo: %v", err)
+	}
+	object := self.repo(ctx, owner.network.NetworkId, repoId)
+	deletionId, err := sidecar.IdFromBytes(object.GetDeletionId())
+	if err != nil || object.GetState() != protocol.EvsRepoState_EVS_REPO_DELETED {
+		self.t.Fatalf("the deleted repo reads %s, %v", object.GetState(), err)
+	}
+	deletedAt := time.UnixMilli(object.GetStateMs()).UTC()
+	if err := sidecarrestore.QueueRepoShred(ctx, self.tasks, repoId, deletionId, deletedAt.Add(7*24*time.Hour+10*time.Minute)); err != nil {
+		self.t.Fatal(err)
+	}
+	return deletedAt
+}
+
+// Puts the network on tier for the plan's running period.
+func (self *userTierStorageWorld) setPlan(ctx context.Context, networkId server.Id, tier computemodel.ComputeTierLevel) {
+	self.t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if err := db.Tx(ctx, func(tx operator.DbTx) error {
+		plan, err := computemodel.ComputeTierGetInTx(self.env, ctx, tx, sidecar.Id(networkId), true)
+		if err != nil {
+			return err
+		}
+		if plan == nil {
+			return errors.New("the network has no compute plan")
+		}
+		plan.Tier = tier
+		return computemodel.ComputeTierPutInTx(self.env, ctx, tx, plan, self.clock.Now())
+	}); err != nil {
+		self.t.Fatalf("move the network to the plan: %v", err)
+	}
+	model.Testing_ExpireNetworkTierCache(ctx, networkId)
+}
+
+// How a suspended store ended.
+type userTierStorageEnd struct {
+	// The last suspension and the deletion it led to, on the ledger's clock.
+	suspendedAt time.Time
+	deletedAt   time.Time
+	// The days each warning mail of that suspension gave.
+	warnedDays []int
+}
+
+// Passes the hours from a suspension until the store is deleted, running the worker's deletions as they come due and
+// checking every hour: the charge is the counted bytes' price and all of it comes from the reserve, the balance never
+// falls below zero, and balance and reserve together lose exactly the charge. deletedRepoId's bytes must stay counted
+// until its 7 days end and leave the count then.
+//
+// The shred can return part of the reserve to the balance, which lifts the suspension for as long as that lasts
+// (§9.9: a balance above zero). The 30 days then start again at the next suspension, still paid ahead.
+func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierStorageOwner, jobs *userTierStorageJobs, mailbox *pay3BillingMailbox,
+	deletedRepoId sidecar.Id, reserveNanoUsd int64, repoDeletedAt time.Time,
+) *userTierStorageEnd {
+	self.t.Helper()
+	networkId := owner.network.NetworkId
+	mailSession := session.Testing_CreateClientSession(ctx, nil)
+	defer mailSession.Cancel()
+	end := &userTierStorageEnd{suspendedAt: self.clock.Now()}
+	total, held := reserveNanoUsd, self.stored(ctx, networkId)
+	drawn := self.reserve(ctx, networkId).DrawnNanoUsd
+	shredded, shreds, suspended := false, 0, true
+	// Twice the design's 30 days and the repo's 7: a store still there then is never deleted.
+	for hour := range 24 * 74 {
+		self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
+		jobs.run(ctx)
+		if count := jobs.tasks.RunCount(evsservice.EvsShredTaskName); count != shreds {
+			shreds = count
+			if counted := self.count(ctx, networkId); counted < held && !shredded {
+				if now := self.clock.Now(); now.Before(repoDeletedAt.Add(7 * 24 * time.Hour)) {
+					self.t.Fatalf("the deleted repo's bytes left the store after %s", now.Sub(repoDeletedAt))
+				}
+				shredded = true
+				held = counted
+			}
+		}
+		if deletedAt := self.storageDeletedAt(ctx, networkId); deletedAt != nil {
+			end.deletedAt = *deletedAt
+			if !shredded || end.deletedAt.Sub(end.suspendedAt) < 30*24*time.Hour {
+				self.t.Fatalf("the store was deleted %s after its suspension", end.deletedAt.Sub(end.suspendedAt))
+			}
+			return end
+		}
+		self.bookHour(ctx, networkId)
+		charge := self.hourPrice(held)
+		total -= charge
+		drawn += charge
+		reserve := self.reserve(ctx, networkId)
+		balance, err := computeledger.ComputeBalanceOf(self.env, ctx, self.settings, operator.Id(networkId))
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		if reserve == nil || balance.BalanceNanoUsd < 0 || balance.BalanceNanoUsd+reserve.AmountNanoUsd != total || reserve.DrawnNanoUsd != drawn {
+			self.t.Fatalf("hour %d after the suspension, %d days after the repo's deletion: the balance is %d nano-USD and the reserve %+v; want %d in all with %d drawn",
+				hour+1, int(self.clock.Now().Sub(repoDeletedAt)/(24*time.Hour)), balance.BalanceNanoUsd, reserve, total, drawn)
+		}
+		runPay3NativeWalletJob(ctx, self.t, work.ComputeJobSuspend)
+		state, err := computeledger.ComputeAccountStateOf(self.env, ctx, operator.Id(networkId))
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		if now := state == computemodel.ComputeAccountStateSuspended; now != suspended {
+			suspended = now
+			self.t.Logf("hour %d: the account is %v with %d nano-USD and %d set aside of %d", hour+1, state, balance.BalanceNanoUsd,
+				reserve.AmountNanoUsd, *reserve.TargetNanoUsd)
+			if suspended {
+				end.suspendedAt, end.warnedDays = self.clock.Now(), nil
+			}
+		}
+		// The warnings go out by mail, each once, naming the days it gives.
+		sent := len(mailbox.messages)
+		if _, err := controller.DeliverAccountMessages(&controller.DeliverAccountMessagesArgs{}, mailSession); err != nil {
+			self.t.Fatalf("deliver the account mail: %v", err)
+		}
+		for _, message := range mailbox.messages[sent:] {
+			if message.kind != computeledger.ComputeNoticeStorageDelete {
+				continue
+			}
+			days := int((end.suspendedAt.Add(30*24*time.Hour).Sub(self.clock.Now()) + 24*time.Hour - 1) / (24 * time.Hour))
+			if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, strconv.Itoa(days)+" day") {
+				self.t.Fatalf("the warning %d days ahead reads %q", days, message.body)
+			}
+			end.warnedDays = append(end.warnedDays, days)
+		}
+	}
+	self.t.Fatalf("the suspended store was never deleted: %d nano-USD left of its reserve", self.reserve(ctx, networkId).AmountNanoUsd)
+	return nil
+}
+
+// The network's stored bytes as the hourly sample reads them.
+func (self *userTierStorageWorld) stored(ctx context.Context, networkId server.Id) int64 {
+	self.t.Helper()
+	return self.sum(ctx, `SELECT coalesce(sum(stored_byte_count), 0)::bigint FROM network_quota_state WHERE network_id = $1`, networkId)
+}
+
+// When the suspended store was deleted, nil while it stands.
+func (self *userTierStorageWorld) storageDeletedAt(ctx context.Context, networkId server.Id) *time.Time {
+	self.t.Helper()
+	millis := self.sum(ctx, `SELECT coalesce((extract(epoch FROM max(storage_deleted_time)) * 1000)::bigint, 0) FROM compute_account WHERE network_id = $1`, networkId)
+	if millis == 0 {
+		return nil
+	}
+	at := time.UnixMilli(millis).UTC()
+	return &at
+}
+
+// Charges and books the hour the ledger's clock has just reached.
+func (self *userTierStorageWorld) bookHour(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
+	self.book(ctx, sidecar.Id(networkId), 1)
+}
+
+// Lets one more hour pass, charged and booked.
+func (self *userTierStorageWorld) passHour(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
+	self.bookHour(ctx, networkId)
+}
+
+// What the app draws over a suspended store: the choices it offers and the days left.
+type userTierStorageWarning struct {
+	DaysLeft      int64 `json:"days_left"`
+	MoveToIslands bool  `json:"move_to_islands"`
+}
+
+func (self *userTierStorageWorld) appStorageWarning(app *sdk.Sidecar) *userTierStorageWarning {
+	self.t.Helper()
+	raw, err := app.Compute().Balance()
+	answer := &struct {
+		Warning *userTierStorageWarning `json:"storage_warning"`
+	}{}
+	if err != nil || json.Unmarshal([]byte(raw), answer) != nil {
+		self.t.Fatalf("read the balance in the app: %v, %s", err, raw)
+	}
+	return answer.Warning
+}
+
+// The store takes no new byte and still gives every old one. evs reads the over-limit list as it starts.
+func (self *userTierStorageOwner) checkReadOnly(ctx context.Context, repoId sidecar.Id, path string) {
+	self.t.Helper()
+	if err := self.world.Restart(WorldBlockEvs); err != nil {
+		self.t.Fatal(err)
+	}
+	client, err := self.laptop.EvsClient()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	const text = "one more file\n"
+	written, err := client.Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: "late.txt", Content: strings.NewReader(text), Size: int64(len(text))})
+	refusal, ok := sidecar.EvsErrorOf(err)
+	if written != nil || !ok || refusal.Status != http.StatusPaymentRequired || refusal.Code != protocol.EvsRefusalCode_EVS_REFUSAL_QUOTA_PAYMENT {
+		self.t.Fatalf("the read-only store answered a new file with %+v, %v", written, err)
+	}
+	var body bytes.Buffer
+	if file, err := client.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body); err != nil || file == nil || body.Len() != self.world.storage.FileByteCount {
+		self.t.Fatalf("the read-only store gave %d bytes of %s: %v", body.Len(), path, err)
+	}
+}

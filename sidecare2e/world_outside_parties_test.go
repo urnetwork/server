@@ -463,7 +463,11 @@ func TestE2eOutsidePartiesMonitor(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		source, err := monitort3.NewT3MonitorSource(ctx, nil)
+		sourceSettings := monitort3.DefaultT3MonitorSourceSettings()
+		if sourceSettings.AdminUrl == "" {
+			t.Skip("not run: " + monitort3.T3MonitorAdminUrlVariable + " names no administrator of this Postgres, who alone may make the monitor's read-only role")
+		}
+		source, err := monitort3.NewT3MonitorSource(ctx, sourceSettings)
 		if err != nil {
 			t.Fatal(err)
 		}

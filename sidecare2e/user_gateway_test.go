@@ -814,6 +814,10 @@ func TestE2eUserGate4(t *testing.T) {
 		publishUserGateCatalog(t, ctx, world)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-plan", nil)
 		laptop := desk.laptop.device.Sidecar()
+		// the login's file is versionless, which the laptop writes once core answered that its network takes them
+		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+			return laptop.EvsClient().Format2Admitted(), nil
+		})
 		companies.connect(t, ctx, desk.router, laptop)
 
 		// no install turns the plan on, though the plan stands on this device
@@ -1189,8 +1193,11 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 	mcpServer := mcp.NewMcpServer(mcp.DaemonOf(daemon), mcp.NewMcpServerSettings(settings, sidecar.Version))
 	gateway.SetRunBinder(mcpServer.Binder().GatewayRunBinder())
 	gateway.MountFronts(&sidecar.GatewayFrontsArgs{Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts})})
+	// a device that holds router lists its models itself, against its own policy
+	installed, err := running.InferRouter()
+	lists := err == nil && installed == router
 	for _, method := range sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}) {
-		if method.Name == sidecar.DaemonMethodModelsList {
+		if method.Name == sidecar.DaemonMethodModelsList && !lists {
 			method.Handler = func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
 				var args sidecar.DaemonModelsListParams
 				if err := json.Unmarshal(call.Params, &args); err != nil {
