@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -50,6 +51,18 @@ type userGateSession struct {
 	read  func(reply *userGateHarnessReply) *userGateResponseAnswer
 
 	answers []*userGateResponseAnswer
+	// How many of the first answers were under way when the broker restarted.
+	restartCount int
+}
+
+// Gives every direct model the same window. An open call reserves its provider's costliest worst case in its agent's day,
+// so beside a model of a million-token window three open calls of one harness would hold its whole starting budget.
+func narrowUserGateWindows(answer *protocol.InferCatalogAnswer) {
+	for _, model := range answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			model.ContextWindow = userGateWindow
+		}
+	}
 }
 
 // The answers one prompt gets from the provider, each held until release and different from every other.
@@ -182,7 +195,7 @@ func checkUserGateSessions(t testing.TB, desk *userGateDesk, sessions []*userGat
 	}
 	amounts := []int64{}
 	for _, session := range sessions {
-		for _, answer := range session.answers {
+		for index, answer := range session.answers {
 			if other := texts[answer.text]; other != "" || !strings.HasPrefix(answer.text, "Answer ") {
 				t.Fatalf("%s was given %q, which %s had", session.name, answer.text, other)
 			}
@@ -202,8 +215,10 @@ func checkUserGateSessions(t testing.TB, desk *userGateDesk, sessions []*userGat
 			if answer.id == desk.limitedId {
 				charge *= 2
 			}
-			if call.body.GetRoute() != "direct" || int64(call.body.GetReportedMicroUsd())*1000 != charge {
-				t.Fatalf("%s's call is recorded as %v", session.name, call.body)
+			// a call the restarting broker had not priced within its wait is recorded without a price; the ledger has it
+			reported := int64(call.body.GetReportedMicroUsd()) * 1000
+			if call.body.GetRoute() != "direct" || reported != charge && (reported != 0 || session.restartCount <= index) {
+				t.Fatalf("%s's call %d is recorded as %v", session.name, index+1, call.body)
 			}
 			if other := runNames[runId]; other != "" && other != session.name {
 				t.Fatalf("%s and %s share a run", session.name, other)

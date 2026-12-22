@@ -183,7 +183,7 @@ func TestE2eUserModel8(t *testing.T) {
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, map[string][]byte{
-			"Sam's record":        userPlanRecord(t, ctx, server, sam.vault),
+			"Sam's record":        userPlanRecord(t, ctx, phone, sam.vault),
 			"the agents' context": userPlanContext(t, grok),
 			"the terminal":        []byte(transcript),
 		})
@@ -335,7 +335,8 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			t.Fatal("a renewal token was spent twice")
 		}
 		requireUserPlanReferrer(t, plans)
-		plans.checkTokens(t, map[string][]byte{"Sam's record": userPlanRecord(t, ctx, server, sam.vault)})
+		runUserPlanAgent(t, ctx, app, phone, grok, userPlanGrokModel)
+		plans.checkTokens(t, map[string][]byte{"Sam's record": userPlanRecord(t, ctx, phone, sam.vault)})
 	})
 }
 

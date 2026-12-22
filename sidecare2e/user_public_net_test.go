@@ -16,9 +16,10 @@
 // a case serves reaches its fake, and any other address is recorded and
 // refused, so nothing leaves the container.
 //
-// A sidecar trusts the system's roots for a public site, and Go reads those
-// once for the process. The fakes' authorities are drawn from one fixed seed,
-// so every case of a process shares the one file named before the first read.
+// A sidecar trusts the system's roots for a public site and for a public
+// resolver, and Go reads those once for the process. The fakes' authorities
+// are drawn from one fixed seed and the resolvers' is made once, so every case
+// of a process shares the one file named before the first read.
 
 package sidecare2e
 
@@ -102,7 +103,6 @@ type userPublicNet struct {
 	settings *userPublicNetSettings
 	web      *computetest.FakeWeb
 	doh      *httptest.Server
-	dohRoot  []byte
 	// the addresses of connect's own public resolvers, read from its settings
 	resolvers map[netip.Addr]bool
 
@@ -159,24 +159,13 @@ func newUserPublicNet(t testing.TB, settings *userPublicNetSettings) *userPublic
 	return self
 }
 
-// Names the resolver's root beside the world's own in the file connect reads,
-// and has the world answer its networks' zones: a device lets nothing leave
-// before it knows its network's private names. Pass it to newUserSdkWorld,
-// which has set the file by then.
+// Has the world answer its networks' zones: a device lets nothing leave before
+// it knows its network's private names. Pass it to newUserSdkWorld.
 func (self *userPublicNet) configureWorld(settings *WorldSettings) {
 	self.t.Helper()
 	if !slices.Contains(settings.Blocks, WorldBlockDns) {
 		settings.Blocks = append(slices.Clone(settings.Blocks), WorldBlockDns)
 	}
-	worldRoot, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
-	if err != nil {
-		self.t.Fatalf("read the world's root: %v", err)
-	}
-	path := filepath.Join(self.t.TempDir(), "roots.pem")
-	if err := os.WriteFile(path, slices.Concat(worldRoot, self.dohRoot), 0o600); err != nil {
-		self.t.Fatal(err)
-	}
-	self.t.Setenv(connect.ExtraRootCAFileEnv, path)
 }
 
 // Starts the exits on the world's exchange and publishes them to its provider
@@ -247,8 +236,7 @@ func (self *userPublicNet) startExit(ctx context.Context, world *World, name str
 	strategySettings.EnableResilient = false
 	exit.strategy = connect.NewClientStrategy(exitCtx, strategySettings)
 	clientSettings := connect.NewOperatorClientSettings(nil, apiUrl, exit.strategy)
-	// as every device that provides does: without a responder a window, whose sessions are post-quantum Required, waits
-	// for a handshake nobody answers
+	// connect's client answers no encrypted session of its own accord; a provider turns them on, as the sdk's does
 	clientSettings.EncryptionSettings.Mode = connect.EncryptionModeOpportunistic
 	clientSettings.WebRtcSettings.IceServerUrls = nil
 	clientSettings.WebRtcSettings.IceServerPoolUrls = nil
@@ -419,45 +407,35 @@ func (self *userPublicNet) dial(ctx context.Context, exitClientId sidecar.Id, ne
 }
 
 // One DoH server (RFC 8484) at every address connect asks, under one
-// certificate that names them all.
+// certificate that names them all, by address and by the operator's name
+// connect verifies it under.
 func (self *userPublicNet) startResolver() {
 	self.t.Helper()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		self.t.Fatal(err)
-	}
 	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	now := time.Now()
-	root := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "user public net resolver root"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign,
-	}
-	rootDer, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
-	if err != nil {
-		self.t.Fatal(err)
-	}
+	authority := userPublicNetRoots.resolver
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "user public net resolver"},
-		NotBefore: root.NotBefore, NotAfter: root.NotAfter, KeyUsage: x509.KeyUsageDigitalSignature,
+		NotBefore: authority.root.NotBefore, NotAfter: authority.root.NotAfter, KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	for addr := range self.resolvers {
 		leaf.IPAddresses = append(leaf.IPAddresses, net.IP(addr.AsSlice()))
+		if name, named := connect.DohTlsServerName(addr.String()); named && !slices.Contains(leaf.DNSNames, name) {
+			leaf.DNSNames = append(leaf.DNSNames, name)
+		}
 	}
-	leafDer, err := x509.CreateCertificate(rand.Reader, leaf, root, &leafKey.PublicKey, rootKey)
+	leafDer, err := x509.CreateCertificate(rand.Reader, leaf, authority.root, &leafKey.PublicKey, authority.key)
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	self.dohRoot = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDer})
 	self.doh = httptest.NewUnstartedServer(http.HandlerFunc(self.serveResolver))
 	self.doh.EnableHTTP2 = true
 	self.doh.Config.ErrorLog = log.New(io.Discard, "", 0)
 	self.doh.TLS = &tls.Config{
-		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDer, rootDer}, PrivateKey: leafKey}},
+		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDer, authority.root.Raw}, PrivateKey: leafKey}},
 		MinVersion:   tls.VersionTLS12,
 	}
 	self.doh.StartTLS()
@@ -533,6 +511,34 @@ var userPublicNetRoots struct {
 	// what the file holds: a root drawn again has the same key and another
 	// signature, so only the first drawing is the one a verifier read
 	roots []byte
+	// the resolvers' authority, whose root is among roots
+	resolver *userPublicNetAuthority
+}
+
+type userPublicNetAuthority struct {
+	root *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+func newUserPublicNetAuthority(name string) (*userPublicNetAuthority, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	root := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	if root, err = x509.ParseCertificate(der); err != nil {
+		return nil, err
+	}
+	return &userPublicNetAuthority{root: root, key: key}, nil
 }
 
 // Puts the fakes' roots where a device looks for the system's. It fails when
@@ -558,6 +564,11 @@ func useUserPublicNetRoots(t testing.TB) {
 			}
 			roots = append(roots, root...)
 		}
+		resolver, err := newUserPublicNetAuthority("user public net resolver root")
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: resolver.root.Raw})...)
 		// kept past this test, for the process's one read
 		dir, err := os.MkdirTemp("", "user-public-net-")
 		if err != nil {
@@ -567,7 +578,7 @@ func useUserPublicNetRoots(t testing.TB) {
 		if err := os.WriteFile(path, roots, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		userPublicNetRoots.path, userPublicNetRoots.roots = path, roots
+		userPublicNetRoots.path, userPublicNetRoots.roots, userPublicNetRoots.resolver = path, roots, resolver
 	}
 	t.Setenv("SSL_CERT_FILE", userPublicNetRoots.path)
 	for remaining := userPublicNetRoots.roots; ; {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -470,6 +471,15 @@ func (self *tierMonth) hints(ctx context.Context) []int {
 	return counts
 }
 
+// The name the server knows her network by, which its mail gives.
+func (self *tierMonth) serverName(ctx context.Context) string {
+	var name string
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT network_name FROM network WHERE network_id = $1`, self.network.NetworkId).Scan(&name))
+	})
+	return name
+}
+
 // Delivers the billing contacts' mail that is owed, which the server's own
 // task does, and answers what it sent.
 func (self *tierMonth) deliverMail(ctx context.Context) []pay3BillingMail {
@@ -586,7 +596,7 @@ func TestE2eUserTier10(t *testing.T) {
 		}
 		mail := home.deliverMail(ctx)
 		if len(mail) != 1 || mail[0].kind != computeledger.ComputeNoticeMonthReserveDue ||
-			!strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on your URnetwork network "+home.network.Name) ||
+			!strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on your URnetwork network "+home.serverName(ctx)) ||
 			!strings.Contains(mail[0].body, "needs $4.32 to reserve its next month") || !strings.Contains(mail[0].body, "You have $3.00 available") ||
 			strings.Contains(mail[0].subject+mail[0].body, name) {
 			t.Fatalf("the billing contacts' mail on day 27: %+v", mail)

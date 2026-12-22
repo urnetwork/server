@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -188,34 +189,54 @@ func TestE2eUserModel4PastTheHold(t *testing.T) {
 	runUserModel4Case(t, settings, func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 		t := world.t
 		funding := world.teeSettings.FundingNanoUsd
-		hold := 1000*world.teeSettings.ContextWindow*world.teeSettings.InputMicroUsdPerMillion/1_000_000 +
-			1000*world.teeSettings.MaxOutput*world.teeSettings.OutputMicroUsdPerMillion/1_000_000
+		cost := func(input int64, output int64) int64 {
+			return (input*world.teeSettings.InputMicroUsdPerMillion + output*world.teeSettings.OutputMicroUsdPerMillion) / 1000
+		}
+		hold := cost(world.teeSettings.ContextWindow, world.teeSettings.MaxOutput)
 		past := &computetest.FakeInferenceUsage{InputTokens: 256, OutputTokens: uint64(10 * world.teeSettings.MaxOutput)}
-		if int64(past.OutputTokens)*world.teeSettings.OutputMicroUsdPerMillion/1000 <= hold {
+		if cost(int64(past.InputTokens), int64(past.OutputTokens)) <= hold {
 			t.Fatalf("a bill of %d output tokens is not past the hold of %d", past.OutputTokens, hold)
 		}
-		if err := world.chutes.Script(&computetest.FakeTeeTurn{Text: userModel4Answer, Usage: past, RecordedUsage: past}); err != nil {
-			t.Fatal(err)
+		// The agent reads an answer this long as one cut at the limit and asks for the rest, once.
+		rest := &computetest.FakeInferenceUsage{InputTokens: 300, OutputTokens: 24}
+		for _, turn := range []*computetest.FakeTeeTurn{
+			{Text: "Private canary cedar: the first part.", Usage: past}, {Text: userModel4Answer, Usage: rest},
+		} {
+			if err := world.chutes.Script(turn); err != nil {
+				t.Fatal(err)
+			}
 		}
 		chat := dana.chat(ctx, "dana-draft-past")
 		if err := chat.view.Prompt(chat.agent, userModel4Prompt); err != nil {
 			t.Fatal(err)
 		}
-		chat.settle(ctx, t)
-		if calls := world.chutes.Calls(); len(calls) != 1 {
-			t.Fatalf("the seller opened %d calls", len(calls))
+		for !strings.Contains(chat.await(ctx, t, sidecar.HarnessEventMessageEnd).line, userModel4Answer) {
 		}
-		bound := world.authority.Bound()
-		if len(bound) != 1 {
-			t.Fatalf("the broker bound %d operations", len(bound))
+		if settled := chat.await(ctx, t, sidecar.HarnessEventAgentSettled); settled.StopReason != sidecar.HarnessStopEnded {
+			t.Fatalf("Dana's turn: %s", settled.line)
 		}
+		calls, bound := world.chutes.Calls(), world.authority.Bound()
+		if len(calls) != 2 || len(bound) != 2 {
+			t.Fatalf("the seller opened %d calls and the broker bound %d operations, want 2 each", len(calls), len(bound))
+		}
+		open := sidecar.Id{}
 		for range 3 {
-			// a bill past the hold stays open for the operator, and each pass says so
-			if err := world.engine.RecoverTeeCharge(ctx, bound[0].OpKey); err == nil {
+			// A bill past the hold stays open for the operator, and each pass says so. The other call is charged once.
+			for _, lookup := range bound {
+				if err := world.engine.RecoverTeeCharge(ctx, lookup.OpKey); err == nil {
+					continue
+				}
+				if open != (sidecar.Id{}) && open != lookup.OpKey {
+					t.Fatal("the broker left both calls open")
+				}
+				open = lookup.OpKey
+			}
+			if open == (sidecar.Id{}) {
 				t.Fatal("the broker settled a bill past its hold")
 			}
 			balance, err := world.client(dana.caller.device).Balance(ctx)
-			if err != nil || balance.BalanceNanoUsd != funding || balance.HeldNanoUsd <= 0 || hold < balance.HeldNanoUsd {
+			if err != nil || balance.BalanceNanoUsd != funding-cost(int64(rest.InputTokens), int64(rest.OutputTokens)) ||
+				balance.HeldNanoUsd <= 0 || hold < balance.HeldNanoUsd {
 				t.Fatalf("a bill past a hold of at most %d: %+v, %v", hold, balance, err)
 			}
 		}
@@ -241,6 +262,9 @@ type userModel4Person struct {
 func userModel4Settings(count int) *teeComputeWorldSettings {
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = &directFixtureClock{}
+	settings.Direct = &directComputeExtension{device: func(settings *sidecar.SidecarSettings) {
+		settings.Log = &userModelDeviceLog{Logger: sidecar.NewNoopLogger()}
+	}}
 	settings.ContextWindow = 128 * 1024
 	settings.Instances = nil
 	for range count {
@@ -429,7 +453,8 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	}
 	entries, _ := self.reader.EntriesOfKinds(self.caller.vaultId, 0, sidecar.RecordKindModelCall)
 	if len(entries) != sent {
-		t.Fatalf("Dana's other device reads %d model calls, want %d", len(entries), sent)
+		t.Fatalf("Dana's other device reads %d model calls, want %d. Her laptop's warnings: %s", len(entries), sent,
+			userModelDeviceWarnings(self.caller.device.Settings.Log))
 	}
 	machines := map[uint64]string{}
 	for _, call := range self.world.chutes.Calls() {
@@ -526,4 +551,36 @@ func (run *userModel4Qualification) report(t *testing.T) {
 		t.Fatal("MODEL-4 did not complete its scheduled journey")
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MODEL-4","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`, run.seed, run.chaos, run.faults)
+}
+
+// Keeps what a device warns of, for a case that fails: a call its record lost is
+// named nowhere else.
+type userModelDeviceLog struct {
+	sidecar.Logger
+	stateLock sync.Mutex
+	lines     []string
+}
+
+// See sidecar.Logger.
+func (self *userModelDeviceLog) Warningf(format string, args ...any) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, fmt.Sprintf(format, args...))
+}
+
+// Each different warning log kept, in the order they came.
+func userModelDeviceWarnings(log sidecar.Logger) string {
+	kept, ok := log.(*userModelDeviceLog)
+	if !ok {
+		return "not kept"
+	}
+	kept.stateLock.Lock()
+	defer kept.stateLock.Unlock()
+	lines := []string{}
+	for _, line := range kept.lines {
+		if !slices.Contains(lines, line) {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
