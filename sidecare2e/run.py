@@ -194,7 +194,7 @@ def verify_events(log, package, required, qualification=None):
                 continue
             action = event["Action"]
             if action == "output":
-                words = re.match(r"\s+[^\s:]+\.go:\d+: (.*)", str(event.get("Output", "")))
+                words = re.match(r"(?:\s+[^\s:]+\.go:\d+: |(?=panic: ))(.*)", str(event.get("Output", "")))
                 if words:
                     last_words[event.get("Test")] = words[1]
             if action == "output" and qualification is not None:
@@ -243,8 +243,8 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
-            if action == "skip" and name in last_words:
-                problems.append(f"{name} skipped: {last_words[name]}")
+            if action in {"fail", "skip"} and name in last_words:
+                problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {last_words[name]}")
 
     expected_parent = set(required)
     for name, outcomes in counts.items():
