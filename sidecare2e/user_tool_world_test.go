@@ -132,6 +132,9 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			self.mail.phone = self.phone.app
 			awaitUserMailShopSdkMail(t, ctx, phoneCore)
 		}
+		for _, core := range []*sidecar.Sidecar{computer.Sidecar(), phoneCore} {
+			self.public.awaitPolicy(ctx, core)
+		}
 		methods := []*sidecar.DaemonMethod{}
 		if settings.DeskMethods != nil {
 			methods = settings.DeskMethods(computer)

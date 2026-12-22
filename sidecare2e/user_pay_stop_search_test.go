@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -268,6 +269,16 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 		}
 		// This broker never restores from a backup, whose recovery holds the signer's reports.
 		deps.SearchRecoveryHeld = func(context.Context) bool { return false }
+		// As the host reads the binary's markers. The broker tells the signer the stop only with the ledger's group linked.
+		deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
+			switch group {
+			case computeservice.ComputeMigrationGroupC1:
+				return server.SidecarMgC1Linked()
+			case computeservice.ComputeMigrationGroupC2:
+				return server.SidecarMgC2Linked()
+			}
+			return false
+		}
 	}
 	search := computeservice.DefaultComputeSearchSettings()
 	search.ReportPollInterval = userPay7SignerPoll

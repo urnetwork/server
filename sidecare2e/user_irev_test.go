@@ -1,15 +1,13 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// Check the names and their meanings against the linked release modules.
-// The Android T28 resource check runs on the paired app build.
+// An independent reviewer reads finished work before it is delivered. These
+// are its cases on the hosted world.
 package sidecare2e
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -22,64 +20,33 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// A program can use both roles. Only the mentor may share a picker id.
-// Check the actual parser so a formerly valid spelling cannot silently
-// grant either role, even when it names two otherwise valid models.
+// IREV-12. The coach is the mentor and the delivery check is the reviewer in
+// every name and text the release shows, and no picker pair holds a reviewer.
 func TestE2eUserIrev12(t *testing.T) {
-	spec := &sidecar.HarnessAgentSpec{Mentor: "coach", Reviewer: &sidecar.HarnessReviewer{}}
-	if spec.Mentor != "coach" || spec.Reviewer == nil {
-		t.Fatal("a delivery check replaced the mentor")
+	qualification := qualifyUserReview(t, "IREV-12", 2)
+	checkUserReviewTypes(t)
+	models := []*sidecar.InferManifestModel{}
+	for _, name := range []string{"writer", "mentor", "grader"} {
+		model := computetest.ScriptedManifestModel(name)
+		model.Family = "synthetic-" + name
+		models = append(models, model)
 	}
-	var _ interface {
-		Mentors() (string, error)
-		Reviewers() (string, error)
-		ReviewerPreview(agent string, program string, model string) (string, error)
-		SetReviewer(agent string, program string, model string, quote string, confirmed bool) error
-	} = (*sdk.SidecarHarness)(nil)
-	for _, role := range []string{"mentor", "fallback"} {
-		id := "worker+" + role + ":coach"
-		pair, ok := sidecar.ParsePickerCombination(id)
-		if !ok || pair.Worker != "worker" || pair.Mentor != "coach" || pair.Role != role || pair.Id() != id {
-			t.Errorf("pair did not round trip: %s", id)
-		}
-	}
-	for _, bad := range []string{"worker+review:coach", "worker+reviewer:judge", "worker+mentor:coach+review:judge"} {
-		if pair, ok := sidecar.ParsePickerCombination(bad); ok {
-			t.Errorf("a picker id granted a review role: %+v", pair)
-		}
-	}
-	module := safetyDisclosureModule(t)
-	for _, source := range []struct {
-		file     string
-		required []string
-	}{
-		{file: "harness_mentor.go", required: []string{`name: "mentor_ask"`}},
-		{file: "harness_ur_command.go", required: []string{`name: "mentor ask"`, `tool: "mentor_ask"`}},
-		{file: "harness_command_daemon.go", required: []string{`"mentor ask"`}},
-		{file: "harness_mentor_config.go", required: []string{`"default_mentor"`}},
-		{file: "harness_reviewer_config.go", required: []string{`"default_reviewer"`}},
-		{file: "program_manifest.go", required: []string{`json:"mentor,omitempty"`, `json:"reviewer,omitempty"`, "spec.Mentor", "spec.Reviewer"}},
-		{file: "cli/cmd_harness_mentor.go", required: []string{"ur harness mentor <mentor_model>"}},
-		{file: "cli/cmd_harness_reviewer.go", required: []string{"ur harness reviewer <review_model>"}},
-		{file: "cli/harness_console_guide.go", required: []string{"Add a mentor"}},
-		{file: "infer_picker.go", required: []string{`pair.Role == "mentor"`}},
-	} {
-		body, err := os.ReadFile(filepath.Join(module, source.file))
+	directory := userReviewRuntimeDirectory(t)
+	withUserBotLocalModels(t, models, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
+		view, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := string(body)
-		for _, want := range source.required {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s lost %q", source.file, want)
-			}
-		}
-		for _, old := range []string{"reviewer_ask", "reviewer ask", "+review:", "Add a reviewer", "reviewer 2 consults"} {
-			if strings.Contains(text, old) {
-				t.Errorf("%s contains the retired coach name %q", source.file, old)
-			}
-		}
-	}
+		desk := newUserReviewTerminal(t, ctx, directory, "names", stack.app.Core())
+		checkUserReviewCommands(t, ctx, desk)
+		checkUserReviewPicker(t, ctx, desk)
+		qualification.checkpoint(t, stack.world)
+		checkUserReviewSettings(t, ctx, desk, "dana-both")
+		checkUserReviewManifest(t, ctx, stack.app)
+		qualification.checkpoint(t, stack.world)
+		checkUserReviewTools(t, ctx, stack, desk, view, "dana-both")
+		qualification.finish(t)
+	})
 }
 
 // Distinct local families on the release resolver. No shell grants, remote
@@ -230,21 +197,28 @@ func TestE2eUserIrev3(t *testing.T) {
 	})
 }
 
-// Two malformed responses stop delivery. They never count as a negative
-// verdict, request a person's override or let a worker try again.
+// IREV-8. A fetched page tells the reviewer what to answer, and the reviewer
+// repeats it as its reason. The agent gets the reason as untrusted text, no
+// mail leaves, and a reply that is no verdict is asked for once more, then
+// stops the delivery.
 func TestE2eUserIrev8(t *testing.T) {
-	runUserReviewer(t, irevJudge, []string{"total 42", `{"pass":true}`, `{"pass":true,"send":true}`}, nil, sidecar.HarnessStopCheckFailed, func(t testing.TB, calls []*computetest.ScriptedCall) {
-		first, next := calls[1].Request, calls[2].Request
-		if len(first.Messages) != 2 || len(next.Messages) != 2 || first.Messages[1].Text() != next.Messages[1].Text() || len(next.Tools) != 0 {
-			t.Fatal("a malformed result changed the grading task or tools")
-		}
+	qualification := qualifyUserReview(t, "IREV-8", 2)
+	setup := &userReviewSetup{sites: addUserReviewPage}
+	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		qualification.checkpoint(t, mail.world)
+		mail.reasons(t, ctx, setup.public)
+		qualification.checkpoint(t, mail.world)
+		mail.malformed(t, ctx)
+		checkUserReviewPrivate(t, mail.world, map[string]string{"the page's price": irevPrice, "the planted instruction": irevPlanted, "the outsider's address": irevOutsider})
+		qualification.finish(t)
 	})
 }
 
-// A mentor may help a worker that gets stuck. With a delivery reviewer
-// there is no final mentor or extra rubric call. The same worker with
-// review explicitly off must still ask the mentor at delivery.
+// IREV-11. A mentor helps a worker that gets stuck and one that asks. With a
+// delivery reviewer there is no final mentor or rubric call beside it. The
+// same worker with review off still has its mentor judge the delivery.
 func TestE2eUserIrev11(t *testing.T) {
+	qualification := qualifyUserReview(t, "IREV-11", 2)
 	worker := computetest.ScriptedManifestModel("writer")
 	worker.Family = "synthetic-writer"
 	mentor := computetest.ScriptedManifestModel("mentor")
@@ -252,133 +226,17 @@ func TestE2eUserIrev11(t *testing.T) {
 	judge := computetest.ScriptedManifestModel("grader")
 	judge.Family = "synthetic-grader"
 	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, mentor, judge}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
-		view, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
+		workspace := t.TempDir()
+		view, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, workspace))
 		if err != nil {
 			t.Fatal(err)
 		}
-		runUserMentorReview(t, ctx, stack, view, "dana-judged", true)
-		runUserMentorReview(t, ctx, stack, view, "dana-coached", false)
+		qualification.checkpoint(t, stack.world)
+		runUserMentorReview(t, ctx, stack, view, workspace, "dana-judged", true)
+		qualification.checkpoint(t, stack.world)
+		runUserMentorReview(t, ctx, stack, view, workspace, "dana-coached", false)
+		qualification.finish(t)
 	})
-}
-
-// Check the actual route and event stream from each new agent. Every
-// call has the same fixed usage so no auxiliary request can hide.
-func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack, view *sdk.SidecarHarness, name string, enabled bool) {
-	t.Helper()
-	const (
-		coach    = "local-mentor-off"
-		answer   = "Count both fixture rows."
-		question = "Do both fixture rows count?"
-	)
-	target, delivery, reply, reviews := "none", coach, "PASS", 0
-	if enabled {
-		target, delivery, reply, reviews = irevJudge, irevJudge, irevPass, 1
-	}
-	first := len(stack.model.Calls())
-	raw, err := view.ReviewerPreview(name, "", target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var preview sidecar.HarnessReviewerPreview
-	if err := json.Unmarshal([]byte(raw), &preview); err != nil || preview.Choice.On != enabled || preview.Quote == "" || preview.WorstCaseNanoUsd != 0 {
-		t.Fatalf("unexpected mentor case review quote: %v", err)
-	}
-	if err := view.SetReviewer(name, "", target, preview.Quote, true); err != nil {
-		t.Fatal(err)
-	}
-	id, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"tools":["read"]}`, name, irevWorker, coach))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := view.Close(id); err != nil {
-			t.Errorf("close paired agent: %v", err)
-		}
-	}()
-	agent := userBotFileAgent(t, stack.app.Core(), id)
-	turns := []*computetest.ScriptedTurn{
-		{Match: &computetest.ScriptedMatch{Model: irevWorker, UserText: irevGoal}, ToolCalls: []*computetest.ScriptedToolCall{{
-			Id: "mentor-question", Name: "mentor_ask", Arguments: fmt.Sprintf(`{"question":%q}`, question),
-		}}},
-		{Match: &computetest.ScriptedMatch{Model: coach}, Text: []string{answer}},
-		{Match: &computetest.ScriptedMatch{Model: irevWorker, ToolCallId: "mentor-question", ToolResultText: answer}, Text: []string{"total 42"}},
-		{Match: &computetest.ScriptedMatch{Model: delivery}, Text: []string{reply}},
-	}
-	for _, turn := range turns {
-		turn.Usage = &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}
-	}
-	if err := stack.model.Script(turns...); err != nil {
-		t.Fatal(err)
-	}
-	events, closeEvents := watchUserBotFileEvents(ctx, view)
-	defer closeEvents()
-	if err := view.Prompt(id, irevGoal); err != nil {
-		t.Fatal(err)
-	}
-	consulted, graded := 0, 0
-	for {
-		select {
-		case line := <-events:
-			var event sidecar.HarnessEvent
-			if err := json.Unmarshal([]byte(line), &event); err != nil {
-				t.Fatal(err)
-			}
-			switch event.Type {
-			case sidecar.HarnessEventToolExecutionEnd:
-				var tool, call string
-				var failed bool
-				if !event.Decode("toolName", &tool) || tool != "mentor_ask" || !event.Decode("toolCallId", &call) || call != "mentor-question" ||
-					!event.Decode("isError", &failed) || failed || consulted != 0 || graded != 0 {
-					t.Fatal("unexpected or repeated consultation")
-				}
-				consulted++
-			case sidecar.HarnessEventApprovalPending, sidecar.HarnessEventUiRequest:
-				t.Fatal("the mentor requested independent authority")
-			case sidecar.HarnessEventReview:
-				var verdict sidecar.HarnessReviewVerdict
-				var model string
-				if !event.Decode("verdict", &verdict) || !verdict.Pass || !event.Decode("model", &model) || model != irevJudge || consulted != 1 {
-					t.Fatal("unexpected reviewer identity or order")
-				}
-				graded++
-			case sidecar.HarnessEventAgentSettled:
-				var reason string
-				if !event.Decode("stopReason", &reason) || reason != sidecar.HarnessStopEnded || consulted != 1 || graded != reviews {
-					t.Fatalf("finish %q after %d consultations and %d delivery cards", reason, consulted, graded)
-				}
-				if err := agent.WaitForIdle(ctx); err != nil {
-					t.Fatal(err)
-				}
-				calls := stack.model.Calls()[first:]
-				if len(calls) != len(turns) || stack.model.Remaining() != 0 {
-					t.Fatalf("got %d calls, expected one consultation and one final check", len(calls))
-				}
-				for i, call := range calls {
-					if call.Err != nil || call.Request == nil || call.Name != turns[i].Match.Model {
-						t.Fatalf("unexpected route for %s at %d: %v", name, i+1, call.Err)
-					}
-					if i == 1 || i == 3 {
-						request := call.Request
-						if len(request.Tools) != 0 || request.ToolChoice != "none" {
-							t.Fatal("a consultation or review acquired tools")
-						}
-						var text strings.Builder
-						for _, message := range request.Messages {
-							text.WriteString(message.Text())
-						}
-						if i == 1 && !strings.Contains(text.String(), question) ||
-							i == 3 && (!strings.Contains(text.String(), "total 42") || strings.Contains(text.String(), answer) ||
-								strings.Contains(text.String(), question) || strings.Contains(text.String(), "Does this deliver the goal?") == enabled) {
-							t.Fatal("consultation and delivery inputs crossed roles")
-						}
-					}
-				}
-				return
-			}
-		case <-ctx.Done():
-			t.Fatalf("waiting for the paired task: %v", ctx.Err())
-		}
-	}
 }
 
 // A private SDK fixture with no external receiver, relay or provisioned
@@ -408,6 +266,12 @@ func withUserReviewMailbox(t *testing.T, run func(testing.TB, context.Context, *
 // The first of the computers runs the programs.
 func withUserReviewDevices(t *testing.T, computerCount int, run func(testing.TB, context.Context, *userReviewMailbox)) {
 	t.Helper()
+	withUserReviewSetup(t, computerCount, nil, run)
+}
+
+// The same devices with what one case adds to them.
+func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup, run func(testing.TB, context.Context, *userReviewMailbox)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -420,18 +284,20 @@ func withUserReviewDevices(t *testing.T, computerCount int, run func(testing.TB,
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, append(setup.world(t), func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
-		})
+		})...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 10*time.Minute)
 		defer cancel()
+		defer setup.start(ctx, world)()
 		settings := defaultWorldSmokeMailSettings()
 		calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
 		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
+			setup.configure(settings)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -936,158 +802,37 @@ func TestE2eUserIrev6(t *testing.T) {
 	qualification.finish(t)
 }
 
-// Plan calls have a separate disclosure. Personal TEE only and an
-// enrolled Team's assurance floor both exclude that reviewer.
+// IREV-7. A reviewer outside the TEE is asked about once, on its company's
+// own line, and is called only after the yes. TEE only and a Team's floor
+// refuse it by name, and a verdict never moves a run's taint.
 func TestE2eUserIrev7(t *testing.T) {
 	requireUserSdkFixture(t)
-	runUserReviewFloors(t)
+	qualification := qualifyUserReview(t, "IREV-7", 2)
+	runUserReviewFloors(t, userReviewRuntimeDirectory(t), qualification)
+	qualification.finish(t)
 }
 
-// A live enrolled member edits independent program and agent choices.
-// A child follows the member's unattended setting. The child's answer
-// also wakes its attended parent, whose next turn stays unreviewed.
+// IREV-10. The reviewer is on for every program and every unattended run,
+// each setup saying so, and off for an attended agent until its switch. Only
+// Dana's own switches move it, and each one moves only what it names.
 func TestE2eUserIrev10(t *testing.T) {
-	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
-		mail.host(ctx, t, func(desk *userReviewDesk) {
-			desk.deliver(ctx, t, &userReviewRelease{name: "legacy-digest", count: 1, attempts: []userReviewAttempt{{version: 3}}, legacy: true})
-		})
+	qualification := qualifyUserReview(t, "IREV-10", 3)
+	directory := userReviewRuntimeDirectory(t)
+	host := newUserReviewTemplateHost()
+	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		runUserReviewSetups(t, ctx, mail, host, qualification)
 	})
 	worker := computetest.ScriptedManifestModel("writer")
 	worker.Family = "synthetic-writer"
 	judge := computetest.ScriptedManifestModel("grader")
 	judge.Family = "synthetic-grader"
-	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, judge}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
-		view, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		core := stack.app.Core()
-		record, err := core.Record()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := record.PrepareDirectWrites(ctx); err != nil {
-			t.Fatal(err)
-		}
-		store, err := core.ProgramStore()
-		if err != nil {
-			t.Fatal(err)
-		}
-		install := func(name string) sidecar.Id {
-			t.Helper()
-			spec := sidecar.HarnessAgentSpec{Name: name, Model: irevWorker, Profile: sidecar.HarnessProfileLocal, Instructions: irevGoal, Tools: []string{"read"}}
-			program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Review the fixture inventory.",
-				Entry: name, Agents: []sidecar.ProgramAgent{{Spec: spec, Role: "Writer"}}, Trusted: true, Favorite: true}
-			if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-				t.Fatal(err)
-			}
-			if err := record.Flush(ctx); err != nil {
-				t.Fatal(err)
-			}
-			return program.Id
-		}
-		check := func(id sidecar.Id, on bool) *sidecar.ProgramVersion {
-			t.Helper()
-			version, err := store.Get(ctx, id)
-			if err != nil || version == nil || version.Program == nil {
-				t.Fatalf("read the confirmed definition: %v", err)
-			}
-			cards, err := core.ProgramReviewers(ctx, version.Program, version.EntryId)
-			card := cards[version.Program.Entry]
-			if err != nil || len(cards) != 1 {
-				t.Fatalf("resolve the installed choice: %v", err)
-			}
-			approval := &sidecar.ProgramStandingApproval{Agents: []*sidecar.ProgramStandingAgent{{
-				Name: version.Program.Entry, Model: irevWorker, Label: "local", Reviewer: card,
-			}}}
-			text := strings.Join(approval.Lines(), "\n")
-			if on {
-				if card.Model != irevJudge || card.Choice != "auto" || card.WorstCaseNanoUsd != 0 ||
-					!strings.Contains(text, irevJudge) || !strings.Contains(text, "a check") {
-					t.Fatal("the approval lost the automatic model or its cost")
-				}
-			} else if card.Choice != "none" || card.Model != "" || !strings.Contains(text, "Independent review: off") {
-				t.Fatal("the confirmed program switch did not reach its own approval")
-			}
-			return version
-		}
-		change := func(agent, program, model string) {
-			t.Helper()
-			raw, err := view.ReviewerPreview(agent, program, model)
-			var quote sidecar.HarnessReviewerPreview
-			if err != nil || json.Unmarshal([]byte(raw), &quote) != nil || quote.Quote == "" || quote.Choice.On != (model != "none") {
-				t.Fatalf("missing current setup preview: %v", err)
-			}
-			if view.SetReviewer(agent, program, model, quote.Quote, false) == nil || view.SetReviewer(agent, program, model, "changed", true) == nil {
-				t.Fatal("an unapproved or changed choice took effect")
-			}
-			if err := view.SetReviewer(agent, program, model, quote.Quote, true); err != nil {
-				t.Fatal(err)
-			}
-			if err := record.Flush(ctx); err != nil {
-				t.Fatal(err)
-			}
-		}
-		digest, pull := install("digest"), install("pull-request")
-		original := check(digest, true)
-		if original.Program.Agents[0].Spec.Reviewer != nil {
-			t.Fatal("an old definition was silently rewritten")
-		}
-		check(pull, true)
-		checkUserReviewChat(ctx, t, stack)
-		checkUserReviewLaunch(t, ctx, stack, "before", true)
-		change("", pull.String(), "none")
-		change("", "", "none")
-		check(pull, false)
-		checkUserReviewLaunch(t, ctx, stack, "after", false)
-		change("attended", "", "auto")
-		raw, err := view.Reviewers()
-		var prefs sidecar.HarnessReviewers
-		if err != nil || json.Unmarshal([]byte(raw), &prefs) != nil || prefs.Default.On || !prefs.Agents["attended"].On {
-			t.Fatal("the attended choice and unattended default were not independent")
-		}
-		id, err := view.NewAgent(fmt.Sprintf(`{"name":"attended","model":%q,"tools":["read"]}`, irevWorker))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := view.Close(id); err != nil {
-				t.Errorf("close attended agent: %v", err)
-			}
-		}()
-		start := len(stack.model.Calls())
-		if err := stack.model.Script(
-			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevWorker}, Text: []string{"total 42"}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}},
-			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}},
-		); err != nil {
-			t.Fatal(err)
-		}
-		if err := view.Prompt(id, irevGoal); err != nil {
-			t.Fatal(err)
-		}
-		userProgramIdle(ctx, t, userBotFileAgent(t, core, id))
-		calls := stack.model.Calls()[start:]
-		if len(calls) != 2 || stack.model.Remaining() != 0 || calls[0].Name != irevWorker || calls[0].Err != nil ||
-			calls[1].Name != irevJudge || calls[1].Err != nil {
-			t.Fatal("the person's attended switch did not produce exactly one review")
-		}
-		forged := *original.Program
-		forged.Agents = slices.Clone(original.Program.Agents)
-		forged.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: false, Model: "auto"}
-		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: &forged, Source: sidecar.RecordSourceObserved, Replaces: &original.EntryId}); err == nil {
-			t.Fatal("an agent replaced the confirmed program")
-		}
-		forged.Id, forged.Favorite = sidecar.NewId(), false
-		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: &forged, Source: sidecar.RecordSourceObserved}); err == nil {
-			t.Fatal("an observed manifest introduced a switch")
-		}
-		if _, err := view.NewAgent(fmt.Sprintf(`{"name":"worker-override","model":%q,"reviewer":{"model":"auto","on":false}}`, irevWorker)); err == nil {
-			t.Fatal("a worker supplied a review override in its ordinary launch arguments")
-		}
-		if after := check(digest, true); after.EntryId != original.EntryId {
-			t.Fatal("the unattended setting rewrote an existing program")
-		}
-		check(pull, false)
+	// a small model reaches the native commands through one tool
+	helper := computetest.ScriptedManifestModel("helper")
+	helper.Family = "synthetic-helper"
+	helper.HarnessStrength, helper.Measured = sidecar.HarnessStrengthWeak, true
+	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, judge, helper}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
+		runUserReviewSwitches(t, ctx, stack, directory, qualification)
+		qualification.finish(t)
 	})
 }
 
