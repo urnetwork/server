@@ -76,17 +76,31 @@ func rec6Installed() []*computetest.FakeHomeHarness {
 	}
 }
 
+// A case on REC-6's laptop: which it is, its times, the harnesses its sessions run and the policy they ask under.
+type rec6Case struct {
+	Id        string
+	Variant   string
+	Settings  *rec6Settings
+	Harnesses []*rec6Harness
+	Policy    func(t testing.TB, harnesses []*rec6Harness) []byte
+}
+
 func runRec6(t *testing.T, installed []*computetest.FakeHomeHarness, run func(ctx context.Context, t testing.TB, world *rec6World)) {
 	t.Helper()
-	settings := defaultRec6Settings()
+	runRec6Case(t, &rec6Case{Id: "REC-6", Variant: "recorded", Settings: defaultRec6Settings(), Harnesses: rec6Harnesses(), Policy: rec6Policy}, installed, run)
+}
+
+func runRec6Case(t *testing.T, about *rec6Case, installed []*computetest.FakeHomeHarness, run func(ctx context.Context, t testing.TB, world *rec6World)) {
+	t.Helper()
+	settings := about.Settings
 	binary := rec6ReleaseUr(t, settings.Release)
-	qualification := newUserVariantRun(t, "REC-6", "recorded")
-	closing := newCaseClose(t, "REC-6", nil)
+	qualification := newUserVariantRun(t, about.Id, about.Variant)
+	closing := newCaseClose(t, about.Id, nil)
 	e2eTestEnv().Run(t, func(outer testing.TB) {
 		t := &inst1Scope{TB: outer}
 		defer t.close()
 		world := &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, &computetest.FakeHomeArgs{Harnesses: installed}, binary),
-			settings: settings, harness: rec6Harnesses(), dana: newCasePerson(closing, "dana", nil)}
+			settings: settings, harness: about.Harnesses, dana: newCasePerson(closing, "dana", nil)}
 		ctx, cancel := world.World.StepContext(t.Context(), settings.CaseTimeout)
 		defer cancel()
 		for _, skill := range sidecar.SkillSet(sidecar.DefaultSidecarSettings()) {
@@ -105,7 +119,7 @@ func runRec6(t *testing.T, installed []*computetest.FakeHomeHarness, run func(ct
 				t.Fatal(err)
 			}
 		}
-		world.config = world.savePolicy(ctx, t, rec6Policy(t, world.harness))
+		world.config = world.savePolicy(ctx, t, about.Policy(t, world.harness))
 		world.Laptop.AwaitConfig(ctx, t, world.config)
 		run(ctx, t, world)
 		world.Finish(ctx, t)
@@ -231,6 +245,13 @@ func (self *rec6Window) Call(tool string, args map[string]any) *rec6Reply {
 	reply := self.move(&rec6Move{Op: rec6OpCall, Tool: tool, Args: args, Allow: true})
 	self.calls = append(self.calls, "ur/"+tool)
 	return reply
+}
+
+// The model runs a command in Claude Code's own shell.
+func (self *rec6Window) Shell(line string) {
+	self.t.Helper()
+	self.move(&rec6Move{Op: rec6OpShell, Text: line})
+	self.calls = append(self.calls, "Bash")
 }
 
 // The data of a tool's answer.
@@ -475,8 +496,14 @@ func (self *rec6World) Listen(ctx context.Context, t testing.TB, window *rec6Win
 	}
 }
 
-// The model looks at its approval until the laptop has Dana's decision.
+// The model looks at its approval until the laptop has Dana's yes.
 func (self *rec6World) awaitApproved(ctx context.Context, t testing.TB, window *rec6Window, approvalId string) {
+	t.Helper()
+	self.awaitDecided(ctx, t, window, approvalId, sidecar.ApprovalStatusApproved)
+}
+
+// The model looks at its approval until the laptop has the decision that Dana made.
+func (self *rec6World) awaitDecided(ctx context.Context, t testing.TB, window *rec6Window, approvalId string, decided sidecar.ApprovalStatusState) {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
@@ -494,13 +521,13 @@ func (self *rec6World) awaitApproved(ctx context.Context, t testing.TB, window *
 			t.Fatalf("%s asked Dana before a read, by %s", window.harness.name, reply.Asked)
 		}
 		window.data(reply, &status)
-		if len(status.Rows) == 1 && status.Rows[0].State == string(sidecar.ApprovalStatusApproved) {
+		if len(status.Rows) == 1 && status.Rows[0].State == string(decided) {
 			return
 		}
 		select {
 		case <-poll.C:
 		case <-waitCtx.Done():
-			t.Fatalf("Dana's yes did not reach %s: %+v", window.harness.name, status)
+			t.Fatalf("Dana's decision, %s, did not reach %s: %+v", decided, window.harness.name, status)
 		}
 	}
 }

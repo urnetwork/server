@@ -224,7 +224,10 @@ type rec6Start struct {
 const (
 	rec6OpPrompt = "prompt"
 	rec6OpCall   = "call"
+	rec6OpShell  = "shell"
 	rec6OpEnd    = "end"
+	// ATTACH-1's (user_attach_evidence_test.go)
+	rec6OpTell = "tell"
 )
 
 type rec6Move struct {
@@ -251,6 +254,9 @@ type rec6Reply struct {
 	Asked string `json:"asked,omitempty"`
 	// The server's answer, absent where the person declined.
 	Result json.RawMessage `json:"result,omitempty"`
+	// What the hooks of a told event printed for the harness, and what they said was wrong with it.
+	Printed   []string `json:"printed,omitempty"`
+	Complaint string   `json:"complaint,omitempty"`
 }
 
 // A test binary started under a harness's name with a session is that harness, before the testing package reads a flag.
@@ -572,6 +578,11 @@ func (self *rec6Session) move(ctx context.Context, move *rec6Move, reply *rec6Re
 		return nil
 	case rec6OpCall:
 		return self.callTool(ctx, move, reply)
+	case rec6OpShell:
+		return self.runShell(ctx, move.Text)
+	case rec6OpTell:
+		self.tell(ctx, move, reply)
+		return nil
 	case rec6OpEnd:
 		if err := self.keep("assistant", "Done."); err != nil {
 			return err
@@ -653,6 +664,35 @@ func (self *rec6Session) callTool(ctx context.Context, move *rec6Move, reply *re
 		return fmt.Errorf("%s refused the call: %s", move.Tool, reply.Result)
 	}
 	fields[wire.output] = string(reply.Result)
+	_, err = self.fire(ctx, wire.after, name, fields)
+	return err
+}
+
+// The model runs a command in the harness's own shell, which Claude Code calls Bash, in the project's folder.
+func (self *rec6Session) runShell(ctx context.Context, line string) error {
+	if self.name != "claude" {
+		return fmt.Errorf("the recorded %s has no shell", self.name)
+	}
+	self.calls++
+	wire, name := self.harness.wire, "Bash"
+	fields := map[string]any{wire.tool: name, wire.input: map[string]any{"command": line}, wire.callId: fmt.Sprintf("call_%s_%d", self.start.SessionId, self.calls)}
+	printed, err := self.fire(ctx, wire.before, name, fields)
+	if err != nil {
+		return err
+	}
+	for _, answer := range printed {
+		if answer.Printed != "" {
+			return fmt.Errorf("the %s hook of %s answered %q", wire.before.name, answer.File, answer.Printed)
+		}
+	}
+	command := exec.CommandContext(ctx, "/bin/sh", "-c", line)
+	command.Dir = self.project
+	var output, complaints strings.Builder
+	command.Stdout, command.Stderr = &output, &complaints
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("the shell: %w: %s", err, complaints.String())
+	}
+	fields[wire.output] = map[string]any{"stdout": output.String(), "stderr": complaints.String(), "interrupted": false}
 	_, err = self.fire(ctx, wire.after, name, fields)
 	return err
 }

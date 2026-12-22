@@ -173,7 +173,7 @@ func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsS
 	if err := world.AwaitSockets(ctx, desktop, stack.settings.Tls); err != nil {
 		t.Fatal(err)
 	}
-	component, closePublisher := prepareUserDay1Publisher(ctx, t, world, desktop)
+	component, closePublisher := prepareUserDay1Publisher(ctx, t, world, desktop, "")
 	defer closePublisher()
 	publication, approvalId, leaf := publishUserDay1App(ctx, t, stack, team.WorldNetwork, desktop, component, phone, writer, phoneRecord, gate, vaultId,
 		strings.TrimPrefix(origin.URL, "http://"))
@@ -194,7 +194,10 @@ func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsS
 }
 
 // Installs and removes the stock desktop TLS component and its effect lookup together.
-func prepareUserDay1Publisher(ctx context.Context, t testing.TB, world *World, desktop *sidecart3.T3Device) (*sidecar.TlsComponent, func()) {
+//
+// directory, where it is not empty, is the desktop's private TLS directory, which its published services read the
+// visitor key from.
+func prepareUserDay1Publisher(ctx context.Context, t testing.TB, world *World, desktop *sidecart3.T3Device, directory string) (*sidecar.TlsComponent, func()) {
 	t.Helper()
 	core := desktop.Sidecar()
 	follower := desktop.Follower()
@@ -204,7 +207,7 @@ func prepareUserDay1Publisher(ctx context.Context, t testing.TB, world *World, d
 	}
 	grants := sidecar.NewAclGrantFiler(core, follower.AclEngine())
 	args.Publish = &sidecar.TlsPublishArgs{
-		Grants: grants, Config: follower.Client(),
+		Grants: grants, Config: follower.Client(), ClientCertificateDirectory: directory,
 		ClientNames: func() ([]string, error) {
 			state, heads := follower.VerifiedState(), follower.Heads()
 			if state == nil || state.Base() == nil || heads == nil {

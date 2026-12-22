@@ -123,7 +123,7 @@ func TestE2eUserBot7Backstops(t *testing.T) {
 		checkUserBot7Money(ctx, t, dana, opening, account)
 		const screen = "the app's view of the runs"
 		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
-		closing.Screens().Says("laptop", screen, "The names are copied.", "[sidecar] turn 1000 of 1,000 | ", sidecar.HarnessStopMaxTurns)
+		closing.Screens().Says("laptop", screen, "The names are copied.", userBot7ShownMeter(1000, 1000), sidecar.HarnessStopMaxTurns)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -376,7 +376,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	checkUserBot7Money(ctx, t, dana, opening, account)
 	const screen = "the app's view of the runs"
 	closing.Screens().Showed("laptop", screen, desk.events.shown())
-	closing.Screens().Says("laptop", screen, "[sidecar] turn 1 of 1,000 | ", userBot7JobAnswer, "I read the upgrade note.", "I left the list alone.")
+	closing.Screens().Says("laptop", screen, userBot7ShownMeter(1, 1000), userBot7JobAnswer, "I read the upgrade note.", "I left the list alone.")
 	if dana.paid() {
 		// the run that met its budget says so, and offers what goes on from there
 		closing.Screens().SaysError("laptop", screen, string(sidecar.InferErrorInsufficientQuota), sidecar.HarnessFailureRaiseBudget)
@@ -921,10 +921,34 @@ func loopUserBot7(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 	loop := dana.script(t, userParDeskModelName(userBot7Loop), "dana-loop")
 	loop.window = userBot7LoopWindow
 	name := func(index int) string { return fmt.Sprintf("n%d", index) }
+	// The agent sums up the turns it finished every so often, as its harness tells it to. Every request carries all it
+	// keeps, so a run that kept a thousand turns would take most of the case's time to write them out again.
+	trims := func(index int) bool { return index%userBot7LoopTrim == userBot7LoopTrim-1 }
+	trim := func(index int) string { return fmt.Sprintf("trim-%d", index) }
 	loop.tail = func(index int) *userBot7Step {
 		step := &userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, name(index), "write", map[string]any{"path": name(index), "content": "."})}}
 		if 0 < index {
 			step.after = name(index - 1)
+			if trims(index - 1) {
+				step.after, step.reads = trim(index-1), []string{"Accepted summarize"}
+				step.check = func(request *sidecar.InferRequest) error {
+					for _, message := range request.Messages {
+						if message.ToolCallId == name(index-userBot7LoopTrim) || message.ToolCallId == name(index-2) {
+							return fmt.Errorf("the summarized turns still show %s", message.ToolCallId)
+						}
+					}
+					return nil
+				}
+			}
+		}
+		if trims(index) {
+			// every turn since the last edit's own
+			ids := []string{}
+			for finished := index - userBot7LoopTrim + 1; finished < index; finished++ {
+				ids = append(ids, name(finished))
+			}
+			step.calls = append(step.calls, userBot7Call(t, trim(index), "context_edit", map[string]any{"op": "summarize", "ids": ids,
+				"summary": fmt.Sprintf("Wrote %s to %s.", ids[0], ids[len(ids)-1])}))
 		}
 		return step
 	}

@@ -15,8 +15,8 @@ import (
 )
 
 // §15.15's mail routes on api (MAIL-M7-22; R-MAIL-11, D-MAIL-1; QD-478): POST
-// /mail/enable and GET /mail/status, Client class on §7.4's strict_exp
-// allowlist (api/route_authz.go). Both are dark, 503 with Retry-After before
+// /mail/enable, POST /mail/disable and GET /mail/status, Client class on §7.4's strict_exp
+// allowlist (api/route_authz.go). All are dark, 503 with Retry-After before
 // the body is read or the caller authenticated, while the binary does not link
 // MG2, MG5 and MG7 or the process serves no dns root, as a closed gate is.
 // POST /mail/enable also asks sidecar.yml's mxedge gate to admit the network
@@ -68,6 +68,40 @@ func MailEnable(w http.ResponseWriter, r *http.Request) {
 			return &MailEnableResult{EnabledTime: mailNetwork.CreateTime.UnixMilli()}, nil
 		case errors.Is(err, dnsservice.ErrDnsRestoring), errors.Is(err, model.ErrMailUnlinked), errors.Is(err, model.ErrDnsUnlinked), model.IsDnsZoneWaiting(err):
 			return nil, router.PrivateCause(http.StatusServiceUnavailable, "Mail cannot be turned on right now.", err)
+		case errors.Is(err, model.ErrDnsZoneSuspended):
+			return nil, router.PrivateCause(http.StatusForbidden, "The network's zone is suspended.", err)
+		}
+		return nil, err
+	}
+	router.WrapRequireClient(router.PrivateErrors(impl), w, r)
+}
+
+// POST /mail/disable's answer.
+type MailDisableResult struct {
+	Enabled bool `json:"enabled"`
+}
+
+// POST /mail/disable: an empty body. Turns mail off for the bearer's network, for its owner or an Owner or Admin of its
+// Team: its mail_network row, its receivers' keys and §12.7's mail records go in one transaction, then its {mxr_}
+// routes (model.DisableMail). Idempotent. It asks no admission of the mxedge gate, so a network the gate no longer
+// admits can still turn its mail off, but a gate that takes no writes holds it as it holds the enable.
+func MailDisable(w http.ResponseWriter, r *http.Request) {
+	if !mailRoutesOpen() || !server.SidecarMailDnsLinked() {
+		server.WriteGateClosed(w, 0)
+		return
+	}
+	impl := func(clientSession *session.ClientSession) (*MailDisableResult, error) {
+		if !server.CurrentSidecarConfig().Service(sidecar.ServiceGateMxedge).Writes() {
+			return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, "Mail changes are unavailable.")
+		}
+		err := model.DisableMail(clientSession, model.DnsUserRoot())
+		switch {
+		case err == nil:
+			return &MailDisableResult{}, nil
+		case errors.Is(err, model.ErrMailDnsRefused):
+			return nil, fmt.Errorf("%d %s", http.StatusForbidden, "Only an Owner or Admin can turn mail off.")
+		case errors.Is(err, dnsservice.ErrDnsRestoring), errors.Is(err, model.ErrMailUnlinked), errors.Is(err, model.ErrDnsUnlinked), model.IsDnsZoneWaiting(err):
+			return nil, router.PrivateCause(http.StatusServiceUnavailable, "Mail cannot be turned off right now.", err)
 		case errors.Is(err, model.ErrDnsZoneSuspended):
 			return nil, router.PrivateCause(http.StatusForbidden, "The network's zone is suspended.", err)
 		}

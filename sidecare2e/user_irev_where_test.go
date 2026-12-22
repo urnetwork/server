@@ -486,13 +486,14 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 // call of the two is one the script names.
 func checkUserReviewLaunch(t testing.TB, ctx context.Context, stack *userBot7Stack, view *sdk.SidecarHarness, runs *userReviewTerminal, name string, reviewed bool) {
 	t.Helper()
-	parent, err := view.NewAgent(fmt.Sprintf(`{"name":"parent-%s","model":%q,"tools":["read","agent_launch","agent_wait"]}`, name, irevWorker))
+	parent, err := view.NewAgent(fmt.Sprintf(`{"name":"parent-%s","model":%q,"tools":["read","work_plan","agent_launch","agent_wait"]}`, name, irevWorker))
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, wait := "launch-"+name, "wait-"+name
+	plan, launch, wait := "plan-"+name, "launch-"+name, "wait-"+name
 	turns := []*computetest.ScriptedTurn{
-		{Match: &computetest.ScriptedMatch{Model: irevWorker, UserText: irevLaunchPrompt}, ToolCalls: []*computetest.ScriptedToolCall{
+		{Match: &computetest.ScriptedMatch{Model: irevWorker, UserText: irevLaunchPrompt}, ToolCalls: userReviewPlan(t, plan, irevLaunchPrompt)},
+		{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterToolCallId: plan}, ToolCalls: []*computetest.ScriptedToolCall{
 			dueCall(t, launch, sidecar.HarnessToolAgentLaunch, map[string]any{"name": "child-" + name, "model": irevWorker, "instructions": irevGoal, "tools": []string{"read"}})}},
 		{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterToolCallId: launch}, ToolCalls: []*computetest.ScriptedToolCall{
 			dueCall(t, wait, sidecar.HarnessToolAgentWait, map[string]any{"agent": "child-" + name})}},
@@ -514,7 +515,7 @@ func checkUserReviewLaunch(t testing.TB, ctx context.Context, stack *userBot7Sta
 	if err := view.Prompt(parent, irevLaunchPrompt); err != nil {
 		t.Fatal(err)
 	}
-	child, answer, reason, checks := "", "", "", map[string]int{}
+	child, reason, answers, checks := "", "", map[string]string{}, map[string]int{}
 	for reason == "" {
 		select {
 		case event := <-runs.events:
@@ -527,8 +528,8 @@ func checkUserReviewLaunch(t testing.TB, ctx context.Context, stack *userBot7Sta
 				checks[event.Agent]++
 			case sidecar.HarnessEventToolExecutionEnd:
 				var id string
-				if event.Decode("toolCallId", &id) && id == wait {
-					answer = string(event.Field("result"))
+				if event.Decode("toolCallId", &id) {
+					answers[id] = string(event.Field("result"))
 				}
 			case sidecar.HarnessEventAgentSettled:
 				if event.Agent == parent && !event.Decode("stopReason", &reason) {
@@ -543,8 +544,8 @@ func checkUserReviewLaunch(t testing.TB, ctx context.Context, stack *userBot7Sta
 	if reviewed {
 		wantChecks[child] = 1
 	}
-	if child == "" || reason != sidecar.HarnessStopEnded || !strings.Contains(answer, "total 42") || !maps.Equal(checks, wantChecks) {
-		t.Fatalf("parent-%s ended %q with the answer %q, its child %q and checks %v, want %v", name, reason, answer, child, checks, wantChecks)
+	if child == "" || reason != sidecar.HarnessStopEnded || !strings.Contains(answers[wait], "total 42") || !maps.Equal(checks, wantChecks) {
+		t.Fatalf("parent-%s ended %q with the answers %q, its child %q and checks %v, want %v", name, reason, answers, child, checks, wantChecks)
 	}
 	got := map[string]int{}
 	for _, call := range stack.model.Calls()[start:] {

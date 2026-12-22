@@ -17,7 +17,8 @@ import (
 
 // Reads the sheet for agent's next runs in the app and in the terminal, the
 // same words in both, and answers it in the terminal. picked is the model
-// Auto takes now, and note what the sheet adds before the cost.
+// Auto takes now, and note what the sheet adds before the cost. It returns the
+// sheet as the app showed it.
 func (self *userReviewTerminal) reviewer(t testing.TB, ctx context.Context, agent, model, picked, note, cost, answer string) string {
 	t.Helper()
 	shown := model
@@ -32,7 +33,8 @@ func (self *userReviewTerminal) reviewer(t testing.TB, ctx context.Context, agen
 		len(preview.Summary) < len(text) || preview.Summary[:len(text)] != text {
 		t.Fatalf("the app's sheet for %s reads %q, want %q", model, preview.Summary, text)
 	}
-	return self.confirm(t, ctx, text, answer, "harness", "reviewer", model, "--agent="+agent)
+	self.confirm(t, ctx, text, answer, "harness", "reviewer", model, "--agent="+agent)
+	return preview.Summary
 }
 
 // The reviewers the app shows as chosen.

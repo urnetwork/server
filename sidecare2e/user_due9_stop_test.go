@@ -217,7 +217,8 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 	if tried != 1 {
 		t.Errorf("the record keeps %d branches of the songs that were tried", tried)
 	}
-	desk.leftThread(ctx, t, left[:3])
+	// the third item is too long for the thread's one line, which then counts it
+	desk.leftThread(ctx, t, []string{"3 left for later", "Plan these next, in order: Place the signs; Pick the songs; and 1 more on the run"})
 
 	// a late yes runs nothing
 	desk.phone.approve(ctx, t, parked.ApprovalId)

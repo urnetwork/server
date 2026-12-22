@@ -37,7 +37,9 @@ package model
 //	         re-submit what no adopted entry holds. That base sets the
 //	         network's resumed marker in {acl_}r, where §7.8's re-seed mode ends
 //	         for it and its uploads are dropped; an upload after it keeps
-//	         nothing and answers written
+//	         nothing and answers written. In a downgrade's grace api's copy ends
+//	         at the tip where api stopped writing, so no base follows and the
+//	         written run itself sets the marker
 //
 // Nothing here writes a position another entry holds: a PUT that finds other
 // bytes refuses the whole run, so positions and digests resume unchanged and
@@ -628,6 +630,14 @@ func postConfigReseed(args *ConfigReseedArgs, clientSession *session.ClientSessi
 	unavailable := func(err error) error {
 		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 	}
+	// a Community network's log never comes here, and a downgrade's grace takes back only api's own copy of it
+	local, inGrace, err := NetworkLogLocal(clientSession.Ctx, networkId)
+	if err != nil {
+		return nil, unavailable(fmt.Errorf("whether the log is local cannot be read: %w", err))
+	}
+	if local && !inGrace {
+		return nil, NewConfigLogLocalStoreError("a Community network's log stays with its local store")
+	}
 	resumed, err := uploads.Put(clientSession.Ctx, networkId, upload)
 	if errors.Is(err, ErrConfigReseedUploadTooLarge) {
 		return nil, refused(http.StatusBadRequest, "config_refused", "an upload past its bounds")
@@ -685,6 +695,14 @@ func postConfigReseed(args *ConfigReseedArgs, clientSession *session.ClientSessi
 	// so an answer Redis did not take is the device's to retry
 	if err := uploads.MarkWritten(clientSession.Ctx, networkId, adoption.Tip.GetVersion()); err != nil {
 		return nil, unavailable(fmt.Errorf("the written run is not marked: %w", err))
+	}
+	if inGrace {
+		// api stopped writing this log at its tip, so no base will follow: the copy is whole, and the network's
+		// re-seed mode ends with it
+		if _, err := uploads.MarkResumed(clientSession.Ctx, networkId, adoption.Tip.GetVersion()+1); err != nil {
+			return nil, unavailable(fmt.Errorf("the grace's written run is not marked: %w", err))
+		}
+		return &ConfigReseedResult{Written: true}, nil
 	}
 	result.Written = true
 	return result, nil

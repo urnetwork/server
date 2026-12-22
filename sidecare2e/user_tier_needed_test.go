@@ -77,14 +77,12 @@ func runUserTierNeeded(t *testing.T) {
 		agent.answer(ctx, t, choice, sidecar.HarnessFailureRaiseBudget)
 		// the raise waits for Dana in her phone's app, as kind 21; she declines it there and the run stops where it was
 		agent.next(ctx, t, sidecar.HarnessEventApprovalPending)
-		mac.flushRecord(ctx, t)
 		raise := newCasePerson(world.closing, "dana", nil).decline(ctx, t, iphone.name, iphone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindRequest, Action: "compute_budget_raise", Reads: []string{"Raise agent ", "to $10.00 a day, from $5.00"},
 		})
 		if !raise.Decisions.Contains(sdk.SidecarDecisionApprove) || strings.Contains(raise.Text, "Compute Pro") {
 			t.Fatalf("Dana's phone shows the raise %+v", raise)
 		}
-		iphone.flushRecord(ctx, t)
 		if err := gate.Inbox().Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -258,18 +256,6 @@ func (self *userTierDevice) spendAgentDay(ctx context.Context, t testing.TB, nam
 	}
 	if err := spendReviewFixture(ledger, day, spent); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Publishes what this device recorded, so the person's other devices read it now.
-func (self *userTierDevice) flushRecord(ctx context.Context, t testing.TB) {
-	t.Helper()
-	record, err := self.core.Record()
-	if err == nil {
-		err = record.Flush(ctx)
-	}
-	if err != nil {
-		t.Fatalf("publish %s's record: %v", self.name, err)
 	}
 }
 
