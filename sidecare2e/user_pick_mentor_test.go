@@ -293,7 +293,8 @@ func TestE2eUserPick16(t *testing.T) {
 		default:
 		}
 		delivery.Release()
-		turn := laptop.endTurn(t, ctx, run, done, answer, 1, 1)
+		// a card for the stuck consult and one for the question the worker asked itself, then the delivery's
+		turn := laptop.endTurn(t, ctx, run, done, answer, 2, 1)
 		if count, _ := par17Meter(t, &parDeskEvents{seen: turn.events}); count != 3 {
 			t.Errorf("the run's meter counts %d consults, want the stuck one, the question and the delivery's", count)
 		}
