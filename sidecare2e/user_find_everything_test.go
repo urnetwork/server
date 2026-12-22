@@ -43,6 +43,16 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		journey := &userFind1Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
 		journey.searchEverything(ctx, t)
 		journey.searchBlind(ctx, t)
+		world.loseStore(ctx, t, journey.docs, func() {
+			// the phone's own index answers with the store away
+			listed := []string{}
+			for _, item := range journey.shown(ctx, t, "harbor", 50) {
+				listed = append(listed, item.name)
+			}
+			if slices.Sort(listed); !slices.Equal(listed, journey.scan("harbor")) {
+				t.Fatalf("with its store away the phone's search shows %q, the scan %q", listed, journey.scan("harbor"))
+			}
+		})
 		journey.moveIndex(ctx, t)
 		session, end := openUserBot3LaptopMcp(ctx, t, world.Laptop.s5NativeUr)
 		defer end()
