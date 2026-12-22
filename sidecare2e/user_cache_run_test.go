@@ -57,7 +57,7 @@ func TestE2eUserCache1(t *testing.T) {
 		dana := newUserCacheNetwork(t, ctx, world, "dana-cache-head", 2, func(index int, settings *sidecar.SidecarSettings) {
 			if index == 0 {
 				userCacheHarnessSettings(settings, clock)
-				// her agent owes a summary after 15 minutes of its run's own clock
+				// her agent owes a summary after 15 minutes of work by its run's own clock. An approval's wait is no work
 				skill := *settings.Skill
 				settings.Skill = &skill
 				sidecar.UseAgentStatusWriterForTest(t, &skill, clock, nil)
@@ -135,8 +135,9 @@ func TestE2eUserCache1(t *testing.T) {
 			t.Fatalf("the approved note reads %q, %v", written, err)
 		}
 
-		// turns 10 to 14: 33 minutes later the summary it owes, then the last checks
-		clock.Advance(33 * time.Minute)
+		// turns 10 to 14 take 33 minutes of work, 20 of them on turn 10, after which the agent owes a summary. It writes that
+		// at turn 11, then makes the last checks
+		seller.answersTake(clock, 20*time.Minute, 0, 13*time.Minute)
 		seller.script(t, userCacheTool(t, "check-1", "grep", map[string]any{"pattern": "a \\+ b", "path": "total.sh"}),
 			userCachePlanned(t, userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
 				"Check total.sh once more"),
