@@ -58,9 +58,7 @@ func TestE2eUserBw15(t *testing.T) {
 			return newBw13Issue(list, bw.Address, fmt.Sprintf("Kettle news %d", index))
 		}
 
-		if err := deliverBwMail(ctx, bw.World, bw.Dns, bw.settings.Sender, letter("Lunch on Friday?"), issue(1), issue(2), issue(3)); err != nil {
-			t.Fatal(err)
-		}
+		bw.mail13(ctx, t, bw.Dns, letter("Lunch on Friday?"), issue(1), issue(2), issue(3))
 		letters := awaitBw13Subjects(ctx, t, phone, "inbox", "Lunch on Friday?")
 		issues := awaitBw13Subjects(ctx, t, phone, "inbox", "Kettle news 1", "Kettle news 2", "Kettle news 3")
 
