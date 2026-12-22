@@ -55,8 +55,10 @@ type cacheStackSettings struct {
 	// Whether the world has a model inside verified hardware beside the provider's two (teeComputeWorld). Its instances
 	// each keep a cache by themselves, for the prices above but a write's, which costs what any input does.
 	Tee bool
-	// The signed policy's cache priors, and how long past its signing it stands; 0 leaves the fixture's.
+	// The signed policy's cache priors and its cap on a program's burst of runs, and how long past its signing it stands;
+	// 0 leaves the fixture's.
 	Priors         []sidecar.ComputePolicyCachePrior
+	BurstCap       time.Duration
 	PolicyLifetime time.Duration
 }
 
@@ -222,8 +224,8 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 	return &directComputeExtension{
 		balanceMicroUsd: settings.ProviderMicroUsd,
 		policy: func(policy *sidecar.ComputePolicy) {
-			if 0 < len(settings.Priors) {
-				policy.Cache = &sidecar.ComputePolicyCache{Priors: settings.Priors}
+			if 0 < len(settings.Priors) || 0 < settings.BurstCap {
+				policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(settings.BurstCap / time.Second), Priors: settings.Priors}
 			}
 			if 0 < settings.PolicyLifetime {
 				policy.NotAfterMs = clock.Now().Add(settings.PolicyLifetime).UnixMilli()

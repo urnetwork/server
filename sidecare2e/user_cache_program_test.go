@@ -79,6 +79,8 @@ func runUserCache14(t *testing.T) {
 	executable := buildUserGatewayUr(t)
 	settings := defaultCacheStackSettings()
 	settings.HarnessClock = true
+	// runs within the cap may share a head; a day apart they do not
+	settings.BurstCap = 30 * time.Minute
 	settings.PolicyLifetime = 7 * 24 * time.Hour
 	var notes sidecar.Id
 	runCacheStackCase(t, settings, cache14Respond(func() sidecar.Id { return notes }), func(ctx context.Context, world *cacheStackWorld) {
@@ -256,7 +258,11 @@ func checkCache14Heads(t testing.TB, days []*cache14Day) {
 			text = cache14UpdatedText
 		}
 		if len(head.opening) < 2 || head.opening[0].Text != text || len(head.opening[0].CacheControl) == 0 {
-			t.Fatalf("%s's head does not end with the program's fixed text: %+v", name, head.opening)
+			opening := []string{}
+			for _, block := range head.opening {
+				opening = append(opening, fmt.Sprintf("%.60q marked %q", block.Text, block.CacheControl))
+			}
+			t.Fatalf("%s's head does not end with the program's fixed text: %s", name, strings.Join(opening, ", "))
 		}
 		brought := ""
 		for _, block := range head.opening[1:] {
