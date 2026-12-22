@@ -431,8 +431,12 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	}()
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
-	// the answer that mints it and then a bearer
-	expected := [][2]string{{"a bearer sent to ", "api "}, {"service_token", "api response body"}}
+	// the answer that mints it and then a bearer. An invitation's bearer is api's in the same way, and its join secret,
+	// a kind of its own, no server's
+	expected := [][2]string{
+		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
+		{"member_invite", "api response body"}, {"member_invite", "api request body"},
+	}
 	for _, name := range WorldBlockNames() {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
 	}

@@ -364,7 +364,8 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 			},
 			files: []*caseRepoFile{{repo: repo, path: firstPath, versions: []*caseFileWrite{{"Cleo's laptop", written}}}},
 			statements: []string{
-				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
 				"sidecar_admit by Cleo's other device",
 			},
 		})
