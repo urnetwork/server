@@ -2,18 +2,20 @@ package controller
 
 // One free trial per card (owner, 2026-12-22: "We should block trials for 1 per
 // card. We should allow unlimited subs per card. If the trial is blocked we should
-// ask the user if they want to start a sub now").
+// ask the user if they want to start a sub now"), and one per account, whatever card
+// is used.
 //
 // Nothing of a card is kept on our servers. Stripe keeps the memory: before a
 // trial starts, its card is authorized for a small amount that is released at once
 // (subscription_stripe_card_authorization.go), and that charge names the card and,
-// in its metadata, the subscription the trial is of. So a card had a trial when
-// Stripe has such a charge of the same card for another subscription whose trial
-// started. The card's fingerprint is read from Stripe, lives in memory for the one
+// in its metadata, the subscription and the network the trial is of. So a card had a
+// trial when Stripe has such a charge of the same card for another subscription
+// whose trial started, and an account when Stripe has one of the same network. The
+// card's fingerprint is read from Stripe, lives in memory for the one
 // check, and is written nowhere.
 //
 //   - Before the bank is asked, Stripe's search looks for those charges
-//     (usedBefore). A card that had its trial is not authorized again.
+//     (usedBefore). A card that starts no trial is not authorized for one.
 //   - After the bank approved, one trial at a time is decided, fleet-wide
 //     (stripeTrialTurn): the charges of the last hour are listed, which the search
 //     may not find yet, and the subscription is stamped trial_card=first when none
@@ -22,11 +24,13 @@ package controller
 //
 // When Stripe cannot say, the trial starts, and
 // urnetwork_subscription_stripe_trial_rule_total counts it: a customer is not
-// refused on a guess. A card plan that waits for days already paid for is no trial
+// refused on a guess. An account that had its trial is offered none in the first
+// place (stripePurchaseTrial), which also knows the trials of the other stores; the
+// rule here is for two purchases begun before either trial. A card plan that waits for days already paid for is no trial
 // and never gets here (stripeSubscriptionInTrial).
 //
-// A trial refused here is stamped card_check=trial_used and canceled, nothing is
-// charged or credited, and the customer is asked whether to subscribe now
+// A trial refused here is stamped card_check=trial_used (its card) or
+// account_trial_used (its account) and canceled, nothing is charged or credited, and the customer is asked whether to subscribe now
 // (subscription_stripe_trial_question.go).
 
 import (
@@ -47,9 +51,12 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Subscription metadata: the trial's card already had a free trial (beside
-// stripeCardCheckCvcFailed).
-const stripeCardCheckTrialUsed = "trial_used"
+// Subscription metadata: the trial's card, or its account, already had a free trial
+// (beside stripeCardCheckCvcFailed).
+const (
+	stripeCardCheckTrialUsed        = "trial_used"
+	stripeCardCheckAccountTrialUsed = "account_trial_used"
+)
 
 // Subscription metadata: the subscription's trial was let start by the rule.
 const (
@@ -59,10 +66,12 @@ const (
 
 // What the rule found (the result label).
 const (
-	// the card's first trial: it starts
+	// the first trial of the card and of the account: it starts
 	stripeTrialRuleFirst = "first"
 	// the card had one: refused, and the customer is asked
 	stripeTrialRuleUsed = "used"
+	// the account had one: the same
+	stripeTrialRuleAccountUsed = "account_used"
 	// a payment method with no card to compare
 	stripeTrialRuleNoCard = "no_card"
 	// Stripe did not answer a lookup: the trial starts
@@ -75,6 +84,7 @@ const (
 var stripeTrialRuleResults = []string{
 	stripeTrialRuleFirst,
 	stripeTrialRuleUsed,
+	stripeTrialRuleAccountUsed,
 	stripeTrialRuleNoCard,
 	stripeTrialRuleLookupFailed,
 	stripeTrialRuleTurnFailed,
@@ -85,7 +95,7 @@ var stripeTrialRuleTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_trial_rule_total",
-	Help:      "Stripe trials judged by the rule of one free trial per card, by flow (payment_sheet, checkout) and result (first: the card's first, the trial starts; used: the card had one, no trial and the customer is asked to subscribe; no_card: no card to compare; lookup_failed: Stripe did not answer a lookup, the trial starts; turn_failed: decided without waiting for another trial's decision). A pass that judges the same trial again counts again, and one trial can count a failed lookup beside its result",
+	Help:      "Stripe trials judged by the rule of one free trial per card and per account, by flow (payment_sheet, checkout) and result (first: the first of the card and the account, the trial starts; used: the card had one, no trial and the customer is asked to subscribe; account_used: the account had one, the same; no_card: no card to compare; lookup_failed: Stripe did not answer a lookup, the trial starts; turn_failed: decided without waiting for another trial's decision). A pass that judges the same trial again counts again, and one trial can count a failed lookup beside its result",
 }, []string{"flow", "result"})
 
 // Registers the metric, every series from the start so the first of each is an
@@ -145,11 +155,13 @@ var stripeCardFingerprintPattern = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
 // The page size of Stripe's search and lists, their most.
 const stripeTrialRulePageSize = 100
 
-// stripeTrialRule judges the trial of one subscription by its card. It lives for
-// one check, and so does the fingerprint.
+// stripeTrialRule judges the trial of one subscription by its card and its account.
+// It lives for one check, and so does the fingerprint.
 type stripeTrialRule struct {
 	sub  *stripe.Subscription
 	flow string
+	// "" for a subscription that names none
+	networkId string
 	// "" for a payment method with no card to compare
 	fingerprint string
 	settings    *stripeTrialRuleSettings
@@ -161,6 +173,9 @@ func newStripeTrialRule(sub *stripe.Subscription, card *stripe.PaymentMethod, fl
 	if card != nil && card.Card != nil && stripeCardFingerprintPattern.MatchString(card.Card.Fingerprint) {
 		self.fingerprint = card.Card.Fingerprint
 	}
+	if networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId]); err == nil {
+		self.networkId = networkId.String()
+	}
 	return self
 }
 
@@ -171,46 +186,67 @@ func (self *stripeTrialRule) count(result string) {
 // A lookup that failed. err names no card (subscription_stripe_error_text.go).
 func (self *stripeTrialRule) lookupFailed(err error) {
 	self.count(stripeTrialRuleLookupFailed)
-	glog.Warningf("[stripe]trial rule: could not look up the card of the %s trial of subscription %s: %s\n", self.flow, self.sub.ID, err)
+	glog.Warningf("[stripe]trial rule: could not look up what trials there were before the %s trial of subscription %s: %s\n", self.flow, self.sub.ID, err)
 }
 
-// An approved authorization of the same card for another subscription's trial.
+// An approved authorization for another subscription's trial, of the same account or
+// the same card.
 type stripeEarlierTrialCheck struct {
+	// the card_check stamp of a trial refused for it
+	stamp          string
 	subscriptionId string
 	checkTime      time.Time
 }
 
-// usedBefore reports whether the card had a free trial, by Stripe's search, before
-// its bank is asked. False when Stripe cannot say.
-func (self *stripeTrialRule) usedBefore() bool {
-	if self.fingerprint == "" {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), self.settings.SearchTimeout)
-	defer cancel()
-	checks, err := self.search(ctx)
-	used := false
-	if err == nil {
-		used, err = self.anyStarted(ctx, checks)
-	}
-	if used {
+// A trial refused for an earlier one: counts it, and returns stamp.
+func (self *stripeTrialRule) refused(stamp string) string {
+	if stamp == stripeCardCheckAccountTrialUsed {
+		self.count(stripeTrialRuleAccountUsed)
+	} else {
 		self.count(stripeTrialRuleUsed)
-		return true
 	}
-	if err != nil {
-		self.lookupFailed(err)
-	}
-	return false
+	return stamp
 }
 
-// claim decides the trial after its card's bank approved: true when another trial
-// of the card started, else the subscription is stamped as the card's first. One
-// trial is decided at a time, so of two that start together the second sees the
-// first one's stamp.
-func (self *stripeTrialRule) claim() (used bool) {
-	if self.fingerprint == "" {
+// usedBefore asks Stripe's search, before the card's bank is asked, whether the
+// account or the card had a free trial, and returns the card_check stamp of the
+// refusal. "" when neither had, or when Stripe cannot say.
+func (self *stripeTrialRule) usedBefore() string {
+	ctx, cancel := context.WithTimeout(context.Background(), self.settings.SearchTimeout)
+	defer cancel()
+	queries := []string{}
+	if self.networkId != "" {
+		queries = append(queries, fmt.Sprintf(`metadata["%s"]:"%s"`, stripeMetadataNetworkId, self.networkId))
+	}
+	if self.fingerprint != "" {
+		queries = append(queries, fmt.Sprintf(`payment_method_details.card.fingerprint:"%s"`, self.fingerprint))
+	}
+	var errs error
+	for _, query := range queries {
+		checks, err := self.search(ctx, query)
+		stamp := ""
+		if err == nil {
+			stamp, err = self.firstStarted(ctx, checks)
+		}
+		if stamp != "" {
+			return self.refused(stamp)
+		}
+		errs = errors.Join(errs, err)
+	}
+	if errs != nil {
+		self.lookupFailed(errs)
+	}
+	return ""
+}
+
+// claim decides the trial after its card's bank approved: the card_check stamp of
+// the refusal when another trial of the account or the card started, else "" and the
+// subscription is stamped as the first. One trial is decided at a time, so of two
+// that start together the second sees the first one's stamp.
+func (self *stripeTrialRule) claim() string {
+	if self.fingerprint == "" && self.networkId == "" {
 		self.count(stripeTrialRuleNoCard)
-		return false
+		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), self.settings.ClaimTimeout)
 	defer cancel()
@@ -226,17 +262,20 @@ func (self *stripeTrialRule) claim() (used bool) {
 		defer lookupCancel()
 	}
 
+	stamp := ""
 	checks, err := self.list(ctx)
 	if err == nil {
-		used, err = self.anyStarted(ctx, checks)
+		stamp, err = self.firstStarted(ctx, checks)
 	}
-	if used {
-		self.count(stripeTrialRuleUsed)
-		return true
+	if stamp != "" {
+		return self.refused(stamp)
 	}
-	if err != nil {
+	switch {
+	case err != nil:
 		self.lookupFailed(err)
-	} else {
+	case self.fingerprint == "":
+		self.count(stripeTrialRuleNoCard)
+	default:
 		self.count(stripeTrialRuleFirst)
 	}
 	params := &stripe.SubscriptionParams{Metadata: map[string]string{stripeMetadataTrialCard: stripeTrialCardFirst}}
@@ -247,18 +286,18 @@ func (self *stripeTrialRule) claim() (used bool) {
 	} else if self.sub.Metadata != nil {
 		self.sub.Metadata[stripeMetadataTrialCard] = stripeTrialCardFirst
 	}
-	return false
+	return ""
 }
 
-// The approved trial checks of the card that Stripe's search finds, the earliest
-// first, one page of them.
-func (self *stripeTrialRule) search(ctx context.Context) ([]*stripeEarlierTrialCheck, error) {
+// The approved trial checks that Stripe's search finds for the account or the card
+// in query, one page of them.
+func (self *stripeTrialRule) search(ctx context.Context, query string) ([]*stripeEarlierTrialCheck, error) {
 	iter := stripeClient().Charges.Search(&stripe.ChargeSearchParams{
 		SearchParams: stripe.SearchParams{
 			Context: ctx,
 			Query: fmt.Sprintf(
-				`payment_method_details.card.fingerprint:"%s" AND metadata["%s"]:"%s" AND status:"%s"`,
-				self.fingerprint, stripeMetadataPurpose, stripePurposeTrialCardCheck, stripe.ChargeStatusSucceeded,
+				`%s AND metadata["%s"]:"%s" AND status:"%s"`,
+				query, stripeMetadataPurpose, stripePurposeTrialCardCheck, stripe.ChargeStatusSucceeded,
 			),
 			Limit:  stripe.Int64(stripeTrialRulePageSize),
 			Single: true,
@@ -271,8 +310,8 @@ func (self *stripeTrialRule) search(ctx context.Context) ([]*stripeEarlierTrialC
 	return checks, iter.Err()
 }
 
-// The approved trial checks of the card within ListWindow, as Stripe's list has
-// them at once.
+// The approved trial checks of the account or the card within ListWindow, as
+// Stripe's list has them at once.
 func (self *stripeTrialRule) list(ctx context.Context) ([]*stripeEarlierTrialCheck, error) {
 	params := &stripe.ChargeListParams{
 		CreatedRange: &stripe.RangeQueryParams{GreaterThanOrEqual: self.now.Add(-self.settings.ListWindow).Unix()},
@@ -287,25 +326,32 @@ func (self *stripeTrialRule) list(ctx context.Context) ([]*stripeEarlierTrialChe
 	return checks, iter.Err()
 }
 
-// add appends the charge when it is an approved trial check of the card for another
-// subscription.
+// add appends the charge when it is an approved trial check of the account or the
+// card for another subscription.
 func (self *stripeTrialRule) add(checks []*stripeEarlierTrialCheck, charge *stripe.Charge) []*stripeEarlierTrialCheck {
 	if charge == nil || charge.Status != stripe.ChargeStatusSucceeded || charge.Metadata[stripeMetadataPurpose] != stripePurposeTrialCardCheck {
 		return checks
 	}
-	if charge.PaymentMethodDetails == nil || charge.PaymentMethodDetails.Card == nil || charge.PaymentMethodDetails.Card.Fingerprint != self.fingerprint {
+	stamp := ""
+	switch {
+	case self.networkId != "" && charge.Metadata[stripeMetadataNetworkId] == self.networkId:
+		stamp = stripeCardCheckAccountTrialUsed
+	case self.fingerprint != "" && charge.PaymentMethodDetails != nil && charge.PaymentMethodDetails.Card != nil && charge.PaymentMethodDetails.Card.Fingerprint == self.fingerprint:
+		stamp = stripeCardCheckTrialUsed
+	default:
 		return checks
 	}
 	subscriptionId := charge.Metadata[stripeMetadataSubscriptionId]
 	if !stripeVerifySubscriptionIdPattern.MatchString(subscriptionId) || subscriptionId == self.sub.ID {
 		return checks
 	}
-	return append(checks, &stripeEarlierTrialCheck{subscriptionId: subscriptionId, checkTime: time.Unix(charge.Created, 0)})
+	return append(checks, &stripeEarlierTrialCheck{stamp: stamp, subscriptionId: subscriptionId, checkTime: time.Unix(charge.Created, 0)})
 }
 
-// anyStarted reports whether the trial of one of the checks started. With an error
-// Stripe did not answer one of the reads, and none of the others had started.
-func (self *stripeTrialRule) anyStarted(ctx context.Context, checks []*stripeEarlierTrialCheck) (bool, error) {
+// firstStarted is the stamp of the earliest of the checks whose trial started, "" for
+// none. With an error Stripe did not answer one of the reads, and none of the others
+// had started.
+func (self *stripeTrialRule) firstStarted(ctx context.Context, checks []*stripeEarlierTrialCheck) (string, error) {
 	slices.SortStableFunc(checks, func(a *stripeEarlierTrialCheck, b *stripeEarlierTrialCheck) int {
 		return cmp.Compare(a.checkTime.Unix(), b.checkTime.Unix())
 	})
@@ -326,10 +372,10 @@ func (self *stripeTrialRule) anyStarted(ctx context.Context, checks []*stripeEar
 			continue
 		}
 		if self.started(sub, check.checkTime) {
-			return true, nil
+			return check.stamp, nil
 		}
 	}
-	return false, errs
+	return "", errs
 }
 
 // started reports whether a trial whose card was approved at checkTime started. One

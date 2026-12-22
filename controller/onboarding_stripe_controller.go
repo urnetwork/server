@@ -249,10 +249,13 @@ type StripePricesResult struct {
 	MonthlyUsd     float64 `json:"monthly_usd"`
 	PublishableKey string  `json:"publishable_key"`
 	// the free trial the yearly plan's subscription starts with, in days
-	// (stripePurchaseTrialDays), what the plan card promises before the purchase
+	// (stripePurchaseTrial), what the plan card promises before the purchase
 	// starts; 0 is no trial: the purchase is charged at once. The monthly plan
-	// has none, and nor has a network with paid days left.
+	// has none, and nor has a network with paid days left, or one that had its
+	// free trial.
 	YearlyTrialDays int `json:"yearly_trial_days"`
+	// the network had its free trial, at any store: each account gets one
+	YearlyTrialUsed bool `json:"yearly_trial_used"`
 	// the welcome-offer coupon, when the caller's offer is redeemable
 	OnboardingCouponId string           `json:"onboarding_coupon_id,omitempty"`
 	OfferEligible      bool             `json:"offer_eligible"`
@@ -291,7 +294,7 @@ func StripePrices(storefrontCountry string, clientSession *session.ClientSession
 		return &StripePricesResult{Error: &OnboardingError{Message: "Prices are not configured."}}, nil
 	}
 	result := stripePricesResult(tier.Tier, yearly, monthly, stripePublishableKey())
-	result.YearlyTrialDays = stripePurchaseTrialDays(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.PlanYearly)
+	result.YearlyTrialDays, result.YearlyTrialUsed = stripePurchaseTrial(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.PlanYearly)
 	if couponId, offer := stripeOnboardingDiscount(clientSession, model.PlanYearly); offer != nil {
 		result.OnboardingCouponId = couponId
 		result.OfferEligible = couponId != ""

@@ -3,8 +3,8 @@ package controller
 // The question after a refused free trial (owner, 2026-12-22: "If the trial is
 // blocked we should ask the user if they want to start a sub now").
 //
-// A trial refused because its card had one before (subscription_stripe_trial_rule.go)
-// is stamped and canceled, and nothing is charged or credited. The card stays with
+// A trial refused because its card or its account had one before
+// (subscription_stripe_trial_rule.go) is stamped and canceled, and nothing is charged or credited. The card stays with
 // the Stripe customer, so that a yes needs no second card entry:
 //
 //   - The purchase report (/subscription/verify-stripe-checkout) answers invalid
@@ -17,7 +17,7 @@ package controller
 //   - No detaches the card. So does the hourly sheet sweep, a day after the refusal.
 //   - An app that doesn't know the question shows the error, which says to try
 //     again: while the question is open, the network's next purchase of the plan
-//     has no free days (stripePurchaseTrialDays).
+//     has no free days (stripePurchaseTrial).
 //
 // Nothing is charged without the yes. Redis holds which refused trial a network was
 // asked about, for a day, and nothing of the card.
@@ -40,10 +40,16 @@ import (
 
 // What the purchase report says, for an app that does not know the question, beside
 // PurchaseErrorCodeTrialUsed (owner, 2026-12-22).
-const purchaseCardTrialUsedMessage = "This card already had a free trial, so nothing was charged. Try again to subscribe without the free days."
+const (
+	purchaseCardTrialUsedMessage    = "This card already had a free trial, so nothing was charged. Try again to subscribe without the free days."
+	purchaseAccountTrialUsedMessage = "This account already had a free trial, so nothing was charged. Try again to subscribe without the free days."
+)
 
 // Why the trial did not start (StripeTrialQuestion.Reason).
-const StripeTrialQuestionReasonCard = "card"
+const (
+	StripeTrialQuestionReasonCard    = "card"
+	StripeTrialQuestionReasonAccount = "account"
+)
 
 // What became of an answer (StripeTrialAnswerResult.Status).
 const (
@@ -67,7 +73,7 @@ const (
 const stripeTrialQuestionTime = 24 * time.Hour
 
 // The card_check stamps of the refusals that ask.
-var stripeTrialAskingStamps = []string{stripeCardCheckTrialUsed}
+var stripeTrialAskingStamps = []string{stripeCardCheckTrialUsed, stripeCardCheckAccountTrialUsed}
 
 // Whether a trial refused for reason (a card_check stamp) asks the customer whether
 // to subscribe now.
@@ -84,7 +90,7 @@ func stripeTrialRefusalAsks(reason string) bool {
 type StripeTrialQuestion struct {
 	// the refused trial's: goes back with the answer
 	SubscriptionId string `json:"subscription_id"`
-	// card
+	// card | account: which of them had a free trial
 	Reason string `json:"reason"`
 	Plan   string `json:"plan"`
 	// charged with a yes, and what each later period costs
@@ -330,9 +336,13 @@ func (self *stripeRefusedTrial) question(now time.Time) *StripeTrialQuestion {
 	if !ok || len(self.sub.Items.Data) != 1 {
 		return nil
 	}
+	reason := StripeTrialQuestionReasonCard
+	if self.sub.Metadata[stripeMetadataCardCheck] == stripeCardCheckAccountTrialUsed {
+		reason = StripeTrialQuestionReasonAccount
+	}
 	return &StripeTrialQuestion{
 		SubscriptionId: self.sub.ID,
-		Reason:         StripeTrialQuestionReasonCard,
+		Reason:         reason,
 		Plan:           self.sub.Metadata[stripeMetadataPlan],
 		AmountDue:      stripeExactAmount(amount, currency),
 		RenewPrice:     stripeExactAmount(self.sub.Items.Data[0].Price.UnitAmount, currency),

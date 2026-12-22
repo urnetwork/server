@@ -244,7 +244,7 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 //	a trial whose card its bank declined, or that no
 //	  authorization could judge                               -> invalid, with error
 //	                                                             card_declined
-//	a trial whose card had one before                         -> invalid, with error
+//	a trial whose card or account had one before              -> invalid, with error
 //	                                                             trial_used and, while
 //	                                                             it is open, the
 //	                                                             question; credited or

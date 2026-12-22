@@ -87,6 +87,13 @@ func (self *stripeCardCheckFake) addTrialCheckCharge(fingerprint string, subscri
 	self.addCharge(fingerprint, map[string]any{"purpose": "trial_card_check", "subscription_id": subscriptionId}, true, created)
 }
 
+// The same, naming the network the trial was of.
+func (self *stripeCardCheckFake) addCheckedTrial(fingerprint string, subscriptionId string, networkId server.Id, created time.Time) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.addCharge(fingerprint, map[string]any{"purpose": "trial_card_check", "subscription_id": subscriptionId, "network_id": networkId.String()}, true, created)
+}
+
 // stateLock must be held.
 func (self *stripeCardCheckFake) addCharge(fingerprint string, metadata map[string]any, succeeded bool, created time.Time) {
 	status := "failed"
@@ -117,7 +124,7 @@ func (self *stripeCardCheckFake) addAuthorizationCharge(form url.Values, payment
 }
 
 var (
-	stripeTrialRuleFakeSearch = regexp.MustCompile(`^payment_method_details\.card\.fingerprint:"([A-Za-z0-9]+)" AND metadata\["purpose"\]:"([a-z_]+)" AND status:"([a-z]+)"$`)
+	stripeTrialRuleFakeSearch = regexp.MustCompile(`^(payment_method_details\.card\.fingerprint|metadata\["network_id"\]):"([A-Za-z0-9-]+)" AND metadata\["purpose"\]:"([a-z_]+)" AND status:"([a-z]+)"$`)
 	stripeTrialRuleFakeStamp  = regexp.MustCompile(`^metadata\['card_check'\]:'([a-z_]+)' AND status:'canceled' AND created>([0-9]+)$`)
 	stripeTrialRuleFakeVoid   = regexp.MustCompile(`^/v1/invoices/([A-Za-z0-9_]+)/void$`)
 )
@@ -147,7 +154,11 @@ func (self *stripeCardCheckFake) serveTrialRule(w http.ResponseWriter, r *http.R
 			card, _ := details["card"].(map[string]any)
 			metadata, _ := charge["metadata"].(map[string]any)
 			created, _ := charge["created"].(int64)
-			if card["fingerprint"] == match[1] && metadata["purpose"] == match[2] && charge["status"] == match[3] && created <= foundBefore {
+			value := card["fingerprint"]
+			if strings.HasPrefix(match[1], "metadata") {
+				value = metadata["network_id"]
+			}
+			if value == match[2] && metadata["purpose"] == match[3] && charge["status"] == match[4] && created <= foundBefore {
 				data = append(data, charge)
 			}
 		}

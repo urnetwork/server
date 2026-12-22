@@ -1,6 +1,6 @@
 package controller
 
-// One free trial per card, from the payment sheet to the paid plan
+// One free trial per card and per account, from the payment sheet to the paid plan
 // (subscription_stripe_trial_rule.go, subscription_stripe_trial_question.go),
 // against the test database and Redis and the synthetic Stripe of
 // subscription_stripe_card_check_fake_test.go. Needs server.DefaultTestEnv.
@@ -251,5 +251,53 @@ func TestStripeTrialQuestionNoteEndsByItself(t *testing.T) {
 		})
 		connect.AssertEqual(t, notes.clear(ctx, networkId), nil)
 		connect.AssertEqual(t, stripeTrialQuestionOpen(ctx, networkId), false)
+	})
+}
+
+// An account that had its free trial, at any store and long over, is offered none:
+// the plan card's prices say why, and the payment sheet and Checkout charge the year
+// at once. An account that paid without a trial is still offered one.
+func TestStripeAccountThatHadItsTrialIsOfferedNone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		installWinbackTestEnv(t)
+		stripeEnv := installWinbackStripeTestEnv(t)
+		day := 24 * time.Hour
+		start := server.NowUtc().Add(-90 * day)
+		for name, entry := range map[string]struct {
+			market  string
+			length  time.Duration
+			revenue model.NanoCents
+			used    bool
+		}{
+			"no Pro before":       {"", 0, 0, false},
+			"a trial at Stripe":   {model.SubscriptionMarketStripe, 14 * day, 0, true},
+			"a trial at Play":     {model.SubscriptionMarketGoogle, 14 * day, 1_000_000, true},
+			"a month paid before": {model.SubscriptionMarketStripe, 31 * day, model.UsdToNanoCents(5), false},
+		} {
+			networkId, clientSession := cardPlanTestNetwork(t, ctx, "accounttrial")
+			if entry.market != "" {
+				runningPlanWindow(t, ctx, networkId, entry.market, start, start.Add(entry.length), SubscriptionGracePeriod, entry.revenue)
+			}
+			wantDays, wantForm := StripeSubscriptionTrialDays, "14"
+			if entry.used {
+				wantDays, wantForm = 0, ""
+			}
+			prices, err := StripePrices("US", clientSession)
+			connect.AssertEqual(t, err, nil)
+			if prices.YearlyTrialDays != wantDays || prices.YearlyTrialUsed != entry.used {
+				t.Fatalf("%s: the prices offer %d free days and say used = %t, want %d and %t", name, prices.YearlyTrialDays, prices.YearlyTrialUsed, wantDays, entry.used)
+			}
+			sheet := gammaCardTestSheet(t, clientSession)
+			if sheet.Error != nil || sheet.TrialDays != wantDays {
+				t.Fatalf("%s: the payment sheet has %d free days (%+v), want %d", name, sheet.TrialDays, sheet.Error, wantDays)
+			}
+			connect.AssertEqual(t, stripeEnv.lastSubscriptionForm().Get("trial_period_days"), wantForm)
+			checkout := gammaCardTestCheckoutOf(t, clientSession, StripeItemProYearly)
+			if checkout.Error != nil {
+				t.Fatalf("%s: checkout was refused: %+v (unexpected stripe calls %v)", name, checkout.Error, stripeEnv.unexpected)
+			}
+			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("subscription_data[trial_period_days]"), wantForm)
+		}
 	})
 }

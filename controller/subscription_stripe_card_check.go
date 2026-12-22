@@ -49,9 +49,9 @@ package controller
 // stamped card_check=declined, and one no authorization could judge (a
 // processing error on every attempt) is stamped card_check=unverified; the
 // report answers card_declined for both. A dry run authorizes nothing.
-// A card that already had a free trial starts none
-// (subscription_stripe_trial_rule.go): stamped card_check=trial_used, the trial is
-// canceled, and the card stays with the customer for the answer to the question
+// A card or an account that already had a free trial starts none
+// (subscription_stripe_trial_rule.go): stamped card_check=trial_used or
+// card_check=account_trial_used, the trial is canceled, and the card stays with the customer for the answer to the question
 // whether to subscribe now (subscription_stripe_trial_question.go).
 //
 // Nothing is refused, stamped, detached or canceled before the subscription
@@ -156,6 +156,11 @@ func stripeCardCheckRefusalError(reason string) *OnboardingError {
 			Code:    PurchaseErrorCodeTrialUsed,
 			Message: purchaseCardTrialUsedMessage,
 		}
+	case stripeCardCheckAccountTrialUsed:
+		return &OnboardingError{
+			Code:    PurchaseErrorCodeTrialUsed,
+			Message: purchaseAccountTrialUsedMessage,
+		}
 	case stripeCardCheckDeclined:
 		return &OnboardingError{
 			Code:    PurchaseErrorCodeCardDeclined,
@@ -192,7 +197,7 @@ func stripeCardCheckRefused(sub *stripe.Subscription) bool {
 // Whether a card_check value is the stamp of a refusal.
 func stripeCardCheckRefusedStamp(value string) bool {
 	switch value {
-	case stripeCardCheckCvcFailed, stripeCardCheckDeclined, stripeCardCheckUnverified, stripeCardCheckTrialUsed:
+	case stripeCardCheckCvcFailed, stripeCardCheckDeclined, stripeCardCheckUnverified, stripeCardCheckTrialUsed, stripeCardCheckAccountTrialUsed:
 		return true
 	}
 	return false

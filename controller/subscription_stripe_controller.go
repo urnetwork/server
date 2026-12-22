@@ -3060,7 +3060,7 @@ const StripeSubscriptionTrialDays = 14
 // stripePlanTrialDays is the free trial a Stripe Pro subscription of the plan
 // starts with, in days: StripeSubscriptionTrialDays for the yearly plan, and
 // 0 (no trial) for the monthly plan or anything else. Checkout, the payment
-// sheet and the prices answer all read it through stripePurchaseTrialDays, so
+// sheet and the prices answer all read it through stripePurchaseTrial, so
 // the trial the apps promise is the trial the purchase gives.
 func stripePlanTrialDays(plan string) int {
 	if plan == model.PlanYearly {
@@ -3069,20 +3069,37 @@ func stripePlanTrialDays(plan string) int {
 	return 0
 }
 
-// stripePurchaseTrialDays is the trial a network's purchase of the plan starts
-// with: the plan's, and none while Pro it already paid for runs or while the
-// question of a refused trial is open (subscription_stripe_trial_question.go): the
-// purchase is then the plan without its free days. Beside paid days a trial would
-// run beside the paid days and give nothing: the customer pays today, and the
-// plan starts where the paid days end (subscription_stripe_paid_ahead.go).
+// stripePurchaseTrial is the trial a network's purchase of the plan starts with, in
+// days: the plan's, and none
+//   - for a network that had a free trial, at any store: each account gets one
+//     (owner, 2026-12-22). used says so, for the plan card.
+//   - while Pro it already paid for runs. A trial would run beside the paid days and
+//     give nothing: the customer pays today, and the plan starts where the paid days
+//     end (subscription_stripe_paid_ahead.go).
+//   - while the question of a refused trial is open
+//     (subscription_stripe_trial_question.go).
+//
+// The purchase is then the plan without its free days.
+func stripePurchaseTrial(ctx context.Context, networkId server.Id, plan string) (trialDays int, used bool) {
+	trialDays = stripePlanTrialDays(plan)
+	if trialDays <= 0 {
+		return 0, false
+	}
+	server.HandleError(func() {
+		used = model.NetworkHadFreeTrial(ctx, networkId)
+	}, func(err error) {
+		// not refused on a guess: Stripe is asked again when the trial starts
+		// (subscription_stripe_trial_rule.go)
+		glog.Warningf("[stripe]trial rule: could not read whether network %s had a free trial: %s\n", networkId, err)
+	})
+	if used || model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()) != nil || stripeTrialQuestionOpen(ctx, networkId) {
+		return 0, used
+	}
+	return trialDays, false
+}
+
 func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string) int {
-	trialDays := stripePlanTrialDays(plan)
-	if 0 < trialDays && model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()) != nil {
-		return 0
-	}
-	if 0 < trialDays && stripeTrialQuestionOpen(ctx, networkId) {
-		return 0
-	}
+	trialDays, _ := stripePurchaseTrial(ctx, networkId, plan)
 	return trialDays
 }
 

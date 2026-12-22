@@ -110,6 +110,31 @@ func TestStripeTrialUsedTextIsTheApprovedOne(t *testing.T) {
 	refusal := stripeCardCheckRefusalError(stripeCardCheckTrialUsed)
 	connect.AssertEqual(t, refusal.Code, "trial_used")
 	connect.AssertEqual(t, refusal.Message, "This card already had a free trial, so nothing was charged. Try again to subscribe without the free days.")
+	refusal = stripeCardCheckRefusalError(stripeCardCheckAccountTrialUsed)
+	connect.AssertEqual(t, refusal.Code, "trial_used")
+	connect.AssertEqual(t, refusal.Message, "This account already had a free trial, so nothing was charged. Try again to subscribe without the free days.")
+}
+
+// An account that had its trial is asked the same question, for its own reason, and
+// a yes charges the card it just entered.
+func TestStripeTrialQuestionOfAnAccountThatHadItsTrial(t *testing.T) {
+	self := newStripeTrialQuestionTest(t, nil)
+	account := map[string]string{stripeMetadataNetworkId: self.clientSession.ByJwt.NetworkId.String()}
+	addStripeTrialRuleTrial(t, self.fake, "attached", "SyntheticCardB", map[string]string{
+		stripeMetadataNetworkId:    account[stripeMetadataNetworkId],
+		stripeMetadataPaymentSheet: stripePaymentSheetAttached,
+	})
+	self.fake.addCheckedTrial("SyntheticCardB", "sub_attached", self.clientSession.ByJwt.NetworkId, server.NowUtc().Add(-48*time.Hour))
+	again := addStripeTrialRuleTrial(t, self.fake, "again", "SyntheticCardC", account)
+	connect.AssertEqual(t, judgeStripeTrialRuleTrial(t, again), stripeTrialCardRefused)
+	trial, err := stripeReadRefusedTrial(context.Background(), "sub_again", self.clientSession.ByJwt.NetworkId)
+	connect.AssertEqual(t, err, nil)
+	question := trial.question(server.NowUtc())
+	connect.AssertEqual(t, question.Reason, StripeTrialQuestionReasonAccount)
+	self.requirePlans(t, 0)
+	result := trial.answerYes(question.AmountDue, self.clientSession)
+	connect.AssertEqual(t, result.Status, StripeTrialAnswerStatusSubscribed)
+	self.requirePlans(t, 1, 4000)
 }
 
 // The question names what a yes charges and what the plan renews for, and stays for

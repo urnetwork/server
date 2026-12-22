@@ -1,6 +1,6 @@
 package controller
 
-// One free trial per card (subscription_stripe_trial_rule.go), without a database:
+// One free trial per card and per account (subscription_stripe_trial_rule.go), without a database:
 // Checkout trials judged against the synthetic Stripe of
 // subscription_stripe_card_check_fake_test.go. No request leaves the machine, and
 // the cards are made up.
@@ -159,6 +159,75 @@ func TestStripeTwoTrialsOfOneCardAtOnceStartOne(t *testing.T) {
 	connect.AssertEqual(t, fake.metadata(refused)[stripeMetadataCardCheck], stripeCardCheckTrialUsed)
 }
 
+// An account's first trial starts. Its second one, on another card, starts none, also
+// when Stripe's search is behind and when the card names nothing to compare: no bank
+// is asked once the search knows, and the customer is asked about the account.
+func TestStripeAccountStartsOneFreeTrialWhateverTheCard(t *testing.T) {
+	for name, entry := range map[string]struct {
+		searchDelay       time.Duration
+		fingerprint       string
+		authorizedForThis int
+	}{
+		"found by the search":       {0, "SyntheticCardB", 0},
+		"the search is behind":      {time.Hour, "SyntheticCardB", 1},
+		"no card to compare":        {0, "", 0},
+		"the same card once more":   {0, "SyntheticCardA", 0},
+		"no card, the search waits": {time.Hour, "", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newStripeCardCheckFake(t)
+			installStripeTrialRuleMemory(t)
+			fake.setSearchDelay(entry.searchDelay)
+			account := map[string]string{stripeMetadataNetworkId: server.NewId().String()}
+			first := addStripeTrialRuleTrial(t, fake, "first", "SyntheticCardA", account)
+			connect.AssertEqual(t, judgeStripeTrialRuleTrial(t, first), stripeTrialCardCredit)
+			counts := stripeTrialRuleCounts()
+			second := addStripeTrialRuleTrial(t, fake, "second", entry.fingerprint, account)
+			connect.AssertEqual(t, judgeStripeTrialRuleTrial(t, second), stripeTrialCardRefused)
+			connect.AssertEqual(t, fake.metadata("sub_second")[stripeMetadataCardCheck], stripeCardCheckAccountTrialUsed)
+			connect.AssertEqual(t, fake.status("sub_second"), "canceled")
+			connect.AssertEqual(t, counts(), map[string]float64{stripeTrialRuleAccountUsed: 1})
+			forms, _ := fake.authorizations()
+			connect.AssertEqual(t, len(forms), 1+entry.authorizedForThis)
+
+			other := addStripeTrialRuleTrial(t, fake, "other", "SyntheticCardC", nil)
+			connect.AssertEqual(t, judgeStripeTrialRuleTrial(t, other), stripeTrialCardCredit)
+		})
+	}
+}
+
+// One account finishes two purchases of the trial at the same moment, with two
+// cards: one trial starts.
+func TestStripeTwoTrialsOfOneAccountAtOnceStartOne(t *testing.T) {
+	fake := newStripeCardCheckFake(t)
+	installStripeTrialRuleMemory(t)
+	fake.setSearchDelay(time.Hour)
+	approving := sync.WaitGroup{}
+	approving.Add(2)
+	fake.holdAuthorization = func(idempotencyKey string) {
+		approving.Done()
+		approving.Wait()
+	}
+	account := map[string]string{stripeMetadataNetworkId: server.NewId().String()}
+	names, fingerprints := []string{"atonce1", "atonce2"}, []string{"SyntheticCardA", "SyntheticCardB"}
+	decisions := make([]stripeTrialCardDecision, len(names))
+	judged := sync.WaitGroup{}
+	for i, name := range names {
+		sub := addStripeTrialRuleTrial(t, fake, name, fingerprints[i], account)
+		judged.Add(1)
+		go func() {
+			defer judged.Done()
+			decisions[i] = judgeStripeTrialRuleTrial(t, sub)
+		}()
+	}
+	judged.Wait()
+	slices.Sort(decisions)
+	connect.AssertEqual(t, decisions, []stripeTrialCardDecision{stripeTrialCardCredit, stripeTrialCardRefused})
+	_, _, canceled := fake.writes()
+	connect.AssertEqual(t, len(canceled), 1)
+	connect.AssertEqual(t, fake.metadata(canceled[0])[stripeMetadataCardCheck], stripeCardCheckAccountTrialUsed)
+}
+
 // Stripe's search is behind, by up to an hour as Stripe says: the list of the last
 // hour's charges has the earlier trial.
 func TestStripeEarlierTrialIsFoundWhileTheSearchIsBehind(t *testing.T) {
@@ -298,6 +367,7 @@ func TestStripeEarlierTrialStarted(t *testing.T) {
 		"checkout before the rule":      {stripe.SubscriptionStatusCanceled, nil, old, true},
 		"checkout waiting for its turn": {stripe.SubscriptionStatusTrialing, nil, fresh, false},
 		"asked":                         {stripe.SubscriptionStatusCanceled, map[string]string{"card_check": "trial_used"}, old, false},
+		"asked about the account":       {stripe.SubscriptionStatusCanceled, map[string]string{"card_check": "account_trial_used"}, old, false},
 		"declined":                      {stripe.SubscriptionStatusCanceled, map[string]string{"card_check": "declined"}, old, false},
 	} {
 		if got := rule.started(&stripe.Subscription{Status: entry.status, Metadata: entry.metadata}, entry.checkTime); got != entry.want {
@@ -332,8 +402,8 @@ func TestAFailedTrialSearchSaysNothingOfTheCard(t *testing.T) {
 		log = captureStripeErrorTextTestLog(t, func() {
 			rule := newStripeTrialRule(sub, card, stripeCardCheckFlowCheckout)
 			connect.AssertEqual(t, rule.fingerprint, fingerprint)
-			connect.AssertEqual(t, rule.usedBefore(), false)
-			_, err = rule.search(context.Background())
+			connect.AssertEqual(t, rule.usedBefore(), "")
+			_, err = rule.search(context.Background(), `payment_method_details.card.fingerprint:"`+fingerprint+`"`)
 		})
 		return
 	}
@@ -360,7 +430,7 @@ func TestAFailedTrialSearchSaysNothingOfTheCard(t *testing.T) {
 			if strings.Contains(err.Error(), fingerprint) || strings.Contains(log, fingerprint) {
 				t.Fatalf("the card is named: %s\n%s", err, log)
 			}
-			if !strings.Contains(log, "[stripe]trial rule: could not look up the card") {
+			if !strings.Contains(log, "[stripe]trial rule: could not look up what trials") {
 				t.Fatalf("the failure is not logged: %s", log)
 			}
 		})
