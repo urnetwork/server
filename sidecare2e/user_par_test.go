@@ -26,6 +26,7 @@ func TestE2eUserPar1(t *testing.T) {
 			".mcp.json":     `{"mcpServers":{}}` + "\n",
 		}}
 		site.repoId = desk.team.repo(ctx, t, desk, site.pathTexts)
+		site.versions = desk.versions(ctx, t, site.repoId, "docs/setup.md", "docs/faq.md", "AGENTS.md", ".mcp.json")
 		site.userParAgent = desk.laptop.open(ctx, t, "cleo-site", userParDeskModelName(model))
 		site.testApproved(t)
 		site.testDenied(t)
@@ -172,16 +173,11 @@ func TestE2eUserPar15(t *testing.T) {
 	}
 }
 
-// PAR-15's working ssh_exec, and a command its enclave's image lacks.
+// PAR-15 step 4's ssh_exec that works on a laptop with no ssh of its own.
 func TestE2eUserPar15Enclave(t *testing.T) {
-	t.Skip("PAR-15 step 4's ssh_exec and the missing command need a measured enclave guest that serves SSH to a laptop's Harness: " +
-		"sidecare2e has no fixture that boots one, and sidecar's own (newTestSshCommand in ssh_command_test.go) attests an in-memory guest inside its package's tests")
-}
-
-// PAR-15 on Community while the store's holder is away: reads come from the cache and writes queue (R-HARN-13).
-func TestE2eUserPar15StoreAway(t *testing.T) {
-	t.Skip("PAR-15's store away needs the shared store-holder world (INTEGRATION.md 10.8 item 10), a Community network whose " +
-		"store indexer the test can take away: sidecare2e's own holder (user_home_holder_test.go) serves sealed objects alone, not evs/store")
+	t.Skip("PAR-15 step 4's ssh_exec needs an enclave guest that takes a laptop's commands: InstallCommands (sidecar's ssh_command_linux.go) " +
+		"takes only a container systemd-nspawn runs in a build with ur_enclave, and each SSH session needs a quote the laptop's compute policy admits, " +
+		"while the enclaves world's rooms (compute_world_enclaves_test.go) run no container, quote nothing and let nobody in over SSH")
 }
 
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run

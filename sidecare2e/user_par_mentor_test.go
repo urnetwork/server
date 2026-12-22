@@ -229,7 +229,7 @@ func runPar17Notes(t *testing.T, stock *parDeskStock) {
 	t.Helper()
 	executable := parDeskExecutable(t)
 	worker, plain, mentor := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("plain"), computetest.ScriptedManifestModel("mentor")
-	worker.HarnessStrength = sidecar.HarnessStrengthWeak
+	worker.HarnessStrength, worker.Measured, worker.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-11-20"
 	worker.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-11-20", StepReviews: sidecar.HarnessSwitchOn}
 	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, plain, mentor}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		privacy, authorization := stack.world.T3().Net().Capture(), sidecartest.NewPrivacyCapture()

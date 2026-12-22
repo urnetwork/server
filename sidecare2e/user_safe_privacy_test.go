@@ -8,28 +8,28 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// What every server of the world keeps and logs, scanned for the words Dana's agents read and wrote.
+// What every server of the world keeps and logs, scanned for what Dana and her agents read and wrote.
 type safePrivacy struct {
-	desk          *safeDesk
+	world         *World
 	capture       *sidecartest.PrivacyCapture
 	authorization *sidecartest.PrivacyCapture
 }
 
 // Watches evs's requests and the world's stores for canaries, each a text no server of ours may see.
-func watchSafePrivacy(t testing.TB, desk *safeDesk, canaries ...string) *safePrivacy {
+func watchSafePrivacy(t testing.TB, world *World, canaries ...string) *safePrivacy {
 	t.Helper()
-	privacy := &safePrivacy{desk: desk, capture: desk.world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}
+	privacy := &safePrivacy{world: world, capture: world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}
 	for _, canary := range canaries {
 		for _, view := range []*sidecartest.PrivacyCapture{privacy.capture, privacy.authorization} {
 			view.Forbid("safe: "+canary, []byte(canary))
 		}
 	}
-	captureUserRecordEvs(t, desk.world, privacy.capture, privacy.authorization)
+	captureUserRecordEvs(t, world, privacy.capture, privacy.authorization)
 	return privacy
 }
 
 // Holds that nothing captured since holds a canary or a key.
 func (self *safePrivacy) check(t testing.TB) {
 	t.Helper()
-	checkUserRecordApprovalPrivacy(t, self.desk.world, self.capture, self.authorization)
+	checkUserRecordApprovalPrivacy(t, self.world, self.capture, self.authorization)
 }

@@ -8,9 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -29,44 +26,21 @@ import (
 const nativePay3Marker = "PAY3_NATIVE_NO_ENCLAVE_WALLET_COMPANION "
 const nativePay3Facts = "floor=0 held_only_no_attempt=true state_path=active,low,suspended,active retired_checkout_refused=true off_session_attempts=0 attended_captures=2"
 
-// TestPay3NativeNoEnclaveWalletCompanion drives the shipped M12 wallet with
+// TestE2eUserPay3NativeWallet drives the shipped M12 wallet with
 // no running enclave, rate hook, or lifecycle listener. Its zero floor makes
 // zero credit suspend immediately. The ordinary native CLI, app SDK, mounted
 // API, and production workers are observed in one synthetic Stripe fixture.
 // Ledger metering is synthetic. There is no paid provider dispatch, enclave
 // lifecycle, grace witness, broker restart, or canonical PAY-3 qualification.
-func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
-	binary := os.Getenv(nativePublicTlsBinaryEnv)
-	if binary == "" {
-		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's stock ur binary")
-	}
-	if !filepath.IsAbs(binary) {
-		t.Fatal(nativePublicTlsBinaryEnv + " must name an absolute path")
-	}
-	requireLoopbackOnly(t, "the native wallet fixture")
-	hosts, err := sidecar.SidecarHostListV1()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, host := range hosts.Hosts {
-		if !strings.HasSuffix(host.Host, ".example") {
-			t.Fatal("the test and stock ur require the same synthetic .example host table")
-		}
-	}
-	clientSettings := sidecar.DefaultSidecarSettings()
-	if err := hosts.ApplyServiceUrls(clientSettings); err != nil {
-		t.Fatal(err)
-	}
-	api, err := url.Parse(clientSettings.ApiUrl)
-	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Host, ".example") {
-		t.Fatal("the wallet fixture requires a synthetic API origin")
-	}
+func TestE2eUserPay3NativeWallet(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	binary, clientSettings, domain := userPayNativeHosts(t, "the native wallet fixture")
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, func(t testing.TB) *computeLedgerWorld {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		configureComputeLedgerWorld(settings, strings.TrimPrefix(api.Host, "api."))
+		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -75,7 +49,7 @@ func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
 		}
 		return world
 	}, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay3NativeNoEnclaveWallet(ctx, world, binary, clientSettings)
+		checkPay3NativeNoEnclaveWallet(ctx, world, run, binary, clientSettings)
 		complete = true
 	})
 	if !parent {
@@ -83,6 +57,7 @@ func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
 			t.Fatal("the private child did not finish the native wallet journey")
 		}
 		fmt.Println(nativePay3Marker + nativePay3Facts)
+		run.qualify(t, nil, false)
 		return
 	}
 	count := 0
@@ -98,9 +73,10 @@ func TestPay3NativeNoEnclaveWalletCompanion(t *testing.T) {
 		t.Fatalf("private child emitted %d wallet witnesses, want one", count)
 	}
 	t.Log(nativePay3Marker + nativePay3Facts)
+	run.qualify(t, child, true)
 }
 
-func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStripeFixture, binary string, clientSettings *sidecar.SidecarSettings) {
+func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, binary string, clientSettings *sidecar.SidecarSettings) {
 	t := world.t
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -122,6 +98,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	}
 	runUserStartSelectionTerminal(ctx, t, native, profile.dir, "unlock", "pass: ", "pay3-fixture-passphrase")
 	binding := enrollUserStartSelectionNetwork(ctx, t, native, world.World, team.WorldNetwork, team.Owner.Root)
+	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	approveUserStartSelectionDevice(ctx, t, owner, binding, team.Owner.MemberId)
 	awaitUserStartSelectionNetworks(ctx, t, native, binding)
 	if err := owner.Follower().Client().CatchUp(ctx); err != nil {
