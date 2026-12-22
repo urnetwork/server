@@ -89,7 +89,7 @@ func tmpl15Points(value float64) int {
 // before the first run, a rule that costs more for nothing carries the pull request that would remove it, and 8 pull
 // requests give no verdict. An altered report shows nothing.
 func TestE2eUserTmpl15Report(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-15 report", 2)
+	qualification := qualifyUserReview(t, "TMPL-15 report", 3)
 	files := tmplChecksWeb()
 	files["AGENTS.md"] = "# acme/web\n\n" + tmpl15Command + "\n" + tmpl15Clean + "\n"
 	withTmplChecksWorld(t, "dana-evals", map[string]map[string]string{"web": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
