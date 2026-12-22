@@ -18,9 +18,10 @@
 // Production's reader, signer, routes, job and monitor run unchanged: only where a connection leads is the test's
 // (model.Testing_SetMailDnsNetwork). A mail host's address reaches the world's lb, as a sender's connection does.
 //
-// Time: RunCheck and RunMonitor take the pass's time, and the hosts, resolvers and pager run on
-// WorldDnsHostsSettings.Clock. api's routes read real time, and refuse a check from the future, so a case that moves
-// days starts its clock that many days back and ends near the present.
+// Time: RunCheck and RunMonitor take the pass's time, RunOn gives both to a world's shared clock, and the hosts,
+// resolvers and pager run on WorldDnsHostsSettings.Clock. api's routes read real time, and refuse a check from the
+// future, so a case that moves days gives all of them one clock that many days back (CaseClock.Skewed) and ends near
+// the present.
 
 package sidecare2e
 
@@ -597,6 +598,8 @@ func (self *WorldDnsHosts) RunMonitor(ctx context.Context, now time.Time) (monit
 		defer self.stateLock.Unlock()
 		self.monitorTime = now
 	}()
+	// who was to be paged by now, before this run resolves anything
+	self.pager.Tick()
 	all := monitor.Alerts{}
 	for _, signal := range self.signals {
 		alerts, err := signal.Run(ctx, monitor.SignalSettings{
@@ -611,10 +614,22 @@ func (self *WorldDnsHosts) RunMonitor(ctx context.Context, now time.Time) (monit
 		self.notifier.Handle(signal, monitor.SignalExecution{Alerts: alerts})
 		all = append(all, alerts...)
 	}
-	self.pager.Tick()
 	flushCtx, cancel := context.WithTimeout(ctx, self.settings.PagerFlushTimeout)
 	defer cancel()
 	return all, self.notifier.Testing_Flush(flushCtx)
+}
+
+// Gives a shared clock the mail records job and the monitor, so a step runs each at its times on the way.
+// checkInterval 0 is production's 30 seconds, most of whose passes find nothing due over a step of weeks.
+func (self *WorldDnsHosts) RunOn(clock *sidecartest.CaseClock, checkInterval time.Duration) error {
+	settings := model.DefaultMailDnsSettings()
+	return errors.Join(
+		clock.Every("mail records job", cmp.Or(checkInterval, settings.PollInterval), self.RunCheck),
+		clock.Every("mail records monitor", settings.MonitorInterval, func(ctx context.Context, now time.Time) error {
+			_, err := self.RunMonitor(ctx, now)
+			return err
+		}),
+	)
 }
 
 // The taskworker's log since the monitor's last run, which holds the job's alarms as glog writes them. The monitor
