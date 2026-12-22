@@ -448,7 +448,10 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 	if marks, err := deskRun.Marks(); err != nil || marks&sidecar.HarnessMarkPrivate == 0 {
 		t.Fatalf("a search of the vault left the run's marks at %v: %v", marks, err)
 	}
-	secret, err := self.Phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_SECRET, Confirmed: true})
+	memberId := self.Network.MemberId()
+	secret, err := self.Phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+		Kind: protocol.RepoKind_REPO_KIND_SECRET, OwnerMemberId: &memberId, Confirmed: true,
+	})
 	if err != nil {
 		t.Fatalf("make a secret repo: %v", err)
 	}
