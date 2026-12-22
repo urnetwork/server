@@ -296,7 +296,7 @@ func (self *userTierPerson) nameDevices(ctx context.Context, t testing.TB, names
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin, err := saveWorldBase(ctx, self.devices[0].world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+	pin, err := saveWorldBase(ctx, DefaultWorldSettings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
 		return self.network.Owner().Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
 			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
 		})
