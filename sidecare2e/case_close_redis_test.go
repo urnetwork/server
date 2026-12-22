@@ -1,0 +1,62 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+
+// The Redis families a world's stores hold that no row of metadata_list.yml names by its key (INTEGRATION.md 10.3's
+// check 2), each with what stands for the row.
+
+package sidecare2e
+
+import (
+	"regexp"
+
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+// The ids and hashes of a key.
+const (
+	caseRedisId   = `[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`
+	caseRedisHash = `[0-9a-f]{64}`
+)
+
+// A family whose row says it in words, one the platform writes with no Sidecar on, and one a question is open on. A
+// key outside every pattern and every row is a finding, so a new family is one until someone says what covers it.
+func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
+	families := []*sidecartest.CaseRedisFamily{}
+	covered := func(row string, says string, pattern string) {
+		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Row: row, Says: says})
+	}
+	covered("api-11", "Redis enrollment attempt histories",
+		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
+	covered("api-13", "Redis network_tier_versioned:<network_id>", `network_tier_versioned:`+caseRedisId)
+	covered("api-13", "the connected_sidecar sorted set", `\{sq_`+caseRedisId+`\}connected_sidecar`)
+	covered("api-13", "the verified flag", `\{sq_`+caseRedisId+`\}verified`)
+	covered("api-13", "{sq_<network_id>} (rates", `\{sq_`+caseRedisId+`\}(rate:|rate_debit:).+`)
+	covered("api-13", "{escrow_<balance_id>}approx_floor", `\{escrow_`+caseRedisId+`\}approx_floor`)
+	covered("api-13", "escrow's per-balance Redis reservations (existing)",
+		`\{escrow_`+caseRedisId+`\}(approx_reserved|approx_contracts|approx_expiry|approx_recovery_v2|approx_pending_v3|net|net_revision)`)
+
+	earlier := func(writer string, pattern string) {
+		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Earlier: writer})
+	}
+	earlier("model/network_client_model.go: a client's own key, its post-quantum key's hash and its connections",
+		`(ckey|ckeypq)_`+caseRedisId+`|\{(ce|cen)_`+caseRedisId+`\}(count|message_[A-Za-z]+)|\{pcc_`+caseRedisId+`\}`)
+	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
+	earlier("model/subscription_model.go: a network's plan and balances",
+		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
+	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
+		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
+	earlier("session: a network's sessions and their revocations",
+		`\{ns_`+caseRedisId+`\}[a-z_]+|\{nsi_[0-9]{2}\}z?|\{ca_`+caseRedisId+`\}|jwt_network_id_[cu]_`+caseRedisId)
+	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
+	earlier("model/network_client_model.go and model/provider_appearance_model.go: a provider's modes, keys and appearances",
+		`\{pm_`+caseRedisId+`\}(hold|pms|rp|sk_[0-9]+)|\{pa_`+caseRedisId+`\}m`)
+	earlier("ip_ratelimit.go and model/connect_control_limit.go: connections from an address",
+		`\{connect_`+caseRedisHash+`\}(burst_[0-9]+|total_.+)|\{connect_control_limit_[^}]+\}`)
+	earlier("model/connect_move_load.go and its budget: the exchange's load", `\{connect_load\}.*|\{connect_move\}.*`)
+
+	families = append(families, &sidecartest.CaseRedisFamily{
+		Pattern: regexp.MustCompile(`^http_idempotency:\{` + caseRedisHash + `\}$`),
+		Open: "router/idempotency_store.go keeps an answer, sealed, under a peppered digest of its caller and key until " +
+			"the key expires; which api row takes the family",
+	})
+	return families
+}

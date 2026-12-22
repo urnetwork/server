@@ -41,10 +41,8 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/glog"
@@ -250,50 +248,14 @@ func NewHostEgress(settings *HostSettings) *http.Client {
 	}}
 }
 
-// The signer's Redis's persistence, read with CONFIG GET save and appendonly on every node of server's pool, masters
-// and replicas, each of which must keep nothing: snapshots where any node has an RDB save rule, the append-only file
-// where any has it on. An answer that does not hold both settings is no answer.
-func hostRedisPersistence(ctx context.Context) (persistence *searchsigner.SearchSignerRedisPersistence, returnErr error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			persistence, returnErr = nil, errors.New("the signer's Redis did not say what it keeps")
-		}
-	}()
-	persistence = &searchsigner.SearchSignerRedisPersistence{}
-	read := func(ctx context.Context, client redis.Cmdable) error {
-		save, err := client.ConfigGet(ctx, "save").Result()
-		if err != nil {
-			return err
-		}
-		appendOnly, err := client.ConfigGet(ctx, "appendonly").Result()
-		if err != nil {
-			return err
-		}
-		saveRules, saveOk := save["save"]
-		appendOnlyValue, appendOnlyOk := appendOnly["appendonly"]
-		if !saveOk || !appendOnlyOk {
-			return errors.New("the signer's Redis answered without its persistence settings")
-		}
-		if strings.TrimSpace(saveRules) != "" {
-			persistence.Snapshots = true
-		}
-		if strings.TrimSpace(strings.ToLower(appendOnlyValue)) != "no" {
-			persistence.AppendOnly = true
-		}
-		return nil
+// The signer's Redis's persistence, on every node of server's pool, masters and replicas, each of which must keep
+// nothing.
+func hostRedisPersistence(ctx context.Context) (*searchsigner.SearchSignerRedisPersistence, error) {
+	persistence, err := sidecarhost.NewRedis(nil).Persistence(ctx)
+	if err != nil {
+		return nil, errors.New("the signer's Redis did not say what it keeps")
 	}
-	server.Redis(ctx, func(client server.RedisClient) {
-		var err error
-		if cluster, ok := client.(*redis.ClusterClient); ok {
-			err = cluster.ForEachShard(ctx, func(ctx context.Context, shard *redis.Client) error {
-				return read(ctx, shard)
-			})
-		} else {
-			err = read(ctx, client)
-		}
-		server.Raise(err)
-	})
-	return persistence, nil
+	return &searchsigner.SearchSignerRedisPersistence{Snapshots: persistence.Snapshots, AppendOnly: persistence.AppendOnly}, nil
 }
 
 // glog as the engine's sidecar.Logger.

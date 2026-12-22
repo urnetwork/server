@@ -85,6 +85,14 @@ type T3SidecarSettings struct {
 	// Told each line a sidecar logs up to MaxLogLevel, with the sidecar's name, beside the capture: what a world keeps
 	// for a stalled phase's dump. nil tells nothing. Called on the logging goroutine, so it must not block.
 	LogTee func(name string, line string)
+	// Told each error a sidecar logs, as LogTee is told every line. nil tells nothing.
+	ErrorTee func(name string, line string)
+	// Told every event of every run of a sidecar, a restart's included, on the sidecar's own dispatch, so it must not
+	// block: what a world listens to for alarms. nil tells nothing.
+	EventTee func(name string, event sidecar.SidecarEvent)
+	// Told each request api served and its answer, head and body, as the caller sent it: what a case scans for its
+	// canaries. nil tells nothing. Called on the caller's goroutine once api has answered.
+	ApiTee func(request *http.Request, body []byte, status int, answer []byte)
 }
 
 func (self *T3SidecarSettings) authOrigin() string {
@@ -335,6 +343,9 @@ func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, er
 		self.api.apiHandler(request).ServeHTTP(recorder, served)
 		route := request.Method + " " + request.URL.Path
 		self.api.addAnswerSecrets(route, recorder.Body.Bytes())
+		if settings.ApiTee != nil {
+			settings.ApiTee(request, body, recorder.Code, bytes.Clone(recorder.Body.Bytes()))
+		}
 		response := recorder.Result()
 		response.Request = request
 		return response, nil
@@ -471,6 +482,7 @@ type t3SidecarLogger struct {
 	capture  sidecar.Logger
 	maxLevel int32
 	tee      func(line string)
+	errorTee func(line string)
 }
 
 func (self *t3SidecarLogger) told(line string) {
@@ -497,6 +509,9 @@ func (self *t3SidecarLogger) Warningf(format string, args ...any) {
 func (self *t3SidecarLogger) Errorf(format string, args ...any) {
 	self.capture.Errorf(format, args...)
 	self.told(fmt.Sprintf(format, args...))
+	if self.errorTee != nil {
+		self.errorTee(fmt.Sprintf(format, args...))
+	}
 }
 
 func (self *t3SidecarLogger) V(level int32) sidecar.Verbose {
@@ -605,6 +620,9 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	if logTee := t3Settings.LogTee; logTee != nil {
 		logger.tee = func(line string) { logTee(name, line) }
 	}
+	if errorTee := t3Settings.ErrorTee; errorTee != nil {
+		logger.errorTee = func(line string) { errorTee(name, line) }
+	}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0
 	settings.Connect.Platform = &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
@@ -659,6 +677,10 @@ func (self *T3Sidecar) start(networkId *sidecar.Id) (*sidecar.Sidecar, *sidecar.
 		instance.Close()
 		cancel()
 		return nil, nil, nil, err
+	}
+	if eventTee := self.t3Settings.EventTee; eventTee != nil {
+		// for the run's life: the callback ends with the sidecar it is on
+		running.AddEventCallback(func(event sidecar.SidecarEvent) { eventTee(self.Name, event) })
 	}
 	return running, instance, cancel, nil
 }
