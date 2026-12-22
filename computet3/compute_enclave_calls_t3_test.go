@@ -1,0 +1,93 @@
+//go:build sidecar_pending
+
+package computet3
+
+// An agents' enclave's own calls through the real ledger (DESIGN-COMPUTE §9.4): they count to its sponsor on the row and
+// to the enclave's own budget, which spans its incarnations, through the loss of the cache that counts them.
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/model"
+
+	"github.com/urnetwork/server"
+)
+
+// §16.5's $5 day for a tagged sidecar: the first incarnation spends $3 and is lost, so the second has $2, whoever
+// rebuilds the lost projection, and its sponsor's laptop keeps its own.
+func TestComputeEnclaveBudgetSpansItsIncarnations(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		direct := newComputeT3Direct(t3)
+		direct.fund(computeT3Usd(100))
+		ledger := computeservice.NewComputeDirectLedger(t3.env, direct.settings)
+		first, second, laptop := server.NewId(), server.NewId(), server.NewId()
+		hold := func(sidecarId server.Id, amount float64, incarnationIds ...sidecar.Id) *computeservice.ComputeDirectHoldAnswer {
+			t.Helper()
+			memberId := sidecar.Id(direct.memberId)
+			answer, err := ledger.Hold(t3.ctx, &computeservice.ComputeDirectHoldRequest{
+				NetworkId: sidecar.Id(direct.networkId), RequestId: sidecar.NewId(), SidecarId: sidecar.Id(sidecarId), MemberId: &memberId,
+				Tagged: sidecarId != laptop, IncarnationIds: incarnationIds, CatalogId: direct.catalogId, CatalogVersion: 3,
+				Provider: computeservice.ComputeProviderCode(direct.providerId), PriceRead: 1764000000000,
+				HoldNanoUsd: computeT3Usd(amount), CostliestNanoUsd: computeT3Usd(amount),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return answer
+		}
+		admit := func(label string, sidecarId server.Id, amount float64, incarnationIds ...sidecar.Id) server.Id {
+			t.Helper()
+			answer := hold(sidecarId, amount, incarnationIds...)
+			if !answer.Admitted {
+				t.Fatalf("%s was refused: %+v", label, answer.Refusal)
+			}
+			return server.Id(answer.OpKey)
+		}
+		refuse := func(label string, amount float64) {
+			t.Helper()
+			answer := hold(second, amount, sidecar.Id(first))
+			if answer.Admitted || answer.Refusal == nil || answer.Refusal.Code != computeservice.ComputeRefusalInsufficientQuota ||
+				!strings.HasPrefix(answer.Refusal.Reason, "budget") {
+				t.Fatalf("%s: %+v", label, answer)
+			}
+		}
+
+		opKey := admit("the first incarnation's $3", first, 3)
+		if op := direct.op(opKey); op == nil || op.MemberId == nil || server.Id(*op.MemberId) != direct.memberId || server.Id(op.SidecarId) != first {
+			t.Fatalf("the enclave's operation %+v", op)
+		}
+		direct.settleDirect(opKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(3)})
+		if charged := direct.charged(first, model.ComputeBudgetTagged); charged != computeT3Usd(3) {
+			t.Fatalf("the first incarnation was charged %d", charged)
+		}
+		refuse("a restarted enclave's $3 past the $2 left", 3)
+		admit("the restarted enclave's $1", second, 1, sidecar.Id(first))
+		admit("the sponsor's laptop's $4", laptop, 4)
+
+		mark := func() {
+			t.Helper()
+			if err := model.ComputeProjectionMarkRebuild(t3.env, t3.ctx, direct.networkId); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// the laptop's call rebuilds the marked projection, and keeps what both incarnations count
+		mark()
+		admit("the laptop's rebuild", laptop, 0.5)
+		if charged := direct.charged(first, model.ComputeBudgetTagged); charged != computeT3Usd(3) {
+			t.Fatalf("the laptop's rebuild left the first incarnation %d", charged)
+		}
+		refuse("the enclave's $1.5 after the laptop's rebuild", 1.5)
+		// and the enclave's own call rebuilds before it reads what is left
+		mark()
+		refuse("the enclave's $1.5 after its own rebuild", 1.5)
+		admit("the enclave's last $1", second, 1, sidecar.Id(first))
+		refuse("a cent past the day", 0.01)
+		if charged := direct.charged(laptop, model.ComputeBudgetDevice); charged != 0 {
+			t.Fatalf("the laptop was charged %d with no call settled", charged)
+		}
+	})
+}

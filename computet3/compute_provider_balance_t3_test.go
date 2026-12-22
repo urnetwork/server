@@ -54,7 +54,7 @@ func TestComputeProviderBalanceWorkerReadsAnAccount(t *testing.T) {
 			}
 			return id.Ss58()
 		}
-		text := "providers:\n  engy:\n    method: gamma\n    netuid: 53\n    service_hotkey: " + account(2) +
+		text := "mint_coldkey: " + account(1) + "\nproviders:\n  engy:\n    method: gamma\n    netuid: 53\n    service_hotkey: " + account(2) +
 			"\n    api_key_hotkey: " + account(3) + "\n    floor_usd: 10\n"
 		providers := computeservice.DefaultComputeProviderSettings()
 		providers.Environment = "local"

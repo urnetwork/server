@@ -16,11 +16,31 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The most characters a skill's description may hold: it stands in every agent's prompt.
-const attach2DescriptionMax = 300
+const (
+	// The most characters a skill's description may hold: it stands in every agent's prompt.
+	attach2DescriptionMax = 300
+
+	attach2Steps   = "1. Rinse. 2. Simmer. 3. Salt."
+	attach2Support = "I would describe what failed, and you would see each message."
+	attach2Message = "message to support"
+)
+
+// Every whole message of the run, as the app shows them.
+func attach2Shown(events []*sidecar.HarnessEvent) string {
+	said := []string{}
+	for _, event := range events {
+		if event.Type == sidecar.HarnessEventMessageEnd {
+			if message := event.Message(); message != nil {
+				said = append(said, message.Text())
+			}
+		}
+	}
+	return strings.Join(said, "\n")
+}
 
 // A release skill's file as the module holds it: its description on one line, and its body.
 func readAttach2Skill(t testing.TB, path string) (string, string) {
@@ -57,7 +77,10 @@ func TestE2eUserAttach2(t *testing.T) {
 		t.Fatal("the installed core skill lists no area skill")
 	}
 	description, body := readAttach2Skill(t, filepath.Join(module, "skill", sidecar.SupportSkillName, "SKILL.md"))
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
+	closing := newCaseClose(t, "ATTACH-2", nil)
+	closing.leaveOut("the agent's model is the laptop's own and no step of the case spends", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads what each prompt and each tool's answer held at the model itself", sidecartest.CaseCheckRecord)
+	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}, World: closing.join,
 		Device: func(settings *sidecar.SidecarSettings) { settings.Support.ServiceEnabled = true }}
 	withUserParDesk(t, "ATTACH-2", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		recipes := desk.repo(ctx, t, map[string]string{"soup.md": desk.canary("Lentil soup: rinse, simmer, salt") + "\n"})
@@ -65,7 +88,7 @@ func TestE2eUserAttach2(t *testing.T) {
 
 		// 1. An unrelated task.
 		task := desk.canary("Number the steps of the lentil soup")
-		numbered := desk.script(t, userBot11Said(agent.prompted(task), "1. Rinse. 2. Simmer. 3. Salt."))
+		numbered := desk.script(t, userBot11Said(agent.prompted(task), attach2Steps))
 		agent.settled(t, agent.prompt(t, task))
 		messages := numbered.request(t, 0).Request.Messages
 		if len(messages) == 0 || messages[0].Role != sidecar.InferRoleSystem {
@@ -97,8 +120,8 @@ func TestE2eUserAttach2(t *testing.T) {
 		const read = "attach2-read"
 		told := desk.script(t,
 			agent.prompted(ask, &computetest.ScriptedToolCall{Id: read, Name: sidecar.HarnessToolSkillRead, Arguments: `{"name":"` + sidecar.SupportSkillName + `"}`}),
-			agent.after(read, &computetest.ScriptedTurn{Text: []string{"I would describe what failed, and you would see each message."}}))
-		agent.settled(t, agent.prompt(t, ask))
+			agent.after(read, &computetest.ScriptedTurn{Text: []string{attach2Support}}))
+		shown := attach2Shown(agent.settled(t, agent.prompt(t, ask)))
 		requireAttach2NoBody(t, "the prompt that asks about support", told.request(t, 0).Request.Messages, body)
 		after := told.request(t, 1).Request.Messages
 		index := slices.IndexFunc(after, func(message *sidecar.InferMessage) bool { return message.ToolCallId == read })
@@ -146,13 +169,19 @@ func TestE2eUserAttach2(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waiting, err := support.Outbox(ctx)
-		if err != nil || len(waiting) != 0 {
-			t.Fatalf("support's outbox holds %d messages: %v", len(waiting), err)
+		sent := func(ctx context.Context) ([]string, error) {
+			waiting, err := support.Outbox(ctx)
+			if err != nil {
+				return nil, err
+			}
+			items, err := support.List(&sidecar.SupportListArgs{Scope: "member"})
+			return slices.Concat(slices.Repeat([]string{"in the outbox"}, len(waiting)), slices.Repeat([]string{"in the conversation"}, len(items))), err
 		}
-		if items, err := support.List(&sidecar.SupportListArgs{Scope: "member"}); err != nil || len(items) != 0 {
-			t.Fatalf("Dana's support conversation holds %d items: %v", len(items), err)
+		if messages, err := sent(ctx); err != nil || len(messages) != 0 {
+			t.Fatalf("Dana's support holds %q: %v", messages, err)
 		}
+		closing.Effects().Refused(attach2Message, "what Dana asked not to send")
+		closing.Effects().Read(attach2Message, sent)
 		for _, capture := range [][]string{desk.stores.RequestLog(""), desk.unreadable.RequestLog("")} {
 			if sent := slices.DeleteFunc(slices.Clone(capture), func(request string) bool {
 				return !strings.Contains(request, "/support") && !strings.Contains(request, "/feedback")
@@ -160,8 +189,13 @@ func TestE2eUserAttach2(t *testing.T) {
 				t.Errorf("a request went to support: %q", sent)
 			}
 		}
+		closing.Screens().Showed("phone", "the soup's file", desk.read(ctx, t, recipes, "soup.md").body)
+		closing.Screens().Says("phone", "the soup's file", "Lentil soup: rinse, simmer, salt")
+		closing.Screens().Showed("laptop", "the agent's run", shown)
+		closing.Screens().Says("laptop", "the agent's run", task, attach2Steps, ask, attach2Support)
 		agent.finish(t)
 		desk.outage(ctx, t, recipes, "soup.md")
+		closing.finish(ctx, t)
 	})
 }
 

@@ -259,7 +259,6 @@ TestE2eUserBw14	host-table	store5
 TestE2eUserBw15	host-table	store5
 TestE2eUserBw16	host-table	store5
 TestE2eUserFind1	host-table	store5
-TestE2eUserFind1Team	host-table	store5
 TestE2eUserFind2	host-table	store5
 TestE2eUserFind2Lies	host-table	store5
 TestE2eUserBw9	host-table	store5

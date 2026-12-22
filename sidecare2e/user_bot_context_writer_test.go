@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // A tagged machine's taint bit is its own word (D-CTXH-9). Its agent's run reaches Dana's vault as the product files
@@ -19,11 +20,15 @@ import (
 // text reaches her model whole.
 func TestE2eUserBot4OtherWriter(t *testing.T) {
 	reportUserCase(t, "BOT-4", "hosted")
+	closing := newCaseClose(t, "BOT-4", nil)
+	closing.leaveOut("the case reads the machine's run and Dana's continuation back from her vault call by call", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		machineModel := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot4FirstPrompt, bot4FirstAnswer))
 		deskModel := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot4SecondPrompt, bot4SecondAnswer))
 		sidecar.UseInferReleaseManifestForTest(t, machineModel.Manifest())
-		world := NewWorld(t, DefaultWorldSettings())
+		worldSettings := DefaultWorldSettings()
+		worldSettings.CaseClose = closing
+		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
@@ -111,5 +116,22 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		if !strings.Contains(text.String(), bot4FirstPrompt) || !strings.Contains(text.String(), bot4FirstAnswer) {
 			t.Fatal("Dana's model did not read the conversation she took over")
 		}
+		closing.Effects().Did("conversation taken over", runId.String())
+		closing.Effects().Read("conversation taken over", func(ctx context.Context) ([]string, error) {
+			view, err := deskRecord.SessionReader().Open(ctx, vaultId, taken.Run().Id())
+			if err != nil {
+				return nil, err
+			}
+			parents := []string{}
+			for _, node := range view.Nodes {
+				if parentId, err := sidecar.IdFromBytes(node.Body.GetParentRunId()); err == nil {
+					parents = append(parents, parentId.String())
+				}
+			}
+			return parents, nil
+		})
+		showUserBotOutput(closing, "desk", "the conversation she took over", text.String(), bot4FirstAnswer)
+		plantUserBotWords(closing, map[string][]string{"an answer": {bot4FirstAnswer, bot4SecondAnswer}})
+		closing.finish(ctx, t)
 	})
 }

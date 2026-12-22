@@ -3,11 +3,14 @@ package controller
 // What tells a member's devices that a new one waits (DESIGN §5.6; START-2; model/sidecar_member_devices_model.go): the
 // core topic names the newest devices bound under the caller's member, and a device's first binding prompts the others
 // to read it. In a team whose self_admit is off an Owner's or Admin's device lets in every member's, so it is named
-// theirs and prompted too. Both are best effort: a failure is logged, the core answer or the binding stands without
+// theirs and prompted too. A new member's first device, which joined by an invite and has no other to let it in, is
+// named to them and prompts them whatever self_admit says, with the invite's id: the device that issued that invite
+// checks its join (§7.5's invite block; sidecar's member_invite_join.go). Both are best effort: a failure is logged, the core answer or the binding stands without
 // it, and the devices learn at their hourly sync.
 
 import (
 	"context"
+	"slices"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
@@ -21,6 +24,8 @@ import (
 type SidecarSyncCoreDeviceResult struct {
 	SidecarId server.Id `json:"sidecar_id"`
 	MemberId  server.Id `json:"member_id"`
+	// the invite it joined the team by, left out for none
+	InviteId *server.Id `json:"invite_id,omitempty"`
 }
 
 // The member a client's credential signs in as, and the network's state where api holds its log. known is false for a
@@ -63,8 +68,21 @@ func readSidecarMemberStanding(ctx context.Context, byJwt *session.ByJwt) (*side
 	return standing, nil
 }
 
+// The members of whom state admits a lasting device, revoked ones included.
+func sidecarMembersWithDevices(state *sidecar.ConfigState) map[server.Id]bool {
+	members := map[server.Id]bool{}
+	for _, sidecarId := range state.SidecarIds() {
+		if admission := state.Sidecar(sidecarId); admission != nil && len(admission.Row.GetTagIds()) == 0 {
+			members[server.Id(admission.MemberId)] = true
+		}
+	}
+	return members
+}
+
 // The devices a core answer names to the caller's sidecar: those bound under its member, or under any member for an
-// Owner's or Admin's device while self_admit is off, but not itself or one api's log admits already. None for a tagged
+// Owner's or Admin's device while self_admit is off, but not itself or one api's log admits already. With self_admit
+// on, an Owner's or Admin's device is named another member's only when it joined by an invite and its member has no
+// device in the log. None for a tagged
 // caller, nor, where api holds the log, for one the log does not admit.
 func sidecarSyncCoreMemberDevices(ctx context.Context, byJwt *session.ByJwt, caller *model.SidecarIdentityView) []*SidecarSyncCoreDeviceResult {
 	if caller.Tagged == nil || *caller.Tagged {
@@ -87,16 +105,25 @@ func sidecarSyncCoreMemberDevices(ctx context.Context, byJwt *session.ByJwt, cal
 		if standing.state != nil && (!admitted(caller.SidecarId) || standing.state.SidecarRow(sidecar.Id(caller.SidecarId)).GetRevokedAt() != 0) {
 			return
 		}
+		everyMember := standing.teamAdmin && standing.state != nil && !standing.state.SelfAdmit()
+		invited := standing.teamAdmin && standing.state != nil && !everyMember
 		var devices []*model.SidecarMemberDevice
 		devices, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, &model.SidecarMemberDevicesOf{
 			MemberId:    standing.memberId,
-			EveryMember: standing.teamAdmin && standing.state != nil && !standing.state.SelfAdmit(),
+			EveryMember: everyMember,
+			Invited:     invited,
 		}, server.NowUtc())
+		if invited && 0 < len(devices) {
+			withDevices := sidecarMembersWithDevices(standing.state)
+			devices = slices.DeleteFunc(devices, func(device *model.SidecarMemberDevice) bool {
+				return device.MemberId != standing.memberId && withDevices[device.MemberId]
+			})
+		}
 		for _, device := range devices {
 			if device.SidecarId == caller.SidecarId || admitted(device.SidecarId) || settings.ListedDeviceCount <= len(named) {
 				continue
 			}
-			named = append(named, &SidecarSyncCoreDeviceResult{SidecarId: device.SidecarId, MemberId: device.MemberId})
+			named = append(named, &SidecarSyncCoreDeviceResult{SidecarId: device.SidecarId, MemberId: device.MemberId, InviteId: device.InviteId})
 		}
 	}); r != nil || err != nil {
 		glog.Warningf("[sync]%s could not name its member's bound devices: %v %v\n", byJwt.NetworkId, err, r)
@@ -106,9 +133,9 @@ func sidecarSyncCoreMemberDevices(ctx context.Context, byJwt *session.ByJwt, cal
 }
 
 // Prompts the devices that may let sidecarId in, once it is bound for the first time, to read the core topic: its
-// member's, and a team's Owners' and Admins' while self_admit is off. A device the listing leaves out, a tagged or
+// member's, and a team's Owners' and Admins' while self_admit is off or for one that joins by an invite. A device the listing leaves out, a tagged or
 // ephemeral client's or a browser's, prompts none.
-func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecarId server.Id) {
+func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecarId server.Id, invited bool) {
 	settings := model.DefaultSidecarMemberDevicesSettings()
 	ctx, cancel := context.WithTimeout(ctx, settings.ListTimeout)
 	defer cancel()
@@ -122,7 +149,7 @@ func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecar
 		var devices []*model.SidecarMemberDevice
 		devices, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, &model.SidecarMemberDevicesOf{
 			MemberId: standing.memberId,
-			Admins:   standing.state != nil && !standing.state.SelfAdmit(),
+			Admins:   standing.state != nil && (invited || !standing.state.SelfAdmit()),
 		}, server.NowUtc())
 		if err != nil {
 			return
