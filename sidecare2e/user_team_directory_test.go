@@ -32,7 +32,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/pushservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -1464,7 +1463,7 @@ func startUserTeam6Wake(ctx context.Context, t testing.TB, world *World, phone *
 	t.Helper()
 	host := world.T3().Host()
 	identity := phone.app.Core().Identity()
-	vendor := sidecartest.NewFakeWakeVendor(pushservice.WakePlatformApns, host.ClockOrReal())
+	vendor := newCaseWakeVendor(world, pushservice.WakePlatformApns)
 	wake := &userLifeWakePhone{
 		userRecordApprovalWake: &userRecordApprovalWake{
 			redis: host.Redis, clientId: connect.Id(identity.ClientId), vendor: vendor,

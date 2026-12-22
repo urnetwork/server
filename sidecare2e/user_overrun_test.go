@@ -1289,6 +1289,7 @@ func TestE2eUserOvr7(t *testing.T) {
 	settings := defaultUserOvrSettings()
 	// three networks enroll, one of them a team
 	settings.Timeout = 8 * time.Minute
+	settings.OwnKeys = true
 	runUserOvr(t, "OVR-7", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana, sam := world.openAlone(ctx, "dana-counted"), world.openAlone(ctx, "sam-counted")

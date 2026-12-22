@@ -301,7 +301,8 @@ func TestE2eUserStart5Thief(t *testing.T) {
 			window, held := config.State().RecoveryWindow(stolen.StatementId)
 			return held && window.ClosedAt != 0, nil
 		})
-		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, thiefId.String()) {
+		// his phone still asks to join, as any phone that signs in does, and has no answer
+		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, shown.approvalId) {
 			t.Errorf("the laptop still lists the vetoed recovery: %v %q", err, listed)
 		}
 

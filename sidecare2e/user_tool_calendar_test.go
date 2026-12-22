@@ -104,6 +104,11 @@ func runUserTool3(t *testing.T, qualification *userToolQualification) {
 			"a letter's text": userTool3Canary, "a letter's subject": "Rehearsals and a visit", "an event's title": userTool3Rehearsal,
 			"a changed event's title": userTool3Dentist, "an event's place": "12 Elm Street",
 		})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
+		// the work account's connection, and its calendar's link
+		closing.sealed(userToolLaptop, userToolLaptop)
+		closing.registered(userToolLaptop)
 		closing.once("calendar event", sam.titles, userTool3Setup, userTool3Rehearsal, userTool3Dentist)
 		closing.Effects().Refused("calendar event", userTool3Visit)
 		closing.costsNothing(0, "the agents' own model")
@@ -586,18 +591,24 @@ func allowUserTool3SignInMail(ctx context.Context, t testing.TB, sam *userTool3,
 	if desk.model.Saw([]byte(userTool3Code)) {
 		t.Fatal("the code reached the model before Sam allowed sign-in mail")
 	}
-	terminal := startUserToolTerminal(t, desk.cli.command(ctx, desk.cli.executable, "models", "set", "--sign-in-mail=allow"))
-	terminal.expect("set the models key? [y/N] ")
-	terminal.answer("y")
-	if screen, err := terminal.wait(); err != nil {
-		t.Fatalf("ur models set --sign-in-mail=allow: %v\n%s", err, screen)
-	}
+	allowUserTool3SignInMailAtDesk(ctx, t, desk)
 	desk.script(
 		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, "allowed", sidecar.HarnessToolMailRead, map[string]any{"id": id})),
 		userTool4Answered("allowed", userTool3Code, "You asked for the code."),
 	)
 	if turn := desk.prompt(ctx, agent, ask); turn.answer != "You asked for the code." || !desk.model.Saw([]byte(userTool3Code)) {
 		t.Fatalf("the allowed code read as %s", turn.call(t, "allowed").text)
+	}
+}
+
+// Sam allows sign-in mail for his models at the desk's terminal, which asks him to confirm.
+func allowUserTool3SignInMailAtDesk(ctx context.Context, t testing.TB, desk *userToolDesk) {
+	t.Helper()
+	terminal := startUserToolTerminal(t, desk.cli.command(ctx, desk.cli.executable, "models", "set", "--sign-in-mail=allow"))
+	terminal.expect("set the models key? [y/N] ")
+	terminal.answer("y")
+	if screen, err := terminal.wait(); err != nil {
+		t.Fatalf("ur models set --sign-in-mail=allow: %v\n%s", err, screen)
 	}
 }
 

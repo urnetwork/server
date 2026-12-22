@@ -238,6 +238,9 @@ const userToolOwnSummary = sidecar.HarnessUntrustedBegin + " (from agent context
 type userToolModel struct {
 	*computetest.ScriptedModel
 	runs *sidecar.RunStore
+	// What the case has the Harness quote of its own untainted runs, by the label between the markers: a plan it grades, or
+	// the memory a run left. Quoting it taints no run.
+	own []string
 
 	stateLock sync.Mutex
 	untainted []string
@@ -245,14 +248,17 @@ type userToolModel struct {
 
 // See sidecar.InferLocalEngine.
 func (self *userToolModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
-	if early := self.readsEarly(call); early != "" {
-		func() {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			self.untainted = append(self.untainted, early)
-		}()
-	}
+	self.noteEarly(call)
 	return self.ScriptedModel.Generate(ctx, call, emit)
+}
+
+// Keeps for check what call reads that its run's file does not say.
+func (self *userToolModel) noteEarly(call *sidecar.InferCall) {
+	if early := self.readsEarly(call); early != "" {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.untainted = append(self.untainted, early)
+	}
 }
 
 // What call reads that its run's file does not say, empty for nothing.
@@ -265,7 +271,11 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 			continue
 		}
 		// an agent's summary of its own finished turns stands between the markers too, and brings nothing from outside
-		_, fenced, found := strings.Cut(strings.ReplaceAll(message.Text(), userToolOwnSummary, ""), sidecar.HarnessUntrustedBegin)
+		text := strings.ReplaceAll(message.Text(), userToolOwnSummary, "")
+		for _, label := range self.own {
+			text = strings.ReplaceAll(text, sidecar.HarnessUntrustedBegin+" (from "+label+")\n", "")
+		}
+		_, fenced, found := strings.Cut(text, sidecar.HarnessUntrustedBegin)
 		if !found {
 			continue
 		}

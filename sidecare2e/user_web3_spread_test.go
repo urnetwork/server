@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/socketsservice"
@@ -47,6 +48,7 @@ func openUserWeb3Blog(t testing.TB, device func(name string, settings *sidecar.S
 	worldSettings := DefaultWorldSettings()
 	worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge, WorldBlockTlsedge}
 	worldSettings.TlsEdgeStream = edge.wrap
+	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	// a device whose clock is wrong learns the time from api's answers, as it does from any server's (QD-757)
 	worldSettings.T3.Sidecar.DateAnswers = true
 	world := NewWorld(t, worldSettings)

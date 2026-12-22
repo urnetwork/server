@@ -37,6 +37,8 @@ type userToolClose struct {
 	deviceNames map[sidecar.Id]string
 	// every signed statement of the person's network, as caseNetwork takes them
 	statements []string
+	// the repo that lists the person's agents stands, which the first of them made
+	agentsListed bool
 	// what each meter must have drawn at least
 	draws map[string]int64
 }
@@ -47,8 +49,8 @@ func openUserToolClose(t *testing.T, caseId string) *userToolClose {
 	return &userToolClose{caseClose: newCaseClose(t, caseId, nil), deviceNames: map[sidecar.Id]string{}, draws: map[string]int64{sidecar.QuotaMeterEvs: 1}}
 }
 
-// Joins the case once its devices and desk stand. mail says that the network receives mail, whose setup signs a policy
-// and the mailbox's repos.
+// Joins the case once its devices and desk stand. mail says that the network receives mail, whose setup makes the
+// mailbox's two repos before the phone joins.
 func (self *userToolClose) begin(world *userToolWorld, mail bool) {
 	self.world = world
 	for index, device := range world.network.Devices() {
@@ -62,6 +64,7 @@ func (self *userToolClose) begin(world *userToolWorld, mail bool) {
 	self.deviceNames[world.phone.app.Core().Identity().SidecarId] = userToolPhone
 	if mail {
 		self.draws[sidecar.QuotaMeterMx] = 1
+		self.signed("repo_create(mailcfg) by "+userToolLaptop, "repo_create(mailbox) by "+userToolLaptop)
 	}
 	self.signed("sidecar_admit by "+userToolLaptop, "repo_create(vault) by "+userToolLaptop)
 	world.desk.printed = func(text string) { self.shows(userToolLaptop, userToolTerminalShown, text) }
@@ -78,6 +81,29 @@ func (self *userToolClose) signed(statements ...string) {
 func (self *userToolClose) admitted(core *sidecar.Sidecar, name string) {
 	self.deviceNames[core.Identity().SidecarId] = name
 	self.signed("sidecar_admit by " + userToolLaptop)
+}
+
+// The person's agents have a list, which device made unless one stood.
+func (self *userToolClose) listed(device string) {
+	if !self.agentsListed {
+		self.agentsListed = true
+		self.signed("repo_create(agents) by " + device)
+	}
+}
+
+// Each of devices registered an agent, which has a repo of its own beside the list.
+func (self *userToolClose) registered(devices ...string) {
+	for _, device := range devices {
+		self.listed(device)
+		self.signed("repo_create(agent) by " + device)
+	}
+}
+
+// Each of devices saved a connection or a calendar's link, which seals its secret in a repo of its own.
+func (self *userToolClose) sealed(devices ...string) {
+	for _, device := range devices {
+		self.signed("repo_create(secret) by " + device)
+	}
 }
 
 // What device showed as what, which must say each of parts.
@@ -222,17 +248,19 @@ func (self *userToolClose) costsNothing(openingNanoUsd int64, work ...string) {
 	}
 }
 
-// Every approval of the case was the person's own: the phone's settings say so, and its history of automatic ones is
-// empty.
+// Every approval of the case was the person's own. The stored switch reads auto until they set it, but nothing is
+// decided for them before they accept what automatic approvals do (DESIGN-COMPUTE 27.10), and the phone's history of
+// automatic approvals is empty.
 func (self *userToolClose) asksThePerson(t testing.TB) {
 	t.Helper()
 	approvals := self.world.phone.app.AutoApprovals()
 	shown, err := approvals.Settings()
 	settings := &sidecar.SafetyApprovalOverview{}
-	if err != nil || json.Unmarshal([]byte(shown), settings) != nil || settings.Preference != "ask" {
+	if err != nil || json.Unmarshal([]byte(shown), settings) != nil || settings.DisclosureVersion == 0 || settings.Acknowledged ||
+		settings.TodayCount == nil || *settings.TodayCount != 0 {
 		t.Errorf("the phone's approval settings read %s: %v", shown, err)
 	}
-	self.shows(userToolPhone, "approval settings", shown, `"ask"`)
+	self.shows(userToolPhone, "approval settings", shown, `"acknowledged":false`, `"today_count":0`)
 	shown, err = approvals.History()
 	history := &sidecar.SafetyHistory{}
 	if err != nil || json.Unmarshal([]byte(shown), history) != nil || !history.Complete || len(history.Items) != 0 {

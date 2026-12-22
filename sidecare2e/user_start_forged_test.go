@@ -72,6 +72,7 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 			writes = append(writes, &caseFileWrite{deviceName: "phone", byteCount: len(content)})
 			closing.Plant(capture, "note after "+after, content)
 			readUserTeam5Version(ctx, t, files(laptop), userTeam5Version{path: path, ack: ack, content: content, signer: phone.Sidecar().Identity().SidecarId})
+			closing.Screens().Showed("laptop", "note after "+after, content)
 		}
 		if _, err := worldKeysAwaitGeneration(ctx, laptop, repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatal(err)
@@ -144,6 +145,10 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 		// api refuses the forged admission itself, and a taken-over api that sequences it is refused by the device
 		if err := closing.Surprises().Expect("api puts an admission nobody signed whole into the log, which each device it is served to raises",
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if err := closing.Surprises().Expect("each device that api serves the second entry refuses its log there, and says so in its own log",
+			sidecartest.CaseSurpriseError, `\[config\]\S+ run refused at [0-9]+: a second A_n at a position this log holds$`, 1, 1000); err != nil {
 			t.Fatal(err)
 		}
 		victims := []*sidecart3.T3Device{laptop, desktop}
