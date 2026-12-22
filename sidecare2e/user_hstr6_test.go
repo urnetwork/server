@@ -50,7 +50,8 @@ const (
 )
 
 // The policy Dana's devices verify: the bench measured the cheap model for the weak harness and the dearer one for the
-// strong harness, and turned no switch either way.
+// strong harness. It gave the weak one the typed tools, since a weak agent edits with bash and ur in an enclave, and
+// turned no other switch either way.
 func userHstr6Policy(policy *sidecar.ComputePolicy) {
 	userBot11Policy(policy)
 	policy.Tags = nil
@@ -59,6 +60,7 @@ func userHstr6Policy(policy *sidecar.ComputePolicy) {
 		switch provider.Id + "-" + row.Model + "-off" {
 		case userHstr6Lean:
 			row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthWeak, true, userHstr6Day
+			row.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: userHstr6Day, TypedTools: sidecar.HarnessSwitchOn}
 		case userHstr6Guided:
 			row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthStrong, true, userHstr6Day
 		}
@@ -188,8 +190,8 @@ func (self *userHstr6Desk) testLean(ctx context.Context, t testing.TB) {
 	loose := userBot12Does(userBot9Call(t, "loose", "bash", map[string]any{"command": userHstr6Loose}))
 	loose.Stall = open
 	self.script(t,
-		userBot11Prompted(agent, userHstr6Prompt, userBot12Does(userBot9Call(t, "load", "tools_load", map[string]any{"names": []string{"edit"}}))),
-		userBot11After(agent, "load", userBot12Does(userHstr6Edit(t, "break", userHstr6Start, userHstr6Open))),
+		userBot11Prompted(agent, userHstr6Prompt, userBot12Does(userBot9Call(t, "look", "read", map[string]any{"path": "sum.go"}))),
+		userBot11After(agent, "look", userBot12Does(userHstr6Edit(t, "break", userHstr6Start, userHstr6Open))),
 		userBot11After(agent, "break", loose),
 		userBot11After(agent, "loose", userBot12Does(userHstr6Edit(t, "mend", userHstr6Open, userHstr6Wrong))),
 		userBot11After(agent, "mend", userBot12Said(userHstr6First)),
@@ -277,13 +279,13 @@ func (self *userHstr6Desk) testGuided(ctx context.Context, t testing.TB) {
 func (self *userHstr6Desk) testGateOn(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.measure(ctx, t, userHstr6Lean, func(row *sidecar.ComputePolicyModel) {
-		row.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: userHstr6Day, ParseGates: sidecar.HarnessSwitchOn}
+		row.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: userHstr6Day, TypedTools: sidecar.HarnessSwitchOn, ParseGates: sidecar.HarnessSwitchOn}
 	})
 	const prompt = "Make the tests pass again."
 	agent := self.open(ctx, t, "dana-lean-gated", userHstr6Lean)
 	self.script(t,
-		agent.told(prompt, userBot12Does(userBot9Call(t, "load", "tools_load", map[string]any{"names": []string{"edit"}}))),
-		userBot11After(agent, "load", userBot12Does(userHstr6Edit(t, "break", userHstr6Start, userHstr6Open))),
+		agent.told(prompt, userBot12Does(userBot9Call(t, "look", "read", map[string]any{"path": "sum.go"}))),
+		userBot11After(agent, "look", userBot12Does(userHstr6Edit(t, "break", userHstr6Start, userHstr6Open))),
 		userBot11After(agent, "break", userBot12Does(userHstr6Edit(t, "right", userHstr6Start, userHstr6Right))),
 		userBot11After(agent, "right", userBot12Said(userHstr6Last)))
 	if err := agent.WaitForIdle(ctx); err != nil {
@@ -324,10 +326,10 @@ func checkUserHstrSigned(ctx context.Context, t testing.TB, desk *userBot11Desk,
 	}
 }
 
-// A long run on Dana's laptop: a plan of two steps over a log longer than the context's budget.
+// A long run on Dana's laptop: an open-ended plan of two steps over a log longer than the context's budget.
 type userHstr6Long struct {
 	*userParAgent
-	sam    *userBot11Desk
+	desk   *userBot11Desk
 	from   int
 	held   *computetest.ScriptedStall
 	lastId string
@@ -338,13 +340,13 @@ func (self *userHstr6Long) step(ctx context.Context, t testing.TB, match *comput
 	t.Helper()
 	match.Model = self.model
 	turn, previous := &computetest.ScriptedTurn{Match: match, ToolCalls: calls, Stall: computetest.NewScriptedStall(0)}, self.held
-	self.sam.script(t, turn)
+	self.desk.script(t, turn)
 	self.lastId, self.held = calls[len(calls)-1].Id, turn.Stall
 	if previous != nil {
 		previous.Release()
 	}
 	self.awaitStall(ctx, t, turn.Stall)
-	for _, call := range slices.Backward(self.sam.calls(self.Run().Id(), self.model)) {
+	for _, call := range slices.Backward(self.desk.calls(self.Run().Id(), self.model)) {
 		// a summary is prepared beside the run
 		if !userBot9Holds(call, "Summarize the conversation above") {
 			return call
@@ -356,14 +358,14 @@ func (self *userHstr6Long) step(ctx context.Context, t testing.TB, match *comput
 
 func userHstr6LongPlan(t testing.TB, id string, states ...sidecar.AgentWorkState) *computetest.ScriptedToolCall {
 	t.Helper()
-	return userBot9Call(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": "Sum up the log", "done": "Both halves are read", "steps": []map[string]any{
+	return userBot9Call(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": "Sum up the log", "done": "Both halves are read", "open_ended": true, "steps": []map[string]any{
 		{"id": "first", "title": "Read the first half", "state": string(states[0])}, {"id": "second", "title": "Read the second half", "state": string(states[1])}}})
 }
 
 // Opens the run, whose first answer plans, and gives what its first step reads.
 func openUserHstr6Long(ctx context.Context, t testing.TB, dana *userBot11Desk, name, prompt string) *userHstr6Long {
 	t.Helper()
-	run := &userHstr6Long{userParAgent: dana.desk.laptop.open(ctx, t, name, userHstr6Lean), sam: dana}
+	run := &userHstr6Long{userParAgent: dana.desk.laptop.open(ctx, t, name, userHstr6Lean), desk: dana}
 	var log strings.Builder
 	for line := range 15_000 {
 		fmt.Fprintf(&log, "%05d a crate came in and was counted\n", line+1)
@@ -388,11 +390,11 @@ func (self *userHstr6Long) page(t testing.TB, index int) *computetest.ScriptedTo
 // Ends the run in words.
 func (self *userHstr6Long) end(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.sam.script(t, userBot11After(self.userParAgent, self.lastId, userBot12Said("Every crate was counted.")))
+	self.desk.script(t, userBot11After(self.userParAgent, self.lastId, userBot12Said("Every crate was counted.")))
 	self.held.Release()
 	self.settled(t, self.from)
-	made := self.sam.calls(self.Run().Id(), self.model)
-	checkUserHstrSigned(ctx, t, self.sam, self.machine, self.userParAgent, map[string]int{self.model: len(made)})
+	made := self.desk.calls(self.Run().Id(), self.model)
+	checkUserHstrSigned(ctx, t, self.desk, self.machine, self.userParAgent, map[string]int{self.model: len(made)})
 	self.finish(t)
 }
 
