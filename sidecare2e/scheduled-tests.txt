@@ -885,6 +885,7 @@ user stack hosted sidecare2e TestE2eUserMail1Phone tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail2Category tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail3Rotation tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail4Agent tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail4DailyQuota tags=sidecar_testhooks
 user stack store sidecare2e TestE2eUserMail1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail2 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail3 tags=sidecar_native_s5
