@@ -281,6 +281,9 @@ func userFile6Link(t testing.TB, nodes []*sidecar.SessionReadNode, repoId sideca
 func checkUserFile6Record(ctx context.Context, t testing.TB, reach *userFileReach, acme *userFile6Team, agent sidecar.HarnessAgent, hr *userFileRepo) {
 	t.Helper()
 	recordId := createUserDayTeamRepo(ctx, t, acme.WorldTeam, acme.owner, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+	if _, err := acme.Grant(ctx, acme.owner, recordId, acme.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+		t.Fatalf("give the team's owner an ingester on its record: %v", err)
+	}
 	project := createUserDayTeamRepo(ctx, t, acme.WorldTeam, acme.owner, protocol.RepoKind_REPO_KIND_GENERAL).RepoId()
 	acme.letIn(ctx, t, project, acme.dana, true, reach.desk.core)
 	ownerRecord, _ := userDayTeamRecord(ctx, t, acme.owner)
