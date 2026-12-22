@@ -153,9 +153,10 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatalf("%d renewals for two logins, with %d tokens spent twice", count, len(issuer.Oauth().RepeatedPresentations()))
 		}
 
-		// Ending the laptop's login leaves the phone's.
-		if err := apps[0].Plans().Disconnect(sidecar.PlanIdChatGpt); err != nil {
-			t.Fatalf("end the laptop's login: %v", err)
+		// Ending the laptop's login, at its terminal, leaves the phone's.
+		if shown, err := laptopTerminal.planConverse(t, ctx, []userPlanStep{{prompt: "Disconnect chatgpt on all your devices?", answer: "y"}},
+			"plan", "disconnect", "chatgpt"); err != nil || !strings.Contains(shown, "Disconnected chatgpt.") {
+			t.Fatalf("ur plan disconnect chatgpt: %v\n%s", err, shown)
 		}
 		grants := issuer.Oauth().Grants()
 		if len(grants) != 2 || !grants[0].Ended || grants[0].EndReason != computetest.FakeOauthGrantRevoked || grants[1].Ended {
@@ -165,6 +166,13 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatal("the laptop used a login it ended")
 		}
 		answer("after the laptop's login ended", phone)
+		// The phone's ends in its app.
+		if err := apps[1].Plans().Disconnect(sidecar.PlanIdChatGpt); err != nil {
+			t.Fatalf("end the phone's login: %v", err)
+		}
+		if grants := issuer.Oauth().Grants(); len(grants) != 2 || !grants[1].Ended || grants[1].EndReason != computetest.FakeOauthGrantRevoked {
+			t.Fatalf("the company's logins after the phone's ended: %+v", grants)
+		}
 		if plans.authorizeCount.Load() != 0 || len(plans.provider.Calls()) != 0 {
 			t.Fatal("a plan's call reached the broker")
 		}

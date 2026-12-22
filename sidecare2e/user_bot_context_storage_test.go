@@ -138,6 +138,7 @@ func userBot4ShareOmitted(ctx context.Context, t testing.TB, record *sidecar.Sid
 // the run still answers and other writes land. She erases that run. A hosted store counts erased bytes until it compacts
 // (owner decision 247), so what was held back leaves once her storage grows.
 func TestE2eUserBot4Storage(t *testing.T) {
+	reportUserCase(t, "BOT-4", "hosted")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBot4WindowModel(t, true, userBot4ShareWindow)

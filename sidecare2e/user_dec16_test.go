@@ -525,6 +525,10 @@ func (self *userDec16) restart(ctx context.Context, t testing.TB) {
 	desk.model.check(t)
 	desk.app.Close()
 	desk.daemon.Close()
+	// as ur daemon stops its networks: each run's session is given back while the store still answers
+	if err := desk.core.CloseAndWait(ctx); err != nil {
+		t.Fatalf("stop the laptop: %v", err)
+	}
 	if err := laptop.Restart(ctx); err != nil {
 		t.Fatalf("restart the laptop: %v", err)
 	}
