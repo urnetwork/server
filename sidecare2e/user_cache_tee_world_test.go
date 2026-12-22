@@ -223,7 +223,7 @@ func (self *cacheTeeWorld) enroll(ctx context.Context) {
 		self.wire = &cacheTeeWire{next: broker.Transport, service: self.chutes, capture: self.serviceLog}
 		broker.Transport = self.wire
 		args.BrokerHttp = &broker
-		args.Tee.Clock, args.Tee.Front = self.clock, self.args.path
+		args.Clock, args.Tee.Front = self.clock, self.args.path
 		args.Tee.Ahead = func(fetch func()) {
 			go func() {
 				fetch()

@@ -49,7 +49,12 @@ type teeComputeWorldSettings struct {
 	// Edit the model's row in the policy before it is signed, and in the catalog; nil leaves each as the world makes it.
 	PolicyModel  func(row *sidecar.ComputePolicyModel)
 	CatalogModel func(row *protocol.InferCatalogModel)
-	Timeout      time.Duration
+	// The clock the providers, the policy, the broker and the callers' paths read; nil takes one of the world's own,
+	// which the callers' TEE paths don't read.
+	Clock *directFixtureClock
+	// The case's own changes to the direct half, each made after the TEE world's. The catalog's models stay the world's.
+	Direct  *directComputeExtension
+	Timeout time.Duration
 }
 
 func defaultTeeComputeWorldSettings() *teeComputeWorldSettings {
@@ -91,7 +96,10 @@ type teeComputeWorld struct {
 // Starts the stand-ins, then the direct world with them.
 func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, settings *teeComputeWorldSettings) *teeComputeWorld {
 	t.Helper()
-	clock := &directFixtureClock{}
+	clock := settings.Clock
+	if clock == nil {
+		clock = &directFixtureClock{}
+	}
 	world := &teeComputeWorld{ledgerWorld: ledger, teeSettings: settings}
 	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
 	if err != nil {
@@ -143,28 +151,34 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}); err != nil {
 		t.Fatal(err)
 	}
-	world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledger, clock, &directComputeExtension{
-		settings: world.configureBroker,
-		policy: func(policy *sidecar.ComputePolicy) {
-			world.evidence.ApplyPolicy(policy)
-			world.evidence.ApplyGpuPolicy(policy)
-			chutes.ApplyPolicy(policy)
-			second.ApplyPolicy(policy)
-			if settings.PolicyModel != nil {
-				settings.PolicyModel(policy.Provider(chutes.Slug()).Models[0])
-			}
-		},
-		models: func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
-			// the direct provider's hosts are known only now, before the first broker that reaches providers starts
-			world.net = computetest.NewFakeEvidenceNet(world.evidence, direct.provider, first, other)
-			return world.openProvider(ctx, direct)
-		},
-		deps: world.addBrokerDeps,
-		caller: func(args *sidecar.EnrolledDirectInferTestArgs) {
-			args.BrokerHttp = world.front.HttpClient()
-			args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
-		},
-	})
+	extension := &directComputeExtension{}
+	if settings.Direct != nil {
+		*extension = *settings.Direct
+	}
+	extension.settings = teeWorldInTurn(world.configureBroker, extension.settings)
+	extension.policy = teeWorldInTurn(func(policy *sidecar.ComputePolicy) {
+		world.evidence.ApplyPolicy(policy)
+		world.evidence.ApplyGpuPolicy(policy)
+		chutes.ApplyPolicy(policy)
+		second.ApplyPolicy(policy)
+		if settings.PolicyModel != nil {
+			settings.PolicyModel(policy.Provider(chutes.Slug()).Models[0])
+		}
+	}, extension.policy)
+	extension.models = func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
+		// the direct provider's hosts are known only now, before the first broker that reaches providers starts
+		world.net = computetest.NewFakeEvidenceNet(world.evidence, direct.provider, first, other)
+		return world.openProvider(ctx, direct)
+	}
+	extension.deps = teeWorldInTurn(world.addBrokerDeps, extension.deps)
+	extension.caller = teeWorldInTurn(func(args *sidecar.EnrolledDirectInferTestArgs) {
+		args.BrokerHttp = world.front.HttpClient()
+		args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
+		if settings.Clock != nil {
+			args.Clock, args.Tee.Clock = clock, clock
+		}
+	}, extension.caller)
+	world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledger, clock, extension)
 	origin, err := url.Parse(ledger.origin)
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +193,16 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}
 	ledger.closes = append(ledger.closes, world.front.Close)
 	return world
+}
+
+// Calls first, then second where there is one.
+func teeWorldInTurn[T any](first func(T), second func(T)) func(T) {
+	return func(value T) {
+		first(value)
+		if second != nil {
+			second(value)
+		}
+	}
 }
 
 // The lb in front of the compute block, for a request that reached the front from the world's one client address.
