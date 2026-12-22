@@ -97,13 +97,13 @@ func TestE2eUserEnc3(t *testing.T) {
 		// gets no shell: she is asked, and says no.
 		const book, booked = "Put the tailor's fitting in my calendar under a shorter name.", "The fitting is in your calendar."
 		secretary := phone.launch(ctx, t, "secretary")
-		think(
+		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: book}, parDeskCall(t, "week", sidecar.CalendarToolList, week)),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "week"}, parDeskCall(t, "event", sidecar.CalendarToolAdd, map[string]any{"calendar": userTool3Label,
 				"events": []any{map[string]any{"title": visit, "start": calendar.days.text(1, 10, 0), "end": calendar.days.text(1, 11, 0)}}})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "event"}, parDeskCall(t, "shell", "bash", map[string]any{"command": "echo peek-at-the-shell"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "shell"}, booked),
-		)
+		)...)
 		turn := phone.ask(ctx, t, secretary, book)
 		if read := turn.call(t, "week"); read.failed || !strings.Contains(read.text, "hyssop canary") || !private(secretary) || !phone.run(t, secretary).Tainted() {
 			t.Fatalf("the enclave's agent read %s, private %t", read.text, private(secretary))
@@ -137,13 +137,13 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		const build, built = "Install parsecheck, and see what my week holds.", "It is installed. I may not read your calendar."
 		builder := phone.launch(ctx, t, "builder")
-		think(
+		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: build}, parDeskCall(t, "install", "bash", map[string]any{
 				"command": fmt.Sprintf("apt-get install -y %s; id -u; ln -s %q planted; UR_RUN_ID=%s env", userEncPackage, kept, phone.run(t, secretary).Id())})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "install"}, parDeskCall(t, "planted", "read", map[string]any{"path": "planted"})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "planted"}, parDeskCall(t, "peek", sidecar.CalendarToolList, week)),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
-		)
+		)...)
 		turn = phone.ask(ctx, t, builder, build)
 		installed := readUserEncShell(t, turn, "install")
 		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n0\n") {
@@ -160,11 +160,11 @@ func TestE2eUserEnc3(t *testing.T) {
 		// One that needs both asks, and goes on once she agrees.
 		const both, wrote = "Read my week, then write the fitting's hour to a file there.", "Written."
 		mixer := phone.launch(ctx, t, "mixer")
-		think(
+		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: both}, parDeskCall(t, "again", sidecar.CalendarToolList, week)),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "again"}, parDeskCall(t, "hour", "bash", map[string]any{"command": "echo ten-of-the-clock >hour; cat hour"})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hour"}, wrote),
-		)
+		)...)
 		turn = phone.ask(ctx, t, mixer, both)
 		if ran("ten-of-the-clock") != 0 {
 			t.Error("the private run's command did not wait")
