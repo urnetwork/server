@@ -92,22 +92,24 @@ function read(page) {
 const textOf = (node) => node.kids.map((kid) => typeof kid === "string" ? kid : textOf(kid)).join("");
 const shell = (page) => all(page, ({ attrs }) => attrs["data-cli-shell"] !== undefined)[0];
 
-const visitWithNode = async () => {
-  const get = (path, locale) => new Promise((resolve, reject) => {
-    const sent = http.request({ hostname, port, path, headers: { Host: "ur.io", "Accept-Language": locale ?? "en" } }, (answer) => {
-      const parts = [];
-      answer.on("data", (part) => parts.push(part));
-      answer.on("end", () => resolve({ status: answer.statusCode, path, page: parsed(Buffer.concat(parts).toString("utf8")) }));
-      answer.on("error", reject);
-    });
-    sent.on("error", reject);
-    sent.end();
+// one request to ur.io's Nginx, as the lb passes it on
+const fetched = (path, headers) => new Promise((resolve, reject) => {
+  const sent = http.request({ hostname, port, path, headers: { ...headers, host: "ur.io", "accept-encoding": "identity" } }, (answer) => {
+    const parts = [];
+    answer.on("data", (part) => parts.push(part));
+    answer.on("end", () => resolve({ status: answer.statusCode, headers: answer.headers, body: Buffer.concat(parts) }));
+    answer.on("error", reject);
   });
+  sent.on("error", reject);
+  sent.end();
+});
+
+const visitWithNode = async () => {
   const open = async (path, locale) => {
-    const { status, page } = await get(path, locale);
-    const seen = { status, path, ...read(page) };
+    const { status, body } = await fetched(path, { "accept-language": locale ?? "en" });
+    const seen = { status, path, ...read(parsed(body.toString("utf8"))) };
     // what the box's button copies
-    if (seen.install) seen.install.copied = shell(page).attrs["data-commands"];
+    if (seen.install) seen.install.copied = shell(parsed(body.toString("utf8"))).attrs["data-commands"];
     return seen;
   };
   return { open, follow: open, close: async () => {} };
@@ -115,18 +117,22 @@ const visitWithNode = async () => {
 
 const visitWithBrowser = async () => {
   const { chromium } = await import(playwright);
-  const origin = "http://ur.io";
+  const origin = "https://ur.io";
   const browser = await chromium.launch({
     executablePath, headless: true, chromiumSandbox: process.env.SIDECAR_CHROMIUM_NO_SANDBOX !== "1",
-    // ur.io is an https site, and so may use the clipboard
-    args: ["--disable-background-networking", "--disable-quic", `--unsafely-treat-insecure-origin-as-secure=${origin}`,
-      `--host-resolver-rules=MAP ur.io:80 ${address}, MAP * ~NOTFOUND, EXCLUDE ${hostname}`],
+    args: ["--disable-background-networking", "--disable-quic", "--host-resolver-rules=MAP * ~NOTFOUND"],
   });
   const within = async (path, locale, act) => {
     const context = await browser.newContext({ locale: locale ?? "en-US", serviceWorkers: "block" });
     try {
       await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
-      await context.route("**/*", (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      // The page is ur.io's over https, as the clipboard asks: the visitor stands where the lb ends the TLS.
+      await context.route("**/*", async (route) => {
+        const { origin: site, pathname, search } = new URL(route.request().url());
+        if (site !== origin) return route.abort();
+        const { status, headers: { "transfer-encoding": _, connection: __, ...headers }, body } = await fetched(pathname + search, route.request().headers());
+        return route.fulfill({ status, headers, body });
+      });
       const page = await context.newPage();
       const answer = await page.goto(origin + path, { waitUntil: "load" });
       return await act(page, answer);
