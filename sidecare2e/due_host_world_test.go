@@ -464,6 +464,8 @@ type dueHostEndpoint struct {
 	asleep bool
 	conns  map[net.Conn]bool
 	served *sidecar.SshDeviceEndpoint
+	// Closed by the one dial a test asked to have refused.
+	refused chan struct{}
 }
 
 // One accepted connection and the device at its other end.
@@ -506,18 +508,31 @@ func (self *dueHostLinks) join(t testing.TB, core *sidecar.Sidecar) {
 	t.Cleanup(remove)
 }
 
-// A sleeping device drops its connections and takes no new one.
-func (self *dueHostLinks) sleep(device sidecar.Id, asleep bool) {
+// A sleeping device drops its connections and takes no new one. The answer is
+// how many it dropped.
+func (self *dueHostLinks) sleep(device sidecar.Id, asleep bool) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	endpoint := self.endpoints[device]
 	endpoint.asleep = asleep
-	if asleep {
-		for conn := range endpoint.conns {
-			conn.Close()
-			delete(endpoint.conns, conn)
-		}
+	if !asleep {
+		return 0
 	}
+	dropped := len(endpoint.conns)
+	for conn := range endpoint.conns {
+		conn.Close()
+		delete(endpoint.conns, conn)
+	}
+	return dropped
+}
+
+// Refuse the next dial to device, and close the returned channel once it was.
+func (self *dueHostLinks) refuse(device sidecar.Id) <-chan struct{} {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	refused := make(chan struct{})
+	self.endpoints[device].refused = refused
+	return refused
 }
 
 // The receiving device takes the caller from the connection it was handed.
@@ -535,6 +550,11 @@ func (self *dueHostLinks) endpoint(device sidecar.Id) (*dueHostEndpoint, error) 
 	defer self.stateLock.Unlock()
 	endpoint := self.endpoints[device]
 	if endpoint == nil || endpoint.asleep {
+		return nil, errDueHostUnreachable
+	}
+	if endpoint.refused != nil {
+		close(endpoint.refused)
+		endpoint.refused = nil
 		return nil, errDueHostUnreachable
 	}
 	if endpoint.served == nil {

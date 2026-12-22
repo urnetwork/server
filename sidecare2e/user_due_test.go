@@ -67,6 +67,21 @@ func (self *dueCapacityQualification) report(t *testing.T) {
 		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
 }
 
+// In a chaos run, break every connection to host once, and count the fault. The
+// person opens what she had open there again.
+func (self *dueCapacityQualification) dropLinks(t testing.TB, world *dueHostWorld, host *dueHostDevice, reopen func()) {
+	t.Helper()
+	if !self.chaos {
+		return
+	}
+	if world.links.sleep(host.id(), true) == 0 {
+		t.Fatalf("there was no connection to the %s to break", host.name)
+	}
+	world.links.sleep(host.id(), false)
+	self.faults++
+	reopen()
+}
+
 // One step of a scripted plan the test changes as the run goes on.
 type dueCapacityStep struct {
 	Id       string   `json:"id"`
@@ -324,7 +339,10 @@ func TestE2eUserDue16(t *testing.T) {
 		plan.state("doing", "session")
 		formReport := add(report(130))
 		quarter := add(carryOn(150))
-		sessionOverrun := add(carryOn(222))
+		// The phone loses its link while the agent is at work, and she opens it again.
+		sessionOverrun := add(&dueCapacityTurn{minute: 222, name: "read", args: `{"path":"base.json"}`, during: func() {
+			qualification.dropLinks(t, world, laptop, func() { phone.attach(ctx, t, laptop, agent) })
+		}})
 		half := add(carryOn(300))
 		plan.cut("account", accountWhy)
 		add(report(300), write(310, "session"))
@@ -795,6 +813,20 @@ func TestE2eUserDue17(t *testing.T) {
 			}
 		}
 
+		if qualification.chaos {
+			// One read of the desktop fails, and the next one is back.
+			select {
+			case <-world.links.refuse(desktop.id()):
+				qualification.faults++
+			case <-ctx.Done():
+				t.Fatalf("no link to the desktop was tried again: %v", ctx.Err())
+			}
+			failed := world.clock.Now()
+			app.awaitHosts(ctx, t, run, "the desktop again after a failed read", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+				return asSet(host, sample) && sample.At.After(failed)
+			}, all...)
+		}
+
 		// Step 3: each daemon kept its host's sample at its run's start and,
 		// though it was read every five seconds since, not again before five
 		// minutes have passed.
@@ -1115,9 +1147,12 @@ func TestE2eUserDue18(t *testing.T) {
 		measuredWait.await(ctx, t, "the wait for its first commands")
 		measuredWait.release()
 
+		// The laptop loses its link to build1, whose agent works on regardless.
+		tight.await(ctx, t, "the link and four shards")
+		qualification.dropLinks(t, world, build1, func() { app.manage(t, build1) })
+
 		// Also: each kind counts by its measured peak. With 44 GiB of room the
 		// 40 GiB link waits for memory, and the shards behind it go first.
-		tight.await(ctx, t, "the link and four shards")
 		build1.host.set(func(sample *sidecar.HarnessHostSample) { sample.Available = 70 * gib })
 		world.sample(ctx, t, build1)
 		tight.release()
