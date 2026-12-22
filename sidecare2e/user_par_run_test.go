@@ -228,6 +228,8 @@ func (self *parStack) turnReviewOff(ctx context.Context, t testing.TB) {
 // The same choice for one program, whose runs follow the program's own.
 func (self *parStack) turnProgramReviewOff(ctx context.Context, t testing.TB, programId string) {
 	t.Helper()
+	// a program whose newest version is still to be published takes no other
+	userBot4Flush(ctx, t, self.laptopRecord)
 	self.answerTerminal(ctx, t, "Turn off independent review for program", "harness", "reviewer", "none", "--program="+programId)
 	userBot4Flush(ctx, t, self.laptopRecord)
 }
