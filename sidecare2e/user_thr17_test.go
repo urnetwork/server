@@ -12,7 +12,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1045,26 +1044,12 @@ type thr17Attached struct {
 	label string
 }
 
-// Runs one of the harness's hooks as it does.
-func (self *thr17Attached) event(ctx context.Context, t testing.TB, session, model, event string, fields map[string]any) {
-	t.Helper()
-	payload := map[string]any{"session_id": session, "cwd": self.project, "hook_event_name": event, "permission_mode": "default", "transcript_path": self.transcriptPath(session)}
+// What the harness sends with each event of a session on a model: Claude Code names the model at the session's start alone.
+func (self *thr17Attached) fields(event string, model thr17Style, fields map[string]any) map[string]any {
 	if self.name != userRecordHarnessName || event == "SessionStart" {
-		payload["model"] = model
+		fields["model"] = string(model)
 	}
-	for name, value := range fields {
-		payload[name] = value
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := self.cli.command(ctx, self.cli.executable, "hook", self.name, "--instance", self.cli.instance)
-	var complaint bytes.Buffer
-	command.Dir, command.Stdin, command.Stderr = self.project, bytes.NewReader(data), &complaint
-	if err := command.Run(); err != nil || complaint.Len() != 0 {
-		t.Fatalf("%s's %s hook: %v\n%s", self.label, event, err, complaint.String())
-	}
+	return fields
 }
 
 // Writes the session's last words where the harness keeps them.
@@ -1081,24 +1066,6 @@ func (self *thr17Attached) says(t testing.TB, session, text string) {
 	}
 	if err := os.WriteFile(self.transcriptPath(session), append(line, '\n'), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Files threads through the harness's own relay.
-func (self *thr17Attached) file(ctx context.Context, t testing.TB, threads []map[string]any) {
-	t.Helper()
-	command := self.cli.command(ctx, self.cli.executable, "mcp", "--harness", self.name, "--agent", "rehearsal", "--instance", self.cli.instance)
-	command.Dir = self.project
-	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "thr17-" + self.name, Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcpclient.CommandTransport{Command: command}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-	if err != nil {
-		t.Fatalf("open %s's relay: %v", self.label, err)
-	}
-	defer session.Close()
-	reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.HarnessToolThreadFile, Arguments: map[string]any{"threads": threads}})
-	if err != nil || reply.IsError {
-		raw, _ := json.Marshal(reply)
-		t.Fatalf("%s's thread_file: %v\n%s", self.label, err, raw)
 	}
 }
 
@@ -1136,6 +1103,7 @@ func TestE2eUserThr17Attached(t *testing.T) {
 			userHumanPrompt{prompt: "write these changes", answer: "y"}); err != nil {
 			t.Fatalf("ur install codex: %v\n%s", err, shown)
 		}
+		codex := thrFolderInstalled(t, fixture, inst1Codex, filepath.Join(fixture.cli.home, ".codex", "hooks.json"))
 		bench := &thr17Bench{t: t, pulls: pulls}
 		addresses := []string{}
 		for address := range pulls {
@@ -1156,22 +1124,24 @@ func TestE2eUserThr17Attached(t *testing.T) {
 		}
 
 		sessions := []*thr17Session{}
-		for _, harness := range []*thr17Attached{{name: userRecordHarnessName, label: "Claude Code"}, {name: inst1Codex, label: "Codex"}} {
+		for _, harness := range []*thr17Attached{{userRecordHarness: fixture, name: userRecordHarnessName, label: "Claude Code"}, {userRecordHarness: codex, name: inst1Codex, label: "Codex"}} {
 			for _, style := range []thr17Style{thr17Files, thr17Leaves} {
 				for _, scenario := range harnessbench.ThreadScenarios() {
 					session := &thr17Session{harness: harness, style: style, scenario: scenario, id: fmt.Sprintf("thr-17-%d", len(sessions)), folder: filepath.Join(root, fmt.Sprintf("session-%d", len(sessions)))}
 					sessions = append(sessions, session)
 					project := filepath.Join(session.folder, thr17Shop)
 					repository := newThrWorkRepo(t, project, map[string]string{"README.md": "The shop.\n"})
-					copied := *fixture
-					copied.project = project
-					harness.userRecordHarness = &copied
+					open := openThrFolderSession(ctx, t, harness.userRecordHarness, session.id, project)
+					report := func(event string, fields map[string]any) {
+						t.Helper()
+						open.hook(ctx, t, event, harness.fields(event, style, fields))
+					}
 					session.left = style.leaves(scenario, project, addresses)
 					left := session.left
 					if harness.name == userRecordHarnessName {
-						harness.event(ctx, t, session.id, string(style), "SessionStart", map[string]any{"source": "startup"})
+						report("SessionStart", map[string]any{"source": "startup"})
 					}
-					harness.event(ctx, t, session.id, string(style), "UserPromptSubmit", map[string]any{"prompt": left.prompt})
+					report("UserPromptSubmit", map[string]any{"prompt": left.prompt})
 					for _, name := range thr17AskFiles[:left.wrote] {
 						// beside the repository, which holds the branch alone
 						thrWorkWrite(t, session.folder, map[string]string{name: "As asked.\n"})
@@ -1181,18 +1151,23 @@ func TestE2eUserThr17Attached(t *testing.T) {
 					}
 					session.want = len(left.files)
 					if left.files != nil {
-						harness.file(ctx, t, left.files)
+						reply, err := open.relay.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.HarnessToolThreadFile, Arguments: map[string]any{"threads": left.files}})
+						if err != nil || reply.IsError {
+							raw, _ := json.Marshal(reply)
+							t.Fatalf("%s's thread_file: %v\n%s", harness.label, err, raw)
+						}
 					} else if scenario != harnessbench.ThreadSeveralAsks && style == thr17Leaves {
 						session.want = 1
 					}
 					harness.says(t, session.id, left.last)
 					session.runId = harness.run(ctx, t, session.id).RunId
-					harness.event(ctx, t, session.id, string(style), "Stop", map[string]any{"stop_hook_active": false})
-					harness.event(ctx, t, session.id, string(style), "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
+					report("Stop", map[string]any{"stop_hook_active": false})
+					report("SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 					awaitPassiveVaultT3(t, ctx, fmt.Sprintf("what %s left of %q in %s", style, scenario, harness.label), func(ctx context.Context) (bool, error) {
 						held, err := threads(ctx)
 						return len(held[session.id]) == session.want, err
 					})
+					open.close(t)
 				}
 			}
 		}
