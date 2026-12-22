@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -392,9 +393,11 @@ func TestE2eUserTier30(t *testing.T) {
 		world.requireNotices(ctx, "30 days before", map[string]time.Time{samMail: samDate})
 		world.moveTo(samDate.Add(-29 * day))
 		world.requireNotices(ctx, "29 days before", nil)
-		if status := terminal.terminal("compute", "status"); strings.Count(status, "Credits expire "+samDate.Format("Jan 2, 2006")+"\n") != 1 {
+		status, expires := terminal.terminal("compute", "status"), "Credits expire "+samDate.Format("Jan 2, 2006")+"\n"
+		if strings.Count(status, expires) != 1 {
 			t.Fatalf("ur compute status does not say when Sam's credits expire:\n%s", status)
 		}
+		world.showed("Sam's laptop", "ur compute status", status, expires)
 		world.moveTo(samDate.Add(-7 * day))
 		world.requireNotices(ctx, "7 days before Sam's date", map[string]time.Time{samMail: samDate, acme.Owner.Email: acmeDate, fin.Email: acmeDate})
 
@@ -564,7 +567,40 @@ func TestE2eUserTier30(t *testing.T) {
 		if printed, err := terminal.push(world.path(tierReserveRefused, "films"), world.content(tierReserveRefused, 200_000)); err == nil || !strings.Contains(printed, "(QUOTA_PAYMENT)") {
 			t.Fatalf("Sam's store still takes uploads (%v):\n%s", err, printed)
 		}
-		world.download(terminal, "download", map[string][]byte{filmPath: film})
+		world.download("Sam's laptop", terminal, "download", map[string][]byte{filmPath: film})
+		closing.Screens().Reads("Sam's phone", "the balance", func(context.Context) (string, error) { return phone.app.Compute().Balance() })
+		closing.Screens().Says("Sam's phone", "the balance", fmt.Sprintf(`"state":%q`, sidecar.ComputeAccountStateSuspended), `"storage_delete_time":`)
+		// what each network's devices wrote of their own config
+		ownConfig := map[string]int64{sidecar.QuotaMeterEvs: 1}
+		closing.expect(
+			&caseNetwork{
+				network: sam.T3Network, client: laptop.Follower().Client(),
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Sam's laptop": laptop.Sidecar(), "Sam's phone": phone.app.Core()}),
+				draws:       map[string]int64{sidecar.QuotaMeterEvs: int64(len(film))},
+				statements:  []string{"sidecar_admit by Sam's laptop", "repo_create by Sam's laptop", "repo_grant by Sam's laptop"},
+			},
+			&caseNetwork{
+				network: dana.T3Network, client: dana.Owner().Follower().Client(), draws: ownConfig,
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Dana's laptop": dana.Owner().Sidecar()}),
+				unwritten:   "Dana's one device buys a plan, which no signed log records",
+			},
+			&caseNetwork{
+				network: lee.T3Network, client: lee.Owner().Follower().Client(), draws: ownConfig,
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Lee's laptop": lee.Owner().Sidecar()}),
+				unwritten:   "Lee's one device buys a plan, which no signed log records",
+			},
+			&caseNetwork{
+				network: acme.T3Network, client: ana.Follower().Client(), draws: ownConfig,
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{
+					"Ana's laptop": ana.Sidecar(), "Fin's laptop": finLaptop.Sidecar(), "Ben's laptop": benLaptop.Sidecar(),
+				}),
+				statements: []string{
+					"repo_create(directory) by Ana's laptop",
+					"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+					"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				},
+			},
+		)
 		closing.finish(ctx, t)
 		qualification.completed = true
 	})

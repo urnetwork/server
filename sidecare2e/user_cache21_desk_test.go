@@ -240,6 +240,30 @@ func (self *cache21DeskTurn) answer(agent sidecar.HarnessAgent) string {
 	return text
 }
 
+// The run as Dana's other device reads it from the signed record: count calls to a direct seller, each verified and
+// rebuilt to the request it was made with.
+func (self *cache21Desk) recordedRun(ctx context.Context, runId sidecar.Id, count int) *sidecar.SessionRunView {
+	self.t.Helper()
+	userBot4Flush(ctx, self.t, self.record)
+	run, err := self.witness.SessionReader().Open(ctx, self.vaultId, runId)
+	if err != nil || len(run.Calls) != count {
+		self.t.Fatalf("the signed run holds other than its %d calls: %v", count, err)
+	}
+	for i, call := range run.Calls {
+		if call.Body == nil || call.Body.GetRoute() != sidecar.RecordModelCallRouteDirect || call.WriterSidecarId != self.device.Sidecar().Identity().SidecarId {
+			self.t.Fatalf("recorded call %d is not the device's own to a direct seller", i+1)
+		}
+		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: call})
+		if err != nil {
+			self.t.Fatalf("rebuild call %d: %v", i+1, err)
+		}
+		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil || !bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
+			self.t.Fatalf("call %d rebuilt as %s, exact %t: %s", i+1, rebuilt.Check, rebuilt.Exact, rebuilt.Why)
+		}
+	}
+	return run
+}
+
 // The whole item of a tool result as the run's signed record holds it on the other device, its parts put back.
 func (self *cache21Desk) recordedResult(run *sidecar.SessionRunView, toolCallId string) string {
 	self.t.Helper()
@@ -299,10 +323,9 @@ func newCache21DeskClose(t *testing.T, caseName, money string) *caseClose {
 }
 
 const (
-	cache21DeskLaptop       = "laptop"
-	cache21DeskView         = "the app's view of the runs"
-	cache21DeskSellerMoney  = "the case holds the app's charges, the seller's prices and the ledger to the nano-USD (checkCharges)"
-	cache21DeskNothingMoney = "the model runs on Dana's own machine and the world has no compute broker, so nothing is charged"
+	cache21DeskLaptop      = "laptop"
+	cache21DeskView        = "the app's view of the runs"
+	cache21DeskSellerMoney = "the case holds the app's charges, the seller's prices and the ledger to the nano-USD (checkCharges)"
 )
 
 // One scheduled leg of a CACHE case (INTEGRATION.md 10.9): under chaos the hosted EVS block stops once, at the

@@ -232,7 +232,6 @@ func TestE2eUserTier9(t *testing.T) {
 
 		// Her agents spend the rest, the last of it in a real model call.
 		direct := home.direct
-		direct.ledger.allowNetwork(home.networkId)
 		if err := home.caller.acknowledge(ctx); err != nil {
 			t.Fatal(err)
 		}

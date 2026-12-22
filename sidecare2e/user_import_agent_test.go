@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -273,7 +275,8 @@ func TestE2eUserImp10(t *testing.T) {
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+
-		"so a push to the import's own branch is held too and step 3 cannot pass; and the shipped enclave daemon applies no network settings but none "+
+		"so a push to the import's own branch is held too, and the container's git worker (sidecar/git_container_linux.go) is in the image's build alone, "+
+		"so step 3 cannot run; and the shipped enclave daemon applies no network settings but none "+
 		"(cli/cmd_enclave_daemon.go), so this test applied the import's for it, without which every read of a file is refused")
 }
 
@@ -337,7 +340,7 @@ func TestE2eUserImp7(t *testing.T) {
 		if os.Getuid() == 0 {
 			prompt = "# "
 		}
-		ended := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
+		ended := world.desk.cli.converseSized(ctx, &pty.Winsize{Rows: 40, Cols: 100}, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
 			{until: prompt, reply: "echo tansy-$((40+2)) >tansy; cat tansy"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", computetest.FakePackStack)
 		if ended.err != nil || !strings.Contains(ended.output, "tansy-42") {
 			t.Fatalf("ur enclave ssh %s: %v, relayed %s\n%s", computetest.FakePackStack, ended.err, relay.told(), ended.output)
