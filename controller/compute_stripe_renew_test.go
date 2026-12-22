@@ -50,13 +50,15 @@ type testComputeRenewFake struct {
 	// whole subscriptions where a test sets one: what a retrieve and a search answer
 	staleSubscriptions  []any
 	subscriptionObjects map[string]map[string]any
-	updates             map[string][]url.Values
-	cancelled           []string
-	cancelForms         []url.Values
-	detached            []string
-	invoiceIntent       map[string]string
-	refunds             []url.Values
-	server              *httptest.Server
+	// run once, before the next retrieve answers with the subscription as it was: a change on Stripe meanwhile
+	duringRetrieve func()
+	updates        map[string][]url.Values
+	cancelled      []string
+	cancelForms    []url.Values
+	detached       []string
+	invoiceIntent  map[string]string
+	refunds        []url.Values
+	server         *httptest.Server
 }
 
 func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
@@ -180,6 +182,12 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
 		if object, ok := fake.subscriptionObjects[r.PathValue("subscriptionId")]; ok {
+			if during := fake.duringRetrieve; during != nil {
+				fake.duringRetrieve = nil
+				fake.stateLock.Unlock()
+				during()
+				fake.stateLock.Lock()
+			}
 			writeJson(w, http.StatusOK, object)
 			return
 		}
@@ -625,6 +633,25 @@ func TestComputeTierUpdateRecordsWhetherItRenews(t *testing.T) {
 			if err != nil || tier == nil || tier.State != step.want || !tier.PeriodEnd.Equal(periodEnd) {
 				tb.Fatalf("%s: the tier %+v, %v, want %s", step.name, tier, err, step.want)
 			}
+		}
+		// one update reads the subscription, which is cancelled and recorded as ending before that update records it
+		fake.stateLock.Lock()
+		fake.subscriptionObjects[subscriptionId] = subscription("active", false, 0)
+		fake.duringRetrieve = func() {
+			fake.stateLock.Lock()
+			fake.subscriptionObjects[subscriptionId] = subscription("active", true, 0)
+			fake.stateLock.Unlock()
+			handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", subscription("active", true, 0)))
+			if err != nil || !handled {
+				tb.Errorf("the cancellation meanwhile: handled %t, %v", handled, err)
+			}
+		}
+		fake.stateLock.Unlock()
+		if handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", subscription("active", false, 0))); err != nil || !handled {
+			tb.Fatalf("the update a cancellation overtakes: handled %t, %v", handled, err)
+		}
+		if tier, err := model.ComputeTierGet(env, ctx, networkId); err != nil || tier == nil || tier.State != ending {
+			tb.Fatalf("the tier %+v, %v after a cancellation overtook an update, want it ending", tier, err)
 		}
 		handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", map[string]any{
 			"id": "sub_synthetic_pro", "object": "subscription", "status": "active", "metadata": map[string]any{"network_id": networkId.String()},
