@@ -545,7 +545,7 @@ func TestPaymentReconcileSolanaVerifiesOnlyTheLinkWindow(t *testing.T) {
 // once final when the client showed the refund code. The waiting term, its
 // window and the plan before it stay.
 func TestSolanaPaymentUnlinkPlanThatWaits(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

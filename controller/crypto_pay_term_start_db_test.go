@@ -78,7 +78,7 @@ func runningPlanMarkerCount(t testing.TB, ctx context.Context, networkId server.
 // (owner, 2026-12-22: a customer is never kept from paying). It asks no store, so
 // a store that is down keeps nobody from paying either.
 func TestCoinPlanSellsBesideEveryPlan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -161,7 +161,7 @@ func TestCoinPlanSellsBesideEveryPlan(t *testing.T) {
 // the year, then the month. Before, each term started at its payment, over days
 // the card had paid for already.
 func TestCoinPlanPaidBesideACardPlanStartsAfterIt(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -207,7 +207,7 @@ func TestCoinPlanPaidBesideACardPlanStartsAfterIt(t *testing.T) {
 // second coin year after the first, and one after a gift year. Days nobody paid
 // for delay nothing: a trial, a free grant, and the grace past a paid period.
 func TestCoinYearStartsWhereThePaidProEnds(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
