@@ -416,7 +416,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 		listener.Close()
 		return nil, fmt.Errorf("start the room's container: %w", err)
 	}
-	self.container = container
+	self.container, self.binding = container, binding
 	closes = append(closes, func() {
 		for _, run := range self.system.started() {
 			select {

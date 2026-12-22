@@ -61,6 +61,10 @@ type userImportRoomWorldSettings struct {
 	Mail bool
 	// Lets the desk's classifier decide what its gate gives it.
 	Auto bool
+	// Disclosures the policy publishes in place of its own of the same id.
+	Disclosures []*sidecar.ComputePolicyDisclosure
+	// A provider that gives evidence, which the policy lists beside the rooms'.
+	Measured *userTeeEnclaves
 }
 
 type userImportRoomWorld struct {
@@ -203,6 +207,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	if price := self.settings.ProviderHourNanoUsd; 0 < price {
 		self.enclaves.cathedral.Templates[0].HourNanoUsd = price
 	}
+	if self.settings.Measured != nil {
+		self.enclaves.image.PayloadRootSha256 = self.settings.Measured.image.PayloadRootSha256()
+	}
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
@@ -211,6 +218,14 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 				policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: id, Version: version, GraceDays: 14,
 					SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
 						Summary: "Synthetic text of " + id + ".", Exposed: []string{"What " + id + " could expose."}, Private: []string{"What " + id + " keeps private."}}}})
+			}
+			for _, published := range self.settings.Disclosures {
+				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == published.Id })
+				policy.Disclosures = append(policy.Disclosures, published)
+			}
+			if self.settings.Measured != nil {
+				self.settings.Measured.provider.ApplyPolicy(policy)
+				self.settings.Measured.evidence.ApplyPolicy(policy)
 			}
 		},
 		settings: func(settings *computeservice.ComputeEngineSettings) {

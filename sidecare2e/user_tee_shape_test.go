@@ -1,0 +1,477 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TEE-13: what a relay between Dana's phone and her agents' enclave learns from the size and timing of what passes.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// The enclave's records, as version one of its stream sends them (sidecar's enclave_stream.go): one each interval, in groups.
+const (
+	userTeeShapeInterval = 20 * time.Millisecond
+	userTeeShapeBytes    = 1024
+	userTeeShapeGroup    = 8
+)
+
+// One answer of the enclave's model, a token at a time. After the first it waits for release, nil for no wait.
+type userTeeSpoken struct {
+	tokens  []string
+	release chan struct{}
+}
+
+// The room's model, speaking the answers it was given in order.
+type userTeeSpeaker struct {
+	*userImportRoomModel
+
+	speakLock sync.Mutex
+	answers   []*userTeeSpoken
+	// How many tokens left the model in all.
+	spoken int
+}
+
+// See sidecar.InferLocalEngine.
+func (self *userTeeSpeaker) Generate(ctx context.Context, _ *sidecar.InferCall, emit sidecar.InferEmit) error {
+	self.speakLock.Lock()
+	if len(self.answers) == 0 {
+		self.speakLock.Unlock()
+		return fmt.Errorf("the enclave's model was asked once more than it was given answers")
+	}
+	answer := self.answers[0]
+	self.answers = self.answers[1:]
+	self.speakLock.Unlock()
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
+	for index, token := range answer.tokens {
+		if index == 1 && answer.release != nil {
+			select {
+			case <-answer.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		self.speakLock.Lock()
+		self.spoken += 1
+		self.speakLock.Unlock()
+		emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: token})
+	}
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 10, OutputTokens: uint64(len(answer.tokens))}})
+	return ctx.Err()
+}
+
+func (self *userTeeSpeaker) give(answer *userTeeSpoken) {
+	self.speakLock.Lock()
+	defer self.speakLock.Unlock()
+	self.answers = append(self.answers, answer)
+}
+
+func (self *userTeeSpeaker) spokenCount() int {
+	self.speakLock.Lock()
+	defer self.speakLock.Unlock()
+	return self.spoken
+}
+
+// The relay between the phone and the enclave, at the enclave's own edge: it carries each flow and notes what the enclave
+// sends on it.
+type userTeeRelay struct {
+	ctx     context.Context
+	binding *sidecar.EnclaveSshBinding
+	phoneId sidecar.Id
+	enclave sidecar.Id
+
+	stateLock sync.Mutex
+	flows     []*userTeeRelayFlow
+}
+
+// One write of the enclave's, as the relay saw it.
+type userTeeRelayed struct {
+	at   time.Time
+	size int
+}
+
+type userTeeRelayFlow struct {
+	net.Conn
+
+	stateLock sync.Mutex
+	seen      []userTeeRelayed
+	raw       bytes.Buffer
+}
+
+// See sidecar.SshDeviceDial.
+func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar.Id) (net.Conn, error) {
+	if deviceId != self.enclave {
+		return nil, sidecar.ErrRemoteHarnessUnavailable
+	}
+	conn, err := self.binding.AcceptForTest(self.ctx, self.phoneId, time.Now().Add(time.Hour))
+	if err != nil {
+		return nil, err
+	}
+	flow := &userTeeRelayFlow{Conn: conn}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.flows = append(self.flows, flow)
+	return flow, nil
+}
+
+// See net.Conn: the enclave's end is a pipe, which gives each of its writes as one read.
+func (self *userTeeRelayFlow) Read(buffer []byte) (int, error) {
+	count, err := self.Conn.Read(buffer)
+	if 0 < count {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.seen = append(self.seen, userTeeRelayed{at: time.Now(), size: count})
+		self.raw.Write(buffer[:count])
+	}
+	return count, err
+}
+
+func (self *userTeeRelayFlow) count() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return len(self.seen)
+}
+
+// Waits until met holds of what the enclave has sent since the first from writes, and answers it.
+func (self *userTeeRelayFlow) await(ctx context.Context, t testing.TB, what string, from int, met func(seen []userTeeRelayed) bool) []userTeeRelayed {
+	t.Helper()
+	tick := time.NewTicker(userTeeShapeInterval)
+	defer tick.Stop()
+	for {
+		self.stateLock.Lock()
+		seen := slices.Clone(self.seen[from:])
+		self.stateLock.Unlock()
+		if met(seen) {
+			return seen
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("%s: the relay saw %d writes: %v", what, len(seen), ctx.Err())
+		}
+	}
+}
+
+// What the enclave sent since the first from writes, once it has sent nothing for ten intervals.
+func (self *userTeeRelayFlow) settled(ctx context.Context, t testing.TB, what string, from int) []userTeeRelayed {
+	t.Helper()
+	return self.await(ctx, t, what, from, func(seen []userTeeRelayed) bool {
+		return 0 < len(seen) && 10*userTeeShapeInterval < time.Since(seen[len(seen)-1].at)
+	})
+}
+
+// Every write of seen is one record of one size, no two closer than the rate allows over the whole.
+func requireUserTeeShaped(t testing.TB, what string, seen []userTeeRelayed) int {
+	t.Helper()
+	size := seen[0].size
+	for index, write := range seen {
+		if write.size != size || write.size < userTeeShapeBytes {
+			t.Fatalf("%s: write %d of %d has %d bytes, the first %d", what, index, len(seen), write.size, size)
+		}
+	}
+	// the relay may note the first one late, by less than an interval on a runner that keeps up
+	if span, least := seen[len(seen)-1].at.Sub(seen[0].at), time.Duration(len(seen)-2)*userTeeShapeInterval; span < least {
+		t.Fatalf("%s: %d records in %s, faster than one each %s", what, len(seen), span, userTeeShapeInterval)
+	}
+	return size
+}
+
+// A provider whose machines give evidence, for one of the person's own agents' enclaves. A phone attaches only to an
+// enclave whose evidence it verifies in the session, which Cathedral's rooms, the only ones the broker offers, never
+// give, and no build makes an enclave on another provider's machine and records it. This stands for that step alone: the
+// room is launched, admitted and served as a person's is, then its guest quotes from a stand-in machine, her desk
+// verifies the evidence and her settings name the provider that gave it. Every check of the attach stays the product's.
+type userTeeEnclaves struct {
+	image    *computetest.FakeEnclaveImage
+	evidence *computetest.FakeTeeEvidence
+	provider *computetest.FakeEnclaveProvider
+	net      *computetest.FakeEvidenceNet
+}
+
+func newUserTeeEnclaves(t testing.TB) *userTeeEnclaves {
+	t.Helper()
+	self := &userTeeEnclaves{image: &computetest.FakeEnclaveImage{Version: enclaveWorldImage, Payload: []byte("TEE-13's agents' image")}}
+	evidence := computetest.DefaultFakeTeeEvidenceSettings()
+	// the vendors' own names, which a phone's own fetch asks for and the stand-in answers on loopback
+	released := sidecar.DefaultAttestSettings()
+	for base, host := range map[string]*string{
+		released.CollateralIntelPcsUrl: &evidence.IntelPcsHost, released.CollateralIntelCertificatesUrl: &evidence.IntelCertificatesHost,
+	} {
+		parsed, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*host = parsed.Hostname()
+	}
+	var err error
+	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: t.Name(), Settings: evidence, Clock: sidecar.RealClock{}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(self.evidence.Close)
+	settings := computetest.DefaultFakeEnclaveProviderSettings()
+	settings.BootDelay = 0
+	if self.provider, err = computetest.NewFakeEnclaveProvider(&computetest.FakeEnclaveProviderArgs{
+		Tee: self.evidence, Seed: t.Name(), Settings: settings, Images: []*computetest.FakeEnclaveImage{self.image},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(self.provider.Close)
+	self.net = computetest.NewFakeEvidenceNet(self.evidence)
+	return self
+}
+
+// The machine's own quote of what the guest asks. See sidecar.EnclaveGuestQuoter.
+type userTeeEnclaveQuoter struct{ machine *computetest.FakeEnclaveGuest }
+
+func (self userTeeEnclaveQuoter) Quote(_ context.Context, reportData [64]byte) (*sidecar.EnclaveGuestQuote, error) {
+	quote, err := self.machine.Quote(reportData)
+	if err != nil {
+		return nil, err
+	}
+	return &sidecar.EnclaveGuestQuote{Provider: "tdx_guest", Evidence: quote.Evidence}, nil
+}
+
+// Puts the person's running enclave on one of the provider's machines, and waits until her phone reads it so.
+func (self *userTeeEnclaves) measure(ctx context.Context, t testing.TB, world *userImportRoomWorld, room *userImportRoom) {
+	t.Helper()
+	desk, phone, target := world.desk.core, world.phone.app.Core(), room.at()
+	for _, core := range []*sidecar.Sidecar{desk, phone} {
+		if err := core.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: self.net}, self.net.RootCAs()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := desk.EnclaveSettingsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.Read(ctx, target.EnclaveId)
+	if err != nil || read.File == nil || read.File.Incarnation(target.Incarnation) == nil {
+		t.Fatalf("read the settings of Dana's enclave: %+v, %v", read, err)
+	}
+	bootstrap := read.File.Incarnation(target.Incarnation).Bootstrap
+	digest := sidecar.EnclaveBootstrapSha256(bootstrap)
+	vm, err := self.provider.CreateVm(ctx, &computeservice.ComputeVmSpec{EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
+		ShapeId: "cpu-2", ImageVersion: self.image.Version, Bootstrap: bootstrap, BootstrapSha256: digest[:]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine, err := self.provider.Guest(vm.VmId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room.room.booted.UseQuoterForTest(userTeeEnclaveQuoter{machine: machine})
+	verifier, err := desk.EnclaveVerifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := verifier.Nonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := room.room.booted.Evidence(ctx, nonce)
+	if err != nil {
+		t.Fatalf("the enclave's evidence: %v", err)
+	}
+	providerId := string(computeservice.ComputeProviderIdReference)
+	verified, err := verifier.Verify(ctx, &sidecar.EnclaveVerifyArgs{Approved: &protocol.EnclaveFields{Provider: providerId, EnclaveId: target.EnclaveId.Bytes()},
+		Provider: providerId, Bootstrap: bootstrap, Nonce: nonce, Answer: answer})
+	if err != nil {
+		t.Fatalf("Dana's desk verifies the enclave: %v", err)
+	}
+	result, err := proto.MarshalOptions{Deterministic: true}.Marshal(verified.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := *read.File
+	file.Provider, file.Label, file.Incarnations = providerId, verified.Result.GetLabel(), slices.Clone(read.File.Incarnations)
+	for index, state := range file.Incarnations {
+		if state.Incarnation == target.Incarnation {
+			measured := *state
+			measured.Attestation = result
+			file.Incarnations[index] = &measured
+		}
+	}
+	if _, err := store.Write(ctx, read, &file); err != nil {
+		t.Fatalf("name the enclave's provider in Dana's settings: %v", err)
+	}
+	if store, err = phone.EnclaveSettingsStore(); err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, "her phone to read who runs the enclave", func(step context.Context) (bool, error) {
+		read, err := store.Read(step, target.EnclaveId)
+		return err == nil && read.File != nil && read.File.Provider == providerId, step.Err()
+	})
+}
+
+// See INTEGRATION.md, TEE-13.
+func TestE2eUserTee13(t *testing.T) {
+	qualification := readUserToolQualification(t, "TEE-13")
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Name, settings.Measured = "dana-tee13", newUserTeeEnclaves(t)
+	for _, published := range readSafetyDisclosures(t) {
+		if published.Id == userTeeDisclosure {
+			settings.Disclosures = []*sidecar.ComputePolicyDisclosure{{Id: published.Id, Version: 1, GraceDays: published.GraceDays,
+				SinceMs: time.Now().Add(-time.Hour).UnixMilli(), Locales: []*sidecar.ComputePolicyDisclosureText{published.English()}}}
+		}
+	}
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		const name, first, prompt = "harbor", "Maple-canary", "Juniper canary: tell me the whole story."
+		room := world.launchAgents(ctx, t, name)
+		settings.Measured.measure(ctx, t, world, room)
+		core := room.room.guest.Sidecar()
+		speaker := &userTeeSpeaker{userImportRoomModel: room.model}
+		if err := core.SetInferLocalEngine(speaker); err != nil {
+			t.Fatal(err)
+		}
+		app := world.phone.app
+		relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: app.Core().Identity().SidecarId, enclave: core.Identity().SidecarId}
+		app.Core().UseEnclaveSshDialForTest(t, relay.dial)
+
+		// her phone lists the enclave, manages it and starts an agent there
+		phone := newUserBot5Device(ctx, t, app, sidecar.Id{})
+		phone.harness = "enclave:" + name
+		listed, err := app.RemoteHarnesses().List()
+		if err != nil || !strings.Contains(listed, `"`+name+`"`) {
+			t.Fatalf("her phone lists %s, %v", listed, err)
+		}
+		if err := phone.view.Manage(phone.harness); err != nil {
+			t.Fatalf("manage %s from her phone: %v, link states %v", phone.harness, err, phone.shown())
+		}
+		agentId, err := phone.view.Launch(phone.harness, userBot4Json(t, map[string]any{
+			"name": "teller", "model": userImportRoomModelName, "instructions": "Tell what you are asked for.",
+		}))
+		if err != nil {
+			t.Fatalf("start an agent in %s from her phone: %v", phone.harness, err)
+		}
+		phone.watch(ctx, t, agentId)
+		relay.stateLock.Lock()
+		flow := relay.flows[len(relay.flows)-1]
+		relay.stateLock.Unlock()
+		if flow.count() == 0 {
+			t.Fatal("the relay carried nothing of the link")
+		}
+		flow.settled(ctx, t, "the link", 0)
+
+		// whether the phone shows text in an event of kind after its first from events
+		shows := func(from int, kind sidecar.HarnessEventType, text string) func([]*sidecar.HarnessEvent, []string) bool {
+			return func(events []*sidecar.HarnessEvent, _ []string) bool {
+				return slices.ContainsFunc(events[min(from, len(events)):], func(event *sidecar.HarnessEvent) bool {
+					data, err := json.Marshal(event)
+					return err == nil && event.Type == kind && bytes.Contains(data, []byte(text))
+				})
+			}
+		}
+		shown := func() int {
+			phone.stateLock.Lock()
+			defer phone.stateLock.Unlock()
+			return len(phone.events)
+		}
+
+		// Step 1: a long answer, whose model stops after its first token until the phone shows it. So the first token is
+		// there before the model has said a second, and the enclave's records go on at their rate through the silence.
+		story := &userTeeSpoken{tokens: []string{first}, release: make(chan struct{})}
+		for index := range 200 {
+			story.tokens = append(story.tokens, fmt.Sprintf(" word%03d", index))
+		}
+		speaker.give(story)
+		from, start := flow.count(), shown()
+		if err := phone.view.Prompt(agentId, prompt); err != nil {
+			t.Fatal(err)
+		}
+		phone.await(ctx, t, "the first token", shows(start, sidecar.HarnessEventMessageUpdate, first))
+		if spoken := speaker.spokenCount(); spoken != 1 {
+			t.Fatalf("the phone showed the first token after the model said %d", spoken)
+		}
+		quiet := flow.count()
+		silence := flow.await(ctx, t, "the silence", quiet, func(seen []userTeeRelayed) bool { return 3*userTeeShapeGroup <= len(seen) })
+		gaps := []time.Duration{}
+		for index := range len(silence) - 1 {
+			gaps = append(gaps, silence[index+1].at.Sub(silence[index].at))
+		}
+		slices.Sort(gaps)
+		if median := gaps[len(gaps)/2]; 2*userTeeShapeInterval < median {
+			t.Fatalf("while the model said nothing the enclave sent a record each %s, wanted %s", median, userTeeShapeInterval)
+		}
+		close(story.release)
+		phone.await(ctx, t, "the whole answer", shows(start, sidecar.HarnessEventMessageEnd, story.tokens[len(story.tokens)-1]))
+		phone.await(ctx, t, "the story's end", shows(start, sidecar.HarnessEventAgentSettled, ""))
+		long := flow.settled(ctx, t, "the long answer", from)
+		size := requireUserTeeShaped(t, "the long answer", long)
+
+		// Also: an answer of one word leaves in records of the same size, and both totals are padded to whole groups.
+		speaker.give(&userTeeSpoken{tokens: []string{"Yes."}})
+		from, start = flow.count(), shown()
+		if err := phone.view.Prompt(agentId, "Was that all?"); err != nil {
+			t.Fatal(err)
+		}
+		phone.await(ctx, t, "the short answer", shows(start, sidecar.HarnessEventMessageEnd, "Yes."))
+		phone.await(ctx, t, "the short answer's end", shows(start, sidecar.HarnessEventAgentSettled, ""))
+		short := flow.settled(ctx, t, "the short answer", from)
+		if other := requireUserTeeShaped(t, "the short answer", short); other != size {
+			t.Fatalf("the short answer's records have %d bytes, the long one's %d", other, size)
+		}
+		if len(long)%userTeeShapeGroup != 0 || len(short)%userTeeShapeGroup != 0 {
+			t.Fatalf("the long answer took %d records and the short one %d, not whole groups of %d", len(long), len(short), userTeeShapeGroup)
+		}
+		t.Logf("the relay saw %d records for 201 tokens and %d for one, %d bytes each", len(long), len(short), size)
+		flow.stateLock.Lock()
+		plain := bytes.Contains(flow.raw.Bytes(), []byte(first))
+		flow.stateLock.Unlock()
+		if plain {
+			t.Fatal("the relay read the answer")
+		}
+
+		// Step 2: of a seller that sends its stream as it comes, her phone's disclosure says who can tell what from its shape.
+		awaitPassiveVaultT3(t, ctx, "her phone to hold the seller's disclosure", func(context.Context) (bool, error) {
+			encoded, err := app.Disclosures()
+			if err != nil {
+				return false, nil
+			}
+			list := &sidecar.ComputeDisclosureList{}
+			if err := json.Unmarshal([]byte(encoded), list); err != nil {
+				return false, err
+			}
+			for _, view := range list.Disclosures {
+				if view.Id != userTeeDisclosure {
+					continue
+				}
+				for _, line := range view.Exposed {
+					if strings.Contains(line, "its holder can see the size and timing of each piece of the answer, as can the network it crosses, which can tell the conversation's topic") {
+						return true, nil
+					}
+				}
+				return false, fmt.Errorf("the disclosure does not say that the host and the network can tell the topic: %v", view.Exposed)
+			}
+			return false, nil
+		})
+
+		// once each, in the model and in the signed history her phone reads
+		if spoken := speaker.spokenCount(); spoken != len(story.tokens)+1 {
+			t.Fatalf("the model said %d tokens, wanted each once: %d", spoken, len(story.tokens)+1)
+		}
+		harness, err := core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runId := userBot4Agent(t, harness, agentId).Run().Id()
+		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
+		world.requireHistory(ctx, t, runId, first)
+		world.requirePrivate(t, map[string]string{"TEE-13 prompt": "Juniper canary", "TEE-13 answer": first})
+		qualification.hold()
+	})
+}

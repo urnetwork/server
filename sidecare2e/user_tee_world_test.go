@@ -209,6 +209,8 @@ type userTeeWorldArgs struct {
 	Broker func(*computeservice.ComputeEngineSettings)
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
+	// The model of the GPUs its machines name; empty for the fake's own.
+	GpuModel string
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -285,7 +287,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
