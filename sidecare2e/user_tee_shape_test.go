@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"slices"
@@ -106,27 +107,79 @@ type userTeeRelayed struct {
 }
 
 type userTeeRelayFlow struct {
-	net.Conn
-
 	stateLock sync.Mutex
 	seen      []userTeeRelayed
 	raw       bytes.Buffer
+	ended     bool
 }
 
-// See sidecar.SshDeviceDial.
+// See sidecar.SshDeviceDial. The enclave's end is a pipe without a buffer, which the overlay's stream reads at once. The
+// relay does the same, and passes each piece on over a socket the device reads in its own time.
 func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar.Id) (net.Conn, error) {
 	if deviceId != self.enclave {
 		return nil, sidecar.ErrRemoteHarnessUnavailable
 	}
-	conn, err := self.binding.AcceptForTest(self.ctx, self.phoneId, time.Now().Add(time.Hour))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	flow := &userTeeRelayFlow{Conn: conn}
+	defer listener.Close()
+	device, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		return nil, err
+	}
+	near, err := listener.Accept()
+	if err != nil {
+		device.Close()
+		return nil, err
+	}
+	enclave, err := self.binding.AcceptForTest(self.ctx, self.phoneId, time.Now().Add(time.Hour))
+	if err != nil {
+		device.Close()
+		near.Close()
+		return nil, err
+	}
+	flow := &userTeeRelayFlow{}
 	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
 	self.flows = append(self.flows, flow)
-	return flow, nil
+	self.stateLock.Unlock()
+	end := sync.OnceFunc(func() {
+		near.Close()
+		enclave.Close()
+		flow.stateLock.Lock()
+		defer flow.stateLock.Unlock()
+		flow.ended = true
+	})
+	go func() {
+		defer end()
+		io.Copy(enclave, near)
+	}()
+	go func() {
+		defer end()
+		flow.carry(near, enclave)
+	}()
+	return device, nil
+}
+
+// Her link, once her phone manages the enclave: the one flow left open when the list's probes have ended.
+func (self *userTeeRelay) link(ctx context.Context, t testing.TB) *userTeeRelayFlow {
+	t.Helper()
+	var link *userTeeRelayFlow
+	awaitPassiveVaultT3(t, ctx, "her link to the enclave alone", func(context.Context) (bool, error) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		open := 0
+		for _, flow := range self.flows {
+			flow.stateLock.Lock()
+			if !flow.ended {
+				open += 1
+				link = flow
+			}
+			flow.stateLock.Unlock()
+		}
+		return open == 1, nil
+	})
+	return link
 }
 
 // What each flow carried, for a failure.
@@ -136,22 +189,31 @@ func (self *userTeeRelay) told() string {
 	flows := []string{}
 	for index, flow := range self.flows {
 		flow.stateLock.Lock()
-		flows = append(flows, fmt.Sprintf("flow %d: %d writes, %d bytes", index, len(flow.seen), flow.raw.Len()))
+		flows = append(flows, fmt.Sprintf("flow %d: %d writes, %d bytes, ended %t", index, len(flow.seen), flow.raw.Len(), flow.ended))
 		flow.stateLock.Unlock()
 	}
 	return fmt.Sprintf("%d flows %v", len(flows), flows)
 }
 
-// See net.Conn: the enclave's end is a pipe, which gives each of its writes as one read.
-func (self *userTeeRelayFlow) Read(buffer []byte) (int, error) {
-	count, err := self.Conn.Read(buffer)
-	if 0 < count {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.seen = append(self.seen, userTeeRelayed{at: time.Now(), size: count})
-		self.raw.Write(buffer[:count])
+// Passes what the enclave sends on to near and notes it: the pipe gives each of the enclave's writes as one read, since no
+// SSH packet is as long as the buffer.
+func (self *userTeeRelayFlow) carry(near io.Writer, enclave io.Reader) {
+	buffer := make([]byte, 256*1024)
+	for {
+		count, err := enclave.Read(buffer)
+		if 0 < count {
+			self.stateLock.Lock()
+			self.seen = append(self.seen, userTeeRelayed{at: time.Now(), size: count})
+			self.raw.Write(buffer[:count])
+			self.stateLock.Unlock()
+			if _, err := near.Write(buffer[:count]); err != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
 	}
-	return count, err
 }
 
 func (self *userTeeRelayFlow) count() int {
@@ -363,7 +425,7 @@ func TestE2eUserTee13(t *testing.T) {
 		phone.harness = "enclave:" + name
 		listed, err := app.RemoteHarnesses().List()
 		if err != nil || !strings.Contains(listed, `"`+name+`"`) {
-			t.Fatalf("her phone lists %s, %v", listed, err)
+			t.Fatalf("her phone lists %s, %v, relayed %s", listed, err, relay.told())
 		}
 		if err := phone.view.Manage(phone.harness); err != nil {
 			t.Fatalf("manage %s from her phone: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), relay.told())
@@ -375,12 +437,7 @@ func TestE2eUserTee13(t *testing.T) {
 			t.Fatalf("start an agent in %s from her phone: %v, relayed %s", phone.harness, err, relay.told())
 		}
 		phone.watch(ctx, t, agentId)
-		relay.stateLock.Lock()
-		flow := relay.flows[len(relay.flows)-1]
-		relay.stateLock.Unlock()
-		if flow.count() == 0 {
-			t.Fatal("the relay carried nothing of the link")
-		}
+		flow := relay.link(ctx, t)
 		flow.settled(ctx, t, "the link", 0)
 
 		// whether the phone shows text in an event of kind after its first from events
