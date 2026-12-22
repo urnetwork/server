@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -55,6 +56,8 @@ const (
 	// How the clock moves over a wait nobody renews. A renewal timed there shows in the clock's own count of them,
 	// whether or not a step this long let it go out before the head's end.
 	cache15Step = 4 * time.Minute
+	// How many of an agent's last events a failure shows.
+	cache15ToldCount = 24
 )
 
 // A build of the agents': a command that prints one line once the case ends it.
@@ -279,6 +282,28 @@ func (self *cache15Model) stall() *computetest.ScriptedStall {
 type cache15Agent struct {
 	sidecar.HarnessAgent
 	stops chan string
+
+	stateLock sync.Mutex
+	// The last events of its jobs, waits and runs, each with its time on the case's clock, for a failure's log.
+	told []string
+}
+
+// Keeps event for a failure's log.
+func (self *cache15Agent) keep(at time.Time, event *sidecar.HarnessEvent) {
+	encoded, err := event.Json()
+	if err != nil {
+		encoded = []byte(err.Error())
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.told = append(self.told[max(0, len(self.told)-cache15ToldCount+1):], fmt.Sprintf("%s %.500s", at.Format(time.TimeOnly), encoded))
+}
+
+// What the agent last told, one event a line.
+func (self *cache15Agent) last() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.told, "\n")
 }
 
 // A run that ended with no error reads as this.
@@ -483,6 +508,11 @@ func (self *cache15Case) agentOn(ctx context.Context, name string, model string,
 	// one agent's events come one at a time
 	failure := ""
 	agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		switch event.Type {
+		case sidecar.HarnessEventJobStart, sidecar.HarnessEventJobEnd, sidecar.HarnessEventWait, sidecar.HarnessEventDeadline,
+			sidecar.HarnessEventAgentStart, sidecar.HarnessEventAgentEnd, sidecar.HarnessEventAgentSettled, sidecar.HarnessEventAgentExited:
+			opened.keep(self.clock.Now(), event)
+		}
 		if event.Type != sidecar.HarnessEventMessageEnd && event.Type != sidecar.HarnessEventAgentSettled {
 			return
 		}
@@ -652,7 +682,8 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 			self.t.Fatalf("%s stopped with %s", agent.Name(), reason)
 		}
 	case <-ctx.Done():
-		self.t.Fatalf("%s never settled: %v", agent.Name(), ctx.Err())
+		self.t.Fatalf("%s never settled: %v; it is %s on the case's clock, and the agent last told:\n%s", agent.Name(), ctx.Err(),
+			self.clock.Now().Format(time.TimeOnly), agent.last())
 	}
 	if err := agent.WaitForIdle(ctx); err != nil {
 		self.t.Fatal(err)
