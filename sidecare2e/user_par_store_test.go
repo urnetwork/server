@@ -260,7 +260,7 @@ func runUserPar11Laptop(t *testing.T) {
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range daemon.HarnessMethods() {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
