@@ -24,7 +24,11 @@ func TestE2eUserModel7Island(t *testing.T) {
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
-				func(settings *sidecar.SidecarSettings) { plans.configure("", settings) })
+				func(settings *sidecar.SidecarSettings) {
+					plans.configure("", settings)
+					// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
+					settings.Storage.Format2 = true
+				})
 			if err != nil {
 				t.Fatalf("open the SDK app: %v", err)
 			}
