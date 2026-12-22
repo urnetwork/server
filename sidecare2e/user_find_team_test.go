@@ -64,6 +64,12 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 		journey.phone = phone
 		journey.searchParked(ctx, t, ana, dana)
 		journey.consent(ctx, t, dana)
+		loseUserFindEvs(t, world, run, func() {
+			// the phone finds the note in its own copy or says it cannot search, and never that there is none
+			if found, err := journey.search(ctx, journey.danaNote); err == nil && len(found.Hits) != 1 {
+				t.Fatalf("with evs away the phone shows %d hits: %+v", len(found.Hits), found.Status)
+			}
+		})
 		journey.readShared(ctx, t, ben)
 		privacy.Check(ctx, t)
 		run.Complete()

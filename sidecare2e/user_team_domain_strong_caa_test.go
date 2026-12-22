@@ -48,6 +48,8 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 		stack := newDnsCertsStackForWorld(t, settings, worldSettings)
 		world := stack.World
 		defer world.Close()
+		// how many TLS names a network holds follows its standing, which a process that reads none takes for a new one's
+		world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
 		ctx, cancel := world.StepContext(t.Context(), settings.PhaseTimeout)
 		defer cancel()
 

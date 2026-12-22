@@ -189,6 +189,13 @@ func runUserPickOn(t *testing.T, store sidecart3.T3WorldStore, closing *caseClos
 	})
 }
 
+// Holds that no server, push or log sees any of these texts, whose kind says what they are.
+func (self *userPickWorld) forbid(kind string, texts ...string) {
+	for _, text := range texts {
+		self.T3().Net().Capture().Forbid(kind, []byte(text))
+	}
+}
+
 // A person alone on a Community network, with count devices. They pay for no plan, and hold the credit a case buys them.
 func (self *userPickWorld) enrollCommunity(t testing.TB, ctx context.Context, name string, count int) *userPlanPerson {
 	t.Helper()
@@ -410,7 +417,7 @@ func userPickShown(value float64) string {
 
 // Holds every row of a picker to the rules no type or device changes: a tag is the release's figure, cut and never
 // rounded up, labeled projected, with its baseline named; below half the baseline's success a row has none; and in a
-// group tagged rows come first, highest first, the device's own model before them all.
+// group tagged rows come first, highest first, then the others by name, the device's own model before them all.
 func checkUserPickRows(t testing.TB, where string, view *sidecar.InferPicker) {
 	t.Helper()
 	if view.Baseline != "Tags compare with "+userPickBaselineName+" working alone" || view.Title != "Recommended for "+view.Task.Label() {
@@ -444,6 +451,9 @@ func checkUserPickRows(t testing.TB, where string, view *sidecar.InferPicker) {
 			above, below := before.Tag.Display, tag.Display
 			if !before.Own && below != "" && (above == "" || above != below && before.Tag.Ratio < tag.Ratio) {
 				t.Errorf("%s lists %s (%q) above %s (%q)", where, before.Id, above, row.Id, below)
+			}
+			if !before.Own && above == "" && below == "" && row.Name < before.Name {
+				t.Errorf("%s lists %s above %s, and neither has a tag", where, before.Name, row.Name)
 			}
 		}
 		last[row.Group] = row

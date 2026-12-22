@@ -130,6 +130,7 @@ func TestE2eUserInst9(t *testing.T) {
 		terminal = desktop.Terminal(ctx, t, "setup")
 		terminal.Await(inst8Intro + inst8StepOne)
 		_, number := desktop.signInWaiting(ctx, t, terminal)
+		world.signInCount += 1
 		if words, want := terminal.Finish(), inst8StepTwo+"No harness this release sets up was found.\r\n"+
 			"Also found: opencode. ur install doesn't set them up. To use ur's models in them:\r\nur gateway config opencode\r\n"; words != want {
 			t.Fatalf("with no harness to set up, step 2 says %q, not %q", words, want)
@@ -203,6 +204,7 @@ func TestE2eUserInst9(t *testing.T) {
 		}
 		world.others = append(world.others, &caseNetwork{
 			network: side.Network, client: ben.app.Core().ConfigFollower().Client(), deviceNames: names,
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
 				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "member_admit by acme's first device", "sidecar_admit by Ben's phone",

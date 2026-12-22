@@ -68,6 +68,8 @@ type userBot12Run struct {
 	prompt string
 	// the requests of its worker, in order, without the grader's
 	calls []*computetest.ScriptedCall
+	// the prompts of every entry the laptop's memory listed as a week's run began
+	listed []string
 }
 
 func (self *userBot12Dana) weekly(week int) string {
@@ -159,7 +161,15 @@ func (self *userBot12Dana) week(ctx context.Context, t testing.TB, week int, rem
 		agent.after(id("write"), userBot12Said("Wrote report.md. "+userBot12Summary)),
 		userBot12Grade(t, userBot12Cheap, userBot12Sales, ""))
 	self.desk.script(t, turns...)
+	listed := []string{}
+	for _, entry := range userBot12Memory(t, self.desk.laptop.view).Entries {
+		// two runs may have had the same prompt
+		if !slices.Contains(listed, entry.Text) {
+			listed = append(listed, entry.Text)
+		}
+	}
 	run := self.ask(t, agent, prompt, userBot12Checked)
+	run.listed = listed
 	agent.finish(t)
 	return run
 }
@@ -248,11 +258,11 @@ func userBot12Section(call *computetest.ScriptedCall) string {
 	return ""
 }
 
-// The run began with the entries of want, in that order, and with none of the other tasks'.
-func checkUserBot12Recalled(t testing.TB, run *userBot12Run, prompts []string, want ...string) {
+// The run began with the entries of want, in that order, and with no other of the entries the memory listed.
+func checkUserBot12Recalled(t testing.TB, run *userBot12Run, want ...string) {
 	t.Helper()
 	section := userBot12Section(run.calls[0])
-	got := slices.DeleteFunc(slices.Clone(prompts), func(prompt string) bool { return !strings.Contains(section, prompt) })
+	got := slices.DeleteFunc(slices.Clone(run.listed), func(prompt string) bool { return !strings.Contains(section, prompt) })
 	slices.SortFunc(got, func(a, b string) int { return strings.Index(section, a) - strings.Index(section, b) })
 	if !slices.Equal(got, want) {
 		t.Errorf("%q began with the entries of %q, want %q", run.prompt, got, want)
@@ -275,7 +285,7 @@ func (self *userBot12Dana) testWeeks(ctx context.Context, t testing.TB) (*userBo
 	self.desk.outage(ctx, t, self.desk.vaultId, userBot12Path)
 
 	second := self.week(ctx, t, 49, first.prompt)
-	checkUserBot12Recalled(t, second, []string{first.prompt}, first.prompt)
+	checkUserBot12Recalled(t, second, first.prompt)
 	if len(first.calls) <= len(second.calls) {
 		t.Fatalf("the second week took %d turns after the first's %d", len(second.calls), len(first.calls))
 	}
@@ -288,7 +298,7 @@ func (self *userBot12Dana) testWeeks(ctx context.Context, t testing.TB) (*userBo
 }
 
 // Step 2. The run that read a page passes its check and leaves nothing. The one whose first attempt failed leaves what
-// was wrong and what fixed it, and two more jobs leave theirs.
+// was wrong and what fixed it, two more jobs leave theirs, and an answer nothing checked leaves none.
 func (self *userBot12Dana) testJobs(ctx context.Context, t testing.TB, public *userPublicNet) *userBot12Run {
 	t.Helper()
 	pageUrl := "https://" + userBot12Site + userBot12Page
@@ -334,7 +344,20 @@ func (self *userBot12Dana) testJobs(ctx context.Context, t testing.TB, public *u
 		self.desk.script(t, plan(planId, job.prompt), jobs.after(planId, userBot12Does(write(writeId, job.path, job.text))), jobs.after(writeId, userBot12Said("It is done.")))
 		self.checkEntry(ctx, t, self.ask(t, jobs, job.prompt, "files parse ("+job.path+")"), "success", "files parse ("+job.path+")", "Verified 1 workspace files.\n"+job.path)
 	}
+
+	// an answer with nothing in it to check is no checked success
+	before := userBot12Memory(t, self.desk.laptop.view)
+	const question = "Which month has the most frost?"
+	self.desk.script(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: jobs.model, UserText: question}, Text: []string{"January, most years."}})
+	from := jobs.prompt(t, question)
+	checkUserBot10End(t, jobs.settled(t, from), from, userBot10Check{Result: "none", Detail: "no independently checkable result"})
 	jobs.finish(t)
+	for name, view := range map[string]*sdk.SidecarHarness{"laptop": self.desk.laptop.view, "phone": self.phone} {
+		if after := userBot12Memory(t, view); after.Version != before.Version || len(after.Entries) != len(before.Entries) {
+			t.Fatalf("on the %s an answer that was not checked took memory from version %d with %d entries to %d with %d", name,
+				before.Version, len(before.Entries), after.Version, len(after.Entries))
+		}
+	}
 	return fetched
 }
 
@@ -396,7 +419,7 @@ func (self *userBot12Dana) edit(t testing.TB, change func(edit *sidecar.HarnessM
 	return userReviewJson[sidecar.HarnessMemory](t, raw, err)
 }
 
-// Another member's device can't read the file, and her own memory is no part of it.
+// Ben's device can't read the file, and the memory it shows is his own vault's, which is empty.
 func (self *userBot12Dana) checkOther(ctx context.Context, t testing.TB) {
 	t.Helper()
 	ben := self.desk.team.admin.Sidecar()
@@ -405,8 +428,12 @@ func (self *userBot12Dana) checkOther(ctx context.Context, t testing.TB) {
 	if !userCloudVaultReadScopeRefused(err) || body.Len() != 0 {
 		t.Errorf("Ben's device read %d bytes of Dana's memory: %v", body.Len(), err)
 	}
-	if memory, err := ben.HarnessMemory(ctx); err == nil && (memory.Vault == self.desk.vaultId || len(memory.Entries) != 0) {
-		t.Errorf("Ben's Settings list %d entries of Dana's", len(memory.Entries))
+	vaultId := makeUserDayTeamVault(ctx, t, self.desk.team.admin, self.desk.team.ben.MemberId)
+	if _, err := worldKeysAwaitGeneration(ctx, self.desk.team.admin, vaultId, 1, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("give Ben's device his vault: %v", err)
+	}
+	if memory, err := ben.HarnessMemory(ctx); err != nil || memory.Vault != vaultId || len(memory.Entries) != 0 {
+		t.Errorf("Ben's memory is %+v: %v, want his own vault's and empty", memory, err)
 	}
 }
 
@@ -433,9 +460,8 @@ func TestE2eUserBot12(t *testing.T) {
 		fetched := dana.testJobs(ctx, t, public)
 
 		// the three entries most like the task, the best first and the newer one where two are as good
-		prompts := []string{first.prompt, second.prompt, userBot12Hours, userBot12Jars, userBot12Servers}
 		third := dana.week(ctx, t, 50, second.prompt)
-		checkUserBot12Recalled(t, third, prompts, second.prompt, first.prompt, userBot12Hours)
+		checkUserBot12Recalled(t, third, second.prompt, first.prompt, userBot12Hours)
 		dana.testWeak(ctx, t)
 		dana.testMentor(ctx, t)
 		dana.checkOther(ctx, t)
@@ -449,7 +475,7 @@ func TestE2eUserBot12(t *testing.T) {
 			return len(userBot12Of(memory, second)) == 0
 		})
 		fourth := dana.week(ctx, t, 51, third.prompt)
-		checkUserBot12Recalled(t, fourth, append(prompts, third.prompt), third.prompt, first.prompt, userBot12Hours)
+		checkUserBot12Recalled(t, fourth, third.prompt, first.prompt, userBot12Hours)
 		dana.checkEntry(ctx, t, fourth, "success", userBot12Checked, "Verified 1 workspace files.\nreport.md")
 
 		// then she turns memory off, and the run after it gets nothing and leaves nothing

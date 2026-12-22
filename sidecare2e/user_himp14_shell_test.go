@@ -20,7 +20,7 @@ import (
 func TestE2eUserHimp14Shell(t *testing.T) {
 	qualification := readUserToolQualification(t, "HIMP-14")
 	settings := newUserEncSettings("dana-himp14")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name   = "dev"
@@ -62,13 +62,13 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 			"by-name": "ur program refine " + himp14Name + " on",
 			"piped":   "echo y | ur program refine " + program.Id.String() + " on",
 		}
-		if err := phone.model.Script(
-			parDeskCalls(&computetest.ScriptedMatch{AfterUserText: ask},
+		if err := phone.model.Script(append(
+			userEncPlannedCalls(t, &computetest.ScriptedMatch{AfterUserText: ask}, "Turn refined runs on",
 				parDeskCall(t, "by-id", "bash", map[string]any{"command": commands["by-id"]}),
 				parDeskCall(t, "by-name", "bash", map[string]any{"command": commands["by-name"]}),
 				parDeskCall(t, "piped", "bash", map[string]any{"command": commands["piped"]})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "piped"}, answer),
-		); err != nil {
+		)...); err != nil {
 			t.Fatal(err)
 		}
 		turn := phone.ask(ctx, t, builder, ask)
@@ -76,6 +76,10 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 			shell := readUserEncShell(t, turn, id)
 			if shell.TimedOut || shell.ExitCode == nil || *shell.ExitCode == 0 || strings.TrimSpace(shell.Stdout) != "" || strings.TrimSpace(shell.Stderr) == "" {
 				t.Errorf("%s in the enclave ended as %+v, wanted a refusal", command, shell)
+			}
+			// 127 is a shell that found no ur, which refuses nothing
+			if shell.ExitCode != nil && *shell.ExitCode == 127 {
+				t.Errorf("the container has no ur to run %s with: %s", command, shell.Stderr)
 			}
 			if strings.Contains(shell.Stderr, "Turn on refined runs") {
 				t.Errorf("%s asked its own agent to confirm: %s", command, shell.Stderr)

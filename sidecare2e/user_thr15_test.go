@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -56,7 +57,13 @@ func openThr15Repo(ctx context.Context, t testing.TB, desk *dueDesk) *thr15Repo 
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, desk.world, desk.network, repoId)
-	git := newUserStoreGitDevice(ctx, t, desk.laptop, gitBinary, filepath.Dir(desk.terminal.executable))
+	programs := t.TempDir()
+	for _, name := range []string{"ur", "git-remote-ur"} {
+		if err := os.Symlink(desk.terminal.executable, filepath.Join(programs, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := newUserStoreGitDevice(ctx, t, desk.laptop, gitBinary, programs)
 	remote, err := sidecar.ParseGitRemoteUrl("ur://" + git.label + "/id:" + bound.String())
 	if err != nil {
 		t.Fatal(err)
