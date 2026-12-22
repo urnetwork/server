@@ -152,6 +152,13 @@ func (self *userMail6Home) allowOutside(ctx context.Context, t testing.TB) {
 	route := fmt.Sprintf(`{"enabled": true, "egress": "exits", "exit": %q}`, worldOutsideExit)
 	policy := strings.Replace(implicit, grants, fmt.Sprintf(`{ "tagOwners": {%q: ["autogroup:admin"]}, "compute": {"fetch": %s, "calendar": %s}, "grants": [`,
 		worldOutsideExit, route, route)+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1)
+	if self.run.Variant != userVariantHosted {
+		// a device just opened reads its network's log first, and until then has no policy to start from
+		userRecoveryWait(ctx, t, "the receiver to read the network's settings", func() (bool, error) {
+			_, err := self.Receiver.app.Core().PlanAclPolicy(ctx, []byte(policy))
+			return err == nil, err
+		})
+	}
 	// on Community the device that holds the log saves the policy, which the variant world knows as its phone
 	phone := self.Phone
 	self.Phone = self.Receiver.userSdkPhone
