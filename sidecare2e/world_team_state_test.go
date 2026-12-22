@@ -205,10 +205,10 @@ func worldNetworkOwnerOfRecord(ctx context.Context, networkId server.Id) (userId
 	return
 }
 
-// Sets one of pro.yml's free: sidecar: limits, the tier the world's personal networks are on, to value, until the
-// returned pop: a limits phase's cap set just above what a network holds.
-func worldSetFreeLimit(limitKey string, value int64) func() {
-	return model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{limitKey: value})
+// Sets one of pro.yml's sidecar: limits, on the tier networkId's plan resolves to, to value, until the returned pop: a
+// limits phase's cap set just above what the network holds.
+func worldSetNetworkLimit(ctx context.Context, networkId server.Id, limitKey string, value int64) func() {
+	return model.Testing_SetSidecarLimits(model.GetNetworkStoragePlan(ctx, networkId).Tier, map[string]int64{limitKey: value})
 }
 
 // The admissions §20.4's config_admissions counts in state at now, as api's sequencer counts them
