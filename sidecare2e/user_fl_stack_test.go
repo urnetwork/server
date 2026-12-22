@@ -378,7 +378,11 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 			// (SidecarStorageSettings.Format2), and no case there sends a task to a session.
 			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
 		}
-		member.records = append(member.records, bindUserFlRecord(t, device))
+		// the record writes only to a vault its device's configuration names
+		if _, err := device.Sidecar().ConfigFollower().Client().WaitFor(ctx, first.configVersion()); err != nil {
+			t.Fatalf("%s follows the member's vault: %v", device.Name, err)
+		}
+		member.records = append(member.records, bindUserFlRecord(t, ctx, device))
 	}
 	agents, err := first.Sidecar().AgentsClient()
 	if err != nil {
