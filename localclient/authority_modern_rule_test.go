@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -26,6 +27,7 @@ import (
 // 2026-11-24). Before the rule the providers that are not modern were
 // answered after the modern ones.
 func TestHostedDiscoveryAnswersOnlyModernProviders(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
