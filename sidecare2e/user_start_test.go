@@ -53,6 +53,9 @@ func TestE2eUserStart1(t *testing.T) {
 func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification *userStart1Qualification) {
 	t.Helper()
 	closing := newCaseClose(t, "START-1", nil)
+	if !signedOnboarding {
+		closing.settings.Close.NoObjectsReason = "the case ends at the phone's enrollment, before Dana keeps a file"
+	}
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		timeout := 90 * time.Second
@@ -274,7 +277,7 @@ func (self *userStart1SignedDevice) arrangeClose(t testing.TB, closing *caseClos
 	closing.transferLedger(network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(userStart1PrivateBody)))
 	record := closing.authorityRecord("Dana's network", first.Follower().Client(), names)
 	record.Holds("sidecar_admit", "by first device")
-	record.Holds("repo_create", "by phone")
+	record.Holds("repo_create(vault)", "by phone")
 	closing.Screens().Reads("first device", "note", func(ctx context.Context) (string, error) {
 		repo, err := reader()
 		if err != nil {

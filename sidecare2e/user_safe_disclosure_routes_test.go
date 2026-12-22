@@ -67,10 +67,22 @@ func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB
 
 func addSafetyDisclosurePair(ctx context.Context, t testing.TB, world *directComputeWorld, name string) (*WorldNetwork, sidecar.Id) {
 	t.Helper()
-	network := world.addNetwork(ctx, name, 2, world.configureDirectDevice)
-	laptop, phone := network.Owner(), network.Clients[1]
-	if laptop.MemberId != phone.MemberId || laptop.Sidecar().Identity().SidecarId == phone.Sidecar().Identity().SidecarId {
-		t.Fatal("the disclosures require two separately enrolled devices of one member")
+	return addSafetyDisclosureDevices(ctx, t, world, name, 2)
+}
+
+// One member's network of count devices and the vault her acknowledgments are kept in.
+func addSafetyDisclosureDevices(ctx context.Context, t testing.TB, world *directComputeWorld, name string, count int) (*WorldNetwork, sidecar.Id) {
+	t.Helper()
+	network := world.addNetwork(ctx, name, count, world.configureDirectDevice)
+	sidecarIds := map[sidecar.Id]bool{}
+	for _, device := range network.Clients {
+		sidecarIds[device.Sidecar().Identity().SidecarId] = true
+		if device.MemberId != network.Owner().MemberId {
+			t.Fatal("the disclosures require devices of one member")
+		}
+	}
+	if len(sidecarIds) != count {
+		t.Fatalf("the disclosures require %d separately enrolled devices, got %d", count, len(sidecarIds))
 	}
 	for _, device := range network.Clients {
 		if _, err := device.EvsClient(); err != nil {
@@ -567,6 +579,15 @@ func declineSafetyModelNotice(ctx context.Context, t testing.TB, caller *directC
 	renderer.Render(ctx, dialog)
 	if shown := strings.ReplaceAll(screen.String(), "\n  ", "\n"); !strings.Contains(shown, strings.TrimSpace(view.TerminalText())) {
 		t.Fatalf("the terminal rendered different text from the SDK: %q", shown)
+	}
+	// An answer over the run's own channel can only decline: it never stands for the person's acknowledgment.
+	accepted, confirmed := sidecar.HarnessDisclosureAcknowledgment, true
+	for _, answer := range []*sidecar.HarnessUiResponse{
+		{Id: request.Id, Acknowledged: true}, {Id: request.Id, Value: &accepted}, {Id: request.Id, Confirmed: &confirmed},
+	} {
+		if err := harness.UiBroker().Respond(answer); !errors.Is(err, sidecar.ErrHarnessUiAnswerRefused) {
+			t.Fatalf("an answer over the run's channel to the model notice: %v", err)
+		}
 	}
 	declined := renderer.Answer(ctx, sidecar.HarnessUiDisclosureDecline, nil)
 	if declined == nil || declined.Response == nil {

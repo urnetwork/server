@@ -254,11 +254,7 @@ func (self *cache21DeskSeller) desk(ctx context.Context, executable, name string
 	if err := callers[0].acknowledge(ctx); err != nil {
 		self.t.Fatalf("accept the seller's terms: %v", err)
 	}
-	vaultId, err := userBot4Record(self.t, callers[0].device.Sidecar()).SessionReader().VaultId()
-	if err != nil {
-		self.t.Fatalf("find Dana's vault: %v", err)
-	}
-	return newCache21Desk(ctx, self.t, self.World, executable, vaultId, callers[0].device, callers[1].device), callers[0]
+	return newCache21Desk(ctx, self.t, self.World, executable, callers[0].vaultId, callers[0].device, callers[1].device), callers[0]
 }
 
 // Every call settled once: what the app showed for the run is what the provider's prices come to and what the ledger

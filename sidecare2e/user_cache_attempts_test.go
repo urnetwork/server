@@ -450,7 +450,7 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 			t.Fatal(err)
 		}
 	}
-	app := openCacheStackApp(t, ctx, cli)
+	app := openCacheStackApp(t, ctx, cli, running)
 	if fixture.view, err = app.NewHarness("{}"); err != nil {
 		t.Fatal(err)
 	}
