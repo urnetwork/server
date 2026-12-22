@@ -15,6 +15,8 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+
+	"github.com/urnetwork/server/session"
 )
 
 const (
@@ -96,7 +98,17 @@ func TestE2eUserTier15(t *testing.T) {
 		mailbox := openUserMailInbox(ctx, t, shared, "sam-tier-15", "Your personal inbox receipt", "A delivery to Sam's regular address.")
 		networkId := sidecar.Id(mailbox.Network.NetworkId)
 		world.ledger.allowNetwork(networkId)
-		phone := openUserSdkPhone(ctx, t, space, mailbox.Network.NetworkId, mailbox.Network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		root := session.NewByJwt(mailbox.Network.NetworkId, mailbox.Network.OwnerUserId, "sam", false, false).Testing_Sign()
+		phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+				func(settings *sidecar.SidecarSettings) { world.configureDirectDevice("", settings) })
+			if err != nil {
+				t.Fatalf("open Sam's app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, mailbox.Reader, phone.app)
 		vaultId, err := createWorldMemberVault(ctx, mailbox.Network)
