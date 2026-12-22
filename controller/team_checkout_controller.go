@@ -544,6 +544,8 @@ func TeamCheckout(
 		"[stripe][team]checkout session %s created for network %s (%s), anchored at %s\n",
 		checkoutSession.ID, networkId, uiMode, anchorTime.Format(time.RFC3339),
 	)
+	// who opened it is in the network's admin log (§7.11); being handed one that is open changes nothing
+	model.AddBillingCheckoutEvent(clientSession, checkoutSession.ID)
 
 	return teamCheckoutFromSession(stripeCtx, checkouts, checkoutSession, uiMode, redirectNever)
 }
