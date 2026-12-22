@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -645,7 +646,7 @@ func (self *tmplInstallDesk) occur(ctx context.Context, t testing.TB, installed 
 	if index < 0 || rows[index].NextRun.IsZero() {
 		t.Fatalf("the template's schedule has no next run among %d", len(rows))
 	}
-	self.calendar.expire(ctx, t, rows[index].NextRun)
+	self.due(ctx, t, rows[index].NextRun)
 	result := &tmplInstallOccurrence{}
 	for result.notice.ScheduleId != schedule {
 		select {
@@ -668,6 +669,28 @@ func (self *tmplInstallDesk) occur(ctx context.Context, t testing.TB, installed 
 		t.Fatalf("a run that ended %s kept %d results for review", outcome, kept)
 	}
 	return result
+}
+
+// Moves the calendar to at once the desktop's schedule waits for exactly that time, and fails with what it said or
+// waits for where it never does.
+func (self *tmplInstallDesk) due(ctx context.Context, t testing.TB, at time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for {
+		pending, added := self.calendar.long.WatchTimers()
+		if slices.ContainsFunc(pending, at.Equal) {
+			self.calendar.expire(ctx, t, at)
+			return
+		}
+		select {
+		case <-added:
+		case notice := <-self.notices:
+			t.Fatalf("the desktop's schedules said %+v before the run at %s: %v", notice.Result, at.UTC(), notice.Err)
+		case <-ctx.Done():
+			t.Fatalf("at %s the desktop waits for %v, not for the run at %s", self.calendar.Now().UTC(), pending, at.UTC())
+		}
+	}
 }
 
 // Fails where text lacks one of want.
