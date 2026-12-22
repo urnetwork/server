@@ -656,16 +656,26 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		t.Fatal("the private retention worker did not see the drop gate")
 	}
 	settings := evsservice.DefaultEvsSettings()
-	table, err := evsservice.NewDropTable(&host, evsservice.NewBudgetedBlobs(host.Blobs), nil, nil)
-	if err != nil {
-		t.Fatal(err)
+	evacuate := func(at time.Time) *evsservice.EvacuationResult {
+		t.Helper()
+		runHost := host
+		runHost.Clock = userStoreRetentionClock{offset: time.Until(at)}
+		table, err := evsservice.NewDropTable(&runHost, evsservice.NewBudgetedBlobs(host.Blobs), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evacuator, err := evsservice.NewEvacuator(&runHost, &evsservice.EvacuatorDeps{EvsSettings: settings, Format2: format2, Drops: table})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := evacuator.Run(ctx, clusterId)
+		if err != nil || result == nil {
+			t.Fatalf("evacuate the aged activity batches: %+v, %v", result, err)
+		}
+		return result
 	}
-	evacuator, err := evsservice.NewEvacuator(&host, &evsservice.EvacuatorDeps{EvsSettings: settings, Format2: format2, Drops: table})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result, err := evacuator.Run(ctx, clusterId); err != nil || result == nil || result.BatchDeletedCount == 0 {
-		t.Fatalf("evacuate the aged activity batches: %+v, %v", result, err)
+	if result := evacuate(host.Clock.Now()); result.BatchDeletedCount == 0 {
+		t.Fatalf("the evacuation moved no aged activity batch: %+v", result)
 	}
 	t.Log("evacuated the aged activity batches before the pending drop's cutoff")
 	hold, err := placeEvsConcurrencyHold(ctx, world, network.NetworkId, []sidecar.Id{repoId}, 14*24*time.Hour)
@@ -708,13 +718,32 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		}
 		return result
 	}
+	// The job once its drop is due. A device of this network may push at any time, and the job rightly waits while the
+	// cluster's oldest batch is not past its fence (F4 of DESIGN-DETAILS 10.2.9). In a fleet the evacuator runs on, and
+	// the job comes back when it said: so does this, until the job has a horizon or the caller's time ends.
+	due := func(at time.Time) *evsservice.DropJobResult {
+		t.Helper()
+		for {
+			evacuated := evacuate(at)
+			result := run(at)
+			if result.Waiting != evsservice.DropWaitHorizon {
+				return result
+			}
+			if !result.Next.After(at) {
+				t.Fatalf("the collection job waits for its horizon and names no later time: %+v", result)
+			}
+			t.Logf("the collection job waited for the horizon until %s; the evacuation before it moved %d batches",
+				result.Next.UTC().Format(time.RFC3339), evacuated.BatchDeletedCount)
+			at = result.Next
+		}
+	}
 	if early := run(host.Clock.Now()); early.Waiting != evsservice.DropWaitStart || !early.Next.After(cutoff) {
 		t.Fatalf("the collection job did not wait until after the approved cutoff: %+v", early)
 	}
 	t.Log("the collection job waited while the approved drop was still inside its cancellation window")
 	// The real evacuation horizon must pass the approved drop's fence before
 	// the verifier can approve any deletion.
-	held := run(cutoff.Add(52 * time.Hour))
+	held := due(cutoff.Add(52 * time.Hour))
 	if held.Waiting != evsservice.DropWaitHold || held.Next.IsZero() || held.Moved[evsservice.DropStateHeld] != 1 {
 		t.Fatalf("the collection job did not defer to the hold: %+v", held)
 	}
@@ -727,7 +756,7 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 	if err := hold.release(ctx); err != nil {
 		t.Fatal(err)
 	}
-	collected := run(held.Next.Add(time.Second))
+	collected := due(held.Next.Add(time.Second))
 	if !collected.Ended || collected.Moved[evsservice.DropStateDone] != 1 {
 		t.Fatalf("the collection job did not finish after the hold ended: %+v", collected)
 	}

@@ -25,7 +25,11 @@ func TestEvsUsageRecorderCountsEachBatchOnce(t *testing.T) {
 	networkId, other := connect.Id{1}, connect.Id{2}
 	inner.SetBalance(networkId, 1<<20)
 	host := &sidecar.ServiceHost{Quota: quota, Clock: clock, Metrics: sidecartest.NewFakeMetrics(nil)}
-	batcher, err := sidecar.NewQuotaUsageBatcher(t.Context(), host, "evs", nil)
+	settings := sidecar.DefaultQuotaUsageBatcherSettings()
+	// the loop below moves the clock at whatever timer waits: a report's own timeout, met while the report is still in
+	// flight, would end it and have the batch rightly sent a third time
+	settings.ReportTimeout = 0
+	batcher, err := sidecar.NewQuotaUsageBatcher(t.Context(), host, "evs", settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +38,6 @@ func TestEvsUsageRecorderCountsEachBatchOnce(t *testing.T) {
 	connect.AssertEqual(t, recorder.Arm(EvsUsageFaultReportAnswerLost, 1), nil)
 	connect.AssertEqual(t, batcher.AddTransfer(networkId, "evs", 700), nil)
 	connect.AssertEqual(t, batcher.AddStoredDelta(networkId, 4_000), nil)
-	settings := sidecar.DefaultQuotaUsageBatcherSettings()
 	deadline := time.After(30 * time.Second)
 	for {
 		changed := recorder.Changed()

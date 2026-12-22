@@ -585,9 +585,18 @@ func userBot4AwaitVaultGeneration(ctx context.Context, t testing.TB, phone *side
 // Supplies an available desktop model and a smaller model which also fits the phone.
 func newUserBot4Model(t testing.TB, mobile bool, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
 	t.Helper()
-	desktop := computetest.ScriptedManifestModel(bot4DeskPart)
+	return newUserBot4WindowModel(t, mobile, 0, turns...)
+}
+
+// The same with the phone's model holding window tokens; 0 keeps the scripted model's own.
+func newUserBot4WindowModel(t testing.TB, mobile bool, window int64, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
+	t.Helper()
+	desktop, phone := computetest.ScriptedManifestModel(bot4DeskPart), computetest.ScriptedManifestModel(bot4PhonePart)
 	desktop.MinMemoryByteCount = 8 * 1024 * 1024 * 1024
-	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, computetest.ScriptedManifestModel(bot4PhonePart)}, Turns: turns}
+	if 0 < window {
+		phone.ContextWindow = window
+	}
+	args := &computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{desktop, phone}, Turns: turns}
 	if mobile {
 		args.Device = &sidecar.InferDeviceCapabilities{
 			Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone, MemoryByteCount: 4 * 1024 * 1024 * 1024,
@@ -848,7 +857,14 @@ func userBot4Rebuild(ctx context.Context, t testing.TB, record *sidecar.SidecarR
 		}
 		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil ||
 			!bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
-			t.Fatalf("call %d rebuilt as %s, exact=%t, fault=%q", i+1, rebuilt.Check, rebuilt.Exact, rebuilt.Fault)
+			why := []string{rebuilt.Why}
+			for _, node := range rebuilt.Path {
+				if node.Check != sidecar.SessionCheckVerified {
+					why = append(why, node.NodeId.String()+": "+node.Why)
+				}
+			}
+			t.Fatalf("call %d by %s rebuilt as %s, exact=%t, fault=%q, over %d nodes: %q", i+1, rebuilt.Renderer, rebuilt.Check, rebuilt.Exact,
+				rebuilt.Fault, len(rebuilt.Path), why)
 		}
 		rebuiltCalls = append(rebuiltCalls, rebuilt)
 	}

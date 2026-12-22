@@ -168,7 +168,7 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		if counts := search.finalize(ctx, 0); counts.issued != 2 || counts.outOfBand != 1 || counts.settled != 1 || len(search.settledNonces()) != 1 {
 			t.Fatalf("a search during the review left the signer counting %+v", counts)
 		}
-		search.book(ctx, world.network.NetworkId, 2)
+		search.book(ctx, world.network.NetworkId, 1)
 		if charges := userTool1Charges(t, desk); len(charges) != 2 {
 			t.Fatalf("a payment and a search made %d charges", len(charges))
 		}

@@ -1028,7 +1028,8 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 	const asked, saved = "⟦ask:password:registry⟧", "⟦secret:registry⟧"
 	calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
 	adjust := func(settings *sidecar.SidecarSettings) {
-		settings.Clock = calendar
+		// the runs alone move, since the services hold the phone's proofs and tokens to their own time
+		settings.Harness.SetClockForTest(calendar)
 		// the hours pass in one step, where a device that is awake renews its claim on the session all along
 		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
 		settings.Harness.SessionClaimRenewAfter = 36 * time.Hour
@@ -1050,7 +1051,6 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 				userHumanToolTurn(&computetest.ScriptedMatch{ToolCallId: id}, "notes", "write",
 					userHumanArguments(t, map[string]any{"path": "notes.txt", "content": note})),
 				userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "notes"}, "The notes are done. The push waits."),
-				userHumanTextTurn(&computetest.ScriptedMatch{UserText: "Your call " + id}, "I know how the push ended."),
 			})
 			if err := agent.agent.Run().ParkUnderFor("K-86", pauseLimit); err != nil {
 				t.Fatal(err)
@@ -1103,11 +1103,18 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 			if outcome := agent.awaitResumed(ctx, t, id); outcome != want {
 				t.Fatalf("the %s night's call ended %q, want %q", night.name, outcome, want)
 			}
-			calls := agent.awaitCalls(ctx, t, 4)
+			// the run's own hour is long over: a late answer extends the call alone, and how it ended follows as a message
+			told := agent.awaitMessage(ctx, t, "Your call "+id)
+			if made := len(agent.calls()); made != 3 {
+				t.Fatalf("the %s night's run went on past its deadline: %d model calls, want 3", night.name, made)
+			}
 			if night.answered {
+				if !strings.Contains(told, "it was approved and ran") || !strings.Contains(told, "receipt-") {
+					t.Fatalf("the %s night's push told the agent %s", night.name, told)
+				}
 				dana.registry.requireLast(t, id, before+1, password)
 			} else {
-				if told := userHumanTold(t, calls, id); !strings.Contains(told, "declined") || dana.registry.total() != before {
+				if !strings.Contains(told, "declined") || dana.registry.total() != before {
 					t.Fatalf("the %s night's unanswered call sent %d requests and told the agent %s", night.name, dana.registry.total()-before, told)
 				}
 				late := sdk.NewSidecarPrivateInputs()
@@ -1213,7 +1220,7 @@ func TestE2eUserHuman10Service(t *testing.T) {
 	audit := sidecartest.NewPrivacyCapture()
 	adjust := func(settings *sidecar.SidecarSettings) {
 		settings.Log = audit.Logger("phone log")
-		// a scripted model asks for the next log at once, faster than the calls a device may make a second
+		// the agent reads the log in every form at once, more than the calls a device may make a second
 		settings.Oauth.DeviceCallMaxCount = settings.Oauth.AgentCallMaxCount
 	}
 	runUserHumanWith(t, adjust, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
@@ -1284,12 +1291,14 @@ func TestE2eUserHuman10Service(t *testing.T) {
 			})),
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "release"}, "I wait for Dana again."),
 		}
-		match := &computetest.ScriptedMatch{UserText: "Your call release"}
+		// none of these reads needs another's answer, so the agent makes them in one response
+		logs := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call release"}, Usage: &sidecar.InferUsage{}}
 		for _, form := range userHumanLogForms {
-			turns = append(turns, userHumanToolTurn(match, form.name, "service_call", userHumanCall(t, "GET", "/v1/log/"+form.name, nil)))
-			match = &computetest.ScriptedMatch{ToolCallId: form.name}
+			logs.ToolCalls = append(logs.ToolCalls, &computetest.ScriptedToolCall{Id: form.name, Name: "service_call",
+				Arguments: userHumanCall(t, "GET", "/v1/log/"+form.name, nil)})
 		}
-		turns = append(turns, userHumanTextTurn(match, "The release is out, and Dana declined the early push."))
+		turns = append(turns, logs, userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: logs.ToolCalls[len(logs.ToolCalls)-1].Id},
+			"The release is out, and Dana declined the early push."))
 		agent := dana.newAgent(ctx, t, "release-helper", []string{"service_call"}, turns)
 		workspaces := []string{dana.workspace}
 		if err := agent.view.Prompt(agent.agentId, "Release the image."); err != nil {
@@ -1319,10 +1328,15 @@ func TestE2eUserHuman10Service(t *testing.T) {
 			t.Fatalf("the registry took %d releases, and not each value in its own field", len(taken))
 		}
 		calls := agent.awaitCalls(ctx, t, len(turns))
-		for index, form := range userHumanLogForms {
-			// the log's answer opens the call after the one that asked for it
-			if answer := userHumanLastMessage(t, calls[index+5]); strings.Count(answer, "[REDACTED:") != len(typed) {
-				t.Errorf("the registry's log in %s reached the model as %s", form.name, answer)
+		answers := map[string]string{}
+		for _, message := range calls[len(turns)-1].Request.Messages {
+			if message.Role == sidecar.InferRoleTool {
+				answers[message.ToolCallId] = message.Text()
+			}
+		}
+		for _, form := range userHumanLogForms {
+			if strings.Count(answers[form.name], "[REDACTED:") != len(typed) {
+				t.Errorf("the registry's log in %s reached the model as %q", form.name, answers[form.name])
 			}
 		}
 

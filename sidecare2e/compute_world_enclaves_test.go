@@ -28,6 +28,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +67,8 @@ const (
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
 	enclaveWorldTun         = "ur0"
+	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
+	enclaveWorldLaunchWait = 3 * time.Minute
 )
 
 // Runs the calling test again in a process of its own, whose TLS roots and resolver know only this fixture's broker,
@@ -1080,6 +1083,8 @@ func (self *enclaveSponsor) mustLaunch(ctx context.Context, spec sidecar.Enclave
 	t.Helper()
 	launchCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	overdue := time.AfterFunc(enclaveWorldLaunchWait, func() { cancel(fmt.Errorf("not running after %s", enclaveWorldLaunchWait)) })
+	defer overdue.Stop()
 	// the device waits out a joining time for a guest that ended, whose reason it cannot know
 	go self.world.rooms.watchBoots(launchCtx, len(self.world.rooms.all()), cancel)
 	review, err := self.launch(launchCtx, spec)
@@ -1110,6 +1115,16 @@ func (self *enclaveRooms) watchBoots(ctx context.Context, before int, end contex
 	}
 }
 
+// Where the rooms' guests stand: the stacks of this process that boot one.
+func enclaveGuestStacks() string {
+	buffer := make([]byte, 16*1024*1024)
+	buffer = buffer[:runtime.Stack(buffer, true)]
+	stacks := slices.DeleteFunc(strings.Split(string(buffer), "\n\n"), func(stack string) bool {
+		return !strings.Contains(stack, "(*enclaveRoom).boot(") && !strings.Contains(stack, "(*EnclaveDaemon)")
+	})
+	return strings.Join(stacks, "\n\n")
+}
+
 // What each room's guest came to, for a failure.
 func (self *enclaveRooms) describe() string {
 	var lines []string
@@ -1119,7 +1134,7 @@ func (self *enclaveRooms) describe() string {
 		case <-room.done:
 			line += fmt.Sprintf(", its guest ended: %v", room.bootErr)
 		default:
-			line += ", its guest runs"
+			line += ", its guest runs\n" + enclaveGuestStacks()
 		}
 		lines = append(lines, line)
 	}
