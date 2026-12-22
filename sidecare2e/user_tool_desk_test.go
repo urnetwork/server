@@ -54,6 +54,14 @@ type userToolStation struct {
 	app     *sdk.Sidecar
 	view    *sdk.SidecarHarness
 	events  *userToolEvents
+	// the last turn that settled, nil before one
+	last *userToolAnswered
+}
+
+// An agent and what it last answered.
+type userToolAnswered struct {
+	agent  sidecar.HarnessAgent
+	answer string
 }
 
 // The Harness of core with its built-in tools and a local model to script.
@@ -454,6 +462,7 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 			if turn.stop != sidecar.HarnessStopEnded {
 				self.t.Fatalf("the turn of %s ended with %q (%s) after %v", agent.Name(), turn.stop, turn.detail, turn.order)
 			}
+			self.last = &userToolAnswered{agent: agent, answer: turn.answer}
 			return turn
 		}
 	}

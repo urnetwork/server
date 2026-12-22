@@ -125,7 +125,9 @@ func (self *userToolServices) shareSealed(ctx context.Context, desk *userToolDes
 // container is handed no token. Losing the enclave ends what it could open and
 // asks her to replace nothing, where losing a tablet does.
 func TestE2eUserTool4Enclave(t *testing.T) {
-	runUserToolWorld(t, userTool4Settings("dana-enclave"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	settings := userTool4Settings("dana-enclave")
+	settings.Case = "TOOL-4"
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		notes, desk, app := services.googleNotes, world.desk, world.phone.app
 		notes.keep("Paint", "Green for the shutters.")
