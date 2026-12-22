@@ -38,6 +38,12 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk, computer, networkId := world.desk, world.network.Owner(), world.network.NetworkId
 		addUserTool2Sites(world.public)
+		// The rules that opened her mail replaced her network's first ones, which let each member search.
+		grants := append(defaultWorldSmokeSettings().Mail.AclGrants, `{ "src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"] }`)
+		if _, err := world.SaveAclPolicy(ctx, world.network, computer, worldAclPolicy(grants...)); err != nil {
+			t.Fatalf("grant the members' searches: %v", err)
+		}
+		world.awaitApiProjection(ctx, computer)
 		search.open(ctx, world)
 		requireState := func(state sidecar.ComputeAccountState, balance int64) {
 			t.Helper()
@@ -81,6 +87,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 				map[string]any{"objective": userTool1Objective, "queries": []string{userTool1Query}}),
 			userTool4Answered("search", userPay3RanOut, userPay3ZeroAnswer),
 		)
+		// The answer to a task that names a file is graded on the same local model.
+		dueGrade(t, desk.model.ScriptedModel, computetest.ScriptedModelDefaultName, userPay3ZeroAnswer, userPay3Notes)
 		turn := desk.prompt(ctx, agent, ask)
 		if turn.answer != userPay3ZeroAnswer || len(turn.parked) != 0 {
 			t.Fatalf("the agent on the local model answered %q with %d parked calls", turn.answer, len(turn.parked))

@@ -36,6 +36,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -203,9 +204,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
 		}
 		requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
-		if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != 0 {
-			t.Fatalf("the refunded plan still granted a contract of %d bytes", byteCount)
-		}
+		requireUserPay6TransferEnd(ctx, t, world.World, laptop, phone)
 	}
 
 	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
@@ -264,6 +263,12 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	computePlan := subscribe(computePlanId, 14_990)
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
 	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6HostedStorage)
+	// Community's empty allowance marked the network spent, and evs takes no write from a spent network. taskworker's
+	// pass, every minute, takes the mark off once a balance has room (§20.6).
+	passed, err := work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, session.NewLocalClientSession(ctx, "", nil))
+	if err != nil || passed.ClearedCount != 1 {
+		t.Fatalf("the spent pass after the purchase: %+v, %v", passed, err)
+	}
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, nil)
 	written := requireUserHomeDowngradeWrite(ctx, t, writer, path, contents)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
@@ -415,6 +420,30 @@ func requestUserPay6Contract(ctx context.Context, t testing.TB, world *World, fr
 		t.Fatalf("read the granted contract: %+v, %v", stored, err)
 	}
 	return model.ByteCount(stored.TransferByteCount)
+}
+
+// Requires that a plan which has just ended grants from no contract asked for once api's cached balances have aged out
+// (§20.6), which is as long as one may still be granted from them.
+func requireUserPay6TransferEnd(ctx context.Context, t testing.TB, world *World, from, to *sidecart3.T3Device) {
+	t.Helper()
+	bound := time.Now().Add(model.DefaultRelayedReservationSettings().DrawOrderCacheTtl)
+	retry := time.NewTicker(250 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		late := bound.Before(time.Now())
+		byteCount := requestUserPay6Contract(ctx, t, world, from, to)
+		if byteCount == 0 {
+			return
+		}
+		if late {
+			t.Fatalf("the refunded plan still granted a contract of %d bytes past its cached balance", byteCount)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-retry.C:
+		}
+	}
 }
 
 // The bytes the services have debited network's transfer allowance.

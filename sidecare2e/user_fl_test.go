@@ -224,8 +224,13 @@ func TestE2eUserFl1(t *testing.T) {
 			}
 			return string(data)
 		}
-		ends := stack.askAgent(t, ctx, "Have Claude Code fix the flaky test, and tell me where it stands.",
-			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Have Claude Code fix"}, ToolCalls: []*computetest.ScriptedToolCall{{
+		const asked = "Have Claude Code fix the flaky test, and tell me where it stands."
+		// an agent says what it understood before it acts (DESIGN-COMPUTE 33.6)
+		plan := map[string]any{"goal": asked, "done": "Dana knows where the test stands", "first_pass": []string{asked}, "deadline": "during this run"}
+		ends := stack.askAgent(t, ctx, asked,
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: asked}, ToolCalls: []*computetest.ScriptedToolCall{{
+				Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: arguments(plan)}}},
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "plan", ToolResultText: "Work plan updated."}, ToolCalls: []*computetest.ScriptedToolCall{{
 				Id: "delegate", Name: "harness_run", Arguments: arguments(&sidecar.AttachedTaskInput{Model: "opus 5.5", Effort: "max", Task: refusedTask})}}},
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "delegate", ToolResultText: "model_refused"}, ToolCalls: []*computetest.ScriptedToolCall{{
 				Id: "tell", Name: sidecar.AgentToolSend, Arguments: arguments(&sidecar.AgentSendToolArgs{To: "me", Subject: "The flaky test", Body: note})}}},
@@ -268,6 +273,8 @@ func TestE2eUserFl1(t *testing.T) {
 		requireUserFlBrokerIdle(t, stack.world)
 		closing.Effects().Did(userFlRunEffect, first.Id)
 		closing.Effects().Did(userFlRunEffect, second.Id)
+		claude.close(t)
+		codex.close(t)
 		claude.show(t, closing, startedTask)
 		closing.Screens().Showed("phone", "her agent's note", note)
 		closing.finish(ctx, t)
@@ -275,12 +282,12 @@ func TestE2eUserFl1(t *testing.T) {
 	})
 }
 
-// Checks the agent's two calls: harness_run refused with the cause and the way
-// out, and its note to Dana sent after it.
+// Checks the agent's calls after its plan: harness_run refused with the cause
+// and the way out, and its note to Dana sent after it.
 func checkUserFlAgentRun(t testing.TB, ctx context.Context, device *userFlDevice, ends map[string]*sidecar.HarnessEvent, note string) {
 	t.Helper()
 	delegate, tell := ends["delegate"], ends["tell"]
-	if len(ends) != 2 || delegate == nil || tell == nil {
+	if len(ends) != 3 || ends["plan"] == nil || delegate == nil || tell == nil {
 		t.Fatalf("the agent ended %d tool calls", len(ends))
 	}
 	var refused, failed bool
@@ -448,6 +455,8 @@ func TestE2eUserFl2(t *testing.T) {
 		for _, run := range []userFlCard{first, second, third} {
 			closing.Effects().Did(userFlRunEffect, run.Id)
 		}
+		claude.close(t)
+		codex.close(t)
 		claude.show(t, closing, startedTask)
 		closing.finish(ctx, t)
 		qualification.complete()
@@ -473,9 +482,9 @@ func TestE2eUserFl3(t *testing.T) {
 		claude.prompt(t, "Look at the build output.")
 
 		// 1. The task waits on the busy session.
-		offer := userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession), userFlClaudeSession)
+		offer := phone.awaitBusy(t, ctx, userFlClaudeSession)
 		waiting := phone.start(t, offer, waitingTask)
-		card := phone.await(t, ctx, waiting, "queued")
+		card := phone.awaitQueued(t, ctx, waiting)
 		if card.Device != laptop.device.Name || card.Project != userFlProject || card.Position != 1 ||
 			card.Reason != "starts when that session next finishes a turn" {
 			t.Fatalf("the waiting task's card reads %+v", card)
@@ -501,7 +510,7 @@ func TestE2eUserFl3(t *testing.T) {
 		phone.teeOnly(t, false)
 		qualification.at(t, ctx, stack.store, userFl3Lifted, phone.device, vaultId, path)
 		claude.prompt(t, "Look at the build output again.")
-		offer = userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession), userFlClaudeSession)
+		offer = phone.awaitBusy(t, ctx, userFlClaudeSession)
 		started := phone.start(t, offer, startedTask)
 		phone.followInSession(t, ctx, claude, started, startedTask)
 		phone.await(t, ctx, waiting, "failed")
@@ -512,6 +521,7 @@ func TestE2eUserFl3(t *testing.T) {
 		requireUserFlBrokerIdle(t, stack.world)
 		closing.Effects().Did(userFlRunEffect, started)
 		closing.Effects().Refused(userFlRunEffect, waiting)
+		claude.close(t)
 		claude.show(t, closing, startedTask)
 		closing.Screens().Showed("phone", "the waiting task's card", card.Reason)
 		closing.Screens().SaysError("phone", "the waiting task's card", userFlTeeOnlyText, userFlTurnItOff)

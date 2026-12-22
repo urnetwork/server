@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -259,6 +260,9 @@ func (self *userHumanRegistry) serveHttp(w http.ResponseWriter, r *http.Request)
 		answer["id"] = last
 	case "/v1/log/plain":
 		answer["line"] = "login ok password=" + last
+	case "/v1/log/trace":
+		// as written too, under a name no built-in rule takes for a secret's
+		answer["line"] = "login ok trace=" + last
 	case "/v1/log/base64":
 		answer["line"] = "login ok basic=" + base64.StdEncoding.EncodeToString([]byte(last))
 	case "/v1/log/reversed":
@@ -384,7 +388,7 @@ type userHumanWorld struct {
 	harness   *sdk.SidecarHarness
 	agents    []*userHumanAgent
 	workspace string
-	scanned   bool
+	closed    bool
 	// how often the phone asked for Dana's presence while she set it up
 	enrolledAsks int
 }
@@ -399,6 +403,20 @@ func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana
 func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
 	runUserHumanWorld(t, false, adjust, run)
+}
+
+// Holds an open session's claim past the outage a chaos run adds. A claim is renewed at the store every 30 s, and one
+// that finds it away ends the session with all it waits for (QD-2094); EVS alone takes that long to drain. What the
+// outage judges is the private dialog, so every other run keeps the claim a device ships with.
+func holdUserHumanClaims(settings *sidecar.SidecarSettings) {
+	if os.Getenv("SIDECAR_E2E_CHAOS") != "1" {
+		return
+	}
+	if settings.Harness == nil {
+		settings.Harness = sidecar.DefaultHarnessSettings()
+	}
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = time.Hour, time.Hour
+	settings.Harness.SessionClaimRenewAfter = 30 * time.Minute
 }
 
 // Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
@@ -439,6 +457,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 				if dana.compute != nil {
 					dana.compute.configureDirectDevice("dana's phone", settings)
 				}
+				holdUserHumanClaims(settings)
 				adjust(settings)
 			})
 			if err != nil {
@@ -446,7 +465,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 			}
 			return app
 		}, sdk.SidecarComponentEvs)
-		defer dana.phone.close(t)
+		defer dana.closePhone(t)
 		userFindAdmitPhone(ctx, t, dana.owner, dana.phone.app)
 		dana.vaultId, err = createWorldMemberVault(ctx, dana.network)
 		if err != nil {
@@ -460,9 +479,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 		dana.connectRegistry(ctx, t)
 		dana.enrolledAsks = dana.person.askedCount()
 		run(ctx, t, dana)
-		if !dana.scanned {
-			dana.checkPrivate(ctx, t)
-		}
+		dana.checkPrivate(ctx, t)
 	})
 }
 
@@ -965,12 +982,21 @@ func userHumanLastMessage(t testing.TB, call *computetest.ScriptedCall) string {
 	return string(encoded)
 }
 
-// Holds every value typed out of what URnetwork stores, serves, logs, sends to a model or shows. A case calls it itself
-// only where a later step shows a value on purpose.
+// Closes Dana's app and her phone, once.
+func (self *userHumanWorld) closePhone(t testing.TB) {
+	t.Helper()
+	if !self.closed {
+		self.closed = true
+		self.phone.close(t)
+	}
+}
+
+// Holds every value typed out of what URnetwork stores, serves, logs, sends to a model or shows. The phone closes first,
+// so its folder is read whole and at rest.
 func (self *userHumanWorld) checkPrivate(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.scanned = true
 	userBot4Flush(ctx, t, self.record)
+	self.closePhone(t)
 	self.privacy.Add(sidecartest.PrivacyClassLog, "laptop log", []byte(strings.Join(self.world.SidecarLogLines(self.owner.Name), "\n")))
 	self.privacy.AddDirectory(sidecartest.PrivacyClassStore, self.phone.settings.StateDir)
 	if self.privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 {

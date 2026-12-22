@@ -34,6 +34,30 @@ func openUserBot3LaptopMcp(ctx context.Context, t testing.TB, native *s5NativeUr
 	return session, func() { session.Close() }
 }
 
+// Waits until the laptop's own `ur agents ls` lists name. The key of Dana's agents repo reaches each of her devices by
+// itself, and an agent there registers with it.
+func awaitUserBot3LaptopAgents(ctx context.Context, t testing.TB, laptop *userVariantNative, name string) {
+	t.Helper()
+	refused := ""
+	if err := s5Wait(ctx, func() error {
+		output, err := laptop.run(ctx, "agents", "ls", "--json")
+		if err != nil {
+			if refused == "" {
+				refused = err.Error()
+				t.Logf("the laptop's agents at first: %s", refused)
+			}
+			return err
+		}
+		list := readUserBotAgentsJson[sidecar.AgentList](t, func() (string, error) { return output, nil })
+		if !slices.ContainsFunc(list.Agents, func(agent *sidecar.AgentListEntry) bool { return agent.Name == name }) {
+			return fmt.Errorf("the laptop does not list %s yet", name)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ur agents ls on the laptop: %v", err)
+	}
+}
+
 type userBot3VariantJourney struct {
 	world *userVariantWorld
 	run   *userVariantRun
@@ -136,6 +160,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 
 		// the external harness asks for the name the parser has
 		laptop := world.Laptop
+		awaitUserBot3LaptopAgents(ctx, t, laptop, string(parser.card.Name))
 		session, closeSession := openUserBot3LaptopMcp(ctx, t, laptop.s5NativeUr)
 		var reviewer sidecar.AgentRegisterToolResult
 		readUserRecordMcp(ctx, t, session, sidecar.AgentToolRegister, map[string]any{"name": "builder"}, &reviewer)
@@ -232,7 +257,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		}
 		journey.checkpoint(ctx, t, userBot3ParserReply, opened.Thread)
 
-		userBot4Flush(ctx, t, userBot4Record(t, desk))
+		userBot4PublishHistory(ctx, t, desk, userBot4Record(t, desk))
 		checkUserBot3VariantReview(ctx, t, session, laptop, phone, vault.RepoId(), parser)
 
 		// the laptop is off as Dana tells them all, and hears it once when it is back
@@ -247,6 +272,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		parser.awaitTurn(ctx, t, "the parser's turn on the broadcast")
 		journey.checkpoint(ctx, t, userBot3OfflineBroadcast, broadcast.Thread)
 		laptop.Start(ctx, t)
+		awaitUserBot3LaptopAgents(ctx, t, laptop, reviewer.Name)
 		take := func() []*sidecar.AgentInboxMessage {
 			t.Helper()
 			session, closeSession := openUserBot3LaptopMcp(ctx, t, laptop.s5NativeUr)
@@ -276,11 +302,13 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 
 		graph := readUserBotAgentsJson[sidecar.AgentsGraph](t, func() (string, error) { return phoneAgents.Graph(`{"agent":"builder"}`) })
 		if !slices.ContainsFunc(graph.Edges, func(edge *sidecar.AgentsGraphEdge) bool {
-			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == opened.Thread && edge.Messages == len(messages) && edge.Trusted
+			// her own half of the thread
+			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == opened.Thread && edge.Trusted &&
+				edge.From == string(sidecar.AgentNameMe) && edge.To == "builder" && edge.Messages == len(messages)/2
 		}) || !slices.ContainsFunc(graph.Edges, func(edge *sidecar.AgentsGraphEdge) bool {
 			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == broadcast.Thread && edge.To == "*"
 		}) {
-			t.Fatalf("the phone's graph does not draw Dana's thread and her broadcast: %+v", graph.Edges)
+			t.Fatalf("the phone's graph does not draw Dana's thread and her broadcast: %s", userBot4Json(t, graph.Edges))
 		}
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Fatalf("a Community network's messages went to the hosted services: %+v", calls)
@@ -305,6 +333,18 @@ func checkUserBot3VariantReview(ctx context.Context, t testing.TB, session *mcpc
 		t.Fatal("the phone does not open the parser's run")
 	}
 	target := sidecar.EvsKeyId(view.Calls[0].EntryId)
+	if err := s5Wait(ctx, func() error {
+		output, err := laptop.run(ctx, "harness", "runs")
+		if err != nil {
+			return err
+		}
+		if userBot4CliRunLine(t, output, run.Id()) == "" {
+			return errors.New("the laptop's list does not hold the parser's run")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ur harness runs on the laptop: %v", err)
+	}
 	var found struct {
 		Rows []struct {
 			EntryId string `json:"entry_id"`

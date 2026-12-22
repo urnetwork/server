@@ -29,9 +29,37 @@ func (self *computeT3Enclave) launchWalletRoom(indexer bool, reserve bool) compu
 	request.ReserveMonth = &reserve
 	self.approveLaunch(request)
 	created, err := self.orchestrator.Create(t3.ctx, request)
+	self.readyWalletRoom(request, created, err)
+	return ref
+}
+
+// Stop ref's room and start it again as its device does, with no new approval and so no new choice of a month.
+func (self *computeT3Enclave) restartWalletRoom(ref computeservice.EnclaveIncarnation) computeservice.EnclaveIncarnation {
+	t3 := self.t3
+	t3.t.Helper()
+	stopped, err := self.orchestrator.Stop(t3.ctx, ref)
+	if err != nil || stopped == nil || stopped.State != protocol.EnclaveState_ENCLAVE_STATE_STOPPED {
+		t3.t.Fatalf("wallet stop: %+v, %v", stopped, err)
+	}
+	ref.Incarnation++
+	request := &computeservice.EnclaveLaunchRequest{
+		NetworkId: ref.NetworkId, SidecarId: self.sidecarId, Role: stopped.Role, PricePerHourNanoUsd: stopped.PricePerHourNanoUsd,
+		Shape: &computeservice.ComputeProviderShape{ShapeId: computeT3EnclaveShapeId, Label: sidecar.ComputeLabelNone},
+		Spec:  self.launchSpec(ref, self.sidecarId, stopped.Role),
+	}
+	created, err := self.orchestrator.Start(t3.ctx, request)
+	self.readyWalletRoom(request, created, err)
+	return ref
+}
+
+// Bring the room a create or a start answered with to running, its first interval held at its price.
+func (self *computeT3Enclave) readyWalletRoom(request *computeservice.EnclaveLaunchRequest, created *computeservice.EnclaveRecord, err error) {
+	t3 := self.t3
+	t3.t.Helper()
 	if err != nil || created == nil || created.State != protocol.EnclaveState_ENCLAVE_STATE_CREATING {
 		t3.t.Fatalf("wallet launch: %v", err)
 	}
+	ref, indexer := created.Ref, request.Role == protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER
 	for _, state := range []protocol.EnclaveState{
 		protocol.EnclaveState_ENCLAVE_STATE_ATTESTING, protocol.EnclaveState_ENCLAVE_STATE_PROVISIONED, protocol.EnclaveState_ENCLAVE_STATE_JOINING,
 	} {
@@ -48,10 +76,9 @@ func (self *computeT3Enclave) launchWalletRoom(indexer bool, reserve bool) compu
 	if err != nil || row == nil || row.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
 		t3.t.Fatalf("wallet readiness: %v", err)
 	}
-	if hold, err := self.orchestrator.TransferFirstInterval(t3.ctx, ref); err != nil || hold == nil || hold.HoldNanoUsd != 6000 {
-		t3.t.Fatalf("wallet first interval: %v", err)
+	if hold, err := self.orchestrator.TransferFirstInterval(t3.ctx, ref); err != nil || hold == nil || hold.HoldNanoUsd != request.PricePerHourNanoUsd/6 {
+		t3.t.Fatalf("wallet first interval: %+v, %v", hold, err)
 	}
-	return ref
 }
 
 // Replayed or delayed cuts may shorten the hold. A later credit cannot

@@ -196,6 +196,19 @@ func (self *parClock) advance(step time.Duration) {
 	}
 }
 
+// Gives the laptop's Harness a clock of its own, since the services refuse the proofs of a device whose clock runs ahead.
+// The case moves it in one step, as no real clock moves, so each session's claim, which the step would end, outlasts it.
+func parHarnessClock(clock *parClock) func(core *sidecar.SidecarSettings) {
+	return func(core *sidecar.SidecarSettings) {
+		if core.Harness == nil {
+			core.Harness = sidecar.DefaultHarnessSettings()
+		}
+		core.Harness.SetClockForTest(clock)
+		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = time.Hour, time.Hour
+		core.Harness.SessionClaimRenewAfter = 30 * time.Minute
+	}
+}
+
 // The phone's view of the laptop's Harness: the app in process, over device SSH to the laptop's own endpoint, as PAR-2's
 // phone has it (userParPhone).
 type parPhoneView struct {
@@ -223,14 +236,22 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	phone.UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.UseDeviceSshDialForTest(t, func(dialCtx context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != result.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
-		caller, host := net.Pipe()
+		// both ends of an SSH handshake write first, which a net.Pipe never finishes
+		caller, host, err := userBot5Stream(dialCtx)
+		if err != nil {
+			return nil, err
+		}
 		go endpoint.Serve(ctx, host)
 		return caller, nil
 	})
+	// the phone opens nothing on a configuration that moves meanwhile, so it first reads the one the laptop stands at
+	if _, err := phone.ConfigFollower().Client().WaitFor(ctx, desk.ConfigFollower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("read the network's configuration on the phone: %v", err)
+	}
 	if err := view.Manage(result.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}

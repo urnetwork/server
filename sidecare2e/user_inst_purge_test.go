@@ -36,6 +36,17 @@ func (self *userOffComputer) Approve(ctx context.Context, t testing.TB, sidecarI
 	}
 }
 
+// Makes a repo of a folder of the person's, which then is in the store the computer holds and nowhere else.
+func (self *userOffComputer) MakeRepo(ctx context.Context, t testing.TB, name string) {
+	t.Helper()
+	folder := self.Home() + "/" + name
+	self.Do(ctx, t, 0, "git", "init", "--quiet", "--initial-branch=main", folder)
+	screen := self.At(ctx, t, 0, []string{"ur", "mount", "add", folder}, userOffAnswer{"[y/N] ", "yes"})
+	if !strings.Contains(screen, " is mounted for "+folder) {
+		t.Fatalf("%s: ur mount add made no repo of %s:\n%s", self.Name, folder, screen)
+	}
+}
+
 // Joins the computer to the store holder holds, a terminal open on each. Its own island stays on it until it moves.
 func (self *userOffComputer) Join(ctx context.Context, t testing.TB, holder *userOffComputer) {
 	t.Helper()
@@ -71,7 +82,7 @@ func (self *userOffComputer) Reinstall(ctx context.Context, t testing.TB, mode s
 
 // The folder of the store the computer holds for the network.
 func (self *userOffComputer) Store() string {
-	return self.State() + "/net/" + self.World.NetworkId().String() + "/store"
+	return self.State() + "/store/" + self.World.NetworkId().String()
 }
 
 // Holds that everything of the data is still there: no file of the store's or the keychain's went.
@@ -88,6 +99,8 @@ func requireUserOffKept(t testing.TB, on *userOffComputer, before map[string]str
 			}
 		}
 	}
+	// the data opens with it
+	on.RequireKeys(t, 1)
 }
 
 // Holds that a screen names the data kept, by its folder and its size.
@@ -100,8 +113,8 @@ func requireUserOffKeptNamed(t testing.TB, on *userOffComputer, screen string) {
 }
 
 // Takes ur and its data off the computer at a terminal: the plan names the store apart with its size, ur says what it
-// holds and how to keep it, and only a typed yes to its loss and one to the sign-out delete it. args is uninstall.sh's,
-// and answers the ones before ur's own questions.
+// holds and how to keep it, and only a typed yes to its loss and one to the sign-out delete it, with ur's item in the
+// key store. args is uninstall.sh's, and answers the ones before ur's own questions.
 func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args string, holds string, keep string, answers ...userOffAnswer) {
 	t.Helper()
 	execs := len(self.Execs())
@@ -127,12 +140,14 @@ func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args strin
 	if !self.Exists(self.Store()) {
 		t.Fatalf("%s: the store went before the person confirmed the sign-out", self.Name)
 	}
+	self.RequireKeys(t, 1)
 	self.Type(t, terminal, "yes")
 	screen = self.Finish(ctx, t, terminal, 0)
 	t.Logf("%s:\n%s\nur ran as %q", self.Name, screen, self.UrRan(execs))
 	if self.Exists(self.State()) {
 		t.Errorf("%s: %s is still there after the purge: %q", self.Name, self.State(), userOffFiles(t, self, self.State(), nil))
 	}
+	self.RequireKeys(t, 0)
 	if _, rest, _ := strings.Cut(screen, "\nRemoved:\n"); !strings.Contains(rest, self.State()+", after this device signed out") {
 		t.Errorf("%s: the summary does not say the data went after the sign-out:\n%s", self.Name, screen)
 	}
@@ -157,9 +172,9 @@ func (self *userOffComputer) AwaitUnlisted(ctx context.Context, t testing.TB) {
 // Sam takes ur off his laptop twice, once keeping its data and once not, and tries it on the desktop that holds the
 // network's store. No flag deletes a store: the laptop's goes by two typed answers, and the desktop's not at all.
 //
-// store: the laptop had an island and then joined the desktop's store, so its own island is still on it alone and the
-// phone, which uses that store too, lists it. island: the laptop's island is the store in use, whose export ur offers;
-// each island keeps its own log, so the account's device list is where the phone sees the laptop go.
+// store: the laptop had an island with a repo of Sam's and then joined the desktop's store, so its own island is still on
+// it alone and the phone, which uses that store too, lists it. island: the laptop's island is the store in use, whose
+// export ur offers; each island keeps its own log, so the account's device list is where the phone sees the laptop go.
 func TestE2eUserInst17(t *testing.T) {
 	run := newUserVariantRun(t, "INST-17", userVariantStore, userVariantIsland)
 	kit := newReleaseKit(t, 117)
@@ -174,7 +189,9 @@ func TestE2eUserInst17(t *testing.T) {
 
 		island := func(name string) *userOffComputer {
 			on := world.NewComputer(ctx, tb, name, computetest.FakeInstallByScript, nil, "claude")
+			on.StandKeyStore(tb)
 			on.SignIn(ctx, tb)
+			on.RequireKeys(tb, 1)
 			on.AwaitStorage(ctx, tb, sidecar.StorageModeIsland)
 			on.Do(ctx, tb, 0, "ur", "install", "--yes", "claude")
 			return on
@@ -190,6 +207,7 @@ func TestE2eUserInst17(t *testing.T) {
 			joinUserVariantApp(ctx, tb, phone, desktop.Binding.SidecarId, func(sidecarId string) (string, func()) { return desktop.Approve(ctx, tb, sidecarId) })
 			world.StandPhone(ctx, tb)
 			laptop := island("laptop")
+			laptop.MakeRepo(ctx, tb, "notes")
 			laptop.Join(ctx, tb, desktop)
 			laptop.RequireLive(tb)
 
@@ -214,6 +232,7 @@ func TestE2eUserInst17(t *testing.T) {
 		} else {
 			world.OpenPhone(ctx, tb)
 			laptop := island("laptop")
+			laptop.MakeRepo(ctx, tb, "notes")
 			laptop.AwaitListed(ctx, tb, true)
 			before := userOffFiles(tb, laptop, laptop.State(), nil)
 			screen := laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep)

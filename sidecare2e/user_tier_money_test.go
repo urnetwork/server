@@ -215,7 +215,16 @@ func openTierLaptop(ctx context.Context, t testing.TB, device *sidecart3.T3Devic
 	backends := &sidecar.DaemonComputeBackends{
 		Personal: func(_ context.Context, call *sidecar.DaemonCall) bool { return call.Agent == nil },
 	}
-	for _, method := range sidecar.DaemonComputeMethods(backends) {
+	running := device.Sidecar()
+	// What the app asks to know that it is online with this daemon, and which network it follows.
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		identity, status := running.Identity(), running.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
+	for _, method := range append(sidecar.DaemonComputeMethods(backends), sidecar.DaemonEventsMethod(daemon.Events()), status) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -231,6 +240,9 @@ func openTierLaptop(ctx context.Context, t testing.TB, device *sidecart3.T3Devic
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
+	awaitPassiveVaultT3(t, ctx, "the laptop's app to be online with its daemon", func(context.Context) (bool, error) {
+		return app.GetState() == string(sidecar.SidecarStateOnline), nil
+	})
 	return &tierLaptop{t: t, app: app, compute: app.Compute(), binary: binary, dir: dir, instance: instance}
 }
 

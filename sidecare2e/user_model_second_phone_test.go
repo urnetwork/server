@@ -18,6 +18,7 @@ import (
 // credit and a remote model instead. The remote model answers only once Sam
 // has read what the provider sees and the network has credit.
 func TestE2eUserModel1SecondPhone(t *testing.T) {
+	reportUserCase(t, "MODEL-1", "fake-engine")
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
 		mirror := newUserModelMirror(ctx, t, world.World)

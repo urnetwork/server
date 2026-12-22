@@ -15,10 +15,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -276,8 +278,11 @@ type due29Bench struct {
 	container func(directory string) (sidecar.HarnessContainer, string)
 	// The windows the bench set, by task, for the trials which come without one.
 	windows map[string]time.Duration
-	count   int
+	count   atomic.Int64
 }
+
+// What each arm of a setting's comparison did, by what the bench asked for.
+type due29Arms map[harnessbench.SettingRequest]harnessbench.CalibrationObservation
 
 // The settings row a clock treatment is served under.
 func due29Frame(frame harnessbench.DeadlineFrame) *sidecar.HarnessModelSettings {
@@ -349,7 +354,7 @@ func (self *due29Bench) setting(ctx context.Context, request harnessbench.Settin
 
 // One trial: a fresh Harness, run and folder, and then the key.
 func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTrial, row *sidecar.HarnessModelSettings) (outcome harnessbench.DeadlineOutcome, err error) {
-	self.count++
+	self.count.Add(1)
 	directory, err := os.MkdirTemp(self.directory, "trial-")
 	if err != nil {
 		return outcome, err
@@ -413,8 +418,22 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 	}
 	// The last work report waits out its interval on the trial's clock, and closing waits for it.
 	defer func() {
-		clock.Advance(time.Second)
-		harness.Close()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			harness.Close()
+		}()
+		// The report may come after any one step of the clock, so it goes on until the Harness has closed.
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-closed:
+				return
+			case <-tick.C:
+				clock.Advance(time.Second)
+			}
+		}
 	}()
 	sources.Bind(harness)
 	agent, err := harness.NewAgent(ctx, spec)
@@ -598,7 +617,7 @@ func due29Raw(event *sidecar.HarnessEvent) []byte {
 	return data[:min(len(data), 600)]
 }
 
-// Calibrates the model, runs its deadline tasks and decides its settings.
+// Calibrates the model and runs its deadline tasks.
 func (self *due29Bench) measure(ctx context.Context) (*due29Measured, error) {
 	started := time.Now()
 	pins := harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: due29Provider}, HarnessVersion: due29HarnessVersion, Model: self.model.name, ModelVersion: due29ModelVersion, FixtureVersion: "due-29",
@@ -611,8 +630,54 @@ func (self *due29Bench) measure(ctx context.Context) (*due29Measured, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := calibration.MeasureDeadlineSettings(ctx, report, self.setting); err != nil {
-		return nil, err
+	return &due29Measured{calibration: calibration, report: report, runs: int(self.count.Load()), took: time.Since(started)}, nil
+}
+
+// Runs both arms of every setting's comparison on the tasks of a report, as
+// many side by side as the host has room for. Each is a run of its own.
+func (self *due29Bench) compare(ctx context.Context, report *harnessbench.DeadlineReport) (due29Arms, error) {
+	var requests []harnessbench.SettingRequest
+	for _, task := range report.Tasks {
+		if task.Trial.Frame != harnessbench.DeadlineHidden || task.Trial.Skeleton {
+			continue
+		}
+		for _, name := range harnessbench.DeadlineSettingNames() {
+			for _, enabled := range []bool{false, true} {
+				requests = append(requests, harnessbench.SettingRequest{Trial: task.Trial.Trial, Setting: name, Enabled: enabled, Round: task.Trial.Round})
+			}
+		}
 	}
-	return &due29Measured{calibration: calibration, report: report, runs: self.count, took: time.Since(started)}, nil
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	arms := due29Arms{}
+	var armsLock sync.Mutex
+	var next atomic.Int64
+	var wait sync.WaitGroup
+	for range max(2, runtime.GOMAXPROCS(0)/2) {
+		wait.Go(func() {
+			for index := next.Add(1) - 1; index < int64(len(requests)) && ctx.Err() == nil; index = next.Add(1) - 1 {
+				observation, err := self.setting(ctx, requests[index])
+				if err != nil {
+					cancel(fmt.Errorf("%s on %s: %w", requests[index].Setting, requests[index].Trial.TaskId, err))
+					return
+				}
+				armsLock.Lock()
+				arms[requests[index]] = observation
+				armsLock.Unlock()
+			}
+		})
+	}
+	wait.Wait()
+	return arms, context.Cause(ctx)
+}
+
+// Has the bench decide the report's settings on arms that were run.
+func (self *due29Measured) decide(ctx context.Context, arms due29Arms) error {
+	return self.calibration.MeasureDeadlineSettings(ctx, self.report, func(_ context.Context, request harnessbench.SettingRequest) (harnessbench.CalibrationObservation, error) {
+		observation, found := arms[request]
+		if !found {
+			return observation, fmt.Errorf("no arm of %s was run on %s", request.Setting, request.Trial.TaskId)
+		}
+		return observation, nil
+	})
 }

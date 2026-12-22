@@ -218,8 +218,17 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if refused := self.claude.mcp(server, "web_search", string(arguments)); refused.Status == http.StatusOK || !strings.Contains(refused.Body, "search_off") || len(self.search.parallel.Requests()) != 0 {
-		t.Fatalf("a search ran before Dana accepted its clause: %s", refused.Body)
+	// the unpaid question for the search's price goes before its admission (DESIGN-COMPUTE 21.3), so the refusal must not
+	// say that nothing was sent
+	refused := self.claude.mcp(server, "web_search", string(arguments))
+	if refused.Status == http.StatusOK || !strings.Contains(refused.Body, "search_off") || !strings.Contains(refused.Body, "ur compute terms accept") ||
+		!strings.Contains(refused.Body, "Nothing was paid") || strings.Contains(refused.Body, "Nothing was sent") {
+		t.Fatalf("a search before Dana accepted its clause was answered HTTP %d: %s", refused.Status, refused.Body)
+	}
+	for _, request := range self.search.parallel.Requests() {
+		if request.Payment != nil || request.Status != http.StatusPaymentRequired {
+			t.Fatalf("a search before Dana accepted its clause was paid or answered: %+v", request)
+		}
 	}
 	if shown := self.desk.converse([]userGateAnswer{{prompt: "[y/N]", answer: "y"}}, "compute", "terms", "accept"); !strings.Contains(shown, strings.Split(userGateSearchTerms, "\n")[0]) {
 		t.Fatalf("Dana accepted a clause she was not shown: %s", shown)
@@ -258,6 +267,11 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	request.tools = []string{"mcp__ur__web_search"}
 	request.turns = (&userGateMessageAnswer{calls: []*userGateMessageCall{{id: "toolu_search_1", name: "mcp__ur__web_search", input: string(arguments)}}}).turns(found.Body)
 	self.answer(t, self.claude.call(request.order(t)), "Use what you found.")
+	const excerpt = "Synthetic excerpt"
+	if !strings.Contains(envelope.Data.Text, excerpt) {
+		t.Fatalf("the search found no page's excerpt: %s", envelope.Data.Text)
+	}
+	self.answered[len(self.answered)-1].searched = excerpt
 }
 
 // The MCP server ur put into Claude Code's own settings.
@@ -370,16 +384,23 @@ func (self *userGateClaudeDay) checkRecord(ctx context.Context, t testing.TB) {
 	for _, answer := range self.answered {
 		call := self.desk.recordedCall(answer.id)
 		if call.body.GetRoute() != "direct" || call.body.GetModel() != directFixtureModel || int64(call.body.GetReportedMicroUsd())*1000 != userGateTurnCharge ||
-			!call.body.GetContext().GetExact() || self.desk.recordedRun(answer.id) != runId {
-			t.Fatalf("Claude Code's call is recorded as %v", call.body)
+			call.body.GetContext().GetExact() != (answer.searched == "") || self.desk.recordedRun(answer.id) != runId {
+			t.Errorf("Claude Code's call for %q is recorded as %v", answer.contains[0], call.body)
 		}
 		text := self.desk.recordedContext(call)
+		// a search's results are never kept (DESIGN-COMPUTE 21.7, 24.9): a stub stands where Claude Code quoted them
+		if stubbed := strings.Contains(text, strings.TrimSuffix(sidecar.SessionSearchStubText(nil), "]")); stubbed != (answer.searched != "") {
+			t.Errorf("the recorded context of %q holds a search's stub: %t", answer.contains[0], stubbed)
+		}
+		if answer.searched != "" && strings.Contains(text, answer.searched) {
+			t.Errorf("the recorded context of %q holds the search's results", answer.contains[0])
+		}
 		if strings.Contains(text, "cc_version") {
-			t.Fatal("the record holds Claude Code's attribution block")
+			t.Errorf("the recorded context of %q holds Claude Code's attribution block", answer.contains[0])
 		}
 		for _, part := range answer.contains {
 			if !strings.Contains(text, part) {
-				t.Fatalf("the recorded context of %q lacks %q", answer.contains[0], part)
+				t.Errorf("the recorded context of %q lacks %q", answer.contains[0], part)
 			}
 		}
 	}

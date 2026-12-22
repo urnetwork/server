@@ -29,6 +29,8 @@ const (
 	cache15BuildTool   = "fixture_build"
 	cache15PublishTool = "fixture_publish"
 	cache15Path        = "AGENTS.md"
+	// How the Harness's own message of an ended job opens. It comes beside the answer job_wait gave.
+	cache15Notice = "Job result"
 	// The prior every pause of these runs starts from: a person answers within 8 minutes nine times in ten.
 	cache15PriorReturns = 9
 	cache15PriorCount   = 10
@@ -174,49 +176,95 @@ var (
 
 // The model of every agent here, and the answers it was asked to take its time over.
 type cache15Model struct {
+	t testing.TB
 	// Each slow answer's hold, in the order asked.
 	slow chan *computetest.ScriptedStall
 }
 
-// A Chat Completions request's last message as a Messages request carries it: a tool's answer is a block of the user's.
+// What a Chat Completions request says since the model's last answer, as a Messages request carries it: one message of
+// the user's, a tool's answer a block of it like the words beside it.
 func cache15ChatMessage(body []byte) *cache15Message {
 	request := &cache11ChatBody{}
 	if json.Unmarshal(body, request) != nil || len(request.Messages) == 0 {
 		return nil
 	}
-	last := request.Messages[len(request.Messages)-1]
-	if last.Role != "tool" {
-		return &cache15Message{Role: last.Role, Content: last.Content}
+	blocks := []map[string]any{}
+	for at := len(request.Messages) - 1; 0 <= at && request.Messages[at].Role != "assistant" && request.Messages[at].Role != "system"; at-- {
+		message := request.Messages[at]
+		if message.Role == "tool" {
+			blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": message.ToolCallId, "content": message.Content})
+			continue
+		}
+		parts, text := []map[string]any{}, ""
+		if json.Unmarshal(message.Content, &text) == nil {
+			parts = append(parts, map[string]any{"type": "text", "text": text})
+		} else if json.Unmarshal(message.Content, &parts) != nil {
+			return nil
+		}
+		slices.Reverse(parts)
+		blocks = append(blocks, parts...)
 	}
-	content, err := json.Marshal([]map[string]any{{"type": "tool_result", "tool_use_id": last.ToolCallId, "content": last.Content}})
+	slices.Reverse(blocks)
+	content, err := json.Marshal(blocks)
 	if err != nil {
 		return nil
 	}
 	return &cache15Message{Role: "user", Content: content}
 }
 
-// What the model says next, by the last message of the request alone.
+// What the model says next. A request the case has no answer for fails it by name: the provider would refuse the call, and
+// the run would only end early.
 func (self *cache15Model) respond(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
-	request := &cache15Request{}
-	if call.Api == sidecar.InferApiChatCompletions {
-		if message := cache15ChatMessage(call.Body); message != nil {
-			request.Messages = append(request.Messages, *message)
+	turn, said := self.next(call)
+	if turn == nil {
+		self.t.Errorf("the model has no answer for %.900q", said)
+	}
+	return turn
+}
+
+// What a Messages request says since the model's last answer, as one message of the user's. The Harness may put a word of
+// its own, such as how the run's time stands, in a message behind the one that matters.
+func cache15Since(messages []cache15Message) *cache15Message {
+	from := len(messages)
+	for 0 < from && messages[from-1].Role != "assistant" {
+		from--
+	}
+	blocks := []json.RawMessage{}
+	for _, message := range messages[from:] {
+		parts, text := []json.RawMessage{}, ""
+		if json.Unmarshal(message.Content, &parts) == nil {
+			blocks = append(blocks, parts...)
+			continue
 		}
-	} else if json.Unmarshal(call.Body, request) != nil {
-		return nil
-	}
-	if len(request.Messages) == 0 {
-		return nil
-	}
-	last := request.Messages[len(request.Messages)-1]
-	blocks := []*cache11Content{}
-	if json.Unmarshal(last.Content, &blocks) != nil {
-		text := ""
-		if json.Unmarshal(last.Content, &text) != nil {
+		if json.Unmarshal(message.Content, &text) != nil {
 			return nil
 		}
-		blocks = append(blocks, &cache11Content{Type: "text", Text: text})
+		block, err := json.Marshal(map[string]any{"type": "text", "text": text})
+		if err != nil {
+			return nil
+		}
+		blocks = append(blocks, block)
 	}
+	content, err := json.Marshal(blocks)
+	if err != nil || len(blocks) == 0 {
+		return nil
+	}
+	return &cache15Message{Role: "user", Content: content}
+}
+
+// The answer by what the request says since the last one alone, and what that is.
+func (self *cache15Model) next(call *computetest.FakeInferenceCall) (*computetest.FakeInferenceTurn, string) {
+	message := (*cache15Message)(nil)
+	if call.Api == sidecar.InferApiChatCompletions {
+		message = cache15ChatMessage(call.Body)
+	} else if request := (&cache15Request{}); json.Unmarshal(call.Body, request) == nil {
+		message = cache15Since(request.Messages)
+	}
+	blocks := []*cache11Content{}
+	if message == nil || json.Unmarshal(message.Content, &blocks) != nil {
+		return nil, string(call.Body)
+	}
+	said := string(message.Content)
 	answer := func(text string) *computetest.FakeInferenceTurn {
 		return &computetest.FakeInferenceTurn{Deltas: []string{text}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 8}}
 	}
@@ -233,7 +281,7 @@ func (self *cache15Model) respond(call *computetest.FakeInferenceCall) *computet
 		case "build":
 			job := cache15JobPattern.FindStringSubmatch(result)
 			if job == nil {
-				return nil
+				return nil, said
 			}
 			var count int
 			fmt.Sscanf(minutes, "%d", &count)
@@ -241,36 +289,35 @@ func (self *cache15Model) respond(call *computetest.FakeInferenceCall) *computet
 				fmt.Sprintf(`{"ids":[%q],"mode":"all","timeout_ms":%d}`, job[1], (time.Duration(count+5)*time.Minute).Milliseconds()))
 			// the answer that starts the wait takes a while, which the head's life runs through
 			turn.Stall = self.stall()
-			return turn
+			return turn, said
 		case "wait":
 			if !strings.Contains(result, "The programme built.") {
-				return nil
+				return nil, said
 			}
-			return answer("The programme is ready.")
+			return answer("The programme is ready."), said
 		case "publish":
-			return answer("I asked for your approval, and will go on once you decide.")
+			return answer("I asked for your approval, and will go on once you decide."), said
 		}
-		return nil
+		return nil, said
 	}
-	said := string(last.Content)
 	if minutes := cache15MinutePattern.FindStringSubmatch(said); minutes != nil {
-		return use("toolu_build_"+minutes[1], cache15BuildTool, fmt.Sprintf(`{"minutes":%s,"background":true}`, minutes[1]))
+		return use("toolu_build_"+minutes[1], cache15BuildTool, fmt.Sprintf(`{"minutes":%s,"background":true}`, minutes[1])), said
 	}
 	switch {
 	case len(blocks) == 1 && blocks[0].Text == ".":
-		return &computetest.FakeInferenceTurn{Deltas: []string{"."}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 1}}
+		return &computetest.FakeInferenceTurn{Deltas: []string{"."}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 1}}, said
 	case strings.Contains(said, "Your call toolu_publish_1"):
-		return answer("The running order is published.")
+		return answer("The running order is published."), said
 	case strings.Contains(said, "Publish the running order"):
-		return use("toolu_publish_1", cache15PublishTool, `{"text":"# Running order\nScene two opens in the north hall.\n"}`)
+		return use("toolu_publish_1", cache15PublishTool, `{"text":"# Running order\nScene two opens in the north hall.\n"}`), said
 	case strings.Contains(said, "Think it through"):
 		turn := answer("I have thought about it.")
 		turn.Stall = self.stall()
-		return turn
-	case strings.Contains(said, "Note scene"):
-		return answer("Noted.")
+		return turn, said
+	case strings.Contains(said, "Note scene"), strings.Contains(said, cache15Notice):
+		return answer("Noted."), said
 	}
-	return nil
+	return nil, said
 }
 
 func (self *cache15Model) stall() *computetest.ScriptedStall {
@@ -307,7 +354,9 @@ func runUserCache15(t *testing.T) {
 	settings.Tee = true
 	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: string(sidecar.PickerBuild), Observations: cache15PriorCount, WaitReturns: cache15PriorReturns}}
 	settings.PolicyLifetime = 48 * time.Hour
-	model := &cache15Model{slow: make(chan *computetest.ScriptedStall, 1)}
+	// a call that never comes is told here, while the run can still say so
+	settings.StepTimeout = 6 * time.Minute
+	model := &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)}
 	runCacheStackCase(t, settings, model.respond, func(ctx context.Context, world *cacheStackWorld) {
 		callers, records := world.addDana(ctx, "dana-cache-pauses", 2)
 		fixture := newCache15Case(ctx, world, stock, model, callers, records)
@@ -549,7 +598,8 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 func (self *cache15Case) checkTee(ctx context.Context) {
 	t, chutes := self.t, self.world.tee.chutes
 	t.Helper()
-	const minutes, count = 25, 5
+	const minutes = 25
+	count := 5
 	agent := self.agentOn(ctx, "sealed-build", teeWorldModel)
 	waits, renewals := cache15Waits(agent), self.clock.renewals()
 	started := self.clock.Now()
@@ -568,6 +618,11 @@ func (self *cache15Case) checkTee(ctx context.Context) {
 	}
 	self.clock.AdvanceTo(started.Add(minutes*time.Minute + 2*cache15Slack))
 	self.idle(ctx, agent)
+	if resumed := chutes.Calls(); len(resumed) < 3 || !bytes.Contains(resumed[2].Body, []byte(cache15Notice)) {
+		// the build's notice came once that call had gone, and starts one more
+		self.idle(ctx, agent)
+		count++
+	}
 	for index, gap := range []time.Duration{11 * time.Minute, 38 * time.Minute} {
 		self.clock.Advance(gap)
 		self.prompt(ctx, agent, fmt.Sprintf("Note scene %d.", index+1))
@@ -634,6 +689,9 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 		if len(parked) != 1 || parked[0].ToolName != cache15PublishTool || parked[0].ApprovalId == (sidecar.Id{}) {
 			t.Fatalf("%s's call was not parked for Dana: %+v", scenario.name, parked)
 		}
+		if time.Hour <= scenario.after {
+			self.untimed(ctx, agent)
+		}
 		waited := asked[len(asked)-1].Started
 		pings := self.renewals(ctx, scenario.name, scenario.pings)
 		if scenario.pings == cache15PingBound {
@@ -651,11 +709,10 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 		self.clock.AdvanceTo(waited.Add(scenario.after))
 		self.approve(ctx, approver, secondRecord, parked[0].ApprovalId)
 		count = len(asked) + len(pings) + 1
-		self.world.settles.await(t, ctx, count)
 		self.idle(ctx, agent)
 		resumed := self.calls(ctx, count)[count-1]
-		if !bytes.Contains(resumed.Body, []byte("Your call toolu_publish_1")) {
-			t.Fatalf("%s went on without Dana's decision", scenario.name)
+		if !bytes.Contains(resumed.Body, []byte("Your call toolu_publish_1")) || !bytes.Contains(resumed.Body, []byte("it was approved and ran")) {
+			t.Fatalf("%s went on without what Dana approved", scenario.name)
 		}
 		if missed := resumed.Usage.CachedInputTokens == 0; missed != (scenario.pings == cache15PingBound) {
 			t.Fatalf("%s's call after the approval read %d tokens from the cache after %d renewals", scenario.name, resumed.Usage.CachedInputTokens, scenario.pings)
@@ -664,6 +721,27 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 			t.Fatalf("%s still waits on %d calls after Dana's decision", scenario.name, len(parked))
 		}
 		agent.Close()
+	}
+}
+
+// Dana gives agent's run no deadline, as her card for it offers. A run has an hour from her prompt where she says nothing,
+// and goes no further once that has passed (section 35.9), so one whose wait is longer needs her word.
+func (self *cache15Case) untimed(ctx context.Context, agent *cache15Agent) {
+	t := self.t
+	t.Helper()
+	shown, err := self.harness.Deadline(agent.Id(), agent.Run().Id())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if due := shown.Due.Sub(shown.Requested); due != time.Hour || shown.Source != sidecar.HarnessDeadlineDefault {
+		t.Fatalf("%s's run has %s by %q, want an hour by default", agent.Name(), due, shown.Source)
+	}
+	changed, err := self.harness.ChangeDeadline(ctx, agent.Id(), agent.Run().Id(), sidecar.HarnessDeadlineChange{Revision: shown.Revision, Remove: true})
+	if err != nil {
+		t.Fatalf("Dana gives %s no deadline: %v", agent.Name(), err)
+	}
+	if !changed.Due.IsZero() || changed.Source != sidecar.HarnessDeadlineNone {
+		t.Fatalf("%s's run still ends %s by %q", agent.Name(), changed.Due, changed.Source)
 	}
 }
 
@@ -731,31 +809,54 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		} else {
 			self.renewals(ctx, name, scenario.pings)
 		}
+		timed := scenario.pings
+		if timed > 0 {
+			// the series looks once more past its last renewal, which the build's end comes before
+			made := self.world.provider.Calls()
+			next := made[len(made)-1].Started.Add(cache15PingAfter)
+			self.clock.await(t, ctx, next.Add(-cache15Slack), next.Add(cache15Slack), name+"'s next look")
+			timed++
+		}
+		if time.Hour <= time.Duration(scenario.minutes)*time.Minute {
+			self.untimed(ctx, agent)
+		}
 		end := started.Add(time.Duration(scenario.minutes)*time.Minute + 2*cache15Slack)
 		for end.After(self.clock.Now()) {
 			self.clock.Advance(min(cache15Step, end.Sub(self.clock.Now())))
 		}
 		count = len(asked) + scenario.pings + 1
-		self.world.settles.await(t, ctx, count)
 		self.idle(ctx, agent)
-		if timed := self.clock.renewals() - renewals; timed != scenario.pings {
-			t.Fatalf("%s: %d renewals were timed, want %d", name, timed, scenario.pings)
+		self.world.settles.await(t, ctx, count)
+		after := count - 1
+		if !bytes.Contains(self.world.provider.Calls()[after].Body, []byte(cache15Notice)) {
+			// the build's notice came once that call had gone, and starts one more
+			count++
+			self.idle(ctx, agent)
+		}
+		if got := self.clock.renewals() - renewals; got != timed {
+			t.Fatalf("%s: its series timed %d looks, want %d", name, got, timed)
 		}
 		calls := self.calls(ctx, count)
-		resumed, pings := calls[count-1], calls[len(asked):count-1]
+		resumed, pings := calls[after], calls[len(asked):after]
 		if !bytes.Contains(resumed.Body, []byte("The programme built.")) {
 			t.Fatalf("%s: the agent went on without its result", name)
 		}
 		if scenario.pings > 0 {
 			rewrite := self.rewrite(pings[0].Usage.CachedInputTokens)
 			if billed := cache15Billed(pings); rewrite <= billed || resumed.Usage.CachedInputTokens < pings[0].Usage.CachedInputTokens {
-				t.Fatalf("%s: %d renewals cost %d micro-USD against a rewrite's %d, and the next call read %+v", name, len(pings), billed, rewrite, resumed.Usage)
+				t.Errorf("%s: %d renewals cost %d micro-USD against a rewrite's %d, and the next call read %+v", name, len(pings), billed, rewrite, resumed.Usage)
 			}
 		} else if resumed.Usage.CachedInputTokens != 0 || resumed.Usage.CacheWriteTokens == 0 || resumed.Usage.CacheLongWriteTokens != 0 {
-			t.Fatalf("%s: the call after it was not one plain rewrite: %+v", name, resumed.Usage)
+			t.Errorf("%s: the call after it was not one plain rewrite: %+v", name, resumed.Usage)
 		}
-		if slices.ContainsFunc(calls[len(asked)-2:], func(call *computetest.FakeInferenceCall) bool { return cache15Long(t, call) }) {
-			t.Fatalf("%s: its run bought an hour with no gap of its own to pay for it", name)
+		// The run's own gaps decide (section 50.9), a renewal none of them. It has none past the lifetime until the wait
+		// ends. The request that ends 25 minutes then buys the hour, as a run left that long does, and three hours are
+		// a gap no lifetime spans.
+		for index, call := range calls[len(asked)-2:] {
+			ended := after <= len(asked)-2+index
+			if want := ended && scenario.minutes < 60; cache15Long(t, call) != want {
+				t.Errorf("%s: request %d of its run asked for an hour %t, want %t", name, index+1, !want, want)
+			}
 		}
 		agent.Close()
 	}
@@ -793,11 +894,11 @@ func (self *cache15Case) checkGaps(ctx context.Context) {
 			self.idle(ctx, agent)
 			call := self.calls(ctx, first+index+1)[first+index]
 			if want := scenario.long && index > 0; cache15Long(t, call) != want {
-				t.Fatalf("%s: request %d asked for an hour %t, want %t", scenario.name, index+1, !want, want)
+				t.Errorf("%s: request %d asked for an hour %t, want %t", scenario.name, index+1, !want, want)
 			}
 			// the head is written cold, and once more for the hour; a run that never waits past the lifetime writes it once
 			if read := call.Usage.CachedInputTokens > 0; read != (index > 1 || index == 1 && !scenario.long) {
-				t.Fatalf("%s: request %d read %d tokens from the cache", scenario.name, index+1, call.Usage.CachedInputTokens)
+				t.Errorf("%s: request %d read %d tokens from the cache", scenario.name, index+1, call.Usage.CachedInputTokens)
 			}
 		}
 		agent.Close()

@@ -342,6 +342,11 @@ func (self *parDeskEvents) tail(t testing.TB) string {
 		if wait := event.Wait(); wait != nil {
 			word += fmt.Sprintf("(%s %s)", wait.Row, wait.Phase)
 		}
+		if event.Type == sidecar.HarnessEventUiRequest {
+			if asked, err := json.Marshal(event); err == nil {
+				word += fmt.Sprintf("(%.600s)", asked)
+			}
+		}
 		var tool string
 		if event.Decode("toolName", &tool) && tool != "" {
 			word += "(" + tool + ")"

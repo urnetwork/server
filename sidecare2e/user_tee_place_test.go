@@ -193,20 +193,21 @@ func TestE2eUserTee4(t *testing.T) {
 		world.cutAt(ctx, 2, 3, dana)
 
 		// no agent takes it back for her; she does, at her own terminal
-		checkUserTeeAgentWrites(ctx, world, dana)
+		checkUserTeeAgentWrites(ctx, world, dana, "--residency=anywhere")
 		dana.requireResidency(`"custodian"`, "")
 		dana.cli.confirm(world.t, ctx, "set the models key?", "models", "set", "--residency=anywhere")
 		dana.requireResidency("", "")
 		agent.requireServed(ctx, "Close the file.", "Closed.", region)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-4 prompt": "Juniper canary", "TEE-4 answer": "Maple canary"})
 	})
 }
 
-// An agent's program running ur on a terminal of its own, and its MCP session writing the settings file, are both refused.
-func checkUserTeeAgentWrites(ctx context.Context, world *userTeeWorld, dana *userTeePerson) {
+// An agent's program running ur models set with change on a terminal of its own, and its MCP session writing the settings
+// file, are both refused.
+func checkUserTeeAgentWrites(ctx context.Context, world *userTeeWorld, dana *userTeePerson, change string) {
 	t := world.t
 	t.Helper()
 	agent := dana.newAgent("helper", userTeeModel, sidecar.HarnessHedgeOff)
@@ -214,7 +215,7 @@ func checkUserTeeAgentWrites(ctx context.Context, world *userTeeWorld, dana *use
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := dana.cli.command(ctx, "/bin/sh", "-c", `read start; "$0" models set --residency=anywhere; echo "ur ended with $?"`, dana.cli.executable)
+	command := dana.cli.command(ctx, "/bin/sh", "-c", `read start; "$0" models set "$1"; echo "ur ended with $?"`, dana.cli.executable, change)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +331,7 @@ func TestE2eUserTee5(t *testing.T) {
 		world.saveCompute(ctx, berlin, berlin.device, `{"anonymous_eu":true}`)
 		plain.requireServed(ctx, "And now?", "Ready.", userTeeRegion)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana, berlin)
 		world.requirePrivate(map[string]string{"TEE-5 mail": "Cedar canary"})
 	})

@@ -187,13 +187,6 @@ func TestE2eUserPar15(t *testing.T) {
 	}
 }
 
-// PAR-15 step 4's ssh_exec that works on a laptop with no ssh of its own.
-func TestE2eUserPar15Enclave(t *testing.T) {
-	t.Skip("PAR-15 step 4's ssh_exec needs an enclave guest that takes a laptop's commands: InstallCommands (sidecar's ssh_command_linux.go) " +
-		"takes only a container systemd-nspawn runs in a build with ur_enclave, and each SSH session needs a quote the laptop's compute policy admits, " +
-		"while the enclaves world's rooms (compute_world_enclaves_test.go) run no container, quote nothing and let nobody in over SSH")
-}
-
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
 // takes the settings from the signed policy.
 func TestE2eUserPar16(t *testing.T) {
@@ -249,14 +242,16 @@ func userParBash(id, command, more string) *computetest.ScriptedToolCall {
 func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6")
 	settings := defaultParStackSettings()
+	// forty children beside four other runs
+	settings.Timeout = 8 * time.Minute
 	clock := newParClock()
-	settings.Laptop = func(core *sidecar.SidecarSettings) { core.Clock = clock }
+	settings.Laptop = parHarnessClock(clock)
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
 		run.checkpoint(ctx, t, stack, func() { parBackstop(ctx, t, stack) })
 		parChildrenDepth(ctx, t, stack)
 		parChildrenTrust(ctx, t, stack)
-		// the ten minutes come last: past them the laptop's clock runs ahead of the services'
+		// the ten minutes come last: past them the Harness's clock runs ahead of the laptop's
 		parWaitSets(ctx, t, stack, clock)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)
@@ -525,13 +520,12 @@ func TestE2eUserPar12Sdk(t *testing.T) {
 // never handed a run, and the idle session takes each once, in order.
 func TestE2eUserPar12BusySession(t *testing.T) {
 	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeQueue, userPar12BeforeIdle)
+		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeSessions)
+		qualification.at(t, desk.world, userPar12BeforeSessions)
 		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
 		defer closeClaude()
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
-
-		qualification.at(t, desk.world, userPar12BeforeQueue)
 
 		// queued by choice, with one tap to start it instead
 		const tidy = "Tidy the notes' index."
@@ -591,7 +585,6 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		if runs := append(claude.started(), copilot.started()...); len(runs) != 0 {
 			t.Fatalf("a busy session started %v", runs)
 		}
-		qualification.at(t, desk.world, userPar12BeforeIdle)
 		claude.work(ctx, t, chosen, tidy, "The index is tidy.")
 		copilot.work(ctx, t, picked, count, "Forty pages.")
 		copilot.work(ctx, t, queued, outline, "Three parts.")

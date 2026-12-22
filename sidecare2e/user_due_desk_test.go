@@ -26,6 +26,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -116,6 +117,55 @@ type dueDesk struct {
 	terminal     *userGatewayCli
 	// where each agent has a folder of its own, which its children may share
 	workspace string
+	refusals  *dueStatusRefusals
+}
+
+// The status writes of Dana's devices that failed, for a failure's message.
+type dueStatusRefusals struct {
+	stateLock sync.Mutex
+	lines     []string
+}
+
+func (self *dueStatusRefusals) note(name sidecar.AgentName, err error) {
+	if err == nil {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, fmt.Sprintf("%s %s: %v", time.Now().Format(time.TimeOnly), name, err))
+}
+
+func (self *dueStatusRefusals) list() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.lines)
+}
+
+// The one drive of the world's file store, which wears nothing.
+type dueDrive struct{}
+
+func (dueDrive) ReadDriveCounters(context.Context, string) (*evsservice.DriveCounterReading, error) {
+	return &evsservice.DriveCounterReading{Drives: []*evsservice.DriveCounter{{DriveId: "dana-due"}}}, nil
+}
+
+// Runs the loops that allot evs its writes, as taskworker does in production. A repo of a world without them takes 255
+// pushes and then none, since the fold that makes room is never funded.
+func (self *dueStack) fundWrites(ctx context.Context, t testing.TB) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	var loops sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		loops.Wait()
+	})
+	host := self.world.T3().Host()
+	for _, clusterId := range host.Blobs.MetadataClusterIds() {
+		loop, err := evsservice.NewBudgetLoop(host, clusterId, dueDrive{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		loops.Go(func() { loop.Run(ctx) })
+	}
 }
 
 // Runs a case at Dana's laptop.
@@ -126,14 +176,19 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		t.Skip("requires the real ur in UR_START3_CLI")
 	}
 	// her phone shows a change of an agent's state within a second or two
-	configure := options.Configure
+	configure, refusals := options.Configure, &dueStatusRefusals{}
 	options.Configure = func(core *sidecar.SidecarSettings) {
+		skill := *core.Skill
+		core.Skill = &skill
 		core.Skill.StatusMinInterval = time.Second
+		sidecar.UseAgentStatusWriterForTest(t, core.Skill, sidecar.RealClock{}, refusals.note)
 		if core.Harness == nil {
 			core.Harness = sidecar.DefaultHarnessSettings()
 		}
 		// a laptop that is awake renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
 		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
+		// renewed after a third of its term, as shipped
+		core.Harness.SessionClaimRenewAfter = 16 * time.Hour
 		// nor for the calls that keep what it measured of a model from growing old
 		core.Harness.Hosts.PeakHistory = 48 * time.Hour
 		if configure != nil {
@@ -141,10 +196,12 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		}
 	}
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		stack.fundWrites(ctx, t)
 		if options.Mail != nil {
 			options.Mail(t, ctx, stack)
 		}
 		desk := stack.openDesk(ctx, t, executable)
+		desk.refusals = refusals
 		// the independent reviewer that programs and launched agents have unless their person says otherwise is IREV's to
 		// test (§49.10). Its calls would take the answers scripted for the agents here
 		if shown := desk.urYes(ctx, t, "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
@@ -248,11 +305,46 @@ func (self *dueStack) role(model string) *dueRole {
 	return &dueRole{stack: self, model: model, count: len(self.calls(model))}
 }
 
-// The requests a model has had, oldest first.
+// What the Harness asks an agent's own model to do with a delivery whose task, in the person's words, names a file the
+// agent read or wrote, or asks for a report (§31.9).
+const dueGrading = "Grade the result. Take the person's words first"
+
+// Whether a request is that one, which no turn of the agent's conversation answers.
+func dueGrades(request *sidecar.InferRequest) bool {
+	if len(request.Messages) == 0 {
+		return false
+	}
+	last := request.Messages[len(request.Messages)-1]
+	return last.Role == sidecar.InferRoleUser && strings.Contains(last.Text(), dueGrading)
+}
+
+// Scripts a model's grade of one delivery, before it: every criterion met, each with a quote of the result, or of the
+// source where facts are graded.
+func dueGrade(t testing.TB, scripts *computetest.ScriptedModel, model, result, source string) {
+	t.Helper()
+	rows := []map[string]any{}
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		quote := result
+		if category == "faithfulness" {
+			quote = source
+		}
+		rows = append(rows, map[string]any{"category": category, "criterion": "It does what was asked", "met": true, "evidence": quote})
+	}
+	grade, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := scripts.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: dueGrading},
+		Text: []string{string(grade)}, Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The requests of a model's agents, oldest first.
 func (self *dueStack) calls(model string) []*sidecar.InferRequest {
 	requests := []*sidecar.InferRequest{}
 	for _, call := range self.model.Calls() {
-		if call.Name == model {
+		if call.Name == model && !dueGrades(call.Request) {
 			requests = append(requests, call.Request)
 		}
 	}
@@ -270,6 +362,12 @@ func (self *dueStack) tails() string {
 		tail := dueTail(last[name])
 		fmt.Fprintf(&text, "%s heard\n%s\n", name, tail[max(0, len(tail)-2000):])
 	}
+	for _, call := range self.model.Calls() {
+		if call.Turn < 0 && len(call.Request.Messages) != 0 {
+			asked := call.Request.Messages[len(call.Request.Messages)-1].Text()
+			fmt.Fprintf(&text, "%s had no answer in the script for\n%s\n", call.Name, asked[:min(len(asked), 500)])
+		}
+	}
 	harness, err := self.laptop.Sidecar().Harness()
 	if err != nil {
 		return text.String()
@@ -279,6 +377,16 @@ func (self *dueStack) tails() string {
 		fmt.Fprintf(&text, "%s is %s, %q, waiting on %+v, %v\n", agent.Name(), activity.Busy, activity.Activity, activity.Waits, err)
 	}
 	return text.String()
+}
+
+// The request a taken answer answers.
+func (self *dueStack) heard(t testing.TB, turn *dueTurn) *sidecar.InferRequest {
+	t.Helper()
+	call := self.model.Took(turn.scripted)
+	if call == nil {
+		t.Fatalf("no request took the scripted answer %d", turn.index+1)
+	}
+	return call.Request
 }
 
 // Waits until an agent has nothing left to do, which with every answer given takes moments.
@@ -315,11 +423,24 @@ func (self *dueRole) request(ctx context.Context, t testing.TB, turn *dueTurn) *
 	defer cancel()
 	select {
 	case <-turn.stall.Reached():
-		return self.stack.calls(self.model)[turn.index]
+		return self.stack.heard(t, turn)
 	case <-ctx.Done():
 		t.Fatalf("%s never took request %d (%d taken): %v\n%s", self.model, turn.index+1, len(self.stack.calls(self.model)), ctx.Err(), self.stack.tails())
 		return nil
 	}
+}
+
+// Fails unless the request's meter counts a window of this many minutes from start, and goes on with rest. The count is
+// at most the time gone by, of which an outage takes a minute.
+func (self *dueDesk) wantCount(t testing.TB, request *sidecar.InferRequest, start time.Time, window int, rest string) {
+	t.Helper()
+	meter, spent := dueMeter(t, request), int(self.clock.Now().Sub(start)/time.Minute)
+	for minute := range spent + 1 {
+		if strings.Contains(meter, fmt.Sprintf("| %d of %d min%s", minute, window, rest)) {
+			return
+		}
+	}
+	t.Fatalf("%d minutes into its %d the agent reads %q", spent, window, meter)
 }
 
 // Runs ur at the laptop's terminal and returns what it printed.
@@ -437,7 +558,7 @@ func (self *dueDesk) files(t testing.TB, path string) []string {
 func (self *dueDesk) workspaceHolds(t testing.TB, path, text string) {
 	t.Helper()
 	if texts := self.files(t, path); !slices.Contains(texts, text) {
-		t.Fatalf("the agents' folders hold %s as %q", path, texts)
+		t.Fatalf("the agents' folders hold %s as %q\n%s", path, texts, self.tails())
 	}
 }
 

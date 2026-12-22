@@ -558,6 +558,83 @@ func TestComputeRenewalEventsCreditOnceAndReachNoProHandler(t *testing.T) {
 	})
 }
 
+// A tier's subscription set to cancel at its period's end has its tier ending, so nothing counts the grant of a renewal
+// that never comes (TIER-11; §9.12, §48.13), and one kept after all has it active again. What is recorded is the
+// subscription as Stripe holds it, whatever a late event says of it, and Pro's own subscription goes on to Pro.
+func TestComputeTierUpdateRecordsWhetherItRenews(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, fake, env := newTestComputeRenew(tb)
+		ctx := context.Background()
+		ledger := model.DefaultComputeLedgerSettings()
+		networkId, payerId := server.NewId(), server.NewId()
+		servermodel.Testing_CreateNetwork(ctx, networkId, "compute-stripe-ending", payerId)
+		const subscriptionId = "sub_synthetic_ending"
+		if err := sidecarcontroller.ComputeMonthlySubscribed(env, ctx, ledger, &sidecarcontroller.ComputeMonthlySubscription{
+			NetworkId: networkId, PayerMemberId: payerId, Tier: sidecar.ComputeTierMini,
+			StripeCustomerId: "cus_synthetic_renew", StripeSubscriptionId: subscriptionId,
+		}); err != nil {
+			tb.Fatal(err)
+		}
+		periodStart := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
+		periodEnd := periodStart.AddDate(0, 1, 0)
+		if _, _, err := sidecarcontroller.ComputeMonthlyGrant(env, ctx, ledger, &sidecarcontroller.ComputeMonthlyGrantRequest{
+			NetworkId: networkId, PaymentIntentId: "pi_synthetic_ending", Tier: sidecar.ComputeTierMini, SubscriptionId: subscriptionId,
+			PeriodStart: periodStart, PeriodEnd: periodEnd, EnclavePrice: testComputeTierEnclavePrice{hourNanoUsd: testComputeCpu1HourNanoUsd},
+		}); err != nil {
+			tb.Fatal(err)
+		}
+		metadata := map[string]any{
+			"urnetwork_compute": "1", "compute_renewal": "tier", "compute_tier": "mini",
+			"compute_network_id": networkId.String(), "compute_member_id": payerId.String(),
+		}
+		subscription := func(status string, atPeriodEnd bool, cancelAt int64) map[string]any {
+			return map[string]any{
+				"id": subscriptionId, "object": "subscription", "status": status, "metadata": metadata,
+				"cancel_at_period_end": atPeriodEnd, "cancel_at": cancelAt,
+				"items": map[string]any{"object": "list", "data": []any{map[string]any{
+					"id": "si_synthetic_ending", "object": "subscription_item",
+					"current_period_start": periodStart.Unix(), "current_period_end": periodEnd.Unix(),
+				}}},
+			}
+		}
+		active, retry, ending := model.ComputeTierStateActive, model.ComputeTierStateRetry, model.ComputeTierStateEnding
+		// each on what the one before it left
+		for _, step := range []struct {
+			name  string
+			held  map[string]any
+			event map[string]any
+			want  model.ComputeTierState
+		}{
+			{"cancelled at the period's end", subscription("active", true, 0), subscription("active", true, 0), ending},
+			{"an earlier update, late", subscription("active", true, 0), subscription("active", false, 0), ending},
+			{"kept after all", subscription("active", false, 0), subscription("active", false, 0), active},
+			{"cancelled at the period's end by its time", subscription("active", false, periodEnd.Unix()), subscription("active", false, periodEnd.Unix()), ending},
+			{"cancelled at a later renewal's end", subscription("active", false, periodEnd.AddDate(0, 1, 0).Unix()), subscription("active", false, 0), active},
+			{"in its billing retry", subscription("past_due", false, 0), subscription("past_due", false, 0), retry},
+			{"paid again", subscription("active", false, 0), subscription("active", false, 0), active},
+			{"over, which its deletion's event ends", subscription("canceled", true, 0), subscription("active", true, 0), active},
+		} {
+			fake.stateLock.Lock()
+			fake.subscriptionObjects[subscriptionId] = step.held
+			fake.stateLock.Unlock()
+			handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", step.event))
+			if err != nil || !handled {
+				tb.Fatalf("%s: handled %t, %v", step.name, handled, err)
+			}
+			tier, err := model.ComputeTierGet(env, ctx, networkId)
+			if err != nil || tier == nil || tier.State != step.want || !tier.PeriodEnd.Equal(periodEnd) {
+				tb.Fatalf("%s: the tier %+v, %v, want %s", step.name, tier, err, step.want)
+			}
+		}
+		handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("customer.subscription.updated", map[string]any{
+			"id": "sub_synthetic_pro", "object": "subscription", "status": "active", "metadata": map[string]any{"network_id": networkId.String()},
+		}))
+		if handled || err != nil {
+			tb.Fatalf("Pro's subscription: handled %t, %v", handled, err)
+		}
+	})
+}
+
 // The refunds made, each its form's first values, under the fake's lock, which the caller holds.
 func (self *testComputeRenewFake) refundsMade() []map[string]string {
 	made := []map[string]string{}

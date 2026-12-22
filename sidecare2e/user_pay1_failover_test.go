@@ -12,6 +12,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	computemodel "github.com/urnetwork/sidecar/model"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -97,12 +98,17 @@ func writeUserPayAcrossFailover(ctx context.Context, world *computeLedgerStripeF
 	if writeErr == nil && written {
 		count++
 	}
-	// the host reports again: first for the answer the failover took, then as a late repeat
-	for range 2 {
+	// the host reports until it is answered, since each session the failover took fails the report that meets it, and
+	// then as a late repeat
+	for answered := 0; answered < 2; {
 		written, err := write(ctx)
 		if err != nil {
+			if ctx.Err() == nil && server.IsDependencyUnavailable(err) {
+				continue
+			}
 			t.Fatalf("report the charge after the failover (first answer %v): %v", writeErr, err)
 		}
+		answered++
 		if written {
 			count++
 		}

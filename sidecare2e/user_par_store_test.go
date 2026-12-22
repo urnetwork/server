@@ -11,8 +11,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -21,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -192,6 +195,10 @@ func runUserPar11Laptop(t *testing.T) {
 	if err := json.Unmarshal(first, input); err != nil {
 		t.Fatal(err)
 	}
+	// what it tries again and why, which the case shows only where it ends early
+	if err := flag.Set("v", "1"); err != nil {
+		t.Fatalf("raise the laptop's log level: %v", err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	feed := os.NewFile(3, "laptop-feed")
@@ -237,6 +244,16 @@ func runUserPar11Laptop(t *testing.T) {
 	defer app.Close()
 	startCtx, stop := context.WithTimeout(ctx, 60*time.Second)
 	defer stop()
+	defer func() {
+		if startCtx.Err() == nil || !t.Failed() {
+			return
+		}
+		// the case shows this process's output beside its own failure
+		if core := app.Core(); core != nil && core.ConfigFollower() != nil {
+			t.Logf("the laptop's signed policy is at %+v", core.ConfigFollower().Status())
+		}
+		pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
+	}()
 	userBot4AwaitReopened(startCtx, t, app, input.LaptopId)
 	core := app.Core()
 	if err := core.SetInferLocalEngine(model); err != nil {
@@ -540,10 +557,14 @@ type userPar11Link struct {
 
 	stateLock sync.Mutex
 	cut       bool
-	delay     time.Duration
-	restored  chan struct{}
-	refused   int
-	slowed    int
+	// where the cut is of one repo alone, that repo's place in a request's path
+	cutRepo  string
+	delay    time.Duration
+	restored chan struct{}
+	refused  int
+	slowed   int
+	// what the device was last answered, for a case that fails
+	answers []string
 }
 
 // Puts the link in front of the running EVS block. What reaches the block and
@@ -556,7 +577,50 @@ func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id, privacy *
 	if err := errors.Join(api.ServeService(block.service, nil), api.ServeService(block.service, link)); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			link.stateLock.Lock()
+			defer link.stateLock.Unlock()
+			t.Logf("the store last answered the device:\n%s", strings.Join(link.answers, "\n"))
+		}
+	})
 	return link
+}
+
+// userPar11Answer notes an answer's status and, of a refusal, its first bytes.
+type userPar11Answer struct {
+	http.ResponseWriter
+	status  int
+	refusal []byte
+}
+
+func (self *userPar11Answer) WriteHeader(status int) {
+	self.status = status
+	self.ResponseWriter.WriteHeader(status)
+}
+
+func (self *userPar11Answer) Write(data []byte) (int, error) {
+	if self.status == 0 {
+		self.status = http.StatusOK
+	}
+	if room := 80 - len(self.refusal); http.StatusBadRequest <= self.status && 0 < room {
+		self.refusal = append(self.refusal, data[:min(room, len(data))]...)
+	}
+	return self.ResponseWriter.Write(data)
+}
+
+// A streamed answer goes on as it comes.
+func (self *userPar11Answer) Flush() {
+	http.NewResponseController(self.ResponseWriter).Flush()
+}
+
+func (self *userPar11Link) note(r *http.Request, answer *userPar11Answer) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.answers = append(self.answers, fmt.Sprintf("%s %s %s %d %q", time.Now().UTC().Format("15:04:05.000"), r.Method, r.URL.Path, answer.status, answer.refusal))
+	if extra := len(self.answers) - 40; 0 < extra {
+		self.answers = slices.Delete(self.answers, 0, extra)
+	}
 }
 
 // Whose request it is, by the sidecar its service token was minted for.
@@ -583,8 +647,11 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		self.store.ServeHTTP(w, r)
 		return
 	}
+	answer := &userPar11Answer{ResponseWriter: w}
+	defer self.note(r, answer)
+	w = answer
 	self.stateLock.Lock()
-	cut, delay, restored := self.cut, self.delay, self.restored
+	cut, delay, restored := self.cut && strings.Contains(r.URL.Path, self.cutRepo), self.delay, self.restored
 	if cut {
 		self.refused += 1
 	} else if 0 < delay {
@@ -613,10 +680,19 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Sets how the device finds the store from now on, and answers how many of its
 // requests were refused and slowed since the last change.
 func (self *userPar11Link) set(cut bool, delay time.Duration) (refused, slowed int) {
+	return self.change(cut, "", delay)
+}
+
+// Has the store refuse the device one repo from now on, and answer for its others.
+func (self *userPar11Link) refuse(repoId sidecar.Id) {
+	self.change(true, "/repos/"+hex.EncodeToString(repoId[:])+"/", 0)
+}
+
+func (self *userPar11Link) change(cut bool, cutRepo string, delay time.Duration) (refused, slowed int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	refused, slowed = self.refused, self.slowed
-	self.refused, self.slowed, self.cut, self.delay = 0, 0, cut, delay
+	self.refused, self.slowed, self.cut, self.cutRepo, self.delay = 0, 0, cut, cutRepo, delay
 	close(self.restored)
 	self.restored = make(chan struct{})
 	return refused, slowed
@@ -640,7 +716,10 @@ func (self *userPar11SlowAnswer) Write(data []byte) (int, error) {
 }
 
 // The proxy flushes through the wrapper.
-func (self *userPar11SlowAnswer) Unwrap() http.ResponseWriter { return self.ResponseWriter }
+func (self *userPar11SlowAnswer) Flush() {
+	self.once.Do(self.wait)
+	http.NewResponseController(self.ResponseWriter).Flush()
+}
 
 // What a run did as its own device told it: every call once and in order, each
 // request made with no wait on the store.

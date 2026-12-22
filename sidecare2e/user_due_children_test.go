@@ -246,9 +246,7 @@ func TestE2eUserDue11(t *testing.T) {
 			}
 			desk.workspaceHolds(t, child.path, child.text)
 		}
-		if meter := dueMeter(t, examples.role.request(ctx, t, examplesDone)); !strings.Contains(meter, "0 of 15 min") {
-			t.Fatalf("%s worked on %q", examples.name, meter)
-		}
+		desk.wantCount(t, examples.role.request(ctx, t, examplesDone), desk.card(t, examples.id).Clock.Requested, 15, "")
 
 		// the lead merges in its own window and delivers by 3:50
 		answers := dueText(role.request(ctx, t, merging))
@@ -388,7 +386,8 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		const cutWhy = "The examples need the time."
 		cut := grown
 		cut.FirstPass = []string{"examples", "merge"}
-		cut.Later = []dueLater{{Text: "Write the tour", Why: cutWhy, Kind: "do"}}
+		// an offer: one it promised would start once the guide is delivered with time left
+		cut.Later = []dueLater{{Text: "Write the tour", Why: cutWhy, Kind: "offer"}}
 		cut.Steps = slices.Clone(grown.Steps)
 		cut.Steps[1].Pass, cut.Steps[1].After, cut.Steps[2].After = "later", nil, []string{"examples"}
 		notes := map[string]string{"tour": cutWhy}

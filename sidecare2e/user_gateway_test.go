@@ -150,6 +150,8 @@ type userGateAnswered struct {
 	id, model, route string
 	chargeNanoUsd    int64
 	contains         []string
+	// what a web search found that this call's context quotes, which the record keeps a stub of; empty for none
+	searched string
 }
 
 func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer *userGateAnswered) *userGateResponseAnswer {
@@ -451,6 +453,7 @@ func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 
 // Codex's whole session of 30 MiB reaches a local model in one request and stands in the record, whole.
 func TestE2eUserGate1LongSession(t *testing.T) {
+	reportUserCase(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -480,8 +483,10 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 			calls[0].Request.Messages[3].Text() != prompt {
 			t.Fatalf("the local model did not see the whole session in its %d calls", len(calls))
 		}
-		if text := desk.recordedContext(desk.recordedCall(response.id)); !strings.Contains(text, prompt) {
-			t.Fatal("the long session's record lacks its last question")
+		// the record holds JSON items, whose lines end escaped
+		recorded := desk.recordedContext(desk.recordedCall(response.id))
+		if !strings.Contains(recorded, prompt) || !strings.Contains(recorded, strings.ReplaceAll(history.String(), "\n", `\n`)) {
+			t.Fatalf("the long session's record holds %d bytes and not the whole session", len(recorded))
 		}
 		past := &userGateResponse{model: userGateLocalModel, prompt: prompt, history: history.String() + strings.Repeat("x", 2<<20)}
 		if err := os.WriteFile(path, []byte(past.body(t)), 0o600); err != nil {
@@ -499,6 +504,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 // Dana's daemon restarts for an update while Codex's call runs: the call ends first and is answered whole, a new one
 // waits for the daemon to return, and nothing is asked, charged or recorded twice.
 func TestE2eUserGate1PlannedRestart(t *testing.T) {
+	reportUserCase(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t

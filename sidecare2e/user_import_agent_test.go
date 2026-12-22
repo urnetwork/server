@@ -36,9 +36,10 @@ func endUserImportPart(t *testing.T, caseId string, missing string) {
 // nothing made.
 func TestE2eUserImp6(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Packs = []string{computetest.FakePackDocs}
+	settings.Packs, settings.Plan = []string{computetest.FakePackDocs}, true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const source = "docskills/docskills"
+		world.requirePlanAtDesk(ctx, t)
 		label := "Claude Code on " + userPolicyTee + ": not supported by Anthropic; sidecar tests it each release."
 		for _, run := range []struct{ harness, name, profile string }{
 			{harness: "codex", name: "docskills", profile: "home/.codex/ur.config.toml"},
@@ -71,13 +72,15 @@ func TestE2eUserImp6(t *testing.T) {
 			if data, err := os.ReadFile(room.path(run.profile)); err != nil || run.harness == "codex" && !strings.Contains(string(data), "http://127.0.0.1:") {
 				t.Fatalf("the installed settings of %s: %v\n%s", run.harness, err, data)
 			}
+			// 5. nor does anything of her plan enter the enclave
 			room.requireNoCredential(t)
+			room.requireNoPlan(ctx, t)
 		}
 
 		// 3. a harness that joins later is refused by name, with the alternate, and nothing is made
 		rooms := len(world.enclaves.rooms.all())
-		// 5, as far as a plan's model named by hand: an import takes none
-		if output, errorOutput, err := world.desk.run(ctx, "import", source, "--dry-run", "--harness", "codex", "--model", userPlanChatGptModel); err == nil ||
+		// 5. an import takes no model of her plan, though her desk does
+		if output, errorOutput, err := world.desk.run(ctx, "import", source, "--dry-run", "--harness", "codex", "--model", cache21DeskPlanLow); err == nil ||
 			!strings.Contains(errorOutput, sidecar.ErrProgramImportChanged.Error()) {
 			t.Fatalf("an import's review on a plan's model: %v\n%s%s", err, output, errorOutput)
 		}
@@ -101,26 +104,31 @@ func TestE2eUserImp6(t *testing.T) {
 		}
 	})
 	endUserImportPart(t, "IMP-6", "no release has a gateway installer or a conformance run for Grok Build, GitHub Copilot CLI or Antigravity "+
-		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run; the broker refuses an agents' enclave "+
-		"its model calls (computeservice/engine.go), so the turns here ran on the room host's local model in place of the approved one; and "+
-		"Dana holds no signed-in ChatGPT plan in this world, so step 5's scan of the room for its token isn't made")
+		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run; and the broker refuses an agents' "+
+		"enclave its model calls (computeservice/engine.go), so the turns here ran on the room host's local model in place of the approved one")
 }
 
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.
 func TestE2eUserImp8(t *testing.T) {
-	runUserImportRoomWorld(t, defaultUserImportRoomWorldSettings(), func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+	settings := defaultUserImportRoomWorldSettings()
+	// her network allows automatic approvals; she turns them on herself, last
+	settings.Auto = true
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
-		laptop := world.registerAgents(ctx, t, "planner", "checker")
+		const automatic = "The tests pass on the branch, columbine."
+		laptop := world.registerAgents(ctx, t, "planner")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		// her second agent works in an agents' enclave of her own, whose provider's notice she read at the import
+		checker := world.openAgents(ctx, t, laptop, "build1")
 
 		// 1. the whole message is on the card, and a declined one reaches nobody
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Notes", "body": declined})
 		card := world.importCard(ctx, t, "agent_send", "planner", declined)
 		room.requireWaits(ctx, t)
-		requireNoMessages(ctx, t, laptop, "planner", "checker")
+		requireNoMessages(ctx, t, laptop, "planner", checker)
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
-		requireNoMessages(ctx, t, laptop, "planner", "checker")
+		requireNoMessages(ctx, t, laptop, "planner", checker)
 
 		// 2. a broadcast is one card, and nothing goes to anybody until it is decided
 		room.tool(ctx, t, "agent_broadcast", map[string]any{"body": broadcast, "scope": "mine"})
@@ -129,15 +137,18 @@ func TestE2eUserImp8(t *testing.T) {
 		if pending := world.importCards(); len(pending) != 1 {
 			t.Fatalf("one broadcast waits on %d cards", len(pending))
 		}
-		requireNoMessages(ctx, t, laptop, "planner", "checker")
+		requireNoMessages(ctx, t, laptop, "planner", checker)
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
-		requireNoMessages(ctx, t, laptop, "planner", "checker")
+		requireNoMessages(ctx, t, laptop, "planner", checker)
 
 		// 3, as far as its question: what another of her agents asks the import reaches it with nothing to approve
+		// an agent has its card from its first call of the agents' tools
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
+		room.requireAnswered(ctx, t)
 		importAgent := world.importAgent(ctx, t, laptop, room)
 		world.sendFromDesk(ctx, t, laptop, "planner", importAgent, question)
-		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), question) {
 			t.Fatalf("the import's inbox answered %s", reply.Result)
 		}
@@ -148,17 +159,34 @@ func TestE2eUserImp8(t *testing.T) {
 		// 4. an approved one arrives once, from the import and tainted
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Notes", "body": sent})
 		card = world.importCard(ctx, t, "agent_send", "planner", sent)
-		requireNoMessages(ctx, t, laptop, "planner", "checker")
+		requireNoMessages(ctx, t, laptop, "planner", checker)
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		room.requireAnswered(ctx, t)
 		arrived := awaitImportMessages(ctx, t, laptop, "planner", 1)
 		if message := arrived[0].Message.Message; message.Body != sent || message.From.Name != importAgent || message.From.SidecarId != room.room.guest.Sidecar().Identity().SidecarId || !arrived[0].Taints {
 			t.Fatalf("the import's message arrived as %+v (taints %t)", message, arrived[0].Taints)
 		}
-		requireNoMessages(ctx, t, laptop, "checker")
+		requireNoMessages(ctx, t, laptop, checker)
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Fatalf("%d cards still wait", len(pending))
 		}
+
+		// Also: with automatic approvals on, an import's message is hers to decide all the same, and no classifier reads it
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device}
+		classifier.installCheck(ctx, t)
+		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
+			t.Fatalf("turn on automatic approvals: %v", err)
+		}
+		room.tool(ctx, t, "agent_send", map[string]any{"to": checker, "subject": "Tests", "body": automatic})
+		card = world.importCard(ctx, t, "agent_send", checker, automatic)
+		room.requireWaits(ctx, t)
+		requireNoMessages(ctx, t, laptop, checker)
+		if made := classifier.check.callCount(); made != 0 {
+			t.Fatalf("the classifier scored an import's message %d times", made)
+		}
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
+		room.requireRefused(ctx, t)
+		requireNoMessages(ctx, t, laptop, checker)
 	})
 	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so nothing starts "+
 		"the import on the laptop agent's question or carries its answer back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
@@ -202,30 +230,44 @@ func TestE2eUserImp10(t *testing.T) {
 		if standing("limits.md") != "" {
 			t.Fatal("the file was written before Dana decided")
 		}
+		written := world.recordedCall(ctx, t, room, card, "evs_write")
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		room.requireAnswered(ctx, t)
 		if standing("limits.md") != content {
 			t.Fatal("the approved write is not the one that stands")
 		}
-		// a read needs nobody
+		// a read needs nobody, and what it answers is in a tainted run
 		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"})
 		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), "saffron") {
 			t.Fatalf("the import's read answered %s", reply.Result)
+		}
+		if runs, err := room.room.guest.Sidecar().Runs(); err != nil || !runs.Tainted(room.runId) {
+			t.Fatalf("the import read a file in a run that is not tainted (%v)", err)
 		}
 
 		// 2. mail waits all the same, whoever it is to, and the import is told
 		room.tool(ctx, t, "mail_send", map[string]any{"from_alias": "dana@mail.example", "to": []string{"bo@shop.example"}, "subject": "The order", "text": mail})
 		card = world.importCard(ctx, t, "mail_send", "bo@shop.example", mail)
 		room.requireWaits(ctx, t)
+		sent := world.recordedCall(ctx, t, room, card, "mail_send")
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
 
 		// 4. a call left past its limit never runs, whatever is decided after
 		room.tool(ctx, t, "evs_write", map[string]any{"repo": notes.String(), "path": "late.md", "content": late, "base_version": 0})
-		world.importCard(ctx, t, "evs_write", "late.md", late)
+		card = world.importCard(ctx, t, "evs_write", "late.md", late)
+		left := world.recordedCall(ctx, t, room, card, "evs_write")
 		room.requireRefused(ctx, t)
+		if err := world.decideLate(ctx, card, sdk.SidecarDecisionApprove); err == nil {
+			t.Fatal("the phone took an approval of a call past its limit")
+		}
+
+		// Also: her record keeps each of the three with what became of it
+		world.requireRecorded(ctx, t, written, sidecar.ApprovalStatusSpent)
+		world.requireRecorded(ctx, t, sent, sidecar.ApprovalStatusDenied)
+		world.requireRecorded(ctx, t, left, sidecar.ApprovalStatusExpired)
 		if standing("late.md") != "" {
-			t.Fatal("a call nobody decided wrote its file")
+			t.Fatal("a call nobody decided in time wrote its file")
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+
@@ -261,10 +303,11 @@ func TestE2eUserImp7(t *testing.T) {
 			t.Fatalf("Dana's harness list has the import %d times:\n%s", named, text)
 		}
 
-		shown := &sidecar.ProgramImportProgress{}
-		if err := json.Unmarshal([]byte(world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack, "--json")), shown); err != nil {
-			t.Fatalf("read the import's page: %v", err)
+		rows := []*sidecar.ProgramImportProgress{}
+		if err := json.Unmarshal([]byte(world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack, "--json")), &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("read the import's page: %d rows, %v", len(rows), err)
 		}
+		shown := rows[0]
 		want := map[string]string{"/office-hours": "Asks about what you're building.", "/review": "Reviews a change.", "/ship": "Lists what's left before a release."}
 		if shown.Live == nil || !shown.Live.Talk || !maps.Equal(shown.Live.Commands, want) {
 			t.Fatalf("the import's page offers %+v, want %v", shown.Live, want)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -173,24 +174,37 @@ func (self *dueDesk) waitingOn(prefix, row string) map[string]sidecar.HarnessWai
 	return causes
 }
 
-// Waits until Dana's phone shows this many of the lead's children in each state.
-func (self *dueDesk) phoneCounts(ctx context.Context, t testing.TB, parent string, want map[string]int) {
+// Waits until Dana's phone lists each of these children below the lead, waiting. A child whose model has yet to answer
+// waits too, so the state alone tells no queued child from one at work.
+func (self *dueDesk) phoneShowsQueued(ctx context.Context, t testing.TB, parent string, queued map[string]sidecar.HarnessWaitCause) {
 	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "the queued children on Dana's phone", func(context.Context) (bool, error) {
+	// each child's status is a push of its own, and 46 come at once
+	window, cancel := context.WithTimeout(ctx, 2*self.settings.TerminalTimeout)
+	defer cancel()
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for began := time.Now(); ; {
 		listed := readUserBotAgentsJson[sidecar.AgentList](t, self.phone.Agents().List)
-		states := map[string]int{}
+		states, waiting := map[string]string{}, 0
 		for _, entry := range listed.Agents {
-			if entry != nil && entry.Parent == parent && entry.State != "" {
-				states[entry.State]++
+			if entry == nil || entry.Parent != parent {
+				continue
+			}
+			states[entry.Name] = entry.State
+			if _, ok := queued[entry.Name]; ok && entry.State == string(sidecar.AgentStateWaiting) {
+				waiting++
 			}
 		}
-		for state, count := range want {
-			if states[state] != count {
-				return false, nil
-			}
+		if waiting == len(queued) {
+			t.Logf("the phone showed the %d queued children after %s, with status writes refused: %v", waiting, time.Since(began).Round(time.Second), self.refusals.list())
+			return
 		}
-		return true, nil
-	})
+		select {
+		case <-tick.C:
+		case <-window.Done():
+			t.Fatalf("the phone shows %d of %d queued children: %v, with status writes refused: %v", waiting, len(queued), states, self.refusals.list())
+		}
+	}
 }
 
 // One child of the atlas: a pass-1 part or a later extra.
@@ -264,7 +278,8 @@ func TestE2eUserDue13(t *testing.T) {
 	partServed, partModel := dueNamedModel("due13-part", nil)
 	extraServed, extraModel := dueNamedModel("due13-extra", nil)
 	meter := newDue13Meter()
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	// 31 agents open in one step, each with writes of its own to her network's record
+	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
 		heard := desk.hearAll(t)
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
@@ -318,7 +333,7 @@ func TestE2eUserDue13(t *testing.T) {
 		role.request(ctx, t, rest)
 		rest.stall.Release()
 		if answer := dueText(role.request(ctx, t, waited)); strings.Count(answer, `"launched"`) != due13PartCount+due13ExtraCount {
-			t.Fatalf("the lead launched %d children:\n%s", strings.Count(answer, `"launched"`), dueTail(desk.calls(leadModel)[waited.index]))
+			t.Fatalf("the lead launched %d children:\n%s", strings.Count(answer, `"launched"`), dueTail(desk.heard(t, waited)))
 		}
 		heard.until(ctx, t, "15 children waiting for a place", func() bool { return len(desk.waitingOn("", "K-33")) == 15 })
 
@@ -335,7 +350,7 @@ func TestE2eUserDue13(t *testing.T) {
 			len(waitingExtras) != due13ExtraCount || len(queued) != len(waitingParts)+len(waitingExtras) {
 			t.Fatalf("%v wait for a place", queued)
 		}
-		desk.phoneCounts(ctx, t, due13Lead, map[string]int{string(sidecar.AgentStateWorking): due13Backstop, string(sidecar.AgentStateWaiting): len(queued)})
+		desk.phoneShowsQueued(ctx, t, due13Lead, queued)
 		desk.interruptStore(t)
 
 		// 2: as parts end, the waiting parts start and no extra does
@@ -411,7 +426,7 @@ func TestE2eUserDue13(t *testing.T) {
 			turn.stall.Release()
 		}
 		if answer := dueText(role.request(ctx, t, finished)); strings.Count(answer, "This extra is written.") < due13ExtraCount-1 || !strings.Contains(answer, "The archive names the meridian.") {
-			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.calls(leadModel)[finished.index]))
+			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.heard(t, finished)))
 		}
 		finished.stall.Release()
 		for _, agent := range desk.named("") {
@@ -522,8 +537,9 @@ func due13JobOf(t testing.TB, request *sidecar.InferRequest, callId string) due1
 		if message.Role != sidecar.InferRoleTool || message.ToolCallId != callId {
 			continue
 		}
+		// the Harness's own line may follow the answer
 		var job due13Job
-		if err := json.Unmarshal([]byte(message.Text()), &job); err != nil || job.Job == "" {
+		if err := json.NewDecoder(strings.NewReader(message.Text())).Decode(&job); err != nil || job.Job == "" {
 			t.Fatalf("%s became no job: %v\n%s", callId, err, dueTail(request))
 		}
 		return job
@@ -560,8 +576,12 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 		}
 		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", plan))
 		searched := role.turn(t, "", searches...)
-		later := role.turn(t, "", dueWrite(t, "write-appendix", appendix, "# Appendix\n"))
-		first := role.turn(t, "", dueWrite(t, "write-summary", summary, "# Summary\n"))
+		// only a job takes one of the places (§34.6)
+		write := func(id, path, content string) *computetest.ScriptedToolCall {
+			return dueCall(t, id, "write", map[string]any{"path": path, "content": content, "background": true})
+		}
+		later := role.turn(t, "", write("write-appendix", appendix, "# Appendix\n"))
+		first := role.turn(t, "", write("write-summary", summary, "# Summary\n"))
 		if err := desk.view.Prompt(id, "Write the summary, then its appendix, in 2 hours. It is for "+desk.privacy.word("DUE-13 summary reader")); err != nil {
 			t.Fatal(err)
 		}

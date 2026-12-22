@@ -24,6 +24,7 @@ import (
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server"
@@ -134,6 +135,16 @@ func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWo
 	return runComputeLedgerStripeWithClock(t, prepareLogs, newWorld, sidecar.RealClock{}, run)
 }
 
+// Logs the receipt of the close that ran in the fixture's child.
+func reportCaseCloseChild(t *testing.T, childOutput []byte) {
+	t.Helper()
+	for line := range strings.Lines(string(childOutput)) {
+		if strings.HasPrefix(line, sidecartest.CaseReceiptMarker+" ") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+}
+
 // An invoice must bracket its ledger entries. A controllable processor clock
 // lets the invoice test close a period without sleeping or changing JWT time.
 func runComputeLedgerStripeWithClock(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, clock sidecar.Clock, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
@@ -162,6 +173,7 @@ func runComputeLedgerStripeWithStores(t *testing.T, prepareLogs func(), newWorld
 		if err != nil {
 			t.Fatalf("isolated Stripe test: %v\n%s", err, output)
 		}
+		reportCaseCloseChild(t, output)
 		return output, true
 	}
 	if prepareLogs != nil {
@@ -248,7 +260,13 @@ func (self *computeLedgerStripeFixture) configureStripeBuyer(_ string, settings 
 // delivery. The fake processor must record exactly one captured payment.
 func (self *computeLedgerStripeFixture) purchase(ctx context.Context, buyer *sidecar.ComputeClient, pack *sidecar.ComputeCheckoutArgs) (string, *sidecar.ComputeLotRow) {
 	self.t.Helper()
-	return self.purchaseThrough(ctx, buyer, pack.Credits, func() (string, error) {
+	return self.purchaseOwing(ctx, buyer, pack, 0)
+}
+
+// A purchase by a network that owes owedNanoUsd, which its new lot pays first.
+func (self *computeLedgerStripeFixture) purchaseOwing(ctx context.Context, buyer *sidecar.ComputeClient, pack *sidecar.ComputeCheckoutArgs, owedNanoUsd int64) (string, *sidecar.ComputeLotRow) {
+	self.t.Helper()
+	return self.purchaseThroughOwing(ctx, buyer, pack.Credits, owedNanoUsd, func() (string, error) {
 		return self.pay(ctx, buyer, pack, "integration-card")
 	})
 }
@@ -256,6 +274,13 @@ func (self *computeLedgerStripeFixture) purchase(ctx context.Context, buyer *sid
 // Runs pay, which buys credits by card on any front door, and reads the lot it
 // credited as buyer.
 func (self *computeLedgerStripeFixture) purchaseThrough(ctx context.Context, buyer *sidecar.ComputeClient, credits int64, pay func() (string, error)) (string, *sidecar.ComputeLotRow) {
+	self.t.Helper()
+	return self.purchaseThroughOwing(ctx, buyer, credits, 0, pay)
+}
+
+// Checks as well that the credited lot has paid exactly the owedNanoUsd that
+// its network had run below zero.
+func (self *computeLedgerStripeFixture) purchaseThroughOwing(ctx context.Context, buyer *sidecar.ComputeClient, credits int64, owedNanoUsd int64, pay func() (string, error)) (string, *sidecar.ComputeLotRow) {
 	self.t.Helper()
 	const captureRoute = "POST /v1/payment_intents/{id}/capture"
 	before := self.stripe.RequestCount(captureRoute)
@@ -280,8 +305,8 @@ func (self *computeLedgerStripeFixture) purchaseThrough(ctx context.Context, buy
 			purchased = lot
 		}
 	}
-	if purchased == nil || purchased.AmountNanoUsd != credits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
-		self.t.Fatalf("purchase statement: %+v, want the newly credited pack", statement)
+	if purchased == nil || purchased.AmountNanoUsd != credits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd-owedNanoUsd {
+		self.t.Fatalf("purchase statement: %+v with the lot %+v, want the newly credited pack less %d owed", statement, purchased, owedNanoUsd)
 	}
 	return intentId, purchased
 }

@@ -8,6 +8,14 @@
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore5	host-table	store5
+TestE2eUserUpd1	release-ur	store5
+TestE2eUserUpd1	host-table	store5
+TestE2eUserUpd2	release-ur	store5
+TestE2eUserUpd2	host-table	store5
+TestE2eUserUpd3	release-ur	store5
+TestE2eUserUpd3	host-table	store5
+TestE2eUserUpd4	release-ur	store5
+TestE2eUserUpd4	host-table	store5
 TestE2eUserSite2	module-test	sidecar/sidecartest/computetest
 TestE2eUserSite3	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
 TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar
@@ -28,6 +36,9 @@ TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserSafe3	host-table	store5
 TestE2eUserFl4	host-table	store5
+TestE2eUserBot1	host-table	store5
+TestE2eUserBot3	host-table	store5
+TestE2eUserBot4	host-table	store5
 TestE2eUserFl5	host-table	store5
 TestE2eUserInst1	host-table	store5
 TestE2eUserInst2	host-table	store5
@@ -43,6 +54,7 @@ TestE2eUserInst16	release-ur	store5
 TestE2eUserInst17	release-ur	store5
 TestE2eUserInst18	release-ur	store5
 TestE2eUserInst20	release-ur	store5
+TestE2eUserImp18	release-ur	store5
 TestE2eUserInst14	host-table	store5
 TestE2eUserInst16	host-table	store5
 TestE2eUserInst18	host-table	store5
@@ -55,3 +67,42 @@ TestE2eUserTier19Local	host-table	store5
 TestE2eUserBot4Terminal	host-table	web1-browser
 TestE2eUserBot5Terminal	host-table	web1-browser
 TestE2eUserModel9	host-table	store5
+TestE2eUserInst21	host-table	store5
+TestE2eUserInst21	release-ur	store5
+TestE2eUserInst22	host-table	store5
+TestE2eUserInst22	release-ur	store5
+TestE2eUserInst22Team	host-table	store5
+TestE2eUserInst22Team	release-ur	store5
+TestE2eUserInst23	host-table	store5
+TestE2eUserInst23	release-ur	store5
+TestE2eUserInst24	host-table	store5
+TestE2eUserInst24	release-ur	store5
+TestE2eUserInst25	host-table	store5
+TestE2eUserInst25	release-ur	store5
+TestE2eUserInst26	host-table	store5
+TestE2eUserInst26	release-ur	store5
+TestE2eUserInst27	host-table	store5
+TestE2eUserInst27	release-ur	store5
+TestE2eUserInst8	host-table	store5
+TestE2eUserInst9	host-table	store5
+TestE2eUserInst10	host-table	store5
+TestE2eUserInst12	host-table	store5
+TestE2eUserInst13	host-table	store5
+TestE2eUserInst8Download	release-ur	store5
+TestE2eUserImp23Signature	release-ur	store5
+TestE2eUserModel7Island	host-table	store5
+TestE2eUserCache2	module-test	sidecar	sidecar_testhooks
+TestE2eReleaseKitChecksRootsCopyAgain	release-ur	store5
+TestE2eReleaseKitGoesBack	release-ur	store5
+TestE2eReleaseKitBoundsEveryDownload	release-ur	store5
+TestE2eReleaseKitAsksAtATerminal	release-ur	store5
+TestE2eReleaseKitLeavesOthersAlone	release-ur	store5
+TestE2eReleaseKitGoesThroughAProxy	release-ur	store5
+TestE2eReleaseKitInstallsAndUpdatesByEveryMethod	release-ur	store5
+TestE2eReleaseKitRefusesABrokenRelease	release-ur	store5
+TestE2eReleaseKitSurvivesACutUpdate	release-ur	store5
+TestE2eReleaseKitChangesItsKeys	release-ur	store5
+TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd	release-ur	store5
+TestE2eReleaseKitServesARegistryToNpm	release-ur	store5
+TestE2eReleaseKitFindsAHomesHarnesses	release-ur	store5
+TestE2eReleaseKitUninstallsWhatItInstalled	release-ur	store5

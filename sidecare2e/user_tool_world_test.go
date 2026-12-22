@@ -46,6 +46,8 @@ type userToolWorldSettings struct {
 	PhoneComponents []string
 	// What the desk's daemon answers beyond every desk's methods.
 	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
+	// The local models the release's manifest lists. Nil takes the scripted model's own.
+	Models []*sidecar.InferManifestModel
 }
 
 func defaultUserToolWorldSettings() *userToolWorldSettings {
@@ -80,7 +82,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 	}
 	executable := userToolDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		manifest, err := computetest.NewScriptedModel(nil)
+		manifest, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
 		if err != nil {
 			t.Fatal(err)
 		}

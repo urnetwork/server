@@ -1,8 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// BOT-7 probes the enrolled SDK catalog and native profile for the lean route.
-// Its hosted control exercises the signed workspace and taint paths available
-// before the lean catalog, tools and approval journey ship.
+// A control of BOT-7: the signed workspace and taint paths alone, on the phone's
+// own Harness. TestE2eUserBot7 is the journey.
 package sidecare2e
 
 import (
@@ -23,51 +22,8 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The exact designer selector requires capabilities on the real stack. The
-// hosted control has its own selector and cannot qualify this journey.
-func TestE2eUserBot7(t *testing.T) {
-	withUserBot7Stack(t, func(t testing.TB, _ context.Context, stack *userBot7Stack) {
-		catalogJson, err := stack.app.Models().Catalog()
-		if err != nil {
-			t.Fatalf("open Dana's enrolled SDK model catalog: %v", err)
-		}
-		type modelEntry struct {
-			Name   string `json:"name"`
-			Mode   string `json:"mode"`
-			Signed bool   `json:"signed"`
-			Tools  bool   `json:"tools"`
-		}
-		var catalog struct {
-			Entries []modelEntry `json:"entries"`
-		}
-		if err := json.Unmarshal([]byte(catalogJson), &catalog); err != nil {
-			t.Fatalf("read the model catalog's wire format: %v", err)
-		}
-		modelIndex := slices.IndexFunc(catalog.Entries, func(entry modelEntry) bool { return entry.Name == computetest.ScriptedModelDefaultName })
-		if modelIndex < 0 || !catalog.Entries[modelIndex].Signed || !catalog.Entries[modelIndex].Tools {
-			t.Fatal("the SDK did not list the fixture model with its signed-source and tool metadata")
-		}
-		native, err := stack.app.Core().Harness()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tools := native.Tools().Names(sidecar.HarnessProfileLocal)
-		if !slices.Contains(tools, "read") || !slices.Contains(tools, "edit") || slices.Contains(tools, "bash") {
-			t.Fatal("the enrolled device did not expose the ordinary local file profile")
-		}
-		mode := catalog.Entries[modelIndex].Mode
-		hasLoader := slices.Contains(tools, "tools_load")
-		hasContextEditor := slices.Contains(tools, "context_edit")
-		if mode == "" && !hasLoader && !hasContextEditor {
-			missing := []string{"a signed lean model in the SDK catalog", "tools_load", "context_edit"}
-			if !slices.Contains(tools, "web_fetch") {
-				missing = append(missing, "native web_fetch and its composed-URL approval")
-			}
-			t.Skipf("BOT-7 private stack is missing %s", strings.Join(missing, ", "))
-		}
-		t.Fatalf("BOT-7 mode APIs are visible (mode=%q, tools_load=%t, context_edit=%t). Supply the signed lean test policy and run the full long-run, meter, context editing, and phone approval assertions", mode, hasLoader, hasContextEditor)
-	})
-}
+// The call that plans the rename.
+const userBot7PlanCall = "rename-plan"
 
 // Dana uses the real SDK and native file tools. A separate enrolled identity
 // reads the signed run through EVS, including the fixture changelog's taint.
@@ -98,7 +54,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			t.Fatal(err)
 		}
 		modelName := computetest.ScriptedModelDefaultName
-		agentId, err := harnessView.NewAgent(fmt.Sprintf(`{"name":"dana-api-notes","model":%q,"tools":["read","edit"]}`, modelName))
+		agentId, err := harnessView.NewAgent(fmt.Sprintf(`{"name":"dana-api-notes","model":%q,"tools":["read","edit",%q]}`, modelName, sidecar.AgentToolWorkPlan))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,6 +91,11 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			lastId := calls[len(calls)-1].Id
 			match = &computetest.ScriptedMatch{ToolCallId: lastId, ToolResultText: expected[lastId]}
 		}
+		// the laptop's own model is a strong one, which says what it understood before its first write
+		plan := userBot1PlanStep(userBot7PlanCall, "Rename the old API in the notes")
+		expected[plan.id] = plan.result
+		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{userBot7Call(t, plan.id, plan.name, plan.args)}})
+		match = &computetest.ScriptedMatch{ToolCallId: plan.id, ToolResultText: plan.result}
 		const editId, editResult = "rename-note", "Successfully replaced 1 block(s) in note-001.txt."
 		expected[editId] = editResult
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{
@@ -174,7 +135,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			firstTools = append(firstTools, tool.Name)
 		}
 		slices.Sort(firstTools)
-		if !slices.Equal(firstTools, []string{"edit", "read"}) {
+		if !slices.Equal(firstTools, []string{"edit", "read", sidecar.AgentToolWorkPlan}) {
 			t.Fatalf("the actual first request's explicitly selected tools were %v", firstTools)
 		}
 		view, rebuilt := userBot4Rebuild(ctx, t, reader, stack.vaultId, runId, writerId, modelName, len(turns))
@@ -293,10 +254,13 @@ func checkUserBot7WorkspaceEvents(ctx context.Context, t testing.TB, events <-ch
 				}
 				if !event.Decode("toolCallId", &id) || !event.Decode("toolName", &name) || !event.Decode("isError", &failed) || failed ||
 					!event.Decode("result", &result) || len(result.Content) != 1 || result.Content[0] == nil || result.Content[0].Type() != sidecar.HarnessPiBlockText {
-					t.Fatal("the SDK did not deliver a successful typed workspace result")
+					t.Fatalf("the SDK did not deliver a successful typed workspace result: %s", line)
 				}
 				wantName := "read"
-				if id == "rename-note" {
+				switch id {
+				case userBot7PlanCall:
+					wantName = sidecar.AgentToolWorkPlan
+				case "rename-note":
 					wantName = "edit"
 				}
 				text := result.Content[0].Text()
