@@ -312,7 +312,8 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
-		settings.Clock = self.calendar
+		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
+		settings.Harness.SetClockForTest(self.calendar)
 	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
