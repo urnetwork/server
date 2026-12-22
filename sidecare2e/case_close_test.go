@@ -147,6 +147,16 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	}
 }
 
+// The settings of a case whose certificates come from the local ACME server.
+func defaultPebbleCaseCloseSettings(caseId string) *caseCloseSettings {
+	settings := defaultCaseCloseSettings(caseId)
+	settings.Close.Leftovers.SharedGoroutines = append(settings.Close.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
+		Frame: "pebble/v2/va.VAImpl.processTasks", Rest: "chan receive",
+		Reason: "the validation loop of the local ACME server, which its library gives no way to end",
+	})
+	return settings
+}
+
 // One case's close, its world and what it hears of it.
 type caseClose struct {
 	*sidecartest.CaseClose
@@ -807,6 +817,8 @@ func caseStatementPurpose(signed *bridge.Signed) (string, error) {
 		return bridge.SignedPurposeAuthority, nil
 	case signed.GetType()>>8 == 0x11:
 		return bridge.SignedPurposeAcl, nil
+	case signed.GetType()>>8 == 0x19:
+		return bridge.SignedPurposeBridge, nil
 	}
 	return "", fmt.Errorf("the authorization log takes no %s", signedType)
 }
@@ -867,6 +879,8 @@ type caseNetwork struct {
 	draws map[string]int64
 	// a Community network: its files and its log are on a device of its own
 	community bool
+	// a device alone on its island was reached from another island's, which a relay may carry
+	reached bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
@@ -962,7 +976,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
 			// a device alone on its island has nobody to reach, so a relay carries nothing for it
-			if 1 < len(each.deviceNames) {
+			if 1 < len(each.deviceNames) || each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, name, self.settings.RelayMostByteCount)
 			}
 		} else {

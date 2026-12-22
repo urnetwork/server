@@ -251,6 +251,8 @@ type WorldSettings struct {
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
+	// A local mirror of the listing feeds that mxedge's router refuses senders by. Empty reads no feed.
+	MailListingDirectory string
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
 	mailWakeDialReady chan *sidecar.SocketEdgeDialer
 	// Whether the world's keys are the T3World's FakeGkm, its deliveries reaching each device and the config repo's
@@ -310,6 +312,8 @@ type WorldSettings struct {
 	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
 	// sending addresses, a reverse zone. nil leaves the harness's.
 	AdjustDns func(settings *dnsservice.DnsSettings)
+	// What tlsedge binds paying visitors on. nil: a block with no charge keys mounted, which binds none.
+	TlsEdgeCharge *worldTlsEdgeCharge
 	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
 	// build. A scenario can replace these lines to model a different feature declaration.
 	SidecarYamlLines []string
