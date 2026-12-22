@@ -123,6 +123,7 @@ func (self *userBot3VariantJourney) checkpoint(ctx context.Context, t testing.TB
 func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "BOT-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		request, notice := "Is the parser retry "+privacy.Capture.CanaryText("request")+" deterministic?", "Pause the parser for "+privacy.Capture.CanaryText("notice")+"."
@@ -228,6 +229,8 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 				t.Fatalf("%s: %v", what, err)
 			}
 		}
+		closing.Screens().Reads("phone", "the agents' feed", func(context.Context) (string, error) { return phoneAgents.List() })
+		closing.Screens().Says("phone", "the agents' feed", string(parser.card.Name), reviewer.Name, summary)
 		feed("the phone's feed", phoneAgents.List)
 		feed("ur agents ls", func() (string, error) { return laptop.run(ctx, "agents", "ls", "--json") })
 
@@ -360,6 +363,20 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 			t.Fatalf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
+		showUserBotOutput(closing, "phone", "Dana's thread with the parser", userBot4Json(t, thread), request, next)
+		plantUserBotWords(closing, map[string][]string{"a message": {request, next, notice}, "an agent's summary": {summary}})
+		statements := []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas",
+			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by desk"}
+		if registered {
+			statements = append(statements, "repo_create(agent) by laptop")
+		}
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phone.ConfigFollower().Client(), community: true, statements: statements,
+			deviceNames: map[sidecar.Id]string{
+				world.Nas.Binding.SidecarId: "nas", laptop.Binding.SidecarId: "laptop", phone.Identity().SidecarId: "phone", desk.Identity().SidecarId: "desk",
+			},
+		})
+		closing.finish(ctx, t)
 		if !registered {
 			// refused again by a daemon that has long had every key and the store: nothing it was waiting for
 			session, closeSession := openUserBot3LaptopMcp(ctx, t, laptop.s5NativeUr)
