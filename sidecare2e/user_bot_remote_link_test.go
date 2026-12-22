@@ -24,6 +24,7 @@ import (
 // The longest a view may take to show what the desktop already did.
 const userBot5ViewTimeout = 30 * time.Second
 
+// What a dial meets while the desktop sleeps.
 var errUserBot5Asleep = errors.New("the desktop does not answer")
 
 // The bridge to Dana's desktop. A device's stream can be cut and refused, and the desktop can sleep.
@@ -143,6 +144,7 @@ func (self *userBot5Link) cut(deviceIds ...sidecar.Id) {
 	}
 }
 
+// Lets the devices reach the desktop again.
 func (self *userBot5Link) restore(deviceIds ...sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -266,7 +268,7 @@ func newUserBot5Device(ctx context.Context, t testing.TB, app *sdk.Sidecar, desk
 	return device
 }
 
-// The app's listener. An approval, or a dialog of any kind, must never come over the link.
+// The app's listener. An approval, a dialog of any kind or an attestation must never come over the link.
 func (self *userBot5Device) OnEvent(eventJson string) {
 	event := &sidecar.HarnessEvent{}
 	err := json.Unmarshal([]byte(eventJson), event)
@@ -286,7 +288,7 @@ func (self *userBot5Device) OnEvent(eventJson string) {
 		self.states = append(self.states, state)
 		return
 	}
-	if event.Enclave != self.harness || userBot5ApprovalEvent(event) || event.UiRequest() != nil {
+	if event.Enclave != self.harness || !userBot5CarriedEvent(event) {
 		self.broken = errors.New("the link carried " + string(event.Type) + " from " + event.Enclave)
 		return
 	}
@@ -376,6 +378,7 @@ func (self *userBot5Device) manage(ctx context.Context, t testing.TB, agentId st
 	self.watch(ctx, t, agentId)
 }
 
+// Watches the agent from the last event the device has.
 func (self *userBot5Device) watch(ctx context.Context, t testing.TB, agentId string) {
 	t.Helper()
 	options := userBot4Json(t, map[string]any{"agents": []string{agentId}, "from": map[string]uint64{agentId: self.last()}})

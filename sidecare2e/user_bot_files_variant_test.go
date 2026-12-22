@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,6 +31,7 @@ const (
 	userBot1MoveCommit    = "Move Dana's rehearsal to Tuesday"
 )
 
+// BOT-1 without a hosted store.
 type userBot1VariantJourney struct {
 	world   *userVariantWorld
 	run     *userVariantRun
@@ -80,8 +82,19 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 	opened.agent = userBotFileAgent(t, core, id)
 	opened.runId = opened.agent.Run().Id()
 	t.Cleanup(opened.agent.Close)
-	events, stop := watchUserBotFileEvents(ctx, view)
-	t.Cleanup(stop)
+	// this agent's events alone: on an island Dana's second agent works in the same app
+	events := make(chan string, 256)
+	subscription := view.AddListener(userBotFileListener(func(line string) {
+		var event struct{ Agent string }
+		if err := json.Unmarshal([]byte(line), &event); err == nil && event.Agent != id {
+			return
+		}
+		select {
+		case events <- line:
+		case <-ctx.Done():
+		}
+	}))
+	t.Cleanup(subscription.Close)
 	opened.events = events
 	if executable == "" {
 		opened.prompt = func(_ context.Context, t testing.TB, prompt, _ string) string {
@@ -99,7 +112,7 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 		}
 		return opened
 	}
-	terminal := newUserBotAgentsCli(ctx, t, executable, core, sidecar.DefaultSidecarSettings().LocalSettings, sidecar.HarnessDaemonMethods()...)
+	terminal := newUserBotAgentsCli(ctx, t, executable, core, sidecar.DefaultSidecarSettings().LocalSettings)
 	opened.prompt = func(ctx context.Context, t testing.TB, prompt, answer string) string {
 		t.Helper()
 		return runUserBotFileTerminal(ctx, t, terminal, name, prompt, answer)
@@ -120,7 +133,7 @@ func (self *userBot1VariantAgent) turn(ctx context.Context, t testing.TB, prompt
 	output := self.prompt(ctx, t, prompt, answer)
 	shown := checkUserBotFileEvents(ctx, t, self.events, steps, answer, true)
 	if output != "" {
-		checkUserBotFileRender(t, output, steps)
+		checkUserBotFileRender(t, output, steps, shown.tools)
 	}
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
@@ -152,7 +165,7 @@ func (self *userBot1VariantAgent) end(ctx context.Context, t testing.TB, reader 
 	if self.model.Remaining() != 0 {
 		t.Fatalf("the agent left %d turns of its script", self.model.Remaining())
 	}
-	userBot4Flush(ctx, t, self.record)
+	userBot4PublishHistory(ctx, t, self.core, self.record)
 	checkUserBotFileRecord(ctx, t, prepareUserBotFileRecord(ctx, t, reader), self.journey.vaultId, self.runId, self.agent.Id(),
 		self.core.Identity().SidecarId, self.model, write, self.turns)
 }
@@ -232,6 +245,7 @@ func (self *userBot1VariantJourney) checkMerge(ctx context.Context, t testing.TB
 	}
 }
 
+// BOT-1 on store, with the files on Dana's NAS, and on island, where her one device holds them.
 func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -349,7 +363,9 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		} else {
 			journey.moveTip(ctx, t, mover)
 		}
-		mover.turn(ctx, t, "Push it now.", "I merged both changes and pushed them.", userBot1MergeSteps("desk", userBot1MergedText, userBot1MergeCommit))
+		// this prompt's first write, the merge, comes after a plan of its own (DESIGN-COMPUTE §33.6)
+		mover.turn(ctx, t, "Push it now.", "I merged both changes and pushed them.", append([]userBotFileStep{userBot1PlanStep("push-plan", "Push the rehearsal's change")},
+			userBot1MergeSteps("desk", userBot1MergedText, userBot1MergeCommit)...))
 		mover.refuseHost(ctx, t, "desk-host")
 		mover.end(ctx, t, world.Phone.app.Core(), journey.read(ctx, t, world.Phone.app.Core(), userBot1MergedText, mover))
 		subjects := []string{userBot1InitialCommit, userBot1SpellCommit, userBot1PersonCommit, userBot1MoveCommit, userBot1MergeCommit}

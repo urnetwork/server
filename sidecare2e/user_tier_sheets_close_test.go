@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The shared close (README.md, "The shared close") at the end of the plan sheet's cases, whose world runs in a Stripe
-// child: the child makes the close and prints its receipt, and the parent keeps the line in its own log.
+// child: the child makes the close and prints its receipt, and the parent checks that it did.
 
 package sidecare2e
 
@@ -100,17 +100,16 @@ func (self *userTierSheets) finish(ctx context.Context) {
 	self.closing.finish(ctx, self.t)
 }
 
-// Keeps the child's one receipt beside the parent's qualification.
+// The child made its close once. The Stripe fixture keeps the receipt in the parent's log.
 func reportUserTierClose(t *testing.T, childOutput []byte) {
 	t.Helper()
-	receipts := []string{}
+	receiptCount := 0
 	for line := range strings.Lines(string(childOutput)) {
 		if strings.HasPrefix(line, sidecartest.CaseReceiptMarker) {
-			receipts = append(receipts, strings.TrimSpace(line))
+			receiptCount += 1
 		}
 	}
-	if len(receipts) != 1 {
-		t.Fatalf("the child printed %d receipts of its close", len(receipts))
+	if receiptCount != 1 {
+		t.Fatalf("the child printed %d receipts of its close", receiptCount)
 	}
-	t.Log(receipts[0])
 }

@@ -222,7 +222,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			if err := phoneAgent.WaitForIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			phoneRecordTurns = append(phoneRecordTurns, userBotFileTurn{userBot1HostPrompt, userBot1HostAnswer, phoneHostSteps, hostTurn})
+			phoneRecordTurns = append(phoneRecordTurns, userBotFileTurn{prompt: userBot1HostPrompt, answer: userBot1HostAnswer, steps: phoneHostSteps, events: hostTurn})
 		}
 		if !noProcess.release(t) {
 			t.Fatal("something started a process while the phone's agent worked")
@@ -258,7 +258,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		const stalePrompt, staleAnswer = "Apply my earlier Monday draft as it was.", "The old draft was refused."
 		const desktopCommit = "Move Dana's rehearsal to Tuesday"
 		desktopSteps := userBotFileSteps(repoId, int64(phoneWrite.Version), "rehearsal is on Monday", desktopText, desktopCommit)
-		staleSteps := []userBotFileStep{{id: "stale-write", name: sidecar.HarnessToolEvsWrite, failed: true,
+		// each prompt's first write comes after its own plan (DESIGN-COMPUTE §33.6)
+		staleSteps := []userBotFileStep{userBot1PlanStep("stale-plan", "Restore the older draft"), {id: "stale-write", name: sidecar.HarnessToolEvsWrite, failed: true,
 			args: userBotFileWriteArgs(repoId, firstVersion.Version, initial, "Restore the older draft"), result: "the path moved past base_version"}}
 		desktopTurns := userBotFileTurns(t, desktopPrompt, desktopAnswer, desktopSteps)
 		desktopHostSteps := userBot1HostSteps("desktop-host", host)
@@ -295,7 +296,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		defer desktopAgent.Close()
 		desktopRunId := desktopAgent.Run().Id()
-		for _, method := range sidecar.HarnessDaemonMethods() {
+		// as ur daemon registers them: it tells the person's call from one a harness made
+		for _, method := range git.daemon.HarnessMethods() {
 			if err := git.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
 			}
@@ -331,8 +333,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		} else {
 			output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), desktopPrompt, desktopAnswer)
 		}
-		checkUserBotFileRender(t, output, desktopSteps)
 		desktopTurn := checkUserBotFileEvents(ctx, t, desktopEvents, desktopSteps, desktopAnswer, verifyRecord)
+		checkUserBotFileRender(t, output, desktopSteps, desktopTurn.tools)
 		workspace = checkUserBotFileWorkspace(t, desktopWorkspace, true)
 		if verifyRecord {
 			workspace = filepath.Join(workspace, userBot1CloneDir)
@@ -355,16 +357,16 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			checkUserBot1StockClone(ctx, t, git, remote, finalText,
 				[]string{"Add the rehearsal plan", phoneCommit, userBot1PersonCommit, desktopCommit, userBot1MergeCommit})
 			output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), userBot1HostPrompt, userBot1HostAnswer)
-			checkUserBotFileRender(t, output, desktopHostSteps)
 			desktopHost := checkUserBotFileEvents(ctx, t, desktopEvents, desktopHostSteps, userBot1HostAnswer, verifyRecord)
+			checkUserBotFileRender(t, output, desktopHostSteps, desktopHost.tools)
 			host.checkUntouched(t)
-			desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{userBot1HostPrompt, userBot1HostAnswer, desktopHostSteps, desktopHost})
+			desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{prompt: userBot1HostPrompt, answer: userBot1HostAnswer, steps: desktopHostSteps, events: desktopHost})
 		}
 
 		output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), stalePrompt, staleAnswer)
-		checkUserBotFileRender(t, output, staleSteps)
 		desktopStale := checkUserBotFileEvents(ctx, t, desktopEvents, staleSteps, staleAnswer, verifyRecord)
-		desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{stalePrompt, staleAnswer, staleSteps, desktopStale})
+		checkUserBotFileRender(t, output, staleSteps, desktopStale.tools)
+		desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{prompt: stalePrompt, answer: staleAnswer, steps: staleSteps, events: desktopStale})
 		standingTip, standingWrite := verifyDesktop()
 		if standingTip != desktopTip || desktopModel.Remaining() != 0 || desktopModel.Saw([]byte(userBot1HostCanary)) || verifyRecord && standingWrite.PushId != desktopWrite.PushId {
 			t.Fatal("the refused stale write moved the signed Git tip or left the script unfinished")
@@ -406,6 +408,7 @@ const (
 	userBotFileCheckpointCount
 )
 
+// A scheduled hosted run of BOT-1: its seed and mode, and the outages it saw.
 type userBotFileStockRun struct {
 	seed        uint64
 	chaos       bool
@@ -414,6 +417,7 @@ type userBotFileStockRun struct {
 	completed   bool
 }
 
+// The schedule the environment names, nil where it names none.
 func readUserBotFileStockRun(t testing.TB) *userBotFileStockRun {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -430,6 +434,7 @@ func readUserBotFileStockRun(t testing.TB) *userBotFileStockRun {
 	return &userBotFileStockRun{seed: seed, chaos: chaos == "1"}
 }
 
+// Whether the run has its outage at checkpoint.
 func (self *userBotFileStockRun) selects(checkpoint uint64) bool {
 	return self != nil && self.chaos && self.seed%userBotFileCheckpointCount == checkpoint
 }
@@ -453,6 +458,7 @@ func (self *userBotFileStockRun) report(t testing.TB) {
 		strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
+// The version of the plan an outage must leave as it was.
 type userBotFileWitness struct {
 	checkpoint string
 	content    string
@@ -542,6 +548,7 @@ func userBotFileWriteArgs(repoId sidecar.Id, version int64, content, message str
 	return map[string]any{"repo": repoId.String(), "path": userBotFilePath, "base_version": version, "content": content, "message": message}
 }
 
+// The app's Harness agent the sdk named.
 func userBotFileAgent(t testing.TB, core *sidecar.Sidecar, agentId string) sidecar.HarnessAgent {
 	t.Helper()
 	harness, err := core.Harness()
@@ -559,6 +566,7 @@ func userBotFileAgent(t testing.TB, core *sidecar.Sidecar, agentId string) sidec
 	return agent
 }
 
+// The open run's own directory under parent, or, with open false, that no run left one.
 func checkUserBotFileWorkspace(t testing.TB, parent string, open bool) string {
 	t.Helper()
 	entries, err := os.ReadDir(parent)
@@ -894,6 +902,14 @@ func runUserBotFileTerminal(ctx context.Context, t testing.TB, cli *userGatewayC
 
 // The terminal turn itself, for a caller that acts while it runs.
 func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, prompt, answer string) (string, error) {
+	return userBotFileTerminalUntil(ctx, cli, name, prompt, func(output string) bool {
+		_, rest, found := strings.Cut(output, answer)
+		return found && strings.Contains(rest, "$0.00 this run")
+	})
+}
+
+// A terminal turn whose person quits once the terminal has printed what done looks for.
+func userBotFileTerminalUntil(ctx context.Context, cli *userGatewayCli, name, prompt string, done func(output string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	cmd := cli.command(ctx, cli.executable, "harness", "--agent="+name)
@@ -921,7 +937,7 @@ func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, pro
 			sent = true
 			quit = prompt == "/close"
 		}
-		if _, rest, found := strings.Cut(output.String(), answer); sent && !quit && found && strings.Contains(rest, "$0.00 this run") {
+		if sent && !quit && done(output.String()) {
 			if _, err := terminal.WriteString("/quit\n"); err != nil {
 				return output.String(), err
 			}
@@ -940,17 +956,37 @@ func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, pro
 	return output.String(), nil
 }
 
-// Checks the person's terminal rendered each tool, its result, and the local cost.
-func checkUserBotFileRender(t testing.TB, output string, steps []userBotFileStep) {
+// Checks the person's terminal rendered each tool, the result the app received for it, and the local cost.
+func checkUserBotFileRender(t testing.TB, output string, steps []userBotFileStep, tools []userBotFileToolResult) {
 	t.Helper()
 	if !strings.Contains(output, "$0.00 this call") || !strings.Contains(output, "$0.00 this run") {
 		t.Fatal("the terminal omitted its zero local cost")
 	}
-	for _, step := range steps {
-		if !strings.Contains(output, step.name) || !strings.Contains(output, step.result) {
-			t.Fatalf("the terminal omitted %s or its result", step.name)
+	for i, step := range steps {
+		lines := []string{step.name, step.result}
+		if i < len(tools) {
+			lines = append(userBotFileTerminalLines(tools[i]), step.name)
+		}
+		for _, line := range lines {
+			if !strings.Contains(output, line) {
+				t.Fatalf("the terminal omitted %q of %s: %.6000q", line, step.name, output[max(0, strings.Index(output, step.name)):])
+			}
 		}
 	}
+}
+
+// What a terminal shows of a tool's result: its diff, else its last lines.
+func userBotFileTerminalLines(result userBotFileToolResult) []string {
+	settings := sidecar.DefaultHarnessSettings()
+	var details struct {
+		Diff string `json:"diff"`
+	}
+	if json.Unmarshal(result.details, &details) == nil && details.Diff != "" {
+		lines := strings.Split(sidecar.HarnessSanitize(details.Diff), "\n")
+		return lines[:min(len(lines), settings.TerminalDiffLineCount)]
+	}
+	lines := strings.Split(strings.TrimRight(sidecar.HarnessSanitize(result.text), "\n"), "\n")
+	return lines[max(0, len(lines)-settings.TerminalToolOutputLineCount):]
 }
 
 // Reads signed EVS provenance on the other device and checks the verified Git
@@ -974,6 +1010,7 @@ func verifyUserBotFileCommit(ctx context.Context, t testing.TB, git *userStoreGi
 	return tip, info
 }
 
+// Exports the repo's main branch as a bare Git repo, and names its tip.
 func exportUserBotFileTip(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo) (archive, tip string) {
 	t.Helper()
 	archive = filepath.Join(t.TempDir(), "verified.git")

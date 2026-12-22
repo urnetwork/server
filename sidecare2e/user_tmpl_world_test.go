@@ -76,14 +76,14 @@ func (self *tmplEnclave) report(notice sidecar.ProgramScheduleNotice) {
 	}
 }
 
-// Its reports so far as words, and whether one of them is a schedule it gave up. One that only waits for a read is not.
-func (self *tmplEnclave) reported() (string, bool) {
+// Its reports so far as words, and whether it gave up schedule. One that only waits for a read is not given up.
+func (self *tmplEnclave) reported(schedule sidecar.Id) (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range self.notices {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
-		refused = refused || notice.ScheduleId != (sidecar.Id{}) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+		refused = refused || notice.ScheduleId == schedule && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
 }
@@ -187,7 +187,7 @@ func (self *tmplWorld) addRoom(ctx context.Context, t testing.TB) {
 	room := &tmplEnclave{device: devices[0], enclaveId: sidecar.NewEnclaveId(), noticed: make(chan struct{}, 1)}
 	t.Cleanup(func() {
 		if t.Failed() {
-			words, _ := room.reported()
+			words, _ := room.reported(sidecar.Id{})
 			t.Logf("%s's schedules reported:\n%s", tmplRoom, words)
 		}
 	})
@@ -218,11 +218,14 @@ func (self *tmplWorld) addRoom(ctx context.Context, t testing.TB) {
 	self.startRoom(ctx, t)
 }
 
-// Starts what the enclave's daemon runs: the agents' Harness and the schedules it hosts.
+// Starts what the enclave's daemon runs: its record, the agents' Harness and the schedules it hosts.
 func (self *tmplWorld) startRoom(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.room.device.Sidecar()
-	userProgramWriter(ctx, t, self.room.device)
+	// its daemon runs the record, which carries what a schedule came to back to the vault
+	if _, err := core.AddComponent(sidecar.NewRecordComponent(userProgramWriter(ctx, t, self.room.device))); err != nil {
+		t.Fatalf("run %s's record: %v", tmplRoom, err)
+	}
 	userProgramHarness(t, core, self.model)
 	installTemplateHost(t, ctx, core, self.host)
 	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, self.room.enclaveId, self.room.report)
@@ -358,8 +361,8 @@ func (self *tmplWorld) page(t testing.TB, program sidecar.Id) *sidecar.ProgramPa
 	return userReviewJson[sidecar.ProgramPage](t, raw, err)
 }
 
-// Moves every device to the next time schedule is due, once the enclave waits for exactly that time.
-func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger string) time.Time {
+// Moves every device to the next time schedule's trigger is due, once the enclave waits for exactly that time.
+func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, schedule sidecar.Id, trigger string) time.Time {
 	t.Helper()
 	parsed, err := sidecar.ParseProgramTrigger(trigger, "UTC", nil)
 	if err != nil {
@@ -376,8 +379,8 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 		if slices.ContainsFunc(pending, due.Equal) {
 			break
 		}
-		if words, refused := self.room.reported(); refused {
-			t.Fatalf("%s gave up a schedule before %s:\n%s", tmplRoom, due.UTC(), words)
+		if words, refused := self.room.reported(schedule); refused {
+			t.Fatalf("%s gave up the schedule before %s:\n%s", tmplRoom, due.UTC(), words)
 		}
 		select {
 		case <-added:
@@ -388,6 +391,27 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 	}
 	self.calendar.expire(ctx, t, due)
 	return due
+}
+
+// Waits until count scheduled runs of repository are kept.
+func (self *tmplWorld) awaitRuns(ctx context.Context, t testing.TB, repository string, count int) {
+	t.Helper()
+	ctx, cancel := self.StepContext(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		self.host.stateLock.Lock()
+		changed := self.host.changed
+		self.host.stateLock.Unlock()
+		runs, _ := self.host.ran(repository, "")
+		if count <= len(runs) {
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("%s has %d scheduled runs, want %d: %v\n%s", repository, len(runs), count, ctx.Err(), self.room.describe(ctx))
+		}
+	}
 }
 
 // The approvals the phone still shows, by id.
@@ -412,6 +436,11 @@ func (self *tmplWorld) waiting(ctx context.Context, t testing.TB) []string {
 func (self *tmplWorld) awaitSchedule(ctx context.Context, t testing.TB, program sidecar.Id, what string, ready func(*sidecar.ProgramListSchedule) bool) *sidecar.ProgramListSchedule {
 	t.Helper()
 	var shown *sidecar.ProgramListSchedule
+	defer func() {
+		if t.Failed() {
+			t.Logf("the laptop shows the schedule as %+v", shown)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
 		shown = self.page(t, program).Schedule
 		return shown != nil && ready(shown), nil
@@ -461,26 +490,20 @@ func (self *tmplWorld) nothingLocal(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Watches what the enclave reports of its schedules. The answer waits for the next report.
-func (self *tmplWorld) watchRoom(t testing.TB) func(ctx context.Context, t testing.TB) {
+// Waits until the enclave refused a start of schedule, which it tells its daemon and no view shows.
+func (self *tmplWorld) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
-	changed := make(chan struct{}, 1)
-	stop, err := self.room.device.Sidecar().WatchProgramStatus(func() {
-		select {
-		case changed <- struct{}{}:
-		default:
+	ctx, cancel := self.StepContext(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		words, refused := self.room.reported(schedule)
+		if refused {
+			return
 		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	return func(ctx context.Context, t testing.TB) {
-		t.Helper()
 		select {
-		case <-changed:
+		case <-self.room.noticed:
 		case <-ctx.Done():
-			t.Fatalf("the enclave reported nothing: %v", ctx.Err())
+			t.Fatalf("%s refused no start of %s: %v\n%s\n%s", tmplRoom, schedule, ctx.Err(), words, self.room.describe(ctx))
 		}
 	}
 }

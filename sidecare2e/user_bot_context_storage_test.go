@@ -21,20 +21,23 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
 
 const (
 	// the storage of Dana's network, a few dozen runs' worth: a limit of its own, since a compute plan's hosted store has
-	// none. The tenth of it that history leaves free holds what the network keeps besides
-	userBot4ShareByteCount = 2 * 1024 * 1024
+	// none. The tenth of it that history leaves free holds the run that passed the cap, the headers of the one after it
+	// and what the network keeps besides
+	userBot4ShareByteCount = 8 * 1024 * 1024
+	// how long the store gathers what it took before it reports it, so the count the app reads follows each run
+	userBot4ShareUsageWindow = time.Second
 	// the most runs the journey takes to fill it
 	userBot4ShareRunCount = 64
 	// each prompt's bytes
-	userBot4SharePromptByteCount = 16 * 1024
-	// the prompts of the run Dana later erases, and each one's bytes. An erasure frees bodies and leaves each entry's
-	// signed header, so the bodies hold more than the run that passed the cap and the headers of the one held after it
-	userBot4ShareLargestCount           = 3
+	userBot4SharePromptByteCount = 64 * 1024
+	// the prompts of the run Dana later erases, and each one's bytes, more than any other run's
+	userBot4ShareLargestCount           = 4
 	userBot4ShareLargestPromptByteCount = 96 * 1024
 	// a window that holds the largest run whole, so none of it is compacted
 	userBot4ShareWindow = 256 * 1024
@@ -75,14 +78,29 @@ func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harnes
 	return agent.Run().Id()
 }
 
+// Waits until the app shows the network's stored bytes as its store counts them: no less than the vault holds, and
+// behind by less than a run, since other writes go on.
+func userBot4AwaitStored(ctx context.Context, t testing.TB, networkId server.Id, runs func() *sidecar.SessionSizes) *sidecar.SessionSizes {
+	t.Helper()
+	var sizes *sidecar.SessionSizes
+	awaitPassiveVaultT3(t, ctx, "the network's count of its storage in the app", func(ctx context.Context) (bool, error) {
+		sizes = runs()
+		stored, err := worldNetworkStoredByteCount(ctx, networkId)
+		behind := stored - sizes.Caps.NetworkUsed
+		return err == nil && !sizes.Caps.NetworkUsedEstimated && 0 <= behind && behind < userBot4SharePromptByteCount, err
+	})
+	return sizes
+}
+
 // Dana's history fills its share. The app warns and names the largest run, then history stops leaving the phone while
-// the run still answers and other writes land. She erases that run, and what was held back leaves.
+// the run still answers and other writes land. She erases that run. A hosted store counts erased bytes until it compacts
+// (owner decision 247), so what was held back leaves once her storage grows.
 func TestE2eUserBot4Storage(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBot4WindowModel(t, true, userBot4ShareWindow)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.EvsUsageWindow = userBot4ShareUsageWindow })
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -99,6 +117,8 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings, func(settings *sidecar.SidecarSettings) {
 				settings.Session.CapCheckInterval = time.Second
+				// so the phone sees her storage grow
+				settings.Session.LimitReadInterval = time.Second
 				settings.Harness.RetryCount = 1
 			})
 			if err != nil {
@@ -156,13 +176,18 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			userBot4Flush(ctx, t, record)
 			sizes = runs()
 		}
-		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId || sizes.Caps.ExpiryNeed <= 0 {
-			t.Fatalf("after %d runs the app does not warn and name the largest: %+v", index, sizes.Caps)
+		if sizes.Caps.Warning == "" || len(sizes.Largest) == 0 || sizes.Largest[0].RunId != largestId {
+			t.Fatalf("after %d runs the app does not warn and name the largest: %+v, largest %+v", index, sizes.Caps, sizes.Largest)
 		}
-		for ; !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
+		// an expiry brings history under 70% of the cap (DESIGN-COMPUTE §24.10), so it is offered while history holds more
+		target := int64(sidecar.DefaultSessionSettings().ExpiryTargetFraction * float64(sizes.Caps.StorageLimit))
+		if (target < sizes.VaultByteCount) != (0 < sizes.Caps.ExpiryNeed) {
+			t.Errorf("the app offers to expire %d bytes of a vault of %d, for a target of %d", sizes.Caps.ExpiryNeed, sizes.VaultByteCount, target)
+		}
+		for sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs); !sizes.Caps.Capped() && index < userBot4ShareRunCount; index += 1 {
 			userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
 			userBot4Flush(ctx, t, record)
-			sizes = runs()
+			sizes = userBot4AwaitStored(ctx, t, network.NetworkId, runs)
 		}
 		if !sizes.Caps.Capped() {
 			t.Fatalf("%d runs did not fill the history's share: %+v", index, sizes.Caps)
@@ -221,15 +246,41 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if !slices.Equal(pruned.Erased, entryIds) || len(pruned.ErasureIds) == 0 {
 			t.Fatalf("the erasure took %d entries of the %d listed", len(pruned.Erased), len(entryIds))
 		}
+		if sizes = runs(); !sizes.Caps.Capped() || sizes.Caps.HeldBodyCount == 0 {
+			t.Fatalf("held history left for a store that still counts the erased bytes: %+v", sizes.Caps)
+		}
+		// Dana takes more storage
+		if _, err := worldSetNetworkLimit(ctx, network.NetworkId, "storage", 2*userBot4ShareByteCount); err != nil {
+			t.Fatal(err)
+		}
 		awaitPassiveVaultT3(t, ctx, "the held history to leave the phone", func(ctx context.Context) (bool, error) {
 			sizes = runs()
 			return sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
 		})
-		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
-		if 0 <= at && (sizes.Runs[at].ErasedCount == 0 || sizes.Runs[at].BlobByteCount != 0) {
-			t.Fatalf("the erased run still holds its history: %+v", sizes.Runs[at])
-		}
 		userBot4Rebuild(ctx, t, laptopRecord, vaultId, heldId, core.Identity().SidecarId, bot4PhoneModel, 1)
+
+		// the erased run keeps its signed headers and nothing else (RECORD.md section 8), on the phone's list and the laptop
+		headerByteCount := int64(0)
+		for _, entryId := range entryIds {
+			entry, ok := laptopRecord.Reader().Entry(vaultId, entryId)
+			if !ok {
+				t.Fatalf("the laptop lost the header of the erased entry %s", entryId)
+			}
+			if entry.State != sidecar.RecordEntryErased || len(entry.Body) != 0 || len(entry.Salt) != 0 {
+				t.Errorf("the laptop still holds an erased entry of kind %d as %v, %d bytes of its body", entry.Kind(), entry.State, len(entry.Body))
+			}
+			if kind := entry.Kind(); kind == sidecar.RecordKindSessionEntry || kind == sidecar.RecordKindSessionBlob {
+				headerByteCount += int64(len(entry.SignedBytes))
+			}
+		}
+		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
+		if at < 0 {
+			t.Fatal("the app's list lost the erased run")
+		}
+		if left := sizes.Runs[at]; left.NodeCount != largest.NodeCount || left.BlobCount != largest.BlobCount ||
+			left.ErasedCount != left.NodeCount+left.BlobCount || left.ByteCount() != headerByteCount {
+			t.Errorf("the erased run still holds more than its headers' %d bytes: %+v", headerByteCount, left)
+		}
 
 		// the vault out of reach: the app says so and shows nothing partial
 		spec := userBot4Json(t, &sidecar.SessionContinueSpec{RunId: heldId, Model: bot4PhoneModel})

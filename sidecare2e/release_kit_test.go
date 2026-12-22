@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -52,7 +54,7 @@ func newReleaseKit(t *testing.T, host int) *releaseKit {
 		t.Fatal(err)
 	}
 	kit := &releaseKit{Address: fmt.Sprintf("127.0.0.%d", host), Ur: ur, Seed: t.Name(), artifacts: map[string][]byte{}}
-	if kit.Site, err = computetest.NewFakeReleaseSite(&computetest.FakeFileSiteArgs{Seed: kit.Seed}); err != nil {
+	if kit.Site, err = computetest.NewFakeReleaseSite(&computetest.FakeFileSiteArgs{Seed: kit.Seed, Clock: sidecar.RealClock{}}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -164,6 +166,15 @@ func (self *releaseKit) computer(t *testing.T, method computetest.FakeInstallMet
 	return on
 }
 
+// Ends a computer before its test does and removes its files: each holds an ur or two of 138 MB, and the worker's disk
+// has 3 GB.
+func releaseKitDiscard(t *testing.T, on *computetest.FakeReleaseComputer) {
+	t.Helper()
+	if err := errors.Join(on.Close(), os.RemoveAll(on.Host("/"))); err != nil {
+		t.Fatalf("%s: %v", on.Method, err)
+	}
+}
+
 // Runs ur on a computer and holds how it ended.
 func releaseKitUr(t *testing.T, on *computetest.FakeReleaseComputer, exit int, arguments ...string) string {
 	t.Helper()
@@ -247,6 +258,7 @@ func TestE2eReleaseKitInstallsAndUpdatesByEveryMethod(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			t.Fatalf("%s: %v", method, err)
 		}
+		releaseKitDiscard(t, on)
 	}
 	// curl fetched the first releases, with its own name; ur names itself and nothing else
 	index := 0
@@ -324,69 +336,80 @@ func TestE2eReleaseKitRefusesABrokenRelease(t *testing.T) {
 // left, removes it and finishes.
 func TestE2eReleaseKitSurvivesACutUpdate(t *testing.T) {
 	kit := newReleaseKit(t, 43)
-	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
-	second := kit.release(t, releaseKitSecond, nil)
-	total, most := 0, 0
-	for cut := 0; cut == 0 || cut <= total; cut += 1 {
+	first, second := kit.release(t, releaseKitFirst, nil), kit.release(t, releaseKitSecond, nil)
+	installed := func() *computetest.FakeReleaseComputer {
 		kit.promote(t, first)
 		on := kit.computer(t, computetest.FakeInstallByScript, nil)
 		if _, err := on.Install(t.Context(), first); err != nil {
 			t.Fatal(err)
 		}
 		kit.promote(t, second)
-		installed := len(on.RootSteps())
-		if cut == 0 {
-			// the whole update, for its count of steps
-			releaseKitUr(t, on, 0, "update", "--yes")
-			total = len(on.RootSteps()) - installed
-			if total == 0 {
-				t.Fatal("the update ran no step as root")
-			}
-			continue
-		}
-		seen := 0
-		on.OnExec(0, func(exec *computer.Exec) bool { return exec.Path == "/usr/bin/sudo" }, func(*computer.Exec) computer.Action {
-			seen += 1
-			return computer.Action{Kill: seen == cut}
-		})
-		if result, err := on.Ur(t.Context(), "update", "--yes"); !errors.Is(err, computer.ErrStopped) {
-			t.Fatalf("cut %d of %d: got %+v and %v, want the update killed", cut, total, result, err)
-		}
-		on.ClearFaults()
-		words := releaseKitUr(t, on, 0, "--version")
-		t.Logf("cut before step %d of %d: %s", cut, total, strings.TrimSpace(words))
-		left := []string{}
-		if !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
-			for _, name := range []string{"/usr/local/lib/ur/.incoming/ur-" + releaseKitSecond + "-linux-" + runtime.GOARCH + ".tar.gz", "/usr/local/lib/ur/" + releaseKitSecond, "/usr/local/bin/.ur.new"} {
-				if on.Exists(name) {
-					left = append(left, name)
-				}
-			}
-		}
-		most = max(most, len(left))
-		next := releaseKitUr(t, on, 0, "update", "--yes")
-		for _, name := range left {
-			if !strings.Contains(next, "first, "+name+", left by an update that did not finish") {
-				t.Fatalf("cut %d of %d: the next update did not name %s:\n%s", cut, total, name, next)
-			}
-		}
-		if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
-			t.Fatalf("cut %d of %d: got %q after the next update", cut, total, words)
-		}
-		if strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
-			// cut after the switch, so its archive stays until there is another update to make
-			continue
-		}
-		for name := range releaseKitInstalled(t, on) {
-			if strings.HasPrefix(name, "/usr/local/lib/ur/.incoming/") {
-				t.Fatalf("cut %d of %d: the next update left %s of the cut one", cut, total, name)
-			}
-		}
+		return on
+	}
+	// the whole update, for its count of steps
+	on := installed()
+	before := len(on.RootSteps())
+	releaseKitUr(t, on, 0, "update", "--yes")
+	total := len(on.RootSteps()) - before
+	releaseKitDiscard(t, on)
+	if total == 0 {
+		t.Fatal("the update ran no step as root")
+	}
+	most := 0
+	for cut := 1; cut <= total; cut += 1 {
+		on := installed()
+		most = max(most, releaseKitCut(t, on, cut, total))
+		releaseKitDiscard(t, on)
 	}
 	// the copy, the unpacked folder and the link's twin
 	if most != 3 {
 		t.Fatalf("the cuts left at most %d things to clean, want 3", most)
 	}
+}
+
+// Kills an update just before its cut-th step as root, then finishes it with the next one, and says how many things the
+// cut one left.
+func releaseKitCut(t *testing.T, on *computetest.FakeReleaseComputer, cut int, total int) int {
+	t.Helper()
+	seen := 0
+	on.OnExec(0, func(exec *computer.Exec) bool { return exec.Path == "/usr/bin/sudo" }, func(*computer.Exec) computer.Action {
+		seen += 1
+		return computer.Action{Kill: seen == cut}
+	})
+	if result, err := on.Ur(t.Context(), "update", "--yes"); !errors.Is(err, computer.ErrStopped) {
+		t.Fatalf("cut %d of %d: got %+v and %v, want the update killed", cut, total, result, err)
+	}
+	on.ClearFaults()
+	words := releaseKitUr(t, on, 0, "--version")
+	t.Logf("cut before step %d of %d: %s", cut, total, strings.TrimSpace(words))
+	// a cut after the switch leaves the new ur, whose archive stays until there is another update to make
+	switched := strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond))
+	left := []string{}
+	if !switched {
+		for _, name := range []string{"/usr/local/lib/ur/.incoming/ur-" + releaseKitSecond + "-linux-" + runtime.GOARCH + ".tar.gz", "/usr/local/lib/ur/" + releaseKitSecond, "/usr/local/bin/.ur.new"} {
+			if on.Exists(name) {
+				left = append(left, name)
+			}
+		}
+	}
+	next := releaseKitUr(t, on, 0, "update", "--yes")
+	for _, name := range left {
+		if !strings.Contains(next, "first, "+name+", left by an update that did not finish") {
+			t.Fatalf("cut %d of %d: the next update did not name %s:\n%s", cut, total, name, next)
+		}
+	}
+	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+		t.Fatalf("cut %d of %d: got %q after the next update", cut, total, words)
+	}
+	if switched {
+		return 0
+	}
+	for name := range releaseKitInstalled(t, on) {
+		if strings.HasPrefix(name, "/usr/local/lib/ur/.incoming/") {
+			t.Fatalf("cut %d of %d: the next update left %s of the cut one", cut, total, name)
+		}
+	}
+	return len(left)
 }
 
 // The real ur reaches a newer key pair through the statements alone, each of whose signatures counts, and then leaves the

@@ -138,7 +138,8 @@ func TestE2eUserDue15Plan(t *testing.T) {
 			}}
 		fitted := draft.with(nil)
 		fitted.FirstPass = []string{"route", "search", "whole"}
-		fitted.Later = []dueLater{{Text: "Themes", Why: why, Kind: "do"}}
+		// an offer: one it promised would start once the first pass is delivered with time left
+		fitted.Later = []dueLater{{Text: "Themes", Why: why, Kind: "offer"}}
 		fitted.Steps[2].Pass, fitted.Steps[3].After = "later", []string{"search"}
 		notes := map[string]string{"themes": why}
 

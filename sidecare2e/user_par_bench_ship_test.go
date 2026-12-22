@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
 )
 
+// The two releases the bench ships in, and what the laptop's own calls are timed against.
 const (
 	par16FirstRelease  = "2026-12-20"
 	par16SecondRelease = "2026-12-21"
@@ -32,7 +33,9 @@ const (
 	// the 19th of 20 probes, in the two bands a laptop's prompt can fall in
 	par16SmallP95 = 47 * time.Second
 	par16LargeP95 = 53 * time.Second
-	par16Taught   = "Make the calls that don't depend on each other in one response. Give a part of the work to a child"
+	// what the laptop's own calls take to their first token
+	par16OwnFirstToken = 200 * time.Millisecond
+	par16Taught        = "Make the calls that don't depend on each other in one response. Give a part of the work to a child"
 )
 
 // One model's measurement on its way to the policy.
@@ -199,7 +202,9 @@ type par16Dana struct {
 	world  *directComputeWorld
 	caller *directComputeCaller
 	model  *computetest.ScriptedModel
-	canary string
+	// what the stores hold of her runs, and the words of her notes they may not
+	privacy *sidecartest.PrivacyCapture
+	canary  string
 }
 
 // Signs previous with the bench's rows and has the laptop fetch it.
@@ -272,6 +277,10 @@ func (self *par16Dana) asks(t testing.TB, ctx context.Context, style string, wai
 	t.Helper()
 	agent, workspace, model := self.notesAgent(t, "dana-"+style+"-asks", style)
 	script := &par16Script{t: t, model: model}
+	script.files = []string{"schedule.md"}
+	for _, note := range par16Notes {
+		script.files = append(script.files, note+".md")
+	}
 	schedule := script.write("schedule", "schedule.md", "Thursday evening.\n")
 	script.starts(par16Style(style), "Prepare the practice schedule.", script.ask())
 	if waits {
@@ -361,19 +370,22 @@ func (self *par16Dana) reads(t testing.TB, ctx context.Context, name, style stri
 	return events
 }
 
-// The laptop hedges at the catalog's p95 until it has timed 50 calls of its own, then at theirs.
+// The laptop hedges at the catalog's p95 until it has timed 50 calls of its own, then at theirs. It times each prompt
+// size apart, and Dana's long list keeps every call of the run in the second.
 func (self *par16Dana) times(t testing.TB, ctx context.Context) {
 	t.Helper()
 	const style = string(par16Strong)
 	agent, workspace, model := self.notesAgent(t, "dana-times", style)
 	script := &par16Script{t: t, model: model}
 	turns := sidecar.DefaultHarnessSettings().HedgeSampleCount
-	script.told("Time the notes.", script.read("alpha"))
+	const prompt = "Time the notes."
+	list := strings.Repeat(" Each copy holds one word.", 1400)
+	script.told(prompt, script.read("alpha"))
 	last := "read-alpha"
 	for turn := 1; turn < turns; turn++ {
-		// each reads another note's copy, so no call repeats one before it
+		// each copy holds its own word, since ten turns that bring nothing new end a run
 		name := fmt.Sprintf("copy-%d", turn)
-		if err := os.WriteFile(filepath.Join(workspace, name+".md"), []byte("Copy.\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(workspace, name+".md"), fmt.Appendf(nil, "Word-%d.\n", turn), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		script.turns = append(script.turns, parDeskCalls(&computetest.ScriptedMatch{Model: model}, script.read(name)))
@@ -385,18 +397,18 @@ func (self *par16Dana) times(t testing.TB, ctx context.Context) {
 	}
 	events, closeEvents := self.watch(t, ctx, agent)
 	defer closeEvents()
-	if err := self.view.Prompt(agent.Id().String(), "Time the notes."); err != nil {
+	if err := self.view.Prompt(agent.Id().String(), prompt+list); err != nil {
 		t.Fatal(err)
 	}
 	events.until(t, "the first timed calls", par17ToolEnd("read-copy-1"))
-	if _, hedge := par16Limits(t, events); !par16Near(hedge, par16SmallP95) && !par16Near(hedge, par16LargeP95) {
+	if _, hedge := par16Limits(t, events); !par16Near(hedge, par16LargeP95) {
 		t.Fatalf("the laptop's first calls hedge at %s, not the catalog's p95", hedge)
 	}
 	events.until(t, "the fiftieth timed call", par17ToolEnd(last))
 	if reason, message := events.settled(t); reason != sidecar.HarnessStopEnded {
 		t.Fatalf("the timed run ended as %q: %s", reason, message)
 	}
-	if _, hedge := par16Limits(t, events); hedge <= 0 || par16SmallP95/2 < hedge {
+	if _, hedge := par16Limits(t, events); hedge <= 0 || par16LargeP95/2 < hedge {
 		t.Fatalf("after %d calls of its own the laptop hedges at %s", turns, hedge)
 	}
 	self.close(t, agent, workspace)
@@ -417,21 +429,17 @@ func (self *par16Dana) catalog(t testing.TB, ctx context.Context, measuredOn str
 	for _, entry := range listing.Entries {
 		entries[entry.Alias] = entry
 	}
-	output, err := self.cli.command(ctx, self.cli.executable, "models").CombinedOutput()
-	if err != nil {
-		t.Fatalf("ur models: %v: %s", err, output)
-	}
 	for _, one := range measured {
 		want := one.change(t, measuredOn)
 		entry := entries["chutes-"+string(one.style)]
 		if entry == nil || !entry.Signed || !entry.Measured || entry.HarnessStrength != want.HarnessStrength || entry.HarnessSettings == nil || *entry.HarnessSettings != *want.HarnessSettings {
 			t.Fatalf("the app's catalog shows %s as %+v", one.style, entry)
 		}
-		shown := string(output)
-		_, shown, _ = strings.Cut(shown, "chutes-"+string(one.style))
-		if following := strings.Index(shown, "\nchutes-"); following != -1 {
-			shown = shown[:following]
+		output, err := self.cli.command(ctx, self.cli.executable, "models", "show", "chutes-"+string(one.style)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ur models show: %v: %s", err, output)
 		}
+		shown := string(output)
 		lines := []string{fmt.Sprintf("harness: %s (measured %s)", want.HarnessStrength, measuredOn), "settings measured " + measuredOn + ":",
 			fmt.Sprintf("job_foreground_ms=%d", want.HarnessSettings.JobForegroundMs)}
 		for name, on := range one.report.Enabled {
@@ -443,7 +451,7 @@ func (self *par16Dana) catalog(t testing.TB, ctx context.Context, measuredOn str
 		}
 		for _, line := range lines {
 			if !strings.Contains(shown, line) {
-				t.Fatalf("ur models lacks %q for %s:\n%s", line, one.style, shown)
+				t.Errorf("ur models show lacks %q for %s:\n%s", line, one.style, shown)
 			}
 		}
 	}
@@ -485,6 +493,35 @@ func (self *par16Dana) taught(t testing.TB) {
 	}
 }
 
+// Dana's laptop on a policy that lists the three models before the bench measured them, and that policy.
+func newPar16Dana(t testing.TB, ctx context.Context, world *directComputeWorld, executable string, first map[par16Style]*par16Measured) (*par16Dana, *computetest.FakeSignedPolicy) {
+	t.Helper()
+	installBotHiringTee(t, ctx, world)
+	signed := parSignTeePolicy(t, world, 1, func(*sidecar.ComputePolicyModel) []*sidecar.ComputePolicyModel {
+		rows := []*sidecar.ComputePolicyModel{{Model: par16Fresh, Family: "synthetic-fresh", ProviderModelId: sidecar.NewId().String()}}
+		for _, style := range []par16Style{par16Strong, par16Single, par16Weak} {
+			rows = append(rows, &sidecar.ComputePolicyModel{Model: string(style), Family: "synthetic-" + string(style), ProviderModelId: first[style].report.Provenance.ModelVersion})
+		}
+		return rows
+	})
+	prices := map[string]int64{par16Fresh: 1_000_000_000}
+	for style := range first {
+		prices[string(style)] = 1_000_000_000
+	}
+	parPublishTeeModels(t, ctx, world, prices)
+	model, err := computetest.NewScriptedModel(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parDeskExplain(t, model)
+	caller := parPaidLaptop(t, ctx, world, "dana-models", &parTeeModels{clock: world.clock, model: model, firstToken: par16OwnFirstToken})
+	// a run takes its session's claim in the member's own vault before it starts
+	prepareUserBotFileRecord(ctx, t, caller.device.Sidecar())
+	privacy := world.T3().Net().Capture()
+	return &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model,
+		privacy: privacy, canary: privacy.CanaryText("PAR-16 private practice note")}, signed
+}
+
 // The release reaches Dana: before it every mechanism is on, after it each model runs as the bench set it, and a second
 // release changes the next run again.
 func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16Measured, second *par16Measured) {
@@ -492,29 +529,8 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 	executable := parDeskExecutable(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		installBotHiringTee(t, ctx, world)
-		signed := parSignTeePolicy(t, world, 1, func(*sidecar.ComputePolicyModel) []*sidecar.ComputePolicyModel {
-			rows := []*sidecar.ComputePolicyModel{{Model: par16Fresh, Family: "synthetic-fresh", ProviderModelId: sidecar.NewId().String()}}
-			for _, style := range []par16Style{par16Strong, par16Single, par16Weak} {
-				rows = append(rows, &sidecar.ComputePolicyModel{Model: string(style), Family: "synthetic-" + string(style), ProviderModelId: first[style].report.Provenance.ModelVersion})
-			}
-			return rows
-		})
-		prices := map[string]int64{par16Fresh: 1_000_000_000}
-		for style := range first {
-			prices[string(style)] = 1_000_000_000
-		}
-		parPublishTeeModels(t, ctx, world, prices)
-		model, err := computetest.NewScriptedModel(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parDeskExplain(t, model)
-		caller := parPaidLaptop(t, ctx, world, "dana-models", &parTeeModels{clock: world.clock, model: model})
-		// a run takes its session's claim in the member's own vault before it starts
-		prepareUserBotFileRecord(ctx, t, caller.device.Sidecar())
-		privacy := world.T3().Net().Capture()
-		dana := &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model, canary: privacy.CanaryText("PAR-16 private practice note")}
+		dana, signed := newPar16Dana(t, ctx, world, executable, first)
+		caller := dana.caller
 		checkpoint := func(index uint64) {
 			if stock.cutsAt(index, 3) {
 				// the broker restarts between two runs: the settings are the policy's, which the laptop holds
@@ -558,7 +574,7 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, capture := range []*sidecartest.PrivacyCapture{privacy, world.serviceLog} {
+		for _, capture := range []*sidecartest.PrivacyCapture{dana.privacy, world.serviceLog} {
 			for _, finding := range capture.Scan() {
 				t.Errorf("Dana's private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
 			}

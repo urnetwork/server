@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -177,16 +178,14 @@ func (self *dueDesk) waitingOn(prefix, row string) map[string]sidecar.HarnessWai
 // waits too, so the state alone tells no queued child from one at work.
 func (self *dueDesk) phoneShowsQueued(ctx context.Context, t testing.TB, parent string, queued map[string]sidecar.HarnessWaitCause) {
 	t.Helper()
-	states, shown := map[string]string{}, false
-	defer func() {
-		if !shown {
-			t.Logf("the phone last showed %v", states)
-		}
-	}()
-	awaitPassiveVaultT3(t, ctx, "the queued children on Dana's phone", func(context.Context) (bool, error) {
+	// each child's status is a push of its own, and 46 come at once
+	window, cancel := context.WithTimeout(ctx, 2*self.settings.TerminalTimeout)
+	defer cancel()
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for began := time.Now(); ; {
 		listed := readUserBotAgentsJson[sidecar.AgentList](t, self.phone.Agents().List)
-		waiting := 0
-		clear(states)
+		states, waiting := map[string]string{}, 0
 		for _, entry := range listed.Agents {
 			if entry == nil || entry.Parent != parent {
 				continue
@@ -196,9 +195,16 @@ func (self *dueDesk) phoneShowsQueued(ctx context.Context, t testing.TB, parent 
 				waiting++
 			}
 		}
-		shown = waiting == len(queued)
-		return shown, nil
-	})
+		if waiting == len(queued) {
+			t.Logf("the phone showed the %d queued children after %s, with status writes refused: %v", waiting, time.Since(began).Round(time.Second), self.refusals.list())
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-window.Done():
+			t.Fatalf("the phone shows %d of %d queued children: %v, with status writes refused: %v", waiting, len(queued), states, self.refusals.list())
+		}
+	}
 }
 
 // One child of the atlas: a pass-1 part or a later extra.
@@ -213,16 +219,20 @@ func due13Children(kind string, from, through int) []string {
 	return names
 }
 
+// The file a child writes, in a folder of its own: children that write into one folder are told of each other, and
+// each word of that is a turn more.
+func due13File(folder, name string) string { return folder + "/" + name + "/text.md" }
+
 // The lead's plan: 36 parts and their check in the first pass, 10 extras later.
 func due13Plan() duePlan {
 	plan := duePlan{Goal: "Write the atlas", Ask: "Write the atlas's parts and check them.", Done: "Every part is written and checked.",
 		FirstPass: []string{"parts", "check"}, Deadline: "5:00 pm", Estimate: 10}
 	for _, name := range due13Children("part", 1, due13PartCount) {
-		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: 1, Estimate: 5, Makes: []string{"parts/" + name + ".md"}})
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: 1, Estimate: 5, Makes: []string{due13File("parts", name)}})
 	}
 	plan.Steps = append(plan.Steps, dueStep{Id: "check", Title: "Check the parts", State: "todo", Pass: 1, Estimate: 5, Makes: []string{"checks/parts.md"}})
 	for _, name := range due13Children("extra", 1, due13ExtraCount) {
-		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: "later", Estimate: 5, Makes: []string{"extras/" + name + ".md"}})
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: "later", Estimate: 5, Makes: []string{due13File("extras", name)}})
 	}
 	return plan
 }
@@ -232,7 +242,7 @@ func due13Launches(t testing.TB, model, folder string, names []string) []*comput
 	t.Helper()
 	calls := []*computetest.ScriptedToolCall{}
 	for _, name := range names {
-		path := folder + "/" + name + ".md"
+		path := due13File(folder, name)
 		if name == due13Check {
 			path = "checks/parts.md"
 		}
@@ -272,9 +282,10 @@ func TestE2eUserDue13(t *testing.T) {
 	partServed, partModel := dueNamedModel("due13-part", nil)
 	extraServed, extraModel := dueNamedModel("due13-extra", nil)
 	meter := newDue13Meter()
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	// 31 agents open in one step, each with writes of its own to her network's record
+	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
-		heard := desk.hearAll(t)
+		greeted, heard := len(desk.calls(extraModel)), desk.hearAll(t)
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
 		desk.due13Tree(t, "survey", 16)
 		desk.due13Tree(t, "archive", 64)
@@ -326,7 +337,7 @@ func TestE2eUserDue13(t *testing.T) {
 		role.request(ctx, t, rest)
 		rest.stall.Release()
 		if answer := dueText(role.request(ctx, t, waited)); strings.Count(answer, `"launched"`) != due13PartCount+due13ExtraCount {
-			t.Fatalf("the lead launched %d children:\n%s", strings.Count(answer, `"launched"`), dueTail(desk.calls(leadModel)[waited.index]))
+			t.Fatalf("the lead launched %d children:\n%s", strings.Count(answer, `"launched"`), dueTail(desk.heard(t, waited)))
 		}
 		heard.until(ctx, t, "15 children waiting for a place", func() bool { return len(desk.waitingOn("", "K-33")) == 15 })
 
@@ -351,8 +362,8 @@ func TestE2eUserDue13(t *testing.T) {
 			turn.stall.Release()
 		}
 		desk.awaitCalls(ctx, t, heard, parts, partTurns, due13PartCount)
-		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != 0 {
-			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel)))
+		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != greeted {
+			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel))-greeted)
 		}
 		// no part waits any more, so the extras start as places come free
 		again := role.turn(t, "", dueCall(t, "wait-extras", "agent_wait", map[string]any{"agents": extraNames, "mode": "any"}))
@@ -419,7 +430,7 @@ func TestE2eUserDue13(t *testing.T) {
 			turn.stall.Release()
 		}
 		if answer := dueText(role.request(ctx, t, finished)); strings.Count(answer, "This extra is written.") < due13ExtraCount-1 || !strings.Contains(answer, "The archive names the meridian.") {
-			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.calls(leadModel)[finished.index]))
+			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.heard(t, finished)))
 		}
 		finished.stall.Release()
 		for _, agent := range desk.named("") {
@@ -530,8 +541,9 @@ func due13JobOf(t testing.TB, request *sidecar.InferRequest, callId string) due1
 		if message.Role != sidecar.InferRoleTool || message.ToolCallId != callId {
 			continue
 		}
+		// the Harness's own line may follow the answer
 		var job due13Job
-		if err := json.Unmarshal([]byte(message.Text()), &job); err != nil || job.Job == "" {
+		if err := json.NewDecoder(strings.NewReader(message.Text())).Decode(&job); err != nil || job.Job == "" {
 			t.Fatalf("%s became no job: %v\n%s", callId, err, dueTail(request))
 		}
 		return job

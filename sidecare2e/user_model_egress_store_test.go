@@ -7,11 +7,14 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -32,6 +35,11 @@ func (self *userPlanNasStore) start(t testing.TB, ctx context.Context) {
 }
 
 // See userPlanStore.
+func (self *userPlanNasStore) readsOn() bool {
+	return false
+}
+
+// See userPlanStore.
 func (self *userPlanNasStore) requireAway(t testing.TB, err error) {
 	t.Helper()
 	if !errors.Is(err, sidecar.ErrEvsHolderOffline) {
@@ -44,13 +52,18 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var plans *userPlanWorld
 		hostClass := sdk.SidecarHostClassDesktop
+		names, opened := []string{"dana-laptop", userModel9Home, "dana-phone"}, 0
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
 		settings.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			device.settings.HostClass = hostClass
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, nil, device.settings,
-				func(settings *sidecar.SidecarSettings) { plans.configure("", settings) })
+				func(settings *sidecar.SidecarSettings) {
+					plans.configure("", settings)
+					plans.watchApp(names[opened], device.settings.StateDir, settings)
+					opened++
+				})
 			if err != nil {
 				t.Fatalf("open the SDK app: %v", err)
 			}
@@ -64,7 +77,17 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		if err := compute.Start(worldBlockComputeLedger); err != nil {
 			t.Fatal(err)
 		}
-		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
+		// The broker reads who calls as its block does. The direct world's own gate looks for every network's
+		// configuration at api, which holds none of a Community network (D-CACL-9).
+		callers, closeCallers, err := computehost.NewHostAuthState(home.World.T3().Context(), home.World.T3().Host(),
+			computeservice.DefaultComputeEngineSettings(), nil, &computehost.HostDeps{ServiceTokens: home.World.T3().ServiceTokens()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		home.World.T3().OnClose(closeCallers)
+		plans = newUserPlanWorld(t, ctx, newExtendedDirectComputeWorld(t, ctx, compute, &directFixtureClock{}, &directComputeExtension{
+			deps: func(deps *computeservice.ComputeEngineDeps) { deps.AuthState = callers },
+		}))
 		plans.store = &userPlanNasStore{home: home}
 		plans.widenModel9(t, ctx)
 		home.SignUp(ctx, t)
@@ -79,12 +102,18 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		// Dana's vault, and her devices as they read it.
 		memberId := home.Network.MemberId()
 		vault := makeUserPlanVault(ctx, t, cores[2], memberId)
-		names, devices := []string{"dana-laptop", userModel9Home, "dana-phone"}, []*userPlanDevice{}
+		devices := []*userPlanDevice{}
 		for i, core := range cores {
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
 			home.NameDevice(ctx, t, core.Identity().SidecarId, names[i])
 		}
-		// A saved head stands on every device and in the broker's own copy before a call depends on it.
+		// The broker takes a call of the network's devices once it knows that the network keeps its own store, and whose
+		// it is.
+		userRecoveryWait(ctx, t, "the broker to know Dana's network", func() (bool, error) {
+			_, answer := callers.Features(networkId)
+			return answer == computeservice.ComputeAuthAllowed, fmt.Errorf("the broker answers %d", answer)
+		})
+		// A saved head stands on every device before a call depends on it.
 		stand := func(version uint64) {
 			t.Helper()
 			for i, core := range cores {
@@ -96,7 +125,6 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 					t.Fatalf("%s did not verify version %d: %v", names[i], version, err)
 				}
 			}
-			plans.awaitCallerAt(ctx, networkId, version)
 		}
 		for i, core := range cores {
 			var engine sidecar.InferLocalEngine

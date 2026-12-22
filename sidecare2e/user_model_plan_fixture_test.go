@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -59,12 +60,56 @@ type userPlanExit struct {
 	stateLock sync.Mutex
 	away      bool
 	conns     map[*userPlanExitConn]bool
+	// Whether the exit keeps what passes through it, and what it kept (keepCarried).
+	keeps   bool
+	carried []*userPlanCarried
+}
+
+// One connection an exit carried, with the bytes that passed: all that a relay whose exit it is could see of a call.
+type userPlanCarried struct {
+	host  string
+	local netip.AddrPort
+
+	stateLock sync.Mutex
+	sent      []byte
+	received  []byte
+}
+
+// What passed so far, each way.
+func (self *userPlanCarried) bytes() (sent, received []byte) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return bytes.Clone(self.sent), bytes.Clone(self.received)
 }
 
 // A connection an exit carries, ended with it.
 type userPlanExitConn struct {
 	net.Conn
 	exit *userPlanExit
+	// nil where the exit keeps nothing
+	carried *userPlanCarried
+}
+
+// See net.Conn.
+func (self *userPlanExitConn) Read(buffer []byte) (int, error) {
+	n, err := self.Conn.Read(buffer)
+	if carried := self.carried; carried != nil {
+		carried.stateLock.Lock()
+		carried.received = append(carried.received, buffer[:n]...)
+		carried.stateLock.Unlock()
+	}
+	return n, err
+}
+
+// See net.Conn.
+func (self *userPlanExitConn) Write(data []byte) (int, error) {
+	n, err := self.Conn.Write(data)
+	if carried := self.carried; carried != nil {
+		carried.stateLock.Lock()
+		carried.sent = append(carried.sent, data[:n]...)
+		carried.stateLock.Unlock()
+	}
+	return n, err
 }
 
 // See net.Conn.
@@ -101,8 +146,22 @@ func (self *userPlanExit) isAway() bool {
 	return self.away
 }
 
-// A connection to target from the exit's own address.
-func (self *userPlanExit) dial(ctx context.Context, target netip.AddrPort) (net.Conn, error) {
+// Keeps every byte of each connection the exit carries from now on.
+func (self *userPlanExit) keepCarried() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.keeps = true
+}
+
+// The connections the exit kept, oldest first.
+func (self *userPlanExit) kept() []*userPlanCarried {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.carried)
+}
+
+// A connection to host, which listens at target, from the exit's own address.
+func (self *userPlanExit) dial(ctx context.Context, host string, target netip.AddrPort) (net.Conn, error) {
 	if self.isAway() {
 		return nil, sidecar.ErrServiceEgressUnavailable
 	}
@@ -117,6 +176,11 @@ func (self *userPlanExit) dial(ctx context.Context, target netip.AddrPort) (net.
 		defer self.stateLock.Unlock()
 		if !self.away {
 			self.conns[conn] = true
+			if self.keeps {
+				local, _ := netip.ParseAddrPort(raw.LocalAddr().String())
+				conn.carried = &userPlanCarried{host: host, local: local}
+				self.carried = append(self.carried, conn.carried)
+			}
 		}
 		return !self.away
 	}() {
@@ -136,6 +200,22 @@ type userPlanLeaf struct {
 
 	stateLock sync.Mutex
 	turn      int
+	// What the device's own traffic leaves by while its VPN is on, else nil.
+	vpn *userPlanExit
+}
+
+// Turns the device's VPN on, leaving by exit, or off with nil. Its next connections take the new route, as on a device.
+func (self *userPlanLeaf) setVpn(exit *userPlanExit) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.vpn = exit
+}
+
+// What the device's own traffic leaves by now.
+func (self *userPlanLeaf) direct() *userPlanExit {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return cmp.Or(self.vpn, self.device)
 }
 
 // See sidecar.ServiceEgressDialer.
@@ -143,7 +223,7 @@ func (self *userPlanLeaf) Session(_ context.Context, args *sidecar.ServiceEgress
 	var exit *userPlanExit
 	switch args.Egress {
 	case sidecar.AclComputeEgressDirect:
-		exit = self.device
+		exit = self.direct()
 	case sidecar.AclComputeEgressExits:
 		exit = func() *userPlanExit {
 			self.stateLock.Lock()
@@ -205,7 +285,7 @@ func (self *userPlanWindow) DialPinned(ctx context.Context, host string, port ui
 	if err != nil || port != userPlanHttpsPort || !slices.Equal(addrs, want) {
 		return nil, sidecar.ErrServiceEgressUnavailable
 	}
-	return self.exit.dial(ctx, self.leaf.hosts[host])
+	return self.exit.dial(ctx, host, self.leaf.hosts[host])
 }
 
 // See sidecar.ServiceEgressDialSession.
@@ -220,6 +300,14 @@ type userPlanWorld struct {
 	devices   []*userPlanDevice
 	exits     int
 	store     userPlanStore
+	// The folder each app the SDK opened keeps its store and its record in (watchApp).
+	appFolders []string
+	// What answers a TEE model's call past the router. Nil leaves the devices none.
+	teePath sidecar.InferRemotePath
+	// Which local model each device class has as its own. Nil keeps the product's.
+	localDefaults []*sidecar.InferLocalDefault
+	// What a case changes in a device before it enrolls, by the device's name. Nil changes nothing.
+	adjust func(name string, settings *sidecar.SidecarSettings)
 }
 
 // Where the people of a case keep their content, which a case takes away once.
@@ -228,6 +316,8 @@ type userPlanStore interface {
 	start(t testing.TB, ctx context.Context)
 	// What a device's read answers while it is away.
 	requireAway(t testing.TB, err error)
+	// Whether a device reads its own content all the same, from a store of its own.
+	readsOn() bool
 }
 
 // The hosted store: api's evs block.
@@ -256,6 +346,11 @@ func (self *userPlanHostedStore) start(t testing.TB, ctx context.Context) {
 }
 
 // See userPlanStore.
+func (self *userPlanHostedStore) readsOn() bool {
+	return false
+}
+
+// See userPlanStore.
 func (self *userPlanHostedStore) requireAway(t testing.TB, err error) {
 	t.Helper()
 	if refusal, ok := sidecar.EvsErrorOf(err); !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
@@ -268,6 +363,17 @@ func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWor
 	t.Helper()
 	companies := newUserReviewCompanies(t, world)
 	companies.install(t, world, false)
+	self := openUserPlanWorld(t, ctx, world, companies)
+	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
+	self.localDefaults = []*sidecar.InferLocalDefault{
+		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	}
+	return self
+}
+
+// The world of companies that the world's signed policy already names.
+func openUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWorld, companies *userReviewCompanies) *userPlanWorld {
+	t.Helper()
 	self := &userPlanWorld{directComputeWorld: world, companies: companies, hosts: map[string]netip.AddrPort{}, store: &userPlanHostedStore{world: world.World}}
 	listener := func(host string, dial func(context.Context, string, string) (net.Conn, error)) {
 		t.Helper()
@@ -329,9 +435,11 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
 	// A list read before a device is online is read again within a case's waits, not a minute later.
 	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
-	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
-	settings.Infer.LocalDefaults = []*sidecar.InferLocalDefault{
-		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	if self.localDefaults != nil {
+		settings.Infer.LocalDefaults = self.localDefaults
+	}
+	if self.adjust != nil {
+		self.adjust(name, settings)
 	}
 }
 
@@ -373,7 +481,7 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	}
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
-		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core}, TeePath: self.teePath,
 		// as a device's own daemon does, or every paid call's hold would stay open
 		SettleAtBroker: true,
 	})
@@ -392,6 +500,15 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 			t.Fatal(err)
 		}
 	}
+	// A device signs an agent's calls into the person's record once it has read its own stream there, which its record's
+	// loop does on a running ur. A call from before that is a gap.
+	record, err := core.Record()
+	if err == nil {
+		err = record.PrepareDirectWrites(ctx)
+	}
+	if err != nil {
+		t.Fatalf("%s's own stream in the record: %v", name, err)
+	}
 	installed := &userPlanDevice{Name: name, core: core, world: self, infer: infer, policy: policy, leaf: leaf}
 	self.devices = append(self.devices, installed)
 	return installed
@@ -399,7 +516,9 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 
 // A person with their devices and vault.
 type userPlanPerson struct {
-	member  *WorldTeamMember
+	member *WorldTeamMember
+	// Their own network, for a person alone on one.
+	network *WorldNetwork
 	vault   sidecar.Id
 	devices []*userPlanDevice
 }
@@ -422,11 +541,18 @@ func (self *userPlanWorld) newTeam(t testing.TB, ctx context.Context, name strin
 // Invites and admits a member with count devices, whose vault every device reads.
 func (self *userPlanWorld) enroll(t testing.TB, ctx context.Context, team *WorldTeam, name string, count int, local sidecar.InferLocalEngine) *userPlanPerson {
 	t.Helper()
-	owner := team.Owner.Devices()[0]
 	person, err := self.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return self.join(t, ctx, team, person, name, count, local)
+}
+
+// Invites person and admits them as a new membership with count new devices, called name. A person whose earlier
+// membership ended joins again as anyone does.
+func (self *userPlanWorld) join(t testing.TB, ctx context.Context, team *WorldTeam, person *WorldPerson, name string, count int, local sidecar.InferLocalEngine) *userPlanPerson {
+	t.Helper()
+	owner := team.Owner.Devices()[0]
 	invite, err := team.Invite(ctx, team.Owner, owner, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	if err != nil {
 		t.Fatal(err)
@@ -463,7 +589,7 @@ func (self *userPlanWorld) enrollAlone(t testing.TB, ctx context.Context, name s
 		t.Fatal(err)
 	}
 	self.ledger.allowNetwork(network.Owner().Sidecar().Identity().NetworkId)
-	return self.settle(t, ctx, &userPlanPerson{}, network.Clients, local)
+	return self.settle(t, ctx, &userPlanPerson{network: network}, network.Clients, local)
 }
 
 // Opens the person's vault and record on each of their devices.
@@ -499,7 +625,13 @@ func (self *userPlanWorld) settle(t testing.TB, ctx context.Context, person *use
 
 // What a person's screens and terminal reach on one device.
 func userPlanMethods(ctx context.Context) []*sidecar.DaemonMethod {
-	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil))
+	compute := &sidecar.DaemonComputeBackends{
+		// ur's own daemon asks this before it shows a person's plans beside the network's spend: no harness reads them.
+		Personal: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar != nil && 0 < call.Hello.PeerPid && !call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
+	}
+	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(compute))
 }
 
 // The device's terminal: the released ur over its own daemon.
@@ -519,23 +651,31 @@ func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar 
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
-// Signs a changed policy and has every device verify it, as a publish does.
+// Signs a policy whose plans change made different and has every device verify it, as a publish does.
 func (self *userPlanWorld) publishPlans(t testing.TB, ctx context.Context, change func(line map[string]any)) {
+	t.Helper()
+	self.publishPolicy(t, ctx, func(policy *sidecar.ComputePolicy) {
+		lines := []map[string]any{}
+		if err := json.Unmarshal(policy.Plans, &lines); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			change(line)
+		}
+		raw, err := json.Marshal(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.Plans = raw
+	})
+}
+
+// Signs the next version of the policy, as change leaves it, and has every device verify it.
+func (self *userPlanWorld) publishPolicy(t testing.TB, ctx context.Context, change func(policy *sidecar.ComputePolicy)) {
 	t.Helper()
 	policy := *self.policy.Policy
 	policy.Version++
-	lines := []map[string]any{}
-	if err := json.Unmarshal(policy.Plans, &lines); err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range lines {
-		change(line)
-	}
-	raw, err := json.Marshal(lines)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy.Plans = raw
+	change(&policy)
 	signed, err := self.fakePolicy.Sign(&policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -808,6 +948,35 @@ func (self *userPlanDevice) modelCalls(t testing.TB, ctx context.Context, vault 
 	return calls
 }
 
+// For a failure: which entries self has read, by writer and kind, and what the writers' logs say of a gap. It names no
+// content.
+func (self *userPlanDevice) recorded(vault sidecar.Id, writers ...*userPlanDevice) string {
+	record, err := self.Sidecar().Record()
+	if err != nil {
+		return err.Error()
+	}
+	names := map[string]string{}
+	var gaps strings.Builder
+	for _, writer := range writers {
+		names[string(writer.Sidecar().Identity().SidecarId.Bytes())] = writer.Name
+		for _, line := range self.world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, userPlanLogSource(writer.Name)) {
+			if bytes.Contains(line, []byte("did not record")) || bytes.Contains(line, []byte("[record]")) {
+				fmt.Fprintf(&gaps, "\n%s: %s", writer.Name, line)
+			}
+		}
+	}
+	counts := map[string]int{}
+	for _, entry := range record.Reader().Entries(vault) {
+		if entry.Header == nil || entry.Header.Header == nil {
+			counts["an entry with no header"]++
+			continue
+		}
+		writer := string(entry.Header.Header.GetWriterSidecarId())
+		counts[fmt.Sprintf("%s's %s (%s)", cmp.Or(names[writer], "another device"), entry.Kind(), entry.State)]++
+	}
+	return fmt.Sprintf("It read %v; the logs say:%s", counts, gaps.String())
+}
+
 // The Responses requests a company took, with no other operation among them.
 func userPlanCalls(t testing.TB, api *computetest.FakePlanApi) []computetest.FakePlanRequest {
 	t.Helper()
@@ -846,24 +1015,41 @@ func (self *userPlanWorld) tokens() [][]byte {
 	return tokens
 }
 
-// No credential of either company is in a store, a block's log or a device's log, nor in extra.
+// No credential of either company is where checkSecrets looks, nor in extras.
 func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte) {
 	t.Helper()
 	tokens := self.tokens()
 	if len(tokens) < 2 {
 		t.Fatalf("the scan has %d credentials to look for", len(tokens))
 	}
+	self.checkSecrets(t, tokens, extras...)
+}
+
+// None of tokens, and no key or secret the world knows, is where it may not be: a store, a block's log, a device's log,
+// an app's folder or extras.
+func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ...map[string][]byte) {
+	t.Helper()
 	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	capture := self.T3().Net().Capture()
+	// a listener's lease key, which the service keeps in the lease itself (DESIGN D-SOCK-23) and nowhere else: a NAS
+	// that serves its network's store registers listeners
+	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+		t.Fatal(err)
+	}
 	for _, token := range tokens {
 		capture.AddSecret("plan token", token)
 		self.serviceLog.AddSecret("plan token", token)
 	}
 	for _, device := range self.devices {
-		capture.Add(sidecartest.PrivacyClassLog, "the log of "+device.Name, []byte(strings.Join(self.SidecarLogLines(device.Name), "\n")))
+		if len(capture.Bodies(sidecartest.PrivacyClassLog, userPlanLogSource(device.Name))) == 0 {
+			t.Fatalf("the scan has no line of %s's log", device.Name)
+		}
+	}
+	for _, folder := range self.appFolders {
+		capture.AddDirectory(sidecartest.PrivacyClassStore, folder)
 	}
 	for _, extra := range extras {
 		for name, body := range extra {
@@ -876,12 +1062,15 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte
 			// (DESIGN-COMPUTE 6.6)
 			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
 				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
-			if !salt && !userRecordApprovalMxFleetKey(finding) {
+			// the public half of a key a locked device seals new records to
+			spool := finding.Needle == "spool_public_key" && finding.Class == sidecartest.PrivacyClassStore && strings.Contains(finding.Source, "/ingest/spool-epoch/")
+			if !salt && !spool && !userRecordApprovalMxFleetKey(finding) {
 				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}
 	}
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+	// People whose devices are apps here keep their content on those devices, so the hosted store has none of it.
+	if objects, keys, rows := stores.Counts(); (objects == 0) != (len(self.appFolders) != 0) || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 		t.Fatalf("the scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
 	}
 }
@@ -958,7 +1147,7 @@ func readUserPlanQualification(t *testing.T, name string, checkpoints int, varia
 }
 
 // Takes storage away at the checkpoint this seed names and brings it back: device reads its person's logins before,
-// is refused meanwhile, and reads the same ones after.
+// meets the outage as its store has it, and reads the same ones after.
 func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *userPlanWorld, checkpoint int, device *userPlanDevice) {
 	t.Helper()
 	if self == nil || !self.chaos || self.checkpoint != checkpoint {
@@ -975,10 +1164,12 @@ func (self *userPlanQualification) at(t testing.TB, ctx context.Context, world *
 	world.store.stop(t)
 	var body bytes.Buffer
 	_, err = evs.Repo(vault).ReadHead(ctx, &sidecar.EvsReadArgs{Path: sidecar.MemberHarnessConfigPath, Fresh: true, MaxByteCount: 1024 * 1024}, &body)
-	if err == nil || body.Len() != 0 {
+	if readsOn := world.store.readsOn(); (err == nil) != readsOn || (body.Len() != 0) != readsOn {
 		t.Fatalf("a read answered %d bytes with storage away: %v", body.Len(), err)
 	}
-	world.store.requireAway(t, err)
+	if err != nil {
+		world.store.requireAway(t, err)
+	}
 	world.store.start(t, ctx)
 	userRecoveryWait(ctx, t, "the same logins after the outage", func() (bool, error) {
 		after, err := device.Sidecar().PlanViews(ctx)

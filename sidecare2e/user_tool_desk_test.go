@@ -54,6 +54,14 @@ type userToolStation struct {
 	app     *sdk.Sidecar
 	view    *sdk.SidecarHarness
 	events  *userToolEvents
+	// the last turn that settled, nil before one
+	last *userToolAnswered
+}
+
+// An agent and what it last answered.
+type userToolAnswered struct {
+	agent  sidecar.HarnessAgent
+	answer string
 }
 
 // The Harness of core with its built-in tools and a local model to script.
@@ -252,7 +260,10 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 			return "untrusted text in a call with no run"
 		}
 		run, err := self.runs.Get(*call.Request.RunId)
-		if err != nil || run == nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
+		// a command in an enclave's container taints its run as the container's
+		// before it starts, and its output adds no second reason
+		if err != nil || run == nil || !run.Tainted ||
+			!slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) && !slices.Contains(run.TaintReasons, sidecar.RunTaintEnclaveContainer) {
 			return "untrusted text before the taint of run " + call.Request.RunId.String()
 		}
 		return ""
@@ -340,6 +351,12 @@ func userToolPlanned(t testing.TB, turns ...*computetest.ScriptedTurn) []*comput
 // Sends the person's prompt in the app and reads the turn it starts.
 func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
 	self.t.Helper()
+	return self.awaitTurn(ctx, agent, self.send(ctx, agent, text))
+}
+
+// Sends the person's prompt in the app. It answers where its turn's events begin.
+func (self *userToolStation) send(ctx context.Context, agent sidecar.HarnessAgent, text string) int {
+	self.t.Helper()
 	// The app shows a turn settled before the run has closed its record, and an
 	// agent takes its next prompt once it is idle.
 	awaitPassiveVaultT3(self.t, ctx, agent.Name()+" to be idle", func(context.Context) (bool, error) { return !agent.Running(), nil })
@@ -347,7 +364,7 @@ func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAg
 	if err := self.view.Prompt(agent.Id().String(), text); err != nil {
 		self.t.Fatalf("prompt %s: %v", agent.Name(), err)
 	}
-	return self.awaitTurn(ctx, agent, from)
+	return from
 }
 
 // Runs one terminal command to its end and returns what it printed.
@@ -448,6 +465,7 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 			if turn.stop != sidecar.HarnessStopEnded {
 				self.t.Fatalf("the turn of %s ended with %q (%s) after %v", agent.Name(), turn.stop, turn.detail, turn.order)
 			}
+			self.last = &userToolAnswered{agent: agent, answer: turn.answer}
 			return turn
 		}
 	}
@@ -584,14 +602,19 @@ func (self *userToolEvents) await(ctx context.Context, t testing.TB, what string
 	}
 }
 
-// The last eventCount events the app showed, each cut to byteCount.
+// The last eventCount events the app showed, each cut to byteCount. The hosts' load, which comes every few seconds of
+// a run that waits, would hide what the run waits for.
 func (self *userToolEvents) last(eventCount int, byteCount int) string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	hosts := `{"type":"` + string(sidecar.HarnessEventHosts) + `"`
 	lines := []string{}
-	for _, line := range self.lines[max(0, len(self.lines)-eventCount):] {
-		lines = append(lines, line[:min(len(line), byteCount)])
+	for _, line := range self.lines {
+		if !strings.HasPrefix(line, hosts) {
+			lines = append(lines, line[:min(len(line), byteCount)])
+		}
 	}
+	lines = lines[max(0, len(lines)-eventCount):]
 	return strings.Join(lines, "\n")
 }
 

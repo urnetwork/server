@@ -474,6 +474,7 @@ func publishUserPolicyCatalog(t testing.TB, ctx context.Context, world *directCo
 // refused with the catalog as the reason, nothing is sent or held, every
 // listing drops the name, and the same chat goes on with the local model.
 func TestE2eUserModel5ProviderLeaves(t *testing.T) {
+	reportUserCase(t, "MODEL-5", "default")
 	executable := buildUserGatewayUr(t)
 	const firstPrompt = "Ask the remote model for Cleo's first answer."
 	const secondPrompt = "Ask the same model again after its provider left."

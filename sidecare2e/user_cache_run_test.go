@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
@@ -49,12 +50,14 @@ func TestE2eUserCache1(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock, otherClock := &directFixtureClock{}, &userCache1TokyoClock{}
-		seller := newUserCacheSeller(t, clock, nil)
+		// a TEE seller's instance has no timer: it keeps a prefix until load evicts it (DESIGN-COMPUTE §50.9), and the clock
+		// moves 40 minutes here
+		seller := newUserCacheSeller(t, clock, func(settings *computetest.FakePrefixCacheSettings) { settings.Lifetime = 24 * time.Hour })
 		publishUserCacheListing(t, ctx, world, nil)
 		dana := newUserCacheNetwork(t, ctx, world, "dana-cache-head", 2, func(index int, settings *sidecar.SidecarSettings) {
 			if index == 0 {
 				userCacheHarnessSettings(settings, clock)
-				// her agent owes a summary after 15 minutes of its run's own clock
+				// her agent owes a summary after 15 minutes of work by its run's own clock. An approval's wait is no work
 				skill := *settings.Skill
 				settings.Skill = &skill
 				sidecar.UseAgentStatusWriterForTest(t, &skill, clock, nil)
@@ -132,8 +135,9 @@ func TestE2eUserCache1(t *testing.T) {
 			t.Fatalf("the approved note reads %q, %v", written, err)
 		}
 
-		// turns 10 to 14: 33 minutes later the summary it owes, then the last checks
-		clock.Advance(33 * time.Minute)
+		// turns 10 to 14 take 33 minutes of work, 20 of them on turn 10, after which the agent owes a summary. It writes that
+		// at turn 11, then makes the last checks
+		seller.answersTake(clock, 20*time.Minute, 0, 13*time.Minute)
 		seller.script(t, userCacheTool(t, "check-1", "grep", map[string]any{"pattern": "a \\+ b", "path": "total.sh"}),
 			userCachePlanned(t, userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
 				"Check total.sh once more"),
@@ -184,20 +188,26 @@ func TestE2eUserCache1(t *testing.T) {
 		// one meter line for each batch of tool calls, turns 1, 3 to 7 and 10 to 13, and each reminder, all where they were first
 		// written
 		if meters := bytes.Count(body, []byte(userCache1MeterPrefix)); meters != 10 {
-			t.Fatalf("the last request holds %d meter lines, want one for each of 10 batches", meters)
+			t.Errorf("the last request holds %d meter lines, want one for each of 10 batches", meters)
 		}
 		for name, text := range map[string]string{"batching": userCache1BatchReminder, "summary": sidecar.AgentSummaryReminderText} {
 			if count := bytes.Count(body, []byte(text)); count != 1 {
-				t.Fatalf("the last request holds the %s reminder %d times, want once", name, count)
+				t.Errorf("the last request holds the %s reminder %d times, want once", name, count)
 			}
 		}
-		if at := requests[5].index(userCache1BatchReminder); at < 0 || last.index(userCache1BatchReminder) != at {
-			t.Fatal("the batching reminder did not follow the third read, or moved after it was sent")
+		// the batching reminder ends turn 6's request, after the third read, and the summary's first goes with turn 11's
+		at := len(requests[5].Blocks) - 1
+		if !bytes.Contains(requests[5].Blocks[at], []byte(userCache1BatchReminder)) || !bytes.Equal(last.Blocks[at], requests[5].Blocks[at]) {
+			t.Errorf("the batching reminder did not follow the third read, or moved after it was sent: %s", userCacheClip(string(requests[5].Blocks[at])))
+		}
+		if before, at := requests[9].index(sidecar.AgentSummaryReminderText), requests[10].index(sidecar.AgentSummaryReminderText); before != -1 ||
+			at < 0 || !bytes.Equal(last.Blocks[at], requests[10].Blocks[at]) {
+			t.Errorf("the summary's reminder is block %d of turn 10's request and %d of turn 11's, or moved after it was sent", before, at)
 		}
 		// the picture sent at turn 3 is the same bytes at turn 14
 		encoded := base64.StdEncoding.EncodeToString(picture)
 		if at := requests[2].index(encoded); at < 0 || !bytes.Equal(requests[2].Blocks[at], last.Blocks[at]) {
-			t.Fatal("the picture's bytes moved between turns 3 and 14")
+			t.Error("the picture's bytes moved between turns 3 and 14")
 		}
 		userCache1RequireHead(t, requests[0], core, agent, clock)
 
@@ -231,7 +241,7 @@ func TestE2eUserCache1(t *testing.T) {
 		if err := dana.records[0].Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		userCache1RenderAgain(t, ctx, dana, desktopPath, agent, calls)
+		userCache1RenderAgain(t, ctx, dana, desktopPath, agent, seller.called(agent.Id()))
 		world.serviceLog.Forbid("agent answer", []byte("The test passes now."))
 		if findings := world.serviceLog.Scan(); len(findings) != 0 {
 			t.Fatalf("a service saw the run's content: %v", findings)
@@ -319,6 +329,9 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 
 // Requires the head to hold nothing that varies: no time, date, run, request or session id, budget, meter, reminder or
 // instructions, and the first message to open with the agent's instructions.
+//
+// The batching reminder repeats a rule of the strong prompt word for word, so that sentence stands in the head from the
+// first request on, before any reminder is due.
 func userCache1RequireHead(t testing.TB, request *userCacheBlocks, core *sidecar.Sidecar, agent sidecar.HarnessAgent, clock sidecar.Clock) {
 	t.Helper()
 	head := request.head()
@@ -326,7 +339,7 @@ func userCache1RequireHead(t testing.TB, request *userCacheBlocks, core *sidecar
 	varying := map[string]string{
 		"run id": agent.Run().Id().String(), "agent id": agent.Id().String(), "network id": identity.NetworkId.String(),
 		"sidecar id": identity.SidecarId.String(), "client id": identity.ClientId.String(), "agent's name": userCache1Agent,
-		"meter": userCache1MeterPrefix, "batching reminder": userCache1BatchReminder, "summary reminder": sidecar.AgentSummaryReminderText,
+		"meter": userCache1MeterPrefix, "summary reminder": sidecar.AgentSummaryReminderText,
 		"instructions": userCache1Instructions, "date": now.UTC().Format(time.DateOnly), "local date": now.Local().Format(time.DateOnly),
 		"long date": now.UTC().Format("January 2, 2006"),
 	}
@@ -336,7 +349,7 @@ func userCache1RequireHead(t testing.TB, request *userCacheBlocks, core *sidecar
 		}
 	}
 	if opening := request.index(userCache1Instructions); opening != request.Head {
-		t.Fatalf("the instructions are block %d, the head ends at %d", opening, request.Head)
+		t.Errorf("the instructions are block %d, the head ends at %d", opening, request.Head)
 	}
 }
 
@@ -357,15 +370,15 @@ func userCache1RequireSameHead(t testing.TB, mine *userCacheBlocks, theirs *user
 		for at < len(myHead) && at < len(theirHead) && myHead[at] == theirHead[at] {
 			at += 1
 		}
-		t.Fatalf("the two agents' heads differ from byte %d:\n first %s\n second %s", at,
+		t.Errorf("the two agents' heads differ from byte %d:\n first %s\n second %s", at,
 			userCacheClip(string(myHead[max(0, at-80):])), userCacheClip(string(theirHead[max(0, at-80):])))
 	}
 	if mine.Tools == 0 || mine.Tools != theirs.Tools {
-		t.Fatalf("the two agents offer %d and %d tools", mine.Tools, theirs.Tools)
+		t.Errorf("the two agents offer %d and %d tools", mine.Tools, theirs.Tools)
 	}
 }
 
-// Rebuilds each of the run's requests on Dana's other device from the signed record, in another zone and language, and
+// Rebuilds each of the run's requests, the delivery check's among them, on Dana's other device from the signed record, in another zone and language, and
 // requires the seller's half to write the bytes it wrote the first time.
 func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNetwork, path *userCachePath, agent sidecar.HarnessAgent, calls []*userCacheCall) {
 	t.Helper()
@@ -405,10 +418,12 @@ func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNet
 				return reader.Open(ctx, dana.vaultId, runId)
 			}})
 		if err != nil {
-			t.Fatalf("rebuild call %d: %v", i+1, err)
+			t.Errorf("rebuild call %d: %v", i+1, err)
+			continue
 		}
 		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil || !bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
-			t.Fatalf("call %d rebuilt as %s, exact %t, fault %q, %s", i+1, rebuilt.Check, rebuilt.Exact, rebuilt.Fault, rebuilt.Why)
+			t.Errorf("call %d, a check %t, rebuilt as %s, exact %t, fault %q, %s", i+1, calls[i].Check, rebuilt.Check, rebuilt.Exact, rebuilt.Fault, rebuilt.Why)
+			continue
 		}
 		line, body, err := path.body(&sidecar.InferCall{Request: rebuilt.Request, Entry: resolution.Entry, Effort: resolution.Effort,
 			Name: resolution.Name, Policy: dana.world.policy.Policy})
@@ -416,7 +431,7 @@ func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNet
 			t.Fatal(err)
 		}
 		if line != calls[i].SaltLine || !bytes.Equal(body, calls[i].Body) {
-			t.Fatalf("request %d rendered on the other device is not the bytes that were sent: sha256 %x and %x", i+1,
+			t.Errorf("request %d rendered on the other device is not the bytes that were sent: sha256 %x and %x", i+1,
 				sha256.Sum256(body), sha256.Sum256(calls[i].Body))
 		}
 	}

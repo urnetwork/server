@@ -129,8 +129,15 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorld, executable, name string, tee *userModelTeePath) *userGateDesk {
 	t.Helper()
 	callers := world.addCallersWithFunding(ctx, name, 2, userGateFunding)
-	desk := &userGateDesk{t: t, ctx: ctx, world: world, laptop: callers[0], phone: callers[1], tee: tee, settings: sidecar.DefaultSidecarSettings()}
-	for index, caller := range callers {
+	return openUserGateDesk(t, ctx, world, executable, callers[0], callers[1], tee)
+}
+
+// Starts the daemon of one of Dana's enrolled computers, laptop here, whose record her phone reads. A phone may read more
+// than one.
+func openUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorld, executable string, laptop, phone *directComputeCaller, tee *userModelTeePath) *userGateDesk {
+	t.Helper()
+	desk := &userGateDesk{t: t, ctx: ctx, world: world, laptop: laptop, phone: phone, tee: tee, settings: sidecar.DefaultSidecarSettings()}
+	for index, caller := range []*directComputeCaller{laptop, phone} {
 		running := caller.device.Sidecar()
 		record, err := running.Record()
 		if err == nil {
@@ -782,9 +789,8 @@ func (self *userGateDesk) recordedEntries(call *userGateRecordedCall) [3]*sideca
 	return [3]*sidecar.RecordReadEntry{call.entry, input.entry, nodes[string(context.GetOutputNodeIds()[0])].entry}
 }
 
-// The whole text of a recorded call's context as the phone reads it, from the session's start to its last input, with
-// every part that stands apart from its item put back.
-func (self *userGateDesk) recordedContext(call *userGateRecordedCall) string {
+// The nodes of a recorded call's session as the phone reads them, by id.
+func (self *userGateDesk) recordedSession(call *userGateRecordedCall) map[string]*sidecar.SessionReadNode {
 	self.t.Helper()
 	view, err := self.sessions.Open(self.ctx, self.laptop.vaultId, self.recordedRun(call.body.GetRequestId()))
 	if err != nil {
@@ -796,33 +802,56 @@ func (self *userGateDesk) recordedContext(call *userGateRecordedCall) string {
 			nodes[string(id.Bytes())] = node
 		}
 	}
+	return nodes
+}
+
+// The whole item of the session's node id, with every part that stands apart from it put back.
+func (self *userGateDesk) recordedItem(call *userGateRecordedCall, nodes map[string]*sidecar.SessionReadNode, id string) string {
+	self.t.Helper()
+	node := nodes[id]
+	if node == nil || node.Invalid != nil {
+		self.t.Fatalf("the recorded session of %s breaks at an entry: %+v", call.body.GetRequestId(), node)
+	}
+	held := node
+	if same := node.Body.GetSameAs(); len(same) != 0 {
+		held = nodes[string(same)]
+	}
+	if held == nil || held.Body == nil {
+		self.t.Fatalf("the recorded session of %s names an item the phone does not hold", call.body.GetRequestId())
+	}
+	for _, part := range held.Body.GetParts() {
+		if _, ok := held.PartBytes[part.GetPointer()]; !ok {
+			self.t.Fatalf("the recorded session of %s lacks its part %s of %d bytes", call.body.GetRequestId(), part.GetPointer(), part.GetSize())
+		}
+	}
+	item, err := sidecar.SessionItemRestore(held.Body.GetItem(), held.Body.GetParts(), held.PartBytes)
+	if err != nil {
+		self.t.Fatalf("the recorded session of %s does not go back together: %v", call.body.GetRequestId(), err)
+	}
+	return string(item)
+}
+
+// The whole text of a recorded call's context as the phone reads it, from the session's start to its last input.
+func (self *userGateDesk) recordedContext(call *userGateRecordedCall) string {
+	self.t.Helper()
+	nodes := self.recordedSession(call)
 	texts := []string{}
-	for id := string(call.body.GetContext().GetInputNodeId()); id != ""; {
-		node := nodes[id]
-		if node == nil || node.Invalid != nil {
-			self.t.Fatalf("the recorded context of %s breaks after %d entries: %+v", call.body.GetRequestId(), len(texts), node)
-		}
-		held := node
-		if same := node.Body.GetSameAs(); len(same) != 0 {
-			held = nodes[string(same)]
-		}
-		if held == nil || held.Body == nil {
-			self.t.Fatalf("the recorded context of %s names an item the phone does not hold", call.body.GetRequestId())
-		}
-		for _, part := range held.Body.GetParts() {
-			if _, ok := held.PartBytes[part.GetPointer()]; !ok {
-				self.t.Fatalf("the recorded context of %s lacks its part %s of %d bytes", call.body.GetRequestId(), part.GetPointer(), part.GetSize())
-			}
-		}
-		item, err := sidecar.SessionItemRestore(held.Body.GetItem(), held.Body.GetParts(), held.PartBytes)
-		if err != nil {
-			self.t.Fatalf("the recorded context of %s does not go back together: %v", call.body.GetRequestId(), err)
-		}
-		texts = append(texts, string(item))
-		id = string(node.Body.GetParentNodeId())
+	for id := string(call.body.GetContext().GetInputNodeId()); id != ""; id = string(nodes[id].Body.GetParentNodeId()) {
+		texts = append(texts, self.recordedItem(call, nodes, id))
 	}
 	slices.Reverse(texts)
 	return strings.Join(texts, "\n")
+}
+
+// The items a recorded call answered, whole, in order.
+func (self *userGateDesk) recordedAnswer(call *userGateRecordedCall) []string {
+	self.t.Helper()
+	nodes := self.recordedSession(call)
+	items := []string{}
+	for _, id := range call.body.GetContext().GetOutputNodeIds() {
+		items = append(items, self.recordedItem(call, nodes, string(id)))
+	}
+	return items
 }
 
 // Dana's own files under her home, by path: what an install must leave as it found them.

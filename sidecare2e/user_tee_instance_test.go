@@ -11,6 +11,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -63,16 +64,23 @@ func (self *userTeeWorld) refusalCount(status int) int {
 	return count
 }
 
-// Whether every script was taken and no call found none: the app made the calls the case names and no other.
-func (self *userTeeWorld) requireScriptSpent() {
+// Whether every script was taken and no call found none: the app made the calls the case names and no other, and gave up
+// canceledCount of them before an answer, as it does a hedge's loser.
+func (self *userTeeWorld) requireScriptSpent(canceledCount int) {
 	self.t.Helper()
 	if remaining := self.seller.service.Remaining(); remaining != 0 {
 		self.t.Fatalf("%d scripted answers were never asked for", remaining)
 	}
+	canceled := 0
 	for _, refusal := range self.seller.service.Refusals() {
-		if refusal.Status != http.StatusTooManyRequests {
+		if errors.Is(refusal.Err, context.Canceled) {
+			canceled += 1
+		} else if refusal.Status != http.StatusTooManyRequests {
 			self.t.Fatalf("the seller refused a call: %d %s, %v", refusal.Status, refusal.Reason, refusal.Err)
 		}
+	}
+	if canceled != canceledCount {
+		self.t.Fatalf("the app gave up %d calls, wanted %d", canceled, canceledCount)
 	}
 }
 
@@ -144,28 +152,25 @@ func TestE2eUserTee1(t *testing.T) {
 		dana := world.addPerson(ctx, "user-tee-1-dana")
 		service := world.seller.service
 
-		// Dana's earlier runs. A machine she has no time for counts as the policy's figure, which stands low here, so her
-		// device comes to try all ten.
-		favoredCount, runCount := 0, 0
+		// Dana's earlier runs, short ones of her Codex. A machine she has no time for counts as the policy's figure, which
+		// stands low here, so her device comes to try all ten.
+		gateway := dana.openGateway(ctx)
+		defer gateway.close()
+		earlier := &userTeeRuns{person: dana, gateway: gateway}
+		earlier.reset()
+		favoredCount := 0
 		draw := func() (*sidecar.InferTeePairForTest, map[string]time.Duration) {
 			before := dana.firstTokens()
-			agent := dana.newAgent(fmt.Sprintf("earlier-%03d", runCount), userTeeModel, sidecar.HarnessHedgeOff)
-			world.script("Ready.")
-			turn := agent.prompt(ctx, "Say when you are ready.")
-			pair := agent.requirePair()
-			requireUserTeeServedBy(world.t, turn, pair.First.InstanceId)
-			runCount += 1
+			earlier.codex(ctx, 1)
+			pair := earlier.pairs[len(earlier.pairs)-1]
 			if pair.First.InstanceId == favored.Id || pair.Second.InstanceId == favored.Id {
 				favoredCount += 1
-			}
-			if err := dana.view.Close(agent.id); err != nil {
-				world.t.Fatal(err)
 			}
 			return pair, before
 		}
 		for len(dana.firstTokens()) < len(machines) {
-			if runCount == 200 {
-				world.t.Fatalf("after %d runs the device has times for %v alone", runCount, dana.firstTokens())
+			if earlier.runCount == 200 {
+				world.t.Fatalf("after %d runs the device has times for %v alone", earlier.runCount, dana.firstTokens())
 			}
 			draw()
 		}
@@ -181,13 +186,17 @@ func TestE2eUserTee1(t *testing.T) {
 			}
 		})
 		dana.fetchPolicy(ctx)
-		for range 20 {
+		for range 40 {
 			pair, before := draw()
 			requireUserTeeFasterKept(world.t, pair, before)
 		}
-		if limit := userTeeShareMax(runCount, 0.2); limit < favoredCount {
-			world.t.Fatalf("the machine the seller called idle was drawn in %d of %d runs, wanted at most %d", favoredCount, runCount, limit)
+		if limit := userTeeShareMax(earlier.runCount, 0.2); limit < favoredCount {
+			world.t.Fatalf("the machine the seller called idle was drawn in %d of %d runs, wanted at most %d", favoredCount, earlier.runCount, limit)
 		}
+		if served, kept := userTeeCallCounts(service.Calls()), earlier.keptCounts(); !maps.Equal(served, kept) {
+			world.t.Fatalf("the seller served %v, and the runs kept %v", served, kept)
+		}
+		world.reached(fmt.Sprintf("%d earlier runs", earlier.runCount))
 
 		// Step 1: her run's first call reads the seller's list and evidence itself, through the broker's tunnel.
 		before, reads, lists := dana.firstTokens(), len(service.EvidenceReads()), len(service.ListReads())
@@ -245,6 +254,7 @@ func TestE2eUserTee1(t *testing.T) {
 		if kept := agent.requirePair(); *kept != *pair {
 			world.t.Fatalf("the run's pair changed with no cause: %+v, then %+v", pair, kept)
 		}
+		world.reached("thirty calls")
 		world.cutAt(ctx, 0, 3, dana)
 
 		// Step 3: the kept instance sends no first token, so past the model's 95th percentile, which passes in real time, the
@@ -292,6 +302,7 @@ func TestE2eUserTee1(t *testing.T) {
 		requireUserTeeServedBy(world.t, turn, fresh.First.InstanceId)
 		first.SetCapacity(0)
 		second.SetCapacity(0)
+		world.reached("the hedge and the refusals")
 		world.cutAt(ctx, 1, 3, dana)
 
 		// Step 4: twenty-five idle minutes. The pass has lapsed and is taken again; the instance and its cache are kept.
@@ -315,10 +326,13 @@ func TestE2eUserTee1(t *testing.T) {
 		if gap := idle.attestations[0].VerifiedMillis - warm.attestations[0].VerifiedMillis; len(service.EvidenceReads()) <= reads || gap < (25*time.Minute).Milliseconds() {
 			world.t.Fatal("the kept instance's lapsed pass was not checked again")
 		}
+		world.reached("the idle gap")
 
 		checkUserTeeOtherRuns(ctx, world, dana, agent)
-		checkUserTeeGateway(ctx, world, dana)
-		world.requireScriptSpent()
+		world.reached("her other runs")
+		checkUserTeeGateway(ctx, world, dana, gateway)
+		world.reached("the gateway")
+		world.requireScriptSpent(1)
 
 		// Her other device reads every answered call, each naming the machine that served it.
 		served := map[string]int{}
@@ -346,8 +360,11 @@ func TestE2eUserTee1(t *testing.T) {
 		if len(recorded) != len(served) || len(runInstances) != 3 || !runInstances[first.Id()] || !runInstances[second.Id()] || !runInstances[fresh.First.InstanceId] {
 			world.t.Fatalf("the record names machines %v for the run", runInstances)
 		}
+		// the broker's recovery comes round to the refused calls and the hedge's loser
+		world.clock.Advance(time.Hour)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-1 prompt": "Juniper canary", "TEE-1 answer": "Maple canary", "TEE-1 file": "Cedar canary"})
+		world.reached("the record, the ledger and the captures")
 	})
 }
 
@@ -504,11 +521,9 @@ func (self *userTeeGateway) call(ctx context.Context, token string, head string,
 // Dana's Codex through the gateway on her laptop. Bound to its process, its calls keep the instance of the run they are
 // recorded in. A caller with no run handle and no session keeps one by the hash of its head, unless the head is too
 // short for the seller to cache: then each call draws.
-func checkUserTeeGateway(ctx context.Context, world *userTeeWorld, dana *userTeePerson) {
+func checkUserTeeGateway(ctx context.Context, world *userTeeWorld, dana *userTeePerson, gateway *userTeeGateway) {
 	world.t.Helper()
 	service := world.seller.service
-	gateway := dana.openGateway(ctx)
-	defer gateway.close()
 
 	// Sends count calls under token, each with its own question under the same head: the instances that served them.
 	send := func(token string, head string, session string, count int) []string {
@@ -572,7 +587,7 @@ func checkUserTeeGateway(ctx context.Context, world *userTeeWorld, dana *userTee
 // See INTEGRATION.md, TEE-2.
 func TestE2eUserTee2(t *testing.T) {
 	const slowFirstToken = 200 * time.Millisecond
-	// ten boards, one of them listed twice under two names, and one machine that always answers first
+	// ten boards and one machine that always answers first; one board is soon listed twice, under two names
 	machines := userTeeMachines(11)
 	fast, twin, alias := machines[3], machines[7], machines[10]
 	for _, machine := range machines {
@@ -583,24 +598,15 @@ func TestE2eUserTee2(t *testing.T) {
 	twin.Platform, alias.Platform = "one-board", "one-board"
 	// A machine her device has no time for counts as the policy's figure, which stands low here, so she comes to try them
 	// all. The runs overlap, so each machine takes its own time.
-	runUserTeeCase(t, 2, &userTeeWorldArgs{Instances: machines, FirstTokenP95: time.Millisecond, FirstTokenWaits: true}, func(ctx context.Context, world *userTeeWorld) {
+	runUserTeeCase(t, 2, &userTeeWorldArgs{Instances: machines[:10], FirstTokenP95: time.Millisecond, FirstTokenWaits: true}, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-2-dana")
 		service := world.seller.service
 		gateway := dana.openGateway(ctx)
 		defer gateway.close()
 		runs := &userTeeRuns{person: dana, gateway: gateway}
 
-		// Steps 1 and 2.
-		runs.reset()
-		runs.agents(ctx, 10)
-		runs.codex(ctx, 990)
-		world.cutAt(ctx, 0, 2, dana)
-		runs.codex(ctx, 1000)
-		runs.requireShares(fast.Id, 2000, 10)
-
-		// Step 3: a broker that has keys for four of the ten machines listed.
+		// Step 3, which needs none of the runs: a broker that has keys for four of the ten machines listed.
 		const narrow = "prepare covers 4 of 10 instances, fewer than the required 5"
-		service.Instance(alias.Id).Withdraw()
 		world.ingress.setNarrow(func(answer *protocol.InferPrepareAnswer) { answer.Instances = answer.Instances[:4] })
 		narrowed := dana.newAgent("narrowed", userTeeModel, sidecar.HarnessHedgeOff)
 		narrowed.requireRefused(ctx, "Run this errand.", sidecar.InferErrorTeeUnverified, narrow)
@@ -609,11 +615,24 @@ func TestE2eUserTee2(t *testing.T) {
 		}
 		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorTeeUnverified, narrow)
 		world.ingress.setNarrow(nil)
+		world.reached("the narrowed prepare")
+		world.cutAt(ctx, 0, 2, dana)
+
+		// Steps 1 and 2. The board listed under a second name is one machine still: no run draws it twice.
+		if _, err := service.AddInstance(world.seller.model.ModelId, alias); err != nil {
+			world.t.Fatal(err)
+		}
+		runs.reset()
+		runs.agents(ctx, 10)
+		runs.codex(ctx, 990)
 		world.cutAt(ctx, 1, 2, dana)
+		runs.codex(ctx, 1000)
+		runs.requireShares(fast.Id, 2000, 10)
+		world.reached("2,000 runs")
 
 		// Three machines: two thirds.
 		kept := map[string]bool{fast.Id: true, twin.Id: true, machines[0].Id: true}
-		for _, machine := range machines[:10] {
+		for _, machine := range machines {
 			if !kept[machine.Id] {
 				service.Instance(machine.Id).Withdraw()
 			}
@@ -621,8 +640,9 @@ func TestE2eUserTee2(t *testing.T) {
 		runs.reset()
 		runs.codex(ctx, 300)
 		runs.requireShares(fast.Id, 300, 3)
+		world.reached("300 runs on three machines")
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 	})
 }
@@ -671,7 +691,6 @@ func (self *userTeeRuns) agents(ctx context.Context, count int) {
 func (self *userTeeRuns) codex(ctx context.Context, count int) {
 	t := self.person.world.t
 	t.Helper()
-	started := time.Now()
 	for done := 0; done < count; {
 		// read before the device forgets the pairs of the runs used longest ago
 		batch := min(count-done, 500)
@@ -699,7 +718,15 @@ func (self *userTeeRuns) codex(ctx context.Context, count int) {
 		self.collect(batch)
 		done += batch
 	}
-	t.Logf("%d Codex runs took %s", count, time.Since(started).Round(time.Millisecond))
+}
+
+// How many runs since the last reset keep each machine.
+func (self *userTeeRuns) keptCounts() map[string]int {
+	kept := map[string]int{}
+	for _, pair := range self.pairs {
+		kept[pair.First.InstanceId] += 1
+	}
+	return kept
 }
 
 // Takes the pairs of the count runs made since the last collect.
@@ -731,11 +758,10 @@ func (self *userTeeRuns) requireShares(fast string, count int, boardCount int) {
 	if len(self.pairs) != count {
 		t.Fatalf("the counts hold %d runs, wanted %d", len(self.pairs), count)
 	}
-	drawn, served, kept := map[[32]byte]int{}, map[[32]byte]int{}, map[string]int{}
+	drawn, served, kept := map[[32]byte]int{}, map[[32]byte]int{}, self.keptCounts()
 	var fastChip [32]byte
 	for _, pair := range self.pairs {
 		served[pair.First.Chip] += 1
-		kept[pair.First.InstanceId] += 1
 		for _, target := range []sidecar.InferTeeTargetForTest{pair.First, pair.Second} {
 			drawn[target.Chip] += 1
 			if target.InstanceId == fast {

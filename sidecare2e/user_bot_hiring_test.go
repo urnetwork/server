@@ -46,6 +46,11 @@ const (
 	// the direct reviewer's window, whose quarter holds a child's one tool and the skill, and whose whole costs less
 	// than the reserve
 	botHiringDirectWindow = 2000
+	// the lead's day and run budgets, which its children's calls spend too: more than the worst case of the TEE reviewer's
+	// call, the dearest, after what the direct reviewer's cost
+	botHiringBudgetNanoUsd = 4 * directFixtureReserve
+	// one local model call of a child, the host's queue before it included
+	botHiringTurnTimeout = time.Minute
 )
 
 // The lead and three children complete the private assignment. Dana's phone
@@ -63,6 +68,7 @@ func TestE2eUserBot2HostedHiring(t *testing.T) {
 	testUserBotHiring(t, false, nil)
 }
 
+// BOT-2's journey. verifyRecord also reads its runs back from the signed record; schedule is nil outside one.
 func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedule) {
 	t.Helper()
 	childRead, childRepeat := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
@@ -147,21 +153,13 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: botHiringLead, Model: computetest.ScriptedModelDefaultName,
 			Tools:  []string{botHiringModelsList, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAgentStop},
-			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: directFixtureReserve, RunNanoUsd: directFixtureReserve},
+			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: botHiringBudgetNanoUsd, RunNanoUsd: botHiringBudgetNanoUsd},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		childBadges := make(chan *sidecar.HarnessEvent, 1)
-		unsubscribe := lead.Subscribe(func(event *sidecar.HarnessEvent) {
-			if event.Type == sidecar.HarnessEventAttestation {
-				select {
-				case childBadges <- event:
-				default:
-				}
-			}
-		})
-		defer unsubscribe()
+		badges := &botHiringBadges{}
+		defer lead.Subscribe(badges.observe)()
 		budgetIdentity := running.Identity()
 		setFloor := func(floor sidecar.ComputeLabel) {
 			t.Helper()
@@ -251,11 +249,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		idle()
 		trace.requireTool(t, "direct-wait", false, directFixtureAnswer)
 		reader := trace.child(t, harness, lead, botHiringReader)
-		select {
-		case <-childRead.Reached():
-		case <-ctx.Done():
-			t.Fatalf("wait for the reader's first turn: %v", ctx.Err())
-		}
+		awaitBotHiringTurn(ctx, t, childRead, script, trace, "the reader's first turn")
 		if reader.Run().Tainted() || lead.Run().Tainted() || len(web.Requests()) != 0 {
 			t.Fatal("a run was tainted before the reader opened the page")
 		}
@@ -288,31 +282,23 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		trace.requireTool(t, "reader-wait", false, botHiringReaderAnswer)
 		trace.requireTool(t, "tee-wait", false, userTeeAnswer)
 		tee := trace.child(t, harness, lead, botHiringTee)
-		if !lead.Run().Tainted() || !tee.Run().Tainted() || teePath.invokes.Load() != 1 ||
-			!trace.dispatched(tee, userPolicyTee, budgetId, botHiringTeeInstructions, true) {
-			t.Fatal("the reader's answer did not taint the lead and the new TEE child's first dispatched instructions")
+		if !lead.Run().Tainted() || !tee.Run().Tainted() || teePath.invokes.Load() != 1 {
+			t.Fatalf("the reader's answer tainted the lead %t and the new TEE child %t, which made %d calls",
+				lead.Run().Tainted(), tee.Run().Tainted(), teePath.invokes.Load())
 		}
-		select {
-		case badge := <-childBadges:
-			var model string
-			if badge.Agent != tee.Id().String() || !badge.Decode("model", &model) || model != userPolicyTee {
-				t.Fatalf("the lead's listener received the TEE badge under the wrong child: %v", badge)
-			}
-		case <-ctx.Done():
-			t.Fatalf("wait for the TEE child's nested badge in the lead's listener: %v", ctx.Err())
-		}
+		trace.requireDispatched(t, tee, userPolicyTee, budgetId, botHiringTeeInstructions, true)
+		badges.check(ctx, t, tee, map[string]string{
+			lead.Id().String(): computetest.ScriptedModelDefaultName, reader.Id().String(): computetest.ScriptedModelDefaultName,
+			direct.Id().String(): directFixtureModel, tee.Id().String(): userPolicyTee,
+		})
 		trace.requireAnswer(t, lead, botHiringCombinedAnswer)
-		checkBotHiringGraph(t, ctx, phoneAgents, billingAgentId)
+		checkBotHiringGraph(t, ctx, phoneAgents, budgetIdentity.SidecarId, billingAgentId, direct, reader, tee)
 		schedule.at(ctx, t, world.World, botHiringAfterCombined, phoneReads)
 
 		prompt("Stop the TEE reviewer and recheck the note.")
 		idle()
 		trace.requireTool(t, "tee-stop", false, "stopped")
-		select {
-		case <-childRepeat.Reached():
-		case <-ctx.Done():
-			t.Fatalf("wait for the reader's second prompt: %v", ctx.Err())
-		}
+		awaitBotHiringTurn(ctx, t, childRepeat, script, trace, "the reader's second turn")
 		lead.Close()
 		if _, ok := harness.Agent(lead.Id()); ok || !reader.Running() {
 			t.Fatal("closing the lead should leave the reader's active prompt running")
@@ -350,6 +336,7 @@ func turnOffUserBotReview(ctx context.Context, t testing.TB, core *sidecar.Sidec
 	}
 }
 
+// One agent_wait of the lead: the child it waited for, and the answer it took.
 type botHiringWaitEvidence struct {
 	callId  string
 	child   sidecar.HarnessAgent
@@ -427,8 +414,15 @@ func checkBotHiringSignedOutcome(ctx context.Context, t testing.TB, writer *side
 		if call == nil || call.Err != nil || call.Request == nil || call.Request.RunId == nil || *call.Request.RunId != leadView.RunId || len(call.Request.Messages) == 0 {
 			continue
 		}
-		last := call.Request.Messages[len(call.Request.Messages)-1]
-		if last == nil || last.Role != sidecar.InferRoleTool || last.ToolCallId != "tee-wait" {
+		// what the budgeted lead has left may follow the result
+		answered := false
+		for _, message := range slices.Backward(call.Request.Messages) {
+			if message == nil || message.Role == sidecar.InferRoleAssistant {
+				break
+			}
+			answered = answered || message.Role == sidecar.InferRoleTool && message.ToolCallId == "tee-wait"
+		}
+		if !answered {
 			continue
 		}
 		digest, err := sidecar.SessionRequestSha256Of(call.Request)
@@ -530,11 +524,15 @@ func checkBotHiringSignedWait(t testing.TB, record *sidecar.SidecarRecord, view 
 	return seq
 }
 
+// The local model's side of the whole journey. read and repeat hold a child's call until released.
 func newBotHiringScript(t testing.TB, read, repeat *computetest.ScriptedStall) *computetest.ScriptedModel {
 	t.Helper()
 	turns := []*computetest.ScriptedTurn{}
-	query := func(text string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{UserText: text} }
-	after := func(callId string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{ToolCallId: callId} }
+	// the Harness's own notes may follow a prompt or a result, such as what a budgeted run has left
+	query := func(text string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{AfterUserText: text} }
+	after := func(callId string) *computetest.ScriptedMatch {
+		return &computetest.ScriptedMatch{AfterToolCallId: callId}
+	}
 	call := func(match *computetest.ScriptedMatch, id, tool, arguments string) {
 		turns = append(turns, &computetest.ScriptedTurn{Match: match,
 			ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: tool, Arguments: arguments}}})
@@ -585,6 +583,7 @@ func newBotHiringScript(t testing.TB, read, repeat *computetest.ScriptedStall) *
 	return model
 }
 
+// Lists the TEE provider in the catalog and serves it from the private fixture.
 func installBotHiringTee(t testing.TB, ctx context.Context, world *directComputeWorld) *userModelTeePath {
 	t.Helper()
 	db, err := world.env.Db()
@@ -607,10 +606,12 @@ func installBotHiringTee(t testing.TB, ctx context.Context, world *directCompute
 // to fit the private direct provider's advertised context window.
 type botHiringSkill struct{ *sidecar.AgentsHarnessSkill }
 
+// The short system message.
 func (self botHiringSkill) Text(_ sidecar.HarnessProfile) (string, error) {
 	return "Assign the review tasks and give Dana the combined result.", nil
 }
 
+// A Harness on running with the direct provider and the fixture's page, and the trace of its calls.
 func newBotHiringHarness(t testing.TB, running *sidecar.Sidecar, infer *sidecar.EnrolledDirectInferTest,
 	record *sidecar.SidecarRecord, web *http.Client) (*sidecar.Harness, *botHiringTrace) {
 	t.Helper()
@@ -650,6 +651,7 @@ func newBotHiringHarness(t testing.TB, running *sidecar.Sidecar, infer *sidecar.
 			Client: running.AgentsClient, Harness: "bot-two-fixture",
 		})},
 		Acks: infer.Acks, Tools: tools, Network: running.HarnessNetworkForTest(),
+		RunBudgets: running.HarnessRunBudgetsForTest(),
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)
 			trace.observe(event)
@@ -666,14 +668,24 @@ func newBotHiringHarness(t testing.TB, running *sidecar.Sidecar, infer *sidecar.
 // The Harness controls the write-ahead taint, markers and child result.
 type botHiringWebTool struct{ client *http.Client }
 
-func (self *botHiringWebTool) Name() string        { return botHiringWebFetch }
+// The tool as the model calls it.
+func (self *botHiringWebTool) Name() string { return botHiringWebFetch }
+
+// What the model is told of it.
 func (self *botHiringWebTool) Description() string { return "Read the synthetic field note." }
+
+// It takes no argument.
 func (self *botHiringWebTool) Schema() []byte {
 	return []byte(`{"type":"object","additionalProperties":false}`)
 }
+
+// It may run beside others.
 func (self *botHiringWebTool) Mode() string { return sidecar.HarnessToolParallel }
+
+// It only reads.
 func (self *botHiringWebTool) Tier() string { return sidecar.HarnessToolTierRead }
 
+// Reads the page through the private client.
 func (self *botHiringWebTool) Execute(ctx context.Context, _ string, _ []byte, _ func(*sidecar.HarnessToolUpdate)) (*sidecar.HarnessToolResult, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://site.example"+botHiringPagePath, nil)
 	if err != nil {
@@ -694,6 +706,45 @@ func (self *botHiringWebTool) Execute(ctx context.Context, _ string, _ []byte, _
 	return &sidecar.HarnessToolResult{Text: string(body), Trust: sidecar.HarnessToolUntrusted}, nil
 }
 
+// The badges the lead's listener shows, its own and its children's.
+type botHiringBadges struct {
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+}
+
+// Keeps each attestation event.
+func (self *botHiringBadges) observe(event *sidecar.HarnessEvent) {
+	if event.Type != sidecar.HarnessEventAttestation {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.events = append(self.events, event)
+}
+
+// Every badge names its own agent's model. The TEE child's carries its verified evidence, and any other its label
+// alone (DESIGN-COMPUTE §7.6).
+func (self *botHiringBadges) check(ctx context.Context, t testing.TB, tee sidecar.HarnessAgent, models map[string]string) {
+	t.Helper()
+	snapshot := func() []*sidecar.HarnessEvent {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Clone(self.events)
+	}
+	awaitPassiveVaultT3(t, ctx, "the TEE child's badge in the lead's listener", func(context.Context) (bool, error) {
+		return slices.ContainsFunc(snapshot(), func(event *sidecar.HarnessEvent) bool { return event.Agent == tee.Id().String() }), nil
+	})
+	for _, event := range snapshot() {
+		var model, label string
+		if !event.Decode("model", &model) || !event.Decode("label", &label) || label == "" || model != models[event.Agent] ||
+			(event.Agent == tee.Id().String()) != (event.Field("result") != nil) {
+			t.Errorf("the lead's listener shows agent %s, whose model is %q, a badge of model %q, label %q, evidence %s",
+				event.Agent, models[event.Agent], model, label, event.Field("result"))
+		}
+	}
+}
+
+// Watches the Harness: its events, and every call it hands to the router, which it passes on unchanged.
 type botHiringTrace struct {
 	sidecar.InferRouter
 	uiEvents chan *sidecar.HarnessEvent
@@ -703,16 +754,19 @@ type botHiringTrace struct {
 	dispatches []botHiringDispatch
 }
 
+// One call as the router was given it.
 type botHiringDispatch struct {
 	model, prompt            string
 	agentId, runId, budgetId sidecar.Id
 }
 
+// Notes the call and passes it on.
 func (self *botHiringTrace) Infer(ctx context.Context, request *sidecar.InferRequest) (<-chan *sidecar.InferEvent, error) {
 	if request.AgentId != nil && request.RunId != nil && request.Budget != nil {
 		call := botHiringDispatch{model: request.Model, agentId: *request.AgentId, runId: *request.RunId, budgetId: request.Budget.Id}
-		if len(request.Messages) != 0 {
-			call.prompt = request.Messages[len(request.Messages)-1].Text()
+		// all the model reads since it last spoke, but the run's own instructions: the Harness's notes may follow a prompt
+		for i := len(request.Messages) - 1; 0 < i && request.Messages[i].Role != sidecar.InferRoleAssistant; i -= 1 {
+			call.prompt = request.Messages[i].Text() + "\n" + call.prompt
 		}
 		self.stateLock.Lock()
 		self.dispatches = append(self.dispatches, call)
@@ -721,6 +775,7 @@ func (self *botHiringTrace) Infer(ctx context.Context, request *sidecar.InferReq
 	return self.InferRouter.Infer(ctx, request)
 }
 
+// Keeps the events the journey checks, and hands a question for the person to the test.
 func (self *botHiringTrace) observe(event *sidecar.HarnessEvent) {
 	switch event.Type {
 	case sidecar.HarnessEventUiRequest:
@@ -736,12 +791,14 @@ func (self *botHiringTrace) observe(event *sidecar.HarnessEvent) {
 	}
 }
 
+// The events so far.
 func (self *botHiringTrace) snapshot() []*sidecar.HarnessEvent {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.events)
 }
 
+// The tool call id ended, failed or not as asked, with each text in its result.
 func (self *botHiringTrace) requireTool(t testing.TB, id string, failed bool, text ...string) {
 	t.Helper()
 	for _, event := range self.snapshot() {
@@ -784,6 +841,28 @@ func (self *botHiringTrace) failures() []string {
 	return failures
 }
 
+// Waits until a child's model call reaches stall, and otherwise names each run's error and the last thing said in each
+// call the script had no turn for.
+func awaitBotHiringTurn(ctx context.Context, t testing.TB, stall *computetest.ScriptedStall, script *computetest.ScriptedModel,
+	trace *botHiringTrace, label string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, botHiringTurnTimeout)
+	defer cancel()
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		refused := []string{}
+		for _, call := range script.Calls() {
+			if call.Err != nil && call.Request != nil && len(call.Request.Messages) != 0 {
+				last := call.Request.Messages[len(call.Request.Messages)-1]
+				refused = append(refused, fmt.Sprintf("%v after %s %.300q", call.Err, last.Role, last.Text()))
+			}
+		}
+		t.Fatalf("wait for %s: %v; the runs' errors: %q; the calls refused: %q", label, ctx.Err(), trace.failures(), refused)
+	}
+}
+
+// The agent the lead launched as name.
 func (self *botHiringTrace) child(t testing.TB, harness *sidecar.Harness, lead sidecar.HarnessAgent, name string) sidecar.HarnessAgent {
 	t.Helper()
 	for _, event := range self.snapshot() {
@@ -818,6 +897,7 @@ func (self *botHiringTrace) answered(agent sidecar.HarnessAgent, text string) bo
 	})
 }
 
+// The agent has said text.
 func (self *botHiringTrace) requireAnswer(t testing.TB, agent sidecar.HarnessAgent, text string) {
 	t.Helper()
 	if !self.answered(agent, text) {
@@ -850,21 +930,31 @@ func (self *botHiringTrace) resumed(id string) []*sidecar.HarnessParkedCall {
 	return ended
 }
 
-func (self *botHiringTrace) dispatched(child sidecar.HarnessAgent, model string, budgetId sidecar.Id, prompt string, tainted bool) bool {
+// One call of child's went out under its own run and the lead's budget, its prompt fenced where the lead was tainted.
+func (self *botHiringTrace) requireDispatched(t testing.TB, child sidecar.HarnessAgent, model string, budgetId sidecar.Id, prompt string, tainted bool) {
+	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return slices.ContainsFunc(self.dispatches, func(call botHiringDispatch) bool {
-		return call.agentId == child.Id() && call.runId == child.Run().Id() && call.model == model && call.budgetId == budgetId &&
-			strings.Contains(call.prompt, prompt) && strings.Contains(call.prompt, sidecar.HarnessUntrustedBegin) == tainted
-	})
+	calls := []string{}
+	for _, call := range self.dispatches {
+		if call.agentId != child.Id() {
+			continue
+		}
+		if call.runId == child.Run().Id() && call.model == model && call.budgetId == budgetId &&
+			strings.Contains(call.prompt, prompt) && strings.Contains(call.prompt, sidecar.HarnessUntrustedBegin) == tainted {
+			return
+		}
+		calls = append(calls, fmt.Sprintf("model %s, its own run %t, the lead's budget %t, after %.600q", call.model,
+			call.runId == child.Run().Id(), call.budgetId == budgetId, call.prompt))
+	}
+	t.Fatalf("no call of %s carried its own run, %s, the lead's budget and %q, fenced %t: %q", child.Name(), model, prompt, tainted, calls)
 }
 
+// The direct child's call is charged once, to the lead's budget and the child's own card, on both of Dana's devices.
 func checkBotHiringCharge(t testing.TB, ctx context.Context, world *directComputeWorld, laptop, phone *directComputeCaller,
 	child sidecar.HarnessAgent, trace *botHiringTrace, budgetId sidecar.Id, billingAgentId sidecar.Id) {
 	t.Helper()
-	if !trace.dispatched(child, directFixtureModel, budgetId, "Check the studio's opening day.", false) {
-		t.Fatal("the direct child's dispatch did not carry its own identity and the lead's budget reference")
-	}
+	trace.requireDispatched(t, child, directFixtureModel, budgetId, "Check the studio's opening day.", false)
 	call := world.keptDirectCall(laptop, 1)
 	hold, ok := world.ledger.hold(call.OpKey)
 	if !ok || hold.AgentId == nil || *hold.AgentId != billingAgentId || hold.HoldNanoUsd <= 0 || hold.HoldNanoUsd > directFixtureReserve {
@@ -890,27 +980,43 @@ func checkBotHiringCharge(t testing.TB, ctx context.Context, world *directComput
 	t.Fatal("the member's durable charge did not name the direct child")
 }
 
-func checkBotHiringGraph(t testing.TB, ctx context.Context, phone *sidecar.AgentsClient, chargedChildId sidecar.Id) {
+// Dana's phone draws each of the lead's launches, from the child's own card, which her laptop signed. An edge is trusted
+// as all the child's entry is, its status too (IC-12), so a tainted child's need not be.
+func checkBotHiringGraph(t testing.TB, ctx context.Context, phone *sidecar.AgentsClient, hostId sidecar.Id, chargedChildId sidecar.Id,
+	children ...sidecar.HarnessAgent) {
 	t.Helper()
-	graph, err := phone.Graph(ctx, &sidecar.AgentsGraphArgs{Agent: botHiringLead})
-	if err != nil {
-		t.Fatalf("read the agent graph from Dana's independent device: %v", err)
-	}
-	var childNames []string
-	for _, edge := range graph.Edges {
-		if edge.Kind == sidecar.AgentsGraphEdgeLaunch && edge.From == botHiringLead && edge.Trusted {
-			childNames = append(childNames, edge.To)
+	launches := map[string]bool{}
+	awaitPassiveVaultT3(t, ctx, "the lead's launches on Dana's phone", func(ctx context.Context) (bool, error) {
+		graph, err := phone.Graph(ctx, &sidecar.AgentsGraphArgs{Agent: botHiringLead})
+		if err != nil {
+			return false, err
 		}
+		clear(launches)
+		for _, edge := range graph.Edges {
+			if edge.Kind == sidecar.AgentsGraphEdgeLaunch && edge.From == botHiringLead {
+				launches[edge.To] = edge.Trusted
+			}
+		}
+		return len(children) <= len(launches), nil
+	})
+	if len(launches) != len(children) {
+		t.Errorf("the phone's graph draws the lead's launches %v, of %d", launches, len(children))
 	}
-	slices.Sort(childNames)
-	if !slices.Equal(childNames, []string{botHiringDirect, botHiringReader, botHiringTee}) {
-		t.Fatalf("the peer graph's signed launch edges were %v", childNames)
-	}
-	card, err := phone.Card(ctx, sidecar.AgentName(botHiringDirect))
-	if err != nil || card == nil || card.Card == nil || card.Card.AgentId == (sidecar.Id{}) || card.Card.Parent != sidecar.AgentName(botHiringLead) {
-		t.Fatalf("the independent device could not verify the direct child's card: %v", err)
-	}
-	if card.Card.AgentId != chargedChildId {
-		t.Fatalf("the billed registered agent %s does not match the signed card %s", chargedChildId, card.Card.AgentId)
+	for _, child := range children {
+		trusted, drawn := launches[child.Name()]
+		if !drawn || !trusted && !child.Run().Tainted() {
+			t.Errorf("the phone's graph draws the launch of %s %t, trusted %t, its run tainted %t", child.Name(), drawn, trusted, child.Run().Tainted())
+		}
+		card, err := phone.Card(ctx, sidecar.AgentName(child.Name()))
+		if err != nil {
+			t.Fatalf("read %s's card on Dana's phone: %v", child.Name(), err)
+		}
+		if card.Card.AgentId == (sidecar.Id{}) || card.Card.Parent != sidecar.AgentName(botHiringLead) ||
+			card.Card.SidecarId != hostId || card.WriterSidecarId != hostId {
+			t.Errorf("%s's signed card names another launch: %+v, written by %s", child.Name(), card.Card, card.WriterSidecarId)
+		}
+		if child.Name() == botHiringDirect && card.Card.AgentId != chargedChildId {
+			t.Errorf("the billed agent %s is not the signed card's %s", chargedChildId, card.Card.AgentId)
+		}
 	}
 }

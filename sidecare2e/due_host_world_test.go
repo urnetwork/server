@@ -46,8 +46,9 @@ type dueHostWorldSettings struct {
 	Timeout time.Duration
 	// Each host's scripted model's window in tokens, zero for its default.
 	ContextWindow int64
-	// Whether the network keeps its agents repo, which an agent launched on
-	// another host is checked against.
+	// Whether the network keeps its agents repo and its agents sign what they
+	// record, which an agent launched on another host is checked against. The
+	// shipped default signs nothing until M6's rollout, and refuses that launch.
 	Agents bool
 	// Adjusts one host's Sidecar before it starts.
 	Configure func(host string, settings *sidecar.SidecarSettings)
@@ -141,6 +142,9 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 			sidecarSettings.Harness.SessionClaimDuration, sidecarSettings.Harness.SessionClaimMaxDuration = dueClaimTerm, dueClaimTerm
 			sidecarSettings.Harness.SessionClaimRenewAfter = dueClaimTerm / 2
 			hosts[names[name]].install(sidecarSettings)
+			if settings.Agents {
+				sidecarSettings.AgentSubkeys.SignRecordEntries = true
+			}
 			if settings.Configure != nil {
 				settings.Configure(names[name], sidecarSettings)
 			}
@@ -528,6 +532,31 @@ func (self *dueHostView) registerKey(t testing.TB) {
 	}
 }
 
+// Turn off the independent review of launched agents' answers, as their person
+// does from the shown preview. It is on unless she says otherwise, IREV's cases
+// cover it (§49.10), and its calls would take the answers scripted for the agents.
+func (self *dueHostView) skipReview(t testing.TB) {
+	t.Helper()
+	text, err := self.view.ReviewerPreview("", "", "none")
+	if err != nil {
+		t.Fatalf("preview no review on the %s: %v", self.name, err)
+	}
+	var preview sidecar.HarnessReviewerPreview
+	if err := json.Unmarshal([]byte(text), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn the review off on the %s: %v", self.name, err)
+	}
+	if text, err = self.view.Reviewers(); err != nil {
+		t.Fatalf("read the reviewers on the %s: %v", self.name, err)
+	}
+	var chosen sidecar.HarnessReviewers
+	if err := json.Unmarshal([]byte(text), &chosen); err != nil || chosen.Default.On {
+		t.Fatalf("the review stayed on: %s, %v", text, err)
+	}
+}
+
 // The person's private links between her devices. One address per device,
 // reached only by a dial that names its own caller, as the bridge's flow does.
 type dueHostLinks struct {
@@ -832,10 +861,15 @@ func (self *dueHostWorld) sample(ctx context.Context, t testing.TB, host *dueHos
 	}
 }
 
-// Launch an agent on a host this surface manages, as its person does. A host
+// Launch an agent on a host this surface manages and prompt it, as its person
+// does: the launch only makes the agent, and the prompt starts its work. A host
 // says only that it refused, so a failure adds what the host itself met.
-func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, spec map[string]any) string {
+func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) string {
 	t.Helper()
+	spec := map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": "You work for Dana."}
+	if len(tools) != 0 {
+		spec["tools"] = tools
+	}
 	encoded, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -847,7 +881,10 @@ func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHost
 			t.Fatal(invalid)
 		}
 		_, reason := host.harness.NewAgent(ctx, local)
-		t.Fatalf("launch an agent on the %s: %v; the same agent started on it answers: %v", host.name, err, reason)
+		t.Fatalf("launch %s on the %s: %v; the same agent started on it answers: %v", name, host.name, err, reason)
+	}
+	if err := self.view.Prompt(agentId, prompt); err != nil {
+		t.Fatalf("prompt %s on the %s: %v", name, host.name, err)
 	}
 	return agentId
 }

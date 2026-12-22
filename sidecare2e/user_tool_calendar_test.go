@@ -235,7 +235,8 @@ func summarizeUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 	writes := sam.services.calendar.Writes()
 	if len(writes) != 2 || !writes[0].Applied || !writes[1].Applied || writes[0].IfNoneMatch != "*" || writes[1].IfNoneMatch != "*" ||
 		writes[0].Status != 0 || writes[0].Uid != told.Events[0].Uid || writes[1].Uid != told.Events[2].Uid || len(sam.services.calendar.Notices()) != 0 {
-		t.Fatalf("the calendar took %d writes and mailed %d people", len(writes), len(sam.services.calendar.Notices()))
+		t.Fatalf("the agent was told %s and %s of the writes %s, which mailed %d people", told.Events[0].Uid, told.Events[2].Uid,
+			userTool3WritesNamed(writes), len(sam.services.calendar.Notices()))
 	}
 	held := sam.events()
 	rehearsal, dentist := held[userTool3Rehearsal], held[userTool3Dentist]
@@ -313,7 +314,7 @@ func correctUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent s
 		cards, _ := sam.card(item, asked)
 		if len(cards) != 1 || cards[0].Operation != "change" || cards[0].Occurrence != days.text(7, 9, 0) || cards[0].Start != days.text(7, 10, 30) ||
 			cards[0].Before == nil || cards[0].Before.Start != days.text(7, 9, 0) {
-			t.Fatalf("the phone showed the change of one rehearsal as %+v", cards)
+			t.Fatalf("the phone showed the change of one rehearsal as %s", userTool3CardsNamed(cards))
 		}
 	})
 	sam.requireStates(sam.told(), "updated")
@@ -329,7 +330,7 @@ func correctUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent s
 	}
 	writes := sam.services.calendar.Writes()[before:]
 	if len(writes) != 1 || !writes[0].Applied || writes[0].IfMatch != rehearsal.Revision {
-		t.Fatalf("one moved rehearsal took %d writes", len(writes))
+		t.Fatalf("one moved rehearsal, read at %s, took the writes %s", rehearsal.Revision, userTool3WritesNamed(writes))
 	}
 	reconcileUserTool3(ctx, t, sam, agent, dentist, func() error { return correct(15, 15) })
 }
@@ -357,7 +358,7 @@ func reconcileUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 	lost := sam.loseAnswer(ctx, &computetest.FakeCalendarStopMatch{Method: http.MethodPut, Uid: dentist.Uid}, meanwhile)
 	world.decideEvents(ctx, agent, parked, []int64{0}, func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
 		if cards, _ := sam.card(item, asked); len(cards) != 1 || cards[0].Before == nil || cards[0].Before.Start != days.text(1, 14, 30) {
-			t.Fatalf("the phone showed the moved cleaning as %+v", cards)
+			t.Fatalf("the phone showed the moved cleaning as %s", userTool3CardsNamed(cards))
 		}
 	})
 	lost()
@@ -518,22 +519,35 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 		t.Fatalf("%d writes waited and %d reached Google", len(turn.parked), len(sam.google()))
 	}
 
-	// Sam moves the fitting before answering, so the change the agent read for
-	// is stale. The stand-up's stands.
+	// Sam moves the fitting before answering, so what the card asks is not what
+	// the write would do now. It goes back to Sam with the fitting as it stands,
+	// and nothing is written on the first answer (DESIGN-COMPUTE §34.6).
 	if err := put(fitting, "Fitting", days.at(1, 13, 0), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call shift"}, Text: []string{"The stand-up moved, the fitting had changed."}})
-	world.decideEvents(ctx, agent, turn.parked[0], []int64{0, 1}, func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
-		cards, _ := sam.card(item, asked)
-		if item.Calendar.Label != userTool3Work || item.Calendar.Name != "Work" || len(cards) != 2 || cards[0].Occurrence != days.text(7, 9, 30) ||
-			cards[1].Occurrence != "" || cards[1].Before == nil || cards[1].Before.Start != days.text(1, 11, 0) {
-			t.Fatalf("the phone showed the work calendar's changes as %+v", cards)
+	shifted := func(fittingStart string) func(*sdk.SidecarApprovalItem, *userToolAsked) {
+		return func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
+			cards, _ := sam.card(item, asked)
+			if item.Calendar.Label != userTool3Work || item.Calendar.Name != "Work" || len(cards) != 2 || cards[0].Occurrence != days.text(7, 9, 30) ||
+				cards[0].Before == nil || cards[0].Before.Start != days.text(7, 9, 30) || cards[1].Occurrence != "" ||
+				cards[1].Before == nil || cards[1].Before.Start != fittingStart {
+				t.Fatalf("the phone showed the work calendar's changes as %s", userTool3CardsNamed(cards))
+			}
 		}
-	})
-	sam.requireStates(sam.told(), "updated", "failed:conflict")
+	}
+	shift := turn.parked[0]
+	desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call shift"}, Text: []string{"The fitting has moved since, so I asked again."}})
+	changed := world.decideEventsTo(ctx, agent, shift, []int64{0, 1}, sidecar.HarnessParkedChanged, shifted(days.text(1, 11, 0))).ended[0]
+	if changed.ChangedFrom == nil || *changed.ChangedFrom != shift.ApprovalId || changed.ApprovalId == shift.ApprovalId || changed.Row != "K-58" ||
+		!strings.Contains(desk.lastRead(), "changed what it would do since the person saw it") || len(sam.google()) != 0 {
+		t.Fatalf("a change to an event that had moved came back as %+v after %d writes, and the agent read %q", changed, len(sam.google()), desk.lastRead())
+	}
+	// Sam keeps the fitting where it is now. The stand-up's change stands.
+	desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call shift"}, Text: []string{"The stand-up moved, and the fitting stays."}})
+	world.decideEvents(ctx, agent, changed, []int64{0}, shifted(days.text(1, 13, 0)))
+	sam.requireStates(sam.told(), "updated", "declined:declined")
 	if writes := sam.google(); len(writes) != 1 || writes[0].Method != http.MethodPatch || writes[0].SendUpdates == "all" {
-		t.Fatalf("Google took %d writes for one stand-up", len(writes))
+		t.Fatalf("Google took the writes %s for one stand-up", userTool3WritesNamed(writes))
 	}
 
 	// What Lunch already is needs no event, and the tasting beside it is Sam's
@@ -542,13 +556,13 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call more"}, Text: []string{"The tasting is on your calendar."}})
 	world.decideEvents(ctx, agent, turn.parked[1], []int64{0}, func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
 		if cards, _ := sam.card(item, asked); len(cards) != 2 || cards[0].Title != "Tasting" || cards[1].Title != "Open class" {
-			t.Fatalf("the phone showed the work calendar's new events as %+v", cards)
+			t.Fatalf("the phone showed the work calendar's new events as %s", userTool3CardsNamed(cards))
 		}
 	})
 	lost()
 	sam.requireStates(sam.told(), "exists", "added", "declined:declined")
 	if writes := sam.google(); len(writes) != 2 || writes[1].Method != http.MethodPost || len(services.calendar.Notices()) != 0 {
-		t.Fatalf("Google took %d writes for a stand-up and a tasting", len(writes))
+		t.Fatalf("Google took the writes %s for a stand-up and a tasting, and mailed %d people", userTool3WritesNamed(writes), len(services.calendar.Notices()))
 	}
 
 	const look = "Read my work week back."
@@ -601,11 +615,30 @@ func allowUserTool3SignInMail(ctx context.Context, t testing.TB, sam *userTool3,
 	}
 }
 
+// Writes as a failure names them: what each asked, on which event, and what came of it.
+func userTool3WritesNamed(writes []*computetest.FakeCalendarWrite) string {
+	named := []string{}
+	for _, write := range writes {
+		named = append(named, fmt.Sprintf("{%s %s if-match %q if-none-match %q answered %d applied %v}",
+			write.Method, write.Uid, write.IfMatch, write.IfNoneMatch, write.Status, write.Applied))
+	}
+	return strings.Join(named, " ")
+}
+
 // The writes Google took from sidecar and applied, in order.
 func (self *userTool3) google() []*computetest.FakeCalendarWrite {
 	return slices.DeleteFunc(self.services.calendar.Writes(), func(write *computetest.FakeCalendarWrite) bool {
 		return write.Protocol != computetest.FakeCalendarGoogle || !write.Applied
 	})
+}
+
+// The cards the phone showed, as a failure prints them.
+func userTool3CardsNamed(cards []*sdk.SidecarCalendarApprovalCard) string {
+	encoded, err := json.Marshal(cards)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
 }
 
 // A run's signed session as Sam's phone reads it, once it holds last.

@@ -42,6 +42,8 @@ const (
 	tmpl16Confused = "local-gemma-off"
 	tmpl16Line     = "Run `make lint` before you finish"
 	tmpl16Fixture  = "tmpl-16-stand-ins"
+	// The Harness the bench ran. A source build has no version of its own to name.
+	tmpl16Harness = "bench-1"
 	// What each scripted call takes, on the bench's own clock.
 	tmpl16CallMs = 1000
 	tmpl16Rounds = 3
@@ -266,7 +268,7 @@ func (self *tmpl16Runner) measure(t testing.TB, ctx context.Context, row sidecar
 // The exact setup the bench measured model in.
 func tmpl16Cell(row sidecar.ProgramTemplateRow, model string) sidecar.ProgramTemplateCell {
 	return sidecar.ProgramTemplateCell{Template: row.Id, Manifest: row.Sha256, Model: model, ModelVersion: "1", Strength: string(harnessbench.StrengthWeak),
-		HarnessVersion: sidecar.Version, Serving: "local"}
+		HarnessVersion: tmpl16Harness, Serving: "local"}
 }
 
 // The local engine of these cases, with one model of each of three makers, each measured for strength where one is given.
@@ -579,8 +581,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if !slices.Equal(versions, []string{"1.1"}) {
 			t.Fatalf("the gallery shows Guardrails %v", versions)
 		}
-		world.expireDue(ctx, t, tmpl17Trigger)
-		world.host.awaitRuns(ctx, t, "acme/api", 1)
+		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
+		world.awaitRuns(ctx, t, "acme/api", 1)
 		if runs, ran := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 || !slices.Equal(ran, []string{before}) || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {
 			t.Fatalf("Monday's run of Guardrails 1.0 ran golangci-lint %v in %+v", ran, runs)
 		}
@@ -607,9 +609,13 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatal("the terminal's dry run is of another update than the app's preview")
 		}
 		text := world.laptop.run(t, ctx, "program", "update", "guardrails", "--repo=acme/api", "--dry-run")
-		for _, line := range []string{"Update from 1.0", "+     - " + tmpl17Rule, `+       "version": "` + after + `"`} {
-			if !strings.Contains(text, line) {
-				t.Fatalf("the terminal's dry run lacks %q:\n%s", line, text)
+		shown := []string{"Update from 1.0", "+     - " + tmpl17Rule, `+   "golangci-lint": "` + after + `"`, `+     "version": "` + after + `"`}
+		for _, change := range preview.Changes {
+			shown = append(shown, change.Action+"  "+change.Path+"\n"+strings.Join(change.DiffLines(), "\n")+"\n")
+		}
+		for _, part := range shown {
+			if !strings.Contains(text, part) {
+				t.Fatalf("the terminal's dry run lacks %q:\n%s", part, text)
 			}
 		}
 		if waiting := world.waiting(ctx, t); len(waiting) != 0 || world.version(ctx, t, api.Program).EntryId != installed.EntryId || len(world.host.delivered("acme/api")) != 1 {
@@ -644,12 +650,11 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if _, err := world.room.device.Follower().Client().WaitFor(ctx, world.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
-		reported := world.watchRoom(t)
-		world.expireDue(ctx, t, tmpl17Trigger)
-		reported(ctx, t)
+		world.expireDue(ctx, t, api.Schedule, tmpl17Trigger)
+		world.awaitRefused(ctx, t, api.Schedule)
 		world.awaitSchedule(ctx, t, api.Program, "the schedule still to wait past its due time", held)
-		if runs, _ := world.host.ran("acme/api", ""); len(runs) != 1 || len(world.host.delivered("acme/api")) != 1 {
-			t.Fatalf("a run started before the update's approval: %+v", runs)
+		if versions := world.host.scheduled("acme/api", "golangci-lint"); !slices.Equal(versions, []string{before}) || len(world.host.delivered("acme/api")) != 1 {
+			t.Fatalf("a run started before the update's approval: golangci-lint ran at %v", versions)
 		}
 
 		// approved, the first run moves the checks in a pull request of their own, with no fix
@@ -669,11 +674,12 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if moved.Program.Template.Version != "1.1" || world.page(t, api.Program).TemplateUpdate != nil || len(world.waiting(ctx, t)) != 0 {
 			t.Fatalf("the updated program is at %s, or something still waits", moved.Program.Template.Version)
 		}
-		if runs, _ := world.host.ran("acme/api", ""); len(runs) != 1 {
-			t.Fatalf("the run that waited started beside the update's own: %+v", runs)
+		// the Monday that waited may start now, and then only as 1.1
+		if versions := world.host.scheduled("acme/api", "golangci-lint"); versions[0] != before || slices.Contains(versions[1:], before) || len(world.host.delivered("acme/api")) != 2 {
+			t.Fatalf("after the update golangci-lint ran at %v, over %d deliveries", versions, len(world.host.delivered("acme/api")))
 		}
-		if runs, _ := world.host.ran("acme/web", ""); len(runs) != 0 || len(world.host.delivered("acme/web")) != 1 {
-			t.Fatal("the copy she changed ran under the approval of the one she installed")
+		if versions := world.host.scheduled("acme/web", "golangci-lint"); len(versions) != 0 || len(world.host.delivered("acme/web")) != 1 {
+			t.Fatalf("the copy she changed ran under the approval of the one she installed: golangci-lint at %v", versions)
 		}
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
@@ -703,6 +709,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if answer, err := world.laptop.app.Programs().Install(tmplRequest(t, request)); err == nil {
 			t.Fatalf("Guardrails was installed with no enclave: %s", answer)
 		}
+		world.pushed(ctx, t)
 		if programs := tmplPrograms(ctx, t, world.laptop.core); len(programs) != 0 || len(world.waiting(ctx, t)) != 0 || len(world.host.delivered("acme/shop")) != 0 {
 			t.Fatalf("Sam's refused install left %d programs", len(programs))
 		}
@@ -737,7 +744,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		}
 		monday, _ := trigger.Next(world.calendar.Now())
 		world.roomOffUntil(ctx, t, monday.Add(2*time.Hour))
-		world.host.awaitRuns(ctx, t, "acme/api", 1)
+		world.awaitRuns(ctx, t, "acme/api", 1)
 		world.awaitSchedule(ctx, t, installed.Program, "Monday's run after build1's return", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted
 		})

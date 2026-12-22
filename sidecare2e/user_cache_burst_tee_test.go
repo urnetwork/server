@@ -37,6 +37,12 @@ func userCache9System(t testing.TB, request *userCache7Request) string {
 // Schedules the program daily at due from the laptop's app; Dana approves it on her phone.
 func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, dana *userTeePerson, due time.Time) {
 	t.Helper()
+	self.schedule(ctx, t, dana, "daily "+due.Format("15:04"))
+}
+
+// Schedules the program by trigger, in UTC, from the laptop's app; Dana approves it on her phone.
+func (self *userCache9Program) schedule(ctx context.Context, t testing.TB, dana *userTeePerson, trigger string) {
+	t.Helper()
 	gate, err := dana.world.InstallApprovalGate(ctx, dana.device)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +56,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	}
 	t.Cleanup(remove)
 	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{
-		Trigger: "daily " + due.Format("15:04"), Zone: "UTC", Runner: dana.running.Identity().SidecarId.String(), RunnerName: "Dana's laptop",
+		Trigger: trigger, Zone: "UTC", Runner: dana.running.Identity().SidecarId.String(), RunnerName: "Dana's laptop",
 		Tools: []string{"read", "ls"}, RunBudgetNanoUsd: 1_000_000_000, MonthBudgetNanoUsd: 10_000_000_000,
 	})
 	if err != nil {
@@ -58,7 +64,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	}
 	text, err := self.app.Programs().ReviewSchedule(self.id.String(), string(draft))
 	if err != nil {
-		t.Fatalf("review the daily schedule: %v", err)
+		t.Fatalf("review the schedule %s: %v", trigger, err)
 	}
 	review := &sidecar.ProgramPageScheduleReview{}
 	if err := json.Unmarshal([]byte(text), review); err != nil || review.ReviewId == "" {
@@ -67,7 +73,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	file := func(want string) *sidecar.ProgramPageScheduleFiled {
 		text, err := self.app.Programs().Schedule(review.ReviewId)
 		if err != nil {
-			t.Fatalf("file the daily schedule: %v", err)
+			t.Fatalf("file the schedule %s: %v", trigger, err)
 		}
 		filed := &sidecar.ProgramPageScheduleFiled{}
 		if err := json.Unmarshal([]byte(text), filed); err != nil || filed.State != want {
@@ -142,7 +148,14 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 func TestE2eUserCache9(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-9")
-	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true}, func(ctx context.Context, world *userCacheTeeWorld) {
+	args := &userTeeWorldArgs{
+		Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true,
+		// a laptop that is awake renews its claim on a run every 30 seconds, and the clock passes 20 minutes in one step
+		Harness: func(settings *sidecar.HarnessSettings) {
+			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = time.Hour, time.Hour
+		},
+	}
+	runUserCacheTeeCase(t, args, func(ctx context.Context, world *userCacheTeeWorld) {
 		t := world.t
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
@@ -175,7 +188,7 @@ func TestE2eUserCache9(t *testing.T) {
 			if run == userCache9Parent {
 				world.answerReview()
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
-					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, userTeeModel, userCache9Brief)},
+					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q,"tools":["read","ls"]}`, userTeeModel, userCache9Brief)},
 				}})
 				// the child and the run that waits for it call at once, and only the run's request holds its launch
 				world.answer(&computetest.FakeTeeTurn{Match: "launch-1", ToolCalls: []*computetest.FakeTeeToolCall{

@@ -97,6 +97,7 @@ type userBot1Host struct {
 	fd   int
 }
 
+// A canary file outside every workspace, and the watch on it.
 func newUserBot1Host(t testing.TB) *userBot1Host {
 	t.Helper()
 	directory := t.TempDir()
@@ -160,6 +161,7 @@ type userBot1NoProcess struct {
 	faults int64
 }
 
+// Takes the guard.
 func holdUserBot1NoProcess(t testing.TB) *userBot1NoProcess {
 	t.Helper()
 	alive, faults := userBot1Children(t)

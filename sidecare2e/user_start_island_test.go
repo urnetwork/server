@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -171,27 +172,27 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 		closing.Screens().Showed("phone", "state with no network", phone.app.GetState())
 		closing.Screens().Says("phone", "state with no network", string(sidecar.SidecarStateOffline))
 		if state := phone.app.GetState(); state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateUnenrolled) {
-			t.Fatalf("with no network the app says %q", state)
+			t.Errorf("with no network the app says %q", state)
 		}
 		world.Ingress.SetOffline(userVariantPhone, false)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 		kept(t)
 		requireUserEnrollmentCount(ctx, t, networkId, want)
 		if minted := len(world.Ingress.Calls(userVariantPhone, "api", "/network/auth-client")); minted != opened {
-			t.Fatal("the reopened app asked for another client")
+			t.Error("the reopened app asked for another client")
 		}
 		requireUserStart1Push(ctx, t, binding.ClientId, pushToken)
 
 		// The server never had a say in the genesis: it was asked for none, and holds no log, content or key. That is
 		// also Community's answer to an api that serves another genesis than the network's.
 		if calls := world.Ingress.Calls(userVariantPhone, "api", "/network/config"); len(calls) != 0 {
-			t.Fatalf("the island's phone asked api for its config: %+v", calls)
+			t.Errorf("the island's phone asked api for its config: %+v", calls)
 		}
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Fatalf("the island's content left the phone: %+v", calls)
+			t.Errorf("the island's content left the phone: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api holds a log to %d", tip)
+			t.Errorf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
 
@@ -217,7 +218,8 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 			deviceNames: map[sidecar.Id]string{original.SidecarId: "phone"},
 			files: []*caseRepoFile{{repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt",
 				versions: []*caseFileWrite{{"phone", len(note)}}}},
-			statements: []string{"recovery_bind by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone", "repo_create by phone"},
+			statements: []string{"recovery_bind by phone", "key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
+				"repo_create(vault) by phone", "repo_create by phone"},
 		})
 		closing.finish(ctx, t)
 
@@ -364,6 +366,7 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 			if err != nil {
 				t.Fatal(err)
 			}
+			awaitUserStart1Approval(ctx, t, app, approvalId)
 			userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
 				app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
 			})
@@ -377,6 +380,28 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 			t.Fatalf("make Dana's address: %v", ctx.Err())
 		}
 	}
+}
+
+// Waits until the app lists the request, which is when a person can say yes to it.
+func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar, approvalId string) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "the app's request for the address", func() (bool, error) {
+		items := app.GetApprovals().GetPending()
+		if items == nil {
+			return false, errors.New("the app shows no approvals list")
+		}
+		for i := range items.Len() {
+			if item := items.Get(i); item.ApprovalId != nil && item.ApprovalId.String() == approvalId {
+				return true, nil
+			}
+		}
+		// the app leaves out requests it cannot read, so say why there is none
+		approver, err := app.Core().ApprovalApprover()
+		if err == nil {
+			_, err = approver.ForHost(sidecar.ApprovalHostAppLocal).Pending(ctx)
+		}
+		return false, err
+	})
 }
 
 // The id of the approval an act of the app waits for.

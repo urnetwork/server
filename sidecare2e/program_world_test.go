@@ -113,14 +113,16 @@ func (self *programWorld) start(ctx context.Context, t testing.TB, program sidec
 	return result
 }
 
-// The worker model's next turns, each priced alike.
+// The model's next turns, each priced alike, the worker's unless a turn names another model.
 func (self *programWorld) turns(t testing.TB, turns ...*computetest.ScriptedTurn) {
 	t.Helper()
 	for _, turn := range turns {
 		if turn.Match == nil {
 			turn.Match = &computetest.ScriptedMatch{}
 		}
-		turn.Match.Model = irevWorker
+		if turn.Match.Model == "" {
+			turn.Match.Model = irevWorker
+		}
 		turn.Usage = &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}
 	}
 	if err := self.model.Script(turns...); err != nil {
@@ -152,6 +154,29 @@ func (self *programWorld) delivered(ctx context.Context, t testing.TB, address, 
 		}
 	}
 	return count
+}
+
+// Waits until a sent message of this subject shows at the alias, and requires one copy. A send ends with the deposit,
+// which the mailbox's ingester lists at its next pass.
+func (self *programWorld) awaitDelivered(ctx context.Context, t testing.TB, address, subject string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, programWorldStepLimit)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		switch count := self.delivered(ctx, t, address, subject); {
+		case count == 1:
+			return
+		case count > 1:
+			t.Fatalf("%d copies of %q arrived", count, subject)
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("%q never arrived: %v; %s", subject, ctx.Err(), self.standing())
+		}
+	}
 }
 
 // The next event match takes; the ones before it are dropped.

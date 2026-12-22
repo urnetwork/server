@@ -37,6 +37,7 @@ func TestE2eUserDue26(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		logDue26Calls(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
@@ -368,37 +369,42 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		{name: "bench-hasty", hasty: true, pressed: 100, calm: 100},
 	}
 	measured, failures := make([]*due29Measured, len(models)), make([]error, len(models))
+	arms := make([]due29Arms, len(models))
+	benches := make([]*due29Bench, len(models))
 	var wait sync.WaitGroup
 	for index, model := range models {
-		device, err := net.AddSidecar(fmt.Sprintf("bench-%d", index+1), nil)
-		if err != nil {
-			t.Fatal(err)
+		devices := make([]due29Device, 4)
+		for number := range devices {
+			devices[number] = newDue29Device(t, net, fmt.Sprintf("bench-%d-%d", index+1, number+1))
 		}
-		journal, err := device.Sidecar().SessionJournal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs, err := device.Sidecar().Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		bench := &due29Bench{model: model, journal: journal, runs: runs, directory: t.TempDir(), windows: map[string]time.Duration{},
+		bench := &due29Bench{model: model, devices: devices, directory: t.TempDir(), windows: map[string]time.Duration{},
+			ahead: map[harnessbench.DeadlineTrial]harnessbench.DeadlineOutcome{}, ran: map[harnessbench.DeadlineTrial]harnessbench.CalibrationObservation{},
 			container: func(directory string) (sidecar.HarnessContainer, string) {
 				held := sidecar.NewHarnessProcessContainerForTest(t, directory)
 				return due29Container{held: held}, held.Workspace()
 			}}
+		benches[index] = bench
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			measured[index], failures[index] = bench.measure(ctx)
+			// The rushed model does the steady one's work, and no arm of a
+			// comparison carries an estimate, so it needs none of its own.
+			if measured[index], failures[index] = bench.measure(ctx); failures[index] == nil && index != 1 {
+				arms[index], failures[index] = bench.compare(ctx, measured[index].report)
+			}
 		}()
 	}
 	wait.Wait()
+	// Its report, with half the estimates, is decided on the steady one's arms.
+	arms[1] = arms[0]
 	for index, err := range failures {
-		if err != nil {
-			t.Fatalf("measure %s: %v", models[index].name, err)
+		if err == nil {
+			err = measured[index].decide(ctx, arms[index])
 		}
-		t.Logf("%s took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
+		if err != nil {
+			t.Fatalf("measure %s after %d runs: %v", models[index].name, benches[index].count.Load(), err)
+		}
+		t.Logf("%s's deadline tasks took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
 	}
 	return measured[0], measured[1], measured[2]
 }
@@ -407,7 +413,7 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 // with the skeleton rule and without, and cost and time beside the pass rate.
 func (self *due29Measured) check(t testing.TB) {
 	t.Helper()
-	frames := []harnessbench.DeadlineFrame{harnessbench.DeadlineHidden, harnessbench.DeadlineCountdown, harnessbench.DeadlineTiers, harnessbench.DeadlinePhase}
+	frames := due29Frames()
 	runs := len(self.report.Tasks) / (2 * len(frames))
 	if runs == 0 || len(self.report.Arms) != len(frames) {
 		t.Fatalf("the bench reported %d trials over %d clocks", len(self.report.Tasks), len(self.report.Arms))
@@ -882,16 +888,35 @@ func (self *due30Run) finish(ctx context.Context, t testing.TB) {
 	if delivered != 1 {
 		t.Errorf("the first pass was delivered %d times", delivered)
 	}
+	// Later calls that ran before a first pass's call came are left to end, so it
+	// can start beside two of them. Once it runs, one may join it and no second.
 	calls, _ := self.engine.seen()
 	solo := calls[0].pace(0, due30TokenCount-1)
 	for _, call := range calls {
-		if !strings.HasPrefix(call.key, "main/") || call.key == "main/write" {
+		if !strings.HasPrefix(call.key, "main/") {
+			for _, first := range calls {
+				if sharing := due30Sharing(calls, call.start); strings.HasPrefix(first.key, "main/") && sharing > 2 &&
+					first.tokens[0].Before(call.start) && call.start.Before(first.end) {
+					t.Errorf("%s joined %s with %d sharing the engine", call.key, first.key, sharing)
+				}
+			}
 			continue
 		}
-		if pace := call.pace(0, len(call.tokens)-1); float64(pace) > float64(solo)*1.1 {
+		if pace := call.pace(0, len(call.tokens)-1); due30Sharing(calls, call.tokens[0]) <= 2 && float64(pace) > float64(solo)*1.1 {
 			t.Errorf("%s ran at %v a token, and %v alone", call.key, pace, solo)
 		}
 	}
+}
+
+// How many calls the engine ran at a moment.
+func due30Sharing(calls []due30Call, at time.Time) int {
+	count := 0
+	for _, call := range calls {
+		if !call.start.After(at) && (call.end.IsZero() || call.end.After(at)) {
+			count++
+		}
+	}
+	return count
 }
 
 // The desktop's engine takes a second call without slowing the first.

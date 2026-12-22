@@ -27,6 +27,7 @@ type userBot4VariantApp struct {
 	view      *sdk.SidecarHarness
 }
 
+// The app's own sidecar.
 func (self *userBot4VariantApp) id() sidecar.Id {
 	return self.phone.app.Core().Identity().SidecarId
 }
@@ -58,7 +59,31 @@ func (self *userBot4VariantApp) prompt(ctx context.Context, t testing.TB, agent 
 		}
 		userBot4Idle(ctx, t, agent)
 	}
-	userBot4Flush(ctx, t, self.record)
+	userBot4PublishHistory(ctx, t, self.phone.app.Core(), self.record)
+}
+
+// Publishes the device's records and waits until the app holds no history back. On Dana's own store a run's bodies stay
+// on the device until its first look at the store's size, a moment after it starts (DESIGN-COMPUTE §24.10, D-CTXH-13).
+func userBot4PublishHistory(ctx context.Context, t testing.TB, core *sidecar.Sidecar, record *sidecar.SidecarRecord) {
+	t.Helper()
+	storage, err := core.SessionStorage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var caps *sidecar.SessionCapState
+	defer func() {
+		if t.Failed() {
+			t.Logf("the history's caps were %+v", caps)
+		}
+	}()
+	awaitPassiveVaultT3(t, ctx, "the run's history to leave its device", func(ctx context.Context) (bool, error) {
+		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{})
+		if err != nil {
+			return false, err
+		}
+		caps = sizes.Caps
+		return caps != nil && !caps.Capped() && caps.HeldBodyCount == 0, record.Flush(ctx)
+	})
 }
 
 // Takes up spec's run in the app, and answers the new run's agent.
@@ -77,6 +102,7 @@ func (self *userBot4VariantApp) take(t testing.TB, spec *sidecar.SessionContinue
 	return nil
 }
 
+// BOT-4 without a hosted store.
 type userBot4VariantJourney struct {
 	world   *userVariantWorld
 	run     *userVariantRun
@@ -124,6 +150,7 @@ func (self *userBot4VariantJourney) check(ctx context.Context, t testing.TB, at 
 	return again, after
 }
 
+// BOT-4 on store, with the history on Dana's NAS, and on island, where one device holds it all.
 func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -204,9 +231,11 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		continued.Close()
 		continuedView, calls := journey.check(ctx, t, 1, desk, phone, continuedRunId, 2)
 		userBot4Parent(t, continuedView, sourceRunId, tipId)
-		userBot4Compaction(t, continuedView, bot4ManualSummary)
+		userBot4Compaction(t, continuedView, false, bot4ManualSummary)
 		userBot4CallContains(t, calls[0], []string{first, bot4SecondAnswer, bot4ContinuePrompt}, nil)
-		userBot4CallContains(t, calls[len(calls)-1], []string{bot4ManualSummary, bot4ManualPrompt}, []string{first, bot4ContinuePrompt})
+		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
+		userBot4CallContains(t, calls[len(calls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
+			[]string{firstAnswer, bot4SecondAnswer, bot4ContinueReply})
 
 		fork := desk.take(t, &sidecar.SessionContinueSpec{RunId: sourceRunId, Act: sidecar.SessionContinueActFork, At: earlierId.String(), Model: desk.modelName})
 		defer fork.Close()
@@ -217,12 +246,7 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		userBot4Parent(t, forkView, sourceRunId, earlierId)
 		userBot4CallContains(t, forkCalls[0], []string{firstAnswer, bot4ForkPrompt}, []string{bot4SecondPrompt, bot4SecondAnswer})
 
-		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
-			return phone.view.SearchRunsForMember(world.NetworkId().String(), memberId.String(), userBot4Json(t, map[string]string{"query": bot4SecondAnswer}))
-		})
-		if found.Incomplete != nil || len(found.Runs) != 1 || found.Runs[0].RunId != sourceRunId {
-			t.Fatalf("the phone's search did not find the one conversation: %+v", found)
-		}
+		userBot4Search(ctx, t, phone.view, phone.record, world.NetworkId(), memberId, journey.vaultId, sourceRunId, bot4SecondAnswer)
 		if phoneModel.Remaining() != 0 || deskModel != nil && deskModel.Remaining() != 0 {
 			t.Fatal("a turn was not taken by its model")
 		}

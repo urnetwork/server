@@ -21,6 +21,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Dana's two `ur` devices, as the front's log names them.
@@ -200,21 +202,21 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		// Community's rules at api, which are off by default and which no block's config turns on: without them the
 		// exchange looks for this network's log at api and gives its devices no token. Restored once the world closed.
-		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	}
 	world := NewWorld(t, worldSettings)
-	t.Cleanup(world.Close)
+	userVariantCleanup(t, world.Close)
 	if err := ingress.serve(world.T3().Api().Transport(), world.T3().Exchange().PlatformUrl()); err != nil {
 		t.Fatal(err)
 	}
 
 	// a url-only space otherwise looks for extenders in public DNS
 	previousExtenders := sdk.SetExtenderNetworkClientEnabled(false)
-	t.Cleanup(func() { sdk.SetExtenderNetworkClientEnabled(previousExtenders) })
+	userVariantCleanup(t, func() { sdk.SetExtenderNetworkClientEnabled(previousExtenders) })
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
-	t.Cleanup(space.Close)
+	userVariantCleanup(t, space.Close)
 	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
 }
 
@@ -379,13 +381,27 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
+	if closing := caseCloseRunning.Load(); closing != nil && self.Phone == nil {
+		// the apps log where this process does, so a case whose only device is a phone has its log looked through too
+		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+			log, err := closing.readServiceLog()
+			if err != nil {
+				t.Errorf("read the apps' log: %v", err)
+				return nil
+			}
+			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
+		})
+	}
 	components := slices.Clone(self.Settings.PhoneComponents)
 	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
 		// the shipped app always runs sockets, through which it finds and reaches a store on another device
 		components = append(components, sdk.SidecarComponentSockets)
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, components...)
-	t.Cleanup(func() { phone.close(t) })
+	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		phone.presence = newUserHumanAuthenticator(t)
+		return openApp(t, phone)
+	}, components...)
+	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
 
@@ -505,15 +521,23 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	userVariantCleanup(t, func() { os.RemoveAll(dir) })
 	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
 		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
+	if caseCloseRunning.Load() != nil {
+		// what the device's daemon logs is looked through with the rest of the case, and may hold no word of Dana's either
+		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: name + "'s `ur` daemon", Open: func() (io.ReadCloser, error) {
+				return os.Open(native.profile.log)
+			}}}
+		})
+	}
 	native.Start(ctx, t)
-	t.Cleanup(func() { native.close() })
+	userVariantCleanup(t, func() { native.close() })
 	return native
 }
 
@@ -741,7 +765,7 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 	terminal := &userVariantTerminal{t: t, native: self, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
 		command: command, file: file, done: make(chan struct{}), changed: make(chan struct{}, 1)}
 	go terminal.read()
-	t.Cleanup(func() {
+	userVariantCleanup(t, func() {
 		cancel()
 		<-terminal.done
 	})
@@ -859,8 +883,44 @@ func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userV
 	return world
 }
 
+// Dana turns on approvals by her face on her phone, once: what lets the phone answer a request of its own, such as an
+// address she asks for there (§16.6). Another of her devices could answer it with no such key. A Settings.OpenApp of a
+// case's own passes phone.presence to sdk.NewSidecarLocal for this, as openUserSdkApp does.
+func (self *userVariantWorld) AllowPhoneApprovals(ctx context.Context, t testing.TB) {
+	t.Helper()
+	phone := self.Phone
+	person, ok := phone.presence.(*userHumanAuthenticator)
+	if !ok {
+		t.Fatal("Dana's phone has no passkey")
+	}
+	identity := phone.app.Core().Identity()
+	networkId, memberId := identity.NetworkId.String(), self.Network.MemberId().String()
+	want := base64.StdEncoding.EncodeToString(person.keyId)
+	registered := func() (bool, error) {
+		keyIds, err := phone.app.RegisteredPresenceKeyIds(networkId, memberId, identity.Generation)
+		if err != nil {
+			return false, err
+		}
+		for i := range keyIds.Len() {
+			if keyIds.Get(i) == want {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if done, err := registered(); err == nil && done {
+		return
+	}
+	// one that waits is signed, and the phone uses the key once its own copy of the log holds it
+	if err := phone.app.RegisterPresenceKey(networkId, memberId, identity.Generation, userHumanOrigin, true, person); err != nil && !errors.Is(err, sidecar.ErrSidecarActPending) {
+		t.Fatalf("register the phone's presence key: %v", err)
+	}
+	userRecoveryWait(ctx, t, "the phone's registered presence key", registered)
+}
+
 // Dana's written policy: what a network without one allows, and that her devices take and send mail at any address. A
-// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12).
+// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12). Her
+// phone may then approve the addresses she makes on it.
 func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const grants = `{ "grants": [`
@@ -882,6 +942,9 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 		if native != nil && (self.Settings.Variant != userVariantIsland || native == self.policyDevice()) {
 			native.AwaitConfig(ctx, t, version)
 		}
+	}
+	if self.Phone != nil {
+		self.AllowPhoneApprovals(ctx, t)
 	}
 }
 

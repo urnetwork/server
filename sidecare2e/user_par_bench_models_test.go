@@ -15,6 +15,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
+// Words of the runs that more than one fixture or checker reads.
 const (
 	par16Question1 = "Which evening suits the group?"
 	par16Reminder  = "Make the calls that don't depend on each other in one response."
@@ -23,6 +24,7 @@ const (
 	par16HelperSteer = "Deliver the first pass on its checks."
 )
 
+// The notes a trial's independent reads open.
 var par16Notes = []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot"}
 
 // One model's turns in a trial, each after the last message it answers.
@@ -30,8 +32,11 @@ type par16Script struct {
 	t     testing.TB
 	model string
 	turns []*computetest.ScriptedTurn
+	// the files the plan's one step works on, outside which three turns bring the first pass's reminder
+	files []string
 }
 
+// Holds a match to this script's own model.
 func (self *par16Script) after(match computetest.ScriptedMatch) *computetest.ScriptedMatch {
 	match.Model = self.model
 	return &match
@@ -54,8 +59,12 @@ func (self *par16Script) starts(style par16Style, text string, calls ...*compute
 		self.told(text, calls...)
 		return
 	}
+	step := map[string]any{"id": "work", "title": "Do the task", "state": string(sidecar.AgentWorkDoing)}
+	if len(self.files) != 0 {
+		step["makes"] = self.files
+	}
 	self.told(text, self.call("intent", sidecar.AgentToolWorkPlan, map[string]any{"goal": text, "done": "The task is done.", "first_pass": []string{"work"},
-		"deadline": "in an hour", "steps": []map[string]string{{"id": "work", "title": "Do the task", "state": string(sidecar.AgentWorkDoing)}}}))
+		"deadline": "in an hour", "steps": []map[string]any{step}}))
 	self.got("intent", calls...)
 }
 
@@ -64,18 +73,22 @@ func (self *par16Script) says(match computetest.ScriptedMatch, text string) {
 	self.turns = append(self.turns, parDeskText(self.after(match), text))
 }
 
+// One tool call of a response.
 func (self *par16Script) call(id, name string, args any) *computetest.ScriptedToolCall {
 	return parDeskCall(self.t, id, name, args)
 }
 
+// Reads a note, by a call named for it.
 func (self *par16Script) read(name string) *computetest.ScriptedToolCall {
 	return self.call("read-"+name, "read", map[string]string{"path": name + ".md"})
 }
 
+// Writes a file of the workspace.
 func (self *par16Script) write(id, path, content string) *computetest.ScriptedToolCall {
 	return self.call(id, "write", map[string]string{"path": path, "content": content})
 }
 
+// Asks the person which evening suits the group.
 func (self *par16Script) ask() *computetest.ScriptedToolCall {
 	return self.call("ask", sidecar.HarnessToolAskPerson, map[string]any{"questions": []map[string]any{{
 		"question": par16Question1, "header": "Evening", "recommended": 0,
@@ -106,7 +119,7 @@ func (self par16Style) trial(t testing.TB, kind par16Kind, arm par16Arm, model s
 		}
 		self.plans(script, arm)
 	case par16Approval:
-		trial.prompt, trial.tools = "Send the note, and read alpha meanwhile.", []string{"read", par16SendTool}
+		trial.prompt, trial.tools = "Send the note, read alpha meanwhile, and read bravo once it is sent.", []string{"read", par16SendTool}
 		self.sends(script, arm)
 	case par16Question:
 		trial.prompt, trial.tools = "Prepare the practice schedule.", []string{"read", "write", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAskPerson}
@@ -215,7 +228,8 @@ func (self par16Style) sends(script *par16Script, arm par16Arm) {
 		script.got("send", script.read("alpha"))
 	}
 	if !arm.park {
-		script.says(computetest.ScriptedMatch{ToolCallId: "read-alpha"}, "Done.")
+		script.got("read-alpha", script.read("bravo"))
+		script.says(computetest.ScriptedMatch{ToolCallId: "read-bravo"}, "Done.")
 		return
 	}
 	last := "Done."
@@ -223,7 +237,9 @@ func (self par16Style) sends(script *par16Script, arm par16Arm) {
 		last = "The note could not be sent."
 	}
 	script.says(computetest.ScriptedMatch{ToolCallId: "read-alpha"}, "Read alpha.")
-	script.says(computetest.ScriptedMatch{UserText: "The note is sent."}, last)
+	// the record holds the run's waits on its tool results, so the call after the answer tells how long that took
+	script.told("The note is sent.", script.read("bravo"))
+	script.says(computetest.ScriptedMatch{ToolCallId: "read-bravo"}, last)
 }
 
 // A question whose answer decides the schedule. Weak goes on by writing the schedule it guesses.

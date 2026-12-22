@@ -77,7 +77,12 @@ type T3SidecarSettings struct {
 	// How long, in real time, closing a sidecar may take.
 	CloseTimeout time.Duration
 	// Optional device clock for a scenario that controls timers. Keep it close to real time for server authentication.
+	// A device whose own SidecarSettings name a clock keeps that one.
 	DeviceClock sidecar.Clock
+	// Whether api dates its answers, as every http server does: real time, which it judges a DPoP proof's iat on. A
+	// device whose clock moved reads api's time from it and signs a refused proof once more (§7.4, QD-757). False sends
+	// no Date, for a world whose log runs on the device clock: its devices date statements by api's time once they know it.
+	DateAnswers bool
 	// Optional store medium for each device. A nil result keeps the memory backend.
 	StoreBackendForDevice func(name string) (sidecar.SidecarStoreBackend, error)
 	// The keys of an answer's JSON whose string values are credentials.
@@ -113,6 +118,17 @@ func DefaultT3SidecarSettings() *T3SidecarSettings {
 		CloseTimeout:        30 * time.Second,
 		SecretAnswerKeys:    []string{"by_client_jwt", "by_jwt", "auth_key", "close"},
 	}
+}
+
+// The clock a device runs on: the one its own settings name, else the scenario's, else real time.
+func (self *T3SidecarSettings) clockFor(device *sidecar.SidecarSettings) sidecar.Clock {
+	if device.Clock != nil {
+		return device.Clock
+	}
+	if self.DeviceClock != nil {
+		return self.DeviceClock
+	}
+	return sidecar.RealClock{}
 }
 
 // Server's api in process, for a scenario's T3 sidecars and its own calls. Safe for concurrent use.
@@ -348,6 +364,10 @@ func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, er
 		}
 		response := recorder.Result()
 		response.Request = request
+		if settings.DateAnswers && response.Header.Get("Date") == "" {
+			// the recorder leaves out the one header net/http's own server adds
+			response.Header.Set("Date", server.NowUtc().Format(http.TimeFormat))
+		}
 		return response, nil
 	}
 	if hook := self.api.currentApiHook(); hook != nil {
@@ -433,6 +453,9 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 		webRtcSettings.UseLoopbackOnlyIceInterfaces = true
 		clientSettings.WebRtcSettings = &webRtcSettings
 	}
+	// as connect.NewOperatorClientSettings gives a device's client, so a peer called while it joins, whose first
+	// contract carries no key, is verified once server holds its key
+	clientSettings.EncryptionSettings = self.exchange.readingPeerKeys(clientSettings.EncryptionSettings)
 	client := connect.NewClient(
 		ctx,
 		args.ClientId,
@@ -612,10 +635,7 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	settings.GkmUrl = t3Api.ServiceOrigin("gkm")
 	settings.SocketsUrl = t3Api.ServiceOrigin("sockets")
 	settings.DnsUrl = t3Api.ServiceOrigin("dns")
-	settings.Clock = t3Settings.DeviceClock
-	if settings.Clock == nil {
-		settings.Clock = sidecar.RealClock{}
-	}
+	settings.Clock = t3Settings.clockFor(settings)
 	logger := &t3SidecarLogger{capture: net.Capture().Logger("sidecar " + name), maxLevel: t3Settings.MaxLogLevel}
 	if logTee := t3Settings.LogTee; logTee != nil {
 		logger.tee = func(line string) { logTee(name, line) }

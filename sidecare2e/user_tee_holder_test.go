@@ -97,7 +97,7 @@ func TestE2eUserTee3(t *testing.T) {
 
 		// Step 4, and the next version's: the text says what it must and asks nothing on either device.
 		checkUserTeeDisclosure(ctx, world, dana, agent)
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-3 prompt": "Juniper canary", "TEE-3 answer": "Maple canary"})
 	})
@@ -224,7 +224,7 @@ func checkUserTeeDisclosure(ctx context.Context, world *userTeeWorld, dana *user
 	}
 	first := read(1)[0].Summary
 
-	published := userTeePublishedText(t)
+	published := userTeePublishedText(t, userTeeDisclosure)
 	world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 		for index, disclosure := range policy.Disclosures {
 			if disclosure.Id == userTeeDisclosure {
@@ -256,8 +256,8 @@ func checkUserTeeDisclosure(ctx context.Context, world *userTeeWorld, dana *user
 	requireUserTeeAnonymousHolder(t, "the app's badge", turn.attestations[0], userTeeRegion)
 }
 
-// The English text the design publishes for the seller.
-func userTeePublishedText(t testing.TB) *sidecar.ComputePolicyDisclosureText {
+// The English text the design publishes under id.
+func userTeePublishedText(t testing.TB, id string) *sidecar.ComputePolicyDisclosureText {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "sidecar", "testdata", "disclosure", "disclosures.json"))
 	if err != nil {
@@ -268,11 +268,11 @@ func userTeePublishedText(t testing.TB) *sidecar.ComputePolicyDisclosureText {
 		t.Fatal(err)
 	}
 	for _, disclosure := range disclosures {
-		if disclosure.Id == userTeeDisclosure {
+		if disclosure.Id == id {
 			return disclosure.English()
 		}
 	}
-	t.Fatalf("the published texts hold no %s", userTeeDisclosure)
+	t.Fatalf("the published texts hold no %s", id)
 	return nil
 }
 

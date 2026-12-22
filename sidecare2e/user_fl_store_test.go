@@ -7,12 +7,16 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/computehost"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -24,6 +28,8 @@ type userFlStoreHome struct {
 	compute *teeComputeWorld
 	laptop  *userFlDevice
 	phone   *userFlDevice
+	// The phone's own passkey check, which her yes to its own request takes.
+	person  *userHumanAuthenticator
 	capture *sidecartest.PrivacyCapture
 	closing *caseClose
 }
@@ -32,7 +38,7 @@ type userFlStoreHome struct {
 func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, run func(testing.TB, context.Context, *userFlStoreHome)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		home := &userFlStoreHome{closing: closing}
+		home := &userFlStoreHome{closing: closing, person: newUserHumanAuthenticator(t)}
 		var opened *sidecar.SidecarSettings
 		hostClass := sdk.SidecarHostClassDesktop
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -42,7 +48,11 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		settings.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			device.settings.HostClass = hostClass
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, nil, device.settings,
+			var presence sdk.SidecarPresenceSigner
+			if hostClass == sdk.SidecarHostClassIos {
+				presence = home.person
+			}
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, presence, device.settings,
 				func(settings *sidecar.SidecarSettings) {
 					home.compute.configureDirectDevice("", settings)
 					opened = settings
@@ -61,7 +71,15 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		if err := ledger.Start(worldBlockComputeLedger); err != nil {
 			t.Fatal(err)
 		}
-		home.compute = newUserFlComputeWorld(t, ctx, ledger, texts)
+		// The broker reads who calls as its block does. The compute world's own gate looks for every network's
+		// configuration at api, which holds none of a Community network (D-CACL-9).
+		callers, closeCallers, err := computehost.NewHostAuthState(home.World.T3().Context(), home.World.T3().Host(),
+			computeservice.DefaultComputeEngineSettings(), nil, &computehost.HostDeps{ServiceTokens: home.World.T3().ServiceTokens()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		home.World.T3().OnClose(closeCallers)
+		home.compute = newUserFlComputeWorld(t, ctx, ledger, texts, func(deps *computeservice.ComputeEngineDeps) { deps.AuthState = callers })
 		home.SignUp(ctx, t)
 		home.OpenNas(ctx, t)
 		device := func(name string, phone *userSdkPhone) *userFlDevice {
@@ -71,6 +89,10 @@ func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePo
 		hostClass = sdk.SidecarHostClassIos
 		home.OpenPhone(ctx, t)
 		home.phone = device("phone", home.Phone)
+		userRecoveryWait(ctx, t, "the broker to know her network", func() (bool, error) {
+			_, answer := callers.Features(home.NetworkId())
+			return answer == computeservice.ComputeAuthAllowed, fmt.Errorf("the broker answers %d", answer)
+		})
 		closing.keepsItsOwnStore(home.Network, []sidecar.Id{home.Nas.Binding.SidecarId, home.laptop.Sidecar().Identity().SidecarId, home.phone.Sidecar().Identity().SidecarId})
 		run(t, ctx, home)
 
@@ -159,6 +181,7 @@ func runUserFl4Store(t *testing.T, closing *caseClose, executable string, texts 
 			}
 		}
 		place := home.place(t, ctx)
+		(&userHumanWorld{phone: home.Phone, owner: &sidecart3.T3Device{MemberId: home.phone.MemberId}, person: home.person}).registerPresence(ctx, t)
 		address := makeUserStart1Address(ctx, t, home.Phone.app, "dana")
 		runUserFl4(t, ctx, executable, qualification, place, content,
 			home.deliver(t, ctx, address, userFl4Subject, content.mail), home.deliver(t, ctx, address, userFl4CodeSubject, content.codeMail))
@@ -169,6 +192,9 @@ func runUserFl5Store(t *testing.T, closing *caseClose, executable string, texts 
 	t.Helper()
 	runUserFlStore(t, closing, texts, func(t testing.TB, ctx context.Context, home *userFlStoreHome) {
 		cli := newUserModelPolicyCli(t, ctx, executable, home.phone.Sidecar(), userFlAclMethods()...)
+		// The hosted world founds its networks with this policy. No TEE model is offered before it: nothing proves
+		// where her network is, which only its Owner may accept (QD-2143).
+		pushUserFlPolicy(t, ctx, cli, home.phone, "none", []string{"*"}, home.laptop)
 		runUserFl5(t, ctx, executable, qualification, home.place(t, ctx), home.capture, home.phone, func(floor string) {
 			t.Helper()
 			pushUserFlPolicy(t, ctx, cli, home.phone, floor, []string{"*"}, home.laptop)

@@ -4,18 +4,21 @@
 package sidecare2e
 
 import (
+	"context"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 )
 
@@ -24,7 +27,7 @@ import (
 // store holds nothing of his. In a fault run the NAS goes away and comes back between the write and the read.
 func TestE2eUserTier19Local(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-19", false)
+	closing := newCaseClose(t, "TIER-19", nil)
 	qualification := readTierQualification(t, "TIER-19", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -36,6 +39,18 @@ func TestE2eUserTier19Local(t *testing.T) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
 		defer cancel()
+		// api's environment, as its main sets it, and what its plan sheet prices from: a seller's shapes and a catalog.
+		env, err := core.NewProcessEnv("api", world.World.T3().Host())
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousEnv := operator.GlobalEnv()
+		operator.SetGlobalEnv(env)
+		t.Cleanup(func() { operator.SetGlobalEnv(previousEnv) })
+		prices := &computeLedgerWorld{World: world.World, env: env}
+		prices.publishTierCatalog(ctx)
+		prices.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
+
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
 
@@ -70,7 +85,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		written, err := world.Phone.app.Core().EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
+		phone := world.Phone.app.Core()
+		repo := phone.EvsClient().Repo(repoId)
+		written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
 		if err != nil || written == nil {
 			t.Fatalf("write %s on the phone: %+v, %v", path, written, err)
 		}
@@ -78,16 +95,19 @@ func TestE2eUserTier19Local(t *testing.T) {
 			world.Nas.Stop()
 			world.Nas.Start(ctx, t)
 			world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+			tierStoreBack(ctx, t, world.Laptop, repoId)
 			qualification.faults++
 		}
 		exported := filepath.Join(t.TempDir(), "rehearsals.git")
 		if report, err := world.Laptop.run(ctx, "evs", "export", repoId.String(), exported); err != nil {
-			t.Fatalf("export the repo on the laptop: %v\n%s", err, report)
+			t.Fatalf("export the repo on the laptop: %v\n%s\n%s", err, report, world.Laptop.recentLogs())
 		}
 		if got, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+path).Output(); err != nil || string(got) != text {
 			t.Fatalf("the laptop read %q from Sam's NAS: %v", got, err)
 		}
-		closing.Screens().Showed("laptop", "the exported repo", path+"\n"+text)
+		screens := closing.Screens()
+		screens.Showed("laptop", "the exported repo", path+"\n"+text)
+		screens.Says("laptop", "the exported repo", path, strings.TrimSpace(text))
 
 		// evs holds nothing hosted for him: no byte, no log.
 		nightly, err := newWorldNightlyCount(world.World)
@@ -116,11 +136,47 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if !strings.HasPrefix(own, "* Pro ") || !strings.HasSuffix(own, "local islands") {
 			t.Fatalf("Sam's plan reads %q in\n%s", own, sheet)
 		}
+		screens.Showed("laptop", "plan", own)
+		screens.Says("laptop", "plan", "Pro", "local islands")
 		word, err := world.Phone.app.Compute().Tiers()
 		if app := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err); app.NetworkPlan != "network_pro" {
 			t.Fatalf("the app puts Sam's network on %q", app.NetworkPlan)
 		}
+
+		// Each device was admitted once, the write is one version, his log holds what his devices signed and no more, his
+		// balance paid for no transfer, and URnetwork's stores hold no object, log, repo or key of his.
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phone.ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{
+				world.Nas.Binding.SidecarId: "nas", world.Laptop.Binding.SidecarId: "laptop", phone.Identity().SidecarId: "phone",
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{"phone", len(text)}}}},
+			statements: []string{
+				"sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			},
+		})
 		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
+}
+
+// Runs `ur evs ls` on native until it reads the repo from the store that just came back, within the time the design
+// gives that: a stream from before the store went away ends once its peer was silent for PeerSilenceTimeout (§6.7),
+// and a device that took the store for away asks for it again after HolderRetryInterval. A command run before then
+// can time out, and says so.
+func tierStoreBack(ctx context.Context, t testing.TB, native *userVariantNative, repoId sidecar.Id) {
+	t.Helper()
+	limit := sidecar.DefaultSidecarProtocolSettings().PeerSilenceTimeout + sidecar.DefaultSidecarStorageSettings().HolderRetryInterval
+	backCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	start := time.Now()
+	if err := s5Wait(backCtx, func() error {
+		tryCtx, cancel := context.WithTimeout(backCtx, 10*time.Second)
+		defer cancel()
+		_, err := native.run(tryCtx, "evs", "ls", repoId.String())
+		return err
+	}); err != nil {
+		t.Fatalf("the %s does not reach the store %s after it came back: %v\n%s", native.Name, limit, err, native.recentLogs())
+	}
+	t.Logf("TIER-19 the %s read from the store %s after it came back", native.Name, time.Since(start).Round(time.Millisecond))
 }

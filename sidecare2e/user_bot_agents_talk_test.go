@@ -50,6 +50,7 @@ type userBot3Talker struct {
 	heard     []string
 }
 
+// A talker whose send is answered as a message that went out. peer is the agent it opens a thread with.
 func newUserBot3Talker(t testing.TB, peer string) *userBot3Talker {
 	t.Helper()
 	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer, answer: " of thread "}
@@ -62,6 +63,7 @@ func (self *userBot3Talker) texts() []string {
 	return slices.Clone(self.heard)
 }
 
+// How many messages the model has asked to send.
 func (self *userBot3Talker) sentCount() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -87,6 +89,7 @@ func (self *userBot3Talker) Generate(ctx context.Context, call *sidecar.InferCal
 	return self.ScriptedModel.Generate(ctx, call, emit)
 }
 
+// Scripts the turns that answer fresh, the messages the model has not answered yet.
 func (self *userBot3Talker) script(fresh []string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -306,11 +309,14 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 			seen[message.Id] = true
 		}
 		graph := readUserBotAgentsJson[sidecar.AgentsGraph](t, func() (string, error) { return phoneAgents.Graph(`{}`) })
-		if !slices.ContainsFunc(graph.Edges, func(edge *sidecar.AgentsGraphEdge) bool {
-			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == held.Message.Thread.String() && edge.Trusted &&
-				edge.Messages == len(messages)
-		}) {
-			t.Fatal("the phone's graph does not draw the agents' thread")
+		// one edge for each side's messages of the thread
+		for _, edge := range [][2]string{{"parser", "tester"}, {"tester", "parser"}} {
+			if !slices.ContainsFunc(graph.Edges, func(drawn *sidecar.AgentsGraphEdge) bool {
+				return drawn.Kind == sidecar.AgentsGraphEdgeConversation && drawn.Thread == held.Message.Thread.String() && drawn.Trusted &&
+					drawn.From == edge[0] && drawn.To == edge[1] && drawn.Messages == len(messages)/2
+			}) {
+				t.Fatalf("the phone's graph does not draw the %s's half of the agents' thread: %s", edge[0], userBot4Json(t, graph.Edges))
+			}
 		}
 		// each message reached its reader's model once, between the untrusted-data markers
 		for _, agent := range []*userBot3Agent{parser, tester} {

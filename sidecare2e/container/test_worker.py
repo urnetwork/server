@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -14,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker  # noqa: E402
+from suite_source import SuiteSource  # noqa: E402  worker puts the suite's folder in the path
 
 
 def phase(name, minutes=5, **fields):
@@ -56,6 +58,31 @@ class DriverTest(unittest.TestCase):
                 if need == "host-table":
                     for file in ("api_hosts_v1.json", "hosts"):
                         self.assertTrue((worker.SERVER / "sidecare2e/testdata" / value / file).is_file())
+
+    def test_every_scheduled_test_declares_what_its_source_asks_the_worker_for(self):
+        """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
+        users = worker.runner.user_inventory(worker.runner.USER_TESTS)
+        selection, qualified = worker.runner.test_selection("full", users)
+        names = {name for name, _ in qualified} | {name for (package, _), tests in selection.items() if package == "sidecare2e"
+                                                   for name in tests}
+        # The hosted form of a case with variants is a world of its own, which takes the stock host table.
+        elsewhere = {name for name, variant in qualified if variant != "hosted"}
+        needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
+        asks = {"host-table": "requires binaries built with a host table", "release-ur": r"computetest\.FindFakeReleaseUr\b",
+                "site": rf'"{worker.SITE_ENVIRONMENT}"',
+                "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
+        for name in sorted(names):
+            source = suite.reach(name)
+            declared = {need for need, _, _ in needs.get(name, [])}
+            undeclared += [f"{name} {need}" for need, words in asks.items() if need not in declared and re.search(words, source) and
+                           (need != "host-table" or name in elsewhere)]
+        self.assertEqual([], undeclared)
+
+    def test_one_phase_takes_one_host_table(self):
+        build = worker.Build.__new__(worker.Build)
+        build.needs = {"TestE2eOne": [("host-table", "store5", "")]}
+        with self.assertRaisesRegex(ValueError, "TestE2eOne TestE2eOther"):
+            build.add({"command": ["go", "test", "-tags", "x", "./sidecare2e"], "required": ["TestE2eOne", "TestE2eOther"]})
 
     def test_a_site_reaches_the_worker_only_where_it_was_built(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -128,7 +155,11 @@ class BuildTest(unittest.TestCase):
         go.write_text("#!/bin/bash\nif [[ $1 == version ]]; then echo go version go1.27.5 any/any; exit; fi\n"
                       "if [[ $1 == env ]]; then echo /goroot; exit; fi\n"
                       "if [[ $1 == mod ]]; then cat go.mod.json; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
-                      "while [[ $1 != -o && $1 != -output ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
+                      # As Go does, it takes the folder's name from PWD, and a file under another name is not replaced.
+                      "table=/dev/null\nif [[ $2 == -overlay && $PWD == \"$(pwd -P)\" ]]; then\n"
+                      "  table=$(sed -E 's/.*: \"([^\"]+)\"}}$/\\1/' \"$3\")\nfi\n"
+                      "while [[ $1 != -o && $1 != -output ]]; do shift; done\n{ echo \"$PWD $3\"; cat \"$table\"; } > \"$2\"\n",
+                      encoding="utf-8")
         go.chmod(0o755)
         sidecar = self.folder / "sidecar"
         (sidecar / "cli").mkdir(parents=True)
@@ -181,7 +212,7 @@ class BuildTest(unittest.TestCase):
         tested = {name: [file for file in served if file.startswith("sidecare2e-")] for name, served in files.items()}
         self.assertEqual({"ur", *tested["plain"]}, files["plain"])
         self.assertEqual(files["plain"], files["other"])
-        self.assertIn("ur-store5", files["table"])
+        self.assertIn("store5/ur", files["table"])
         self.assertNotIn("ur", files["table"])
         self.assertNotEqual(tested["plain"], tested["table"])
         self.assertEqual(1, len(files["module"] - files["plain"]))
@@ -199,6 +230,22 @@ class BuildTest(unittest.TestCase):
         self.assertEqual([str(self.folder / "sidecar/api_hosts_v1.json")], list(overlay["Replace"]))
         self.assertEqual(2, sum("-overlay" in command for command in commands))
         self.assertEqual(1, len(self.build.hosts))
+
+    def test_a_host_table_reaches_the_build_whatever_name_the_driver_was_started_under(self):
+        alias = self.folder / "alias"
+        alias.symlink_to(worker.SERVER)
+        with mock.patch.dict(os.environ, {"PWD": str(alias)}):
+            self.phases("TestE2eUserStore5")
+        table = (worker.HOST_TABLES / "store5/api_hosts_v1.json").read_bytes()
+        for path in [self.folder / "binaries/store5/ur", *(self.folder / "binaries").glob("*-store5*")]:
+            if path.suffix != ".json":
+                self.assertIn(table, path.read_bytes(), path.name)
+
+    def test_a_build_that_passed_over_its_host_table_is_refused(self):
+        go = self.folder / "go"
+        go.write_text(go.read_text(encoding="utf-8").replace("$2 == -overlay", "$2 == never"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "was built without .*store5"):
+            self.phases("TestE2eUserStore5")
 
     def test_a_release_ur_is_built_by_sidecar_and_named_to_its_test(self):
         scripts = self.folder / "scripts"

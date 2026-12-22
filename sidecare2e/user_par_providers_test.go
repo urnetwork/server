@@ -82,8 +82,8 @@ func newParSeller(t testing.TB, clock *directFixtureClock, signer *directFixture
 	return &directFixtureSeller{id: id, provider: provider}
 }
 
-// The direct world's changes: the sellers, the policy's figures and texts, and the laptop's clock and local model.
-func parSellerExtension(t testing.TB, clock *parClock, engine *parEngine) *directComputeExtension {
+// The direct world's changes: the sellers, the policy's figures and texts, and the laptop's local model.
+func parSellerExtension(t testing.TB, engine *parEngine) *directComputeExtension {
 	return &directComputeExtension{
 		balanceMicroUsd: parSellerBalance,
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
@@ -131,7 +131,6 @@ func parSellerExtension(t testing.TB, clock *parClock, engine *parEngine) *direc
 		},
 		device: func(core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
-			core.Clock = clock
 		},
 	}
 }
@@ -151,7 +150,7 @@ func (self *parRemote) sellers() *parSellers {
 }
 
 // Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes.
-func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote,
+func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote,
 	run func(t testing.TB, ctx context.Context, remote *parRemote)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -161,12 +160,20 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 	}
 	executable, binDir := parExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newComputeLedgerWorld(t)
+		clock, engine := newParClock(), newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
+		// newComputeLedgerWorld's world with the laptop on the case's clock, which only the world's settings can give it
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		configureComputeLedgerWorld(settings, "")
+		settings.T3.Sidecar.DeviceClock = clock
+		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
+		if err := world.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
 		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
-		clock, engine := newParClock(), newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
-		remote := open(ctx, world, clock, engine)
+		remote := open(ctx, world, engine)
 		remote.clock = clock
 		if err := remote.caller.InstallOnDevice(); err != nil {
 			t.Fatal(err)
@@ -190,8 +197,8 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 // Runs the case over the three sellers.
 func withParSellers(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
 	t.Helper()
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote {
-		extension := parSellerExtension(ledger.t, clock, engine)
+	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
+		extension := parSellerExtension(ledger.t, engine)
 		// the same model is listed in a TEE too, under another label, and no case here may call it
 		sellers := extension.policy
 		extension.policy = func(policy *sidecar.ComputePolicy) {
@@ -311,8 +318,16 @@ func (self *parSellers) checkCalls(t testing.TB, label string, before parSellerC
 			t.Fatalf("%s: %s refused a request the case never scripted: %+v", label, seller.Host(), refusals[0])
 		}
 	}
-	if authorized := int(self.compute.authorizeCount.Load()); authorized != now.engy+now.saygm {
-		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d", label, authorized, now.engy+now.saygm)
+	refused := self.compute.refusedAuthorizations()
+	if authorized := int(self.compute.authorizeCount.Load()) - len(refused); authorized != now.engy+now.saygm {
+		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d; it refused %q", label, authorized, now.engy+now.saygm, refused)
+	}
+	for _, answer := range refused {
+		// the clock the case moves is the laptop's alone, so the next call's nonce can be ahead of the broker's clock: the
+		// laptop then asks once more with the time the refusal carries, and nothing was authorized
+		if !strings.Contains(answer, `"reason":"nonce"`) {
+			t.Fatalf("%s: the broker refused an authorization: %s", label, answer)
+		}
 	}
 	for _, call := range slices.Concat(self.engy.Calls(), self.saygm.Calls()) {
 		if call.DeclaredModel != directFixtureModelPart {
@@ -822,10 +837,11 @@ func parSellerMeasured(ctx context.Context, t testing.TB, sellers *parSellers, a
 }
 
 // Each seller's finished calls are charged once, at the usage it signed, and nothing else is but what the case names
-// beside them, in nano-USD.
+// beside them, in nano-USD. A call a seller refused or the laptop cut settles at that seller's own figure, nothing: the
+// ledger holds at most one empty charge for it.
 func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, beside ...int64) {
 	t.Helper()
-	charges, total := map[string]int64{}, int64(0)
+	charges, total, unserved := map[string]int64{}, int64(0), 0
 	for i, amount := range beside {
 		charges[fmt.Sprintf("beside %d", i)] = amount
 		total += amount
@@ -842,6 +858,7 @@ func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, bes
 			if call.ChargeMicro != 0 {
 				t.Fatalf("a call that ended %s was billed", call.State)
 			}
+			unserved++
 		default:
 			t.Fatalf("a call was left %s", call.State)
 		}
@@ -869,6 +886,12 @@ func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, bes
 			t.Fatal(err)
 		}
 		for _, entry := range page.Charges {
+			if entry.Charge != nil && entry.Charge.AmountNanoUsd == 0 {
+				if unserved--; unserved < 0 || entry.Charge.Units != (sidecar.ComputeUnits{}) || entry.Charge.AbsorbedNanoUsd != 0 || entry.Charge.OverrunNanoUsd != 0 {
+					t.Fatalf("the ledger holds an empty charge for no call that ended unserved: %+v", entry.Charge)
+				}
+				continue
+			}
 			if entry.Charge == nil || entry.Charge.AbsorbedNanoUsd != 0 || amounts[entry.Charge.AmountNanoUsd] == 0 {
 				t.Fatalf("the ledger holds a charge no seller made: %+v", entry.Charge)
 			}

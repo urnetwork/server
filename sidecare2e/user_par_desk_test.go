@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The install the case runs in, apart from any other on the machine.
 const parDeskInstance = "par-desk"
 
 // The longest a case waits for one thing it gated or looks for, so a failure tells what the run did before the case ends.
@@ -234,6 +235,7 @@ func keepParDeskLines(ctx context.Context, lines <-chan string) *parDeskLines {
 	return kept
 }
 
+// Keeps a line for the test and wakes whoever waits for one.
 func (self *parDeskLines) add(line string) {
 	func() {
 		self.stateLock.Lock()
@@ -341,6 +343,11 @@ func (self *parDeskEvents) tail(t testing.TB) string {
 		}
 		if wait := event.Wait(); wait != nil {
 			word += fmt.Sprintf("(%s %s)", wait.Row, wait.Phase)
+		}
+		if event.Type == sidecar.HarnessEventUiRequest {
+			if asked, err := json.Marshal(event); err == nil {
+				word += fmt.Sprintf("(%.600s)", asked)
+			}
 		}
 		var tool string
 		if event.Decode("toolName", &tool) && tool != "" {

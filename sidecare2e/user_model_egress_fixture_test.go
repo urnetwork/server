@@ -4,6 +4,8 @@
 package sidecare2e
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,7 +78,7 @@ func (self *userPlanWorld) providersIn(country string) []*userPlanExit {
 }
 
 // What a paid model of MODEL-9's catalog takes and answers.
-const userModel9Window, userModel9Output = 16 * 1024, 500
+const userModel9Window, userModel9Output = 32 * 1024, 500
 
 // Publishes a catalog whose paid models have room for an agent's instructions, which the fixture's own window has not:
 // before any device enrolls, since a device keeps the catalog it read.
@@ -132,11 +134,17 @@ func awaitUserModel9Listed(t testing.TB, ctx context.Context, devices ...*userPl
 // Dana reads what the paid provider receives and accepts it at her terminal.
 func acknowledgeUserModel9(t testing.TB, ctx context.Context, terminal *userGatewayCli) {
 	t.Helper()
+	acknowledgeUserPlanDisclosure(t, ctx, terminal, directFixtureDisclosure)
+}
+
+// The person reads one disclosure at their terminal and accepts it, for all their devices.
+func acknowledgeUserPlanDisclosure(t testing.TB, ctx context.Context, terminal *userGatewayCli, disclosureId string) {
+	t.Helper()
 	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{{
 		prompt: fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment), answer: sidecar.HarnessDisclosureAcknowledgment,
-	}}, "disclosures", "ack", directFixtureDisclosure)
+	}}, "disclosures", "ack", disclosureId)
 	if err != nil {
-		t.Fatalf("ur disclosures ack: %v\n%s", err, transcript)
+		t.Fatalf("ur disclosures ack %s: %v\n%s", disclosureId, err, transcript)
 	}
 }
 
@@ -210,22 +218,28 @@ func awaitUserModel9(t testing.TB, ctx context.Context, want map[string]sidecar.
 	}
 }
 
-// One paid answer, and the address its call came from once it was served.
-func userModel9Turn() (func() netip.Addr, *computetest.FakeInferenceTurn) {
+// A request as the company it reached saw it.
+type userModel9Request struct {
+	source netip.Addr
+	body   []byte
+}
+
+// One paid answer, and the request it went to once it was served.
+func userModel9Turn() (func() userModel9Request, *computetest.FakeInferenceTurn) {
 	var stateLock sync.Mutex
-	var source netip.Addr
+	served := userModel9Request{}
 	turn := directFixtureTurn()
-	turn.OnAccept = func(peer string, _ []byte) {
+	turn.OnAccept = func(peer string, body []byte) {
 		stateLock.Lock()
 		defer stateLock.Unlock()
 		if parsed, err := netip.ParseAddrPort(peer); err == nil {
-			source = parsed.Addr()
+			served = userModel9Request{source: parsed.Addr(), body: body}
 		}
 	}
-	return func() netip.Addr {
+	return func() userModel9Request {
 		stateLock.Lock()
 		defer stateLock.Unlock()
-		return source
+		return served
 	}, turn
 }
 
@@ -250,9 +264,9 @@ type userModel9Calls struct {
 	laptop   *userPlanDevice
 	phone    *userPlanDevice
 	app      *sdk.Sidecar
-	plan     *userPlanChat
-	// How many paid chats the phone has opened: each is new, since the fixture's small window would soon compact one.
-	paid int
+	// The phone's chats, on the plan's model where there is one and on the paid one.
+	plan *userPlanChat
+	paid *userPlanChat
 	// The answered calls the record must hold, by provider and choice.
 	recorded map[string]int
 }
@@ -264,60 +278,105 @@ func (self *userModel9Calls) sent(t testing.TB) int {
 	return len(companies.browser.Requests()) + len(companies.chat.Requests()) + len(self.plans.provider.Calls()) + len(self.plans.provider.Refusals())
 }
 
-// Asks the plan, where there is one, and the paid provider once from each device. Each call leaves by its route and by
-// nothing else, and a plan keeps one exit under auto.
+// A call of one device in a round, told from the others by its question.
+type userModel9Call struct {
+	name, model, provider, question, answer string
+	device                                  *userPlanDevice
+	route                                   userModel9Route
+}
+
+// Makes the call as Dana does: in her laptop's terminal, or in the phone's chat with that model.
+func (self *userModel9Calls) run(ctx context.Context, call userModel9Call) error {
+	if call.device == self.laptop {
+		output, err := runUserCliWithoutTty(self.terminal.command(ctx, self.terminal.executable, "infer", "--model="+call.model, call.question))
+		if err != nil || strings.TrimSpace(string(output)) != call.answer {
+			return fmt.Errorf("%s: %w\n%s", call.name, cmp.Or(err, errors.New("another answer")), output)
+		}
+		return nil
+	}
+	view := self.paid
+	if call.provider == sidecar.PlanIdChatGpt {
+		view = self.plan
+	}
+	if err := view.exchange(ctx, call.question, call.answer); err != nil {
+		return fmt.Errorf("%s: %w", call.name, err)
+	}
+	return nil
+}
+
+// Asks the plan, where there is one, and the paid provider once from each device. The paid calls go side by side, and
+// beside them the plan's one after the other, since the first settles the exit that a plan keeps under auto. Each call
+// leaves by its route and by nothing else.
 func (self *userModel9Calls) ask(t testing.TB, ctx context.Context, when string, plan, direct userModel9Route) {
 	t.Helper()
 	const planAnswer = "Forty-two."
-	chat := self.plans.companies.chat
-	kept := map[*userPlanExit]bool{}
+	chat, provider := self.plans.companies.chat, self.plans.provider
+	planned, paid, served := []userModel9Call{}, []userModel9Call{}, []func() userModel9Request{}
 	for _, device := range []*userPlanDevice{self.laptop, self.phone} {
-		for _, paid := range []bool{false, true} {
-			if !paid && self.plan == nil {
-				continue
-			}
-			model, answer, route, provider := userPlanChatGptModel, planAnswer, plan, sidecar.PlanIdChatGpt
-			var paidSource func() netip.Addr
-			if paid {
-				model, answer, route, provider = directFixtureModel, directFixtureAnswer, direct, userModel9Paid
-				source, turn := userModel9Turn()
-				paidSource = source
-				self.plans.provider.Script(turn)
-			} else if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
+		// told apart with no word of the device's name, which a company never learns
+		question := "Which way did this go from my phone?"
+		if device == self.laptop {
+			question = "Which way did this go from my laptop?"
+		}
+		if self.plan != nil {
+			if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
 				Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
 				t.Fatal(err)
 			}
-			name := fmt.Sprintf("%s's %s call %s", device.Name, provider, when)
-			planCalls, paidCalls := len(userPlanCalls(t, chat)), len(self.plans.provider.Calls())
-			if device == self.laptop {
-				output, err := runUserCliWithoutTty(self.terminal.command(ctx, self.terminal.executable, "infer", "--model="+model, "Which way did this go?"))
-				if err != nil || strings.TrimSpace(string(output)) != answer {
-					t.Fatalf("%s: %v\n%s", name, err, output)
-				}
-			} else {
-				view := self.plan
-				if paid {
-					self.paid++
-					view = newUserPlanChat(t, ctx, self.app, self.phone, fmt.Sprintf("phone-paid-chat-%d", self.paid), model)
-				}
-				if err := view.exchange(ctx, "Which way did this go?", answer); err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-			}
-			calls := userPlanCalls(t, chat)[planCalls:]
-			if paidCount := len(self.plans.provider.Calls()) - paidCalls; (paid && (paidCount != 1 || len(calls) != 0)) || (!paid && (paidCount != 0 || len(calls) != 1)) {
-				t.Fatalf("%s made %d plan requests and %d paid ones", name, len(calls), paidCount)
-			}
-			if paid {
-				requireUserModel9Source(t, name, paidSource(), route.exits(device))
-			} else {
-				exit := requireUserModel9Source(t, name, calls[0].Peer.Addr(), route.exits(device))
-				if strings.HasPrefix(string(route.choice), string(sidecar.ModelEgressAuto)) {
-					kept[exit] = true
-				}
-			}
-			self.recorded[provider+" "+string(route.choice)]++
+			planned = append(planned, userModel9Call{name: fmt.Sprintf("%s's plan call %s", device.Name, when), model: userPlanChatGptModel,
+				provider: sidecar.PlanIdChatGpt, question: question, answer: planAnswer, device: device, route: plan})
 		}
+		request, turn := userModel9Turn()
+		provider.Script(turn)
+		served = append(served, request)
+		paid = append(paid, userModel9Call{name: fmt.Sprintf("%s's paid call %s", device.Name, when), model: directFixtureModel,
+			provider: userModel9Paid, question: question, answer: directFixtureAnswer, device: device, route: direct})
+	}
+	planCalls, paidCalls := len(userPlanCalls(t, chat)), len(provider.Calls())
+	failures := make(chan error, 1+len(paid))
+	go func() {
+		for _, call := range planned {
+			if err := self.run(ctx, call); err != nil {
+				failures <- err
+				return
+			}
+		}
+		failures <- nil
+	}()
+	for _, call := range paid {
+		go func() { failures <- self.run(ctx, call) }()
+	}
+	failed := []error{}
+	for range cap(failures) {
+		failed = append(failed, <-failures)
+	}
+	if err := errors.Join(failed...); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := map[string][]userModel9Request{}
+	for _, request := range userPlanCalls(t, chat)[planCalls:] {
+		requests[sidecar.PlanIdChatGpt] = append(requests[sidecar.PlanIdChatGpt], userModel9Request{source: request.Peer.Addr(), body: request.Body})
+	}
+	for _, request := range served {
+		requests[userModel9Paid] = append(requests[userModel9Paid], request())
+	}
+	if count := len(requests[sidecar.PlanIdChatGpt]); count != len(planned) || len(provider.Calls())-paidCalls != len(paid) {
+		t.Fatalf("%d plan calls and %d paid ones made %d and %d requests %s", len(planned), len(paid), count, len(provider.Calls())-paidCalls, when)
+	}
+	kept := map[*userPlanExit]bool{}
+	for _, call := range append(planned, paid...) {
+		index := slices.IndexFunc(requests[call.provider], func(request userModel9Request) bool {
+			return bytes.Contains(request.body, []byte(call.question))
+		})
+		if index < 0 {
+			t.Fatalf("no request asks what %s asked", call.name)
+		}
+		exit := requireUserModel9Source(t, call.name, requests[call.provider][index].source, call.route.exits(call.device))
+		if call.provider == sidecar.PlanIdChatGpt && strings.HasPrefix(string(call.route.choice), string(sidecar.ModelEgressAuto)) {
+			kept[exit] = true
+		}
+		self.recorded[call.provider+" "+string(call.route.choice)]++
 	}
 	if len(kept) > 1 {
 		t.Fatalf("the plan left by %d exits %s", len(kept), when)
@@ -379,6 +438,9 @@ func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string)
 			event.Decode("errorMessage", &message)
 			if reason != sidecar.HarnessStopError || said == "" {
 				t.Fatalf("%s ended %q (%s), having asked %q", self.name, reason, message, said)
+			}
+			if err := self.idle(ctx); err != nil {
+				t.Fatal(err)
 			}
 			return said
 		}

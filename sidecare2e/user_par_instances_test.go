@@ -33,14 +33,14 @@ type parInstances struct {
 func withParInstances(t *testing.T, timeout time.Duration, run func(t testing.TB, ctx context.Context, instances *parInstances)) {
 	t.Helper()
 	var tee *teeComputeWorld
-	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, clock *parClock, engine *parEngine) *parRemote {
+	withParRemote(t, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
 		settings := defaultTeeComputeWorldSettings()
 		for _, instance := range settings.Instances {
 			instance.Capacity = 1
 		}
 		settings.ContextWindow, settings.MaxOutput = parSellerWindow, parSellerOutput
 		settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
-		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, clock, engine)
+		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, engine)
 		settings.FundingNanoUsd = parSellerFunding
 		tee = newTeeComputeWorld(ledger.t, ctx, ledger, settings)
 		return &parRemote{compute: tee.directComputeWorld, caller: tee.addTeeCallers(ctx, "dana-instances", 1)[0]}

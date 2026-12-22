@@ -218,9 +218,12 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Log in and read the log"}, "login", "service_call",
 				userHumanCall(t, "POST", "/v1/login-echo", map[string]string{"password": "⟦ask:password:Registry⟧"})),
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "login"}, "I wait for the login."),
-			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Your call login"}, "plain", "service_call", read("plain")),
-			userHumanToolTurn(&computetest.ScriptedMatch{ToolCallId: "plain"}, "base64", "service_call", read("base64")),
-			userHumanToolTurn(&computetest.ScriptedMatch{ToolCallId: "base64"}, "reversed", "service_call", read("reversed")),
+			// none of these reads needs another's answer, so the agent makes them in one response
+			{Match: &computetest.ScriptedMatch{UserText: "Your call login"}, Usage: &sidecar.InferUsage{}, ToolCalls: []*computetest.ScriptedToolCall{
+				{Id: "plain", Name: "service_call", Arguments: read("plain")},
+				{Id: "base64", Name: "service_call", Arguments: read("base64")},
+				{Id: "reversed", Name: "service_call", Arguments: read("reversed")},
+			}},
 			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "reversed"}, "I read the log."),
 		})
 		if err := agent.view.Prompt(agent.agentId, "Log in and read the log."); err != nil {
@@ -232,13 +235,20 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		if outcome := agent.awaitResumed(ctx, t, "login"); outcome != sidecar.HarnessParkedRan {
 			t.Fatalf("the approved login ended %q", outcome)
 		}
-		calls := agent.awaitCalls(ctx, t, 6)
-		for index, form := range map[int]string{2: "the login's receipt", 3: "the log as written", 4: "the log in base64"} {
-			if answer := userHumanLastMessage(t, calls[index]); !strings.Contains(answer, "[REDACTED:") {
-				t.Errorf("%s reached the model without a marker: %s", form, answer)
+		calls := agent.awaitCalls(ctx, t, 4)
+		answers := map[string]string{"login": userHumanLastMessage(t, calls[2])}
+		for _, message := range calls[3].Request.Messages {
+			if message.Role == sidecar.InferRoleTool && message.ToolCallId != "login" {
+				answers[message.ToolCallId] = message.Text()
 			}
 		}
-		if answer := userHumanLastMessage(t, calls[5]); !strings.Contains(answer, reversed) {
+		for id, form := range map[string]string{"login": "the login's receipt", "plain": "the log as written", "base64": "the log in base64"} {
+			// the marker of the run's own list, not one of a built-in rule that knows what a password looks like
+			if !strings.Contains(answers[id], "[REDACTED:redact:") {
+				t.Errorf("%s reached the model without the run's marker: %q", form, answers[id])
+			}
+		}
+		if answer := answers["reversed"]; !strings.Contains(answer, reversed) {
 			t.Fatalf("the reversed echo did not reach the model as the registry printed it: %s", answer)
 		}
 
@@ -246,12 +256,16 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		if listed := userHumanRedactions(t, dana); len(listed.Entries) != 0 {
 			t.Fatalf("a value for one run is on Dana's own list: %+v", listed.Entries)
 		}
-		userBot4Flush(ctx, t, dana.record)
 		preview := &sidecar.RedactionPreview{}
+		last := ""
 		userRecoveryWait(ctx, t, "the model that read the reversed echo", func() (bool, error) {
 			shown, err := redactions.Preview([]byte(reversed))
 			if err != nil {
 				return false, err
+			}
+			if shown != last {
+				last = shown
+				t.Logf("what Dana is shown before she redacts it: %s", shown)
 			}
 			*preview = sidecar.RedactionPreview{}
 			return json.Unmarshal([]byte(shown), preview) == nil && 0 < len(preview.Caveats), nil
@@ -261,8 +275,16 @@ func TestE2eUserHuman2Service(t *testing.T) {
 			caveat.Sent.Model != userPolicyTee || caveat.Notice != userHumanProviderCaveat {
 			t.Fatalf("the caveat for the reversed echo: %+v", caveat)
 		}
-		if _, err := redactions.Redact([]byte(reversed)); err != nil {
+		result, err := redactions.Redact([]byte(reversed))
+		if err != nil {
 			t.Fatalf("redact the reversed echo: %v", err)
+		}
+		decided := &sidecar.RedactionDecided{}
+		if err := json.Unmarshal([]byte(result), decided); err != nil {
+			t.Fatal(err)
+		}
+		if len(decided.Caveats) != len(preview.Caveats) || decided.Caveats[0].Sent.Provider != userTeeProvider || decided.Caveats[0].Notice != userHumanProviderCaveat {
+			t.Errorf("the redaction's result does not say who read the echo: %s", result)
 		}
 		if listed := userHumanRedactions(t, dana); len(listed.Entries) != 1 {
 			t.Fatalf("Dana's list holds %d values after she redacted one", len(listed.Entries))
@@ -275,13 +297,12 @@ func TestE2eUserHuman2Service(t *testing.T) {
 		if listed := userHumanRedactions(t, dana); len(listed.Entries) != 1 {
 			t.Fatalf("the run's end left %d values on Dana's list, want the one she redacted", len(listed.Entries))
 		}
-		dana.checkPrivate(ctx, t)
 
 		// The registry still prints the password. A run that was never given it has nothing to match it with, so no hash
 		// of it outlived the first run.
 		next := dana.newAgent(ctx, t, "log-reader", []string{"service_call"}, []*computetest.ScriptedTurn{
-			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Read the log again"}, "plain", "service_call", read("plain")),
-			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "plain"}, "I read it."),
+			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Read the log again"}, "trace", "service_call", read("trace")),
+			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "trace"}, "I read it."),
 		})
 		if err := next.view.Prompt(next.agentId, "Read the log again."); err != nil {
 			t.Fatal(err)
@@ -493,6 +514,8 @@ func TestE2eUserHuman4Service(t *testing.T) {
 			}
 		}
 		typed := sdk.SidecarHumanInputField{Label: "registry", Kind: "password", CanUseForRun: true, CanSave: true}
+		// the name stays the registry's: a value asked afresh at another destination may be kept for the run alone
+		afresh := sdk.SidecarHumanInputField{Label: "registry", Kind: "password", CanUseForRun: true}
 		once := sdk.SidecarHumanInputField{Label: "Code", Kind: "code"}
 		confirm := sdk.SidecarHumanInputField{Label: "registry", Saved: true}
 
@@ -520,7 +543,7 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		run("third", []*userHumanStep{
 			{host: userHumanRegistryHost, standIn: saved, value: password, answer: answer(userHumanRegistryHost, "", userHumanUse{}, confirm, "")},
 			{host: userHumanRegistryHost, standIn: saved, value: password},
-			{host: userHumanOtherHost, standIn: saved, value: other, answer: answer(userHumanOtherHost, other, userHumanUse{}, typed,
+			{host: userHumanOtherHost, standIn: saved, value: other, answer: answer(userHumanOtherHost, other, userHumanUse{}, afresh,
 				"Your saved registry is for https://"+userHumanRegistryHost+":443 and is not used here.")},
 		})
 		kept = dana.savedSecrets(t)
@@ -584,6 +607,8 @@ esac
 // stand-in anywhere else is only text. Nothing fills it, npm refuses it, no dialog opens in the terminal or on Sam's
 // phone, and the record keeps the command as the agent wrote it.
 func TestE2eUserHuman6OwnShell(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-6")
+	t.Cleanup(func() { stock.report(t) })
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -614,6 +639,8 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 			t.Fatal(err)
 		}
 		log := filepath.Join(directory, "npm.log")
+		// ur holds a hook to its own bound and says when the daemon missed it; how fast this host starts ur is no part of the case
+		fixture.harness.startAllowance = userHumanWait
 		session := fixture.open(ctx, t, "npm", prompt, false)
 		defer session.end()
 		tool := map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_npm_publish", "tool_input": map[string]any{"command": command}}
@@ -623,19 +650,22 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 		shell := fixture.harness.cli.command(ctx, "/bin/sh", "-c", command)
 		shell.Dir = fixture.harness.project
 		shell.Env = append(slices.Clone(shell.Env), "PATH="+directory+":"+filepath.Dir(executable)+":/usr/bin:/bin", "NPM_FIXTURE_LOG="+log)
-		terminal, err := pty.Start(shell)
-		if err != nil {
-			t.Fatalf("open the session's terminal: %v", err)
-		}
-		defer terminal.Close()
-		screen, err := io.ReadAll(terminal)
-		if err != nil && !errors.Is(err, syscall.EIO) {
-			t.Fatalf("read the session's terminal: %v", err)
-		}
-		var refused *exec.ExitError
-		if err := shell.Wait(); !errors.As(err, &refused) || refused.ExitCode() != 1 {
-			t.Fatalf("npm took a stand-in's text for a code: %v", err)
-		}
+		var screen []byte
+		stock.outage(ctx, t, sam, func() {
+			terminal, err := pty.Start(shell)
+			if err != nil {
+				t.Fatalf("open the session's terminal: %v", err)
+			}
+			defer terminal.Close()
+			screen, err = io.ReadAll(terminal)
+			if err != nil && !errors.Is(err, syscall.EIO) {
+				t.Fatalf("read the session's terminal: %v", err)
+			}
+			var refused *exec.ExitError
+			if err := shell.Wait(); !errors.As(err, &refused) || refused.ExitCode() != 1 {
+				t.Fatalf("npm took a stand-in's text for a code: %v", err)
+			}
+		})
 		if text := strings.TrimSpace(string(screen)); text != "npm error code EOTP" {
 			t.Fatalf("the session's terminal shows %q", text)
 		}
@@ -674,6 +704,7 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 			t.Fatalf("Sam's phone reads the refused command %d times, want once as the agent wrote it", recorded)
 		}
 		sam.privacy.Add(sidecartest.PrivacyClassHook, "session terminal", screen)
+		stock.pass()
 	})
 }
 
@@ -694,6 +725,8 @@ var userHumanIdPattern = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}
 // The rules of the same case on one device: no id an agent or a process can read answers the dialog, Submit fills
 // nothing until Dana's touch, no event shows the dialog, and a device with no presence check asks nobody and says so.
 func TestE2eUserHuman7Presence(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-7")
+	t.Cleanup(func() { stock.report(t) })
 	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		password, forged := dana.privacy.CanaryText("registry password"), dana.privacy.CanaryText("a process's own answer")
 		login := userHumanCall(t, "POST", "/v1/login", map[string]string{"password": "⟦ask:password:Registry⟧"})
@@ -735,10 +768,12 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 				}
 			}
 		}
-		if still := dialog.await(ctx, t); still.Version != shown.Version || len(agent.parked(t, "login")) != 1 ||
-			dana.registry.total() != 0 || dana.person.askedCount() != dana.enrolledAsks {
-			t.Fatalf("a process moved the private dialog: %+v", still)
-		}
+		stock.outage(ctx, t, dana, func() {
+			if still := dialog.await(ctx, t); still.Version != shown.Version || len(agent.parked(t, "login")) != 1 ||
+				dana.registry.total() != 0 || dana.person.askedCount() != dana.enrolledAsks {
+				t.Fatalf("a process moved the private dialog: %+v", still)
+			}
+		})
 
 		// Dana submits and has not touched the sensor yet
 		asked, touch := dana.person.hold()
@@ -817,6 +852,7 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 		if dana.registry.total() != 1 || dana.person.askedCount() != dana.enrolledAsks+1 {
 			t.Fatalf("the laptop's call reached the registry or Dana: %d requests", dana.registry.total())
 		}
+		stock.pass()
 	})
 }
 
@@ -1023,6 +1059,8 @@ type userHumanNight struct {
 // Needs you counts it, an answer four hours later fills it, and one nobody answers ends declined when its time is up,
 // whether the value would be typed or is a saved one she only confirms.
 func TestE2eUserHuman9Unattended(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-9")
+	t.Cleanup(func() { stock.report(t) })
 	// a schedule's pause limit, from its first waiting call
 	const pauseLimit = 12 * time.Hour
 	const asked, saved = "⟦ask:password:registry⟧", "⟦secret:registry⟧"
@@ -1085,12 +1123,19 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 
 			want, ended := sidecar.HarnessParkedExpired, sidecar.HarnessWaitDeadline
 			if night.answered {
-				morning := parked.ParkedAt.Add(4 * time.Hour)
-				calendar.advanceTo(morning)
-				calendar.long.AdvanceTo(morning)
-				if still := dialog.await(ctx, t); still.Version != shown.Version || dana.registry.total() != before {
-					t.Fatalf("the %s night's dialog did not wait for the morning: %+v", night.name, still)
+				outage := stock.outage
+				if night.name != "first" {
+					// one night's outage is enough
+					outage = (*userHumanStock)(nil).outage
 				}
+				outage(ctx, t, dana, func() {
+					morning := parked.ParkedAt.Add(4 * time.Hour)
+					calendar.advanceTo(morning)
+					calendar.long.AdvanceTo(morning)
+					if still := dialog.await(ctx, t); still.Version != shown.Version || dana.registry.total() != before {
+						t.Fatalf("the %s night's dialog did not wait for the morning: %+v", night.name, still)
+					}
+				})
 				value := ""
 				if night.typed {
 					value = password
@@ -1146,6 +1191,7 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 		if dana.registry.total() != 2 || dana.person.askedCount() != dana.enrolledAsks+2 || len(dana.savedSecrets(t)) != 1 {
 			t.Fatalf("four nights sent %d pushes after %d confirmations", dana.registry.total(), dana.person.askedCount()-dana.enrolledAsks)
 		}
+		stock.pass()
 	})
 }
 
@@ -1217,6 +1263,8 @@ func userHumanSeek(t testing.TB, capture *sidecartest.PrivacyCapture, label, val
 // the redactor decodes; and no model call, event, log line, record entry, transcript, export, list or file on her
 // devices, nor anything URnetwork stores or serves, holds one.
 func TestE2eUserHuman10Service(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-10")
+	t.Cleanup(func() { stock.report(t) })
 	audit := sidecartest.NewPrivacyCapture()
 	adjust := func(settings *sidecar.SidecarSettings) {
 		settings.Log = audit.Logger("phone log")
@@ -1305,7 +1353,14 @@ func TestE2eUserHuman10Service(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent.awaitCalls(ctx, t, 2)
-		dialog.cancel(t, dialog.await(ctx, t))
+		early := dialog.await(ctx, t)
+		// the agent's next call follows Dana's answer at once and needs the store, so she answers once it is back
+		stock.outage(ctx, t, dana, func() {
+			if still := dialog.await(ctx, t); still.Version != early.Version || len(agent.parked(t, "early")) != 1 || dana.registry.total() != 0 {
+				t.Fatalf("the waiting dialog moved without Dana: %+v", still)
+			}
+		})
+		dialog.cancel(t, early)
 		if outcome := agent.awaitResumed(ctx, t, "early"); outcome != sidecar.HarnessParkedDenied {
 			t.Fatalf("the declined push ended %q", outcome)
 		}
@@ -1461,5 +1516,6 @@ func TestE2eUserHuman10Service(t *testing.T) {
 		for _, finding := range audit.Scan() {
 			t.Errorf("a typed value reached %s", finding)
 		}
+		stock.pass()
 	})
 }

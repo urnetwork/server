@@ -25,6 +25,9 @@ import (
 type userToolWorldSettings struct {
 	// The person's network name.
 	Name string
+	// The case a further test belongs to, whose last run on the desk the phone
+	// then reads. Empty for a case's own test, which reads its session itself.
+	Case string
 	// The person's enrolled computers. The desk is the first.
 	ComputerCount int
 	// Turns on the network's mail, which a computer behind the desk's receives and
@@ -43,6 +46,8 @@ type userToolWorldSettings struct {
 	PhoneComponents []string
 	// What the desk's daemon answers beyond every desk's methods.
 	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
+	// The local models the release's manifest lists. Nil takes the scripted model's own.
+	Models []*sidecar.InferManifestModel
 }
 
 func defaultUserToolWorldSettings() *userToolWorldSettings {
@@ -71,9 +76,13 @@ type userToolWorld struct {
 func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ctx context.Context, t testing.TB, world *userToolWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	var qualification *userToolQualification
+	if settings.Case != "" {
+		qualification = readUserToolQualification(t, settings.Case)
+	}
 	executable := userToolDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		manifest, err := computetest.NewScriptedModel(nil)
+		manifest, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: settings.Models})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -143,6 +152,31 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		self.desk = openUserToolDesk(ctx, t, base, computer, executable, methods...)
 		run(ctx, t, self)
 		self.desk.model.check(t)
+		if settings.Case != "" {
+			self.readLastRun(ctx, t, qualification)
+			qualification.hold()
+		}
+	})
+}
+
+// Reads the desk's last run on the phone up to the agent's last answer, once
+// the hosted store is back where a chaos run cut it.
+func (self *userToolWorld) readLastRun(ctx context.Context, t testing.TB, qualification *userToolQualification) {
+	t.Helper()
+	last := self.desk.last
+	if last == nil || last.answer == "" {
+		t.Fatal("no agent of the desk's answered, so the phone has no run to read")
+	}
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the session: %v", err)
+	}
+	reader, runId := self.phoneRecord.SessionReader(), last.agent.Run().Id()
+	qualification.interruptRead(ctx, t, self.World, reader, self.vaultId, runId)
+	awaitPassiveVaultT3(t, ctx, "the phone to read what "+last.agent.Name()+" answered", func(step context.Context) (bool, error) {
+		entries, err := readUserToolSession(step, reader, self.vaultId, runId)
+		return slices.ContainsFunc(entries, func(entry *userToolEntry) bool {
+			return entry.message.Role() == sidecar.HarnessPiRoleAssistant && strings.Contains(entry.message.Text(), last.answer)
+		}), err
 	})
 }
 
@@ -165,6 +199,13 @@ func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]str
 	capture := self.T3().Net().Capture()
 	for name, value := range values {
 		capture.Forbid(name, []byte(value))
+	}
+	// the two keys a service keeps for itself, each in the one Redis key its design gives it: a listener's lease key
+	// (DESIGN D-SOCK-23) and the mail edges' daily key (§2.8 mx-1)
+	for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "K_mxc_day": "redis {vhk}mx:"} {
+		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+			t.Fatal(err)
+		}
 	}
 	settings := sidecart3.DefaultCaptureStoresSettings()
 	settings.ExtraPostgresTables = append(settings.ExtraPostgresTables, tables...)

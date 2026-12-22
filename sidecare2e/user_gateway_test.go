@@ -150,6 +150,8 @@ type userGateAnswered struct {
 	id, model, route string
 	chargeNanoUsd    int64
 	contains         []string
+	// what a web search found that this call's context quotes, which the record keeps a stub of; empty for none
+	searched string
 }
 
 func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer *userGateAnswered) *userGateResponseAnswer {
@@ -451,6 +453,7 @@ func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 
 // Codex's whole session of 30 MiB reaches a local model in one request and stands in the record, whole.
 func TestE2eUserGate1LongSession(t *testing.T) {
+	reportUserCase(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -501,6 +504,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 // Dana's daemon restarts for an update while Codex's call runs: the call ends first and is answered whole, a new one
 // waits for the daemon to return, and nothing is asked, charged or recorded twice.
 func TestE2eUserGate1PlannedRestart(t *testing.T) {
+	reportUserCase(t, "GATE-1", "recorded")
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -922,7 +926,7 @@ func TestE2eUserGate4(t *testing.T) {
 			t.Fatalf("the pasted token's third call was refused as %+v", refusal)
 		}
 		sent(3)
-		confirmUserGatePlan(t, desk, "off", "Turn off codex access to your chatgpt plan on this device?", "")
+		confirmUserGatePlan(t, desk, sidecar.PlanIdChatGpt, "off", "Turn off codex access to your chatgpt plan on this device?", "")
 		if !one.pending() || !two.pending() {
 			t.Fatal("turning the plan off ended a call under way")
 		}
@@ -934,7 +938,7 @@ func TestE2eUserGate4(t *testing.T) {
 		sent(3)
 
 		// on again in the terminal, which shows the whole warning before it asks
-		confirmUserGatePlan(t, desk, "on", "Turn on access on this device?", userGatePlanWarning)
+		confirmUserGatePlan(t, desk, sidecar.PlanIdChatGpt, "on", "Turn on access on this device?", userGatePlanWarning)
 		script(answer(nil))
 		answered(sendUserGatePasted(t, ctx, desk, token, ask("The pasted token alone.")))
 		sent(4)

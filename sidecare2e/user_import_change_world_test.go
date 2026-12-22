@@ -123,6 +123,7 @@ type userImportRoomWay struct {
 	ca      string
 }
 
+// Opens the way out of a running room.
 func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room *userImportRoom) *userImportRoomWay {
 	t.Helper()
 	public, err := sidecar.NewProgramImportPublicForTest(ctx, room.room.guest.Sidecar())
@@ -147,7 +148,8 @@ func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room
 		}
 		return public.Tunnel(ctx, host, addrs[:1])
 	}
-	way := &userImportRoomWay{room: room, ca: room.path("etc/way.pem")}
+	// beside the settings its install sealed, as a file more among them holds the import's next turn
+	way := &userImportRoomWay{room: room, ca: room.path("run/way.pem")}
 	if way.proxy, err = sidecartest.NewInterceptingProxy(nil, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +278,11 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {
 		return found, nil
 	}
+	// a gateway grant is the daemon's and in no snapshot, so this incarnation's makes its own before the files it names it
+	// in are put back as they were
+	if _, err := next.exec(ctx, next.install.Environment, next.install.Command...); err != nil {
+		return sidecar.ProgramSha256{}, fmt.Errorf("the woken import's gateway grant: %w", err)
+	}
 	reader := tar.NewReader(bytes.NewReader(next.archive))
 	for {
 		header, err := reader.Next()
@@ -311,6 +318,7 @@ func (self *userImportRoomWorld) root() *userImportRoomWorld {
 	return self
 }
 
+// Every person's rooms, ended ones among them.
 func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	self = self.root()
 	self.stateLock.Lock()
@@ -318,6 +326,7 @@ func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	return slices.Collect(maps.Values(self.rooms))
 }
 
+// Answers check under the room's lock.
 func (self *userImportRoom) holds(check func() bool) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -490,7 +499,8 @@ func (self *userImportRoomWorld) keepCard(item *sdk.SidecarApprovalItem) error {
 		self.asked = append(self.asked, item)
 		return self.whileAsked
 	}()
-	if whileAsked != nil {
+	// a Get that failed asks for its room's removal too, which is no approval of the import
+	if whileAsked != nil && item.Action == userImportAction {
 		return whileAsked()
 	}
 	return nil
@@ -552,6 +562,7 @@ func (self *userImportRoomWorld) installed(t testing.TB, name string) *sidecar.P
 	return rows[0]
 }
 
+// What an accessor answered as JSON, which the named read must have given.
 func decodeUserImport[V any](t testing.TB, what string, raw string, err error) *V {
 	t.Helper()
 	value := new(V)
@@ -595,6 +606,7 @@ func (self *userImportRoomWorld) push(ctx context.Context, t testing.TB, name st
 	return commits
 }
 
+// A pack of the world's by its name.
 func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.FakePack {
 	t.Helper()
 	pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
@@ -604,6 +616,7 @@ func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.Fa
 	return pack
 }
 
+// The commit a repository's default branch is at.
 func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, repository string) string {
 	t.Helper()
 	commit, err := self.git.Head(ctx, repository, "")
@@ -611,6 +624,28 @@ func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, reposit
 		t.Fatal(err)
 	}
 	return commit
+}
+
+// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
+// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
+func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
+	t.Helper()
+	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants),
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		`{"src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"]}`,
+		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
+		`{"src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"]}`,
+		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`)
+	pin, err := self.SaveAclPolicy(ctx, self.network, self.desk.device, worldAclPolicy(grants...))
+	if err != nil {
+		t.Fatalf("save the network's policy: %v", err)
+	}
+	self.awaitApiProjection(ctx, self.desk.device)
+	for name, follower := range map[string]*sidecar.SidecarConfigFollower{"desk": self.desk.device.Follower(), "phone": self.phone.app.Core().ConfigFollower()} {
+		if _, err := follower.Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("follow the network's policy at the %s: %v", name, err)
+		}
+	}
 }
 
 // Has this process's devices run a release that features skills, until the next one. The release's own signature is

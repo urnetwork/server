@@ -13,6 +13,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -42,6 +43,7 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/protobuf/proto"
@@ -66,7 +68,9 @@ const (
 	enclaveWorldDisclosure  = "enclave:cathedral"
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
-	enclaveWorldTun         = "ur0"
+	// How long a start may take, its guest's enrollment and first keys included.
+	enclaveWorldStartTimeout = 3 * time.Minute
+	enclaveWorldTun          = "ur0"
 	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
 	enclaveWorldLaunchWait = 3 * time.Minute
 )
@@ -414,14 +418,26 @@ func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller 
 	return ctx.Err()
 }
 
+// The one shape at the world's price, under the egress its sponsor approved, or a started enclave's own.
 func (self *enclaveWorldAuthority) EnclaveOffer(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
 	template := self.world.cathedral.Templates[0]
+	egress := sidecar.EnclaveEgressAuto
+	if action, err := sidecar.ParseStoredCanonicalAction(check.Launch.GetAction()); err == nil {
+		switch bridge.BridgeEgressMode(action.Action.GetEgressMode()) {
+		case bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS:
+			egress = sidecar.EnclaveEgressExits
+		case bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_NONE:
+			egress = sidecar.EnclaveEgressNone
+		}
+	} else if check.Current != nil {
+		egress = check.Current.Egress
+	}
 	return &computeservice.EnclaveBrokerOffer{
 		Shape: &computeservice.ComputeProviderShape{
 			ShapeId: template.ShapeId, Label: sidecar.ComputeLabelNone, VcpuCount: template.VcpuCount, MemoryByteCount: template.MemoryByteCount,
 			DiskByteCount: template.DiskGib * 1024 * 1024 * 1024, HourNanoGamma: template.HourNanoUsd,
 		},
-		PricePerHourNanoUsd: self.world.hourNanoUsd(), Tier: "pro", Egress: sidecar.EnclaveEgressAuto,
+		PricePerHourNanoUsd: self.world.hourNanoUsd(), Tier: "pro", Egress: egress,
 	}, ctx.Err()
 }
 
@@ -464,8 +480,8 @@ type enclaveRooms struct {
 	rooms     map[string]*enclaveRoom
 	// The idempotency key each room was made under.
 	created []*enclaveRoom
-	// The next rooms to be made whose guests answer with another room's identity.
-	impostors int
+	// The next rooms to be made whose guests answer with another room's identity, and then those whose guests never boot.
+	impostors, silent int
 }
 
 type enclaveRoom struct {
@@ -475,8 +491,11 @@ type enclaveRoom struct {
 	body      []byte
 	enclaveId string
 	impostor  bool
+	silent    bool
 	guest     *sidecart3.T3Sidecar
-	cancel    context.CancelFunc
+	// The guest's side of its evidence, once it booted.
+	booted *sidecar.EnclaveGuest
+	cancel context.CancelFunc
 	// Closed when the guest's boot returned, with its error.
 	done    chan struct{}
 	bootErr error
@@ -488,6 +507,9 @@ type enclaveRoom struct {
 	endedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
+	// The device that last asked for the guest's link and how its last call with no session ended, for a failure.
+	device   *enclaveSponsor
+	lastCall string
 }
 
 // See http.RoundTripper: the broker's adapter reaches the API through its own client's transport.
@@ -558,6 +580,13 @@ func (self *enclaveRooms) impersonate(count int) {
 	self.impostors = count
 }
 
+// Makes the next count rooms run and never boot their guests.
+func (self *enclaveRooms) silence(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.silent = count
+}
+
 // Makes one room under its idempotency key and boots its guest from the environment the broker gave it.
 func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	body, err := io.ReadAll(request.Body)
@@ -591,7 +620,11 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 		}
 		room := &enclaveRoom{
 			id: fmt.Sprintf("room-%d", len(self.created)+1), key: key, body: body, status: "running",
-			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors, done: make(chan struct{}),
+			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors,
+			silent: self.impostors == 0 && 0 < self.silent, done: make(chan struct{}),
+		}
+		if room.silent {
+			self.silent -= 1
 		}
 		self.impostors = max(self.impostors-1, 0)
 		return room, true
@@ -623,6 +656,10 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	}()
 	go func() {
 		defer close(room.done)
+		if room.silent {
+			<-ctx.Done()
+			return
+		}
 		room.bootErr = room.boot(ctx, environ)
 	}()
 	return room, nil
@@ -641,6 +678,51 @@ func (self *enclaveRoom) state() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.status
+}
+
+// Notes the device that asked for the guest's link, and how its call ended when it made one that left no session.
+func (self *enclaveRoom) noteCall(device *enclaveSponsor, result string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.device = device
+	if result != "" {
+		self.lastCall = result
+	}
+}
+
+// How the link between the guest and the device that launched it stands, with one more call to it, or nothing when no
+// device has asked for the link.
+func (self *enclaveRoom) linkState() string {
+	self.stateLock.Lock()
+	device, last := self.device, self.lastCall
+	self.stateLock.Unlock()
+	if device == nil {
+		return ""
+	}
+	clientId := self.guest.Sidecar().Identity().ClientId
+	_, met := device.link.PeerIdentity(clientId)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	raw, err := device.askEvidence(ctx, clientId)
+	result := &protocol.EnclaveEvidenceResult{}
+	if err == nil {
+		err = proto.Unmarshal(raw, result)
+	}
+	return fmt.Sprintf(", its session with the device %t, the last call that made none: %s; asked once more: harness %t, cards %t, %v; the device's link %+v, its own %+v%s%s",
+		met, cmp.Or(last, "none"), result.GetHarnessServing(), result.GetCardsTakenOver(), err, device.link.Stats(), self.guest.Sidecar().Stats().Subprotocol,
+		loggedOfPeer(device.world.T3(), device.device.T3Sidecar, clientId), loggedOfPeer(device.world.T3(), self.guest, device.device.Sidecar().Identity().ClientId))
+}
+
+// The last lines a sidecar logged that name its peer, its handshakes with it among them, which no run prints.
+func loggedOfPeer(t3 *sidecart3.T3World, from *sidecart3.T3Sidecar, peerId sidecar.Id) string {
+	var lines []string
+	for _, body := range t3.Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+from.Name) {
+		if line := strings.TrimSpace(string(body)); strings.Contains(line, peerId.String()) {
+			lines = append(lines, line[:min(len(line), 400)])
+		}
+	}
+	shown := lines[max(0, len(lines)-60):]
+	return fmt.Sprintf("\n%s logged %d lines of the other, the last %d:\n%s", from.Name, len(lines), len(shown), strings.Join(shown, "\n"))
 }
 
 // The provider's delete: whatever still runs in the room ends with it.
@@ -697,6 +779,7 @@ func (self *enclaveRoom) boot(ctx context.Context, environ []string) error {
 	if err != nil {
 		return err
 	}
+	self.booted = guest
 	return guest.Boot(ctx)
 }
 
@@ -1134,7 +1217,7 @@ func (self *enclaveRooms) describe() string {
 		case <-room.done:
 			line += fmt.Sprintf(", its guest ended: %v", room.bootErr)
 		default:
-			line += ", its guest runs\n" + enclaveGuestStacks()
+			line += ", its guest runs" + room.linkState() + "\n" + enclaveGuestStacks()
 		}
 		lines = append(lines, line)
 	}
@@ -1327,17 +1410,26 @@ func (self *enclaveSponsor) RoomPeer(ctx context.Context, target sidecar.Enclave
 		return nil, sidecar.Id{}, nil
 	}
 	clientId := room.guest.Sidecar().Identity().ClientId
+	room.noteCall(self, "")
 	if _, ok := self.link.PeerIdentity(clientId); !ok {
-		nonce := make([]byte, 32)
-		rand.Read(nonce)
-		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveEvidenceRequest{Nonce: nonce})
-		if err != nil {
-			return nil, sidecar.Id{}, err
-		}
 		// a room still joining refuses it, and the provisioner asks again
-		self.link.Call(ctx, clientId, protocol.MessageType_EVIDENCE, body, nil)
+		_, err := self.askEvidence(ctx, clientId)
+		if _, ok := self.link.PeerIdentity(clientId); !ok {
+			room.noteCall(self, fmt.Sprint(err))
+		}
 	}
 	return self.link, clientId, nil
+}
+
+// Asks a room's guest for fresh evidence over the device's link.
+func (self *enclaveSponsor) askEvidence(ctx context.Context, clientId sidecar.Id) ([]byte, error) {
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveEvidenceRequest{Nonce: nonce})
+	if err != nil {
+		return nil, err
+	}
+	return self.link.Call(ctx, clientId, protocol.MessageType_EVIDENCE, body, nil)
 }
 
 func (self *enclaveSponsor) RoomHostKey(ctx context.Context, target sidecar.EnclaveLifecycleTarget) ([]byte, error) {
@@ -1454,19 +1546,19 @@ func (self *enclaveSponsor) status(ctx context.Context, target sidecar.EnclaveLi
 	}, nil
 }
 
-// Revokes the incarnation's sidecar as this device's own act.
+// Revokes the incarnation's sidecar as its sponsor's act. An agents' enclave is admitted by its tag, so it is no device
+// of the member's own (REVOKE_NOT_OWN): the sponsor signs the revocation as for any agent (§11.4).
 func (self *enclaveSponsor) revoke(ctx context.Context, target sidecar.EnclaveLifecycleTarget, effectKey []byte) error {
-	core := self.device.Sidecar()
-	plan, err := core.PreviewDeviceRevoke(ctx, target.SidecarId, "lost", time.Time{}, 0)
+	_, pins, err := self.device.Sidecar().SignAgentAct(ctx, target.SidecarId, sidecar.AgentActRevoke, false, 0, sidecar.SidecarActConfirmed, nil)
 	if err != nil {
 		return err
 	}
-	result, err := core.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil)
-	if err != nil {
-		return err
+	for _, pin := range pins {
+		if _, err := self.device.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			return err
+		}
 	}
-	_, err = self.device.Follower().Client().WaitFor(ctx, result.Entry.GetVersion())
-	return err
+	return nil
 }
 
 // No agent ran on the enclave, so its cards are the settings entry alone.

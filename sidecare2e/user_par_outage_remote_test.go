@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The desktop, and what Dana and its agent say to each other.
 const (
 	par15Desktop       = "dana-desktop"
 	par15RemotePrompt  = "Check the crate count and answer in the thread."
@@ -28,6 +29,7 @@ const (
 	par15RemoteFinal   = "Yes, the count is final."
 )
 
+// What a dial answers while the desktop is away.
 var errPar15LinkAway = errors.New("the desktop does not answer")
 
 // The overlay's way from Dana's laptop to the desktop's SSH endpoint, which the test takes away and brings back.
@@ -88,8 +90,15 @@ func (self *par15Way) setAway(away bool) {
 // Registers each device's SSH key as its person does and has every device follow the config that holds them all.
 func par15RegisterSsh(t testing.TB, ctx context.Context, cores ...*sidecar.Sidecar) {
 	t.Helper()
+	// a key isn't registered under a configuration that moves meanwhile, so each device first follows what the others changed
 	version := uint64(0)
 	for _, core := range cores {
+		version = max(version, core.ConfigFollower().Client().Pin().GetVersion())
+	}
+	for _, core := range cores {
+		if _, err := core.ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+			t.Fatal(err)
+		}
 		keys, err := core.SshDeviceKeys()
 		if err != nil {
 			t.Fatal(err)
@@ -106,7 +115,8 @@ func par15RegisterSsh(t testing.TB, ctx context.Context, cores ...*sidecar.Sidec
 	}
 }
 
-// Dana prompts her desktop's agent from her laptop and the desktop drops off the overlay mid-run.
+// Dana writes to her desktop's agent from her laptop and follows its run there, and the desktop drops off the overlay
+// mid-run.
 func runPar15Remote(t *testing.T) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -214,9 +224,7 @@ func runPar15Remote(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("watch the desktop's agent: %v", err)
 		}
-		if err := view.Command(ctx, agent.Id(), sidecar.HarnessRpcPrompt, par15RemotePrompt); err != nil {
-			t.Fatalf("prompt the desktop's agent: %v", err)
-		}
+		// Dana's message waited for the agent, which takes it as it opens
 		parDeskAwait(t, ctx, "the desktop's first turn", gate.Reached())
 
 		way.setAway(true)

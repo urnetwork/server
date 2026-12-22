@@ -552,7 +552,8 @@ func TestE2eUserTier30(t *testing.T) {
 			suspended.StorageDeleteTime.Before(samDate.Add(world.settings.StorageSuspendDeleteAfter)) {
 			t.Fatalf("Sam's store did not take the out-of-credit path: %+v, deleted %v", suspended, suspended.StorageDeleteTime)
 		}
-		if refusal, err := worldStorageOverLimit(ctx, sam.NetworkId); err != nil || refusal == nil || refusal.LimitKey != "compute_balance" {
+		// a suspended store is listed at what it holds, with a payment lifting it (§48.11)
+		if refusal, err := worldStorageOverLimit(ctx, sam.NetworkId); err != nil || refusal == nil || refusal.LimitKey != "storage" || refusal.Limit != refusal.Used || !refusal.Upgrade {
 			t.Fatalf("EVS's over-limit list holds %+v for Sam, %v", refusal, err)
 		}
 		if err := world.Stop(WorldBlockEvs); err != nil {

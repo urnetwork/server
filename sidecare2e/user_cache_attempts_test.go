@@ -31,10 +31,11 @@ import (
 const (
 	cache13Workspace = "/workspace"
 	cache13File      = "running-order.txt"
+	cache13PlanCall  = "call_plan"
 	cache13WaitRow   = "K-140"
 	cache13WaitOn    = "the first token for this shared prefix"
 	// The specification's head, and the one of each other step: below and past the shortest worth a wait.
-	cache13LongTokens   = 58_000
+	cache13LongTokens   = 57_000
 	cache13MiddleTokens = 16_000
 	// How long the instance takes over an uncached head of 60,000 tokens, and what it reads a second.
 	cache13Prefill     = 15 * time.Second
@@ -153,6 +154,23 @@ func (self *cache13Request) text(index int) string {
 	return text
 }
 
+// What was said since the model's last answer, and the id of the tool call it answers first beside the agent's plan, or
+// none. An agent's answer may come as a message of its own behind the results.
+func (self *cache13Request) since() (string, string) {
+	from := len(self.Messages)
+	for 0 < from && self.Messages[from-1].Role != "assistant" && self.Messages[from-1].Role != "system" {
+		from--
+	}
+	texts, answers := []string{}, ""
+	for index := from; index < len(self.Messages); index++ {
+		texts = append(texts, self.text(index))
+		if id := self.Messages[index].ToolCallId; answers == "" && id != cache13PlanCall {
+			answers = id
+		}
+	}
+	return strings.Join(texts, "\n"), answers
+}
+
 // What a request is of the case.
 type cache13Kind string
 
@@ -203,8 +221,7 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 	}
 	turn := &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 24}}
 	opened := &cache13Open{at: self.clock.Now(), body: asked.Body, request: request}
-	last := request.Messages[len(request.Messages)-1]
-	said := request.text(-1)
+	said, answers := request.since()
 	call := func(id string, name string, args any) *computetest.ScriptedToolCall {
 		encoded, err := json.Marshal(args)
 		if err != nil {
@@ -212,17 +229,23 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 		}
 		return &computetest.ScriptedToolCall{Id: id, Name: name, Arguments: string(encoded)}
 	}
+	// a strong agent plans before the first thing it changes or starts (section 35.6)
+	plan := func(goal string) *computetest.ScriptedToolCall {
+		return call(cache13PlanCall, sidecar.AgentToolWorkPlan, map[string]any{
+			"goal": goal, "done": "The check passes.", "first_pass": []string{goal}, "deadline": "Within the hour",
+		})
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	switch {
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_write_"):
+	case strings.HasPrefix(answers, "call_write_"):
 		opened.kind, turn.Deltas = cache13AttemptDone, []string{"The running order is written in this checkout."}
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_child_"):
+	case strings.HasPrefix(answers, "call_child_"):
 		opened.kind = cache13Launched
 		turn.ToolCalls = []*computetest.ScriptedToolCall{call("call_wait_1", sidecar.HarnessToolAgentWait, map[string]any{
 			"agents": self.children(request), "mode": "all",
 		})}
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_wait_"):
+	case strings.HasPrefix(answers, "call_wait_"):
 		opened.kind, turn.Deltas = cache13Counted, []string{"Both halls are counted."}
 	case strings.Contains(said, "Choose the best of these passing diffs"):
 		opened.kind, turn.Deltas = cache13Judge, []string{cache13Verdict(said)}
@@ -231,13 +254,14 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 	case strings.Contains(said, "Work only in the current isolated checkout"):
 		opened.kind = cache13Attempt
 		index := self.countWithLock(cache13Attempt)
-		turn.ToolCalls = []*computetest.ScriptedToolCall{call(fmt.Sprintf("call_write_%d", index), "bash", map[string]any{
+		turn.ToolCalls = []*computetest.ScriptedToolCall{plan("Write the running order"), call(fmt.Sprintf("call_write_%d", index), "bash", map[string]any{
 			"command": fmt.Sprintf("printf '%%s\\n' '%s' > %s", cache13Orders[index%len(cache13Orders)], cache13File),
 		})}
 	case strings.Contains(said, "Count the chairs in"):
 		opened.kind, turn.Deltas = cache13Child, []string{"Forty chairs."}
 	case strings.Contains(said, "Ask two helpers"):
 		opened.kind = cache13Launch
+		turn.ToolCalls = []*computetest.ScriptedToolCall{plan("Count the chairs of both halls")}
 		for index, hall := range []string{"north", "south"} {
 			turn.ToolCalls = append(turn.ToolCalls, call(fmt.Sprintf("call_child_%d", index+1), sidecar.HarnessToolAgentLaunch, map[string]any{
 				"name": cache13ChildName(request, hall), "model": self.model, "tools": []string{"bash"},
@@ -379,6 +403,13 @@ func (self *cache13Screen) of(phase string, from int) []*sidecar.HarnessWaitReco
 	return slices.DeleteFunc(slices.Clone(self.waits[from:]), func(record *sidecar.HarnessWaitRecord) bool { return record.Phase != phase })
 }
 
+// How many of the agents shown have ended a run.
+func (self *cache13Screen) ended() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return len(self.settled)
+}
+
 func (self *cache13Screen) count() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -392,6 +423,9 @@ func (self *cache13Screen) await(t testing.TB, ctx context.Context, what string,
 		_, changed := self.changed.Get()
 		if done() {
 			return
+		}
+		if t.Failed() {
+			t.Fatalf("Dana's app did not show %s before the case failed", what)
 		}
 		select {
 		case <-changed:
@@ -428,8 +462,8 @@ func runUserCache13(t *testing.T) {
 	settings := cache13WorldSettings(t, base, clock, container)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
 		defer func() {
-			if t.Failed() {
-				container.log(t)
+			if world.t.Failed() {
+				container.log(world.t)
 			}
 		}()
 		fixture := newCache13Case(ctx, world, clock, executable, workspace)
@@ -458,7 +492,7 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 	settings.Clock = base
 	settings.ContextWindow, settings.MaxOutput = 131_072, 2_048
 	settings.AccountMicroUsd, settings.FundingNanoUsd = 100_000_000, 50_000_000_000
-	settings.Timeout = 8 * time.Minute
+	settings.Timeout = 5 * time.Minute
 	settings.withInstanceCache()
 	settings.PolicyModel = func(row *sidecar.ComputePolicyModel) {
 		row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthStrong, true, "2026-12-01"
@@ -491,16 +525,18 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	if err != nil {
 		t.Fatal(err)
 	}
+	// one count of both, so a wait on the app also hears of a request the case has no answer for
+	changed := sidecar.NewMonitorValue(0)
 	fixture := &cache13Case{t: t, world: world, clock: clock, workspace: workspace, caller: caller, harness: harness,
-		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: sidecar.NewMonitorValue(0)},
-		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: sidecar.NewMonitorValue(0)}}
+		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: changed},
+		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: changed}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
 	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
 	// Dana's app is this process, and only it may read or write her standing instructions
 	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
 		return int(call.Hello.PeerPid) != os.Getpid()
 	})
-	for _, method := range append(sidecar.HarnessDaemonMethods(), instructions...) {
+	for _, method := range append(cli.daemon.HarnessMethods(), instructions...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -511,7 +547,27 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	}
 	listener := fixture.view.AddListener(fixture.screen)
 	t.Cleanup(listener.Close)
+	fixture.turnOffReviews()
 	return fixture
+}
+
+// Dana turns off independent review of the agents nobody watches, an attempt among them (§49.10): a reviewer's calls
+// would come on top of the step whose input the case counts.
+func (self *cache13Case) turnOffReviews() {
+	t := self.t
+	t.Helper()
+	preview := &sidecar.HarnessReviewerPreview{}
+	if read, err := self.view.ReviewerPreview("", "", "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil || preview.Choice.On ||
+		preview.Summary != "Turn off independent review for unattended runs?" {
+		t.Fatalf("the app shows another review switch: %s, %v", read, err)
+	}
+	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn off independent review in the app: %v", err)
+	}
+	chosen := &sidecar.HarnessReviewers{}
+	if read, err := self.view.Reviewers(); err != nil || json.Unmarshal([]byte(read), chosen) != nil || chosen.Default.On {
+		t.Fatalf("the review switch stayed on: %s, %v", read, err)
+	}
 }
 
 // A folder with a clean checkout and the check the attempts are held to, by its physical path.
@@ -561,7 +617,7 @@ func (self *cache13Case) standing(ctx context.Context, tokens int) {
 func (self *cache13Case) agent(ctx context.Context, name string) sidecar.HarnessAgent {
 	self.t.Helper()
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: name, Model: teeWorldModel, Test: "sh ./check.sh", Tools: []string{"bash", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait},
+		Name: name, Model: teeWorldModel, Test: "sh ./check.sh", Tools: []string{"bash", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait},
 		Budget: &sidecar.HarnessBudget{Id: sidecar.NewId(), RunNanoUsd: 5_000_000_000},
 	})
 	if err != nil {
@@ -743,12 +799,13 @@ func (self *cache13Case) checkShortHead(ctx context.Context) {
 }
 
 // Two children on an instance that sends nothing for 40 seconds: the second waits for the bound and no longer, then
-// goes without the cache.
+// goes, and has its answer while the first still has none. What it reads from the cache is its parent's head, whose
+// tools a child names in its parent's order for that (Q-CACHE-4).
 func (self *cache13Case) checkSlowInstance(ctx context.Context, name string, bound time.Duration) {
 	t := self.t
 	t.Helper()
 	agent := self.agent(ctx, name+"-count")
-	from, shown := self.model.hold(), self.screen.count()
+	from, shown, ended := self.model.hold(), self.screen.count(), self.screen.ended()
 	if err := self.view.Prompt(agent.Id().String(), "Ask two helpers called "+name+" to count the chairs."); err != nil {
 		t.Fatal(err)
 	}
@@ -771,18 +828,18 @@ func (self *cache13Case) checkSlowInstance(ctx context.Context, name string, bou
 	if late := second.at.Sub(deadline); late < 0 || cache13Slack < late {
 		t.Fatalf("the waiting child went %s after its bound", late)
 	}
+	self.screen.await(t, ctx, "the late child's answer", func() bool { return ended < self.screen.ended() })
+	if count := self.screen.ended() - ended; count != 1 {
+		t.Fatalf("%d agents have ended while the instance is silent, want the late child alone", count)
+	}
 	self.clock.AdvanceTo(first.at.Add(cache13Silence))
 	first.stall.Release()
 	self.settle(ctx, agent)
 	if calls := self.model.of(cache13Child, from); len(calls) != 2 {
-		t.Fatalf("two children made %d calls", len(calls))
+		t.Errorf("two children made %d calls", len(calls))
 	}
-	if usage := self.call(second).Usage; usage.CachedInputTokens != 0 {
-		t.Fatalf("the child that did not wait for the head read %d tokens of it", usage.CachedInputTokens)
-	}
-	ended := self.screen.of(sidecar.HarnessWaitPhaseEnd, shown)
-	if len(ended) != 1 || ended[0].Ended != sidecar.HarnessWaitDeadline {
-		t.Fatalf("the app shows %d ended waits, want one that met its bound", len(ended))
+	if waits := self.screen.of(sidecar.HarnessWaitPhaseEnd, shown); len(waits) != 1 || waits[0].Ended != sidecar.HarnessWaitDeadline {
+		t.Errorf("the app shows %d ended waits, want one that met its bound", len(waits))
 	}
 }
 
@@ -825,21 +882,21 @@ func (self *cache13Case) checkNothingLeft(ctx context.Context) {
 	self.book(ctx)
 	world.heldDirect(ctx, self.caller, 0)
 	if left, err := filepath.Glob("/tmp/ur-attempt-*"); err != nil || len(left) != 0 {
-		t.Fatalf("the attempts left %v, %v", left, err)
+		t.Errorf("the attempts left %v, %v", left, err)
 	}
 	private := map[string]string{"the handbook": "Dana's rehearsal handbook", "an attempt": cache13Orders[1], "a child's task": "Count the chairs in"}
 	for name, text := range private {
 		world.serviceLog.Forbid(name, []byte(text))
 		for _, call := range calls {
 			if bytes.Contains(call.Envelope, []byte(text)) || bytes.Contains(call.Sent, []byte(text)) {
-				t.Fatalf("%s crossed the broker in the clear", name)
+				t.Errorf("%s crossed the broker in the clear", name)
 			}
 		}
 	}
 	if findings := world.serviceLog.Scan(); len(findings) != 0 {
-		t.Fatalf("the broker's log holds a call's content: %v", findings)
+		t.Errorf("the broker's log holds a call's content: %v", findings)
 	}
 	if len(world.chutes.PlainRequests()) != 0 || len(world.provider.Calls()) != 0 {
-		t.Fatal("a call left the verified path")
+		t.Error("a call left the verified path")
 	}
 }

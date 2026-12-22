@@ -13,7 +13,8 @@ package sidecart3
 // What differs from production, and why:
 //
 //   - Out-of-band control reaches the controller in process, as server's own connect tests reach it, rather than over
-//     api's control route, which T3 does not host: the route's own auth and http faults are not on this path.
+//     api's control route, which T3 does not host: the route's own auth and http faults are not on this path. A
+//     client reads a peer's key from the model in process likewise, not from api's key route.
 //   - The handler listens on h1 alone. h3 and the dns carrier need fixed UDP ports and a TLS identity, and the
 //     environment's tls.yml is read only to construct the handler, through an empty override when there is none.
 //   - Clients gather loopback ICE candidates alone, with no STUN server, and dial no extender, so no T3 client
@@ -469,6 +470,32 @@ func (self *exchangeClient) partition(ctx context.Context, partitioned bool) err
 	}
 }
 
+// The key server holds for a peer, which a device's client reads from api's /key route
+// (connect.NewOperatorClientSettings) and a T3 client in process. A session asks for it while no contract has carried
+// the peer's key, so a client that calls a peer before the peer has published its key verifies it once it has.
+func (self *exchangePlatform) peerClientPublicKeyFetcher(peerId connect.Id) func(ctx context.Context) ([]byte, error) {
+	return func(ctx context.Context) (publicKey []byte, err error) {
+		// the model raises a database failure
+		server.HandleError(func() {
+			publicKey, err = model.GetClientPublicKey(ctx, server.Id(peerId))
+		}, func(raised error) {
+			publicKey, err = nil, raised
+		})
+		return publicKey, err
+	}
+}
+
+// settings with the reader of a peer's key every client of the platform has, a sidecar's included, unless they name
+// their own.
+func (self *exchangePlatform) readingPeerKeys(settings *connect.EncryptionSettings) *connect.EncryptionSettings {
+	if settings == nil || settings.NewPeerClientPublicKeyFetcher != nil {
+		return settings
+	}
+	reading := *settings
+	reading.NewPeerClientPublicKeyFetcher = self.peerClientPublicKeyFetcher
+	return &reading
+}
+
 // Opens a Required client as clientId, whose by-client jwt is byClientJwt, until clientCtx ends: the controller as its
 // out-of-band control and an h1 platform transport to the handler, answering once the controller has taken its provide
 // modes and server holds its key, so a peer's contract to it can be signed and carries that key. ctx bounds only the
@@ -492,6 +519,7 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 	webRtcSettings.IceServerPoolUrls = nil
 	webRtcSettings.UseLoopbackOnlyIceInterfaces = true
 	clientSettings.WebRtcSettings = &webRtcSettings
+	clientSettings.EncryptionSettings = self.readingPeerKeys(settings.EncryptionSettings)
 
 	client := connect.NewClient(
 		clientCtx,
@@ -545,8 +573,8 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 
 	// The controller seals into a contract the key server holds for its destination, and a client learns its peer's
 	// key from its own contract to that peer. A contract signed before the key arrives carries none, and the client's
-	// session to the peer then cannot verify the peer (no T3 client has an out-of-band key fetcher, as no sidecar
-	// has). So the client is open once server holds the key it publishes in band, which nothing acks.
+	// session to the peer then waits until its own read of the key finds it (peerClientPublicKeyFetcher). So the client
+	// is open once server holds the key it publishes in band, which nothing acks.
 	publicKey := client.ClientKeyManager().PublicKey()
 	keyRegistered := func() bool {
 		heldKey, err := model.GetClientPublicKey(self.ctx, clientId)
