@@ -427,6 +427,7 @@ func TestE2eUserTee6(t *testing.T) {
 	}}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		showed := caseCloseRunning.Load().Screens().Showed
+		plantUserTee("enclave's name", name)
 		published := userTeePublishedText(t, userTeeOfferDisclosure)
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			for _, disclosure := range policy.Disclosures {
@@ -678,6 +679,10 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 		world.publishAwsEnclaves()
 		dana := world.addPerson(ctx, "user-tee-6-regions")
 		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
+		// where her machine might stand is between her phone and her cloud
+		closing := caseCloseRunning.Load()
+		closing.Plant(closing.currentCapture(), "region she compares", cheaper)
+		closing.Plant(closing.currentCapture(), "region she compares", dearer)
 		read := func() *sdk.SidecarBytes {
 			t.Helper()
 			answer := make(chan *sdk.SidecarBytes, 1)
@@ -792,7 +797,22 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 
 		create := phone.create(ctx, t, phone.plan(ctx, t, userEnc5Spec(sidecar.CloudAws)).PlanId)
 		phone.approve(ctx, t, clouds.boot(ctx, t, sidecar.CloudAws, create.stack, ""))
-		create.running(ctx, t)
+		resource := create.running(ctx, t)
+		shown, err := json.Marshal(resource)
+		if err != nil || resource.Account != clouds.aws.Account() {
+			t.Fatalf("her phone shows the machine as %s, %v, in %s", shown, err, clouds.aws.Account())
+		}
+		// Whose account it is, and where, is between her phone and AWS. The invite the machine enrolled by is api's own to
+		// mint and to take.
+		closing := caseCloseRunning.Load()
+		closing.Screens().Showed(userTeePhone, userTeeOfferOwn, string(shown))
+		closing.Plant(closing.currentCapture(), "her cloud account", resource.Account)
+		closing.Plant(closing.currentCapture(), "her machine's region", userEnc5AwsRegion)
+		for _, body := range []string{"api response body", "api request body"} {
+			if err := closing.currentCapture().ExpectCredential("cloud_invite", sidecartest.PrivacyClassHandler, body); err != nil {
+				t.Fatal(err)
+			}
+		}
 		world.cutAt(ctx, 0, 1, dana)
 
 		// the release's dated price: the machine, AWS's tenth for SEV-SNP, and ten GiB of disk

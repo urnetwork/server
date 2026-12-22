@@ -155,6 +155,7 @@ func TestE2eUserTee9(t *testing.T) {
 		}
 		if closing := caseCloseRunning.Load(); closing != nil {
 			closing.Screens().Showed(userTeeLaptop, userTeeProgramCard, shown)
+			plantUserTee("program's description", "Grades the fixture harbour answers")
 		}
 		spend, err := dana.app.Compute().Spend(`{"by":"member"}`)
 		if err != nil || strings.Contains(spend, "saved_by_waiting") {

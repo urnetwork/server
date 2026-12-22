@@ -1516,9 +1516,18 @@ func (self *userTeeAgent) awaitRefusal(ctx context.Context, after int, code side
 	return turn
 }
 
+// Plants what a person wrote or read as a canary of the running close, if there is one: no service may hold it, and her
+// app must have shown it. A text under 16 bytes can stand in ciphertext by chance, so it is not planted.
+func plantUserTee(kind string, text string) {
+	if closing := caseCloseRunning.Load(); closing != nil && 16 <= len(text) {
+		closing.Plant(closing.currentCapture(), kind, text)
+	}
+}
+
 // Sends text from the app: the answer is where its events begin.
 func (self *userTeeAgent) send(text string) int {
 	self.person.world.t.Helper()
+	plantUserTee("prompt", text)
 	after := self.person.events.count(self.id)
 	if err := self.person.view.Prompt(self.id, text); err != nil {
 		self.person.world.t.Fatalf("%s prompts %s: %v", self.person.name, self.agent.Name(), err)
@@ -1549,6 +1558,7 @@ func (self *userTeeAgent) await(ctx context.Context, after int) *userTeeTurn {
 		case sidecar.HarnessEventMessageEnd:
 			if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleAssistant {
 				turn.answer = message.Text()
+				plantUserTee("answer", turn.answer)
 			}
 		case sidecar.HarnessEventAgentSettled:
 			event.Decode("errorMessage", &turn.failure)
@@ -1582,6 +1592,10 @@ func (self *userTeeEvents) OnEvent(line string) {
 	}
 	if closing := caseCloseRunning.Load(); closing != nil {
 		closing.Screens().Showed(userTeeLaptop, userTeeView, line)
+		// a message is shown as its text, not as the event's JSON has it
+		if message := event.Message(); message != nil {
+			closing.Screens().Showed(userTeeLaptop, userTeeView, message.Text())
+		}
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
