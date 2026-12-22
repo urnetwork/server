@@ -250,7 +250,7 @@ func safeDeskAcl(compute string, grants ...string) string {
 	if compute != "" {
 		compute = ", " + compute
 	}
-	grants = append([]string{`{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]}`}, grants...)
+	grants = append([]string{`{"src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"]}`}, grants...)
 	return fmt.Sprintf(`{"grants": [%s], "tagOwners": {%q: ["autogroup:admin"]},`+
 		` "compute": {"fetch": {"enabled": true, "egress": "exits", "exit": %q}%s}}`, strings.Join(grants, ", "), worldOutsideExit, worldOutsideExit, compute)
 }
