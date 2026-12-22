@@ -224,6 +224,9 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 	return self
 }
 
+// How the Harness opens the summary an agent writes of its own turns with context_edit, which taints no run.
+const userToolOwnSummary = sidecar.HarnessUntrustedBegin + " (from agent context summary)\n"
+
 // A device's local model: a script, which first reads the calling run's file
 // as it stands on disk, so untrusted text that reached a model before its
 // run's durable taint is seen whichever tool brought it.
@@ -253,18 +256,24 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 		return ""
 	}
 	for _, message := range call.Request.Messages {
-		if message == nil || !strings.Contains(message.Text(), sidecar.HarnessUntrustedBegin) {
+		if message == nil {
 			continue
 		}
+		// an agent's summary of its own finished turns stands between the markers too, and brings nothing from outside
+		_, fenced, found := strings.Cut(strings.ReplaceAll(message.Text(), userToolOwnSummary, ""), sidecar.HarnessUntrustedBegin)
+		if !found {
+			continue
+		}
+		sender, _, _ := strings.Cut(fenced, "\n")
 		if call.Request.RunId == nil {
-			return "untrusted text in a call with no run"
+			return "untrusted text" + sender + " in a call with no run"
 		}
 		run, err := self.runs.Get(*call.Request.RunId)
 		// a command in an enclave's container taints its run as the container's
 		// before it starts, and its output adds no second reason
 		if err != nil || run == nil || !run.Tainted ||
 			!slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) && !slices.Contains(run.TaintReasons, sidecar.RunTaintEnclaveContainer) {
-			return "untrusted text before the taint of run " + call.Request.RunId.String()
+			return "untrusted text" + sender + " before the taint of run " + call.Request.RunId.String()
 		}
 		return ""
 	}

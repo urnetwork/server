@@ -96,11 +96,11 @@ def test_selection(mode, users):
             tests.pop()
         if cadence == "user" and tests[-1].startswith("tags="):
             extra_tags = tuple(tests.pop().removeprefix("tags=").split(","))
-            if (len(tests) != 1 or len(extra_tags) != len(set(extra_tags)) or
+            if (not tests or len(extra_tags) != len(set(extra_tags)) or
                     any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) for tag in extra_tags)):
                 raise ValueError(f"invalid user build tags at row {line_number}")
             # A row that names a tag every user phase has says nothing new.
-            extra_tags = tuple(tag for tag in extra_tags if tag not in USER_BUILD_TAGS)
+            extra_tags = tuple(tag for tag in extra_tags if tag not in (*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
         if (leg != "stack" or not tests or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
                 any(not re.fullmatch(r"Test[A-Z0-9][A-Za-z0-9_]*", name) for name in tests)):
             raise ValueError(f"invalid test inventory row {line_number}")
@@ -108,10 +108,11 @@ def test_selection(mode, users):
             for test in tests:
                 key = (test, variant)
                 planned = planned_test(users, test)
-                if (package != "sidecare2e" or planned is None or
-                        variant not in planned.stack or key in qualified):
-                    raise ValueError(f"invalid or duplicate user qualifier at row {line_number}: {test} {variant}")
-                qualified[key] = extra_tags
+                if package != "sidecare2e" or planned is None or variant not in planned.stack:
+                    raise ValueError(f"invalid user qualifier at row {line_number}: {test} {variant}")
+                # Two lanes can each write a phase's row, and a merge keeps both. They are one where they ask for one build.
+                if set(qualified.setdefault(key, extra_tags)) != set(extra_tags):
+                    raise ValueError(f"two builds of one user qualifier at row {line_number}: {test} {variant}")
             continue
         if cadence not in {"nightly", "full"} or variant != "-" or any(name.startswith("TestE2eUser") for name in tests):
             raise ValueError(f"invalid test inventory row {line_number}")
