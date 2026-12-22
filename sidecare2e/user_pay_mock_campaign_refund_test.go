@@ -24,8 +24,9 @@ import (
 // A tagged runner and a scoped Team OAuth client cannot use the Owner's code.
 // The Owner's second device reads both lots and both charges after a refund.
 func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
+	run := readUserPayRun(t, "PAY-2", 1)
 	requireLoopbackOnly(t, "the campaign and refund fixture")
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		settings := DefaultWorldTeamSettings()
 		settings.Name = "pay2-campaign-refund"
@@ -127,6 +128,7 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 			return lots
 		}
 		intent, paid := world.purchase(ctx, owner, &sidecar.ComputeCheckoutArgs{Credits: stripeCredits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		// Synthetic reports pass through the real hold, settlement and booking paths.
 		paidDebit := world.settleInference(ctx, device, paidSpend)
 		world.book(ctx, networkId, 1)
@@ -254,4 +256,5 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 			delete(chargeIdAmounts, charge.ChargeId)
 		}
 	})
+	run.qualify(t, childOutput, ranChild)
 }

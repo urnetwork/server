@@ -515,17 +515,5 @@ func cache20Policy(t testing.TB, clock sidecar.Clock, seller *cache20Seller) *si
 	for _, listed := range seller.models {
 		provider.Models = append(provider.Models, &sidecar.ComputePolicyModel{Model: listed.part, ProviderModelId: listed.id})
 	}
-	signed, err := fake.Sign(policy, computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verifier, err := fake.Verifier(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verified, err := verifier.Verify(signed.Document, signed.Signature, clock.Now())
-	if err != nil {
-		t.Fatalf("verify the signed policy: %v", err)
-	}
-	return verified
+	return computeTierVerifiedPolicy(t, fake, policy, clock.Now())
 }

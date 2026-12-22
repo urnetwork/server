@@ -1,0 +1,159 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+package sidecare2e
+
+// WorldSettings.EvsUsage on the real evs block (INTEGRATION.md 10.8 item 17; TIER-19, TIER-21, TIER-23 to TIER-29):
+// what a case that settles storage and evs transfer reads is what the block counted, sent and was refused by.
+
+import (
+	"bytes"
+	"context"
+	"math/rand"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+
+	"github.com/urnetwork/server/sidecart3"
+)
+
+type worldEvsUsageSettings struct {
+	PhaseTimeout time.Duration
+	// One write's content, past what its commit's own objects come to.
+	WriteByteCount int
+	// The content's seed.
+	Seed int64
+	// The nightly pass's page, which carries a limit's change to the list.
+	ReconcilePageCount int
+}
+
+func defaultWorldEvsUsageSettings() *worldEvsUsageSettings {
+	return &worldEvsUsageSettings{
+		// two usage windows of a minute, the lost answer's retry and the gate's reread
+		PhaseTimeout:       5 * time.Minute,
+		WriteByteCount:     300_000,
+		Seed:               7,
+		ReconcilePageCount: 100,
+	}
+}
+
+// Waits until ready reads true, checked at each thing the recorder keeps.
+func worldAwaitEvsUsage(ctx context.Context, recorder *sidecart3.EvsUsageRecorder, ready func() bool) error {
+	for {
+		changed := recorder.Changed()
+		if ready() {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// One network's write crosses evs and counts to it alone; its usage batch, whose first answer is lost, is sent again
+// under its id and moves its stored count once; and at its limit the list evs reads names it and not the other.
+func TestE2eWorldRecordsEvsUsage(t *testing.T) {
+	settings := defaultWorldEvsUsageSettings()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		recorder := sidecart3.NewEvsUsageRecorder(nil)
+		worldSettings := DefaultWorldSettings()
+		worldSettings.NetworkCount = 2
+		worldSettings.ClientsPerNetwork = 1
+		worldSettings.EvsUsage = recorder
+		world := NewWorld(t, worldSettings)
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), settings.PhaseTimeout)
+		defer cancel()
+		networks, err := world.AddNetworks(ctx, nil)
+		if err != nil {
+			world.FailProgress(t, "the enrollment", err, nil)
+		}
+		dana, sam := connect.Id(networks[0].NetworkId), connect.Id(networks[1].NetworkId)
+		repoId, err := networks[0].CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			world.FailProgress(t, "the repo", err, nil)
+		}
+		client, err := networks[0].Owner().EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := recorder.Arm(sidecart3.EvsUsageFaultReportAnswerLost, 1); err != nil {
+			t.Fatal(err)
+		}
+		before, samBefore := recorder.TransferByteCount(dana), recorder.TransferByteCount(sam)
+		_, storedBefore := recorder.Reported(dana)
+		content := make([]byte, settings.WriteByteCount)
+		rand.New(rand.NewSource(settings.Seed)).Read(content)
+		if _, err := client.Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: "photo.raw", Content: bytes.NewReader(content), Size: int64(len(content))}); err != nil {
+			world.FailProgress(t, "the write", err, nil)
+		}
+
+		// the write's octets crossed evs for its network, and none of them for the other
+		err = worldAwaitEvsUsage(ctx, recorder, func() bool {
+			return int64(settings.WriteByteCount) <= recorder.TransferByteCount(dana)-before
+		})
+		if err != nil {
+			t.Fatalf("evs counted %d bytes for the write of %d: %v", recorder.TransferByteCount(dana)-before, settings.WriteByteCount, err)
+		}
+		if crossed := recorder.TransferByteCount(sam) - samBefore; int64(settings.WriteByteCount) <= crossed {
+			t.Errorf("the write counted %d bytes to the other network", crossed)
+		}
+
+		// the batches evs sent moved the stored count, the one sent twice once
+		err = worldAwaitEvsUsage(ctx, recorder, func() bool {
+			_, stored := recorder.Reported(dana)
+			resent := false
+			for _, batch := range recorder.Batches() {
+				resent = resent || batch.SendCount == 2 && batch.Answered
+			}
+			return int64(settings.WriteByteCount) <= stored-storedBefore && resent
+		})
+		if err != nil {
+			t.Fatalf("no batch was sent again and answered: %v", err)
+		}
+		connect.AssertEqual(t, recorder.Acted(sidecart3.EvsUsageFaultReportAnswerLost), 1)
+		// the ledger takes a batch before the recorder hears its answer, so the two agree at the answer, not between
+		stored := int64(0)
+		var storedErr error
+		err = worldAwaitEvsUsage(ctx, recorder, func() bool {
+			stored, storedErr = worldNetworkStoredByteCount(ctx, networks[0].NetworkId)
+			_, reported := recorder.Reported(dana)
+			return storedErr != nil || stored == reported
+		})
+		if err != nil || storedErr != nil {
+			_, reported := recorder.Reported(dana)
+			t.Fatalf("the ledger holds %d stored bytes and evs reported %d: %v, %v", stored, reported, err, storedErr)
+		}
+		connect.AssertEqual(t, recorder.Complete(), nil)
+
+		// with its count at its limit the list evs reads names it, and not the other
+		refusal, _ := recorder.StorageRefusal(dana)
+		connect.AssertEqual(t, refusal == nil, true)
+		liftLimit, err := worldSetNetworkLimit(ctx, networks[0].NetworkId, "storage", stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer liftLimit()
+		if err := worldReconcileSidecarCounters(ctx, settings.ReconcilePageCount); err != nil {
+			t.Fatal(err)
+		}
+		if listed, err := worldStorageOverLimit(ctx, networks[0].NetworkId); err != nil || listed == nil {
+			t.Fatalf("api's list at the limit: %+v, %v", listed, err)
+		}
+		err = worldAwaitEvsUsage(ctx, recorder, func() bool {
+			refusal, _ := recorder.StorageRefusal(dana)
+			return refusal != nil
+		})
+		if err != nil {
+			t.Fatalf("evs read no list that names the network at its limit: %v", err)
+		}
+		refusal, _ = recorder.StorageRefusal(dana)
+		connect.AssertEqual(t, refusal.LimitKey, "storage")
+		other, _ := recorder.StorageRefusal(sam)
+		connect.AssertEqual(t, other == nil, true)
+	})
+}

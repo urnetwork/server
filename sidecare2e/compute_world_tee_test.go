@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -42,6 +44,12 @@ type teeComputeWorldSettings struct {
 	AccountMicroUsd int64
 	// Each network's paid balance.
 	FundingNanoUsd int64
+	// The ACL document each network's Owner saves once its devices stand; empty saves none. No instance here has custody
+	// evidence, and nothing proves where a network is billed, so without the Owner's anonymous_eu every call is refused
+	// before it is sealed (QD-2143).
+	AclPolicy string
+	// Whether the catalog lists the model at the second TEE provider too, whose calls the broker does not take.
+	SecondListed bool
 	// Nil takes the stand-in's own.
 	Service *computetest.FakeTeeServiceSettings
 	// The prompt cache each of Chutes' instances keeps; nil has none.
@@ -63,7 +71,8 @@ func defaultTeeComputeWorldSettings() *teeComputeWorldSettings {
 		ContextWindow: 16384, MaxOutput: 1024,
 		InputMicroUsdPerMillion: 1_000_000, OutputMicroUsdPerMillion: 2_000_000, CachedInputMicroUsdPerMillion: 100_000,
 		AccountMicroUsd: 10_000_000, FundingNanoUsd: 10_000_000_000,
-		Timeout: 5 * time.Minute,
+		AclPolicy: `{"evidenceDefault":["device"],"compute":{"providers":["*"],"anonymous_eu":true}}`,
+		Timeout:   5 * time.Minute,
 	}
 }
 
@@ -167,13 +176,19 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}, extension.policy)
 	extension.models = func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
 		// the direct provider's hosts are known only now, before the first broker that reaches providers starts
-		world.net = computetest.NewFakeEvidenceNet(world.evidence, direct.provider, first, other)
+		servers := []computetest.FakeHostServer{world.evidence, direct.provider, first, other}
+		for _, seller := range direct.sellers {
+			servers = append(servers, seller.provider)
+		}
+		world.net = computetest.NewFakeEvidenceNet(servers...)
 		return world.openProvider(ctx, direct)
 	}
 	extension.deps = teeWorldInTurn(world.addBrokerDeps, extension.deps)
 	extension.caller = teeWorldInTurn(func(args *sidecar.EnrolledDirectInferTestArgs) {
 		args.BrokerHttp = world.front.HttpClient()
-		args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
+		args.Tee = &sidecar.EnrolledTeeInferTestArgs{
+			EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings(), TunnelHttp: args.BrokerHttp,
+		}
 		if settings.Clock != nil {
 			args.Clock, args.Tee.Clock = clock, clock
 		}
@@ -257,7 +272,13 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 	if self.teeSettings.CatalogModel != nil {
 		self.teeSettings.CatalogModel(row)
 	}
-	return []*protocol.InferCatalogModel{row}
+	models := []*protocol.InferCatalogModel{row}
+	if self.teeSettings.SecondListed {
+		second := proto.Clone(row).(*protocol.InferCatalogModel)
+		second.Provider, second.ProviderModelId = self.second.Slug(), teeWorldSecondId
+		models = append(models, second)
+	}
+	return models
 }
 
 // Records a read of URnetwork's balance at the provider, as the hourly job does.
@@ -293,7 +314,21 @@ func (self *teeComputeWorld) addBrokerDeps(deps *computeservice.ComputeEngineDep
 // Enrolls a member's devices, funded, each with the TEE path beside the direct one.
 func (self *teeComputeWorld) addTeeCallers(ctx context.Context, name string, count int) []*directComputeCaller {
 	self.t.Helper()
-	return self.addCallersWithFunding(ctx, name, count, self.teeSettings.FundingNanoUsd)
+	callers := self.addCallersWithFunding(ctx, name, count, self.teeSettings.FundingNanoUsd)
+	if self.teeSettings.AclPolicy == "" {
+		return callers
+	}
+	network := &WorldNetwork{T3Network: callers[0].device.Network}
+	for _, caller := range callers {
+		network.Clients = append(network.Clients, caller.device)
+	}
+	if _, err := self.SaveAclPolicy(ctx, network, network.Owner(), self.teeSettings.AclPolicy); err != nil {
+		self.t.Fatalf("save the Owner's compute policy: %v", err)
+	}
+	for _, caller := range callers {
+		self.awaitCaller(ctx, caller.device)
+	}
+	return callers
 }
 
 // One plain question to the world's TEE model.
@@ -354,6 +389,34 @@ func runTeeComputeCase(t *testing.T, settings *teeComputeWorldSettings, run func
 		defer ledger.Close()
 		ctx, cancel := ledger.StepContext(t.Context(), settings.Timeout)
 		defer cancel()
-		run(ctx, newTeeComputeWorld(t, ctx, ledger, settings))
+		world := newTeeComputeWorld(t, ctx, ledger, settings)
+		defer func() {
+			if t.Failed() {
+				world.logCalls()
+			}
+		}()
+		run(ctx, world)
 	})
+}
+
+// Logs how far each call came at every stand-in, for a case that failed: ids, counts and errors, no content.
+func (self *teeComputeWorld) logCalls() {
+	asked := map[string]int{}
+	for _, name := range self.authority.Calls() {
+		asked[name]++
+	}
+	self.t.Logf("TEE world: %d instance lists, %d evidence reads, prepared %v, %d envelopes, %d calls, %d turns left, the authority asked %v",
+		len(self.chutes.ListReads()), len(self.chutes.EvidenceReads()), self.faults.PreparedCounts(), len(self.faults.Envelopes()),
+		len(self.chutes.Calls()), self.chutes.Remaining(), asked)
+	for _, refusal := range self.chutes.Refusals() {
+		self.t.Logf("TEE world: the provider refused: %+v", *refusal)
+	}
+	for _, call := range self.net.Calls() {
+		if call.Err != nil {
+			self.t.Logf("TEE world: %s was not reached: %v", call.Host, call.Err)
+		}
+	}
+	for index, call := range self.chutes.Calls() {
+		self.t.Logf("TEE world: call %d at %s: %v", index, call.InstanceId, call.Err)
+	}
 }
