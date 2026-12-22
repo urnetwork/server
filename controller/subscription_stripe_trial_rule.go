@@ -3,7 +3,8 @@ package controller
 // One free trial per card (owner, 2026-12-22: "We should block trials for 1 per
 // card. We should allow unlimited subs per card. If the trial is blocked we should
 // ask the user if they want to start a sub now"), and one per account, whatever card
-// is used.
+// is used. A trial needs a card: another payment method names none, so it starts no
+// trial and stays a way to pay.
 //
 // Nothing of a card is kept on our servers. Stripe keeps the memory: before a
 // trial starts, its card is authorized for a small amount that is released at once
@@ -29,8 +30,9 @@ package controller
 // rule here is for two purchases begun before either trial. A card plan that waits for days already paid for is no trial
 // and never gets here (stripeSubscriptionInTrial).
 //
-// A trial refused here is stamped card_check=trial_used (its card) or
-// account_trial_used (its account) and canceled, nothing is charged or credited, and the customer is asked whether to subscribe now
+// A trial refused here is stamped card_check=trial_used (its card),
+// account_trial_used (its account) or no_card and canceled, nothing is charged or
+// credited, and the customer is asked whether to subscribe now
 // (subscription_stripe_trial_question.go).
 
 import (
@@ -51,11 +53,12 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Subscription metadata: the trial's card, or its account, already had a free trial
-// (beside stripeCardCheckCvcFailed).
+// Subscription metadata: the trial's card, or its account, already had a free trial,
+// or its payment method is not a card (beside stripeCardCheckCvcFailed).
 const (
 	stripeCardCheckTrialUsed        = "trial_used"
 	stripeCardCheckAccountTrialUsed = "account_trial_used"
+	stripeCardCheckNoCard           = "no_card"
 )
 
 // Subscription metadata: the subscription's trial was let start by the rule.
@@ -72,8 +75,10 @@ const (
 	stripeTrialRuleUsed = "used"
 	// the account had one: the same
 	stripeTrialRuleAccountUsed = "account_used"
-	// a payment method with no card to compare
+	// not a card: the same
 	stripeTrialRuleNoCard = "no_card"
+	// a card that Stripe names no fingerprint of: only the account is compared
+	stripeTrialRuleUnnamed = "unnamed"
 	// Stripe did not answer a lookup: the trial starts
 	stripeTrialRuleLookupFailed = "lookup_failed"
 	// another trial was being decided for too long, or Redis did not answer:
@@ -86,6 +91,7 @@ var stripeTrialRuleResults = []string{
 	stripeTrialRuleUsed,
 	stripeTrialRuleAccountUsed,
 	stripeTrialRuleNoCard,
+	stripeTrialRuleUnnamed,
 	stripeTrialRuleLookupFailed,
 	stripeTrialRuleTurnFailed,
 }
@@ -95,7 +101,7 @@ var stripeTrialRuleTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_trial_rule_total",
-	Help:      "Stripe trials judged by the rule of one free trial per card and per account, by flow (payment_sheet, checkout) and result (first: the first of the card and the account, the trial starts; used: the card had one, no trial and the customer is asked to subscribe; account_used: the account had one, the same; no_card: no card to compare; lookup_failed: Stripe did not answer a lookup, the trial starts; turn_failed: decided without waiting for another trial's decision). A pass that judges the same trial again counts again, and one trial can count a failed lookup beside its result",
+	Help:      "Stripe trials judged by the rule of one free trial per card and per account, by flow (payment_sheet, checkout) and result (first: the first of the card and the account, the trial starts; used: the card had one, no trial and the customer is asked to subscribe; account_used: the account had one, the same; no_card: not a card, the same; unnamed: a card with no fingerprint, the trial starts; lookup_failed: Stripe did not answer a lookup, the trial starts; turn_failed: decided without waiting for another trial's decision). A pass that judges the same trial again counts again, and one trial can count a failed lookup beside its result",
 }, []string{"flow", "result"})
 
 // Registers the metric, every series from the start so the first of each is an
@@ -162,7 +168,7 @@ type stripeTrialRule struct {
 	flow string
 	// "" for a subscription that names none
 	networkId string
-	// "" for a payment method with no card to compare
+	// "" for a payment method that is not a card, or that names none
 	fingerprint string
 	settings    *stripeTrialRuleSettings
 	now         time.Time
@@ -170,7 +176,7 @@ type stripeTrialRule struct {
 
 func newStripeTrialRule(sub *stripe.Subscription, card *stripe.PaymentMethod, flow string) *stripeTrialRule {
 	self := &stripeTrialRule{sub: sub, flow: flow, settings: stripeTrialRuleSettingsFunc(), now: server.NowUtc()}
-	if card != nil && card.Card != nil && stripeCardFingerprintPattern.MatchString(card.Card.Fingerprint) {
+	if stripeTrialMethodIsCard(card) && card.Card != nil && stripeCardFingerprintPattern.MatchString(card.Card.Fingerprint) {
 		self.fingerprint = card.Card.Fingerprint
 	}
 	if networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId]); err == nil {
@@ -239,13 +245,23 @@ func (self *stripeTrialRule) usedBefore() string {
 	return ""
 }
 
+// needsCard returns the card_check stamp of the refusal of a trial whose payment
+// method is not a card, "" for a card.
+func (self *stripeTrialRule) needsCard(paymentMethod *stripe.PaymentMethod) string {
+	if stripeTrialMethodIsCard(paymentMethod) {
+		return ""
+	}
+	self.count(stripeTrialRuleNoCard)
+	return stripeCardCheckNoCard
+}
+
 // claim decides the trial after its card's bank approved: the card_check stamp of
 // the refusal when another trial of the account or the card started, else "" and the
 // subscription is stamped as the first. One trial is decided at a time, so of two
 // that start together the second sees the first one's stamp.
 func (self *stripeTrialRule) claim() string {
 	if self.fingerprint == "" && self.networkId == "" {
-		self.count(stripeTrialRuleNoCard)
+		self.count(stripeTrialRuleUnnamed)
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), self.settings.ClaimTimeout)
@@ -274,7 +290,7 @@ func (self *stripeTrialRule) claim() string {
 	case err != nil:
 		self.lookupFailed(err)
 	case self.fingerprint == "":
-		self.count(stripeTrialRuleNoCard)
+		self.count(stripeTrialRuleUnnamed)
 	default:
 		self.count(stripeTrialRuleFirst)
 	}

@@ -528,6 +528,9 @@ func StripePaymentSheet(
 			// authenticated for on-session use only may need the bank again then
 			glog.Errorf("[stripe]payment sheet: subscription %s sets up its card for %s use, not off_session\n", sub.ID, usage)
 		}
+		if 0 < trialDays {
+			stripeExcludeLinkFromTrialSheet(clientSession.Ctx, sub)
+		}
 	case sub.LatestInvoice != nil && sub.LatestInvoice.ConfirmationSecret != nil && sub.LatestInvoice.ConfirmationSecret.ClientSecret != "":
 		result.IntentType = "payment"
 		result.PaymentIntentClientSecret = sub.LatestInvoice.ConfirmationSecret.ClientSecret
@@ -545,6 +548,24 @@ func StripePaymentSheet(
 		sub.ID, networkId, plan, tier.Tier.Name, tier.Source, result.OfferApplied, result.WinbackOfferApplied,
 	)
 	return result, nil
+}
+
+// The payment methods a free trial's checkout leaves out: Link as its own kind, which
+// names no card (stripeTrialMethodIsCard). A card typed in, or in a wallet, starts the
+// trial, and the other ways to pay stay, for a plan without the free days.
+func stripeTrialExcludedPaymentMethodTypes() []*string {
+	return []*string{stripe.String(string(stripe.PaymentMethodTypeLink))}
+}
+
+// stripeExcludeLinkFromTrialSheet leaves Link as its own kind out of a trial's payment
+// sheet. When Stripe does not take it the sheet opens as before: a Link chosen there
+// starts no trial, and the customer is asked (subscription_stripe_trial_question.go).
+func stripeExcludeLinkFromTrialSheet(ctx context.Context, sub *stripe.Subscription) {
+	params := &stripe.SetupIntentParams{ExcludedPaymentMethodTypes: stripeTrialExcludedPaymentMethodTypes()}
+	params.Context = ctx
+	if _, err := stripeClient().SetupIntents.Update(sub.PendingSetupIntent.ID, params); err != nil {
+		glog.Warningf("[stripe]payment sheet: subscription %s still offers Link for its trial: %s\n", sub.ID, err)
+	}
 }
 
 // stripeCustomerIdForSession returns the network's Stripe customer, creating it
@@ -1337,12 +1358,9 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				refusal = stripeCardCheckCvcFailed
 			}
 			// a trial credited before the check (the reconcile once credited
-			// pending sheets) runs out as it is: never refused, and its card
-			// never authorized
-			credited := false
-			if refusal != "" || stripeTrialCheckAuthorizes(card) {
-				credited = stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
-			}
+			// pending sheets) runs out as it is: never refused, whatever it is
+			// paid with, and its card never authorized
+			credited := stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
 			if refusal != "" && credited {
 				continue
 			}

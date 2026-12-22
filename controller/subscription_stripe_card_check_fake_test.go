@@ -128,6 +128,9 @@ func newStripeCardCheckFake(t testing.TB) *stripeCardCheckFake {
 		events:                       map[string]map[string]any{},
 	}
 	testServer := httptest.NewServer(http.HandlerFunc(fake.serve))
+	// a test without the test environment never asks a Redis; one with it says so
+	// (installStripeTrialRuleRedis)
+	installStripeTrialRuleMemory(t)
 
 	previousBaseUrl := stripeApiBaseUrl
 	previousTokenFunc := stripeApiTokenFunc

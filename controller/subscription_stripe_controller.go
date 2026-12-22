@@ -3236,6 +3236,7 @@ func StripeCreateCheckoutSession(
 		// sessions)
 		if 0 < trialDays {
 			params.SubscriptionData.TrialPeriodDays = stripe.Int64(int64(trialDays))
+			params.ExcludedPaymentMethodTypes = stripeTrialExcludedPaymentMethodTypes()
 		}
 
 	default:

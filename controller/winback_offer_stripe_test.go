@@ -44,6 +44,7 @@ type winbackStripeTestEnv struct {
 	checkoutSessions map[string]map[string]any
 	// what a coupon takes off, by id; any other takes off 50
 	couponPercentsOff map[string]float64
+	setupIntentForms  []url.Values
 	unexpected        []string
 }
 
@@ -94,6 +95,13 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 			body["pending_setup_intent"] = map[string]any{"id": fmt.Sprintf("seti_winback_%d", n), "object": "setup_intent", "client_secret": fmt.Sprintf("seti_winback_%d_secret", n)}
 		}
 		env.writeJson(w, http.StatusOK, body)
+	})
+	mux.HandleFunc("POST /v1/setup_intents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		form := env.form(t, r)
+		env.stateLock.Lock()
+		env.setupIntentForms = append(env.setupIntentForms, form)
+		env.stateLock.Unlock()
+		env.writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "setup_intent"})
 	})
 	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
 		env.writeJson(w, http.StatusOK, map[string]any{"id": "cus_winback_" + server.NewId().String(), "object": "customer"})

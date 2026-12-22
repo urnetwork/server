@@ -24,6 +24,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stripe/stripe-go/v85"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -234,10 +236,10 @@ func TestStripeAuthorizeTrialCardBankAnswers(t *testing.T) {
 		t.Fatalf("released %v: want the retry's hold", released)
 	}
 
-	// nothing to ask: neither a card nor Link, no customer, authorization off
+	// nothing to ask: not a card, no customer, authorization off
 	before := fake.requestCount("POST /v1/payment_intents")
 	sub := &stripe.Subscription{ID: "sub_synthetic_debit", Customer: &stripe.Customer{ID: "cus_synthetic_debit"}, Metadata: map[string]string{}}
-	for _, kind := range []stripe.PaymentMethodType{stripe.PaymentMethodTypeUSBankAccount, stripe.PaymentMethodTypeAmazonPay, stripe.PaymentMethodTypeCashApp} {
+	for _, kind := range []stripe.PaymentMethodType{stripe.PaymentMethodTypeUSBankAccount, stripe.PaymentMethodTypeAmazonPay, stripe.PaymentMethodTypeCashApp, stripe.PaymentMethodTypeLink} {
 		other := &stripe.PaymentMethod{ID: "pm_synthetic_" + string(kind), Type: kind}
 		if got := stripeAuthorizeTrialCard(sub, other, settings); got.Result != stripeCardAuthorizationSkipped {
 			t.Errorf("%s: %+v, want skipped", kind, got)
@@ -478,75 +480,66 @@ func stripeCardAuthorizationTrialPaying(t testing.TB, fake *stripeCardCheckFake,
 // The root cause: a Checkout trial saved with Link started with no check at
 // all, since only a card was authorized, and after the check went live Link
 // became the way around it: about a quarter of the trials started since were
-// Link trials, and four in five of Link trials' first charges failed. Now Link
-// is authorized as a card is (payment_method_types link, manual capture, off
-// session): a Link its bank declines refuses the trial (stamped declined, the
-// payment method unset and detached, the subscription canceled), and only an
-// approved Link starts it, its hold released. A bank debit is still not
-// asked.
-func TestStripeInvoiceTrialCardGateRefusesADeclinedLink(t *testing.T) {
+// Link trials, and four in five of Link trials' first charges failed. Now only a card
+// starts a trial. Link as its own kind, a bank account in Link, which Stripe gives as a
+// card of brand link, and every other kind start none: nothing is asked of a bank, the
+// subscription is canceled, and the payment method stays for the answer to the
+// question whether to subscribe now. A card in Link starts one.
+func TestStripeInvoiceTrialCardGateNeedsACard(t *testing.T) {
 	fake := newStripeCardCheckFake(t)
+	notes := installStripeTrialRuleMemory(t)
 	now := server.NowUtc()
 	notCredited := func() bool { return false }
 	checkout := map[string]string{"plan": "yearly"}
-	gate := func(sub *stripe.Subscription) (stripeTrialCardDecision, error) {
+	gate := func(sub *stripe.Subscription, credited func() bool) stripeTrialCardDecision {
 		t.Helper()
 		invoice := &StripeEventInvoiceObject{Id: "in_" + strings.TrimPrefix(sub.ID, "sub_"), Total: 0, BillingReason: stripeInvoiceBillingReasonSubscriptionCreate}
-		return stripeInvoiceTrialCardGate(sub, invoice, now, false, notCredited)
+		decision, err := stripeInvoiceTrialCardGate(sub, invoice, now, false, credited)
+		if err != nil {
+			t.Fatalf("%s: %s", sub.ID, err)
+		}
+		return decision
 	}
-	declinedBefore := testutil.ToFloat64(stripeCardAuthorizationsTotal.WithLabelValues(stripeCardCheckFlowCheckout, stripeCardAuthorizationDeclined))
-
-	// the bank behind the Link declines the hold: refused
-	declined := stripeCardAuthorizationTrialPaying(t, fake, "link_declined", checkout, "link")
-	fake.answerAuthorization("pm_link_declined", "insufficient_funds")
-	decision, err := gate(declined)
-	if err != nil || decision != stripeTrialCardRefused {
-		t.Fatalf("declined link: decision %d, err %v, want refused", decision, err)
-	}
-	forms, _ := fake.authorizations()
-	if len(forms) != 1 {
-		t.Fatalf("authorizations = %v, want the link's one", forms)
-	}
-	for _, want := range []string{
-		"amount=100",
-		"capture_method=manual",
-		"confirm=true",
-		"off_session=true",
-		"customer=cus_link_declined",
-		"payment_method=pm_link_declined",
-		"payment_method_types[0]=link",
-		"metadata[purpose]=trial_card_check",
-	} {
-		if !strings.Contains("&"+forms[0]+"&", "&"+want+"&") {
-			t.Errorf("authorization %q lacks %s", forms[0], want)
+	counts := stripeTrialRuleCounts()
+	for i, kind := range []string{"link", "amazon_pay", "us_bank_account"} {
+		sub := stripeCardAuthorizationTrialPaying(t, fake, "synthetic_"+kind, checkout, kind)
+		if decision := gate(sub, notCredited); decision != stripeTrialCardRefused {
+			t.Fatalf("%s: decision %d, want refused", kind, decision)
+		}
+		if fake.metadata(sub.ID)["card_check"] != "no_card" || fake.status(sub.ID) != "canceled" {
+			t.Fatalf("%s at stripe: %v %s", kind, fake.metadata(sub.ID), fake.status(sub.ID))
+		}
+		if _, detached, canceled := fake.writes(); len(detached) != 0 || len(canceled) != i+1 {
+			t.Fatalf("%s: detached %v and canceled %v", kind, detached, canceled)
 		}
 	}
-	if fake.metadata("sub_link_declined")["card_check"] != "declined" || fake.status("sub_link_declined") != "canceled" {
-		t.Fatalf("declined link at stripe: %v %s", fake.metadata("sub_link_declined"), fake.status("sub_link_declined"))
+
+	bank := stripeCardAuthorizationTrial(t, fake, "linkbank", checkout, "")
+	bank.DefaultPaymentMethod.Card.Brand = stripeLinkBankAccountBrand
+	bank.DefaultPaymentMethod.Card.Fingerprint = "SyntheticSharedByAll"
+	if decision := gate(bank, notCredited); decision != stripeTrialCardRefused || fake.metadata("sub_linkbank")["card_check"] != "no_card" {
+		t.Fatalf("a bank account in Link: decision %d, %v", decision, fake.metadata("sub_linkbank"))
 	}
-	if _, detached, _ := fake.writes(); !slices.Equal(detached, []string{"pm_link_declined"}) {
-		t.Fatalf("detached %v, want the declined link", detached)
+	if forms, _ := fake.authorizations(); len(forms) != 0 {
+		t.Fatalf("authorizations = %v, want none", forms)
 	}
-	if got := testutil.ToFloat64(stripeCardAuthorizationsTotal.WithLabelValues(stripeCardCheckFlowCheckout, stripeCardAuthorizationDeclined)) - declinedBefore; got != 1 {
-		t.Fatalf("declined authorizations counted %v, want 1", got)
+	connect.AssertEqual(t, counts(), map[string]float64{stripeTrialRuleNoCard: 4})
+	// with a card their trial still starts, so nothing keeps the free days back
+	connect.AssertEqual(t, len(notes.subscriptionIds), 0)
+
+	wallet := stripeCardAuthorizationTrial(t, fake, "linkcard", checkout, "")
+	wallet.DefaultPaymentMethod.Card.Wallet = &stripe.PaymentMethodCardWallet{Type: stripe.PaymentMethodCardWalletTypeLink}
+	if decision := gate(wallet, notCredited); decision != stripeTrialCardCredit {
+		t.Fatalf("a card in Link: decision %d, want credit", decision)
 	}
 
-	// an approved Link starts the trial, its hold released
-	approved := stripeCardAuthorizationTrialPaying(t, fake, "link_approved", checkout, "link")
-	if decision, err := gate(approved); err != nil || decision != stripeTrialCardCredit {
-		t.Fatalf("approved link: decision %d, err %v, want credit", decision, err)
+	// a trial that runs already keeps running
+	running := stripeCardAuthorizationTrialPaying(t, fake, "synthetic_running", checkout, "amazon_pay")
+	if decision := gate(running, func() bool { return true }); decision != stripeTrialCardCredit {
+		t.Fatalf("a credited trial: decision %d, want credit", decision)
 	}
-	if _, released := fake.authorizations(); !slices.Equal(released, []string{"pi_pm_link_approved_2"}) {
-		t.Fatalf("released = %v, want the approved link's hold", released)
-	}
-
-	// a bank debit is not asked, and credits as before
-	debit := stripeCardAuthorizationTrialPaying(t, fake, "synthetic_debit", checkout, "us_bank_account")
-	if decision, err := gate(debit); err != nil || decision != stripeTrialCardCredit {
-		t.Fatalf("bank debit: decision %d, err %v, want credit", decision, err)
-	}
-	if forms, _ := fake.authorizations(); len(forms) != 2 {
-		t.Fatalf("authorizations = %v, want the two links only", forms)
+	if fake.status("sub_synthetic_running") != "trialing" {
+		t.Fatalf("a credited trial is %s", fake.status("sub_synthetic_running"))
 	}
 }
 

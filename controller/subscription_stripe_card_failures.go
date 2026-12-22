@@ -304,8 +304,7 @@ func (self *stripeCardFailureSetupIntentObject) cardKey() string {
 // stripeCardFailurePaymentMethodType reports whether a failure on a payment
 // method of this type (as a charge's details or a setup error name it, "" when
 // they name none) is a card check the watch counts: a card, or Link, whose
-// declines are its card's and which the trial card check authorizes too
-// (stripeTrialCheckAuthorizes). Until 2026-12-17 a declined Link counted for
+// declines are its card's. Until 2026-12-17 a declined Link counted for
 // nothing, so a burst of Links neither held the network nor closed its
 // Checkout session. A bank debit or transfer is not a card check.
 func stripeCardFailurePaymentMethodType(paymentMethodType string) bool {

@@ -50,6 +50,7 @@ func TestStripeCardStartsOneFreeTrialAndASecondAccountIsAsked(t *testing.T) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
 		fake := newStripeCardCheckFake(t)
+		installStripeTrialRuleRedis(t)
 		const fingerprint = "SyntheticCardA"
 		log := captureStripeErrorTextTestLog(t, func() {
 			first := newStripeCardCheckDbNetwork(t, ctx, "trialrulefirst")
@@ -123,6 +124,7 @@ func TestStripeTrialReportCreditsAPlanWhoseAnswerWasLost(t *testing.T) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
 		fake := newStripeCardCheckFake(t)
+		installStripeTrialRuleRedis(t)
 		network := newStripeCardCheckDbNetwork(t, ctx, "trialrulelost")
 		addStripeTrialRuleSheet(fake, network, "rulelost", "SyntheticCardA")
 		fake.setSubscriptionField("sub_rulelost", "status", "canceled")
@@ -150,6 +152,7 @@ func TestStripeTrialAnswerNoLeavesTheFreePlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		fake := newStripeCardCheckFake(t)
+		installStripeTrialRuleRedis(t)
 		network := newStripeCardCheckDbNetwork(t, ctx, "trialruleno")
 		addStripeTrialRuleTrial(t, fake, "earlier", "SyntheticCardA", map[string]string{stripeMetadataTrialCard: stripeTrialCardFirst})
 		fake.addTrialCheckCharge("SyntheticCardA", "sub_earlier", server.NowUtc().Add(-48*time.Hour))
@@ -264,6 +267,7 @@ func TestStripeAccountThatHadItsTrialIsOfferedNone(t *testing.T) {
 		stripeEnv := installWinbackStripeTestEnv(t)
 		day := 24 * time.Hour
 		start := server.NowUtc().Add(-90 * day)
+		trialSheetCount := 0
 		for name, entry := range map[string]struct {
 			market  string
 			length  time.Duration
@@ -298,6 +302,17 @@ func TestStripeAccountThatHadItsTrialIsOfferedNone(t *testing.T) {
 				t.Fatalf("%s: checkout was refused: %+v (unexpected stripe calls %v)", name, checkout.Error, stripeEnv.unexpected)
 			}
 			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("subscription_data[trial_period_days]"), wantForm)
+			// only a trial leaves Link's own kind out: it names no card
+			wantExcluded := ""
+			if !entry.used {
+				trialSheetCount += 1
+				wantExcluded = "link"
+			}
+			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("excluded_payment_method_types[0]"), wantExcluded)
+			connect.AssertEqual(t, len(stripeEnv.setupIntentForms), trialSheetCount)
+			if !entry.used {
+				connect.AssertEqual(t, stripeEnv.setupIntentForms[trialSheetCount-1].Get("excluded_payment_method_types[0]"), "link")
+			}
 		}
 	})
 }

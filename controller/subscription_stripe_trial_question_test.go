@@ -113,6 +113,32 @@ func TestStripeTrialUsedTextIsTheApprovedOne(t *testing.T) {
 	refusal = stripeCardCheckRefusalError(stripeCardCheckAccountTrialUsed)
 	connect.AssertEqual(t, refusal.Code, "trial_used")
 	connect.AssertEqual(t, refusal.Message, "This account already had a free trial, so nothing was charged. Try again to subscribe without the free days.")
+	refusal = stripeCardCheckRefusalError(stripeCardCheckNoCard)
+	connect.AssertEqual(t, refusal.Code, "trial_needs_card")
+	connect.AssertEqual(t, refusal.Message, "This isn't a card, so we didn't start a free trial. Nothing was charged.")
+}
+
+// A payment method that is not a card starts no trial and still pays: the question
+// says why, and a yes makes the plan on it.
+func TestStripeTrialQuestionOfAPaymentMethodThatIsNoCard(t *testing.T) {
+	self := newStripeTrialQuestionTest(t, nil)
+	stripeCardAuthorizationTrialPaying(t, self.fake, "nocard", map[string]string{
+		stripeMetadataPlan:      model.PlanYearly,
+		stripeMetadataNetworkId: self.clientSession.ByJwt.NetworkId.String(),
+	}, "amazon_pay")
+	self.fake.setSubscriptionItem("sub_nocard", "si_nocard", "price_synthetic_yearly", 4000, "usd")
+	connect.AssertEqual(t, judgeStripeTrialRuleTrial(t, readStripeTrialRuleTrial(t, "nocard")), stripeTrialCardRefused)
+	trial, err := stripeReadRefusedTrial(context.Background(), "sub_nocard", self.clientSession.ByJwt.NetworkId)
+	connect.AssertEqual(t, err, nil)
+	question := trial.question(server.NowUtc())
+	connect.AssertEqual(t, question.Reason, StripeTrialQuestionReasonNoCard)
+	result := trial.answerYes(question.AmountDue, self.clientSession)
+	connect.AssertEqual(t, result.Status, StripeTrialAnswerStatusSubscribed)
+	self.requirePlans(t, 1, 4000)
+	forms, _, _ := self.fake.plans()
+	if !strings.Contains(forms[0], "default_payment_method=pm_nocard") {
+		t.Fatalf("the plan is not paid with the payment method the customer chose: %s", forms[0])
+	}
 }
 
 // An account that had its trial is asked the same question, for its own reason, and

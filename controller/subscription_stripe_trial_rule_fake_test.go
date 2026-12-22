@@ -370,6 +370,16 @@ func (self *memoryStripeTrialQuestionNotes) clear(ctx context.Context, networkId
 	return nil
 }
 
+// Installs the turn and the notes as the server has them, in the test environment's
+// Redis: after newStripeCardCheckFake, and only inside server.DefaultTestEnv.
+func installStripeTrialRuleRedis(t testing.TB) {
+	previousTurn, previousNotes := stripeTakeTrialTurnFunc, stripeTrialQuestionNotes
+	stripeTakeTrialTurnFunc, stripeTrialQuestionNotes = stripeTakeTrialTurn, &redisStripeTrialQuestionNotes{}
+	t.Cleanup(func() {
+		stripeTakeTrialTurnFunc, stripeTrialQuestionNotes = previousTurn, previousNotes
+	})
+}
+
 // Installs the turn and the notes in memory, for the tests without Redis.
 func installStripeTrialRuleMemory(t testing.TB) *memoryStripeTrialQuestionNotes {
 	turn := make(chan struct{}, 1)
