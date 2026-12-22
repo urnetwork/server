@@ -798,8 +798,8 @@ type cryptoIntentRequest struct {
 // CreateCryptoPaymentIntent answers POST /pay/crypto/intent: an invoice for
 // the signed-in caller's network. The rules, in order (§2.3): a pack pro.yml
 // does not sell with crypto, the asset, the plan or item it sells, the guest
-// guard, the welcome offer, the per-network limit, the price, open-invoice
-// reuse, then the quote and the address.
+// guard, the welcome offer, the per-network limit, a plan that renews, the
+// price, open-invoice reuse, then the quote and the address.
 func CreateCryptoPaymentIntent(
 	args *CreateCryptoPaymentIntentArgs,
 	clientSession *session.ClientSession,
@@ -859,6 +859,12 @@ func CreateCryptoPaymentIntent(
 	}
 
 	if plan != "" {
+		// a plan that renews would charge for the days this one pays for: no
+		// invoice, and an open one is not handed out again
+		// (crypto_pay_running_plan.go)
+		if refusal := oneTimePlanRefusal(clientSession.Ctx, networkId); refusal != "" {
+			return cryptoIntentError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
+		}
 		// the price comes from pro.yml, keyed by the plan and the caller's
 		// regional tier. Neither is ever taken from the client: the tier is
 		// the one the server's country signals agree on
@@ -1597,6 +1603,14 @@ func CryptoPaymentRequote(
 	}
 	if cryptoRequoteInGrace(intent, policy, now) {
 		return cryptoIntentError(PurchaseErrorCodeInvalidRequest, cryptoRequoteInGraceMessage(intent, policy)), nil
+	}
+	if intent.NetworkId != nil && slices.Contains(cryptoPayKnownPlans, intent.Item) {
+		// no payment is seen yet: a plan that renews since the invoice was
+		// made refuses a new amount, as it refuses a new invoice. A payment of
+		// the amount already given is still credited
+		if refusal := oneTimePlanRefusal(ctx, *intent.NetworkId); refusal != "" {
+			return cryptoIntentError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
+		}
 	}
 	if !cryptoAssetEnabled(config, intent.Asset) {
 		cryptoPayQuoteResults.WithLabelValues(intent.Asset, cryptoQuoteRefusedDisabled).Inc()

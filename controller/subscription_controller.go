@@ -3547,7 +3547,9 @@ func solanaRevenueNanoCents(receivedUsd float64) model.NanoCents {
 
 // solanaCreditPlanIntentInTx is one attempt of a plan intent's credit, in the
 // caller's ReadCommitted transaction: the intent one-shot, then the renewal and
-// the pro balance, then the sales notice of the new payment.
+// the pro balance, then the sales notice of the new payment. startTime is the
+// payment's time and endTime the end of a term that started then, grace
+// included.
 func solanaCreditPlanIntentInTx(
 	tx server.PgTx,
 	clientSession *session.ClientSession,
@@ -3582,14 +3584,18 @@ func solanaCreditPlanIntentInTx(
 		return false, nil
 	}
 
+	// the term starts after the days the network has paid for already
+	// (model.PaidProCoverEndInTx), and keeps its length
+	termStartTime := model.PaidProCoverEndInTx(tx, clientSession.Ctx, *paymentSearchResult.NetworkId, startTime)
+	termEndTime := endTime.Add(termStartTime.Sub(startTime))
 	// the paid term, without the manual-payment grace the caller added to
 	// endTime (solanaCreditPaymentIntentInConn)
-	paidEndTime := endTime.Add(-manualPaymentGracePeriod)
+	paidEndTime := termEndTime.Add(-manualPaymentGracePeriod)
 	subscriptionRenewal := model.SubscriptionRenewal{
 		NetworkId:          *paymentSearchResult.NetworkId,
 		SubscriptionType:   model.SubscriptionTypeSupporter,
-		StartTime:          startTime,
-		EndTime:            endTime,
+		StartTime:          termStartTime,
+		EndTime:            termEndTime,
 		NetRevenue:         netRevenue,
 		SubscriptionMarket: model.SubscriptionMarketSolana,
 		TransactionId:      paymentSearchResult.PaymentReference,
@@ -3607,8 +3613,8 @@ func solanaCreditPlanIntentInTx(
 	// marker holds no data (SupporterPeriodTransferBalance)
 	transferBalance := &model.TransferBalance{
 		NetworkId:             *paymentSearchResult.NetworkId,
-		StartTime:             startTime,
-		EndTime:               endTime,
+		StartTime:             termStartTime,
+		EndTime:               termEndTime,
 		StartBalanceByteCount: SupporterPeriodTransferBalance,
 		SubsidyNetRevenue:     netRevenue,
 		BalanceByteCount:      SupporterPeriodTransferBalance,
@@ -3790,6 +3796,17 @@ func CreateSolanaPaymentIntent(
 			Error: &SolanaPaymentIntentError{
 				Code:    PurchaseErrorCodeRateLimited,
 				Message: "Too many payment attempts. Try again in a minute.",
+			},
+		}, nil
+	}
+
+	// a plan that renews would charge for the days this one pays for
+	// (crypto_pay_running_plan.go)
+	if refusal := oneTimePlanRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId); refusal != "" {
+		return &SolanaPaymentIntentResult{
+			Error: &SolanaPaymentIntentError{
+				Code:    PurchaseErrorCodeAlreadySubscribed,
+				Message: refusal,
 			},
 		}, nil
 	}
