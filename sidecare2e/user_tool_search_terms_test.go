@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -38,10 +37,7 @@ import (
 // A TOOL-1 companion for the native desktop SDK's human terms action and its effect at the broker. The daemon uses
 // the ordinary confirm methods and the enrolled owner's core. No provider dispatch, disclosure or settlement runs.
 func TestE2eUserTool1TermsAdmission(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("TOOL-1 Terms admission needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "TOOL-1 Terms admission")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}

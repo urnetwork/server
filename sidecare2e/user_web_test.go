@@ -67,10 +67,7 @@ func runUserWeb1HostedVisitor(t *testing.T, deviceAudience bool, chromium *userW
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the publish fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the publish fixture")
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
 		t.Fatal(err)
