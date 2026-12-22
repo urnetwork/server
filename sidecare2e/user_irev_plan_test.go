@@ -44,9 +44,12 @@ func newUserReviewCompanies(t testing.TB, world *directComputeWorld) *userReview
 func newUserPlanCompanies(t testing.TB, world *directComputeWorld, models func(computetest.FakePlanKind) []computetest.FakePlanModel) *userReviewCompanies {
 	t.Helper()
 	people := &userReviewCompanies{name: "review-person"}
+	// a company takes a request as long as the windows it sells, not one of an issuer's forms
+	settings := computetest.DefaultFakePlanIssuerSettings()
+	settings.BodyMaxByteCount = 4 * 1024 * 1024
 	issuer := func(kind computetest.FakePlanKind, beside *computetest.FakePlanIssuer) (*computetest.FakePlanIssuer, *computetest.FakePlanApi) {
 		t.Helper()
-		company, err := computetest.NewFakePlanIssuer(&computetest.FakePlanIssuerArgs{Kind: kind, Clock: world.clock, Seed: t.Name() + string(kind), Beside: beside})
+		company, err := computetest.NewFakePlanIssuer(&computetest.FakePlanIssuerArgs{Kind: kind, Settings: settings, Clock: world.clock, Seed: t.Name() + string(kind), Beside: beside})
 		if err != nil {
 			t.Fatal(err)
 		}
