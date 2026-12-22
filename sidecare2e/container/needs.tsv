@@ -258,6 +258,8 @@ TestE2eUserHome1	host-table	store5
 TestE2eUserHome1EachDeviceItsOwnIsland	host-table	store5
 TestE2eUserHome2	host-table	store5
 TestE2eUserHome2NothingAdmitted	host-table	store5
+TestE2eUserTeam3EveryWayInWaitsForBen	host-table	store5
+TestE2eUserTeam4NarrowsAContractor	host-table	store5
 TestE2eUserHome3	host-table	store5
 TestE2eUserHome3OlderHead	host-table	store5
 TestE2eUserHome3StoreFull	host-table	store5
