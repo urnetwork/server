@@ -47,18 +47,18 @@ func runUserModelPhoneCase(t *testing.T, run func(context.Context, *directComput
 		}
 		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		// The app's own agent declares its tools and its skill, which a model of a thousand tokens cannot carry.
-		// The larger window is priced so that a call's worst case stays the fixture's.
-		run(ctx, newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, &directComputeExtension{
-			catalog: func(model *protocol.InferCatalogModel) {
-				size := model.ContextWindow + model.MaxOutput
-				model.Tools, model.ContextWindow = true, userModelPhoneWindow
-				widened := model.ContextWindow + model.MaxOutput
-				model.InputNanoUsdPerMillion = model.InputNanoUsdPerMillion * size / widened
-				model.OutputNanoUsdPerMillion = model.OutputNanoUsdPerMillion * size / widened
-			},
-		}), space)
+		run(ctx, newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, &directComputeExtension{catalog: widenDirectFixtureModel}), space)
 	})
+}
+
+// Lists model as one an agent can use: an agent declares its tools and its skill, which a model of a thousand tokens
+// cannot carry. The larger window is priced so that a call's worst case stays the fixture's.
+func widenDirectFixtureModel(model *protocol.InferCatalogModel) {
+	size := model.ContextWindow + model.MaxOutput
+	model.Tools, model.ContextWindow = true, userModelPhoneWindow
+	widened := model.ContextWindow + model.MaxOutput
+	model.InputNanoUsdPerMillion = model.InputNanoUsdPerMillion * size / widened
+	model.OutputNanoUsdPerMillion = model.OutputNanoUsdPerMillion * size / widened
 }
 
 // Enrolls the laptop and the phone, creates the member vault both read, and

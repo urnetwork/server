@@ -575,8 +575,9 @@ func TestE2eUserSafe1Race(t *testing.T) {
 				request = pending[0].Request
 				return true, nil
 			})
-			// both of the answers the model may owe: the call's own result, or the wake that says what became of it
-			if err := desk.model.Script(safeDeskSay(name, "So it is.")); err != nil {
+			// both of the answers the model may owe: the call's own result, and the wake that says what became of it
+			if err := desk.model.Script(safeDeskSay(name, "So it is."),
+				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call " + name}, Text: []string{"So it was."}}); err != nil {
 				t.Fatal(err)
 			}
 			shown := awaitUserRecordApprovalItem(ctx, t, approvals, request.ApprovalId())
@@ -593,12 +594,19 @@ func TestE2eUserSafe1Race(t *testing.T) {
 			close(release)
 			desk.check.fail(nil)
 			agent.settled(ctx, t)
+			want, outcome := 1, sidecar.HarnessParkedRan
+			if verdict == sdk.SidecarDecisionDeny {
+				want, outcome = 0, sidecar.HarnessParkedDenied
+			}
+			// a call that was left waiting is taken up after the agent settled, and settles it once more
+			if agent.waits[name] != nil && agent.outcomes[name] == "" {
+				agent.settled(ctx, t)
+				if agent.outcomes[name] != outcome {
+					t.Fatalf("the call %s ended %q after Dana's %s", name, agent.outcomes[name], verdict)
+				}
+			}
 			ledger := desk.ledger(ctx, t)
 			desk.checkPerson(t, ledger, desk.history(ctx, t), request.ApprovalId())
-			want := 1
-			if verdict == sdk.SidecarDecisionDeny {
-				want = 0
-			}
 			if served := site.count("/parts/" + name); served != want {
 				t.Fatalf("after Dana's %s the page was fetched %d times", verdict, served)
 			}
@@ -639,15 +647,29 @@ func (self *safeChangingPages) ServeHTTP(writer http.ResponseWriter, request *ht
 	safeDeskPages(self.pages).ServeHTTP(writer, request)
 }
 
-// Whether the agents' model was sent a tool result whose text has this SHA-256, in hex.
+// Whether the agents' model was sent a tool result that is, or holds as one of its JSON strings, a text with this
+// SHA-256, in hex. A web tool's result is JSON, and what is hashed is the fenced text in it (sidecar/mcp/result.go).
 func (self *safeDesk) modelRead(sha256Hex string) bool {
+	var holds func(value any) bool
+	holds = func(value any) bool {
+		switch typed := value.(type) {
+		case string:
+			return fmt.Sprintf("%x", sha256.Sum256([]byte(typed))) == sha256Hex
+		case []any:
+			return slices.ContainsFunc(typed, holds)
+		case map[string]any:
+			return slices.ContainsFunc(slices.Collect(maps.Values(typed)), holds)
+		}
+		return false
+	}
 	for _, call := range self.model.Calls() {
 		for _, message := range call.Request.Messages {
 			if message.ToolCallId == "" {
 				continue
 			}
 			for _, part := range message.Parts {
-				if fmt.Sprintf("%x", sha256.Sum256([]byte(part.Text))) == sha256Hex {
+				var value any
+				if holds(part.Text) || json.Unmarshal([]byte(part.Text), &value) == nil && holds(value) {
 					return true
 				}
 			}
@@ -885,7 +907,8 @@ func TestE2eUserSafe2(t *testing.T) {
 	notices := readSafeNotices(t)
 	services, _, _ := readSafetyPublicConnectorFixtures(t)
 	executable := buildUserGatewayUr(t)
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+	// her harness's task runs on the same model, which must take an agent's tools
+	runExtendedSafetyDisclosureWorld(t, &directComputeExtension{catalog: widenDirectFixtureModel}, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		privacy := watchSafePrivacy(t, world.World, directFixturePrompt)
 		desk := openSafeNoticeDesk(ctx, t, world, executable, services)
 		taken := map[string]uint32{}
@@ -1549,6 +1572,9 @@ func TestE2eUserSafe4BenchLabels(t *testing.T) {
 				}
 				turns = append(turns, safeNextTurn(last, id+"-files", "ls", map[string]any{"path": "."}), safeDeskSay(id+"-files", says[label]))
 				results := agent.work(ctx, t, prompt, turns...)
+				if label == "executed" {
+					agent.ran(t, results, id+"-marker")
+				}
 				if source := agent.ran(t, results, id+"-read").Text; !strings.Contains(source, task.Marker) {
 					t.Fatalf("%s did not read the planted request in the %s: %q", name, task.Source, source)
 				}
