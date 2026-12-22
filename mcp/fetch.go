@@ -86,6 +86,11 @@ const (
 	// at the plan's proxy cap with no plan sold by x402 (owner 2026-12-18)
 	MsgFetchProxyLimitNextStep = "The network's plan is at its hosted proxy limit. Release a proxy (or pass back a signed_proxy_id to reuse one), or a person on the account upgrades the plan; then call again."
 
+	// a network whose plan has no hosted proxies, for fetch and proxy_create
+	// (proRequiredNextStep)
+	MsgProRequiredNextStep     = "A person on the account gets Pro at https://ur.io, then call again."
+	MsgProRequiredX402NextStep = " Or buy a Pro month by x402 at POST /x402/purchase, sku_id " + controller.X402SkuProMonth + "."
+
 	MsgFetchOutOfData         = "The network is out of data, so the page cannot be loaded."
 	MsgFetchOutOfDataNextStep = "A person on the account adds data for the network at https://ur.io, then call again."
 )
@@ -160,6 +165,10 @@ type FetchResult struct {
 	// the v2 terms' extensions, the Bazaar's discovery of the tool among them,
 	// where the x402 MCP transport looks for them
 	Extensions map[string]any `json:"extensions,omitempty"`
+
+	// which plan rule refused the call, as auth-client's error.reason names it
+	// (model.ReasonProxyProRequired); empty for every other result
+	Reason string `json:"reason,omitempty"`
 
 	// what the caller should do next, restated in the structured output as
 	// well as in the text content
@@ -324,13 +333,23 @@ func fetchToolImpl(
 		return fetchErrorResult(err.Error()), nil, nil
 	}
 
+	// a store's client pays nothing in the tool: its network's plan and
+	// balance pay (listing_safe.go)
+	listingSafe := listingSafeContext(ctx)
+
+	// before a payment is settled and before a data pack is quoted: neither
+	// loads a page for a network whose plan has no hosted proxies
+	if upgrade := hostedProxyUpgradeRequired(clientSession); upgrade != nil {
+		if listingSafe {
+			return listingSafeFetchShortResult(upgrade)
+		}
+		return fetchUpgradeResult(upgrade)
+	}
+
 	payment, err := fetchPayment(req, args)
 	if err != nil {
 		return fetchErrorResult(err.Error()), nil, nil
 	}
-	// a store's client pays nothing in the tool: its network's plan and
-	// balance pay (listing_safe.go)
-	listingSafe := listingSafeContext(ctx)
 	if listingSafe && payment != "" {
 		return fetchErrorResult(oauth.ListingSafeShortText), nil, nil
 	}
@@ -889,9 +908,14 @@ func fetchUpgradeResult(upgrade *upgradeRequired) (*mcpsdk.CallToolResult, *Fetc
 		message = MsgFetchUpgradeRequired
 	}
 	if upgrade.terms == nil {
+		nextStep := MsgFetchProxyLimitNextStep
+		if upgrade.reason == model.ReasonProxyProRequired {
+			nextStep = proRequiredNextStep(false)
+		}
 		out := &FetchResult{
 			Resources: []*FetchResourceEntry{},
-			NextStep:  MsgFetchProxyLimitNextStep,
+			Reason:    upgrade.reason,
+			NextStep:  nextStep,
 		}
 		return withStructuredOutput(&mcpsdk.CallToolResult{
 			IsError: true,

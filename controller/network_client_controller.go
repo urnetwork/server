@@ -60,7 +60,7 @@ func authNetworkClient(
 	if err == nil && result != nil && result.ClientId != nil && clientSession.ByJwt != nil {
 		recordAuthNetworkClientOnboarding(authClient, clientSession)
 	}
-	if err == nil && result != nil && result.Error != nil && result.Error.UpgradeRequired && clientSession.ByJwt != nil {
+	if err == nil && result != nil && gammaSeatDemandRefusal(result.Error) && clientSession.ByJwt != nil {
 		// a free account that pays with gamma is upgraded to Pro at its
 		// client limit (gamma_auto.go); the refusal itself is unchanged
 		go gammaNoteSeatDemand(clientSession.ByJwt.NetworkId)

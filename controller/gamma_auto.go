@@ -359,6 +359,15 @@ func (self *gammaBiller) autoSeat(account *model.GammaAccount) {
 	model.ClearGammaSeatDemand(self.ctx, account.NetworkId)
 }
 
+// Whether an auth-client refusal is a seat demand: a plan limit the network
+// reached, which a Pro month lifts. A hosted proxy that needs Pro
+// (model.ReasonProxyProRequired) is none: the plan changed, not what the
+// network does, and Pro is then its person's own choice. It never starts an
+// automatic purchase.
+func gammaSeatDemandRefusal(refusal *model.AuthNetworkClientError) bool {
+	return refusal != nil && refusal.UpgradeRequired && refusal.Reason != model.ReasonProxyProRequired
+}
+
 // The seat demand a free account at its client limit raises, at most once a
 // minute per network per process.
 var gammaSeatDemandLimiter = newCryptoPayKeyedReport(time.Minute)

@@ -67,6 +67,15 @@ type ProxyCreateResult struct {
 	NextStep  string `json:"next_step"`
 }
 
+// proxy_create's structured output when a plan rule a client tells apart
+// refused the create.
+type ProxyCreateRefusal struct {
+	// as auth-client's error.reason names it (model.ReasonProxyProRequired)
+	Reason   string `json:"reason"`
+	Message  string `json:"message"`
+	NextStep string `json:"next_step"`
+}
+
 // proxy_release's arguments (the catalog's input schema).
 type ProxyReleaseArgs struct {
 	ProxyId string `json:"proxy_id"`
@@ -179,7 +188,7 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 	}
 	if authClientResult.Error != nil {
 		// the plan's client limit and the like, which the caller can act on
-		return fetchErrorResult(authClientResult.Error.Message), nil
+		return proxyCreateRefusedResult(authClientResult.Error, listingSafeContext(ctx)), nil
 	}
 	if authClientResult.ProxyConfigResult == nil {
 		return fetchErrorResult(MsgProxyCreateError), nil
@@ -196,6 +205,23 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 			"Call proxy_release with proxy_id when you are done.",
 	}
 	return structuredToolResult(fmt.Sprintf("Created a proxy at %s", locationName), out)
+}
+
+// The answer to a refused create: the refusal's words, and for a network whose
+// hosted proxies need Pro the reason and how it gets Pro.
+func proxyCreateRefusedResult(refusal *model.AuthNetworkClientError, listingSafe bool) *mcpsdk.CallToolResult {
+	result := fetchErrorResult(refusal.Message)
+	if refusal.Reason != model.ReasonProxyProRequired {
+		return result
+	}
+	out := &ProxyCreateRefusal{
+		Reason:   refusal.Reason,
+		Message:  refusal.Message,
+		NextStep: proRequiredNextStep(listingSafe),
+	}
+	result.Content = append(result.Content, &mcpsdk.TextContent{Text: out.NextStep})
+	result.StructuredContent = out
+	return result
 }
 
 func proxyReleaseTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {

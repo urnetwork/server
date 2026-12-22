@@ -329,6 +329,9 @@ type X402PaymentRequired struct {
 	X402Version int          `json:"x402Version"`
 	Error       string       `json:"error"`
 	Accepts     []X402Accept `json:"accepts"`
+	// our own field: which plan rule asks for the payment, as the JSON refusal
+	// names it in error.reason (WriteX402UpgradeRequired)
+	Reason string `json:"reason,omitempty"`
 }
 
 // X402ResourceInfo describes what is being paid for, once per x402 v2
@@ -1679,6 +1682,9 @@ func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *mo
 		// normal error body rather than emitting broken terms
 		glog.Errorf("[x402]could not quote upgrade terms: %s\n", err)
 		return false
+	}
+	if terms.V1 != nil {
+		terms.V1.Reason = result.Error.Reason
 	}
 
 	WriteX402PaymentRequired(w, terms)

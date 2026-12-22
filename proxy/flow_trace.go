@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -61,6 +62,10 @@ func (h flowTraceHandler) ServeHTTP(w http.ResponseWriter, request *http.Request
 		if err != nil && proxyDeviceGone(err) {
 			// refused, not unavailable (proxy_gone.go)
 			writeProxyGone(w)
+			return
+		}
+		if errors.Is(err, errHostedProxyProRequired) {
+			writeHostedProxyProRequired(w)
 			return
 		}
 		if err != nil || device == nil {

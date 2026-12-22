@@ -36,6 +36,14 @@ func ProxyFeatureAllowedForAdmission(ctx context.Context, proxyId server.Id, fea
 	return allowed
 }
 
+// ProxyHostedAllowed for a request's admission, as
+// ProxyFeatureAllowedForAdmission is for a feature.
+func ProxyHostedAllowedForAdmission(ctx context.Context, proxyId server.Id) bool {
+	allowed := ProxyHostedAllowed(proxyAdmissionContext(ctx), proxyId)
+	server.Raise(ctx.Err())
+	return allowed
+}
+
 // These callbacks contain only GET or same-slot EVAL. The deadline pool omits
 // ordinary retries and detached cluster policy discovery; no preflight is
 // needed before the authoritative command that already reports its result.

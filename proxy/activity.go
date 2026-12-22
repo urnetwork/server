@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -150,7 +151,11 @@ func Prewarm(
 					return
 				case <-time.After(time.Duration(rand.Int64N(int64(100 * time.Millisecond)))):
 				}
-				pd, err := proxyDeviceManager.openProxyDeviceFor(proxyDeviceCaller{path: proxyDevicePathActivity}, proxyId)
+				pd, err := proxyDeviceManager.openProxyDeviceInPlan(proxyDeviceCaller{path: proxyDevicePathActivity}, proxyId)
+				if errors.Is(err, errHostedProxyProRequired) {
+					// recently used, and refused now: nothing to warm
+					continue
+				}
 				if err != nil {
 					glog.Infof("[proxy][%s]prewarm open err=%s\n", proxyId, err)
 					continue

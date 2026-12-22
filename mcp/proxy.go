@@ -66,11 +66,58 @@ type acquiredProxy struct {
 	created  bool
 }
 
-// Raised when the network is at its plan's client limit. When x402 is enabled
-// the terms are quoted so the caller can pay and retry in one round trip.
+// Raised when the network's plan refuses the egress. When x402 is enabled the
+// terms are quoted so the caller can pay and retry in one round trip.
 type upgradeRequired struct {
 	message string
-	terms   *controller.X402Terms
+	// the refusal's reason (model.ReasonProxyProRequired), empty at the proxy cap
+	reason string
+	terms  *controller.X402Terms
+}
+
+// The answer to an auth-client refusal that an upgrade lifts: at the plan's
+// proxy cap the Team month by x402 once it is sold, and until then no plan's
+// terms at all (owner 2026-12-18: "Team month, once it ships"). A network whose
+// hosted proxies need Pro is never quoted here: fetch takes no payment from it
+// (hostedProxyUpgradeRequired).
+func newUpgradeRequired(refusal *model.AuthNetworkClientError) *upgradeRequired {
+	upgrade := &upgradeRequired{
+		message: refusal.Message,
+		reason:  refusal.Reason,
+	}
+	if refusal.Reason == model.ReasonProxyProRequired {
+		return upgrade
+	}
+	if skuId := controller.X402FetchProxyCapSkuId(); controller.X402Enabled() && skuId != "" {
+		terms, err := controller.X402TermsFor(fetchX402Resource, skuId, refusal.Message)
+		if err == nil {
+			upgrade.terms = terms
+		}
+	}
+	return upgrade
+}
+
+// The refusal of a network whose plan has no hosted proxies, or nil. fetch
+// loads every page through one, and a proxy the network already has is refused
+// too, so fetch asks this before it settles a payment or quotes one: a network
+// that pays for data here would still load nothing.
+func hostedProxyUpgradeRequired(clientSession *session.ClientSession) *upgradeRequired {
+	refusal := model.HostedProxyRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
+	if refusal == nil {
+		return nil
+	}
+	return newUpgradeRequired(refusal)
+}
+
+// What the caller of a network whose hosted proxies need Pro does next. Neither
+// fetch nor proxy_create takes a payment for it, so an agent that pays by x402
+// is sent to the purchase route; a listing-safe client is told of no payment
+// (listing_safe.go).
+func proRequiredNextStep(listingSafe bool) string {
+	if !listingSafe && controller.X402Enabled() && controller.X402SkuById(controller.X402SkuProMonth) != nil {
+		return MsgProRequiredNextStep + MsgProRequiredX402NextStep
+	}
+	return MsgProRequiredNextStep
 }
 
 type sealedProxyHandle struct {
@@ -219,23 +266,7 @@ func createProxy(
 
 	if authClientResult.Error != nil {
 		if authClientResult.Error.UpgradeRequired {
-			upgrade := &upgradeRequired{
-				message: authClientResult.Error.Message,
-			}
-			// at the plan's proxy cap: the Team month by x402 once it is
-			// sold, and until then no plan's terms at all (owner
-			// 2026-12-18: "Team month, once it ships")
-			if skuId := controller.X402FetchProxyCapSkuId(); controller.X402Enabled() && skuId != "" {
-				terms, err := controller.X402TermsFor(
-					fetchX402Resource,
-					skuId,
-					authClientResult.Error.Message,
-				)
-				if err == nil {
-					upgrade.terms = terms
-				}
-			}
-			return nil, upgrade, nil
+			return nil, newUpgradeRequired(authClientResult.Error), nil
 		}
 		return nil, nil, errors.New(authClientResult.Error.Message)
 	}

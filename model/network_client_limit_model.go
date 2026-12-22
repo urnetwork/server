@@ -237,6 +237,7 @@ func SetNetworkTopLevelClientLimit(ctx context.Context, networkId server.Id, lim
 	if returnErr == nil {
 		// this process enforces the change at once; others within the cache ttl
 		networkClientLimitLocal.Remove(networkId)
+		embedAllowances.Reset()
 	}
 	return returnErr
 }
@@ -247,6 +248,7 @@ func ClearNetworkTopLevelClientLimit(ctx context.Context, networkId server.Id) {
 		deleteNetworkTopLevelClientLimitInTx(ctx, tx, networkId)
 	})
 	networkClientLimitLocal.Remove(networkId)
+	embedAllowances.Reset()
 }
 
 // The concurrent gates read the override on every connection activation while
@@ -313,6 +315,7 @@ var networkClientLimitLocal = newNetworkClientLimitLocalCache()
 // so a test observes a row written directly to the db.
 func Testing_ClearNetworkClientLimitCache() {
 	networkClientLimitLocal.Clear()
+	embedAllowances.Reset()
 }
 
 // Testing_NetworkClientLimitCached returns the Embed plan override this

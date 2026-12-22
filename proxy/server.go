@@ -844,11 +844,14 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		}
 
 		// the same per-connection plan check as SOCKS. Both tiers include the https
-		// proxy today, so this does not bite -- but the gate belongs on the path, not
-		// on an assumption about what the plan happens to contain.
+		// proxy, so this refuses only a network whose plan has no hosted proxies
+		// (hosted_proxy_plan.go). Its browser asks again for every page, so a
+		// refusal is logged only at V(1); the admission outcome counts each one.
 		if err := self.proxyDeviceManager.checkFeature(ctx, proxyId, model.FeatureHttpsProxy); err != nil {
 			if errors.Is(err, errCallerNotAuthorized) {
-				glog.Infof("[http]refused %s: the https proxy is not included in the plan\n", proxyId)
+				if glog.V(1) {
+					glog.Infof("[http]refused %s: %s\n", proxyId, err)
+				}
 				return nil, newProxyDialError(proxyDialReasonNotInPlan, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err))
 			}
 			return nil, newProxyDialError(proxyDialReasonPlanCheck, err)

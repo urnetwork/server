@@ -289,6 +289,10 @@ type AuthNetworkClientError struct {
 	// network at the Pro limit, an Embed plan's allowance, or the top-level
 	// client cap; the client should say how to free a slot instead.
 	UpgradeRequired bool `json:"upgrade_required,omitempty"`
+	// which plan rule refused, for the refusals a client tells apart:
+	// ReasonProxyProRequired. Empty for every other refusal. A client decides on
+	// it first, then on UpgradeRequired.
+	Reason string `json:"reason,omitempty"`
 	// a unique-exit create found no exit the network could take in the
 	// location. Nothing was created, and neither the proxy cap nor the create
 	// rate was spent.
@@ -487,6 +491,16 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				},
 			}
 			return
+		}
+
+		// Hosted proxies are part of Pro (hosted_proxy_plan.go). Refused before
+		// the rest of the request is looked at, so a refusal looks up no exit and
+		// spends neither the network's proxy cap nor its create rate.
+		if authClient.ProxyConfig != nil {
+			if refusal := HostedProxyRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc()); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
 		}
 
 		// the hosted proxy device applies the initial performance profile at
@@ -1394,6 +1408,19 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 						Message: "Client does not exist.",
 					},
 				}
+				return
+			}
+
+			// a hosted proxy's own client gets no new token while its network
+			// may not use it (hosted_proxy_plan.go); the proxy stays as it is
+			if refusal := hostedProxyReissueRefusalInTx(
+				clientSession.Ctx,
+				tx,
+				*authClient.ClientId,
+				isPro || clientLimitOverride,
+				server.NowUtc(),
+			); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
 				return
 			}
 
@@ -2901,6 +2928,13 @@ type NetworkProxiesPlan struct {
 	// sign-in is refused, a WireGuard peer is dropped). While false, every
 	// plan uses them.
 	ProFeaturesEnforced bool `json:"pro_features_enforced"`
+	// what the plan does with hosted proxies themselves: HostedProxiesIncluded,
+	// HostedProxiesGrace or HostedProxiesProRequired (hosted_proxy_plan.go).
+	// Absent until they become a part of Pro. The proxies are listed in every
+	// state: none is removed for the plan.
+	HostedProxies string `json:"hosted_proxies,omitempty"`
+	// when a grace ends, in UTC, only with HostedProxiesGrace
+	HostedProxiesEndTime *time.Time `json:"hosted_proxies_end_time,omitempty"`
 }
 
 // NetworkClientInfo is one row of the network's device list. The client's
@@ -3101,9 +3135,14 @@ func addProxyProFeaturesToClientList(ctx context.Context, networkId server.Id, r
 		}
 		client.ProFeatures = proxyClientProFeatures(c, client.ProxyClient, proxyUses, now)
 	}
+	hostedProxies := NetworkHostedProxies(ctx, networkId, now)
 	result.Plan = &NetworkProxiesPlan{
 		Pro:                 IsProNetwork(ctx, networkId),
 		ProFeaturesEnforced: c.EnforceFeatures,
+		HostedProxies:       hostedProxies.State,
+	}
+	if !hostedProxies.EndTime.IsZero() {
+		result.Plan.HostedProxiesEndTime = &hostedProxies.EndTime
 	}
 }
 

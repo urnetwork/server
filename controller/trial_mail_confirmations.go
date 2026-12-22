@@ -276,6 +276,10 @@ type TrialEndedTemplate struct {
 	TrialEndTime time.Time `json:"trial_end_time"`
 	// the free plan's daily data, preformatted ("30 GiB")
 	DailyDataGb string `json:"daily_data_gb"`
+	// what the network's hosted proxies do without Pro (model.HostedProxies),
+	// as of the time the mail was queued; empty until they are a part of Pro
+	HostedProxies        string    `json:"hosted_proxies,omitempty"`
+	HostedProxiesEndTime time.Time `json:"hosted_proxies_end_time,omitzero"`
 	BaseTemplate
 }
 
@@ -297,6 +301,22 @@ func (self *TrialEndedTemplate) Title() string {
 
 func (self *TrialEndedTemplate) Date() string {
 	return trialMailDate(self.Language(), self.TimeZone, self.TrialEndTime)
+}
+
+// ProxiesLine is what happens to the reader's hosted proxies now.
+func (self *TrialEndedTemplate) ProxiesLine() string {
+	switch self.HostedProxies {
+	case model.HostedProxiesGrace:
+		return trialMailText(
+			self.Language(),
+			"ended.proxies.grace",
+			"date", trialMailDate(self.Language(), self.TimeZone, self.HostedProxiesEndTime),
+		)
+	case model.HostedProxiesProRequired:
+		return trialMailText(self.Language(), "ended.proxies.pro")
+	default:
+		return trialMailText(self.Language(), "ended.proxies")
+	}
 }
 
 // PlansUrl is where Pro starts again: ur.io's subscription page.
@@ -619,12 +639,15 @@ func runTrialConfirmations(ctx context.Context, rows []*model.TrialRenewalRow, s
 				Currency:     currency,
 			}
 		} else {
+			hostedProxies := model.NetworkHostedProxiesWithoutPro(ctx, trial.NetworkId, now)
 			template = &TrialEndedTemplate{
-				Lang:         locale,
-				TimeZone:     timeZone,
-				Store:        trial.Store,
-				TrialEndTime: trial.EndTime,
-				DailyDataGb:  trialEndedDailyData(),
+				Lang:                 locale,
+				TimeZone:             timeZone,
+				Store:                trial.Store,
+				TrialEndTime:         trial.EndTime,
+				DailyDataGb:          trialEndedDailyData(),
+				HostedProxies:        hostedProxies.State,
+				HostedProxiesEndTime: hostedProxies.EndTime,
 			}
 		}
 		if addServiceReminder(ctx, trial.NetworkId, trialOutcomeKey(trial), template) {
