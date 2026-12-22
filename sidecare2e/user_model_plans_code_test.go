@@ -35,7 +35,7 @@ func TestE2eUserModel8(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-8", 3, "default")
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		sam := plans.enrollAlone(t, ctx, "sam-plan", 2, nil)
@@ -57,7 +57,7 @@ func TestE2eUserModel8(t *testing.T) {
 		listed := terminal.planList(t, ctx)
 		if len(listed) != 1 || listed[0].Id != sidecar.PlanIdGrok || listed[0].State != sidecar.ConnectionStateActive ||
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
-			t.Fatalf("ur plan ls after signing in: %+v", listed)
+			t.Fatalf("ur plan ls after signing in: %s", userPlanText(listed))
 		}
 		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server)
 		qualification.at(t, ctx, plans, 0, server)
@@ -123,7 +123,7 @@ func TestE2eUserModel8(t *testing.T) {
 		output, err := connectUserPlanGrok(t, ctx, plans, terminal, approve)
 		refused("a sign-in with the tier refused", output, err)
 		if views := terminal.planList(t, ctx); len(views) != 1 || views[0].State != sidecar.ConnectionStateOff {
-			t.Fatalf("ur plan ls after the refused sign-in: %+v", views)
+			t.Fatalf("ur plan ls after the refused sign-in: %s", userPlanText(views))
 		}
 		qualification.at(t, ctx, plans, 1, server)
 
@@ -196,7 +196,7 @@ func TestE2eUserModel8(t *testing.T) {
 func TestE2eUserModel8Accounts(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		sam := plans.enrollAlone(t, ctx, "sam-accounts", 2, nil)
@@ -216,7 +216,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			t.Fatalf("a code that lapsed: %v\n%s", err, output)
 		}
 		if views := terminal.planList(t, ctx); len(views) != 0 || len(issuer.Oauth().Grants()) != 0 {
-			t.Fatalf("a code that lapsed left %+v and %d logins at the company", views, len(issuer.Oauth().Grants()))
+			t.Fatalf("a code that lapsed left %s and %d logins at the company", userPlanText(views), len(issuer.Oauth().Grants()))
 		}
 
 		// Both devices show a code before Sam answers either one.
@@ -315,7 +315,7 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 				return len(views) == 1 && views[0].State == sidecar.ConnectionStateActive && views[0].Waiting == "" && strings.Contains(views[0].Account, one.want), errors.New("another login")
 			})
 			if views := terminal.planList(t, ctx); len(views) != 1 || !strings.Contains(views[0].Account, one.want) {
-				t.Fatalf("ur plan ls after answering %s: %+v", one.answer, views)
+				t.Fatalf("ur plan ls after answering %s: %s", one.answer, userPlanText(views))
 			}
 			answerBoth("after answering " + one.answer)
 		}

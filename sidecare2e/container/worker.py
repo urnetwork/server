@@ -63,6 +63,9 @@ FIXTURE_ENVIRONMENT = {
     "PATH": "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin",
 }
 STOP_SECONDS = 60
+# What a site's index.html and its pages load. Its videos, documents and other languages would only fill the worker's memory.
+SITE_PARTS = ("index.html", "favicon.svg", "assets", "fonts", "images")
+SITE_BUNDLE, SITE_ENVIRONMENT = "site.tar", "UR_SITE_BUNDLE"
 
 
 class Settings(argparse.Namespace):
@@ -95,17 +98,64 @@ def sha256(path):
     return digest.hexdigest()
 
 
+NEED_VALUES = {
+    "host-table": r"[a-z0-9-]+",
+    "module-test": r"[a-z][a-z0-9_/-]*",
+    "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
+    "release-ur": r"[a-z0-9-]+",
+    "source": r"[a-z][a-z0-9_/.-]*",
+    "site": r"[a-z][a-z0-9_/.-]*",
+    "variable": r"[A-Z][A-Z0-9_]*=.+",
+}
+
+
 def read_needs(path=CONTAINER / "needs.tsv"):
     needs = {}
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         name, need, value, tags = (line.split("\t") + [""])[:4]
-        if (not re.fullmatch(r"TestE2eUser[A-Za-z0-9]+", name) or need not in ("host-table", "module-test", "test-binary") or
-                (need == "test-binary" and not re.fullmatch(r"UR_[A-Z0-9_]+=[a-z][a-z0-9_/-]*", value))):
+        if (not re.fullmatch(r"Test[A-Za-z0-9]+", name) or need not in NEED_VALUES or
+                not re.fullmatch(NEED_VALUES[need], value) or ".." in value.split("/")):
             raise ValueError(f"invalid need at row {number}")
         needs.setdefault(name, []).append((need, value, tags))
     return needs
+
+
+def build_site(folder, site):
+    """The web site in the checkout folder site, built as it ships, in one tar of what its pages load. None where this
+    host has no such checkout or its packages are not installed: its cases then report that they did not run."""
+    if not (site / "node_modules").is_dir():
+        say(f"{site} has no node_modules: the cases that open it will not run")
+        return None
+    built = folder / "site"
+    done = subprocess.run(["npx", "--no-install", "vite", "build", "--outDir", str(built), "--emptyOutDir"], cwd=site,
+                          text=True, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if done.returncode:
+        raise ValueError(f"the site's build failed in {site}\n{done.stdout[-6000:]}")
+    with tarfile.open(folder / SITE_BUNDLE, "w") as archive:
+        for name in SITE_PARTS:
+            if (built / name).exists():
+                archive.add(built / name, name)
+    shutil.rmtree(built)
+    say(f"built {SITE_BUNDLE}")
+    return folder / SITE_BUNDLE
+
+
+def read_inputs(path):
+    """Artifacts that this host made before the campaign: exact Go test, variable, and an absolute path or a plain value."""
+    inputs = {}
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        words = line.split("\t")
+        if len(words) != 3 or not re.fullmatch(r"Test[A-Za-z0-9]+", words[0]) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", words[1]):
+            raise ValueError(f"invalid input at row {number} of {path}")
+        name, variable, value = words
+        if value.startswith("/") and not Path(value).exists():
+            raise ValueError(f"no input {value} for {name}")
+        inputs.setdefault(name, {})[variable] = value
+    return inputs
 
 
 def checkouts(go):
@@ -140,8 +190,9 @@ def listed_files(path, *patterns):
 class Build:
     """What the plan's phases run, cross-compiled once each, with the manifest the go stand-in answers from."""
 
-    def __init__(self, go, folder, module, paths, needs, unoptimized=False):
+    def __init__(self, go, folder, module, paths, needs, inputs=None, unoptimized=False):
         self.go, self.folder, self.module, self.paths, self.needs = go, folder, module, paths, needs
+        self.given = inputs or {}
         self.go_flags = " ".join([GO_FLAGS, *(f"'-gcflags=github.com/urnetwork/{name}=-N -l'" for name in LARGE_PACKAGES
                                               if unoptimized)])
         self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": self.go_flags,
@@ -149,7 +200,9 @@ class Build:
         self.files = {}  # served name: path on this host
         self.hosts = []
         self.phase_files = {}  # phase key: the served names its shard needs
+        self.sources = set()  # the Go files that the cases read, as <repository>/<path>
         self.compiled = {}
+        self.site = None  # the web site the cases open, once built or found missing
         (folder / "go.mod.json").write_text(json.dumps(module, indent=2) + "\n")
         self.files["go.mod.json"] = folder / "go.mod.json"
         self.compile("test2json", SERVER, "build", "cmd/test2json")
@@ -161,6 +214,10 @@ class Build:
             return self.compiled[name]
         source_words = [*(["-overlay", str(overlay)] if overlay else []), *(["-modfile", str(modfile)] if modfile else [])]
         command = [self.go, words[0], *source_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
+        return self.make(name, command, directory, target)
+
+    def make(self, name, command, directory, target):
+        """Runs the command that writes a named file of the build."""
         environment = {**os.environ, "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -204,6 +261,19 @@ class Build:
         return self.compile("-".join(filter(None, ["ur", table])), self.paths["sidecar"] / "cli", "build",
                             f"-ldflags={LINK_FLAGS}", ".", overlay=self.overlay(table))
 
+    def release_command_line(self, table):
+        """The `ur` a test stamps into any release of its own. Sidecar's releaseur builds it for the worker, and itself
+        runs on this host."""
+        name = "-".join(filter(None, ["release-ur", table]))
+        if name in self.compiled:
+            return self.compiled[name]
+        sidecar = self.paths["sidecar"]
+        command = [self.go, "run", "./sidecartest/cmd/releaseur", "-source", str(sidecar), "-output", str(self.folder / name),
+                   "-goos", PLATFORM["GOOS"], "-goarch", PLATFORM["GOARCH"], "-go", self.go]
+        if table:
+            command += ["-replace", f"api_hosts_v1.json={HOST_TABLES / table / 'api_hosts_v1.json'}"]
+        return self.make(name, command, sidecar, {})
+
     def overlay(self, table):
         """Puts one of the suite's host tables in the place of Sidecar's."""
         if not table:
@@ -230,6 +300,18 @@ class Build:
             self.files["goroot/lib/wasm"] = Path(output([self.go, "env", "GOROOT"]).strip()) / "lib/wasm"
         return {"page.go.txt", "page.wasm", "goroot/lib/wasm"}
 
+    def site_bundle(self, value):
+        """The web site in the folder value beside the server checkout, built on its first use. The suite has one.
+        None where this host cannot build it."""
+        if self.site is None:
+            path = build_site(self.folder, (SERVER.parent / value).resolve())
+            self.site = (value, {"file": SITE_BUNDLE, "sha256": sha256(path)} if path else None)
+            if path:
+                self.files[SITE_BUNDLE] = path
+        if self.site[0] != value:
+            raise ValueError(f"the worker serves one web site, {self.site[0]}, not {value} too")
+        return self.site[1]
+
     def answer(self, package, import_path, directory, tags, built, table="", ur=None):
         """The manifest's entry for one `go test` command, made on its first use."""
         for entry in self.manifest["tests"]:
@@ -252,11 +334,35 @@ class Build:
         if table:
             entry["only"] = sorted({*entry["only"], *phase["required"]})
         names = {entry["file"]} | ({ur["file"]} if ur else set())
+        for name in phase["required"]:
+            for variable, value in self.given.get(name, {}).items():
+                names |= self.give(name, variable, value)
         for name, need, value, need_tags in wanted:
             if need == "host-table":
                 continue
+            if need == "site":
+                bundle = self.site_bundle(value)
+                if bundle:
+                    names.add(bundle["file"])
+                    self.manifest["inputs"].setdefault(name, {})[SITE_ENVIRONMENT] = bundle
+                continue
+            if need == "release-ur":
+                built = self.release_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
+                names.add(built["file"])
+                continue
+            if need == "variable":
+                variable, _, text = value.partition("=")
+                self.manifest["inputs"].setdefault(name, {})[variable] = {"value": text}
+                continue
+            if need == "source":
+                repository, checkout, path = self.sibling(value)
+                if not (checkout / path).is_file():
+                    raise ValueError(f"{name} reads {value}, which is not in the checkout")
+                self.sources.add(value)
+                continue
             variable, _, target = value.rpartition("=")
-            repository, _, target_path = target.partition("/")
+            repository, _, target_path = self.sibling(target)
             built = self.test_binary(repository, target_path, need_tags)
             names.add(built["file"])
             if need == "test-binary":
@@ -266,6 +372,24 @@ class Build:
                 self.answer(import_path, import_path, target, need_tags, built)
                 names |= self.page_guest(repository, target_path)
         self.phase_files[phase_key(phase)] = names
+
+    def sibling(self, value):
+        """A `<repository>/<path>` value as the repository's name, its checkout and the path inside it."""
+        repository, _, path = value.partition("/")
+        if repository not in self.paths:
+            raise ValueError(f"no checkout holds {value}")
+        return repository, self.paths[repository], path
+
+    def give(self, name, variable, value):
+        """Hands a test an artifact this host made: a file with its checksum, a folder, or a plain value."""
+        if not value.startswith("/"):
+            self.manifest["inputs"].setdefault(name, {})[variable] = {"value": value}
+            return set()
+        served, path = f"inputs/{name}/{variable}/{Path(value).name}", Path(value).resolve()
+        self.files[served] = path
+        self.manifest["inputs"].setdefault(name, {})[variable] = (
+            {"folder": served} if path.is_dir() else {"file": served, "sha256": sha256(path)})
+        return {served}
 
     def shard_files(self, phases):
         names = self.common.union(*(self.phase_files[phase_key(phase)] for phase in phases if "command" in phase))
@@ -297,8 +421,18 @@ def add_folder(archive, name, mode=0o755):
     archive.addfile(entry)
 
 
-def write_input(stream, settings, campaign, shard, files):
-    """The worker's whole input: its scripts, private fixture resources, sources without Go code, and binaries."""
+def executable(entry):
+    entry.mode = 0o755
+    return entry
+
+
+def readable(entry):
+    entry.mode = 0o755 if entry.isdir() or entry.mode & 0o100 else 0o644
+    return entry
+
+
+def write_sources(path, campaign):
+    """What every shard of a campaign gets: its scripts, private fixture resources, and sources without Go code."""
     paths, module = campaign["paths"], campaign["module"]
     resources = SERVER / "local/testdata"
     database = resources / "vault/local/pg.yml"
@@ -307,15 +441,7 @@ def write_input(stream, settings, campaign, shard, files):
               "APP_DB_NAME": yaml_scalar(database, "db"), "MINIO_ROOT_USER": "sidecar-local-test",
               "MINIO_ROOT_PASSWORD": local_stack_password(paths["sidecar"])}
 
-    def executable(entry):
-        entry.mode = 0o755
-        return entry
-
-    def readable(entry):
-        entry.mode = 0o755 if entry.isdir() or entry.mode & 0o100 else 0o644
-        return entry
-
-    with tarfile.open(fileobj=stream, mode="w|") as archive:
+    with tarfile.open(path, "w") as archive:
         archive.add(CONTAINER / "entry.sh", "work/entry.sh", filter=executable)
         archive.add(CONTAINER / "go", "work/bin/go", filter=executable)
         archive.add(CONTAINER / "nc", "work/bin/nc", filter=executable)
@@ -323,11 +449,6 @@ def write_input(stream, settings, campaign, shard, files):
         add_text(archive, "work/stores.env", "".join(f"{name}={quote(value)}\n" for name, value in stores.items()), 0o600)
         add_text(archive, "work/fixture-env.sh", "".join(f"export {name}={quote(value)}\n"
                                                         for name, value in FIXTURE_ENVIRONMENT.items()))
-        words = [settings.mode, "/work/fixture-env.sh", "/receipts/runs", *campaign["selection"], "--shard", shard,
-                 "--seed", campaign["seed"]]
-        add_text(archive, "work/run.sh", "set -u\numask 077\nmkdir -p /work/tmp\ncd /work/src/server\n"
-                 f"exec bash ./sidecar-e2e.sh {' '.join(map(quote, words))}\n")
-
         add_folder(archive, "work/portable", 0o700)
         # The checked-in synthetic resources, on this worker's stores. The maintenance role connects as the owner does.
         fixtures = {name: (resources / name).read_bytes() for name in listed_files(resources, ".")}
@@ -353,9 +474,24 @@ def write_input(stream, settings, campaign, shard, files):
             if not SIDECAR_SKIPPED.search(name):
                 archive.add(paths["sidecar"] / name, f"work/src/sidecar/{name}", filter=readable)
 
+        for name in sorted(campaign["build"].sources):
+            repository, _, path = name.partition("/")
+            archive.add(paths[repository] / path, f"work/src/{name}", filter=readable)
+
+
+def write_input(stream, settings, campaign, shard, files):
+    """One shard's input: the campaign's sources, the shard's command, and the binaries its phases run."""
+    with tarfile.open(fileobj=stream, mode="w|") as archive:
+        with tarfile.open(campaign["sources"]) as sources:
+            for entry in sources:
+                archive.addfile(entry, sources.extractfile(entry) if entry.isreg() else None)
+        words = [settings.mode, "/work/fixture-env.sh", "/receipts/runs", *campaign["selection"], "--shard", shard,
+                 "--seed", campaign["seed"]]
+        add_text(archive, "work/run.sh", "set -u\numask 077\nmkdir -p /work/tmp\ncd /work/src/server\n"
+                 f"exec bash ./sidecar-e2e.sh {' '.join(map(quote, words))}\n")
         add_text(archive, "binaries/manifest.json", json.dumps(campaign["build"].manifest, indent=2) + "\n")
         for name, path in files.items():
-            archive.add(path, f"binaries/{name}", filter=readable)
+            archive.add(path, f"binaries/{name}", filter=lambda entry: entry if entry.issym() else readable(entry))
 
 
 def free_memory_percent():
@@ -390,7 +526,8 @@ def take_slot(settings, stopping):
 
 def run_shard(settings, campaign, index, count, stopping):
     shard = f"{index}/{count}"
-    files = campaign["build"].shard_files(runner.shard_plan(campaign["plan"], (index, count)))
+    phases = runner.shard_plan(campaign["plan"], (index, count))
+    files = campaign["build"].shard_files(phases)
     folder = campaign["folder"] / f"shard-{index:02d}"
     folder.mkdir()
     slot = take_slot(settings, stopping)
@@ -501,6 +638,7 @@ def options_from_cli():
     parser.add_argument("--slots", type=Path, help="a folder with a `slots` count and `locks`, shared by this host's workers")
     parser.add_argument("--min-free", type=int, default=0, help="percent of memory free before a shard may start")
     parser.add_argument("--binaries", type=Path, help="where to keep the built binaries (default: in the log directory)")
+    parser.add_argument("--inputs", type=Path, help="a file of artifacts this host made for tests that need them (README.md)")
     parser.add_argument("--unoptimized", action="store_true",
                         help="build the large packages without optimization: a quicker build, and slower tests")
     parser.add_argument("--plan-only", action="store_true", help="print the shards and stop")
@@ -547,14 +685,15 @@ def main(settings):
     build_folder.mkdir(parents=True, exist_ok=True)
     with open(build_folder / ".lock", "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        build = Build(go, build_folder.resolve(), module, paths, read_needs(), settings.unoptimized)
+        build = Build(go, build_folder.resolve(), module, paths, read_needs(),
+                      read_inputs(settings.inputs) if settings.inputs else None, settings.unoptimized)
         for phase in plan:
             if "command" in phase:
                 build.add(phase)
         # Another campaign may rebuild while this one runs. This one's shards all read the files its own build made.
         pinned = folder / "binaries"
         for name, path in build.files.items():
-            if path.is_file():
+            if path.is_file() and not name.startswith("inputs/"):
                 target = pinned / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -562,13 +701,15 @@ def main(settings):
                 except OSError:
                     shutil.copy2(path, target)
                 build.files[name] = target
-    changed = [name for name, path in sorted(paths.items()) if revision(path) != tips[name]]
-    if changed:
-        raise ValueError(f"{', '.join(changed)} changed during the build: run again")
     chosen = [word for name in ("leg", "test", "variant") if getattr(settings, name)
               for word in (f"--{name}", getattr(settings, name))]
     campaign = {"folder": folder, "plan": plan, "paths": paths, "module": module, "revisions": tips,
-                "build": build, "seed": str(seed), "selection": chosen, "image": image}
+                "build": build, "seed": str(seed), "selection": chosen, "image": image, "sources": folder / "binaries/sources.tar"}
+    # Later shards start long after the first, and all of them read the sources that the binaries were built from.
+    write_sources(campaign["sources"], campaign)
+    changed = [name for name, path in sorted(paths.items()) if revision(path) != tips[name]]
+    if changed:
+        raise ValueError(f"{', '.join(changed)} changed during the build: run again")
     receipt = {"mode": settings.mode, "leg": settings.leg or "stack", "selection": chosen, "seed": str(seed),
                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "image": {"name": settings.image, "id": image},
                "sources": {name: {"revision": revision, "modified": state != "clean"} for name, (revision, state) in tips.items()},

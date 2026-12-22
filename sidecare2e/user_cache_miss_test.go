@@ -20,8 +20,8 @@ import (
 
 const (
 	cache19CallCount        = 30
-	cache19MessageByteCount = 4000
-	cache19AnswerByteCount  = 400
+	cache19MessageByteCount = 120
+	cache19AnswerByteCount  = 4280
 	cache19SummaryByteCount = 1200
 	// The seller keeps a prefix this long after the call that wrote it.
 	cache19Lifetime = 10 * time.Minute
@@ -94,7 +94,7 @@ func TestE2eUserCache19(t *testing.T) {
 			self.T3().Net().Capture().Forbid("a cache label's "+word, []byte(word))
 		}
 		var load atomic.Bool
-		answer := self.answerRun(ctx, cache19AnswerByteCount, cache19SummaryByteCount)
+		answer := self.answerRun(cache19AnswerByteCount, cache19SummaryByteCount)
 		self.answer = func(request *cacheTeeRequest, turn *computetest.FakeTeeTurn) {
 			if !request.summary() && load.CompareAndSwap(true, false) {
 				turn.ToolCalls = []*computetest.FakeTeeToolCall{{

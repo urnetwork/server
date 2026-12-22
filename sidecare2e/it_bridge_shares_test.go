@@ -557,16 +557,17 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 					if want {
 						host := shareTarget.target.device
 						clientId := server.Id(host.t3.Sidecar().Identity().ClientId)
+						linkLines, linkIds := client.linkLines()
 						errsLock.Lock()
 						defer errsLock.Unlock()
 						errs = append(errs, fmt.Errorf("%s: %s never reached %s at its alias %s over %s in %d tries while the share was in force, last %s: %s; "+
 							"%s's client provides %v, and a share link's contracts settle FriendsAndFamily only to a client providing it "+
 							"(controller's resolveNonCompanionProvideMode), which a host holds while it serves the share (Subprotocol.HoldProvideMode); "+
-							"%s's links asked %d share links; %s's newest lines:\n%s\n%s's newest lines:\n%s",
+							"%s's links asked %d share links; %s's newest lines about them:\n%s\n%s's newest lines of its links:\n%s",
 							self.name, client.name, shareTarget.target.name, shareTarget.alias, ipProtocol, tryCount, last.Address, last.Err,
 							host.name, itBridgeProvideModes(ctx, clientId), client.name, client.shareLinkCount(),
-							host.name, strings.Join(self.x.world.SidecarLogLines(host.t3.Name), "\n"),
-							client.name, strings.Join(y.world.SidecarLogLines(client.t3.Name), "\n")))
+							host.name, strings.Join(itBridgeNewestNaming(self.x.world.SidecarLogLines(host.t3.Name), linkIds), "\n"),
+							client.name, strings.Join(itBridgeNewestNaming(linkLines, linkIds), "\n")))
 					}
 				})
 			}
@@ -574,6 +575,22 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 	}
 	group.Wait()
 	return errs
+}
+
+// The newest of lines that name one of ids, blank ones and the rest dropped.
+func itBridgeNewestNaming(lines []string, ids []string) []string {
+	kept := slices.DeleteFunc(lines, func(line string) bool {
+		return !slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(line, id) })
+	})
+	return kept[max(0, len(kept)-160):]
+}
+
+// The current wire's window client lines and ids, none without one.
+func (self *itBridgeDevice) linkLines() ([]string, []string) {
+	if wire := self.currentWire(); wire != nil {
+		return wire.links.linkLines()
+	}
+	return nil, nil
 }
 
 // How many share links device's current wire asked for.

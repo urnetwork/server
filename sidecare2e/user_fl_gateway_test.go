@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// What FL-4 and FL-5 share: a world with mail, the hosted compute broker and
-// signed file formats, the answers ur's tools gave a recorded session, and what
+// What FL-4 and FL-5 share: the mail their world adds,
+// Chutes' answers and what they cost, the answers ur's tools gave a recorded session, and what
 // the member's other device reads of both sessions in the vault.
 package sidecare2e
 
@@ -13,11 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
@@ -27,38 +25,26 @@ import (
 const (
 	userFlGatewayRemedy = "Start it with ur claude"
 	userFlTeeAnswer     = "Recorded answer from the TEE model."
+	// What Chutes' machine counts for each scripted answer.
+	userFlTeeInputTokens  = 36
+	userFlTeeOutputTokens = 6
 )
 
-// Runs one case over a world with mail, signed formats and the compute broker.
-func runUserFlGatewayWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld)) {
-	t.Helper()
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
-		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
-		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
-		configureComputeLedgerWorld(settings, "")
-		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
-		defer world.Close()
-		if err := world.Start(worldBlockComputeLedger); err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
-		defer cancel()
-		run(ctx, t, newDirectComputeWorld(t, ctx, world))
-	})
+// The blocks that a case with mail adds to the hosted world.
+func configureUserFlGatewayWorld(settings *WorldSettings) {
+	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+	settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 }
 
-// As many of the TEE model's turns as a session makes model calls.
-func userFlTeeTurns(count int) []*computetest.ScriptedTurn {
-	turns := []*computetest.ScriptedTurn{}
+// As many of the TEE model's answers as a session makes model calls.
+func scriptUserFlTeeCalls(t testing.TB, world *teeComputeWorld, count int) {
+	t.Helper()
 	for range count {
-		turns = append(turns, &computetest.ScriptedTurn{Text: []string{userFlTeeAnswer},
-			Usage: &sidecar.InferUsage{InputTokens: 36, OutputTokens: 6}})
+		if err := world.chutes.Script(&computetest.FakeTeeTurn{Text: userFlTeeAnswer,
+			Usage: &computetest.FakeInferenceUsage{InputTokens: userFlTeeInputTokens, OutputTokens: userFlTeeOutputTokens}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return turns
 }
 
 // One tool the session's model calls, with its arguments.
@@ -103,21 +89,22 @@ type userFlMail struct {
 	repoId sidecar.Id
 	id     string
 	read   *userFlToolCall
+	// Whose words ur says they are: a sender's outside the network come fenced.
+	trust mcp.McpTrust
 }
 
-func newUserFlMail(t testing.TB, message *WorldMailMessage) *userFlMail {
+func newUserFlMail(t testing.TB, repoId sidecar.Id, entry *protocol.IndexEntry, trust mcp.McpTrust) *userFlMail {
 	t.Helper()
-	entry := message.Entry.Entry
 	messageId, err := sidecar.IdFromBytes(entry.GetId())
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := sidecar.MailYearMonthOf(entry.GetTime()).String() + "/" + messageId.String()
-	return &userFlMail{repoId: message.Read.RepoId, id: id, read: &userFlToolCall{name: "mail_read", args: map[string]any{"id": id}}}
+	return &userFlMail{repoId: repoId, id: id, trust: trust, read: &userFlToolCall{name: "mail_read", args: map[string]any{"id": id}}}
 }
 
-// Checks that the session read this message, fenced as another's words, and
-// returns its text inside the fence.
+// Checks that the session read this message, an outside sender's words inside
+// the fence, and returns its text.
 func (self *userFlMail) text(t testing.TB, session *userFlSession) string {
 	t.Helper()
 	var read struct {
@@ -131,8 +118,9 @@ func (self *userFlMail) text(t testing.TB, session *userFlSession) string {
 	session.toolAnswer(t, self.read, &read)
 	text, began := strings.CutPrefix(read.Data.Text, mcp.McpUntrustedBegin+"\n")
 	text, ended := strings.CutSuffix(text, "\n"+mcp.McpUntrustedEnd)
-	if read.Trust != mcp.McpTrustUntrusted || read.Data.Id != self.id || read.Data.Repo != self.repoId.String() || !began || !ended {
-		t.Fatalf("mail_read did not give the fenced message %s: trust %s, message %s", self.id, read.Trust, read.Data.Id)
+	fenced := self.trust == mcp.McpTrustUntrusted
+	if read.Trust != self.trust || read.Data.Id != self.id || read.Data.Repo != self.repoId.String() || began != fenced || ended != fenced {
+		t.Fatalf("mail_read did not give the message %s as %s: trust %s, message %s", self.id, self.trust, read.Trust, read.Data.Id)
 	}
 	return strings.TrimSpace(text)
 }
@@ -219,8 +207,9 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
 				t.Fatal(err)
 			}
-			if body.GetModel() != userPolicyTee || body.GetRoute() != sidecar.RecordModelCallRouteTee {
-				t.Fatalf("the record holds a model call to %s by %s", body.GetModel(), body.GetRoute())
+			if body.GetModel() != teeWorldModel || body.GetRoute() != sidecar.RecordModelCallRouteTee ||
+				body.GetPlatform().GetEvidence() != sidecar.RecordModelEvidenceAttested || body.GetAttestation().GetLabel() != string(sidecar.ComputeLabelAp) {
+				t.Fatalf("the record holds a model call to %s by %s, attested %v", body.GetModel(), body.GetRoute(), body.GetAttestation())
 			}
 			modelCalls++
 		}
@@ -238,7 +227,7 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 
 // How many sessions `ur status` names under a model rule, each with its cause
 // and its fix, and with none of what they asked for.
-func (self *userFlLaptop) checkStatus(t testing.TB, ctx context.Context, binary, why, remedy string, want int, secrets ...string) {
+func (self *userFlLaptop) checkStatus(t testing.TB, ctx context.Context, closing *caseClose, binary, why, remedy string, want int, secrets ...string) {
 	t.Helper()
 	output, err := self.cli.command(ctx, self.cli.executable, "status").CombinedOutput()
 	if err != nil {
@@ -261,6 +250,10 @@ func (self *userFlLaptop) checkStatus(t testing.TB, ctx context.Context, binary,
 			t.Fatal("ur status shows what a refused session asked for")
 		}
 	}
+	if 0 < want {
+		closing.Screens().Showed("laptop", "ur status", string(output))
+		closing.Screens().SaysError("laptop", "ur status", why, remedy)
+	}
 }
 
 // Checks that the vendor was sent every one of the session's model calls, and
@@ -277,26 +270,66 @@ func (self *userFlVendorApi) checkBlind(t testing.TB, want int, secrets ...strin
 	}
 }
 
-// Checks that every one of the session's model calls was answered by the TEE
-// model, which saw what the tools gave it.
-func (self *userFlTeePath) checkSession(t testing.TB, session *userFlSession, saw ...string) {
+// Whether one of Chutes' machines opened a request that holds text.
+func userFlTeeSaw(world *teeComputeWorld, text string) bool {
+	return slices.ContainsFunc(world.chutes.Calls(), func(call *computetest.FakeTeeCall) bool { return bytes.Contains(call.Body, []byte(text)) })
+}
+
+// Checks that a verified machine of Chutes answered every one of the session's
+// model calls and saw what the tools gave it, that the broker could read none
+// of it, and that the device's network paid for each call once.
+func (self *userFlPlace) checkTeeCalls(t testing.TB, ctx context.Context, session *userFlSession, saw ...string) {
 	t.Helper()
-	if calls := self.count(); calls != session.asks || self.model.Remaining() != 0 {
-		t.Fatalf("the TEE model took %d of the session's %d calls, with %d turns left", calls, session.asks, self.model.Remaining())
+	world := self.world
+	calls, envelopes := world.chutes.Calls(), world.faults.Envelopes()
+	if len(calls) != session.asks || len(envelopes) != session.asks || world.chutes.Remaining() != 0 {
+		t.Fatalf("Chutes took %d calls of %d relayed, with %d answers left, want the session's %d", len(calls), len(envelopes), world.chutes.Remaining(), session.asks)
+	}
+	for _, call := range calls {
+		if call.Err != nil || call.ModelId != teeWorldModelId {
+			t.Fatalf("a gateway call ran as %s at %s: %v", call.ModelId, call.InstanceId, call.Err)
+		}
 	}
 	for _, text := range saw {
-		if !self.model.Saw([]byte(text)) {
+		if !userFlTeeSaw(world, text) {
 			t.Fatal("the TEE model never saw what the tools answered")
 		}
 	}
-	for _, call := range self.model.Calls() {
-		if call.Err != nil || call.Name != userPolicyTee {
-			t.Fatalf("a gateway call ran as %s: %v", call.Name, call.Err)
+	for _, text := range append(slices.Clone(saw), userFlTeeAnswer) {
+		for index, call := range calls {
+			if bytes.Contains(envelopes[index], []byte(text)) || bytes.Contains(call.Sent, []byte(text)) {
+				t.Fatal("a gateway call crossed the broker in the clear")
+			}
+		}
+	}
+	if len(world.chutes.PlainRequests()) != 0 || len(world.second.Calls()) != 0 || len(world.second.PlainRequests()) != 0 {
+		t.Fatal("a gateway call went to another provider, or outside Chutes' machines")
+	}
+	requireUserDirectCalls(t, world.directComputeWorld, 0)
+
+	running := session.laptop.device.Sidecar()
+	world.book(ctx, running.Identity().NetworkId, session.asks)
+	client, err := running.ComputeClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	price := (userFlTeeInputTokens*world.teeSettings.InputMicroUsdPerMillion + userFlTeeOutputTokens*world.teeSettings.OutputMicroUsdPerMillion) / 1000
+	balance, err := client.Balance(ctx)
+	if err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != self.openingNanoUsd-int64(session.asks)*price {
+		t.Fatalf("the network's balance after the gateway's %d calls at %d of %d: %+v, %v", session.asks, price, self.openingNanoUsd, balance, err)
+	}
+	charges, err := client.Charges(ctx, "")
+	if err != nil || len(charges.Charges) != session.asks {
+		t.Fatalf("the network's charges: %+v, %v, want %d", charges, err, session.asks)
+	}
+	for _, row := range charges.Charges {
+		if row.Charge.AmountNanoUsd != price {
+			t.Fatalf("a gateway call was charged %d nano-USD, want %d", row.Charge.AmountNanoUsd, price)
 		}
 	}
 }
 
 // The arguments of the setting that names one tier's model.
 func userFlTierArgs(harness, tier string) []string {
-	return []string{fmt.Sprintf("--harness=%s", harness), fmt.Sprintf("--tier=%s", tier), userPolicyTee}
+	return []string{fmt.Sprintf("--harness=%s", harness), fmt.Sprintf("--tier=%s", tier), teeWorldModel}
 }

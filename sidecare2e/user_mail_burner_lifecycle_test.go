@@ -7,9 +7,11 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -71,6 +73,12 @@ type mailBurnerLifecycleScenario struct {
 func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycleScenario) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
+		// a reply that does not arrive prints why each of its attempts was held, which the sender logs at level 2
+		worldSettings.DumpLogLineCount = 200000
+		worldSettings.T3 = cmp.Or(worldSettings.T3, sidecart3.DefaultT3WorldSettings())
+		sidecarSettings := *cmp.Or(worldSettings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())
+		sidecarSettings.MaxLogLevel = 2
+		worldSettings.T3.Sidecar = &sidecarSettings
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -121,7 +129,7 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 		senderSettings.UnboundCheckInterval = settings.Mail.UnboundCheckInterval
 		senderSettings.Receive.Enabled = false
 		senderSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+			return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 		}
 		if _, err := owner.Sidecar().MailWith(senderSettings); err != nil {
 			t.Fatal(err)
@@ -242,9 +250,9 @@ func runMailBurnerReplyAndReplacement(t *testing.T, scenario mailBurnerLifecycle
 			if err != nil || sent == nil || sent.SendId == (sidecar.Id{}) || !sent.SentCopy || len(sent.Recipients) != 1 || sent.Recipients[0].Outcome != sidecar.MailSendQueued {
 				t.Fatalf("queueing the burner reply: %v", err)
 			}
-			awaitBurnerSendResult(ctx, t, ownerMail, sent.SendId, shop.Domain(), settings.Mail)
+			awaitBurnerSendResult(ctx, t, world, owner, ownerMail, sent.SendId, shop.Domain(), settings.Mail)
 			if approvals != nil {
-				awaitBurnerSendResult(ctx, t, receiverMail, sent.SendId, shop.Domain(), settings.Mail)
+				awaitBurnerSendResult(ctx, t, world, receiver, receiverMail, sent.SendId, shop.Domain(), settings.Mail)
 			}
 			transactions := shop.Mx().Transactions()
 			if len(transactions) != transactionIndex+1 {
@@ -703,13 +711,22 @@ func awaitBurnerSender(ctx context.Context, t testing.TB, client *sidecar.MailCl
 	}
 }
 
-// Reads the terminal status through the same mail API the application wraps.
-func awaitBurnerSendResult(ctx context.Context, t testing.TB, client *sidecar.MailClient, sendId sidecar.Id, domain string, settings *WorldMailSettings) {
+// Reads the terminal status through the same mail API the application wraps. A reply that does not arrive says the last
+// status device read and what its mail wrote to its log.
+func awaitBurnerSendResult(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, client *sidecar.MailClient, sendId sidecar.Id, domain string, settings *WorldMailSettings) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
+	read := "none"
 	for {
 		result, err := client.SendResult(ctx, sendId)
+		if err == nil {
+			outcomes := []string{}
+			for _, outcome := range result.Domains {
+				outcomes = append(outcomes, fmt.Sprintf("%+v", *outcome))
+			}
+			read = fmt.Sprint(outcomes)
+		}
 		if err == nil && len(result.Domains) == 1 {
 			outcome := result.Domains[0]
 			if outcome.Outcome == sidecar.SmtpOutcomeSent && outcome.Domain == domain {
@@ -721,7 +738,12 @@ func awaitBurnerSendResult(ctx context.Context, t testing.TB, client *sidecar.Ma
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the reply did not reach the shop's MX: %+v, %v (%v)", result, err, ctx.Err())
+			lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
+				return !strings.Contains(line, "[smtp]") && !strings.Contains(line, "[mail]")
+			})
+			lines = lines[max(0, len(lines)-80):]
+			t.Fatalf("the reply did not reach the shop's MX: the last status read %s, the last answer %v (%v); %s's mail lines:\n%s",
+				read, err, ctx.Err(), device.Name, strings.Join(lines, "\n"))
 		case <-time.After(settings.RetryInterval):
 		}
 	}

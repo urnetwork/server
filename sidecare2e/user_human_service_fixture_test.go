@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -46,11 +47,16 @@ const (
 	userHumanIssuerHost   = "issuer.human.example"
 	userHumanRegistryHost = "registry.human.example"
 	userHumanOtherHost    = "mirror.human.example"
-	userHumanClientId     = "human-fixture-desktop"
-	userHumanScope        = "registry.push"
-	userHumanConnection   = "registry"
-	userHumanOrigin       = "https://ur.io"
+	// gіthub.human.example, its first i the Cyrillic one
+	userHumanLookalikeHost = "xn--gthub-n2e.human.example"
+	userHumanClientId      = "human-fixture-desktop"
+	userHumanScope         = "registry.push"
+	userHumanConnection    = "registry"
+	userHumanOrigin        = "https://ur.io"
 )
+
+// How long a case waits for one thing the phone or the agent does next.
+const userHumanWait = 60 * time.Second
 
 // The phone's platform authenticator: one synthetic ES256 passkey for ur.io, asked for a fresh assertion each time.
 type userHumanAuthenticator struct {
@@ -61,6 +67,13 @@ type userHumanAuthenticator struct {
 	signCount uint32
 	refuse    bool
 	asked     int
+	held      *userHumanHold
+}
+
+// One presence check the person has not answered yet.
+type userHumanHold struct {
+	asked    chan struct{}
+	answered chan struct{}
 }
 
 func newUserHumanAuthenticator(t testing.TB) *userHumanAuthenticator {
@@ -87,13 +100,19 @@ func (self *userHumanAuthenticator) SignWithPresence(messageBase64 string) strin
 	if err != nil {
 		return ""
 	}
-	signCount, refused := func() (uint32, bool) {
+	signCount, refused, held := func() (uint32, bool, *userHumanHold) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.asked += 1
 		self.signCount += 1
-		return self.signCount, self.refuse
+		held := self.held
+		self.held = nil
+		return self.signCount, self.refuse, held
 	}()
+	if held != nil {
+		close(held.asked)
+		<-held.answered
+	}
 	if refused {
 		return ""
 	}
@@ -166,6 +185,15 @@ func (self *userHumanAuthenticator) setRefuse(refuse bool) {
 	self.refuse = refuse
 }
 
+// The next check waits for the person's touch: asked closes once the phone asks, and touch answers it.
+func (self *userHumanAuthenticator) hold() (asked <-chan struct{}, touch func()) {
+	held := &userHumanHold{asked: make(chan struct{}), answered: make(chan struct{})}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.held = held
+	return held.asked, sync.OnceFunc(func() { close(held.answered) })
+}
+
 // One request the registry took.
 type userHumanRegistryRequest struct {
 	Host   string
@@ -188,7 +216,7 @@ type userHumanRegistry struct {
 func newUserHumanRegistry(t testing.TB, issuer *computetest.FakeOauthIssuer) *userHumanRegistry {
 	t.Helper()
 	registry := &userHumanRegistry{issuer: issuer}
-	certificate, _ := s12SdkCertificate(t, map[string]bool{userHumanRegistryHost: true, userHumanOtherHost: true})
+	certificate, _ := s12SdkCertificate(t, map[string]bool{userHumanRegistryHost: true, userHumanOtherHost: true, userHumanLookalikeHost: true})
 	registry.server = httptest.NewUnstartedServer(http.HandlerFunc(registry.serveHttp))
 	registry.server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	registry.server.StartTLS()
@@ -236,8 +264,12 @@ func (self *userHumanRegistry) serveHttp(w http.ResponseWriter, r *http.Request)
 	case "/v1/log/reversed":
 		answer["line"] = "login ok trace=" + userHumanReversed(last)
 	default:
-		http.NotFound(w, r)
-		return
+		line, found := self.encodedLog(r.URL.Path)
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		answer["line"] = line
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(answer)
@@ -297,9 +329,10 @@ type userHumanOverlay struct {
 }
 
 var userHumanOverlayHosts = map[string]netip.AddrPort{
-	userHumanIssuerHost:   netip.MustParseAddrPort("100.85.7.1:443"),
-	userHumanRegistryHost: netip.MustParseAddrPort("100.85.7.2:443"),
-	userHumanOtherHost:    netip.MustParseAddrPort("100.85.7.3:443"),
+	userHumanIssuerHost:    netip.MustParseAddrPort("100.85.7.1:443"),
+	userHumanRegistryHost:  netip.MustParseAddrPort("100.85.7.2:443"),
+	userHumanOtherHost:     netip.MustParseAddrPort("100.85.7.3:443"),
+	userHumanLookalikeHost: netip.MustParseAddrPort("100.85.7.4:443"),
 }
 
 // See sidecar.ServiceEgressOverlay.
@@ -322,7 +355,7 @@ func (self *userHumanOverlay) Dial(ctx context.Context, address netip.AddrPort) 
 	switch address {
 	case userHumanOverlayHosts[userHumanIssuerHost]:
 		return self.issuer.DialContext(ctx, "tcp4", net.JoinHostPort(userHumanIssuerHost, "443"))
-	case userHumanOverlayHosts[userHumanRegistryHost], userHumanOverlayHosts[userHumanOtherHost]:
+	case userHumanOverlayHosts[userHumanRegistryHost], userHumanOverlayHosts[userHumanOtherHost], userHumanOverlayHosts[userHumanLookalikeHost]:
 		return (&net.Dialer{}).DialContext(ctx, "tcp4", self.registry.server.Listener.Addr().String())
 	}
 	return nil, errors.New("the fixture has no such private route")
@@ -331,20 +364,25 @@ func (self *userHumanOverlay) Dial(ctx context.Context, address netip.AddrPort) 
 // Dana's network as each human-only case finds it: an admitted phone whose presence key is registered, and her own
 // registry connected on the laptop and usable on the phone.
 type userHumanWorld struct {
-	world     *World
-	space     *sdk.NetworkSpace
-	network   *WorldNetwork
-	owner     *sidecart3.T3Device
-	vaultId   sidecar.Id
-	phone     *userSdkPhone
-	person    *userHumanAuthenticator
-	issuer    *computetest.FakeOauthIssuer
-	registry  *userHumanRegistry
-	privacy   *sidecartest.PrivacyCapture
-	record    *sidecar.SidecarRecord
-	reader    *sidecar.SidecarRecord
-	model     *computetest.ScriptedModel
+	world    *World
+	space    *sdk.NetworkSpace
+	network  *WorldNetwork
+	owner    *sidecart3.T3Device
+	vaultId  sidecar.Id
+	phone    *userSdkPhone
+	person   *userHumanAuthenticator
+	issuer   *computetest.FakeOauthIssuer
+	registry *userHumanRegistry
+	privacy  *sidecartest.PrivacyCapture
+	record   *sidecar.SidecarRecord
+	reader   *sidecar.SidecarRecord
+	model    *computetest.ScriptedModel
+	// the name her agents run it under: the phone's own model, or a provider's
+	modelName string
+	// the compute service, where a provider runs the model; nil where the phone does
+	compute   *directComputeWorld
 	harness   *sdk.SidecarHarness
+	agents    []*userHumanAgent
 	workspace string
 	scanned   bool
 	// how often the phone asked for Dana's presence while she set it up
@@ -354,6 +392,23 @@ type userHumanWorld struct {
 // Runs one case in its own world, scanned at the end for every value the person typed.
 func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
+	runUserHumanWith(t, func(*sidecar.SidecarSettings) {}, run)
+}
+
+// Runs one case whose phone opens over core settings adjust changed, as its clock.
+func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
+	runUserHumanWorld(t, false, adjust, run)
+}
+
+// Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
+func runUserHumanProvider(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
+	runUserHumanWorld(t, true, func(*sidecar.SidecarSettings) {}, run)
+}
+
+func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		empty, err := computetest.NewScriptedModel(nil)
@@ -361,19 +416,31 @@ func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, empty.Manifest())
-		world, space := newUserSdkWorld(t)
+		configure := []func(*WorldSettings){}
+		if provider {
+			configure = append(configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+		}
+		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		dana := &userHumanWorld{world: world, space: space, privacy: world.T3().Net().Capture(), person: newUserHumanAuthenticator(t)}
+		if provider {
+			dana.openCompute(ctx, t)
+		}
 		captureUserRecordEvs(t, world, dana.privacy, sidecartest.NewPrivacyCapture())
 		dana.network = userStoreNetwork(ctx, t, world, 1)
 		dana.owner = dana.network.Owner()
 		root := dana.phoneRoot()
 		dana.phone = openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
-			app, err := sdk.NewSidecarLocal(phone.space, phone.keyStore, dana.person, phone.settings)
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, dana.person, phone.settings, func(settings *sidecar.SidecarSettings) {
+				if dana.compute != nil {
+					dana.compute.configureDirectDevice("dana's phone", settings)
+				}
+				adjust(settings)
+			})
 			if err != nil {
 				t.Fatalf("open Dana's app with her phone's authenticator: %v", err)
 			}
@@ -480,6 +547,10 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if self.compute != nil {
+		// the service and the devices read one policy
+		policies, signed = self.compute.fakePolicy, self.compute.policy
+	}
 	for _, core := range []*sidecar.Sidecar{laptop, phone} {
 		device, err := policies.NewDevice(&computetest.FakePolicyDeviceArgs{Clock: sidecar.RealClock{}, Release: signed})
 		if err != nil {
@@ -517,7 +588,7 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	}
 	private := []*sidecar.ServicePrivateHost{}
 	hosts := []*sidecar.ServiceEgressHost{}
-	for _, host := range []string{userHumanIssuerHost, userHumanRegistryHost, userHumanOtherHost} {
+	for _, host := range []string{userHumanIssuerHost, userHumanRegistryHost, userHumanOtherHost, userHumanLookalikeHost} {
 		pin, err := egress.PrivateKeyPin(ctx, host, 443)
 		if err != nil {
 			t.Fatalf("read the key of %s: %v", host, err)
@@ -528,7 +599,7 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	session := openUserHumanEgress(t, laptop, hosts)
 	defer session.Close()
 	definition, err := sidecar.ServiceDefinitionDiscover(ctx, &sidecar.ServiceDefinitionDiscoverArgs{
-		Issuer: issuer.Issuer(), ClientId: userHumanClientId, ApiHosts: []string{userHumanRegistryHost, userHumanOtherHost},
+		Issuer: issuer.Issuer(), ClientId: userHumanClientId, ApiHosts: []string{userHumanRegistryHost, userHumanOtherHost, userHumanLookalikeHost},
 		Scopes: []string{userHumanScope}, PrivateHosts: private,
 		Fetch: sidecar.ServiceDiscoveryFetch(session, "human-fixture", sidecar.DefaultOauthSettings()),
 	})
@@ -573,10 +644,56 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 		view, err := phone.ConnectionViewByLabel(ctx, userHumanConnection)
 		return err == nil && view != nil, err
 	})
+	self.shareSealed(ctx, t, 1)
+}
+
+// Dana's laptop and phone sync what she keeps sealed, as each does by itself every few minutes: the phone asks for what
+// it holds no copy of, and the laptop seals it one. Returns once the phone has a copy in each of count records.
+func (self *userHumanWorld) shareSealed(ctx context.Context, t testing.TB, count int) {
+	t.Helper()
+	phone := self.phone.app.Core()
+	asks, err := phone.DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := self.owner.Sidecar().DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userRecoveryWait(ctx, t, "the phone's own copy of what Dana keeps sealed", func() (bool, error) {
+		state := phone.ConfigFollower().Client().VerifiedState()
+		if state == nil {
+			return false, nil
+		}
+		acl, err := state.Acl()
+		if err != nil {
+			return false, err
+		}
+		held := 0
+		for _, repoId := range acl.RepoIds() {
+			repo := acl.Repo(repoId)
+			if repo.GetKind() != protocol.RepoKind_REPO_KIND_SECRET || !bytes.Equal(repo.GetOwnerMemberId(), self.owner.MemberId.Bytes()) {
+				continue
+			}
+			synced, err := asks.SyncRepo(ctx, repoId)
+			if err != nil {
+				return false, err
+			}
+			if 0 < len(synced.Held) {
+				held += 1
+				continue
+			}
+			if _, err := answers.SyncRepo(ctx, repoId); err != nil {
+				return false, err
+			}
+		}
+		return held == count, nil
+	})
 }
 
 // One private dialog as the phone shows it, and the person's hands on it.
 type userHumanDialog struct {
+	world   *userHumanWorld
 	view    *sdk.SidecarHumanInputViewController
 	changed chan struct{}
 }
@@ -593,7 +710,7 @@ func (self *userHumanWorld) openDialog(t testing.TB) *userHumanDialog {
 	if view == nil {
 		t.Fatal("the phone has no private input dialog")
 	}
-	dialog := &userHumanDialog{view: view, changed: make(chan struct{}, 1)}
+	dialog := &userHumanDialog{world: self, view: view, changed: make(chan struct{}, 1)}
 	subscription := view.AddListener(userHumanDialogListener(func() {
 		select {
 		case dialog.changed <- struct{}{}:
@@ -611,29 +728,27 @@ func (self *userHumanWorld) openDialog(t testing.TB) *userHumanDialog {
 // The next waiting prompt, once the dialog shows one.
 func (self *userHumanDialog) await(ctx context.Context, t testing.TB) *sdk.SidecarHumanInputSnapshot {
 	t.Helper()
-	for {
-		if shown := self.view.GetSnapshot(); 0 < shown.PendingCount {
-			return shown
-		}
-		select {
-		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("no private dialog opened: %v", ctx.Err())
-		}
-	}
+	return self.awaitCount(ctx, t, 1)
 }
 
 // The dialog once count prompts wait behind it.
 func (self *userHumanDialog) awaitCount(ctx context.Context, t testing.TB, count int) *sdk.SidecarHumanInputSnapshot {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
 	for {
-		if shown := self.view.GetSnapshot(); count <= shown.PendingCount {
+		shown := self.view.GetSnapshot()
+		if count <= shown.PendingCount {
 			return shown
 		}
 		select {
 		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("%d private dialogs never waited together: %v", count, ctx.Err())
+		case <-wait.Done():
+			told := []string{}
+			for _, agent := range self.world.agents {
+				told = append(told, agent.events()...)
+			}
+			t.Fatalf("%d private dialogs wait on the phone, want %d: %v\n%s", shown.PendingCount, count, wait.Err(), strings.Join(told, "\n"))
 		}
 	}
 }
@@ -696,7 +811,11 @@ func (self *userHumanWorld) openHarness(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := self.phone.app.Core().SetInferLocalEngine(model); err != nil {
+	self.modelName = computetest.ScriptedModelDefaultName
+	if self.compute != nil {
+		self.modelName = userPolicyTee
+		self.installProvider(t, model)
+	} else if err := self.phone.app.Core().SetInferLocalEngine(model); err != nil {
 		t.Fatal(err)
 	}
 	self.workspace = t.TempDir()
@@ -707,21 +826,31 @@ func (self *userHumanWorld) openHarness(t testing.TB) {
 	self.model, self.harness = model, view
 }
 
-// Opens an agent, a run of its own, that plays turns and may use tools.
+// Opens an agent, a run of its own, that plays turns and may use tools. As every agent does, it first writes what it
+// understood, its goal the words it is asked by, and only then plays the first turn.
 func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name string, tools []string, turns []*computetest.ScriptedTurn) *userHumanAgent {
 	t.Helper()
 	if self.harness == nil {
 		self.openHarness(t)
 	}
 	opened := &userHumanAgent{model: self.model, before: len(self.model.Calls()), view: self.harness, changed: make(chan struct{}, 1)}
-	if err := self.model.Script(turns...); err != nil {
-		t.Fatal(err)
-	}
-	names, err := json.Marshal(tools)
+	goal, planId := turns[0].Match.UserText, fmt.Sprintf("plan-%d", len(self.agents))
+	arguments, err := json.Marshal(map[string]any{
+		"goal": goal, "done": "Dana has her answer", "first_pass": []string{goal}, "deadline": "during this run",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened.agentId, err = self.harness.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":%s}`, name, computetest.ScriptedModelDefaultName, names))
+	plan := userHumanToolTurn(turns[0].Match, planId, sidecar.AgentToolWorkPlan, string(arguments))
+	turns[0].Match = &computetest.ScriptedMatch{ToolCallId: planId, ToolResultText: "Work plan updated."}
+	if err := self.model.Script(append([]*computetest.ScriptedTurn{plan}, turns...)...); err != nil {
+		t.Fatal(err)
+	}
+	names, err := json.Marshal(append([]string{sidecar.AgentToolWorkPlan}, tools...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened.agentId, err = self.harness.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":%s}`, name, self.modelName, names))
 	if err != nil {
 		t.Fatalf("open Dana's agent: %v", err)
 	}
@@ -738,12 +867,14 @@ func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name str
 		}
 	}))
 	t.Cleanup(subscription.Close)
+	self.agents = append(self.agents, opened)
 	return opened
 }
 
-// The calls this agent's model took, in order.
+// The calls this agent's model took once it had written its plan, in order.
 func (self *userHumanAgent) calls() []*computetest.ScriptedCall {
-	return self.model.Calls()[self.before:]
+	calls := self.model.Calls()[self.before:]
+	return calls[min(1, len(calls)):]
 }
 
 // Every event the app received, in order.
@@ -775,6 +906,8 @@ func (self *userHumanAgent) parked(t testing.TB, callId string) []*userHumanPark
 // Waits for the parked call callId to end, and answers how.
 func (self *userHumanAgent) awaitResumed(ctx context.Context, t testing.TB, callId string) sidecar.HarnessParkedOutcome {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
 	for {
 		for _, event := range self.parked(t, callId) {
 			if event.Type == string(sidecar.HarnessEventCallResumed) {
@@ -783,8 +916,8 @@ func (self *userHumanAgent) awaitResumed(ctx context.Context, t testing.TB, call
 		}
 		select {
 		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("the call %s never resumed: %v\n%s", callId, ctx.Err(), strings.Join(self.events(), "\n"))
+		case <-wait.Done():
+			t.Fatalf("the call %s never resumed: %v\n%s", callId, wait.Err(), strings.Join(self.events(), "\n"))
 		}
 	}
 }
@@ -792,15 +925,17 @@ func (self *userHumanAgent) awaitResumed(ctx context.Context, t testing.TB, call
 // Waits until the model has answered count calls and the agent rests.
 func (self *userHumanAgent) awaitCalls(ctx context.Context, t testing.TB, count int) []*computetest.ScriptedCall {
 	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, userHumanWait)
+	defer cancel()
 	for len(self.calls()) < count {
 		select {
 		case <-self.changed:
-		case <-ctx.Done():
-			t.Fatalf("the model answered %d of %d calls: %v\n%s", len(self.calls()), count, ctx.Err(), strings.Join(self.events(), "\n"))
+		case <-wait.Done():
+			t.Fatalf("the model answered %d of %d calls: %v\n%s", len(self.calls()), count, wait.Err(), strings.Join(self.events(), "\n"))
 		}
 	}
-	if err := self.agent.WaitForIdle(ctx); err != nil {
-		t.Fatal(err)
+	if err := self.agent.WaitForIdle(wait); err != nil {
+		t.Fatalf("the agent did not rest after %d calls: %v\n%s", count, err, strings.Join(self.events(), "\n"))
 	}
 	return self.calls()
 }
@@ -841,10 +976,14 @@ func (self *userHumanWorld) checkPrivate(ctx context.Context, t testing.TB) {
 	if self.privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
 		t.Fatal("the privacy capture observed no hosted traffic")
 	}
-	if findings := self.privacy.Scan(); len(findings) != 0 {
-		for _, finding := range findings {
-			t.Errorf("a typed value reached %s", finding)
+	for _, finding := range self.privacy.Scan() {
+		// The epoch file holds its key's public half on purpose, to seal new records while the phone is locked.
+		if finding.Needle == "spool_public_key" && finding.Class == sidecartest.PrivacyClassStore && strings.Contains(finding.Source, "/ingest/spool-epoch/") {
+			continue
 		}
+		t.Errorf("the privacy scan found %s", finding)
+	}
+	if t.Failed() {
 		t.FailNow()
 	}
 }
@@ -866,10 +1005,14 @@ func (self *userHumanWorld) savedSecrets(t testing.TB) []*sidecar.HumanSecret {
 // Adds what agent's model was asked and what its app showed to the scan.
 func (self *userHumanWorld) captureAgent(t testing.TB, agent *userHumanAgent) {
 	t.Helper()
-	for index, call := range agent.calls() {
+	for index, call := range agent.model.Calls()[agent.before:] {
 		encoded, err := json.Marshal(call.Request)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Every model reads its run's cache salt first, by design (DESIGN-COMPUTE 6.6).
+		if salt, _ := sidecar.InferCacheSaltCut(call.Request.Messages[0].Text()); salt != "" {
+			encoded = bytes.Replace(encoded, []byte(salt), nil, 1)
 		}
 		self.privacy.Add(sidecartest.PrivacyClassMcp, fmt.Sprintf("model call %d", index), encoded)
 	}

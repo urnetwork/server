@@ -1,0 +1,245 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// CACHE-7's TEE half: a run's other calls go where its prefix is warm. A retry, a fresh attempt and a child all go to
+// the machine the run keeps, and the mentor's consults to one machine of the mentor's own.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userCache7Task   = "Count the boats in the fixture harbour notes, pier by pier, and tell me the total."
+	userCache7Report = "I wrote report.md with the total."
+	// What each child is told, and answers.
+	userCache7Left  = "Count the boats at the left pier alone."
+	userCache7Right = "Count the boats at the right pier alone."
+	// The consults of the run: one beside each of two failed checks, three the agent asks for, and one at delivery. A
+	// release allows five.
+	userCache7Consults = 6
+	// The step the machines report a cached prefix in, in tokens.
+	userCache7Step = 128
+)
+
+// The parts of a machine's opened request a prompt cache reads, as sent.
+type userCache7Request struct {
+	Messages []json.RawMessage
+	Tools    []json.RawMessage
+}
+
+func readUserCache7Request(t testing.TB, body []byte) *userCache7Request {
+	t.Helper()
+	request := &userCache7Request{}
+	if err := json.Unmarshal(body, request); err != nil || len(request.Messages) < 2 {
+		t.Fatalf("a machine opened a request of %d messages: %v", len(request.Messages), err)
+	}
+	return request
+}
+
+// How many of the first parts two lists share.
+func userCache7Shared(a []json.RawMessage, b []json.RawMessage) int {
+	count := 0
+	for count < min(len(a), len(b)) && bytes.Equal(a[count], b[count]) {
+		count++
+	}
+	return count
+}
+
+// Requires call to have read at least prefix from its machine's cache.
+func requireUserCache7Read(t testing.TB, name string, call *computetest.FakeTeeCall, prefix ...[]json.RawMessage) {
+	t.Helper()
+	count := 0
+	for _, parts := range prefix {
+		for _, part := range parts {
+			count += len(part)
+		}
+	}
+	want := uint64(count / userCacheFormsTokenBytes)
+	if want < 1024+userCache7Step {
+		t.Fatalf("%s shares %d tokens, too few for a cache to hold", name, want)
+	}
+	if call.Usage.CachedInputTokens+userCache7Step < want {
+		t.Fatalf("%s read %d tokens of the %d it shares", name, call.Usage.CachedInputTokens, want)
+	}
+}
+
+// Dana's agent on a TEE model, with a larger one as its mentor: a lost answer is asked for again, two failed checks take
+// a fresh attempt, and that attempt launches two children and asks its mentor three times.
+func TestE2eUserCache7(t *testing.T) {
+	requireUserSdkFixture(t)
+	stock := readUserCacheStockRun(t, "CACHE-7")
+	mentors := userTeeMachines(3)
+	for index, machine := range mentors {
+		machine.Id = fmt.Sprintf("mentor-%02d", index)
+	}
+	runUserCacheTeeCase(t, &userTeeWorldArgs{
+		Instances: userTeeMachines(3), Mentor: mentors, CacheLifetime: 20 * time.Minute,
+		Harness: func(settings *sidecar.HarnessSettings) { settings.MentorConsultCount = userCache7Consults },
+	}, func(ctx context.Context, world *userCacheTeeWorld) {
+		t := world.t
+		dana := world.addPerson(ctx, "dana-cache-family")
+		dana.cli.confirm(t, ctx, "for paid advice", "harness", "mentor", userTeeMentor, "--agent=dana-harbour")
+		agent := dana.newAgent("dana-harbour", userTeeModel, sidecar.HarnessHedgeOff)
+		agent.writeFile("notes.txt", "The fixture harbour: three boats at the left pier, two at the right.\n")
+
+		var losing atomic.Bool
+		world.ingress.setLose(func() bool { return losing.CompareAndSwap(true, false) })
+		// the consult beside a failed check runs beside the worker's next turn, which is held until the consult came
+		beside := make(chan struct{}, 2)
+		awaitConsult := func([]byte) {
+			select {
+			case <-beside:
+			case <-ctx.Done():
+			}
+		}
+		worker := func(turn *computetest.FakeTeeTurn) {
+			turn.ModelId = userTeeModelId
+			world.answer(turn)
+		}
+		tools := func(calls ...*computetest.FakeTeeToolCall) *computetest.FakeTeeTurn {
+			for index, call := range calls {
+				call.Id = fmt.Sprintf("%s-%d", call.Name, index)
+			}
+			return &computetest.FakeTeeTurn{ToolCalls: calls}
+		}
+		launch := func(name string, brief string) *computetest.FakeTeeTurn {
+			return tools(
+				&computetest.FakeTeeToolCall{Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":%q,"model":%q,"instructions":%q}`, name, userTeeModel, brief)},
+				&computetest.FakeTeeToolCall{Name: sidecar.HarnessToolAgentWait, Arguments: fmt.Sprintf(`{"agent":%q}`, name)})
+		}
+		worker(tools(&computetest.FakeTeeToolCall{Name: "read", Arguments: `{"path":"notes.txt"}`}))
+		worker(&computetest.FakeTeeTurn{Text: userCache7Report, OnOpen: func([]byte) { losing.Store(true) }})
+		worker(&computetest.FakeTeeTurn{Text: userCache7Report})
+		worker(&computetest.FakeTeeTurn{Text: userCache7Report, OnOpen: awaitConsult})
+		fresh := launch("left", userCache7Left)
+		fresh.OnOpen = awaitConsult
+		worker(fresh)
+		worker(&computetest.FakeTeeTurn{Text: "Three boats at the left pier."})
+		worker(launch("right", userCache7Right))
+		worker(&computetest.FakeTeeTurn{Text: "Two boats at the right pier."})
+		questions := []string{}
+		for ask := range 3 {
+			questions = append(questions, fmt.Sprintf("Which pier should I check at step %d?", ask+1))
+			worker(tools(&computetest.FakeTeeToolCall{Name: "mentor_ask", Arguments: fmt.Sprintf(`{"question":%q}`, questions[ask])}))
+		}
+		worker(&computetest.FakeTeeTurn{Text: "The two piers hold five boats."})
+		for consult := range userCache7Consults {
+			turn := &computetest.FakeTeeTurn{ModelId: userTeeMentorId, Text: "PASS"}
+			switch {
+			case consult < 2:
+				turn.OnOpen = func([]byte) { beside <- struct{}{} }
+			case consult < 2+len(questions):
+				turn.Text = fmt.Sprintf("Look at pier %d again.", consult-1)
+			}
+			world.answer(turn)
+		}
+
+		turn := agent.prompt(ctx, userCache7Task)
+		if turn.failure != "" || turn.answer != "The two piers hold five boats." || world.seller.service.Remaining() != 0 {
+			t.Fatalf("the run ended with %q, %q and %d answers unasked", turn.answer, turn.failure, world.seller.service.Remaining())
+		}
+		retries := 0
+		for _, event := range turn.events {
+			if event.Type == sidecar.HarnessEventAutoRetryStart {
+				retries++
+			}
+		}
+		if retries != 1 || losing.Load() {
+			t.Fatalf("the app showed %d retries of one lost answer", retries)
+		}
+
+		calls := map[string][]*computetest.FakeTeeCall{}
+		for _, call := range world.seller.service.Calls() {
+			if call.Err != nil || call.Usage == nil {
+				t.Fatalf("a call to %s failed: %v", call.InstanceId, call.Err)
+			}
+			calls[call.ModelId] = append(calls[call.ModelId], call)
+		}
+		workers, consults := calls[userTeeModelId], calls[userTeeMentorId]
+		if len(workers) != 12 || len(consults) != userCache7Consults {
+			t.Fatalf("%d calls reached the agent's model and %d its mentor", len(workers), len(consults))
+		}
+		for name, made := range calls {
+			for index, call := range made {
+				if call.InstanceId != made[0].InstanceId {
+					t.Fatalf("call %d of %s went to %s, the run's prefix is on %s", index+1, name, call.InstanceId, made[0].InstanceId)
+				}
+			}
+		}
+		requests := make([]*userCache7Request, len(workers))
+		for index, call := range workers {
+			requests[index] = readUserCache7Request(t, call.Body)
+		}
+		first, lost, retry, attempt := requests[0], requests[1], requests[2], requests[4]
+
+		if len(retry.Messages) != len(lost.Messages) || userCache7Shared(retry.Messages, lost.Messages) != len(lost.Messages) {
+			t.Fatal("the retry asked another question than the call whose answer was lost")
+		}
+		requireUserCache7Read(t, "the retry", workers[2], lost.Tools, lost.Messages)
+
+		if len(first.Messages) != 2 || len(attempt.Messages) != 3 || userCache7Shared(attempt.Messages, first.Messages) != 2 ||
+			!bytes.Contains(attempt.Messages[2], []byte("Attempt 2.")) || !bytes.Contains(attempt.Messages[2], []byte("no recorded write to report.md")) {
+			t.Fatalf("the fresh attempt starts with %d messages, not the head, Dana's prompt and why the last one failed", len(attempt.Messages))
+		}
+		requireUserCache7Read(t, "the fresh attempt", workers[4], first.Tools, first.Messages)
+
+		for index, brief := range map[int]string{5: userCache7Left, 7: userCache7Right} {
+			child := requests[index]
+			if len(child.Messages) != 2 || !bytes.Contains(child.Messages[1], []byte(brief)) || !bytes.Equal(child.Messages[0], first.Messages[0]) {
+				t.Fatalf("a child's request is not its parent's head and its own brief: %d messages", len(child.Messages))
+			}
+			// the child holds every tool of its parent's but the mentor
+			shared := userCache7Shared(child.Tools, first.Tools)
+			if len(child.Tools) != len(first.Tools)-1 || !bytes.Contains(first.Tools[shared], []byte(`"mentor_ask"`)) {
+				t.Fatalf("a child lists %d tools, its parent %d, the first %d alike", len(child.Tools), len(first.Tools), shared)
+			}
+			requireUserCache7Read(t, "a child", workers[index], child.Messages[:1], child.Tools[:shared])
+		}
+
+		var before *userCache7Request
+		for index, call := range consults {
+			consult := readUserCache7Request(t, call.Body)
+			if len(consult.Tools) != 0 {
+				t.Fatalf("consult %d gives the mentor %d tools", index+1, len(consult.Tools))
+			}
+			asked := consult.Messages[len(consult.Messages)-1]
+			if 0 < index {
+				shared := userCache7Shared(consult.Messages, before.Messages)
+				switch {
+				case index-2 == 0 && shared < 2, index == userCache7Consults-1 && shared < 1:
+					// the fresh attempt left the failed one's conversation, and the delivery's check reads none
+					t.Fatalf("consult %d shares %d messages with the one before", index+1, shared)
+				case index != 2 && index != userCache7Consults-1 && shared != len(before.Messages)-1:
+					t.Fatalf("consult %d shares %d messages with the one before, which sent %d and its question", index+1, shared, len(before.Messages)-1)
+				}
+				requireUserCache7Read(t, fmt.Sprintf("consult %d", index+1), call, before.Messages[:shared])
+			}
+			if 2 <= index && index < 2+len(questions) && !bytes.Contains(asked, []byte(questions[index-2])) {
+				t.Fatalf("consult %d does not end with the agent's question", index+1)
+			}
+			before = consult
+		}
+
+		pairs := dana.pairs()
+		for conversation, machine := range map[string]string{"": workers[0].InstanceId, userTeeMentor: consults[0].InstanceId} {
+			kept := slices.IndexFunc(pairs, func(pair *sidecar.InferTeePairForTest) bool { return pair.Conversation == conversation })
+			if len(pairs) != 2 || kept < 0 || pairs[kept].RunId != agent.runId || pairs[kept].First.InstanceId != machine || pairs[kept].Second.InstanceId == machine {
+				t.Fatalf("the device keeps %+v, not one pair for the run and one for its mentor", pairs)
+			}
+		}
+		world.requireLedger(ctx, directFixtureFunding, dana)
+		world.requirePrivate(map[string]string{"the task": userCache7Task, "a brief": userCache7Left, "a question": questions[0], "a file": "three boats at the left pier", "advice": "Look at pier 1 again."})
+		stock.finish()
+	})
+	stock.report(t)
+}

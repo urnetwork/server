@@ -42,7 +42,7 @@ func TestE2eUserModel7(t *testing.T) {
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		team := plans.newTeam(t, ctx, "cellar-team")
@@ -66,7 +66,7 @@ func TestE2eUserModel7(t *testing.T) {
 		listed := terminal.planList(t, ctx)
 		if len(listed) != 1 || listed[0].Id != sidecar.PlanIdChatGpt || listed[0].State != sidecar.ConnectionStateActive ||
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
-			t.Fatalf("ur plan ls after signing in: %+v", listed)
+			t.Fatalf("ur plan ls after signing in: %s", userPlanText(listed))
 		}
 		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, lost, room)
 		login := userPlanLogin(t, ctx, laptop, sidecar.PlanIdChatGpt)
@@ -75,7 +75,7 @@ func TestE2eUserModel7(t *testing.T) {
 		// Cleo is in the same network and holds none of it.
 		colleagueTerminal := colleague.terminal(t, ctx, executable)
 		if views := colleagueTerminal.planList(t, ctx); len(views) != 0 {
-			t.Fatalf("Cleo's plans: %+v", views)
+			t.Fatalf("Cleo's plans: %s", userPlanText(views))
 		}
 		if models := colleagueTerminal.planRun(t, ctx, "models"); strings.Contains(models, "judge") {
 			t.Fatalf("Cleo is offered Dana's models:\n%s", models)
@@ -85,7 +85,7 @@ func TestE2eUserModel7(t *testing.T) {
 		// Each device uses the plan's models with nothing more to accept, and leaves by its own address.
 		phoneApp, lostApp := phone.app(t, ctx), lost.app(t, ctx)
 		if views := userPlanViews(t, phoneApp); len(views) != 1 || views[0].Account != listed[0].Account {
-			t.Fatalf("the phone's plans: %+v", views)
+			t.Fatalf("the phone's plans: %s", userPlanText(views))
 		}
 		catalog, err := phoneApp.Models().Catalog()
 		if err != nil || !strings.Contains(catalog, userPlanChatGptModel) || strings.Contains(catalog, "withdrawn") {
@@ -243,7 +243,7 @@ func TestE2eUserModel7(t *testing.T) {
 func TestE2eUserModel7LostRenewal(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		dana := plans.enrollAlone(t, ctx, "dana-renewal", 2, nil)
@@ -346,7 +346,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 func TestE2eUserModel7Leave(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		team := plans.newTeam(t, ctx, "leaving-team")

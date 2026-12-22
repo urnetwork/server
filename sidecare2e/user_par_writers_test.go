@@ -130,7 +130,7 @@ func startParWriterRun(ctx context.Context, t testing.TB, stack *parStack, repo 
 		clone = append(clone, "--sparse", sparse)
 		notes, plan = sparse+"/"+name+".md", sparse+"/"+name+"-plan.md"
 	}
-	run.model = stack.engine.script(t, run.ask,
+	run.model = stack.engine.script(t, run.ask, parPlans(t, "Change the app"),
 		parCalls(parCall(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": clone})),
 		parCalls(parWrite(t, "write-notes", notes, "Notes of "+name+".\n"), parGit(t, "stage-notes", "add", "-A"),
 			parGit(t, "commit-notes", "commit", "-m", "Keep the notes of "+name),
@@ -165,7 +165,7 @@ func (self *parWriterRun) script(t testing.TB, child *parWriter) *computetest.Sc
 	if len(child.files) == 0 {
 		calls = append(calls, parCall(t, "read-readme", "read", map[string]any{"path": parCloneName + "/README.md"}))
 	} else {
-		tools = append(tools, "write", "edit", sidecar.HarnessToolGit)
+		tools = append(tools, sidecar.AgentToolWorkPlan, "write", "edit", sidecar.HarnessToolGit)
 	}
 	if child.reads {
 		tools = append(tools, sidecar.AgentToolInbox)
@@ -176,6 +176,9 @@ func (self *parWriterRun) script(t testing.TB, child *parWriter) *computetest.Sc
 	turns := []*computetest.ScriptedTurn{parCalls(calls...)}
 	if child.reads {
 		turns = slices.Insert(turns, 0, parCalls(parCall(t, "read-inbox", sidecar.AgentToolInbox, map[string]any{})))
+	}
+	if 0 < len(child.files) {
+		turns = slices.Insert(turns, 0, parPlans(t, "Do the part of "+child.name))
 	}
 	_, child.started = parHeld(turns[0])
 	if child.commits {
@@ -408,7 +411,8 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 	t.Helper()
 	_, hold := parHeld(turns[0])
 	defer hold.Release()
-	self.stack.engine.script(t, self.ask, append([]*computetest.ScriptedTurn{parCalls(self.fetchCall(t))}, turns...)...)
+	// a new prompt is planned anew before its first change
+	self.stack.engine.script(t, self.ask, append([]*computetest.ScriptedTurn{parPlans(t, "Merge the branches"), parCalls(self.fetchCall(t))}, turns...)...)
 	// a check that ends after the lead's last turn wakes it, and one that ends before shares a request
 	self.stack.engine.spare(t, self.ask, checks)
 	if err := self.stack.view.Prompt(self.lead.Id().String(), "Merge what they did."); err != nil {
@@ -609,8 +613,8 @@ func parWritersTaint(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	run := startParWriterRun(ctx, t, stack, repo, "import", "", child)
 	defer run.release()
 	ask := stack.canary("PAR-7 reviewer prompt")
-	review := stack.engine.script(t, ask, parCalls(parCall(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", repo.remote, parCloneName}})),
-		parSays("Main is cloned."), parCalls(parGit(t, "fetch", "fetch", "origin", child.branch)), parSays("The branch is here."))
+	review := stack.engine.script(t, ask, parPlans(t, "Clone main"), parCalls(parCall(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", repo.remote, parCloneName}})),
+		parSays("Main is cloned."), parPlans(t, "Fetch the imports"), parCalls(parGit(t, "fetch", "fetch", "origin", child.branch)), parSays("The branch is here."))
 	reviewer := stack.newAgent(t, "reviewer")
 	if err := stack.view.Prompt(reviewer.Id().String(), "Review the imports. "+ask); err != nil {
 		t.Fatal(err)
@@ -713,13 +717,13 @@ func parWritersShare(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	ask, task := stack.canary("PAR-7 pair prompt"), stack.canary("PAR-7 pair task")
 	answer := stack.canary("PAR-7 pair answer")
 	writes, started := parHeld(parCalls(parWrite(t, "write-shared", "docs/shared.md", "# Shared\n")))
-	child := stack.engine.script(t, task, writes, parSays(answer))
+	child := stack.engine.script(t, task, parPlans(t, "Write the shared page"), writes, parSays(answer))
 	defer started.Release()
 	fetches, held := parHeld(parCalls(parGit(t, "fetch-main", "fetch", "origin", "main"), parGit(t, "status", "status", "--porcelain")))
 	defer held.Release()
-	lead := stack.engine.script(t, ask, parCalls(parCall(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", repo.remote, parCloneName}})),
+	lead := stack.engine.script(t, ask, parPlans(t, "Work on the docs together"), parCalls(parCall(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", repo.remote, parCloneName}})),
 		parCalls(parCall(t, "launch", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "pair", "model": parModelName, "instructions": task,
-			"workspace": "shared", "paths": []string{"docs"}, "tools": []string{"read", "write"}})),
+			"workspace": "shared", "paths": []string{"docs"}, "tools": []string{"read", "write", sidecar.AgentToolWorkPlan}})),
 		fetches, parSays("The tree is current."))
 	// the child's answer may share the lead's last request or wake it for one more
 	stack.engine.spare(t, ask, 1)
@@ -727,7 +731,7 @@ func parWritersShare(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	if err := stack.view.Prompt(agent.Id().String(), "Work on the docs together. "+ask); err != nil {
 		t.Fatal(err)
 	}
-	awaitParStall(ctx, t, started, "the pair's first request")
+	awaitParStall(ctx, t, started, "the pair's request after its plan")
 	awaitParStall(ctx, t, held, "the lead's request after its launch")
 	reached := stack.gate.hold(repo.id)
 	defer stack.gate.release()
@@ -784,7 +788,7 @@ func parWritersSparse(ctx context.Context, t testing.TB, stack *parStack) {
 	}
 	repo := openParRepo(ctx, t, stack, "site", map[string][]byte{"pages/index.md": []byte("# Site\n"), "README.md": []byte("# Site\n"), "assets/film.bin": film})
 	whole := stack.canary("PAR-7 whole clone prompt")
-	model := stack.engine.script(t, whole, parCalls(parCall(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", repo.remote, parCloneName}})), parSays("It is too large."))
+	model := stack.engine.script(t, whole, parPlans(t, "Clone the site"), parCalls(parCall(t, "clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", repo.remote, parCloneName}})), parSays("It is too large."))
 	agent := stack.newAgent(t, "whole")
 	if err := stack.view.Prompt(agent.Id().String(), "Clone the site. "+whole); err != nil {
 		t.Fatal(err)
