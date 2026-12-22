@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -23,7 +22,6 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
@@ -318,42 +316,13 @@ func requireUserRecoveryCli(t *testing.T) string {
 	return binary
 }
 
-// The sequencer and activation worker share a calendar that can advance without
-// expiring the platform's TLS certificates or service tokens.
-type userRecoveryClock struct {
-	sidecar.RealClock
-	offset atomic.Int64
-}
-
-// The shifted calendar still follows real elapsed time between advances.
-func (self *userRecoveryClock) Now() time.Time {
-	return time.Now().Add(time.Duration(self.offset.Load()))
-}
-
-// Moves the calendar to the test's next recovery deadline.
-func (self *userRecoveryClock) advanceTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
-}
-
 // The hosted sequencer comes from the normal constructor over the world's first
-// cluster and real write budget, with the test calendar on its private host copy.
-func newUserRecoveryWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace, *userRecoveryClock) {
+// cluster and real write budget, on the world's shared clock.
+func newUserRecoveryWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace, *caseWorldClock) {
 	t.Helper()
-	clock := &userRecoveryClock{}
 	world, space := newUserSdkWorld(t, configure...)
-	host := *world.T3().Host()
-	host.Clock = clock
-	if budget := world.T3().ApiWriteBudget(); budget != nil {
-		host.Budget = budget
-	}
-	cluster, err := host.Blobs.FirstCluster()
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := model.NewApiConfigLogSettings()
-	sequencer := controller.NewHostedConfigLogSequencer(&host, cluster, settings)
-	model.SetConfigLogSequencer(sequencer)
-	world.T3().OnClose(model.InstallWorkerConfigLogSequencer(sequencer))
+	clock := newCaseWorldClock(t, world.settings.CaseClose)
+	clock.runSequencer(world)
 	return world, space, clock
 }
 

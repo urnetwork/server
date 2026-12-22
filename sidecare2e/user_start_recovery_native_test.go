@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -270,22 +269,10 @@ func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
 
 var userStart5NativeWindow = regexp.MustCompile(`(?m)^recovery filed as proposal ([0-9a-f]{64}): [^\n]+; it can activate from (\S+)`)
 
-func installUserStart5NativeClock(t testing.TB, world *World) (*userRecoveryClock, *model.ConfigLogSequencer) {
+func installUserStart5NativeClock(t testing.TB, world *World) (*caseWorldClock, *model.ConfigLogSequencer) {
 	t.Helper()
-	clock := &userRecoveryClock{}
-	host := *world.T3().Host()
-	host.Clock = clock
-	if budget := world.T3().ApiWriteBudget(); budget != nil {
-		host.Budget = budget
-	}
-	cluster, err := host.Blobs.FirstCluster()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sequencer := controller.NewHostedConfigLogSequencer(&host, cluster, model.NewApiConfigLogSettings())
-	model.SetConfigLogSequencer(sequencer)
-	world.T3().OnClose(model.InstallWorkerConfigLogSequencer(sequencer))
-	return clock, sequencer
+	clock := newCaseWorldClock(t, world.settings.CaseClose)
+	return clock, clock.runSequencer(world)
 }
 
 func awaitUserStart5NativeWraps(t testing.TB, ctx context.Context, network *WorldNetwork, key []byte) {
