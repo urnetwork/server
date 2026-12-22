@@ -66,7 +66,7 @@ func TestE2eUserGate1(t *testing.T) {
 		desk.cli.confirm(t, ctx, "write these changes", "install", "codex")
 		personal := readUserGateFiles(t, desk.cli.home)
 		transcript := desk.installGateway("codex")
-		view := userDirectDisclosureView(t, ctx, desk.laptop.device.Sidecar(), 1, 1)
+		view := desk.disclosure(directFixtureDisclosure)
 		if !strings.Contains(transcript, strings.TrimSpace(view.TerminalText())) || !strings.Contains(transcript, "codex --profile ur") {
 			t.Fatalf("the install asked without the provider's whole disclosure or named no way to start: %s", transcript)
 		}

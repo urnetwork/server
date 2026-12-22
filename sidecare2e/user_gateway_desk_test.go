@@ -261,6 +261,10 @@ func (self *userGateDesk) startDaemon() {
 		StateDirectory: self.stateDirectory, Executable: func() (string, error) { return self.cli.executable, nil }, Ingest: self.settings.Ingest,
 	}).Check))
 	gateway.SetRunBinder(server.Binder().GatewayRunBinder())
+	// what the installed MCP configuration's ur mcp relays to
+	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
+		self.t.Fatal(err)
+	}
 	methods := slices.Concat(gateway.DaemonMethods(), fronts.DaemonMethods(), gateway.RunnerDaemonMethods(), server.DaemonMethods(),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: self.ctx}), sidecar.DaemonComputeDisclosureMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonPlanMethods(), sidecar.DaemonWebSearchMethods(nil))
@@ -343,6 +347,25 @@ func (self *userGateDesk) grant(harness string) *sidecar.GatewayGrantView {
 		self.t.Fatalf("%s has no grant: %+v", harness, status.Grants)
 	}
 	return found
+}
+
+// Dana's view of the disclosure id, which she has acknowledged.
+func (self *userGateDesk) disclosure(id string) *sidecar.ComputeDisclosureView {
+	self.t.Helper()
+	list, err := self.laptop.device.Sidecar().ComputeDisclosures(self.ctx, "en")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, view := range list.Disclosures {
+		if view.Id == id {
+			if view.Acknowledged != view.Version || !view.Covered {
+				self.t.Fatalf("the acknowledged disclosure reads %+v", view)
+			}
+			return view
+		}
+	}
+	self.t.Fatalf("no disclosure %s", id)
+	return nil
 }
 
 // One question a command asks at the terminal and what Dana types.
