@@ -148,13 +148,13 @@ func (self *userImportRoomWorld) gotUsage(t testing.TB) (reached map[string]uint
 	return reached, refused
 }
 
-// As userToolWorld's, for a person with enclaves. api keeps the answer of each one-command admin token's use, so that a
-// retry gets the same one (DESIGN §7.8), and the auth key an incarnation enrolls by is such an answer: it may stand in
-// that table and nowhere else, and only once it admits nobody, its use spent or its time over.
-func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]string) {
+// api keeps the answer of each one-command admin token's use, so that a retry gets the same one (DESIGN §7.8), and the
+// auth key an incarnation enrolls by is such an answer: it may stand in that table and nowhere else, and only once it
+// admits nobody, its use spent or its time over. For a scan of world, after its enclaves enrolled.
+func expectSpentAuthKeys(t testing.TB, world *World) {
 	t.Helper()
 	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
-		if err := self.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
+		if err := world.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -170,6 +170,12 @@ func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]
 	if kept == 0 || live != 0 {
 		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device", kept, live)
 	}
+}
+
+// As userToolWorld's, for a person with enclaves.
+func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]string) {
+	t.Helper()
+	expectSpentAuthKeys(t, self.World)
 	self.userToolWorld.requirePrivate(t, values)
 }
 
