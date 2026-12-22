@@ -60,8 +60,9 @@ type userImportRoomWorld struct {
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
 	// The release's ur, which each room's container has too.
-	executable string
-	markers    string
+	executable  string
+	markers     string
+	noticesRead bool
 
 	stateLock sync.Mutex
 	rooms     map[*enclaveRoom]*userImportRoom
@@ -303,7 +304,7 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 	})
 }
 
-// Gets a source at Dana's desk as she does: she reads both notices, says yes to the review and approves on her phone.
+// Gets a source at Dana's desk as she does: she reads both notices the first time, says yes to the review and approves on her phone.
 // Answers the import's running room.
 func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name string, source string, flags ...string) *userImportRoom {
 	t.Helper()
@@ -313,8 +314,12 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 		self.importing = name
 	}()
 	answers := []userFlAnswer{}
-	for range 2 {
-		answers = append(answers, userFlAnswer{question: "type ", until: "for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment})
+	// both notices are read once, before the first import
+	if !self.noticesRead {
+		for range 2 {
+			answers = append(answers, userFlAnswer{question: "type ", until: "for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment})
+		}
+		self.noticesRead = true
 	}
 	answers = append(answers, userFlAnswer{question: "Import " + name + " into its own enclave?", reply: "y"})
 	ended := self.desk.cli.converse(ctx, answers, append([]string{"import", source}, flags...)...)
