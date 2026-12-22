@@ -97,7 +97,12 @@ user stack hosted sidecare2e TestE2eUserFind2
 user stack store sidecare2e TestE2eUserHome3SignedDiskHolder
 user stack hosted sidecare2e TestE2eUserTeam4
 user stack hosted sidecare2e TestE2eUserFind1
-user stack hosted sidecare2e TestE2eUserNet1
+user stack hosted sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1Names
 user stack hosted sidecare2e TestE2eUserStore1
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
@@ -282,9 +287,12 @@ user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack node sidecare2e TestE2eUserSite2
-user stack hosted sidecare2e TestE2eUserNet2
+user stack hosted sidecare2e TestE2eUserNet2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet2Offices
 user stack hosted sidecare2e TestE2eUserStore2
-user stack hosted sidecare2e TestE2eUserNet3
+user stack hosted sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet3Database
 user stack default sidecare2e TestE2eUserModel5
 user stack default sidecare2e TestE2eUserModel5ProviderLeaves
 user stack store sidecare2e TestE2eUserHome10
@@ -306,7 +314,8 @@ user stack recorded sidecare2e TestE2eUserRec6UntrustedFolder tags=sidecar_nativ
 user stack default sidecare2e TestE2eUserDay1
 user stack default sidecare2e TestE2eUserProg2
 user stack hosted sidecare2e TestE2eUserRec7
-user stack hosted sidecare2e TestE2eUserNet4
+user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
 user stack default sidecare2e TestE2eUserPay4
 user stack default sidecare2e TestE2eUserPay4Bot

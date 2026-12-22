@@ -817,6 +817,8 @@ func caseStatementPurpose(signed *bridge.Signed) (string, error) {
 		return bridge.SignedPurposeAuthority, nil
 	case signed.GetType()>>8 == 0x11:
 		return bridge.SignedPurposeAcl, nil
+	case signed.GetType()>>8 == 0x19:
+		return bridge.SignedPurposeBridge, nil
 	}
 	return "", fmt.Errorf("the authorization log takes no %s", signedType)
 }
