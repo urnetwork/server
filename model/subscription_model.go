@@ -3530,7 +3530,8 @@ var lockContractForCloseReportOrderSql = `
 		source_id,
 		destination_id,
 		outcome,
-		dispute
+		dispute,
+		close_time
 	FROM transfer_contract
 	WHERE
 		contract_id = $1 AND
@@ -3575,6 +3576,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	var destinationId server.Id
 	var outcome *ContractOutcome
 	var dispute bool
+	var closeTime *time.Time
 	var party ContractParty
 
 	result, err := tx.Query(
@@ -3585,7 +3587,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			found = true
-			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute))
+			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime))
 			switch {
 			case requestedParty == ContractPartySource && clientId == sourceId:
 				party = ContractPartySource
@@ -3632,11 +3634,8 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		}
 	}
 	if outcome != nil {
-		if *outcome == ContractOutcomeSettled {
-			returnErr = fmt.Errorf("%w: %s %s %s->%s", errContractAlreadySettled, contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
-		} else {
-			returnErr = fmt.Errorf("Contract already closed with outcome %s: %s %s %s->%s", *outcome, contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
-		}
+		returnErr = newContractResolvedCloseError(party, *outcome, closeTime,
+			fmt.Sprintf("%s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String()))
 		return
 	}
 	if dispute && expiry == nil {
