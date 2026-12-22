@@ -127,7 +127,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 		}
 		outcome := func(sendId sidecar.Id, want sidecar.SmtpOutcomeKind) {
 			t.Helper()
-			userRecoveryWait(ctx, t, "a message to end as "+string(want), func() (bool, error) {
+			userRecoveryWait(ctx, t, fmt.Sprintf("a message to end as outcome %d", want), func() (bool, error) {
 				result, err := sam.client.SendResult(ctx, sendId)
 				if err != nil || len(result.Domains) != 1 {
 					return false, err

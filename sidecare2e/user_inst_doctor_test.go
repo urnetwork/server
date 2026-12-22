@@ -15,6 +15,7 @@ package sidecare2e
 
 import (
 	"context"
+	"maps"
 	"path"
 	"regexp"
 	"runtime"
@@ -40,23 +41,32 @@ type userDocCase struct {
 	Host     int
 	Variants []string
 	Stamp    *computetest.FakeReleaseUrArgs
-	Act      func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy)
+	// The canaries no device of the case shows, each with why.
+	Unshown map[string]string
+	Act     func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy)
 }
 
 // Stands the variant's world up with Dana signed up, a release on ur.io, and every host of the table in reach, so a
-// report names only what the case put wrong.
+// report names only what the case put wrong. The case ends with the shared close.
 func runUserDoc(t *testing.T, test *userDocCase) {
 	t.Helper()
+	// the close's findings withhold the qualification
 	run := newUserVariantRun(t, test.Name, test.Variants...)
+	closing := newCaseClose(t, test.Name, nil)
+	maps.Copy(closing.settings.Privacy.UnshownKindReasons, test.Unshown)
 	kit := newReleaseKit(t, test.Host)
 	release := kit.promote(t, userDocRelease(t, kit, releaseKitFirst, test.Stamp))
 	variant := run.Variant
 	if variant == "default" {
 		variant = userVariantHosted
 	}
-	e2eTestEnv().Run(t, func(tb testing.TB) {
+	e2eTestEnv().Run(t, func(outer testing.TB) {
+		// the world closes before the stores go, since the close reads the ledger then
+		tb := &inst1Scope{TB: outer}
+		defer tb.close()
 		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, release, DefaultUserVariantSettings(variant))
+		world := &userDocWorld{userOffWorld: newUserOffWorld(t, tb, kit, release, DefaultUserVariantSettings(variant)),
+			closing: closing, privacy: privacy, names: map[sidecar.Id]string{}}
 		list, err := sidecar.SidecarHostListV1()
 		if err != nil {
 			tb.Fatal(err)
@@ -69,13 +79,14 @@ func runUserDoc(t *testing.T, test *userDocCase) {
 		world.SignUp(ctx, tb)
 		if variant == userVariantHosted {
 			world.OpenDevices(ctx, tb)
+			world.KeepNote(ctx, tb)
 		}
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 		test.Act(ctx, tb, world, privacy)
 		if tb.Failed() {
 			tb.FailNow()
 		}
-		privacy.Check(ctx, tb)
+		world.Finish(ctx, tb)
 		run.Complete()
 	})
 }
@@ -107,6 +118,7 @@ func (self *userOffComputer) Doctor(ctx context.Context, t testing.TB, exit int,
 	t.Helper()
 	screen := strings.ReplaceAll(self.At(ctx, t, exit, []string{"ur", "doctor"}, answers...), "\r\n", "\n")
 	t.Logf("%s: ur doctor\n%s", self.Name, screen)
+	userDocShowed(self, userDocScreen, screen)
 	return screen
 }
 
@@ -133,12 +145,32 @@ func userDocLines(screen string, mark string) []string {
 	return lines
 }
 
+// What the close calls a report of ur doctor's.
+const userDocScreen = "ur doctor"
+
+// Keeps a screen of a computer's for the case's close, where it makes one, which looks there for what no server may hold
+// and holds it to say each of words.
+func userDocShowed(on *userOffComputer, what string, screen string, words ...string) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Screens().Showed(on.Name, what, screen)
+	}
+	userDocHeld(on, what, words...)
+}
+
+// Holds the case's close, where it makes one, to a computer that shows each of words.
+func userDocHeld(on *userOffComputer, what string, words ...string) {
+	if closing := caseCloseRunning.Load(); closing != nil && 0 < len(words) {
+		closing.Screens().Says(on.Name, what, words...)
+	}
+}
+
 // Holds that a report fails exactly what is wrong, in its order.
 func requireUserDocFails(t testing.TB, on *userOffComputer, screen string, want ...string) {
 	t.Helper()
 	if failed := userDocLines(screen, "✗"); !slices.Equal(failed, want) {
 		t.Errorf("%s: ur doctor fails\n%s\nwant\n%s", on.Name, strings.Join(failed, "\n"), strings.Join(want, "\n"))
 	}
+	userDocHeld(on, userDocScreen, want...)
 }
 
 // Holds that a report has each line, with its mark.
@@ -149,6 +181,7 @@ func requireUserDocSays(t testing.TB, on *userOffComputer, screen string, lines 
 			t.Errorf("%s: ur doctor does not say %q:\n%s", on.Name, line, screen)
 		}
 	}
+	userDocHeld(on, userDocScreen, lines...)
 }
 
 // The part of a report from one heading to the next empty line, by line.
@@ -210,10 +243,10 @@ var userDocCommand = regexp.MustCompile(`^  (sudo .+)$`)
 // beside it. ur doctor names all three, hands her the two commands for sudo and runs neither; she types them, clones
 // through the link that works again, and takes the package away as the report says.
 func TestE2eUserInst21(t *testing.T) {
-	runUserDoc(t, &userDocCase{Name: "INST-21", Host: 121, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	runUserDoc(t, &userDocCase{Name: "INST-21", Host: 121, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		on := world.SetUp(ctx, t, "laptop", computetest.FakeInstallByScript, "claude", "codex")
 		text := privacy.Canary("a file of the repo")
-		address := on.PushRepo(ctx, t, "notes", "plan.txt", text+"\n")
+		address := world.Push(ctx, t, on, text+"\n")
 
 		on.InstallDeb(ctx, t)
 		if err := on.WriteFile("/opt/ur/bin/ur", []byte("#!/bin/sh\necho 'ur 2025.1.1'\n"), 0o755); err != nil {

@@ -21,8 +21,13 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sdk"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -37,6 +42,10 @@ const (
 	// Ben's prompt, which shares a word with two of Sam's
 	userBot13Bens = "Book the black van for my trip."
 	userBot13Day  = "Book a van for the market."
+
+	// what acme calls Sam's other devices
+	userBot13Phone  = "sam-phone"
+	userBot13Tablet = "sam-tablet"
 )
 
 var userBot13Topics = []string{"Mentor", "Focus on delivery", "Mix and match models", "Coordinate across harnesses", "Private tools, built in"}
@@ -118,7 +127,8 @@ func (self *userBot13Sam) serve(ctx context.Context, t testing.TB) {
 	t.Helper()
 	laptop := self.desk.laptop
 	daemon := laptop.git.daemon
-	methods := slices.Concat(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userReviewApprovalMethods(laptop.core),
+	methods := slices.Concat(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}),
+		userPresenceApprovalMethods(laptop.core, func() sidecar.SidecarPresenceCheck { return daemon.PresencePrompt(laptop.core) }),
 		sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
 			return call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
 		}}))
@@ -409,14 +419,77 @@ func (self *userBot13Sam) testQuestion(ctx context.Context, t testing.TB) {
 	})
 }
 
-// Also. `ur harness` opens an agent by its name. Its write to acme's rules waits for Sam: the console shows the whole
-// action and where he may answer, and the pill goes once he has, on his phone.
+// Names Sam's devices, as acme's Owner does in Clients, and gives his laptop a presence key.
+func (self *userBot13Sam) prepareApprovals(ctx context.Context, t testing.TB) {
+	t.Helper()
+	desk := self.desk
+	phone := desk.team.phone.app.Core()
+	table := &protocol.ConfigNameTable{Names: []*protocol.ConfigName{
+		{SidecarId: desk.laptop.core.Identity().SidecarId.Bytes(), Name: "sam-laptop"},
+		{SidecarId: phone.Identity().SidecarId.Bytes(), Name: userBot13Phone},
+		{SidecarId: desk.witness.Sidecar().Identity().SidecarId.Bytes(), Name: userBot13Tablet},
+	}}
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := desk.team.team.Owner.Devices()[0]
+	pin, err := saveWorldBase(ctx, desk.world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return owner.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		t.Fatalf("name Sam's devices: %v", err)
+	}
+	self.follow(ctx, t, pin)
+	touch := sidecartest.NewFixturePresenceProvider("sam's laptop", bridge.KeyAlg_KEY_ALG_WEBAUTHN_ES256)
+	if _, err := desk.laptop.core.RegisterPresenceKey(ctx, touch, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("register Sam's touch on his laptop: %v", err)
+	}
+	desk.laptop.git.daemon.SetPresenceProvider(touch)
+}
+
+// Waits until Sam's devices follow acme's configuration to pin.
+func (self *userBot13Sam) follow(ctx context.Context, t testing.TB, pin *bridge.AuthPin) {
+	t.Helper()
+	for _, follower := range []*sidecar.SidecarConfigFollower{self.desk.laptop.device.Follower(), self.desk.witness.Follower(), self.desk.team.phone.app.Core().ConfigFollower()} {
+		if _, err := follower.Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("follow acme's configuration: %v", err)
+		}
+	}
+}
+
+// Whether the takeover shows the action on path, and under it exactly rows, the answers among them.
+func userBot13Asks(path string, rows ...string) func(screen *userPar12Screen) bool {
+	return func(screen *userPar12Screen) bool {
+		shown := slices.Sorted(maps.Keys(screen.rows))
+		if !strings.HasPrefix(screen.rows[1], "Approval · ") || !screen.holds(path) {
+			return false
+		}
+		from := slices.IndexFunc(shown, func(row int) bool { return strings.TrimPrefix(screen.rows[row], "  ") == rows[0] })
+		if from < 0 {
+			return false
+		}
+		below := []string{}
+		for _, row := range shown[from:] {
+			if row < screen.cursor {
+				below = append(below, strings.TrimPrefix(screen.rows[row], "  "))
+			}
+		}
+		return slices.Equal(below, rows)
+	}
+}
+
+// Also. `ur harness` opens an agent by its name. Its write to acme's rules waits for Sam. acme counts an approval from
+// another of his devices alone, so the console offers no Approve and names them, and the pill goes once he has answered
+// on his phone. Then acme counts his touch on the laptop too, and he approves the next write in the console.
 func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const name, path, prompt, done = "sam-rules", "AGENTS.md", "Add the review rule to acme's rules.", "The rule is in."
+	const name, path = "sam-rules", "AGENTS.md"
+	const signs = "This device made the request, so your presence key signs the answer."
 	desk := self.desk
 	repoId := desk.team.repo(ctx, t, desk, map[string]string{path: "Keep the pages short.\n"})
-	rule := "Keep the pages short.\n" + desk.canary("Have Ben review each page") + "\n"
 	desk.laptop.harness.SetHost(userBotFileWorkspace(t.TempDir()))
 	cli := desk.laptop.cli
 	console := startUserPar12Console(t, cli.command(ctx, cli.executable, "harness", "--agent", name, "--model", self.agent.model), name)
@@ -429,36 +502,66 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	}
 	agent := &userParAgent{HarnessAgent: agents[0], machine: desk.laptop, id: agents[0].Id().String(), model: self.agent.model}
 	defer agent.Close()
-	desk.planned(t, agent.prompted(prompt, userParEvsWrite("rule", repoId, path, rule, desk.versions(ctx, t, repoId, path)[path])),
-		agent.after("rule", &computetest.ScriptedTurn{Text: []string{"It waits on your approval."}}),
-		agent.told("it was approved and ran", &computetest.ScriptedTurn{Text: []string{done}}))
-	console.enter(ctx, t, prompt)
-	// an approval counts in the pill and leaves the keys to the prompt
-	console.await(ctx, t, "the approval under Needs you", func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Needs you 1]") })
-	console.open(ctx, t, "Needs you")
-	console.await(ctx, t, "the action and where Sam may answer it", func(screen *userPar12Screen) bool {
-		return strings.HasPrefix(screen.rows[1], "Approval · ") && screen.holds(path) &&
-			(screen.holds("Your other devices can answer it too.") || screen.holds("Decide it on another of your devices"))
-	})
-	console.press(t, userPar12Escape)
-	console.await(ctx, t, "the approval still under Needs you", func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Needs you 1]") })
-	var parked *sidecar.HarnessParkedCall
-	awaitPassiveVaultT3(t, ctx, "the write parked on its approval", func(context.Context) (bool, error) {
-		for _, call := range desk.laptop.harness.ParkedCalls(agent.Run().Id()) {
-			if call.CallId == "rule" && call.ApprovalId != (sidecar.Id{}) {
-				parked = call
+
+	// Has the agent write text over the rules and answers its parked call, with the console on the approval.
+	ask := func(callId, prompt, text, done string, shown func(screen *userPar12Screen) bool) *sidecar.HarnessParkedCall {
+		desk.planned(t, agent.prompted(prompt, userParEvsWrite(callId, repoId, path, text, desk.versions(ctx, t, repoId, path)[path])),
+			agent.after(callId, &computetest.ScriptedTurn{Text: []string{"It waits on your approval."}}),
+			agent.told("it was approved and ran", &computetest.ScriptedTurn{Text: []string{done}}))
+		console.enter(ctx, t, prompt)
+		// an approval counts in the pill and leaves the keys to the prompt
+		waiting := func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Needs you 1]") }
+		console.await(ctx, t, "the approval under Needs you", waiting)
+		console.open(ctx, t, "Needs you")
+		console.await(ctx, t, "the action and where Sam may answer it", shown)
+		console.press(t, userPar12Escape)
+		console.await(ctx, t, "the approval still under Needs you", waiting)
+		var parked *sidecar.HarnessParkedCall
+		awaitPassiveVaultT3(t, ctx, "the write parked on its approval", func(context.Context) (bool, error) {
+			for _, call := range desk.laptop.harness.ParkedCalls(agent.Run().Id()) {
+				if call.CallId == callId && call.ApprovalId != (sidecar.Id{}) {
+					parked = call
+				}
 			}
+			return parked != nil, nil
+		})
+		if file := desk.read(ctx, t, repoId, path); file.body == text {
+			t.Fatal("the rule was written before Sam approved it")
 		}
-		return parked != nil, nil
-	})
-	if file := desk.read(ctx, t, repoId, path); strings.Contains(file.body, "Ben") {
-		t.Fatal("the rule was written before Sam approved it")
+		return parked
 	}
+	written := func(text, done string) {
+		console.await(ctx, t, "the approved run's answer", func(screen *userPar12Screen) bool { return screen.holds(done) && !screen.holds("[Needs you") })
+		userProgramIdle(ctx, t, agent)
+		if file := desk.read(ctx, t, repoId, path); file.body != text {
+			t.Fatalf("the approved write left %q", file.body)
+		}
+	}
+
+	rule, done := "Keep the pages short.\n"+desk.canary("Have Ben review each page")+"\n", "The rule is in."
+	parked := ask("rule", "Add the review rule to acme's rules.", rule, done, userBot13Asks(path, signs,
+		"The network's rules count no approval of this from this device. Approve it on "+userBot13Phone+", "+userBot13Tablet+".", "› Deny"))
 	desk.team.decide(ctx, t, desk, parked, sdk.SidecarDecisionApprove)
-	console.await(ctx, t, "the approved run's answer", func(screen *userPar12Screen) bool { return screen.holds(done) && !screen.holds("[Needs you") })
-	userProgramIdle(ctx, t, agent)
-	if file := desk.read(ctx, t, repoId, path); file.body != rule {
-		t.Fatalf("the approved write left %q", file.body)
+	written(rule, done)
+
+	owner := desk.team.team.Owner.Devices()[0]
+	pin, err := desk.team.team.SaveAclPolicy(ctx, owner, `{"evidenceDefault":["device","presence"]}`)
+	if err != nil {
+		t.Fatalf("have acme's approvals answered by a touch too: %v", err)
+	}
+	self.follow(ctx, t, pin)
+	rule, done = rule+desk.canary("Keep the photos small")+"\n", "Both rules are in."
+	parked = ask("photos", "Add the photo rule too.", rule, done, userBot13Asks(path, signs, "Also waiting on "+userBot13Phone+", "+userBot13Tablet+".", "› Deny", "Approve"))
+	console.open(ctx, t, "Needs you")
+	console.await(ctx, t, "Deny in focus", func(screen *userPar12Screen) bool { return screen.holds("› Deny") })
+	console.press(t, userPar12Down)
+	console.await(ctx, t, "Approve in focus", func(screen *userPar12Screen) bool { return screen.holds("› Approve") })
+	console.press(t, userPar12Enter)
+	written(rule, done)
+	signed, err := desk.laptop.writer.Approvals().Decision(ctx, parked.ApprovalId)
+	if err != nil || signed == nil || protocol.ApprovalChannel(signed.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE ||
+		!bytes.Equal(signed.Signed.GetSignerId(), desk.laptop.core.Identity().SidecarId.Bytes()) {
+		t.Fatalf("the console's approval was not signed with Sam's touch on the laptop: %+v, %v", signed, err)
 	}
 	console.leave(ctx, t)
 }
@@ -578,6 +681,7 @@ func TestE2eUserBot13(t *testing.T) {
 		defer stall.Release()
 		sam.testLeave(ctx, t, mark)
 		sam.testQuestion(ctx, t)
+		sam.prepareApprovals(ctx, t)
 		sam.testApproval(ctx, t)
 		sam.testOtherWays(ctx, t)
 		sam.console.leave(ctx, t)

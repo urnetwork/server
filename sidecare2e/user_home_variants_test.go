@@ -6,8 +6,8 @@ package sidecare2e
 
 import "testing"
 
-// Sam's mail comes in through one receiver, his laptop, and the paired phone reads, searches and answers it, also while
-// the laptop sleeps. A NAS that becomes the store's holder takes the receiver over.
+// Sam's mail comes in through one receiver, his laptop, and his phone, paired with it or joined to the store it holds,
+// reads, searches and answers it. While the laptop sleeps the phone shows what it kept and the senders try again.
 func TestE2eUserHome9(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-9", userVariantIsland, userVariantStore)
 	switch run.Variant {

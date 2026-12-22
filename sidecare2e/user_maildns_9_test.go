@@ -116,8 +116,10 @@ func TestE2eUserMaildns9(t *testing.T) {
 		before := len(shop.Mx().Transactions())
 		const subject = "The blue kettle, once more"
 		sendId := maildns9Reply(ctx, t, fix, phone, gate, burner.Address, subject)
+		// a name server that has not loaded the row answers the zone's wildcard, as both do before the laptop's post
 		late := fix.hosts.Internet().Relay("ns2").AddFault(sidecartest.FakeDnsFault{
-			Kind: sidecartest.FakeDnsFaultDropRecords, From: sam.laptop.Name, Name: burnt.Owner,
+			Kind: sidecartest.FakeDnsFaultForge, From: sam.laptop.Name, Name: burnt.Owner, Type: dns.TypeTXT,
+			Records: []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: burnt.Owner, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 300}, Txt: []string{maildnsFixWildcardTxt}}},
 		})
 		hold.release()
 		userRecoveryWait(ctx, t, "the burner's key in the zone again", func() (bool, error) {
@@ -131,14 +133,14 @@ func TestE2eUserMaildns9(t *testing.T) {
 		if taken := len(shop.Mx().Transactions()); taken != before {
 			t.Fatalf("the shop took %d messages while one name server lacked the reply's key", taken-before)
 		}
-		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != string(sidecar.SmtpOutcomeDeferred) && outcome != string(sidecar.SmtpOutcomeQueued) {
+		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != sdk.SidecarSendOutcomeDeferred && outcome != sdk.SidecarSendOutcomeQueued {
 			t.Errorf("while its key is on the way the reply reads %q", outcome)
 		}
 		late.Remove()
 		fix.awaitServed(ctx, t, burnt.Owner, burnt.Value)
 		reply := sam.taken(ctx, t, sendId, subject, before)
 		fix.requireSigned(t, fix.judge(ctx, t, receiver, reply, "the reply from Sam's burner"), burnt)
-		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != string(sidecar.SmtpOutcomeSent) {
+		if outcome := maildns9Outcome(ctx, t, phone, sendId); outcome != sdk.SidecarSendOutcomeSent {
 			t.Errorf("the reply the shop took reads %q on the phone", outcome)
 		}
 

@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,6 +101,9 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
+		// the mail edges take the networks' names under the root the DNS gives them
+		settings.Hosts.TlsEdgeRoot, settings.Hosts.MxRouteRoot = clientSettings.UserRoot, clientSettings.UserRoot
+		settings.Hosts.MxPlatformRoot, settings.Hosts.SmtpRoot = clientSettings.UserRoot, clientSettings.UserRoot
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = strings.TrimPrefix(apiOrigin.Host, "api.")
 		settings.T3.Sidecar.ApiOrigin = clientSettings.ApiUrl
@@ -251,6 +255,7 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 			t.Log("Cleo has one message at her own address and one at acme")
 		}
 		profile := newUserStartSelectionProfile(t, binary, world, clientSettings, home)
+		profile.log = filepath.Join(home, "ur-daemon.log")
 		native := startUserStartSelectionDaemon(ctx, t, profile)
 		defer native.close()
 		if err := native.waitReady(ctx); err != nil {
@@ -276,7 +281,9 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		userStartSelectionMcpRefusal(ctx, t, native, neutralProject, "several networks: name one of", personalLabel, workLabel)
 		closing.Screens().Showed("Cleo's laptop", "personal note",
 			checkUserStartSelectionRepo(ctx, t, native, personalProject, personalRepo.RepoId(), workRepo.RepoId(), path, personalBody, personalSigner, personalWrite))
-		checkUserStartSelectionRepo(ctx, t, native, workProject, workRepo.RepoId(), personalRepo.RepoId(), path, workBody, workSigner, workWrite)
+		closing.Screens().Showed("Cleo's laptop", "work note",
+			checkUserStartSelectionRepo(ctx, t, native, workProject, workRepo.RepoId(), personalRepo.RepoId(), path, workBody, workSigner, workWrite))
+		closing.Screens().Says("Cleo's laptop", "work note", strings.TrimSpace(workBody))
 		t.Log("the two .ur files selected distinct signed notes, and the unconfigured folder asked which network to use")
 		if end == userStart7Removed {
 			away, after := runUserStart7Removed(ctx, t, closing, native, profile, neutralProject, devicePass, personalSide, workSide, func() {
@@ -905,7 +912,7 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	t.Helper()
 	daemonCtx, stop := context.WithCancel(ctx)
 	native := &s5NativeUr{
-		binary: profile.binary, dir: profile.dir, env: profile.env, log: profile.log, listen: profile.listen,
+		binary: profile.binary, dir: profile.dir, env: profile.env, version: profile.version, log: profile.log, listen: profile.listen,
 		done: make(chan struct{}), stop: stop,
 	}
 	arguments := []string{"daemon", "--listen=127.0.0.1"}
@@ -917,6 +924,15 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	}
 	command := native.command(daemonCtx, arguments...)
 	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	readLog := func() {}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// what the daemon logs is looked through at the case's close, whether the case keeps it or not
+		var err error
+		if native.log, readLog, err = closing.hearDaemon(native.log); err != nil {
+			stop()
+			t.Fatal(err)
+		}
+	}
 	if native.log != "" {
 		kept, err := os.OpenFile(native.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -934,6 +950,7 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	native.process = command.Process
 	go func() {
 		native.err = command.Wait()
+		readLog()
 		close(native.done)
 	}()
 	return native
@@ -1048,7 +1065,7 @@ func readUserStartSelectionNetworks(ctx context.Context, native *s5NativeUr) ([]
 	callCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
+		UrLocal: 1, Version: cmp.Or(native.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
 	})
 	if err != nil {
 		return nil, err
@@ -1281,6 +1298,20 @@ func (self userStartSelectionSearch) reportRunningIndex(ctx context.Context, t t
 	t.Logf("the daemon's status for the selected signed index: %s, %v", result, err)
 }
 
+// Ends a daemon that no longer answers, and logs what it had logged and what each of its goroutines waited for.
+func logUserStartSelectionHang(t testing.TB, native *s5NativeUr) {
+	t.Helper()
+	if err := native.process.Signal(syscall.SIGQUIT); err != nil {
+		t.Logf("the daemon has ended: %v", err)
+	}
+	select {
+	case <-native.done:
+	case <-time.After(10 * time.Second):
+	}
+	data, err := os.ReadFile(native.log)
+	t.Logf("the daemon's log, %v:\n%s", err, data)
+}
+
 // Compares a project's user and agent search on the same running daemon.
 func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
 	t.Helper()
@@ -1303,6 +1334,7 @@ func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, na
 		stop()
 		if err != nil {
 			self.reportRunningIndex(ctx, t, native)
+			logUserStartSelectionHang(t, native)
 			t.Fatalf("search the project's network through the daemon control socket: %v", err)
 		}
 		self.checkResult(t, &result, count)

@@ -56,7 +56,7 @@ func openLife7Phone(ctx context.Context, t testing.TB, world *World, device *cas
 		userLifeWakePhone: &userLifeWakePhone{
 			userRecordApprovalWake: &userRecordApprovalWake{
 				redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 256),
-				vendor: sidecartest.NewFakeWakeVendor(platform, host.ClockOrReal()),
+				vendor: newCaseWakeVendor(world, platform),
 			},
 			phone: device.userSdkPhone, platform: platform, sidecarId: identity.SidecarId,
 		},

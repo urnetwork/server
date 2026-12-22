@@ -11,8 +11,10 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -27,6 +29,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 
@@ -60,12 +63,8 @@ func TestE2eUserMaildns1(t *testing.T) {
 				t.Errorf("%s: the draw of %s's label took %d writes, not one: %+v", what, network.name, len(rows), rows)
 				return
 			}
-			wrote := maildnsSetRecords{}
-			for _, record := range rows[0].Upserts {
-				wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
-			}
-			if want := maildnsSetOff(network.apex, network.reports); !wrote.equal(want) {
-				t.Errorf("%s: the draw of %s's label wrote %v, not %v", what, network.name, wrote, want)
+			if want := maildnsSetOff(network.apex, network.reports); !maildnsSetRowWrites(rows[0], want) {
+				t.Errorf("%s: the draw of %s's label wrote %+v, not %v", what, network.name, rows[0].Upserts, want)
 			}
 		}
 		wantDraw("Dana's laptop reads its label", dana, drawn)
@@ -189,11 +188,7 @@ func TestE2eUserMaildns2(t *testing.T) {
 
 		// 2. A letter is there before the check comes. Once the writes' window has passed, the check reads the set, the
 		// policy and the key as a sender does, and touches no mail.
-		alias, err := dana.mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "dana"})
-		if err != nil || alias == nil || !alias.Known {
-			t.Fatalf("Dana has no address: %+v, %v", alias, err)
-		}
-		dana.receive(ctx, t, alias.Address, dana.route(ctx, t, dana.domain), "Your receipt")
+		dana.openAddress(ctx, t)
 		letters := dana.inbox(ctx, t)
 		set.wantPolicy(ctx, t, dana.domain)
 		keys := dana.laptop.Sidecar().MailReceiverKeys()
@@ -327,7 +322,7 @@ func TestE2eUserMaildns3(t *testing.T) {
 		// fails at both receivers.
 		drawn := set.serial(ctx, t)
 		receiving, receivingDomain := sam.burner(ctx, t, "https://newsletter.example/")
-		sam.receive(ctx, t, receiving.Address, sam.route(ctx, t, receivingDomain), "This month's letter")
+		sam.receive(ctx, t, receiving.Address, sam.route(ctx, t, receivingDomain))
 		set.elapse(ctx, t, settings.Window)
 		set.check(ctx, t, "the check with a burner that only receives", sam)
 		sam.wantScreen(ctx, t, "the check with a burner that only receives", sam.domain, "hidden", maildnsSetOk(on))
@@ -346,23 +341,24 @@ func TestE2eUserMaildns3(t *testing.T) {
 		replying, replyingDomain := sam.burner(ctx, t, "https://notebook-shop.example/account")
 		replyingApex := replyingDomain + "."
 		route := sam.route(ctx, t, replyingDomain)
-		sam.receive(ctx, t, replying.Address, route, "Your order")
+		order := sam.receive(ctx, t, replying.Address, route)
 		if rows := set.journal(ctx, t, drawn, sam.apex); len(rows) != 0 {
 			t.Errorf("a burner changed the zone before its first reply: %+v", rows)
 		}
-		support, orderId := shop.Address("support"), "Your.order@"+shop.Domain()
+		support, subject, answer := shop.Address("support"), "Re: "+order.Subject, set.closing.currentCapture().CanaryText("reply body")
 		sent, err := sam.mail.Reply(ctx, &sidecar.MailReplyArgs{
-			From: replying.Address, To: []string{support}, Subject: "Re: Your order", Text: "Thank you.", InReplyTo: orderId,
+			From: replying.Address, To: []string{support}, Subject: subject, Text: answer, InReplyTo: order.MessageId,
 		})
 		if err != nil || sent == nil || len(sent.Recipients) != 1 {
 			t.Fatalf("Sam's reply: %+v, %v", sent, err)
 		}
 		awaitBurnerSendResult(ctx, t, set.world, sam.laptop, sam.mail, sent.SendId, shop.Domain(), mail)
+		set.closing.Screens().Showed("sam's laptop", "the reply", answer)
 		transactions := shop.Mx().Transactions()
 		if len(transactions) != 1 {
 			t.Fatalf("the shop took %d messages of Sam's one reply", len(transactions))
 		}
-		_, selector := checkBurnerWireReply(ctx, t, set.world, transactions[0], replying.Address, support, alias.Address, route, "Re: Your order", "Thank you.", orderId)
+		_, selector := checkBurnerWireReply(ctx, t, set.world, transactions[0], replying.Address, support, alias.Address, route, subject, answer, order.MessageId)
 		selectorKey := selector + "._domainkey." + replyingApex + " TXT"
 		copied := maildnsSetRecords{}
 		for _, rrtype := range []uint16{dns.TypeMX, dns.TypeTXT, dns.TypeA, dns.TypeAAAA} {
@@ -375,8 +371,20 @@ func TestE2eUserMaildns3(t *testing.T) {
 			t.Errorf("the reply's selector answers %q", published)
 		}
 		own := copied.with(maildnsSetRecords{selectorKey: published})
-		if rows := set.journal(ctx, t, drawn, sam.apex); len(rows) != 1 || len(rows[0].Deletes) != 0 || !maildnsSetRowWrites(rows[0], own) {
-			t.Errorf("the first reply wrote %+v, not one row of %v", rows, own)
+		// The zone holds the copy as a mark at the burner's names, which the edges answer with the wildcard's records.
+		wrote := set.journal(ctx, t, drawn, sam.apex)
+		if len(wrote) != 1 {
+			t.Fatalf("the first reply took %d writes, not one: %+v", len(wrote), wrote)
+		}
+		marks := []string{}
+		for _, record := range wrote[0].Upserts {
+			if record.Kind == dnsservice.DnsRecordKindCopy {
+				marks = append(marks, record.Owner)
+			}
+		}
+		if len(wrote[0].Deletes) != 0 || !maildnsSetRowWrites(wrote[0], maildnsSetRecords{selectorKey: published}) || len(wrote[0].Upserts) != 1+len(marks) ||
+			!slices.Contains(marks, replyingApex) || slices.ContainsFunc(marks, func(owner string) bool { return !dns.IsSubDomain(replyingApex, owner) }) {
+			t.Errorf("the first reply wrote %+v, not the selector and the copy at %s", wrote[0], replyingApex)
 		}
 		set.wantServed(ctx, t, "a burner that replies", own)
 		set.wantSmall(ctx, t, own)
@@ -413,8 +421,8 @@ func TestE2eUserMaildns3(t *testing.T) {
 		}
 		burned := set.serial(ctx, t)
 		sam.expireSelector(ctx, t, selector, replyingDomain)
-		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(own) {
-			t.Errorf("the selector's end wrote %+v, not one row without %v", rows, own)
+		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(wrote[0].Upserts) {
+			t.Errorf("the selector's end wrote %+v, not one row without %+v", rows, wrote[0].Upserts)
 		}
 		checkBurnerDnsRecords(ctx, t, set.root(), sam.network, replyingDomain, false)
 		set.elapse(ctx, t, settings.DailyCheck)
@@ -437,17 +445,135 @@ func TestE2eUserMaildns3(t *testing.T) {
 	})
 }
 
-// Whether row writes exactly want's records.
+// MAILDNS-4. An alias of a Community network and a Team's member scope each have the whole set under a name of their own,
+// and the check reads each as a domain: the alias its label's records with its own mail host and policy, the scope with
+// its own mail host, no policy, and a DMARC record that leaves the Team's the organizational one. Mail off takes a
+// Community network's label and its alias alike. Sam's alias is his network's own name, the one name he may claim.
+func TestE2eUserMaildns4(t *testing.T) {
+	settings := maildnsSetMailSettings()
+	runMaildnsSet(t, "MAILDNS-4", settings, []string{userVariantHosted, userVariantStore}, nil, func(ctx context.Context, t testing.TB, set *maildnsSet) {
+		// 1. Sam, on Community, claims an alias while his mail is on. It answers his label's records under its own names,
+		// and his laptop serves mail and a policy there.
+		sam := set.addNetwork(ctx, t, "sam", &maildnsSetNetworkArgs{Receive: true, Verified: true})
+		publisher := sam.certify(ctx, t)
+		sam.openApps(ctx, t)
+		on := sam.enable(ctx, t)
+		sam.openAddress(ctx, t)
+		alias := sam.claimAlias(ctx, t, publisher)
+		aliasApex := alias + "."
+		policy := on["_mta-sts."+sam.apex+" TXT"]
+		aliasOn := set.on(aliasApex, sam.reports, false).with(sam.tlsa(t, aliasApex)).with(maildnsSetRecords{"_mta-sts." + aliasApex + " TXT": policy})
+		set.wantServed(ctx, t, "an alias with mail on", aliasOn)
+		set.wantServed(ctx, t, "the label with an alias", on)
+		set.wantSmall(ctx, t, aliasOn)
+		set.wantPolicy(ctx, t, alias)
+		set.wantPolicy(ctx, t, sam.domain)
+		laptopKey, err := worldTlsKeySpkiSha256(sam.laptop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKey := func(domain string, want []byte) {
+			t.Helper()
+			if served, err := set.servedKey(ctx, domain); err != nil || !bytes.Equal(served, want) {
+				t.Errorf("a sender meets the key %x at mx.%s, not %x: %v", served, domain, want, err)
+			}
+		}
+		wantKey(alias, laptopKey)
+
+		// 2. Ana gives Cleo a scope of the Team's, and Cleo's device takes the scope's mail.
+		acme := set.addTeam(ctx, t, "acme")
+		acme.certify(ctx, t)
+		acme.openApps(ctx, t)
+		acmeOn := acme.enable(ctx, t)
+		cleo, cleoDevice := enrollUserTeam4Member(ctx, t, set.world, acme.team, acme.laptop, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		const scope = "cleo"
+		acme.declareScope(ctx, t, scope, cleo)
+		scopeDomain := scope + "." + acme.domain
+		scopeOn := set.on(scopeDomain+".", acme.reports, true).with(acme.receiveScope(ctx, t, scope, cleoDevice))
+		set.wantServed(ctx, t, "a scope with mail on", scopeOn.with(maildnsSetRecords{
+			// the wildcard's SPF, where a policy's id would be
+			"_mta-sts." + scopeDomain + ". TXT": maildnsSetTxt("v=spf1 -all"),
+		}))
+		set.wantServed(ctx, t, "the Team with a scope", acmeOn)
+		set.wantSmall(ctx, t, scopeOn)
+		scopeKey, err := worldTlsKeySpkiSha256(cleoDevice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKey(scopeDomain, scopeKey)
+
+		// 3. The check reads each of the four as a domain of its own, and finds no fault in any.
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check of an alias and a scope", sam, acme)
+		wantDomains := func(network *maildnsSetNetwork, want ...string) {
+			t.Helper()
+			if domains := slices.Sorted(slices.Values(network.domains(ctx, t))); !slices.Equal(domains, slices.Sorted(slices.Values(want))) {
+				t.Errorf("api lists %q for %s, not %q", domains, network.name, want)
+			}
+		}
+		wantDomains(sam, "label "+sam.domain, "alias "+alias)
+		wantDomains(acme, "label "+acme.domain, "scope "+scopeDomain)
+		sam.wantScreen(ctx, t, "the check of an alias and a scope", sam.domain, "hidden", maildnsSetOk(on))
+		sam.wantScreen(ctx, t, "the check of an alias and a scope", alias, "hidden", maildnsSetOk(aliasOn))
+		acme.wantScreen(ctx, t, "the check of an alias and a scope", acme.domain, "hidden", maildnsSetOk(acmeOn))
+		acme.wantScreen(ctx, t, "the check of an alias and a scope", scopeDomain, "hidden", maildnsSetOk(scopeOn))
+		if sam.reports == acme.reports {
+			t.Errorf("two networks report to one address %s", sam.reports)
+		}
+		// With no psd tag the walk goes on past the scope's own record, and the Team's psd=n ends it.
+		walk, err := set.receiver(sidecartest.DmarcRfc9989).Discover(ctx, scopeDomain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if walked := walk.WalkedNames; walk.PolicyDomain != scopeDomain || walk.OrganizationalDomain != acme.domain || walk.Policy != "reject" ||
+			len(walked) != 2 || strings.TrimSuffix(walked[1], ".") != "_dmarc."+acme.domain {
+			t.Errorf("a walk from %s ends as %+v, not at %s", scopeDomain, walk, acme.domain)
+		}
+
+		// 4. Sam's document grants nothing any more, and his records' routes take any device of his network all the same.
+		// He turns mail off on his phone, and both of his zones answer for no address.
+		if _, err := set.world.SaveAclPolicy(ctx, sam.network, sam.laptop, worldAclPolicy()); err != nil {
+			t.Fatal(err)
+		}
+		for _, route := range [][2]string{
+			{http.MethodGet, "/mail/records"}, {http.MethodPost, "/mail/records/check"}, {http.MethodPost, "/mail/records/repair"},
+		} {
+			if answer := userTeamDomainCall[model.MailRecords](t, ctx, set.world, route[0], route[1], sam.laptop.Bearer(), nil); len(answer.Domains) != 2 {
+				t.Errorf("%s %s answers Sam's laptop %+v", route[0], route[1], answer.Domains)
+			}
+		}
+		s12SdkResult(ctx, t, "turns Sam's mail off", sam.phone.phone.app.GetMail().DisableNetworkMail)
+		off, aliasOff := maildnsSetOff(sam.apex, sam.reports), maildnsSetOff(aliasApex, sam.reports)
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(sam.apex)))
+		set.wantServed(ctx, t, "an alias with mail off", aliasOff.with(maildnsSetGone(aliasApex)))
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with mail off", sam)
+		sam.wantScreen(ctx, t, "the check with mail off", sam.domain, "hidden", maildnsSetOk(off))
+		sam.wantScreen(ctx, t, "the check with mail off", alias, "hidden", maildnsSetOk(aliasOff))
+		set.outage(ctx, t, aliasOff.with(scopeOn))
+	})
+}
+
+// MAILDNS-4's Also: Cleo's scope is removed, its records leave and the check stops checking it.
+func TestE2eUserMaildns4ScopeRemoved(t *testing.T) {
+	t.Skip("nothing removes a Team scope: its retirement has no format, and no head may drop a scope its base holds (DESIGN-DEFER.md, Retiring a Team scope; owner decision 678)")
+}
+
+// Whether want's records are all that row writes with a value. A row's records without one name what an edge answers
+// itself, its own addresses above all.
 func maildnsSetRowWrites(row *dnsservice.DnsJournalRow, want maildnsSetRecords) bool {
 	wrote := maildnsSetRecords{}
 	for _, record := range row.Upserts {
-		wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
+		if len(record.Rdata) != 0 {
+			wrote[record.Owner+" "+dns.TypeToString[record.Type]] = record.Rdata
+		}
 	}
 	return wrote.equal(want)
 }
 
-// message signed with a selector that the network's laptop publishes at the network's own domain.
-func (self *maildnsSetNetwork) sign(ctx context.Context, t testing.TB, message []byte) []byte {
+// A signing key at selector of the network's own domain, published as its laptop publishes one, and the key's record,
+// which the dns edge answers when it returns.
+func (self *maildnsSetNetwork) publishSelector(ctx context.Context, t testing.TB, selector string) (key *rsa.PrivateKey, record string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, sidecar.SmtpDkimRsaKeyBitCount)
 	if err != nil {
@@ -457,15 +583,23 @@ func (self *maildnsSetNetwork) sign(ctx context.Context, t testing.TB, message [
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := strings.Repeat("k", sidecar.SmtpDkimSelectorLength)
 	userTeamDomainCall[sidecar.SmtpDkimKeysResult](t, ctx, self.set.world, http.MethodPost, "/smtp/dkim-keys", self.laptop.Bearer(), &sidecar.SmtpDkimKeysArgs{
-		Publish: []*sidecar.SmtpDkimKeyPublish{{Selector: text, Domain: self.domain, PublicKey: public}},
+		Publish: []*sidecar.SmtpDkimKeyPublish{{Selector: selector, Domain: self.domain, PublicKey: public}},
 	})
-	if _, err := self.set.world.AwaitDnsAnswer(ctx, text+"._domainkey."+self.apex, dns.TypeTXT, func(answer *dns.Msg) bool {
-		return strings.HasPrefix(maildnsManagedTxt(answer), "v=DKIM1")
+	record = "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(public)
+	if answer, err := self.set.world.AwaitDnsAnswer(ctx, selector+"._domainkey."+self.apex, dns.TypeTXT, func(answer *dns.Msg) bool {
+		return maildnsManagedTxt(answer) == record
 	}, nil); err != nil {
-		t.Fatal(err)
+		t.Fatalf("the selector %s never answered %q, last %v: %v", selector, record, answer, err)
 	}
+	return key, record
+}
+
+// message signed with a selector that the network's laptop publishes at the network's own domain.
+func (self *maildnsSetNetwork) sign(ctx context.Context, t testing.TB, message []byte) []byte {
+	t.Helper()
+	text := strings.Repeat("k", sidecar.SmtpDkimSelectorLength)
+	key, _ := self.publishSelector(ctx, t, text)
 	domain, err := moxdns.ParseDomain(self.domain)
 	if err != nil {
 		t.Fatal(err)
@@ -674,4 +808,358 @@ func (self *maildnsSet) wantPolicies(ctx context.Context, t testing.TB, name str
 			t.Errorf("a receiver of %v takes the policy %+v for %s, not %s's", standard, found, name, policyDomain)
 		}
 	}
+}
+
+// MAILDNS-5. The mail names that every network shares are the operators': their monitor reads them every hour, pages the
+// rota once a fault has outlived its caches in two checks an hour apart, and at once where the root's own chain does
+// not hold. Dana, whose mail rests on them, reads only that URnetwork is on it, or nothing where her mail goes on.
+func TestE2eUserMaildns5(t *testing.T) {
+	settings := maildnsSetMailSettings()
+	settings.AgeCaches = true
+	runMaildnsSet(t, "MAILDNS-5", settings, []string{userVariantHosted}, nil, func(ctx context.Context, t testing.TB, set *maildnsSet) {
+		dana := set.addNetwork(ctx, t, "dana", &maildnsSetNetworkArgs{Receive: true, Pro: true})
+		dana.certify(ctx, t)
+		dana.openApps(ctx, t)
+		on := dana.enable(ctx, t)
+		dana.openAddress(ctx, t)
+		set.elapse(ctx, t, settings.Window)
+		if alarms := set.check(ctx, t, "Dana's check with mail on", dana); len(alarms) != 0 {
+			t.Errorf("Dana's check with mail on raised %+v", alarms)
+		}
+		dana.wantScreen(ctx, t, "Dana's check with mail on", dana.domain, "hidden", maildnsSetOk(on))
+
+		// 1. Every shared name answers what it should, at its name servers and at both validating resolvers, and the
+		// monitor's own reader finds each ok.
+		root, address := set.root(), set.world.settings.Hosts.SmtpAddress
+		reverse, err := dns.ReverseAddr(address.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reportHost := maildnsManagedReportHost + "."
+		dmarc, policy := "_dmarc."+root, "v=DMARC1; p=reject; sp=reject; np=reject; adkim=s; aspf=s; rua=mailto:root@"+maildnsManagedReportHost
+		rootNames := maildnsSetRecords{
+			"_spf." + root + " TXT": maildnsSetTxt("v=spf1 ip4:" + address.String() + " -all"), dmarc + " TXT": maildnsSetTxt(policy),
+			root + " TXT": maildnsSetTxt("v=spf1 -all"), root + " MX": {"10 " + reportHost}, reverse + " PTR": {maildnsSetHelo},
+		}
+		platformNames := maildnsSetRecords{
+			maildnsSetHelo + " A": {address.String()}, maildnsSetHelo + " TXT": maildnsSetTxt("v=spf1 a -all"),
+			root + "_report._dmarc." + reportHost + " TXT": maildnsSetTxt("v=DMARC1"),
+		}
+		set.wantServed(ctx, t, "the root's names", rootNames)
+		set.wantShared(ctx, t, "the root's names", rootNames, "root")
+		set.wantShared(ctx, t, "the platform's names", platformNames, "platform")
+		pager, hour, start := set.hosts.Pager(), 0, time.Now()
+		// the monitor's check an hour after its last, and Dana's domain after it: every record of hers ok, with prompt
+		monitored := func(what string, pageCount int, openCount int, prompt string) {
+			t.Helper()
+			alerts, err := set.hosts.RunMonitor(ctx, start.Add(time.Duration(hour)*time.Hour))
+			if err != nil {
+				t.Fatalf("%s: the monitor: %v", what, err)
+			}
+			notifications, open := pager.Notifications(), pager.OpenKeys()
+			if len(notifications) != pageCount || len(open) != openCount || len(alerts) != openCount {
+				t.Errorf("%s: the monitor raises %+v, the rota has the pages %+v, and open are %v, not %d and %d", what, alerts, notifications, open, pageCount, openCount)
+			}
+			for _, notification := range notifications {
+				if notification.Page.Class != "mail-dns-platform" {
+					t.Errorf("%s: the rota was paged for %+v", what, notification.Page)
+				}
+			}
+			for _, key := range open {
+				// the first person takes it, so nobody calls the second
+				pager.Acknowledge(key)
+			}
+			dana.wantScreen(ctx, t, what, dana.domain, prompt, maildnsSetOk(on))
+			hour++
+			set.elapse(ctx, t, time.Hour)
+		}
+		monitored("a check of whole names", 0, 0, "hidden")
+
+		// 2. One HELO name loses its SPF, and the root's policy says none. The first check after it opens the window that
+		// old answers have, the next is the first failure past it, and an hour on both fail again: one page for both.
+		platform := set.hosts.Internet().Host(WorldDnsHostPlain)
+		if err := platform.RemoveRecord("reports.example.", maildnsSetHelo, "TXT"); err != nil {
+			t.Fatal(err)
+		}
+		serial := set.serial(ctx, t)
+		loose := maildnsSetTxt("v=DMARC1; p=none")
+		_, err = model.DnsWrite(ctx, &model.DnsWriteArgs{Root: root, Upserts: []dnsservice.DnsRecordSet{
+			{Owner: dmarc, Type: dns.TypeTXT, Ttl: 3600, Kind: dnsservice.DnsRecordKindSystem, Rdata: loose},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.wantServed(ctx, t, "the root's loose policy", maildnsSetRecords{dmarc + " TXT": loose})
+		monitored("the first check of two broken names", 0, 0, "hidden")
+		monitored("the first check past their TTLs", 0, 0, "hidden")
+		monitored("an hour later", 1, 1, "ours")
+
+		// 3. Dana opens the page: the fault is URnetwork's, and nothing is hers to do. Her own Check now reads every record
+		// of hers ok and writes none, and the rota is not paged again for the same outage.
+		wantNothingToDo := func(what string) {
+			t.Helper()
+			records := dana.phone.records(ctx, t)
+			if records.CanApply || records.Fixes.Len() != 0 {
+				t.Errorf("%s: Dana's app offers the fixes %v", what, dana.phone.fixes(ctx, t))
+			}
+			for index := range records.Domains.Len() {
+				if card := records.Domains.Get(index); card.Device != "" || card.Prompt != "ours" {
+					t.Errorf("%s: Dana's app shows %s as %q for the device %q", what, card.Domain, card.Prompt, card.Device)
+				}
+			}
+		}
+		wantNothingToDo("two broken shared names")
+		dana.askCheck(ctx, t, "Dana's Check now")
+		if alarms := set.check(ctx, t, "Dana's Check now", dana); len(alarms) != 0 {
+			t.Errorf("Dana's Check now raised %+v for names that are not hers", alarms)
+		}
+		dana.wantScreen(ctx, t, "Dana's Check now", dana.domain, "ours", maildnsSetOk(on))
+		wantNothingToDo("Dana's Check now")
+		monitored("a fourth check", 1, 1, "ours")
+
+		// 4. The rota writes both again. The next check passes, the page closes, and Dana's prompt goes.
+		if err := platform.AddRecord("reports.example.", maildnsSetHelo, "TXT", "v=spf1 a -all"); err != nil {
+			t.Fatal(err)
+		}
+		if err := model.DnsReconcileRootRecords(ctx, set.hosts.DnsSettings()); err != nil {
+			t.Fatal(err)
+		}
+		set.wantServed(ctx, t, "the root's names again", rootNames)
+		monitored("the check after the repair", 1, 0, "hidden")
+
+		// The root's policy stops validating: that check pages at once, and Dana is told nothing.
+		faults := []*sidecartest.FakeDnsFaultHandle{}
+		each := func(fault sidecartest.FakeDnsFault) {
+			t.Helper()
+			faults = faults[:0]
+			for _, name := range []string{"ns1", "ns2"} {
+				faults = append(faults, set.hosts.Internet().Relay(name).AddFault(fault))
+			}
+		}
+		end := func() {
+			t.Helper()
+			for _, fault := range faults {
+				if fault.ActedCount() == 0 {
+					t.Error("a name server's fault met no question")
+				}
+				fault.Remove()
+			}
+		}
+		each(sidecartest.FakeDnsFault{Kind: sidecartest.FakeDnsFaultBadSignature, Name: dmarc})
+		monitored("a policy of the root that does not validate", 2, 1, "hidden")
+		end()
+		monitored("the check after the chain holds again", 2, 0, "hidden")
+
+		// Also: the sending address's name no longer leads back to it. The rota is paged as for the others, and Dana, whose
+		// mail still goes, is told nothing.
+		each(sidecartest.FakeDnsFault{Kind: sidecartest.FakeDnsFaultForge, Name: reverse, Type: dns.TypePTR, Records: []dns.RR{
+			&dns.PTR{Hdr: dns.RR_Header{Name: reverse, Rrtype: dns.TypePTR, Class: dns.ClassINET, Ttl: 3600}, Ptr: "elsewhere.reports.example."},
+		}})
+		monitored("the first check of a PTR that leads elsewhere", 2, 0, "hidden")
+		monitored("the first check past the PTR's TTL", 2, 0, "hidden")
+		monitored("the PTR an hour later", 3, 1, "hidden")
+		end()
+		monitored("the check after the PTR leads back", 3, 0, "hidden")
+
+		// No fault of a shared name touched Dana's zone, was hers to fix, or asked her anything.
+		if rows := set.journal(ctx, t, serial, dana.apex); len(rows) != 0 {
+			t.Errorf("the shared names' faults wrote Dana's zone: %+v", rows)
+		}
+		if actions := dana.phone.wantCard(ctx, t, dana.domain).actions(); len(actions) != 0 {
+			t.Errorf("Dana's history says %v of faults that were not hers", actions)
+		}
+		if count := dana.phone.askedCount.Load(); count != 0 {
+			t.Errorf("Dana's app asked her %d times", count)
+		}
+		set.outage(ctx, t, on)
+	})
+}
+
+// MAILDNS-6. A record that changes is found at the next check and shown as settling while old answers may still stand:
+// for the longer of its old TTL and the zone's negative TTL, a day at the most. A name server that lags, one that fails
+// for hours and a resolver that keeps an answer too long never prompt Sam. A fault that lasts does, once it failed two
+// checks an hour apart past that window, and URnetwork's repair takes the prompt away. Every result stays in the
+// history.
+func TestE2eUserMaildns6(t *testing.T) {
+	settings := maildnsSetMailSettings()
+	settings.AgeCaches = true
+	// step 3's four checks, each with its two attempts at the repair
+	const refusedCount = 8
+	expect := func(closing *caseClose) error {
+		return closing.Surprises().Expect("the repairs that the database refuses", sidecartest.CaseSurpriseError, maildns7Refusal, refusedCount, refusedCount)
+	}
+	runMaildnsSet(t, "MAILDNS-6", settings, []string{userVariantHosted, userVariantStore}, expect, func(ctx context.Context, t testing.TB, set *maildnsSet) {
+		sam := set.addNetwork(ctx, t, "sam", &maildnsSetNetworkArgs{Receive: true, Verified: true})
+		sam.certify(ctx, t)
+		sam.openApps(ctx, t)
+		on := sam.enable(ctx, t)
+		sam.openAddress(ctx, t)
+		set.elapse(ctx, t, settings.Window)
+		tls := "_smtp._tls." + sam.apex
+		tlsKey := tls + " TXT"
+		earlier, _ := sam.observed(ctx, t, tls, "TXT")
+		checkCount := 0
+		// the due check after wait, or Check now where the person asks for it a minute after the last, which must find
+		// every record ok but changed's, and nothing to tell anyone
+		look := func(what string, wait time.Duration, asked bool, changed map[string]string) {
+			t.Helper()
+			set.elapse(ctx, t, wait)
+			if asked {
+				sam.tapCheck(ctx, t, what)
+			}
+			if alarms := set.check(ctx, t, what, sam); len(alarms) != 0 {
+				t.Errorf("%s: the job raised %+v", what, alarms)
+			}
+			checkCount++
+			states := maildnsSetOk(on)
+			maps.Copy(states, changed)
+			sam.wantScreen(ctx, t, what, sam.domain, "hidden", states)
+		}
+		minute := settings.CheckNowInterval + time.Second
+		settling := map[string]string{tlsKey: "propagating waiting_for_dns"}
+		look("the first check", 0, false, nil)
+
+		// 1. Another hand changes the row of Sam's TLS reports. The next check finds it wrong at both name servers and
+		// writes it again, and while the resolvers' old answers may stand, for the row's hour, it reads as settling.
+		internet := set.hosts.Internet()
+		site, outside := internet.Resolver(worldDnsSiteResolver), internet.Resolver(worldDnsOutsideResolver)
+		right := strings.Trim(on[tlsKey][0], `"`)
+		wrong := maildnsSetTxt("v=TLSRPTv1; rua=mailto:elsewhere@" + maildnsManagedReportHost)
+		sam.spoil(ctx, t, tls, dns.TypeTXT, 3600, wrong...)
+		set.wantServed(ctx, t, "a changed row", maildnsSetRecords{tlsKey: wrong})
+		sam.wantEvidence(ctx, t, "a changed row", tls, right, "wrong wrong wrong wrong", "ok ok")
+		outside.Flush(tls)
+		sam.wantEvidence(ctx, t, "a changed row that one resolver reads", tls, right, "wrong wrong wrong wrong", "ok wrong")
+		look("the check of a changed row", minute, true, settling)
+		if _, result := sam.observed(ctx, t, tls, "TXT"); result != "wrong" {
+			t.Errorf("the check of a changed row is kept as %q", result)
+		}
+		set.wantServed(ctx, t, "a row written again", maildnsSetRecords{tlsKey: on[tlsKey]})
+		sam.wantEvidence(ctx, t, "a row written again", tls, right, "ok ok ok ok", "ok wrong")
+		look("half an hour into the window", 30*time.Minute, true, settling)
+		look("the check at the window's end", 30*time.Minute, false, nil)
+
+		// 2. ns2 stays a serial behind while a new selector of Sam's is written, and answers as before it: the selector
+		// settles for the zone's negative TTL. Then ns2 fails every question for five hours, which is no fault of a record.
+		selector := strings.Repeat("s", sidecar.SmtpDkimSelectorLength)
+		owner, ns2 := selector+"._domainkey."+sam.apex, internet.Relay("ns2")
+		question := new(dns.Msg)
+		question.SetQuestion(owner, dns.TypeTXT)
+		// what ns2 answers of the name while it is held is what it answered last
+		if _, err := maildnsSetExchange(ctx, internet.Network().Dialer("the case"), "udp", set.world.settings.Hosts.DnsNsGlue["ns2"][0], question); err != nil {
+			t.Fatal(err)
+		}
+		ns2.Hold()
+		_, key := sam.publishSelector(ctx, t, selector)
+		on[owner+" TXT"] = maildnsSetTxt(key)
+		sam.wantEvidence(ctx, t, "a selector that one name server lacks", owner, key, "missing missing ok ok", "ok ok")
+		look("a selector that one name server lacks", 0, true, map[string]string{owner + " TXT": "propagating waiting_for_dns"})
+		ns2.Release()
+		failing := ns2.AddFault(sidecartest.FakeDnsFault{Kind: sidecartest.FakeDnsFaultServfail})
+		unreachable := map[string]string{}
+		for key := range maildnsSetOk(on) {
+			unreachable[key] = "unreachable transport"
+		}
+		look("ns2 fails at the window's end", minute, false, unreachable)
+		for range 5 {
+			look("ns2 fails an hour longer", time.Hour, true, unreachable)
+		}
+		failing.Remove()
+		look("ns2 answers again", minute, true, nil)
+
+		// 3. The database refuses to write Sam's policy again after another hand loosened it. A check inside the window
+		// counts for nothing, the first past it prompts no one, and the second, an hour on, says that URnetwork is on it.
+		// Later ones say it no louder.
+		dmarc := "_dmarc." + sam.apex
+		sam.spoil(ctx, t, dmarc, dns.TypeTXT, 3600, maildnsSetTxt("v=DMARC1; p=none")...)
+		restore := maildns7RefuseWrites(ctx, t, sam.networkId)
+		faulty := maildnsSetOk(on)
+		faulty[dmarc+" TXT"] = "wrong hosted_drift"
+		for _, step := range []struct {
+			what   string
+			wait   time.Duration
+			asked  bool
+			prompt string
+			// how often Sam's history has a fault that prompts
+			faultCount int
+		}{
+			{what: "a failure inside the window", wait: minute, asked: true, prompt: "hidden"},
+			{what: "the first failure past the window", wait: settings.Window, prompt: "hidden"},
+			{what: "a second failure an hour later", wait: time.Hour + settings.RetryJitter, prompt: "ours", faultCount: 1},
+			{what: "a third failure", wait: time.Hour, asked: true, prompt: "ours", faultCount: 1},
+		} {
+			set.elapse(ctx, t, step.wait)
+			if step.asked {
+				sam.tapCheck(ctx, t, step.what)
+			}
+			if alarms := sam.checkRefused(ctx, t, step.what); len(alarms) != 1 || alarms[0].Page || alarms[0].Reason != "network_repair_failed" {
+				t.Errorf("%s: the job raised %+v", step.what, alarms)
+			}
+			checkCount++
+			sam.wantScreen(ctx, t, step.what, sam.domain, step.prompt, faulty)
+			if count := sam.eventCount(ctx, "fault"); count != step.faultCount {
+				t.Errorf("%s: Sam's admin log has %d faults, not %d", step.what, count, step.faultCount)
+			}
+			if records := sam.phone.records(ctx, t); records.CanApply || records.Fixes.Len() != 0 || records.Domains.Len() != 1 || records.ShowPrompt != (step.prompt == "ours") {
+				t.Errorf("%s: Sam's app shows %d domains, prompts %t and offers %v", step.what, records.Domains.Len(), records.ShowPrompt, sam.phone.fixes(ctx, t))
+			}
+		}
+		restore()
+		look("the check that writes the policy again", minute, true, map[string]string{dmarc + " TXT": "propagating waiting_for_dns"})
+		look("the first check that passes", settings.Window, false, nil)
+		if faults, clears, repairs := sam.eventCount(ctx, "fault"), sam.eventCount(ctx, "clear"), sam.eventCount(ctx, "repair"); faults != 1 || clears != 1 || repairs != 2 {
+			t.Errorf("Sam's admin log has %d faults, %d ends of one and %d repairs", faults, clears, repairs)
+		}
+
+		// 4. The outside resolver keeps a wrong answer for hours past its TTL. The name servers and the other resolver
+		// agree, so its answer is no fault of the record's.
+		outside.Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) { settings.KeepPastTtl = 8 * time.Hour })
+		misled := func(what string, ttl uint32) {
+			t.Helper()
+			sam.spoil(ctx, t, tls, dns.TypeTXT, ttl, wrong...)
+			set.wantServed(ctx, t, what, maildnsSetRecords{tlsKey: wrong})
+			site.Flush(tls)
+			outside.Flush(tls)
+			sam.wantEvidence(ctx, t, what, tls, right, "wrong wrong wrong wrong", "wrong wrong")
+			look(what, minute, true, settling)
+			set.wantServed(ctx, t, what+" and its repair", maildnsSetRecords{tlsKey: on[tlsKey]})
+		}
+		misled("a changed row that both resolvers read", 3600)
+		look("a resolver past its TTL", settings.Window, false, nil)
+		look("a resolver three hours past its TTL", 3*time.Hour, true, nil)
+		look("a resolver six hours past its TTL", 3*time.Hour, true, nil)
+		sam.wantEvidence(ctx, t, "a resolver six hours past its TTL", tls, right, "ok ok ok ok", "ok wrong")
+
+		// Also: a row whose TTL was two days. One resolver caps it at 21,599 seconds, the other keeps it whole, and the
+		// window ends after a day all the same.
+		site.Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) { settings.MaxTtl = 21599 * time.Second })
+		outside.Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) {
+			settings.KeepPastTtl, settings.MaxTtl = 0, 2*maildnsManagedDay
+		})
+		misled("a changed row with a TTL of two days", uint32(2*maildnsManagedDay/time.Second))
+		look("a resolver past its cap", 21600*time.Second, true, settling)
+		sam.wantEvidence(ctx, t, "a resolver past its cap", tls, right, "ok ok ok ok", "ok wrong")
+		look("an hour before the day ends", 17*time.Hour, true, settling)
+		look("the check at the day's end", settings.Window, false, nil)
+		sam.wantEvidence(ctx, t, "the check at the day's end", tls, right, "ok ok ok ok", "ok wrong")
+
+		// Each check's result is kept, and the page shows the record failing and passing in turn. Sam was asked nothing.
+		if count, _ := sam.observed(ctx, t, tls, "TXT"); count != earlier+checkCount {
+			t.Errorf("%d checks left %d results of %s", checkCount, count-earlier, tlsKey)
+		}
+		lines, card := map[string]int{}, sam.phone.wantCard(ctx, t, sam.domain)
+		for index := range card.History.Len() {
+			if change := card.History.Get(index); change.Owner == tls && change.Type == "TXT" {
+				lines[change.Action]++
+			}
+		}
+		// each change of what the checks read: wrong three times, settling after two of them, unreachable once, and ok after each
+		if want := map[string]int{"check.wrong": 3, "check.propagating": 2, "check.unreachable": 1, "check.ok": 4, "repair": 3}; !maps.Equal(lines, want) {
+			t.Errorf("Sam's history shows %s as %v, not %v", tlsKey, lines, want)
+		}
+		if count := sam.phone.askedCount.Load(); count != 0 {
+			t.Errorf("Sam's app asked him %d times", count)
+		}
+		set.outage(ctx, t, on)
+	})
 }

@@ -122,7 +122,7 @@ func TestE2eUserAttach3(t *testing.T) {
 		}
 		requireAttach3Seals(t, ctx, world, overlay)
 
-		requireAttach3Resend(t, ctx, world)
+		version := requireAttach3Resend(t, ctx, world)
 
 		// 2. The gateway as Claude Code's default, whatever starts it.
 		world.converse(t, ctx, []userFlAnswer{{question: attach3Install, reply: "y"}}, "install", userFlClaude, "--gateway", "--default")
@@ -172,7 +172,7 @@ func TestE2eUserAttach3(t *testing.T) {
 			} `json:"data"`
 		}
 		session.toolAnswer(t, &userFlToolCall{name: "evs_read", args: map[string]any{"repo": world.vaultId.String(), "path": attach3Path}}, &read)
-		if !strings.Contains(read.Data.Content, attach3Content) || read.Data.Version != 1 {
+		if !strings.Contains(read.Data.Content, attach3Content) || read.Data.Version != version {
 			t.Fatalf("Claude Code reads the note as %+v", read.Data)
 		}
 		session.finish(t)
@@ -250,8 +250,9 @@ func requireAttach3Seals(t testing.TB, ctx context.Context, world *inst7Gateway,
 }
 
 // Dana asks Claude Code to keep a note. The answer's stream breaks after its first words, and Claude Code sends the
-// same bytes again. The provider served one call for both, streamed, and the note was written once.
-func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway) {
+// same bytes again. The provider served one call for both, streamed, and the note was written once, at the version
+// answered.
+func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway) uint64 {
 	t.Helper()
 	const callId = "toolu_attach3_note"
 	arguments, err := json.Marshal(map[string]any{"repo": world.vaultId.String(), "path": attach3Path, "content": attach3Content, "base_version": 0})
@@ -292,7 +293,7 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 			} `json:"data"`
 		} `json:"structuredContent"`
 	}
-	if err := json.Unmarshal(ended.Result, &wrote); err != nil || wrote.IsError || wrote.StructuredContent.Data.Status != "written" || wrote.StructuredContent.Data.Version != 1 {
+	if err := json.Unmarshal(ended.Result, &wrote); err != nil || wrote.IsError || wrote.StructuredContent.Data.Status != "written" || wrote.StructuredContent.Data.Version == 0 {
 		t.Fatalf("the note's write answered %s: %v", ended.Result, err)
 	}
 	session.finish(t)
@@ -314,9 +315,14 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 
 	// One effect, and one entry of each call in the session's own run.
 	var held strings.Builder
-	info, err := world.phone.device.Sidecar().EvsClient().Repo(world.vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: attach3Path, Fresh: true}, &held)
-	if err != nil || info.Version != 1 || held.String() != attach3Content {
+	version, vault := wrote.StructuredContent.Data.Version, world.phone.device.Sidecar().EvsClient().Repo(world.vaultId)
+	info, err := vault.ReadHead(ctx, &sidecar.EvsReadArgs{Path: attach3Path, Fresh: true}, &held)
+	if err != nil || info.Version != version || held.String() != attach3Content {
 		t.Fatalf("the phone reads the note as %q at version %+v: %v", held.String(), info, err)
+	}
+	// a new path's first version is the vault's next one, so that it is the only one says it was written once
+	if history, err := vault.History(ctx, &sidecar.EvsReadArgs{Path: attach3Path, Fresh: true}); err != nil || len(history.Versions) != 1 || history.Versions[0].Version != version {
+		t.Fatalf("the phone reads the note's versions %+v: %v", history, err)
 	}
 	// one for the broken stream with its resend, one for the turn after the tool
 	world.closing.Effects().Did(inst7CallEffect, attach3Session)
@@ -333,4 +339,5 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 		}
 	}
 	world.requireCharged(t, ctx)
+	return version
 }
