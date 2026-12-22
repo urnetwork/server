@@ -403,7 +403,7 @@ func (self *userFile6Sam) importProgram(ctx context.Context, t testing.TB, file 
 func (self *userFile6Sam) quotes(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const own = "heron.md"
-	agent := self.desk.newAgent(ctx, "sam-reads", "write", "read")
+	agent := self.desk.newAgent(ctx, "sam-reads", sidecar.AgentToolWorkPlan, "write", "read")
 	first, quote := "Write a note on the heron team.", "Dana wrote: "+userFile6Mention+" My note is "+own+"."
 	self.desk.script(userToolPlanned(t,
 		userFileStep(&computetest.ScriptedMatch{UserText: first}, userToolScriptedCall(t, "note", "write", map[string]any{"path": own, "content": "A note.\n"})),

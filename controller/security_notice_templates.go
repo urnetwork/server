@@ -877,6 +877,10 @@ func securityNetworkAuthorityAction(action string) string {
 		return "An OAuth client that can mint auth keys was added"
 	case model.SecurityNetworkAuthorityScimToken:
 		return "A new SCIM token for the network's identity provider was issued, and any earlier one stopped working"
+	case model.SecurityNetworkAuthoritySsoRequired:
+		return "The network now takes only its sign-in provider's sign-ins"
+	case model.SecurityNetworkAuthoritySsoOptional:
+		return "The network no longer takes only its sign-in provider's sign-ins"
 	default:
 		return "The network's authority changed"
 	}

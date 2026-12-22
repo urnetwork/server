@@ -410,6 +410,8 @@ func TestE2eUserOvr2(t *testing.T) {
 		t := world.t
 		dana := world.openDana(ctx, "dana-exposure")
 		desk, networkId := dana.desk, dana.networkId
+		// credits are on sale to a network something may charge
+		computeledger.RegisterComputeSpendableService("ovr-2-"+networkId.String(), computeLedgerStripeBuyer{networkId: networkId})
 		hands := []*userOvrHand{}
 		for _, name := range []string{"harbor", "lantern", "meadow", "orchard", "quarry"} {
 			agent := desk.open(name, userOvrSaygmFlash)
@@ -540,10 +542,15 @@ func (self *userOvrDana) checkPastZero(ctx context.Context, hand *userOvrHand) {
 		t.Fatal(err)
 	}
 	const task, answer = "Read my shelf notes and the harbor guide, then search for the lighting hour.", "The notes and the guide are read. Search is out of credit."
-	if err := os.WriteFile(filepath.Join(checkUserBotFileWorkspace(t, desk.folders, true), "shelf.txt"), []byte(userOvrShelf+"\n"), 0o600); err != nil {
+	folders := desk.workspaces()
+	keeper := desk.open("keeper", "local-par-off", "read", sidecar.WebFetchToolName, sidecar.WebSearchToolName)
+	opened := slices.DeleteFunc(desk.workspaces(), func(folder string) bool { return slices.Contains(folders, folder) })
+	if len(opened) != 1 {
+		t.Fatalf("keeper opened the folders %q, want one", opened)
+	}
+	if err := os.WriteFile(filepath.Join(opened[0], "shelf.txt"), []byte(userOvrShelf+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	keeper := desk.open("keeper", "local-par-off", "read", sidecar.WebFetchToolName, sidecar.WebSearchToolName)
 	world.local.script(t, task,
 		parCalls(parCall(t, "shelf", "read", map[string]any{"path": "shelf.txt"})),
 		parCalls(parCall(t, "guide", sidecar.WebFetchToolName, map[string]any{"url": "https://" + userHumanSiteHost + "/guide"})),
@@ -605,8 +612,9 @@ func TestE2eUserOvr2Holds(t *testing.T) {
 		// the whole window in and the longest answer out, which is all the hold covers
 		tee := world.tee.teeSettings
 		hold := tee.ContextWindow*tee.InputMicroUsdPerMillion/1_000 + tee.MaxOutput*tee.OutputMicroUsdPerMillion/1_000
-		if err := world.tee.chutes.Script(&computetest.FakeTeeTurn{Text: answer, Stall: stall,
-			Usage: &computetest.FakeInferenceUsage{InputTokens: uint64(tee.ContextWindow), OutputTokens: uint64(tee.MaxOutput)}}); err != nil {
+		// the broker charges what the provider records; an answer that said the same would have the agent sum its session up
+		if err := world.tee.chutes.Script(&computetest.FakeTeeTurn{Text: answer, Stall: stall, Usage: &computetest.FakeInferenceUsage{InputTokens: 1_000, OutputTokens: 250},
+			RecordedUsage: &computetest.FakeInferenceUsage{InputTokens: uint64(tee.ContextWindow), OutputTokens: uint64(tee.MaxOutput)}}); err != nil {
 			t.Fatal(err)
 		}
 		desk.prompt(sealed, ask)
@@ -959,8 +967,10 @@ func TestE2eUserOvr4(t *testing.T) {
 		}
 		acme.checkQuestion(ctx, "after the next overrun", "saygm", "in_use", true, 2, 390*userOvrCent)
 
-		// Neither answer refunded anything.
+		// Neither answer refunded anything, in the balance or the booked charges: two agents' earlier work and overruns,
+		// test-runner's three calls, and the enclave's time, TEE call, search and engy call beside them.
 		ana.checkBalance(ctx, "at the end", settings.FundingNanoUsd-spent, 0)
+		world.book(ctx, acme.networkId, 11)
 		answer, err := ana.compute.Spend(`{"by":"agent"}`)
 		if spend := userOvrDecode[sidecar.ComputeSpendView](t, "Acme's spend", answer, err); spend.AllTotal == nil || spend.AllTotal.AmountNanoUsd != spent || spend.AllTotal.RefundedNanoUsd != 0 {
 			t.Errorf("Acme's spend totals %+v, want %d with nothing refunded", spend.AllTotal, spent)
@@ -1279,6 +1289,7 @@ func TestE2eUserOvr7(t *testing.T) {
 	settings := defaultUserOvrSettings()
 	// three networks enroll, one of them a team
 	settings.Timeout = 8 * time.Minute
+	settings.OwnKeys = true
 	runUserOvr(t, "OVR-7", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana, sam := world.openAlone(ctx, "dana-counted"), world.openAlone(ctx, "sam-counted")

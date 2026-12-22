@@ -415,7 +415,7 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 			watch := *settings.Tls
 			watch.CtWatchInterval, watch.CtWatchJitter = 2*time.Second, 500*time.Millisecond
 			// the laptop itself joined the network a moment ago, which on its first day is a warning of its own
-			watch.CtIdentityPinMinAge = 0
+			watch.CtIdentityPinMinAge = time.Nanosecond
 			settings.Tls = &watch
 		})
 		if err != nil {

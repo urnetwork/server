@@ -651,8 +651,8 @@ func runUserTeep5(t *testing.T) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: two coils.", "the provider's answer sealed no usage")
 		closing.Screens().Says(userTeeLaptop, userTeepStatus, "charge_mismatch on "+userTeeModel, "disputed: the charge is held for review")
-		if err := closing.Surprises().Expect("the seller bills over what its machine sealed, or the broker reports twice the charge: ten a day are held and one is only shown",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventChargeMismatch)+`\b`, 11, 11); err != nil {
+		if err := closing.Surprises().Expect("the seller bills over what its machine sealed, or the broker reports twice the charge: ten a day are held and one is only shown, and her laptop raises each and its app shows it",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventChargeMismatch)+`\b`, 22, 22); err != nil {
 			t.Fatal(err)
 		}
 	}}, func(ctx context.Context, world *userTeeWorld) {

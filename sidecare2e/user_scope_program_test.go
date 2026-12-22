@@ -147,7 +147,7 @@ func (self *scope10Desk) begin(ctx context.Context, t testing.TB) sidecar.Id {
 		t.Fatalf("%s starts with %d programs", self.name, len(versions))
 	}
 	opened, err := json.Marshal(map[string]any{"name": scope10Lead, "model": irevWorker,
-		"tools": []string{"read", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
+		"tools": []string{"read", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +172,13 @@ func (self *scope10Desk) begin(ctx context.Context, t testing.TB) sidecar.Id {
 	}
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
-	first := call(&computetest.ScriptedMatch{AfterUserText: scope10Name}, "launch-doors", sidecar.HarnessToolAgentLaunch, helper(scope10Doors, scope10DoorsTask))
-	first.Stall = stall
+	// the Harness holds a prompt's first launch until the plan says what was understood
+	first := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterUserText: scope10Name}, ToolCalls: userReviewPlan(t, "plan-stage", scope10Name), Stall: stall}
 	// a helper answers unattended, so this device's default review reads its answer once
 	reviewed := func() *computetest.ScriptedTurn { return say(&computetest.ScriptedMatch{Model: irevJudge}, irevPass) }
 	turns := []*computetest.ScriptedTurn{
 		first,
+		call(&computetest.ScriptedMatch{AfterToolCallId: "plan-stage"}, "launch-doors", sidecar.HarnessToolAgentLaunch, helper(scope10Doors, scope10DoorsTask)),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "launch-doors"}, "launch-sound", sidecar.HarnessToolAgentLaunch, helper(scope10Sound, scope10SoundTask)),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "launch-sound"}, "wait-doors", sidecar.HarnessToolAgentWait, map[string]any{"agent": scope10Doors}),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "wait-doors"}, "wait-sound", sidecar.HarnessToolAgentWait, map[string]any{"agent": scope10Sound}),
