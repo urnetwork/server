@@ -123,6 +123,11 @@ type Search interface {
 	// returns the records after the position, in (xid, update id) order, and
 	// the next position (see SearchUpdatePosition)
 	OrderedSearchRecordsAfter(ctx context.Context, position SearchUpdatePosition, limit int) ([]*SearchValueUpdate, SearchUpdatePosition)
+	// the position to read the update log from after a load of the values that
+	// starts once this returns
+	CurrentSearchUpdatePosition(ctx context.Context) SearchUpdatePosition
+	// returns the values of the value ids after the start, in value id order:
+	// about limit of them, and always every variant of a value id
 	OrderedSearchValues(ctx context.Context, startValueId server.Id, limit int) []*SearchValue
 }
 
@@ -779,6 +784,23 @@ func (self *SearchDb) OrderedSearchRecordsAfter(ctx context.Context, position Se
 	return
 }
 
+// Every transaction below the snapshot's xmin has finished, so a read that
+// starts later sees all it wrote. The records of the others have their
+// transaction's id, which is xmin or above, so they are after the position.
+func (self *SearchDb) CurrentSearchUpdatePosition(ctx context.Context) (position SearchUpdatePosition) {
+	server.Db(ctx, func(conn server.PgConn) {
+		var xidText string
+		server.Raise(conn.QueryRow(
+			ctx,
+			`SELECT pg_snapshot_xmin(pg_current_snapshot())::text`,
+		).Scan(&xidText))
+		xid, err := strconv.ParseUint(xidText, 10, 64)
+		server.Raise(err)
+		position = SearchUpdatePosition{xid: xid}
+	})
+	return
+}
+
 func (self *SearchDb) OrderedSearchValues(ctx context.Context, startValueId server.Id, limit int) (values []*SearchValue) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -794,7 +816,7 @@ func (self *SearchDb) OrderedSearchValues(ctx context.Context, startValueId serv
 				alias = 0 AND
 				$2 < value_id
 			ORDER BY value_id
-			LIMIT $3
+			FETCH FIRST ($3::bigint) ROWS WITH TIES
 			`,
 			self.realm,
 			startValueId,

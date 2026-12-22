@@ -782,6 +782,9 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_revenue_refresh_failures",
 		"urnetwork_subscription_family_grant_accounts",
 		"urnetwork_subscription_family_grants",
+		"urnetwork_free_grant_complete_day_start_timestamp_seconds",
+		"urnetwork_free_grant_complete_delay_seconds",
+		"urnetwork_free_grant_networks",
 	} {
 		if !strings.Contains(document, metric) {
 			t.Errorf("subscriptions dashboard does not cover %s", metric)

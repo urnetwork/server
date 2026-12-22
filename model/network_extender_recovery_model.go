@@ -30,14 +30,12 @@ import (
 // while it is inactive with the failure count that deactivated it, on the ip
 // it was deactivated on, and last worked -- an uptime probe or its activation
 // passed -- recently enough: the probes are the only writer that deactivates
-// an address or revokes an extender that keeps that count, and an activation
-// clears the count of an address it brings back. A new way of withdrawing an extender must leave the
+// an address or revokes an extender, and an activation clears the count of an
+// address it brings back. A new way of withdrawing an extender must leave the
 // count below the probe's limit, or this would undo it.
 //
 // Nothing here weakens the removal. A dead extender still fails its six
-// probes, is revoked, and never answers a probe for its return. An extender
-// whose client was removed is not probed for its return, however well its host
-// answers (network_extender_removed_client.go).
+// probes, is revoked, and never answers a probe for its return.
 
 // One address the uptime probes deactivated, as its recovery probe reads it.
 type NetworkExtenderRecoveryProbeTarget struct {
@@ -93,8 +91,7 @@ func GetNetworkExtenderRecoveryProbeTargets(
 				NOT network_extender_address.active AND
 				$2 <= network_extender_address.consecutive_probe_failures AND
 				$1 <= GREATEST(network_extender_address.activate_time, network_extender_address.last_probe_success_time) AND
-				(network_extender.active OR network_extender.revoke_time IS NOT NULL) AND
-				`+networkExtenderClientNotRemovedSql+`
+				(network_extender.active OR network_extender.revoke_time IS NOT NULL)
 			ORDER BY network_extender_address.last_probe_time ASC NULLS FIRST
 			`,
 			lastWorkedSince.UTC(),
@@ -202,9 +199,6 @@ func RecordNetworkExtenderRecoveryProbeResult(
 		extender := getNetworkExtenderInTx(ctx, tx, extenderId)
 		if extender == nil || (!extender.Active && extender.RevokeTime == nil) {
 			// not a state the probes leave
-			return
-		}
-		if networkExtenderClientRemovedInTx(ctx, tx, extender.ClientId) {
 			return
 		}
 

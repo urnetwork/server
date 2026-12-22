@@ -26,6 +26,12 @@ import (
 // update log keep the values alone, so a fold needs no stored entries and no
 // backfill. Until the first load is done, a search goes to the database index,
 // as every search does, and finds only the values themselves there.
+//
+// A load that fails is tried again, from where it stopped, and the searches stay
+// at the database index until one is done. A search there can read a large part
+// of the realm, so requests of many processes that start at once must not each
+// make one: they wait for the load (WaitForInitialSync), as the network name
+// rule does (model/network_name_load.go).
 
 func DefaultSearchLocalSettings() *SearchLocalSettings {
 	return &SearchLocalSettings{
@@ -66,7 +72,7 @@ type SearchLocal struct {
 	blocks localBlocks
 
 	// the update poll's position in the update log; read and written only by
-	// pollUpdates, which only the update loop calls
+	// the update loop: its load, then pollUpdates
 	updatePosition SearchUpdatePosition
 
 	// folds a value to the form the index keeps beside it; nil keeps the values
@@ -108,26 +114,55 @@ func NewSearchLocalWithFold(ctx context.Context, impl Search, settings *SearchLo
 	return searchLocal
 }
 
+// Loads the index, then keeps it on the update log until the search closes. A
+// read that fails ends its load or poll alone, and the next try goes on after
+// UpdatePollTimeout. It used to end the updates for the life of the process and
+// close the search, which then answered from the part it had loaded.
+//
+// The polls start at the log's position from before the load. They used to
+// start at the log's first record and read it all again, a limited part each
+// time: with millions of records, a process did not see the names other
+// processes took until about an hour after its start.
 func (self *SearchLocal) update(initialSyncDone context.CancelFunc) {
 	defer self.cancel()
 
+	startTime := time.Now()
+	valueCount := 0
+	positioned := false
 	var startValueId server.Id
-	for {
-		values := self.OrderedSearchValues(self.ctx, startValueId, searchLocalUpdateLimit)
-		if len(values) == 0 {
-			break
+	load := func() {
+		if !positioned {
+			self.updatePosition = self.impl.CurrentSearchUpdatePosition(self.ctx)
+			positioned = true
 		}
-		for _, value := range values {
-			self.index(&SearchValueUpdate{
-				SearchValue: *value,
-			})
+		for {
+			values := self.OrderedSearchValues(self.ctx, startValueId, searchLocalUpdateLimit)
+			if len(values) == 0 {
+				return
+			}
+			for _, value := range values {
+				self.index(&SearchValueUpdate{
+					SearchValue: *value,
+				})
+			}
+			valueCount += len(values)
+			startValueId = values[len(values)-1].ValueId
 		}
-		startValueId = values[len(values)-1].ValueId
+	}
+	for server.HandleError(load) != nil {
+		select {
+		case <-self.ctx.Done():
+			return
+		case <-time.After(self.settings.UpdatePollTimeout):
+		}
 	}
 	initialSyncDone()
+	glog.Infof("[s][%s]loaded %d values in %s\n", self.Realm(), valueCount, time.Since(startTime).Round(time.Millisecond))
 
 	for {
-		self.pollUpdates(searchLocalUpdateLimit)
+		server.HandleError(func() {
+			self.pollUpdates(searchLocalUpdateLimit)
+		})
 
 		select {
 		case <-self.ctx.Done():
@@ -184,8 +219,8 @@ func (self *SearchLocal) index(update *SearchValueUpdate) {
 		}
 
 		if self.blocks.has(&update.SearchValue) {
-			// the polls read the update log from its start, and most of it is
-			// what the first load has read already
+			// the polls read again what was written while the first load ran,
+			// and what this process wrote itself
 			return
 		}
 		aliases := GenerateAliases(update.Value, self.SearchType(), self.MinAliasLength())
@@ -442,6 +477,10 @@ func (self *SearchLocal) RemoveInTxPost(ctx context.Context, valueId server.Id, 
 
 func (self *SearchLocal) OrderedSearchRecordsAfter(ctx context.Context, position SearchUpdatePosition, limit int) ([]*SearchValueUpdate, SearchUpdatePosition) {
 	return self.impl.OrderedSearchRecordsAfter(ctx, position, limit)
+}
+
+func (self *SearchLocal) CurrentSearchUpdatePosition(ctx context.Context) SearchUpdatePosition {
+	return self.impl.CurrentSearchUpdatePosition(ctx)
 }
 
 func (self *SearchLocal) OrderedSearchValues(ctx context.Context, startValueId server.Id, limit int) []*SearchValue {
