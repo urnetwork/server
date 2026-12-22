@@ -314,12 +314,6 @@ func (self *tierReserveWorld) storageTarget(byteCount int64) int64 {
 // Waits until the usage batches of every committed push have reached the network's stored count.
 func (self *tierReserveWorld) awaitStored(ctx context.Context, networkId server.Id) int64 {
 	self.t.Helper()
-	return self.awaitStoredBeside(ctx, networkId, 0)
-}
-
-// awaitStored once a night has counted unadopted bytes no push refers to, which the read of the stores leaves out.
-func (self *tierReserveWorld) awaitStoredBeside(ctx context.Context, networkId server.Id, unadopted int64) int64 {
-	self.t.Helper()
 	nightly, err := newWorldNightlyCount(self.World)
 	if err != nil {
 		self.t.Fatal(err)
@@ -334,9 +328,9 @@ func (self *tierReserveWorld) awaitStoredBeside(ctx context.Context, networkId s
 		if counted, err = nightly.storedByteCount(ctx, networkId); err != nil {
 			return false, err
 		}
-		return 0 < stored && stored == counted+unadopted, nil
+		return 0 < stored && stored == counted, nil
 	}); err != nil {
-		self.t.Fatalf("the usage count of %d bytes never met the %d the stores hold: %v", stored, counted+unadopted, err)
+		self.t.Fatalf("the usage count of %d bytes never met the %d the stores hold: %v", stored, counted, err)
 	}
 	return stored
 }

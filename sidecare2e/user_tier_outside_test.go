@@ -28,9 +28,10 @@ const (
 	userTierSearchPrice       = 100_000_000
 	userTierEnclaveDisclosure = "enclave:" + sidecar.EnclaveProviderCathedral
 
-	// the hour of the fixture's machine, and 730 of them: the month a start sets aside
+	// the hour of the fixture's machine, and the 30 days of them a start sets aside: $4.32 on cpu-1 (DESIGN-COMPUTE
+	// §48.13), while a plan's month of credit is the average month's 730 hours
 	userTierEnclaveHour  = 6_000_000
-	userTierEnclaveMonth = 730 * userTierEnclaveHour
+	userTierEnclaveMonth = 30 * 24 * userTierEnclaveHour
 )
 
 // Paid web search: the gateway and chain beyond URnetwork, and the policy line and price it is offered at. The case

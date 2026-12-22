@@ -456,7 +456,11 @@ func (self *userFlHarness) hook(ctx context.Context, event string, fields map[st
 		}
 		var complaint bytes.Buffer
 		hook.Stderr = &complaint
+		began := time.Now()
 		printed, err := hook.Output()
+		// a hook fails open, so what it says is all there is of an event ur's daemon did not take
+		fmt.Fprintf(os.Stderr, "%s the %s hook took %s, printed %d bytes and said: %s\n", began.Format("15:04:05.000"), event,
+			time.Since(began).Round(time.Millisecond), len(printed), strings.TrimSpace(complaint.String()))
 		if err != nil {
 			return "", fmt.Errorf("the installed %s hook: %w: %s", event, err, complaint.String())
 		}

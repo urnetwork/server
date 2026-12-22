@@ -28,6 +28,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +67,8 @@ const (
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
 	enclaveWorldTun         = "ur0"
+	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
+	enclaveWorldLaunchWait = 3 * time.Minute
 )
 
 // Runs the calling test again in a process of its own, whose TLS roots and resolver know only this fixture's broker,
@@ -110,7 +113,8 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		return
 	}
 	tlsConfig := computeBudgetTLS(t)
-	timeout := computeTlsChildTimeout(t)
+	// the world's blocks drain before this process may end
+	timeout := max(computeTlsChildTimeout(t)-30*time.Second, 30*time.Second)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		listener, port := listenForComputeBudget(t)
 		defer listener.Close()
@@ -1077,11 +1081,48 @@ func (self *enclaveSponsor) newSpec(name string) sidecar.EnclaveLaunchSpec {
 func (self *enclaveSponsor) mustLaunch(ctx context.Context, spec sidecar.EnclaveLaunchSpec) sidecar.EnclaveLifecycleTarget {
 	t := self.world.t
 	t.Helper()
-	review, err := self.launch(ctx, spec)
+	launchCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	overdue := time.AfterFunc(enclaveWorldLaunchWait, func() { cancel(fmt.Errorf("not running after %s", enclaveWorldLaunchWait)) })
+	defer overdue.Stop()
+	// the device waits out a joining time for a guest that ended, whose reason it cannot know
+	go self.world.rooms.watchBoots(launchCtx, len(self.world.rooms.all()), cancel)
+	review, err := self.launch(launchCtx, spec)
 	if err != nil {
-		t.Fatalf("launch %s: %v\n%s", spec.Name, err, self.world.rooms.describe())
+		t.Fatalf("launch %s: %v (%v)\n%s", spec.Name, err, context.Cause(launchCtx), self.world.rooms.describe())
 	}
 	return self.requireRunning(ctx, review.EnclaveId, review.Incarnation)
+}
+
+// Ends a launch once the guest of a room made after the first before has ended.
+func (self *enclaveRooms) watchBoots(ctx context.Context, before int, end context.CancelCauseFunc) {
+	interval := time.NewTicker(200 * time.Millisecond)
+	defer interval.Stop()
+	for {
+		for _, room := range self.all()[before:] {
+			select {
+			case <-room.done:
+				end(fmt.Errorf("%s's guest ended: %w", room.id, room.bootErr))
+				return
+			default:
+			}
+		}
+		select {
+		case <-interval.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// Where the rooms' guests stand: the stacks of this process that boot one.
+func enclaveGuestStacks() string {
+	buffer := make([]byte, 16*1024*1024)
+	buffer = buffer[:runtime.Stack(buffer, true)]
+	stacks := slices.DeleteFunc(strings.Split(string(buffer), "\n\n"), func(stack string) bool {
+		return !strings.Contains(stack, "(*enclaveRoom).boot(") && !strings.Contains(stack, "(*EnclaveDaemon)")
+	})
+	return strings.Join(stacks, "\n\n")
 }
 
 // What each room's guest came to, for a failure.
@@ -1093,7 +1134,7 @@ func (self *enclaveRooms) describe() string {
 		case <-room.done:
 			line += fmt.Sprintf(", its guest ended: %v", room.bootErr)
 		default:
-			line += ", its guest runs"
+			line += ", its guest runs\n" + enclaveGuestStacks()
 		}
 		lines = append(lines, line)
 	}

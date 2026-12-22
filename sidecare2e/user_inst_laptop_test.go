@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -75,7 +76,9 @@ func runInst1(t *testing.T, name string, home *computetest.FakeHomeArgs, binary 
 	// the close's findings withhold the qualification
 	qualification := newUserVariantRun(t, name, "default")
 	closing := newCaseClose(t, name, nil)
-	e2eTestEnv().Run(t, func(t testing.TB) {
+	e2eTestEnv().Run(t, func(outer testing.TB) {
+		t := &inst1Scope{TB: outer}
+		defer t.close()
 		world := newInst1World(t.Context(), t, qualification, closing, home, binary)
 		ctx, cancel := world.World.StepContext(t.Context(), world.Settings.CaseTimeout)
 		defer cancel()
@@ -83,6 +86,41 @@ func runInst1(t *testing.T, name string, home *computetest.FakeHomeArgs, binary 
 		world.Finish(ctx, t)
 	})
 	qualification.Complete()
+}
+
+// A case's test whose cleanups run before the environment takes its stores away, newest first: the world closes in one,
+// and the shared close reads the ledger and the leases then. The test's own cleanups run after the stores are gone.
+type inst1Scope struct {
+	testing.TB
+
+	stateLock sync.Mutex
+	cleanups  []func()
+}
+
+func (self *inst1Scope) Cleanup(cleanup func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.cleanups = append(self.cleanups, cleanup)
+}
+
+// Runs every cleanup, those after one that ends the test too.
+func (self *inst1Scope) close() {
+	cleanup := func() func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		last := len(self.cleanups) - 1
+		if last < 0 {
+			return nil
+		}
+		cleanup := self.cleanups[last]
+		self.cleanups = self.cleanups[:last]
+		return cleanup
+	}()
+	if cleanup == nil {
+		return
+	}
+	defer self.close()
+	cleanup()
 }
 
 // The stock `ur` of this tree.

@@ -252,11 +252,11 @@ func TestE2eUserDue15(t *testing.T) {
 		routed := role.turn(t, "", due15Write(t, "route"))
 		cut.stall.Release()
 		meter := dueMeter(t, role.request(ctx, t, routed))
-		if !strings.Contains(meter, "0 of 1440 min · first pass 0 of 7") {
+		if !strings.Contains(meter, "0 of 1440 min · first pass") {
 			t.Fatalf("the agent's clock reads %q", meter)
 		}
 		card = desk.card(t, leadId)
-		if !card.Fit.Fits || card.Fit.EstimateMinutes != 660 || card.Fit.ForecastMinutes != 1100 {
+		if !card.Fit.Fits || card.Fit.EstimateMinutes != 660 || card.Fit.ForecastMinutes != 1100 || card.Clock.FirstCount != 7 {
 			t.Fatalf("the cut plan's fit is %+v", card.Fit)
 		}
 		due15WantCuts(t, card, reasons, "imports", "themes", "sharing")
@@ -299,6 +299,10 @@ func TestE2eUserDue15(t *testing.T) {
 		if !strings.Contains(told, "Your person moved steps back into the first pass. Keep them there. Step ids follow.\n[\"imports\"]") ||
 			strings.Count(told, "Cut the first pass to what fits") != 2 {
 			t.Fatalf("her move did not reach the agent:\n%s", dueTail(role.stack.calls(leadName)[refit.index]))
+		}
+		// the whole day, and her eight steps in it
+		if meter = dueMeter(t, role.stack.calls(leadName)[refit.index]); !strings.Contains(meter, "0 of 1440 min · first pass 0 of 8") {
+			t.Fatalf("after her move the agent's clock reads %q", meter)
 		}
 		stored := role.turn(t, "", due15Write(t, "store"), dueCall(t, "stored", "work_plan", second.with(map[string]string{"route": "done", "store": "done"})))
 		refit.stall.Release()
@@ -345,9 +349,7 @@ func TestE2eUserDue15(t *testing.T) {
 			for _, turn := range deliveries[child] {
 				turn.stall.Release()
 			}
-			if err := child.agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
+			desk.idle(ctx, t, child.agent)
 			if ready := desk.card(t, child.id).Clock; ready.FirstReady.IsZero() || ready.FirstChecked != 1 {
 				t.Fatalf("%s landed unchecked: %+v", child.name, ready)
 			}
@@ -383,15 +385,13 @@ func TestE2eUserDue15(t *testing.T) {
 		reviewed.stall.Release()
 		role.request(ctx, t, ended)
 		ended.stall.Release()
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		card = desk.card(t, leadId)
 		if len(card.Results) != 1 || card.Results[0].Stage != "delivered" || card.Results[0].Checks != "passed" || card.Results[0].Checkpoint == "" ||
 			!strings.Contains(card.Results[0].Review, "It answers a request end to end.") {
 			t.Fatalf("the day delivers %+v", card.Results)
 		}
-		if delivered := card.Clock.FirstReady; delivered.Local().Format("3:04 pm") != "7:00 pm" || !delivered.Before(card.Clock.Due) || card.Clock.FirstChecked != 8 {
+		if delivered := card.Clock.FirstReady; delivered.Local().Format("3:04 pm") != "7:00 pm" || !delivered.Before(card.Clock.Due) || card.Clock.FirstChecked != 7 {
 			t.Fatalf("the first pass, %d checked, is delivered at %s", card.Clock.FirstChecked, delivered.Local())
 		}
 		for _, id := range []string{"route", "store", "accounts", "search", "export", "imports", "whole"} {
