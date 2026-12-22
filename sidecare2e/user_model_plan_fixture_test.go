@@ -264,17 +264,33 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 
 // One enrolled device with its own address and its own verified policy.
 type userPlanDevice struct {
-	*sidecart3.T3Device
-	world  *userPlanWorld
-	infer  *sidecar.EnrolledDirectInferTest
-	policy *computetest.FakePolicyDevice
-	leaf   *userPlanLeaf
+	// nil where the device is an app the SDK opened
+	T3Device *sidecart3.T3Device
+	Name     string
+	core     *sidecar.Sidecar
+	world    *userPlanWorld
+	infer    *sidecar.EnrolledDirectInferTest
+	policy   *computetest.FakePolicyDevice
+	leaf     *userPlanLeaf
 }
 
-// Installs the product's router, plan path and exits on device. Its last hop, and that hop's roots, are the fixture's.
+// The device's core.
+func (self *userPlanDevice) Sidecar() *sidecar.Sidecar {
+	return self.core
+}
+
+// A device of the fixture's network, ready to call.
 func (self *userPlanWorld) install(t testing.TB, ctx context.Context, device *sidecart3.T3Device, local sidecar.InferLocalEngine) *userPlanDevice {
 	t.Helper()
 	self.awaitCaller(ctx, device)
+	installed := self.installCore(t, ctx, device.Name, device.Sidecar(), local)
+	installed.T3Device = device
+	return installed
+}
+
+// Installs the product's router, plan path and exits on core. Its last hop, and that hop's roots, are the fixture's.
+func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name string, core *sidecar.Sidecar, local sidecar.InferLocalEngine) *userPlanDevice {
+	t.Helper()
 	policy, err := self.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.policy, Sources: []sidecar.ComputePolicySource{self.tickets}})
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +298,6 @@ func (self *userPlanWorld) install(t testing.TB, ctx context.Context, device *si
 	if err := policy.Fetcher.Fetch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	core := device.Sidecar()
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
@@ -293,7 +308,7 @@ func (self *userPlanWorld) install(t testing.TB, ctx context.Context, device *si
 	if err := infer.InstallOnDevice(); err != nil {
 		t.Fatal(err)
 	}
-	leaf := &userPlanLeaf{hosts: self.hosts, device: self.newExit(device.Name, ""), providers: self.providers, exits: map[string]*userPlanExit{}}
+	leaf := &userPlanLeaf{hosts: self.hosts, device: self.newExit(name, ""), providers: self.providers, exits: map[string]*userPlanExit{}}
 	if err := core.InstallServiceEgressDialerForTest(leaf, self.companies.browser.RootCAs()); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +317,7 @@ func (self *userPlanWorld) install(t testing.TB, ctx context.Context, device *si
 			t.Fatal(err)
 		}
 	}
-	installed := &userPlanDevice{T3Device: device, world: self, infer: infer, policy: policy, leaf: leaf}
+	installed := &userPlanDevice{Name: name, core: core, world: self, infer: infer, policy: policy, leaf: leaf}
 	self.devices = append(self.devices, installed)
 	return installed
 }
@@ -787,7 +802,11 @@ func (self *userPlanWorld) checkUnnamed(t testing.TB) {
 			continue
 		}
 		names[device.Name] = []byte(device.Name)
-		for kind, id := range map[string]sidecar.Id{"device": identity.SidecarId, "network": identity.NetworkId, "member": device.MemberId} {
+		ids := map[string]sidecar.Id{"device": identity.SidecarId, "network": identity.NetworkId}
+		if device.T3Device != nil {
+			ids["member"] = device.T3Device.MemberId
+		}
+		for kind, id := range ids {
 			if id == (sidecar.Id{}) {
 				continue
 			}
