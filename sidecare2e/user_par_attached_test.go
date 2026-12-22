@@ -350,6 +350,9 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			awaitWorldRepoKeys(t, ctx, world.World, network, registration.InboxRepoId)
 		}
 		methods := append(sidecar.DaemonComputeDisclosureMethods(nil), userFlRunMethods()...)
+		methods = append(methods, sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		})...)
 		app := net6SdkApp(t, ctx, phone.Sidecar(), append(methods, sidecar.HarnessDaemonMethods()...))
 		// Sam reads each notice before accepting it
 		shown, err := app.Disclosures()
