@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -247,7 +248,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 	var engine *computetest.ScriptedModel
 	models := func(t testing.TB) {
 		t.Helper()
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)},
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel("writer")},
 			Turns: []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{Model: irevWorker}, Text: []string{userScrub15Shelf}, Usage: &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}}}})
 		if err != nil {
 			t.Fatal(err)
@@ -290,9 +291,12 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Fatalf("the share left %d disclosures of its run, want one", len(disclosed))
 		}
 
-		laptop := newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "laptop", core)
-		laptop.serve(t, sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }))
-		raw, err := laptop.app.Redactions().Preview([]byte(userScrub15Phrase))
+		directory := userReviewRuntimeDirectory(t)
+		laptop := newUserReviewTerminal(t, ctx, directory, "laptop", core)
+		laptop.serve(t, append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }), sidecar.DaemonSidecarEnrollmentMethod()))
+		jwt := session.NewByJwt(shares.network.NetworkId, shares.network.OwnerUserId, "dana", false, false).Testing_Sign()
+		app := openUserScrubApp(ctx, t, shares.space.GetApi(), jwt, core, directory, "laptop")
+		raw, err := app.Redactions().Preview([]byte(userScrub15Phrase))
 		if err != nil {
 			t.Fatalf("preview the redaction: %v", err)
 		}
@@ -304,7 +308,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			preview.Exports[0].Format != sidecar.RecordExportFormatPi {
 			t.Errorf("the preview names %+v, want the share's disclosure %s", preview.Exports, disclosed[0])
 		}
-		raw, err = laptop.app.Redactions().Redact([]byte(userScrub15Phrase))
+		raw, err = app.Redactions().Redact([]byte(userScrub15Phrase))
 		if err != nil {
 			t.Fatalf("redact the words: %v", err)
 		}
