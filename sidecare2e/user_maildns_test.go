@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 
@@ -435,6 +436,119 @@ func TestE2eUserMaildns3(t *testing.T) {
 		}
 		set.outage(ctx, t, on)
 	})
+}
+
+// MAILDNS-4. An alias of a Community network and a Team's member scope each have the whole set under a name of their own,
+// and the check reads each as a domain: the alias its label's records with its own mail host and policy, the scope with
+// its own mail host, no policy, and a DMARC record that leaves the Team's the organizational one. Mail off takes a
+// Community network's label and its alias alike. Sam's alias is his network's own name, the one name he may claim.
+func TestE2eUserMaildns4(t *testing.T) {
+	settings := maildnsSetMailSettings()
+	runMaildnsSet(t, "MAILDNS-4", settings, []string{userVariantHosted, userVariantStore}, nil, func(ctx context.Context, t testing.TB, set *maildnsSet) {
+		// 1. Sam, on Community, claims an alias while his mail is on. It answers his label's records under its own names,
+		// and his laptop serves mail and a policy there.
+		sam := set.addNetwork(ctx, t, "sam", &maildnsSetNetworkArgs{Receive: true, Verified: true})
+		publisher := sam.certify(ctx, t)
+		sam.openApps(ctx, t)
+		on := sam.enable(ctx, t)
+		alias := sam.claimAlias(ctx, t, publisher)
+		aliasApex := alias + "."
+		policy := on["_mta-sts."+sam.apex+" TXT"]
+		aliasOn := set.on(aliasApex, sam.reports, false).with(sam.tlsa(t, aliasApex)).with(maildnsSetRecords{"_mta-sts." + aliasApex + " TXT": policy})
+		set.wantServed(ctx, t, "an alias with mail on", aliasOn)
+		set.wantServed(ctx, t, "the label with an alias", on)
+		set.wantSmall(ctx, t, aliasOn)
+		set.wantPolicy(ctx, t, alias)
+		set.wantPolicy(ctx, t, sam.domain)
+		laptopKey, err := worldTlsKeySpkiSha256(sam.laptop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKey := func(domain string, want []byte) {
+			t.Helper()
+			if served, err := set.servedKey(ctx, domain); err != nil || !bytes.Equal(served, want) {
+				t.Errorf("a sender meets the key %x at mx.%s, not %x: %v", served, domain, want, err)
+			}
+		}
+		wantKey(alias, laptopKey)
+
+		// 2. Ana gives Cleo a scope of the Team's, and Cleo's device takes the scope's mail.
+		acme := set.addTeam(ctx, t, "acme")
+		acme.certify(ctx, t)
+		acme.openApps(ctx, t)
+		acmeOn := acme.enable(ctx, t)
+		cleo, cleoDevice := enrollUserTeam4Member(ctx, t, set.world, acme.team, acme.laptop, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		const scope = "cleo"
+		acme.declareScope(ctx, t, scope, cleo)
+		scopeDomain := scope + "." + acme.domain
+		scopeOn := set.on(scopeDomain+".", acme.reports, true).with(acme.receiveScope(ctx, t, scope, cleoDevice))
+		set.wantServed(ctx, t, "a scope with mail on", scopeOn.with(maildnsSetRecords{
+			// the wildcard's SPF, where a policy's id would be
+			"_mta-sts." + scopeDomain + ". TXT": maildnsSetTxt("v=spf1 -all"),
+		}))
+		set.wantServed(ctx, t, "the Team with a scope", acmeOn)
+		set.wantSmall(ctx, t, scopeOn)
+		scopeKey, err := worldTlsKeySpkiSha256(cleoDevice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKey(scopeDomain, scopeKey)
+
+		// 3. The check reads each of the four as a domain of its own, and finds no fault in any.
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check of an alias and a scope", sam, acme)
+		wantDomains := func(network *maildnsSetNetwork, want ...string) {
+			t.Helper()
+			if domains := slices.Sorted(slices.Values(network.domains(ctx, t))); !slices.Equal(domains, slices.Sorted(slices.Values(want))) {
+				t.Errorf("api lists %q for %s, not %q", domains, network.name, want)
+			}
+		}
+		wantDomains(sam, "label "+sam.domain, "alias "+alias)
+		wantDomains(acme, "label "+acme.domain, "scope "+scopeDomain)
+		sam.wantScreen(ctx, t, "the check of an alias and a scope", sam.domain, "hidden", maildnsSetOk(on))
+		sam.wantScreen(ctx, t, "the check of an alias and a scope", alias, "hidden", maildnsSetOk(aliasOn))
+		acme.wantScreen(ctx, t, "the check of an alias and a scope", acme.domain, "hidden", maildnsSetOk(acmeOn))
+		acme.wantScreen(ctx, t, "the check of an alias and a scope", scopeDomain, "hidden", maildnsSetOk(scopeOn))
+		if sam.reports == acme.reports {
+			t.Errorf("two networks report to one address %s", sam.reports)
+		}
+		// With no psd tag the walk goes on past the scope's own record, and the Team's psd=n ends it.
+		walk, err := set.receiver(sidecartest.DmarcRfc9989).Discover(ctx, scopeDomain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if walked := walk.WalkedNames; walk.PolicyDomain != scopeDomain || walk.OrganizationalDomain != acme.domain || walk.Policy != "reject" ||
+			len(walked) != 2 || strings.TrimSuffix(walked[1], ".") != "_dmarc."+acme.domain {
+			t.Errorf("a walk from %s ends as %+v, not at %s", scopeDomain, walk, acme.domain)
+		}
+
+		// 4. Sam's document grants nothing any more, and his records' routes take any device of his network all the same.
+		// He turns mail off on his phone, and both of his zones answer for no address.
+		if _, err := set.world.SaveAclPolicy(ctx, sam.network, sam.laptop, worldAclPolicy()); err != nil {
+			t.Fatal(err)
+		}
+		for _, route := range [][2]string{
+			{http.MethodGet, "/mail/records"}, {http.MethodPost, "/mail/records/check"}, {http.MethodPost, "/mail/records/repair"},
+		} {
+			if answer := userTeamDomainCall[model.MailRecords](t, ctx, set.world, route[0], route[1], sam.laptop.Bearer(), nil); len(answer.Domains) != 2 {
+				t.Errorf("%s %s answers Sam's laptop %+v", route[0], route[1], answer.Domains)
+			}
+		}
+		s12SdkResult(ctx, t, "turns Sam's mail off", sam.phone.phone.app.GetMail().DisableNetworkMail)
+		off, aliasOff := maildnsSetOff(sam.apex, sam.reports), maildnsSetOff(aliasApex, sam.reports)
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(sam.apex)))
+		set.wantServed(ctx, t, "an alias with mail off", aliasOff.with(maildnsSetGone(aliasApex)))
+		set.elapse(ctx, t, settings.Window)
+		set.check(ctx, t, "the check with mail off", sam)
+		sam.wantScreen(ctx, t, "the check with mail off", sam.domain, "hidden", maildnsSetOk(off))
+		sam.wantScreen(ctx, t, "the check with mail off", alias, "hidden", maildnsSetOk(aliasOff))
+		set.outage(ctx, t, aliasOff.with(scopeOn))
+	})
+}
+
+// MAILDNS-4's Also: Cleo's scope is removed, its records leave and the check stops checking it.
+func TestE2eUserMaildns4ScopeRemoved(t *testing.T) {
+	t.Skip("nothing removes a Team scope: its retirement has no format, and no head may drop a scope its base holds (DESIGN-DEFER.md, Retiring a Team scope; owner decision 678)")
 }
 
 // Whether row writes exactly want's records.
