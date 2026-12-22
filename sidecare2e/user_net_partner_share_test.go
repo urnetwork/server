@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,7 @@ import (
 
 // Two enrolled companies share one private TCP service. The two partner
 // devices carry traffic through the production contract gate and host policy.
-func TestE2eUserNet4(t *testing.T) {
+func TestE2eUserNet4Traffic(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserNet4Qualification(t)
 	if qualification != nil {
@@ -140,6 +141,7 @@ func TestE2eUserNet4(t *testing.T) {
 		defer stopReach()
 		first := openUserNet4PartnerStreams(t, ctx, share, alias)
 		assertUserNet4Reach(t, ctx, share, build, reaches)
+		assertUserNet4OwnSubject(t, share, build, globex.clients[0], globex.clients[1])
 		if qualification != nil {
 			t.Log("NET-4 verified both original partner streams and their approved peer identities")
 		}
@@ -704,6 +706,35 @@ func assertUserNet4GenerationFloor(t testing.TB, host *itBridgeDevice, shareId s
 	}
 	if _, err := bridge.VerifyShareCert(old.CertSigned, check); !errors.Is(err, bridge.ErrShareCertGeneration) {
 		t.Fatalf("the earlier genuine certificate returned %v at generation %d", err, floor)
+	}
+}
+
+// Acme's hook decides by who is behind a flow, so no laptop of Globex's can speak for another: its Sidecar signs a share
+// link for itself alone, whoever its device role says is asking.
+func assertUserNet4OwnSubject(t testing.TB, share *itBridgeShare, build *itBridgeTarget, laptop, other *itBridgeDevice) {
+	t.Helper()
+	windowClientPublicKey, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &sidecar.BridgeDelegationRequest{
+		NetworkId: laptop.t3.Sidecar().Identity().NetworkId, SubjectSidecarId: other.SidecarId(), WindowClientId: sidecar.Id(connect.NewId()),
+		WindowClientPublicKey: windowClientPublicKey, TargetSidecarId: build.device.SidecarId(), NotAfter: time.Now().Add(time.Hour), ShareId: share.ShareId(),
+	}
+	if forged, err := laptop.t3.Sidecar().SignWindowDelegation(request); !errors.Is(err, sidecar.ErrBridgeDelegationRefused) || forged != nil {
+		t.Errorf("%s signed a share link for %s: %v", laptop.name, other.name, err)
+	}
+	request.SubjectSidecarId = laptop.SidecarId()
+	encoded, err := laptop.t3.Sidecar().SignWindowDelegation(request)
+	if err != nil {
+		t.Fatalf("%s signs a share link of its own: %v", laptop.name, err)
+	}
+	signed, delegation := &bridge.Signed{}, &bridge.WindowDelegation{}
+	if err := errors.Join(proto.Unmarshal(encoded, signed), proto.Unmarshal(signed.GetBody(), delegation)); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(delegation.GetSubjectSidecarId(), laptop.SidecarId().Bytes()) || !bytes.Equal(delegation.GetShareId(), share.ShareId().Bytes()) {
+		t.Errorf("%s's share link names another subject or share", laptop.name)
 	}
 }
 

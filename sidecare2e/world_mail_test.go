@@ -302,6 +302,8 @@ type WorldMailDelivery struct {
 	From    string
 	To      []string
 	Message []byte
+	// Asks the receiver to hold the message to verified TLS on every later hop (RFC 8689), which it must offer.
+	RequireTls bool
 	// Can change receiver state after the envelope is accepted, while its transaction is still open.
 	AfterRcpt func() error
 }
@@ -364,7 +366,11 @@ func (self *World) DeliverMail(ctx context.Context, delivery *WorldMailDelivery,
 	if err := client.StartTLS(config); err != nil {
 		return fmt.Errorf("STARTTLS: %w", err)
 	}
-	if err := client.Mail(delivery.From); err != nil {
+	if delivery.RequireTls {
+		if err := mailRequireTls(client, delivery.From); err != nil {
+			return fmt.Errorf("MAIL: %w", err)
+		}
+	} else if err := client.Mail(delivery.From); err != nil {
 		return fmt.Errorf("MAIL: %w", err)
 	}
 	for _, to := range delivery.To {
@@ -391,6 +397,21 @@ func (self *World) DeliverMail(ctx context.Context, delivery *WorldMailDelivery,
 	// its error would deliver the message again
 	client.Quit()
 	return nil
+}
+
+// Opens the transaction with the REQUIRETLS parameter, which net/smtp's own Mail does not send.
+func mailRequireTls(client *smtp.Client, from string) error {
+	if ok, _ := client.Extension("REQUIRETLS"); !ok {
+		return errors.New("the receiver offers no REQUIRETLS")
+	}
+	id, err := client.Text.Cmd("MAIL FROM:<%s> REQUIRETLS", from)
+	if err != nil {
+		return err
+	}
+	client.Text.StartResponse(id)
+	defer client.Text.EndResponse(id)
+	_, _, err = client.Text.ReadResponse(250)
+	return err
 }
 
 // DeliverMail until the DATA's end is answered 250, tried again every RetryInterval within Timeout while it is

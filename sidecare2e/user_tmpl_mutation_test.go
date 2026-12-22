@@ -29,9 +29,11 @@ func tmpl12Places(job *computetest.FakeGitCiJobRun, title string) []string {
 }
 
 // TMPL-12 step 1 and both Holds lines: on a pull request the survivors of the lines it changed are notes on them and
-// the check passes, by the template's thresholds, in Go and in Rust, and PIT's in Kotlin hold nothing.
+// the check passes, by the template's thresholds, in Go, in Rust and in TypeScript, one note a line whatever its mutants,
+// and PIT's in Kotlin hold nothing.
 func TestE2eUserTmpl12Notes(t *testing.T) {
-	runTmplCi(t, "TMPL-12 notes", func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
+	private := map[string]string{"mutant": "CONDITIONALS_BOUNDARY", "source": "func Window(n int) int", "repository": "acme/schedule"}
+	runTmplCi(t, "TMPL-12 notes", private, func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
 		shell := world.shell()
 		// the service has one survivor and one line no test reaches since before the template
 		limit := "package api\n\nfunc Limit(n int) bool {\n\treturn n > 3 // mutant: CONDITIONALS_BOUNDARY LIVED\n}\n\nfunc Floor(n int) bool {\n\treturn n < 0 // mutant: CONDITIONALS_NEGATION KILLED\n}\n\nfunc Idle() int {\n\treturn 1 - 1 // mutant: ARITHMETIC_BASE NOT COVERED\n}\n"
@@ -59,9 +61,9 @@ func TestE2eUserTmpl12Notes(t *testing.T) {
 			t.Fatalf("the baseline holds %v: %v", baseline, err)
 		}
 
-		// Cleo's change has two survivors, one mutant its test kills and one line no test reaches
+		// Cleo's change has survivors on two lines, two of them on one, one mutant its test kills and one line no test reaches
 		pull, jobs := world.change(ctx, api, "window", map[string]string{
-			"api/window.go": "package api\n\nfunc Window(n int) int {\n\tif n > 7 { // mutant: CONDITIONALS_BOUNDARY LIVED\n\t\treturn 7\n\t}\n\tif n == 5 { // mutant: CONDITIONALS_NEGATION KILLED\n\t\treturn n + 1 // mutant: ARITHMETIC_BASE LIVED\n\t}\n\treturn n - 1 // mutant: ARITHMETIC_BASE NOT COVERED\n}\n"})
+			"api/window.go": "package api\n\nfunc Window(n int) int {\n\tif n > 7 { // mutant: CONDITIONALS_BOUNDARY LIVED, CONDITIONALS_NEGATION LIVED\n\t\treturn 7\n\t}\n\tif n == 5 { // mutant: CONDITIONALS_NEGATION KILLED\n\t\treturn n + 1 // mutant: ARITHMETIC_BASE LIVED\n\t}\n\treturn n - 1 // mutant: ARITHMETIC_BASE NOT COVERED\n}\n"})
 		want := []string{"api/window.go:4 No test sees this change: CONDITIONALS_BOUNDARY", "api/window.go:8 No test sees this change: ARITHMETIC_BASE"}
 		checks := jobs["checks"]
 		if checks == nil || len(jobs) != 1 || checks.Conclusion != computetest.FakeGitCiSuccess || !slices.Equal(tmpl12Places(checks, "Gremlins"), want) || len(tmplCiNotes(checks, "failure")) != 0 {
@@ -117,19 +119,37 @@ func TestE2eUserTmpl12Notes(t *testing.T) {
 			t.Fatalf("PIT's survivors held a pull request: %+v", checks)
 		}
 
-		// StrykerJS never fails by its own defaults
-		web := world.addRepository(ctx, "web", map[string]string{"package.json": "{\"name\":\"web\"}\n", "src/cart.ts": "export const total = 1\n"}, nil)
-		raw, err := world.desk.app.Programs().Preview(fmt.Sprintf(`{"template":"mutation","repository":%q}`, web))
-		preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
-		index := slices.IndexFunc(preview.Files, func(change sidecar.ProgramTemplateChange) bool { return change.Path == "stryker.config.json" })
-		if index < 0 {
-			t.Fatalf("StrykerJS gets no settings: %+v", preview.Files)
+		// StrykerJS never fails by its own defaults, and notes nothing itself
+		web := world.addRepository(ctx, "web", map[string]string{"package.json": "{\"name\":\"web\"}\n", "docs/cart.md": "The cart.\n",
+			"src/cart.ts": "export const total = (n: number) => n > 0 // mutant: EqualityOperator Survived\n"}, nil)
+		world.git.ScriptCi(web, "checks", shell)
+		if result = world.install(ctx, "mutation", web); result.Findings != 1 {
+			t.Fatalf("StrykerJS's first run found %+v", result)
+		}
+		world.merge(ctx, web, result.Branch)
+		if files, err = world.git.Files(ctx, web, "main"); err != nil {
+			t.Fatal(err)
 		}
 		var stryker struct {
 			Thresholds struct{ High, Low, Break int }
 		}
-		if err := json.Unmarshal([]byte(preview.Files[index].After), &stryker); err != nil || stryker.Thresholds.Break != 100 {
+		if err := json.Unmarshal([]byte(files["stryker.config.json"]), &stryker); err != nil || stryker.Thresholds.Break != 100 {
 			t.Fatalf("StrykerJS breaks at %+v: %v", stryker.Thresholds, err)
+		}
+		// the survivor above her lines was there before, and no line of a test is code to mutate
+		pull, jobs = world.change(ctx, web, "count", map[string]string{
+			"src/cart.ts": files["src/cart.ts"] + "\nexport function count(n?: number) {\n  return n ?? 1 // mutant: LogicalOperator Survived, BlockStatement Survived\n}\n\n" +
+				"export const twice = (n: number) => n * 2 // mutant: ArithmeticOperator Killed\n",
+			"src/cart.test.ts": "test('counts', () => {}) // mutant: StringLiteral Survived\n"})
+		checks = jobs["checks"]
+		if checks.Conclusion != computetest.FakeGitCiSuccess || !slices.Equal(tmpl12Places(checks, "StrykerJS"), []string{"src/cart.ts:4 No test sees this change: LogicalOperator"}) ||
+			len(tmplCiNotes(checks, "notice")) != 2 || len(tmplCiNotes(checks, "failure")) != 0 || !world.takes(ctx, pull) {
+			t.Fatalf("the shop's pull request shows %+v", checks)
+		}
+		// a change to no code has nothing to mutate
+		pull, jobs = world.change(ctx, web, "words", map[string]string{"docs/cart.md": "The cart, counted.\n"})
+		if checks = jobs["checks"]; checks.Conclusion != computetest.FakeGitCiSuccess || len(checks.Annotations) != 0 || strings.Contains(checks.Log, "Survived") || !world.takes(ctx, pull) {
+			t.Fatalf("a change to the words shows %+v", checks)
 		}
 	})
 }
@@ -380,5 +400,6 @@ func TestE2eUserTmpl12Weekly(t *testing.T) {
 func TestE2eUserTmpl12(t *testing.T) {
 	t.Skip("not run: TestE2eUserTmpl12Notes holds step 1 and both Holds lines, and TestE2eUserTmpl12Weekly what the weekly run does in private for steps 2 to 4 and that a mark suppresses nothing. " +
 		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template and nothing records a full run's score from one week to the next; " +
-		"and the pull requests a finished run's kept result becomes, with each test's mutant and coverage change, step 3's \"Changes checks:\" proposal to ignore a mutant and the Also's rule from a mark")
+		"and the pull requests a finished run's kept result becomes, with each test's mutant and coverage change, step 3's \"Changes checks:\" proposal to ignore a mutant and the Also's rule from a mark. " +
+		"Python's row, a bare `cosmic-ray exec`, has no session to run and leaves no report its reader knows")
 }

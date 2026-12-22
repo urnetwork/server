@@ -10,6 +10,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +25,11 @@ import (
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -41,7 +45,7 @@ func TestE2eUserImp1(t *testing.T) {
 
 // IMP-3: sharing an import shares a reference, which the receiver checks by its digest.
 func TestE2eUserImp3(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4 and Sam's own Get over stand-in rooms; " +
+	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4, Sam's own Get over stand-in rooms and that nothing trusts it; " +
 		"TestE2eUserImp3Share holds step 1's page and Sam's sign-in there, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared; and a link import has no summary, so its share's page shows none")
 }
 
@@ -53,8 +57,8 @@ func TestE2eUserImp4(t *testing.T) {
 
 // IMP-5: an import stops when idle, costs nothing stopped, and wakes on the person's message.
 func TestE2eUserImp5(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp5Wake holds the stop from the page, the wake by Dana's message and step 6's refusal, and TestE2eUserImp5RunWakes step 3, over stand-in rooms. " + userImportProviderMissing +
-		"; and any caller of ProgramImportSession (sidecar/program_import_session.go), whose idle timer and limits' words are steps 1, 4 and 5")
+	t.Skip("not run: over stand-in rooms TestE2eUserImp5Wake holds the stop from the page, the wake by Dana's message and step 6's refusal with Retry, TestE2eUserImp5RunWakes step 3, and TestE2eUserImp5Limits steps 4 and 5 but the offer. " + userImportProviderMissing +
+		"; any caller of ProgramImportSession (sidecar/program_import_session.go), whose idle timer is step 1; step 4's offer to stop the oldest idle import; and step 6's Set up again, which no page has")
 }
 
 // Gets a featured skill from Dana's laptop: nothing is made while her phone is asked or once she declines, one card
@@ -74,6 +78,13 @@ func TestE2eUserImp1Get(t *testing.T) {
 		if output, errorOutput, err := world.desk.run(ctx, "disclosures", "ack", userImportRoomDisclosure); err == nil {
 			t.Fatalf("ur disclosures ack answered with no terminal:\n%s%s", output, errorOutput)
 		}
+
+		// nor does an agent of hers, whose harness has the tool that a network's own agent acknowledges by
+		session, _, _, closeMcp := userCalendarMcp(ctx, t, world.desk.device)
+		if result, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: "disclosure_ack", Arguments: map[string]any{"disclosure": userImportRoomDisclosure}}); err == nil && !result.IsError {
+			t.Fatalf("an agent's disclosure_ack answered %+v", result)
+		}
+		closeMcp()
 
 		// 3: both notices, then the card, which Dana declines
 		nothingMade := func() error {
@@ -306,6 +317,40 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		if ran := world.ran(t, stack.Name, "setup"); ran != 0 {
 			t.Errorf("a featured Get ran its repository's own setup %d times", ran)
 		}
+
+		// left off, the script never runs, and what it would have added is nowhere
+		off := world.getMore(ctx, t, "probe-off", probe.Repo, "--harness", "claude", "--name", "probe-off")
+		world.takeCards(t, userImportAction)
+		if ran := world.ran(t, probe.Name, "setup"); ran != 1 {
+			t.Errorf("with its setup off the pack's script has run %d times, once before", ran)
+		}
+		for _, added := range []string{"probe.log", "hooks/hooks.json"} {
+			if _, err := os.Stat(off.path("work/pack/" + added)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("with its setup off the pack holds %s (%v)", added, err)
+			}
+		}
+		if managed := managedOf(off); !managed.Only || len(managed.Hooks) != 0 {
+			t.Errorf("with its setup off the managed settings hold %+v", managed)
+		}
+
+		// on Codex the trust is the workspace's and the hook's own bytes', and changed it stops the next turn too
+		onCodex := world.getMore(ctx, t, "hook-codex", hook.Repo, "--harness", "codex", "--name", "hook-codex", "--on", "hooks/hooks.json")
+		world.takeCards(t, userImportAction)
+		configPath := onCodex.path("home/.codex/config.toml")
+		config, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := fmt.Sprintf("%x", sha256.Sum256(hook.Files["hooks/hooks.json"].Data))
+		requireUserImportLines(t, string(config), `[projects."/work"]`, `trust_level = "trusted"`, `"hooks/hooks.json" = { trusted_hash = "`+hash+`" }`)
+		onCodex.requireAnswers(ctx, t)
+		if err := os.WriteFile(configPath, []byte(strings.Replace(string(config), hash, strings.Repeat("0", len(hash)), 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		asked = onCodex.model.count()
+		if _, err := onCodex.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: "Go on."}); err == nil || onCodex.model.count() != asked {
+			t.Fatalf("the import took a turn on Codex with another hook trusted: %v", err)
+		}
 	})
 }
 
@@ -394,6 +439,16 @@ func TestE2eUserImp3Export(t *testing.T) {
 		if theirs == nil || theirs.Trusted || theirs.Id == row.Id || sam.installed(t, pack.Name).Reference.Enclave == installed.Enclave {
 			t.Fatalf("Sam's import is listed as %+v", theirs)
 		}
+		// an import stays untrusted: nothing offers its trust, and the act itself is refused
+		if review, err := sam.desk.app.Programs().ReviewTrust(theirs.Id.String()); err == nil {
+			t.Errorf("Sam is offered his import's trust: %s", review)
+		}
+		if err := sam.desk.app.Programs().Trust(theirs.Id.String()); err == nil {
+			t.Error("Sam trusted his import")
+		}
+		if again := userImportListed(t, sam.desk.app, pack.Name); again == nil || again.Trusted {
+			t.Errorf("after a refused trust Sam's import is listed as %+v", again)
+		}
 		world.requirePrivate(t, map[string]string{"the import's source": installed.Fields.Source, "its commit": installed.Fields.Commit, "Dana's message": question})
 	})
 }
@@ -468,7 +523,8 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		// 6: a snapshot that is not the one the record names is not restored, and its machine ends
 		stopped(second)
 		second.stateLock.Lock()
-		second.archive = append(slices.Clone(second.archive), 0)
+		archive := second.archive
+		second.archive = append(slices.Clone(archive), 0)
 		second.stateLock.Unlock()
 		first.stateLock.Lock()
 		first.archive = nil
@@ -484,6 +540,127 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		if third != second && third.current() != nil {
 			t.Error("a harness started from another snapshot")
 		}
+		// the page and the terminal say why, with Retry, however often they are read
+		const says = "The snapshot could not be verified."
+		for range 2 {
+			page := world.installed(t, pack.Name)
+			if page.Phase != "failed" || page.Live == nil || page.Live.SetupStep != "snapshot" || page.Live.Log != says || page.Live.Talk ||
+				len(page.Live.Actions) != 1 || page.Live.Actions[0].Action != "retry" {
+				t.Fatalf("after a refused snapshot the import's page reads %s, %+v", page.Phase, page.Live)
+			}
+		}
+		if shown := world.desk.mustRun(ctx, "import", "show", pack.Name); !strings.Contains(shown, "snapshot: "+says) {
+			t.Errorf("ur import show doesn't say why the start failed:\n%s", shown)
+		}
+		if err := world.press(t, pack.Name, "retry"); err == nil {
+			t.Fatal("Retry started the import from the same wrong snapshot")
+		}
+		world.sponsor.awaitState(ctx, second.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+		if page := world.installed(t, pack.Name); page.Phase != "failed" {
+			t.Errorf("after a second refused start the import's page reads %s, %+v", page.Phase, page.Live)
+		}
+		// with the bytes her Get kept back in their place, Retry starts it
+		for _, room := range world.everyRoom() {
+			if room.at().EnclaveId == second.at().EnclaveId {
+				room.stateLock.Lock()
+				room.archive = archive
+				room.stateLock.Unlock()
+			}
+		}
+		if err := world.press(t, pack.Name, "retry"); err != nil {
+			t.Fatalf("Retry once the snapshot is back: %v", err)
+		}
+		world.takeCards(t)
+		retried := world.newestRoom(t, installed.Reference.Enclave)
+		requireUserImportSkills(t, retried, first.skills(t))
+		retried.requireAnswers(ctx, t)
+		if page := world.installed(t, pack.Name); page.Phase != "ready" || page.Live == nil || !page.Live.Talk || page.Live.Log != "" {
+			t.Errorf("the retried import's page reads %s, %+v", page.Phase, page.Live)
+		}
+	})
+}
+
+// IMP-5's steps 4 and 5: past a limit of Dana's plan a wake says which, and when a day's one ends, and starts nothing.
+// Her import stays stopped, not failed, so the same message starts it once the limit lifts.
+func TestE2eUserImp5Limits(t *testing.T) {
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Name, settings.Timeout = "dana-limits", 9*time.Minute
+	settings.Packs = []string{computetest.FakePackSkills, computetest.FakePackDocs, computetest.FakePackStack}
+	const running, starts = 2, 3
+	if tiers := sidecar.DefaultEnclaveTierLimits(); tiers.Community.EnclaveMaxCount != running || tiers.Community.IncarnationMaxCountPerDay != 10 {
+		t.Fatalf("a release's limits on Community are %+v", tiers.Community)
+	}
+	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
+		// this world's broker offers every network Pro's; Community's enclaves, and fewer starts a day than its ten
+		limits := *broker.Enclave.Tiers.Pro
+		limits.EnclaveMaxCount, limits.IncarnationMaxCountPerDay = running, starts
+		broker.Enclave.Tiers.Pro = &limits
+	}
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		skills, docs, stack := world.pack(t, computetest.FakePackSkills), world.pack(t, computetest.FakePackDocs), world.pack(t, computetest.FakePackStack)
+		stop := func(name string, room *userImportRoom) {
+			t.Helper()
+			if err := world.press(t, name, "stop"); err != nil {
+				t.Fatalf("stop %s: %v", name, err)
+			}
+			world.sponsor.awaitState(ctx, room.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+		}
+		refused := func(room *userImportRoom, reason string) *sidecar.EnclaveLimitError {
+			t.Helper()
+			rooms := len(world.enclaves.rooms.all())
+			err := room.wakeByPerson(ctx)
+			var limit *sidecar.EnclaveLimitError
+			if !errors.As(err, &limit) || limit.Reason != reason {
+				t.Fatalf("a wake past the limit on %s: %v", reason, err)
+			}
+			if made := len(world.enclaves.rooms.all()) - rooms; made != 0 {
+				t.Errorf("a wake past the limit on %s made %d rooms", reason, made)
+			}
+			if page := world.installed(t, skills.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Log != "" {
+				t.Errorf("after a wake past the limit on %s the import's page reads %s, %+v", reason, page.Phase, page.Live)
+			}
+			return limit
+		}
+
+		// 4: two others run, and a third wake is refused until one of them stops
+		// the stand-in rooms share one loopback, where a gateway keeps the port its import's snapshot names only while no
+		// other holds it, so the import that wakes got its port first and the one that stops for it holds it meanwhile
+		first := world.get(ctx, t, skills.Name, skills.Repo, "--harness", "claude")
+		world.getMore(ctx, t, docs.Name, docs.Repo, "--harness", "claude")
+		stop(skills.Name, first)
+		other := world.getMore(ctx, t, stack.Name, stack.Repo, "--harness", "claude")
+		world.takeCards(t, userImportAction, userImportAction, userImportAction)
+		if limit := refused(first, sidecar.EnclaveLimitReasonEnclaves); !limit.RetryTime.IsZero() || limit.Error() != "enclave limit reached, stop another enclave or an idle import first" {
+			t.Errorf("a third enclave's wake was refused with %q until %v", limit, limit.RetryTime)
+		}
+		stop(stack.Name, other)
+		if err := first.wakeByPerson(ctx); err != nil {
+			t.Fatalf("Dana's message once another import stopped: %v", err)
+		}
+		second := world.newestRoom(t, world.installed(t, skills.Name).Reference.Enclave)
+		second.requireAnswers(ctx, t)
+
+		// 5: the day's last start, and the one after it, which names the next day's first moment
+		stop(skills.Name, second)
+		if err := second.wakeByPerson(ctx); err != nil {
+			t.Fatalf("the day's last start: %v", err)
+		}
+		last := world.newestRoom(t, world.installed(t, skills.Name).Reference.Enclave)
+		if incarnation := last.at().Incarnation; incarnation != starts {
+			t.Fatalf("the day's last start is incarnation %d of %d", incarnation, starts)
+		}
+		stop(skills.Name, last)
+		nextDay := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
+		limit := refused(last, sidecar.EnclaveLimitReasonStarts)
+		if late := limit.RetryTime.Sub(nextDay); late < -time.Minute || time.Minute < late ||
+			limit.Error() != "daily start limit reached, retry at "+limit.RetryTime.UTC().Format(time.RFC3339) {
+			t.Errorf("the start past the day's limit was refused with %q, the next day starting %v", limit, nextDay)
+		}
+		// each import has its own starts
+		if err := other.wakeByPerson(ctx); err != nil {
+			t.Fatalf("another import's wake on the same day: %v", err)
+		}
+		world.takeCards(t)
 	})
 }
 
