@@ -913,7 +913,7 @@ func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidec
 			}
 		case sidecar.HarnessPiRoleToolResult:
 			record.answerCounts[message.ToolCallId()]++
-			record.results[message.ToolCallId()] = message.Text()
+			record.results[message.ToolCallId()] = userParWholeMessage(t, node).Text()
 		case sidecar.HarnessPiRoleUser:
 			record.told = append(record.told, message.Text())
 		}
@@ -934,6 +934,20 @@ func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidec
 		}
 	}
 	return record
+}
+
+// A signed node's message, with each long text put back that the record keeps in a part of its own.
+func userParWholeMessage(t testing.TB, node *sidecar.SessionReadNode) *sidecar.HarnessPiMessage {
+	t.Helper()
+	item, err := sidecar.SessionItemRestore(node.Body.GetItem(), node.Body.GetParts(), node.PartBytes)
+	if err != nil {
+		t.Fatalf("put a signed message's parts back: %v", err)
+	}
+	entry := &sidecar.HarnessPiEntry{}
+	if err := json.Unmarshal(item, entry); err != nil || entry.Message() == nil {
+		t.Fatalf("read a signed message with its parts: %v", err)
+	}
+	return entry.Message()
 }
 
 // Each of callIds is one call, with one answer and one receipt.
