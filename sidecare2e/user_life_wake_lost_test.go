@@ -57,6 +57,10 @@ func (self *life7Network) addPhone(ctx context.Context, t testing.TB, world *Wor
 	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(ctx, self.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
 	}
+	// a repo older than the phone: the laptop hands the phone its key once it is let in
+	awaitPassiveVaultT3(t, ctx, name+"'s key for the reports", func(context.Context) (bool, error) {
+		return device.app.Core().GkmRepoKeyHeld(self.repoId), nil
+	})
 	phone := openLife7Phone(ctx, t, world, device, name, platform)
 	phone.lease(ctx, t, self.repoId, "reports")
 	return phone

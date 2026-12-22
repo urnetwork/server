@@ -320,6 +320,7 @@ func (self *userCacheFormsWorld) requirePrivate(closing *caseClose, needles map[
 // which reads what the laptop signs.
 type userCacheFormsDevice struct {
 	*directComputeCaller
+	other   *directComputeCaller
 	harness *sidecar.Harness
 	view    *sdk.SidecarHarness
 	screen  *userTeeEvents
@@ -374,7 +375,7 @@ func newUserCacheFormsDevice(t testing.TB, ctx context.Context, world *userCache
 	}
 	screen := newUserTeeEvents(t)
 	t.Cleanup(view.AddListener(screen).Close)
-	return &userCacheFormsDevice{directComputeCaller: caller, harness: harness, view: view, screen: screen, record: record, witness: witness}
+	return &userCacheFormsDevice{directComputeCaller: caller, other: callers[1], harness: harness, view: view, screen: screen, record: record, witness: witness}
 }
 
 // Requires Dana's other device to rebuild count signed calls of the laptop's (requireUserCacheRecord).

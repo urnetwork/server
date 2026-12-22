@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -20,8 +19,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -593,79 +590,14 @@ func TestE2eUserHstr2(t *testing.T) {
 }
 
 // A strength's former names, which no shipped text uses for one any more. TestHarnessStrengthHasNoFormerName of
-// sidecar/check reads every text the release holds; the case reads what its own screens and requests say.
+// sidecar/check reads every text the release holds, and localizations' gen/harness-strength.test.mjs every string of the
+// apps; the case reads what its own screens and requests say.
 var userHstrFormerNames = regexp.MustCompile(`(?i)\b(guided|lean)\b`)
 
 func checkUserHstrWords(t testing.TB, where, text string) {
 	t.Helper()
 	for _, place := range userHstrFormerNames.FindAllStringIndex(text, -1) {
 		t.Errorf("%s says %q: ...%s...", where, text[place[0]:place[1]], text[max(0, place[0]-80):min(len(text), place[1]+80)])
-	}
-}
-
-// The keys of the apps' strings that name a strength, by its English words, and the ones that explain the two.
-var userHstrKeys = map[string][]string{
-	"Strong harness": {"bot_harness_strong", "picker_strong"},
-	"Weak harness":   {"bot_harness_weak", "picker_weak"},
-	userHstrLine:     {"bot_harness_strength_explanation", "picker_harness_note"},
-}
-
-// See INTEGRATION.md, HSTR-2's Holds. The apps say each strength, and the line that explains the two, in one way on
-// every screen of each locale. Their strings are the localizations checkout beside the site's, UR_SITE1_FRONTEND_ROOT,
-// as TEE-14 reads them.
-func TestE2eUserHstr2Strings(t *testing.T) {
-	reportUserCase(t, "HSTR-2", "hosted")
-	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
-	if frontend == "" {
-		t.Skip("the apps' strings need UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it: not read")
-	}
-	folder := filepath.Join(filepath.Dir(frontend), "localizations", "keys")
-	files, err := os.ReadDir(folder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	said := map[string]map[string]string{}
-	for _, file := range files {
-		id, ok := strings.CutSuffix(file.Name(), ".yaml")
-		if !ok {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(folder, file.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		key := struct {
-			Source        string
-			Localizations map[string]any
-		}{}
-		if err := yaml.Unmarshal(raw, &key); err != nil {
-			t.Fatalf("%s: %v", file.Name(), err)
-		}
-		if !strings.Contains(key.Source, "policy") && !strings.Contains(key.Source, "DMARC") {
-			checkUserHstrWords(t, id, key.Source)
-		}
-		said[id] = map[string]string{}
-		for locale, text := range key.Localizations {
-			if words, ok := text.(string); ok {
-				said[id][locale] = words
-			}
-		}
-	}
-	for english, ids := range userHstrKeys {
-		first := said[ids[0]]
-		if first["en"] != english || len(first) != 30 {
-			t.Errorf("%s reads %q in English and has %d locales, want %q in 30", ids[0], first["en"], len(first), english)
-		}
-		for _, id := range ids[1:] {
-			for _, locale := range slices.Sorted(maps.Keys(first)) {
-				if said[id][locale] != first[locale] {
-					t.Errorf("in %s, %s says %q and %s %q", locale, ids[0], first[locale], id, said[id][locale])
-				}
-			}
-			if len(said[id]) != len(first) {
-				t.Errorf("%s has %d locales and %s %d", id, len(said[id]), ids[0], len(first))
-			}
-		}
 	}
 }
 

@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server/sidecart3"
@@ -1523,12 +1524,12 @@ func TestE2eUserOpen8(t *testing.T) {
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
 		other := stack.agent(ctx, t, open8Other, sidecar.HarnessToolEvsRead)
-		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{sidecar.HarnessToolEvsRead}})
+		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{"tools_load", sidecar.HarnessToolEvsRead}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		stack.readNotes(ctx, t, notes, strong, "Read the notes before the build.", "Three desks")
-		stack.readNotes(ctx, t, notes, weak, "Read the notes before the plan.", "Three desks")
+		stack.loadsAndReadsNotes(ctx, t, notes, weak, "Read the notes before the plan.", "Three desks")
 		if told := stack.nextTold(ctx, t, other, "Say when the mail is quiet."); len(told) != 0 {
 			t.Errorf("the mail agent heard of a save before any: %q", told)
 		}
@@ -1941,4 +1942,222 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Paint comes last.", "Ask Dana about Tuesday."})
 		qualification.report(t)
 	})
+}
+
+const (
+	open10Text    = "# Budget\nThree desks for the new studio.\n# Rooms\nTwo rooms on the north side.\n"
+	open10LogPath = "notes/measures.txt"
+	open10LogLine = "The north room was measured once more, wall by wall.\n"
+	open10Agent   = "build-helper"
+	open10Console = "dana-open-10"
+
+	// Where a chaos run of OPEN-10 loses EVS.
+	open10BeforeShare   = "before the phone shares the notes"
+	open10BeforeExport  = "before the laptop's app exports them"
+	open10BeforeConsole = "before the console exports them"
+)
+
+// OPEN-10: Dana shares her notes from the phone, exports them from the laptop's app and from the console, and exports a
+// file too large to edit the same way. Her vault holds each act with where the file went, and never its text.
+func TestE2eUserOpen10(t *testing.T) {
+	qualification := userParQualificationFor(t, "OPEN-10", []string{"default"}, open10BeforeShare, open10BeforeExport, open10BeforeConsole)
+	withUserParStack(t, "dana-open-10", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack)
+		version := notes.write(ctx, t, open6Path, open10Text)
+		phoneCore := stack.phone.app.Core()
+		notes.awaitReader(ctx, t, "phone", phoneCore)
+		address := notes.address(open6Path)
+		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}}
+		lines := &open10Lines{lines: map[string][]string{}}
+		// nothing the phone keeps for itself holds the file in the clear, a copy for the sheet included
+		stack.privacy.AddDirectory(sidecartest.PrivacyClassStore, stack.phone.settings.StateDir)
+
+		// 1: on the phone she shares the file from a session of the phone's own
+		if err := stack.phoneRecord.PrepareDirectWrites(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := phoneCore.SetInferLocalEngine(stack.model); err != nil {
+			t.Fatal(err)
+		}
+		phoneHarness, err := phoneCore.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer phoneHarness.Subscribe(lines.take)()
+		opened, err := userBot4PhoneView(t, stack.phone.app).NewAgent(string(userProgramJson(t, map[string]string{"name": "dana-notes", "model": computetest.ScriptedModelDefaultName})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := userBot4Agent(t, phoneHarness, opened)
+		stack.model.onText("Which notes are for the studio?", userParText("Your notes 123."))
+		userBot4Prompt(ctx, t, session, "Which notes are for the studio?")
+		sheet := &open10Picker{}
+		screen := openOpen6Screen(t, "phone", stack.phone, sheet)
+		screen.agent = opened
+		if view := screen.open(ctx, t, address, ""); view.Text != open10Text || !view.CanExport {
+			t.Fatalf("the phone opened %+v", view)
+		}
+		qualification.at(t, stack.world, open10BeforeShare)
+		// a sheet she closes sends nothing, so the vault's first entry is the next one's
+		screen.view.Export(true)
+		screen.await(ctx, t, "the end of the closed sheet", func(view *open6View) bool { return !view.Busy })
+		sheet.pick("share", "Mail", "")
+		screen.view.Export(true)
+		screen.settle(ctx, t, "Share")
+		sheet.check(t, "123.md", open10Text, "share", "share")
+		run := session.Run().Id()
+		record.next(ctx, t, "the phone's Share", &open10Copy{run: &run, destination: open10ToSheet, target: "Mail", path: open6Path, version: version, text: open10Text})
+		lines.await(ctx, t, session, "Shared notes/123.md")
+		screen.leave(ctx, t)
+		session.Close()
+
+		// 2: on the laptop's app she saves a copy to a folder she picks
+		defer stack.harness.Subscribe(lines.take)()
+		agent := stack.agent(ctx, t, open10Agent, sidecar.HarnessToolEvsRead)
+		laptop := &open6Files{device: "laptop", app: stack.desk}
+		studio := filepath.Join(t.TempDir(), "Studio")
+		if err := os.Mkdir(studio, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		panel := &open10Picker{}
+		panel.pick("folder", "Studio", studio)
+		stack.desk.SetFileHost(panel)
+		editor := laptop.open(t, sidecar.FileOpenArgs{Path: address, AgentId: agent.Id().String()})
+		if editor.State != sidecar.HarnessFileOpened || editor.Text != open10Text {
+			t.Fatalf("the laptop opened %+v", editor)
+		}
+		qualification.at(t, stack.world, open10BeforeExport)
+		if picked := laptop.export(t, editor.SessionId, "export"); picked.Kind != "folder" || picked.Target != "Studio" {
+			t.Errorf("Export answered %+v", picked)
+		}
+		panel.check(t, "123.md", open10Text, "export")
+		open10Want(t, "after Export", filepath.Join(studio, "123.md"), open10Text)
+		run = agent.Run().Id()
+		record.next(ctx, t, "the app's Export", &open10Copy{run: &run, destination: open10ToFolder, target: "Studio", path: open6Path, version: version, text: open10Text})
+		lines.await(ctx, t, agent, "Exported notes/123.md")
+		laptop.leave(t, editor.SessionId)
+
+		// an agent asked to do the same has no such act
+		const send = "Send my notes to Mail yourself."
+		refused := ""
+		stack.model.onText(send, userParCalls("", &computetest.ScriptedToolCall{Id: "send-notes", Name: "files_export", Arguments: `{"action":"share"}`}))
+		stack.model.onResult("send-notes", func(result string) *computetest.ScriptedTurn {
+			refused = result
+			return userParText("Only you can share a file.")
+		})
+		stack.prompt(ctx, t, agent, send)
+		userProgramIdle(ctx, t, agent)
+		if !strings.Contains(refused, "files_export not found") {
+			t.Errorf("the agent's own export answered %q", refused)
+		}
+		for _, tool := range stack.model.requestsOf(agent.Id().String())[0].Tools {
+			if strings.Contains(tool.Name, "export") || strings.Contains(tool.Name, "share") || strings.HasPrefix(tool.Name, "files") {
+				t.Errorf("the agent was offered %s", tool.Name)
+			}
+		}
+
+		// 4: the console asks where to, offers the folder it stands in, and asks before it writes over a file
+		qualification.at(t, stack.world, open10BeforeConsole)
+		console := stack.openConsole(ctx, t, open10Console)
+		consoleAgent := stack.consoleAgent(ctx, t, open10Console)
+		run = consoleAgent.Run().Id()
+		home, err := filepath.EvalSymlinks(stack.terminal.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offered := filepath.Join(home, "123.md")
+		// Ctrl-E, up to its question
+		ask := func() {
+			t.Helper()
+			console.press(t, open6Export)
+			frame := console.awaitPainted(ctx, t, "the question where to export", open6Holds(open10ExportsWarn+"\r\nExport to ["))
+			if strings.Contains(frame, "Share") {
+				t.Errorf("the console offers Share:\n%q", frame)
+			}
+		}
+		back := func() {
+			t.Helper()
+			console.awaitPainted(ctx, t, "the editor after Export", func(frame string) bool {
+				return strings.Contains(frame, open6Hint) && !strings.Contains(frame, "Export to [")
+			})
+		}
+		exported := func(what, path, folder, text string, version uint64) {
+			t.Helper()
+			record.next(ctx, t, what, &open10Copy{run: &run, destination: open10ToFolder, target: folder, path: path, version: version, text: text})
+		}
+		if frame := console.editor(ctx, t, open6Path, open6Rows(1, "# Budget", "Three desks for the new studio.")); strings.Contains(frame, "Share") {
+			t.Errorf("the console's editor offers Share:\n%q", frame)
+		}
+		ask()
+		console.awaitPainted(ctx, t, "the folder and name it offers", open6Holds("Export to ["+offered+"] "))
+		console.press(t, userPar12Enter)
+		exported("the console's Export", open6Path, filepath.Base(home), open10Text, version)
+		open10Want(t, "after Ctrl-E", offered, open10Text)
+		back()
+		const own = "Dana's own copy.\n"
+		if err := os.WriteFile(offered, []byte(own), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		replace := open6Holds("Replace " + offered + "? [y/N] ")
+		ask()
+		console.press(t, userPar12Enter)
+		console.awaitPainted(ctx, t, "the question before it replaces", replace)
+		console.press(t, userPar12Enter)
+		back()
+		open10Want(t, "after a declined Replace", offered, own)
+		ask()
+		console.press(t, userPar12Enter)
+		console.awaitPainted(ctx, t, "the question again", replace)
+		console.press(t, "y"+userPar12Enter)
+		exported("the console's Export over a file", open6Path, filepath.Base(home), open10Text, version)
+		open10Want(t, "after an agreed Replace", offered, open10Text)
+		back()
+		ask()
+		console.press(t, filepath.Join(studio, "typed.md")+userPar12Enter)
+		exported("the console's Export to a typed path", open6Path, "Studio", open10Text, version)
+		open10Want(t, "after a typed path", filepath.Join(studio, "typed.md"), open10Text)
+		back()
+		console.press(t, userPar12Escape)
+		console.awaitPrompt(ctx, t, "")
+		lines.await(ctx, t, consoleAgent, "Exported notes/123.md")
+
+		// also: 10 MiB, which the editor only shows
+		const readOnly = "Read only: past 4 MiB"
+		log := strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1)
+		logVersion := notes.write(ctx, t, open10LogPath, log)
+		editor = laptop.open(t, sidecar.FileOpenArgs{Path: notes.address(open10LogPath)})
+		if editor.State != sidecar.HarnessFileOpened || editor.ReadOnly != readOnly || editor.Text != log {
+			t.Fatalf("the laptop opened the large file as %s, %q, with %d bytes", editor.State, editor.ReadOnly, len(editor.Text))
+		}
+		laptop.export(t, editor.SessionId, "export")
+		panel.check(t, "measures.txt", log, "export")
+		open10Want(t, "after Export", filepath.Join(studio, "measures.txt"), log)
+		record.next(ctx, t, "the app's Export of a large file", &open10Copy{destination: open10ToFolder, target: "Studio", path: open10LogPath, version: logVersion, text: log})
+		laptop.leave(t, editor.SessionId)
+		console.card(ctx, t, open10LogPath, readOnly)
+		console.press(t, userPar12Enter)
+		console.awaitPainted(ctx, t, "the large file", open6Holds(readOnly, "1 "+strings.TrimSpace(open10LogLine), open6Hint))
+		ask()
+		console.press(t, filepath.Join(studio, "typed.txt")+userPar12Enter)
+		exported("the console's Export of a large file", open10LogPath, "Studio", log, logVersion)
+		open10Want(t, "after Ctrl-E on the large file", filepath.Join(studio, "typed.txt"), log)
+		back()
+		console.press(t, userPar12Escape)
+		console.awaitPrompt(ctx, t, "")
+		console.leave(ctx, t)
+
+		notes.want(ctx, t, "at the end", open6Path, version, open10Text)
+		laptop.awaitWork(ctx, t, stack, 0)
+		stack.closeAgents()
+		private := []string{"Three desks for the new studio.", "Two rooms on the north side.", strings.TrimSpace(open10LogLine)}
+		record.end(ctx, t, private...)
+		checkUserParPrivacy(t, stack.privacy, private)
+		qualification.report(t)
+	})
+}
+
+// OPEN-10, step 3: on ur.io the browser's own sheet opens, or the file downloads.
+func TestE2eUserOpen10Site(t *testing.T) {
+	t.Skip("ur.io has no file editor to share or export from: sdk/js/sidecarworker answers read_view and no files operation, " +
+		"the sdk's Files is built without js, and no page of ur.io calls navigator.share or offers a file as a download")
 }

@@ -405,6 +405,7 @@ func TestE2eUserEnc1BadProviders(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
 	settings := newUserEncSettings("dana-enc1-bad")
 	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 8*time.Minute
+	settings.EnrollsNone = true
 	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
 		broker.Enclave.AttestingTimeout = 20 * time.Second
 	}
