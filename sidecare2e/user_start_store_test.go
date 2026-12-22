@@ -168,7 +168,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			t.Fatalf("write the laptop's note: %v %+v %+v", err, refusal, wrote)
 		}
 		if run.Chaos {
-			run.AddFaults(loseUserStart2Store(ctx, t, world, repoId))
+			run.AddFaults(loseUserStart2Store(ctx, t, world, repoId, userStart2NewPath))
 		}
 		file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, userStart2NewPath, 0)
 		if string(file.Data) != note || file.Version != firstVersion || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
@@ -390,20 +390,20 @@ func callUserStart2Mcp(ctx context.Context, capture *sidecartest.PrivacyCapture,
 }
 
 // The NAS goes away while the phone reads and comes back with everything it held.
-func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id) int {
+func loseUserStart2Store(ctx context.Context, t testing.TB, world *userVariantWorld, repoId *sdk.Id, path string) int {
 	t.Helper()
 	world.Nas.Stop()
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var received bytes.Buffer
-	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received); err == nil {
+	if file, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(readCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received); err == nil {
 		t.Fatalf("the phone read version %d from a NAS that is off", file.Version)
 	}
 	world.Nas.Start(ctx, t)
 	world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	userRecoveryWait(ctx, t, "the store after the NAS came back", func() (bool, error) {
 		received.Reset()
-		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userStart2NewPath, Fresh: true}, &received)
+		_, err := world.Phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &received)
 		return err == nil, nil
 	})
 	return 1
