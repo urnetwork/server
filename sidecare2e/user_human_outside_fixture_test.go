@@ -59,28 +59,34 @@ func readUserHumanStock(t testing.TB, name string) *userHumanStock {
 // before and EVS's own answer after.
 func (self *userHumanStock) outage(ctx context.Context, t testing.TB, dana *userHumanWorld, act func()) {
 	t.Helper()
+	self.outageOf(ctx, t, dana.world, dana.phone.app.Core(), dana.vaultId, act)
+}
+
+// Runs act, under chaos with world's EVS out for all of it: device, which reads its member's vault, sees it go and
+// come back.
+func (self *userHumanStock) outageOf(ctx context.Context, t testing.TB, world *World, device *sidecar.Sidecar, vaultId sidecar.Id, act func()) {
+	t.Helper()
 	if self == nil || !self.chaos {
 		act()
 		return
 	}
 	read := func() error {
-		_, err := dana.phone.app.Core().EvsClient().Repo(dana.vaultId).ReadHead(ctx,
-			&sidecar.EvsReadArgs{Path: "human/no-such-file", Fresh: true}, io.Discard)
+		_, err := device.EvsClient().Repo(vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "human/no-such-file", Fresh: true}, io.Discard)
 		return err
 	}
-	if err := dana.world.Stop(WorldBlockEvs); err != nil {
+	if err := world.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
 	away := read()
 	if refusal, ok := sidecar.EvsErrorOf(away); !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-		t.Fatalf("the phone's read from a stopped EVS: %v", away)
+		t.Fatalf("the device's read from a stopped EVS: %v", away)
 	}
 	act()
-	if err := dana.world.Start(WorldBlockEvs); err != nil {
+	if err := world.Start(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
 	if back := read(); !errors.Is(back, sidecar.ErrEvsPathAbsent) {
-		t.Fatalf("the phone's read of a file its vault does not hold, from the EVS that came back: %v", back)
+		t.Fatalf("the device's read of a file its vault does not hold, from the EVS that came back: %v", back)
 	}
 	self.faults += 1
 }

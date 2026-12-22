@@ -756,3 +756,94 @@ func TestMailStatusAndTheGateNameOneStrictSet(t *testing.T) {
 		})
 	})
 }
+
+// A strict-mode MX host at the customer's own domain routes to the network's receivers from its mapping on, by its full
+// name: an active direct MX, which moves the network's own mx alone, leaves it, a suspended zone takes it, and a host no
+// longer mapped is written again by nothing.
+func TestMailRouteOfAStrictCustomMxHost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		label := strings.TrimSuffix(world.apex, "."+world.root)
+		if _, err := EnableMail(ctx, world.networkId, world.root); err != nil {
+			t.Fatal(err)
+		}
+		receiver := server.NewId()
+		spkiSha256 := sha256.Sum256([]byte("a receiver's key"))
+		server.Tx(ctx, func(tx server.PgTx) {
+			if _, err := UpsertMailHostKeyInTx(ctx, tx, &MailHostKey{
+				NetworkId: world.networkId, Host: "mx", ReceiverSidecarId: receiver, SpkiSha256: spkiSha256[:],
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		host := "mx1." + world.domain
+		if testMailRoute(t, ctx, host) != nil {
+			t.Fatal("an unmapped host routes")
+		}
+		if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: "mx." + world.apex}); err != nil {
+			t.Fatal(err)
+		}
+		check := func(name string) {
+			t.Helper()
+			route := testMailRoute(t, ctx, MailRouteName(world.root, host))
+			if route == nil || route.NetworkId != world.networkId || route.Label != label || route.Host != "mx" ||
+				route.Flags != MailRouteFlagCustomHost || !slices.Equal(route.ReceiverSidecarIds, []server.Id{receiver}) {
+				t.Fatalf("%s: route %+v", name, route)
+			}
+		}
+		check("mapped")
+
+		project := func() {
+			t.Helper()
+			if _, err := ProjectMailRoutes(ctx, world.networkId, world.root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, suspended := range []struct {
+			host    string
+			suspend func() error
+		}{
+			{host: "", suspend: func() error { return SuspendZone(ctx, world.networkId, "review", nil) }},
+			{host: "mx", suspend: func() error { return SuspendHost(ctx, world.networkId, "mx") }},
+		} {
+			if err := suspended.suspend(); err != nil {
+				t.Fatal(err)
+			}
+			project()
+			if testMailRoute(t, ctx, host) != nil {
+				t.Fatalf("with %q suspended the host still routes", suspended.host)
+			}
+			if err := Restore(ctx, world.networkId, suspended.host); err != nil {
+				t.Fatal(err)
+			}
+			project()
+			check("restored")
+		}
+
+		address := netip.MustParseAddr("192.0.2.25")
+		server.Tx(ctx, func(tx server.PgTx) {
+			if err := PutMailDirectMxInTx(ctx, tx, world.networkId, receiver, address); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetMailDirectMxProbeInTx(ctx, tx, world.networkId, receiver, address, true); err != nil {
+				t.Fatal(err)
+			}
+		})
+		projection, err := ProjectMailRoutes(ctx, world.networkId, world.root)
+		if err != nil || !slices.Equal(projection.Routed, []string{host}) || testMailRoute(t, ctx, label) != nil {
+			t.Fatalf("beside a direct MX: %+v %v", projection, err)
+		}
+		check("beside a direct MX")
+
+		if _, err := RemoveDnsCustomHost(ctx, &DnsCustomHostRequest{
+			Root: world.root, NetworkId: world.networkId, Remove: &sidecar.DnsCustomHostRemoveRequest{Host: host}, ActorKind: AdminEventActorSystem,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		projection, err = ProjectMailRoutes(ctx, world.networkId, world.root)
+		if err != nil || slices.Contains(projection.Routed, host) {
+			t.Fatalf("unmapped: %+v %v", projection, err)
+		}
+	})
+}

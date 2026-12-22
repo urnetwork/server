@@ -11,9 +11,13 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -24,8 +28,10 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/monitor"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -55,8 +61,10 @@ func defaultMaildnsPrivateSettings() *maildnsPrivateSettings {
 // Sam's network: his laptop, which receives, sends and watches the zone, and his phone.
 type maildnsPrivate struct {
 	*maildnsManaged
-	settings   *maildnsPrivateSettings
-	network    *WorldNetwork
+	settings *maildnsPrivateSettings
+	// its id and name alone
+	network *WorldNetwork
+	// its name alone on store, where the laptop is an app and no device of the world's
 	laptop     *sidecart3.T3Device
 	laptopMail *sidecar.MailClient
 	phone      *maildnsManagedPerson
@@ -75,7 +83,12 @@ type maildnsPrivate struct {
 // Nothing that checks, repairs, signals or fixes mail records reads mail, and no burner's name leaves for a third party.
 func TestE2eUserMaildns18(t *testing.T) {
 	requireUserSdkFixture(t)
-	run := newSafeQualification(t, "MAILDNS-18", "hosted", 1)
+	variant := os.Getenv("SIDECAR_E2E_VARIANT")
+	if variant != userVariantStore {
+		// a run that names another is refused by its qualification
+		variant = userVariantHosted
+	}
+	run := newSafeQualification(t, "MAILDNS-18", variant, 1)
 	t.Cleanup(func() { run.report(t) })
 	closing := newCaseClose(t, "MAILDNS-18", nil)
 	closing.leaveOut("the case counts each message, apply and record where it reads them", sidecartest.CaseCheckOnce)
@@ -84,19 +97,17 @@ func TestE2eUserMaildns18(t *testing.T) {
 	closing.leaveOut("the case holds the phone's mail records to the states it names", sidecartest.CaseCheckScreen)
 	settings := defaultMaildnsPrivateSettings()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t, closing.join, settings.configureWorld, func(settings *WorldSettings) {
-			settings.Blocks = append(settings.Blocks, WorldBlockSmtpedge)
-		})
-		defer world.Close()
-		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), settings.CaseTimeout)
-		defer cancel()
 		sam := &maildnsPrivate{
-			maildnsManaged: &maildnsManaged{settings: settings.maildnsManagedSettings, run: run, world: world, domainOwners: map[string]string{}},
-			settings:       settings, closing: closing, capture: closing.currentCapture(),
+			maildnsManaged: &maildnsManaged{settings: settings.maildnsManagedSettings, run: run, domainOwners: map[string]string{}},
+			settings:       settings, closing: closing,
+		}
+		var ctx context.Context
+		if variant == userVariantStore {
+			ctx = sam.openStore(t)
+		} else {
+			ctx = sam.openHosted(t)
 		}
 		defer sam.maildnsManaged.close(t)
-		sam.open(ctx, t)
 		sam.openDomain(ctx, t)
 
 		// 1. A day of mail and replies, with every check and signal.
@@ -116,8 +127,100 @@ func TestE2eUserMaildns18(t *testing.T) {
 	})
 }
 
-// Sam's laptop with mail on, receiving, sending and watching its zone, and his phone beside it.
-func (self *maildnsPrivate) open(ctx context.Context, t testing.TB) {
+// Adds what mail needs beside the managed cases' world.
+func (self *maildnsPrivateSettings) configureMailWorld(settings *WorldSettings) {
+	self.configureWorld(settings)
+	settings.Blocks = append(settings.Blocks, WorldBlockSmtpedge)
+}
+
+// The laptop's own settings: a stand-in for its prover's hardware, and an outbox read each second.
+func (self *maildnsPrivateSettings) configureLaptop(device *sidecar.SidecarSettings) {
+	prover := self.Mail.Prover
+	proverSettings := sidecartest.SmtpSendWorldProver(prover.DataProofByteCount)
+	proverSettings.Measure = &sidecar.SmtpProverMeasure{
+		DataProofBytes: prover.DataProofByteCount, DataBytesPerSecond: prover.DataBytesPerSecond,
+		MeasureTime: time.Now(), UnitTime: prover.UnitTime, HeadByteCount: prover.HeadByteCount,
+		HeaderRecordByteCount: prover.HeaderRecordByteCount, EnvelopeGroupCount: prover.EnvelopeGroupCount,
+	}
+	device.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(proverSettings)
+	device.Connect.SmtpSender.OutboxPollInterval = time.Second
+}
+
+// Stands the DNS hosts around the world, before any device asks for a name.
+func (self *maildnsPrivate) openWorld(t testing.TB, world *World) {
+	t.Helper()
+	self.world, self.capture = world, self.closing.currentCapture()
+	var err error
+	if self.hosts, err = world.StartDnsHosts(nil); err != nil {
+		t.Fatal(err)
+	}
+	// This resolver serves the zone watch too, which passes far more often here than once in six hours.
+	self.hosts.Internet().Resolver(worldDnsPublicResolver).Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) {
+		settings.KeepNothing = true
+	})
+}
+
+// The zone watch of the laptop, over the two public resolvers.
+func (self *maildnsPrivate) watchSettings() *sidecar.DnsWatchComponentSettings {
+	settings := sidecar.DefaultDnsWatchComponentSettings()
+	settings.Watch.Interval, settings.Watch.Jitter = self.settings.WatchPassInterval, 0
+	settings.Doh.ForwarderFactory = func() (*sidecar.DnsWatchForwarders, error) {
+		internet := self.hosts.Internet()
+		return &sidecar.DnsWatchForwarders{Forwarders: []sidecar.DnsWatchForwarder{
+			internet.Resolver(worldDnsDeviceResolver).Forwarder(maildnsPrivateWatch), internet.Resolver(worldDnsPublicResolver).Forwarder(maildnsPrivateWatch),
+		}}, nil
+	}
+	return settings
+}
+
+// Sam's network with its store at URnetwork: the laptop, a device of the world's, founds it.
+func (self *maildnsPrivate) openHosted(t testing.TB) context.Context {
+	t.Helper()
+	world, space := newUserSdkWorld(t, self.closing.join, self.settings.configureMailWorld)
+	userVariantCleanup(t, world.Close)
+	userVariantCleanup(t, space.Close)
+	ctx, cancel := world.StepContext(t.Context(), self.settings.CaseTimeout)
+	userVariantCleanup(t, cancel)
+	self.openWorld(t, world)
+	var err error
+	self.network, err = world.AddNetwork(ctx, "sam", 1, func(_ string, device *sidecar.SidecarSettings) { self.settings.configureLaptop(device) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.networkId, self.laptop = self.network.NetworkId, self.network.Owner()
+	if _, err := world.SaveAclPolicy(ctx, self.network, self.laptop, worldAclPolicy(self.settings.Mail.AclGrants...)); err != nil {
+		t.Fatal(err)
+	}
+	root, signIn, err := model.MintNetworkSignIn(ctx, self.network.OwnerUserId, self.networkId, "password", false)
+	if err != nil || signIn == nil || root == "" {
+		t.Fatalf("Sam did not sign in: %v", err)
+	}
+	self.root = "Bearer " + root
+	core := self.laptop.Sidecar()
+	if _, err := core.AddComponent(core.NewDnsWatchComponent(self.watchSettings())); err != nil {
+		t.Fatal(err)
+	}
+	self.openLaptop(ctx, t, core, func(settings *sidecar.MailSettings) (*sidecar.MailClient, error) {
+		// before StartMail, which keeps the settings the first call gave
+		if _, err := core.MailWith(settings); err != nil {
+			return nil, err
+		}
+		client, err := world.StartMail(ctx, self.laptop, true, self.settings.Mail.Mail)
+		if err != nil {
+			return nil, err
+		}
+		return client, world.AwaitSockets(ctx, self.laptop, nil)
+	})
+	self.phone = self.openPerson(ctx, t, "sam", self.root, self.laptop)
+	// closed with the rest of the world's people
+	self.ana = self.phone
+	self.openOutside(ctx, t)
+	return ctx
+}
+
+// Turns mail on at the laptop, whose core start gives it on the settings it is called with, and waits until it
+// receives and sends. Sam says yes there to his address and to each reply.
+func (self *maildnsPrivate) openLaptop(ctx context.Context, t testing.TB, core *sidecar.Sidecar, start func(settings *sidecar.MailSettings) (*sidecar.MailClient, error)) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -126,72 +229,28 @@ func (self *maildnsPrivate) open(ctx context.Context, t testing.TB) {
 		}
 	}
 	world, mail := self.world, self.settings.Mail
-	var err error
-	self.hosts, err = world.StartDnsHosts(nil)
-	check(err)
-	internet := self.hosts.Internet()
-	// This resolver serves the zone watch too, which passes far more often here than once in six hours.
-	internet.Resolver(worldDnsPublicResolver).Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) { settings.KeepNothing = true })
-	self.network, err = world.AddNetwork(ctx, "sam", 1, func(_ string, device *sidecar.SidecarSettings) {
-		proverSettings := sidecartest.SmtpSendWorldProver(mail.Prover.DataProofByteCount)
-		proverSettings.Measure = &sidecar.SmtpProverMeasure{
-			DataProofBytes: mail.Prover.DataProofByteCount, DataBytesPerSecond: mail.Prover.DataBytesPerSecond,
-			MeasureTime: time.Now(), UnitTime: mail.Prover.UnitTime, HeadByteCount: mail.Prover.HeadByteCount,
-			HeaderRecordByteCount: mail.Prover.HeaderRecordByteCount, EnvelopeGroupCount: mail.Prover.EnvelopeGroupCount,
-		}
-		device.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(proverSettings)
-		device.Connect.SmtpSender.OutboxPollInterval = time.Second
-	})
-	check(err)
-	self.networkId, self.laptop = self.network.NetworkId, self.network.Owner()
 	check(worldAgeNetwork(ctx, self.networkId, mail.SenderNetworkAge))
 	check(world.VerifyNetwork(ctx, self.network, false, nil))
-	_, err = world.SaveAclPolicy(ctx, self.network, self.laptop, worldAclPolicy(mail.AclGrants...))
-	check(err)
-	// Sam says yes on the laptop to his address and to each reply.
-	_, err = world.InstallDeviceGate(ctx, self.laptop, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
-	check(err)
-	root, signIn, err := model.MintNetworkSignIn(ctx, self.network.OwnerUserId, self.networkId, "password", false)
-	check(err)
-	if signIn == nil || root == "" {
-		t.Fatal("Sam did not sign in")
-	}
-	self.root = "Bearer " + root
-
-	core := self.laptop.Sidecar()
-	watch := sidecar.DefaultDnsWatchComponentSettings()
-	watch.Watch.Interval, watch.Watch.Jitter = self.settings.WatchPassInterval, 0
-	watch.Doh.ForwarderFactory = func() (*sidecar.DnsWatchForwarders, error) {
-		return &sidecar.DnsWatchForwarders{Forwarders: []sidecar.DnsWatchForwarder{
-			internet.Resolver(worldDnsDeviceResolver).Forwarder(maildnsPrivateWatch), internet.Resolver(worldDnsPublicResolver).Forwarder(maildnsPrivateWatch),
-		}}, nil
-	}
-	remove := core.AddEventCallback(func(event sidecar.SidecarEvent) {
+	self.approve(ctx, t, core, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
+	userVariantCleanup(t, core.AddEventCallback(func(event sidecar.SidecarEvent) {
 		if event.Kind == sidecar.SidecarEventDnsAlarm {
 			self.alarmCount.Add(1)
 		}
-	})
-	t.Cleanup(remove)
-	_, err = core.AddComponent(core.NewDnsWatchComponent(watch))
-	check(err)
+	}))
 
-	mailSettings, err := world.deviceMailSettings(maildnsPrivateLaptop, true, mail.Mail)
+	settings, err := world.deviceMailSettings(maildnsPrivateLaptop, true, mail.Mail)
 	check(err)
 	anchors, err := world.dnssec.Anchors()
 	check(err)
 	party := world.dnssec.As(maildnsPrivateLaptop)
-	mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
+	settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: party, Anchors: anchors, DialAuthority: party.DialAuthority}, nil
 	}
-	// before StartMail, which keeps the settings the first call gave
-	_, err = core.MailWith(mailSettings)
-	check(err)
-	self.laptopMail, err = world.StartMail(ctx, self.laptop, true, mail.Mail)
+	self.laptopMail, err = start(settings)
 	check(err)
 	_, err = world.EnableMail(ctx, self.laptop, self.laptopMail, mail.Mail)
 	check(err)
 	check(worldAgeMailEnable(ctx, self.networkId, mail.SenderMailAge))
-	check(world.AwaitSockets(ctx, self.laptop, nil))
 	alias, err := self.laptopMail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "sam"})
 	check(err)
 	if alias == nil || !alias.Known {
@@ -201,14 +260,53 @@ func (self *maildnsPrivate) open(ctx context.Context, t testing.TB) {
 	_, err = world.AwaitMailReceiver(ctx, self.laptop, self.laptopMail, mail.Mail)
 	check(err)
 	awaitBurnerSender(ctx, t, self.laptopMail, mail.Mail)
-	self.spkiSha256, err = worldTlsKeySpkiSha256(self.laptop)
+	key, err := core.TlsDeviceKey()
 	check(err)
-	self.zone, err = worldDeviceZone(ctx, self.laptop)
+	spkiSha256 := key.SpkiSha256()
+	self.spkiSha256 = spkiSha256[:]
+	names, err := core.Dns()
 	check(err)
-	self.phone = self.openPerson(ctx, t, "sam", self.root, self.laptop)
-	// closed with the rest of the world's people
-	self.ana = self.phone
-	self.openOutside(ctx, t)
+	self.zone, err = names.Zone(ctx)
+	check(err)
+	if self.zone.Apex() == "" {
+		t.Fatalf("Sam's network has no name: %+v", self.zone)
+	}
+}
+
+// Puts the stock approval gate on core, and in front of it Sam's own yes to an action of kinds it holds for a person
+// (World.InstallDeviceGate, for a device that is not the world's).
+func (self *maildnsPrivate) approve(ctx context.Context, t testing.TB, core *sidecar.Sidecar, kinds ...sidecar.SidecarActionKind) {
+	t.Helper()
+	follower := core.ConfigFollower()
+	client := follower.Client()
+	gate, remove, err := core.InstallApprovalGate(&sidecar.ApprovalGateSources{
+		Grants: follower.AclEngine(),
+		States: func() (sidecar.ApprovalStates, error) {
+			if follower.Client() != client || client.Fork() != nil {
+				return nil, sidecar.ErrApprovalNoState
+			}
+			return sidecar.NewConfigApprovalStates(client.State(), false, follower.AclLocal())
+		},
+	})
+	if err != nil {
+		t.Fatalf("the laptop's approval gate: %v", err)
+	}
+	if _, err := gate.Reconcile(ctx); err != nil {
+		t.Fatalf("the laptop's approval gate: %v", err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		gate.Inbox().Run(runCtx)
+	}()
+	removeYes := core.InstallGate(&worldDeviceGate{next: gate, approved: kinds})
+	userVariantCleanup(t, func() {
+		cancel()
+		<-ended
+		removeYes()
+		remove()
+	})
 }
 
 // The network's own mail domain, <label>.<root> without a final dot.
@@ -341,16 +439,26 @@ func (self *maildnsPrivate) passDay(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatalf("a receiver's TLS report: %v", err)
 	}
+	canary := newMaildnsPrivateCanary(t, self.hosts)
 	now := time.Now()
-	for hour := range 4 {
-		if hour != 0 {
+	for quarter := range 4 {
+		if quarter != 0 {
 			self.elapse(ctx, t, maildnsManagedDay/4)
 		}
 		self.checkNow(ctx, t, self.phone)
-		if _, err := self.hosts.RunMonitor(ctx, now.Add(time.Duration(hour)*maildnsManagedDay/4)); err != nil {
+		at := now.Add(time.Duration(quarter) * maildnsManagedDay / 4)
+		alerts, err := self.hosts.RunMonitor(ctx, at)
+		if err != nil {
 			t.Fatalf("the monitor's checks of mail records: %v", err)
 		}
+		// what the rota is told is as public as a log
+		told, err := json.Marshal(append(alerts, canary.run(ctx, t, at)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.capture.Add(sidecartest.PrivacyClassLog, "the monitor's alerts", told)
 	}
+	canary.check(t)
 	self.nextCheck(ctx, t, maildnsManagedDay+self.settings.DailyJitter)
 	own := self.phone.wantCard(ctx, t, self.domain())
 	for i := range own.Records.Len() {
@@ -364,6 +472,114 @@ func (self *maildnsPrivate) passDay(ctx context.Context, t testing.TB) {
 	if count := self.alarmCount.Load(); count != 0 {
 		t.Fatalf("Sam's zone watch raised %d alarms over records he asked for", count)
 	}
+}
+
+// The site monitor's daily mailbox canary beside Sam's mail: the monitor's own signal and both ends of its socket. The
+// operators' network that sends its test messages is no part of this code, so the case stands in for it, and keeps all
+// it is ever told: a day and a route.
+type maildnsPrivateCanary struct {
+	settings *monitor.DnsCanarySettings
+	signal   monitor.Signal
+	source   *worldDnsLogSource
+	// what each day's delivery by each route was asked
+	deliveryCounts map[string]int
+}
+
+func newMaildnsPrivateCanary(t testing.TB, hosts *WorldDnsHosts) *maildnsPrivateCanary {
+	t.Helper()
+	// the socket's folder is the operator's alone, by the path the monitor resolves
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dnsSettings := *hosts.dnsSettings
+	if err := dnsSettings.SetSendingAddresses([]dnsservice.DnsSendingAddress{{Address: hosts.world.settings.LbAddress, Name: "o1.out.reports.example."}}); err != nil {
+		t.Fatal(err)
+	}
+	settings := monitor.DefaultDnsCanarySettings()
+	settings.Dns = &dnsSettings
+	domain := "operators." + strings.TrimSuffix(hosts.world.dnssec.root, ".")
+	settings.MailAuth = &monitor.MailAuthSettings{
+		Socket: filepath.Join(folder, "s"), NetworkDomain: domain, BurnerDomain: "reply." + domain,
+		Gmail: "gmail.example", Outlook: "outlook.example", Yahoo: "yahoo.example",
+	}
+	return &maildnsPrivateCanary{
+		settings: settings, signal: monitor.NewDnsCanarySignal(), source: &worldDnsLogSource{hosts: hosts}, deliveryCounts: map[string]int{},
+	}
+}
+
+// One tick of the site's monitor at now. Its alerts are the DNS canary's too, which this world runs no host for.
+func (self *maildnsPrivateCanary) run(ctx context.Context, t testing.TB, now time.Time) monitor.Alerts {
+	t.Helper()
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: self.settings.MailAuth.Socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err == nil {
+			err = monitor.ServeMailAuth(ctx, conn, now, self.settings, self)
+		}
+		served <- err
+	}()
+	alerts, err := self.signal.Run(ctx, monitor.SignalSettings{
+		Environment: "e2e", Source: self.source, LogServices: []string{"taskworker"}, DnsCanary: self.settings,
+		Now: func() time.Time { return now },
+	})
+	listener.Close()
+	// a later tick of a day already done asks for nothing
+	if serveErr := <-served; err != nil || serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
+		t.Fatalf("the mailbox canary: %v, %v", err, serveErr)
+	}
+	for _, alert := range alerts {
+		if alert.Class == "mail-dns-authentication" {
+			t.Fatalf("the mailbox canary warns of %s: %s", alert.Target, alert.Symptom)
+		}
+	}
+	return alerts
+}
+
+// See monitor.MailAuthSender.
+func (self *maildnsPrivateCanary) SendOnce(_ context.Context, day string, route monitor.MailAuthRoute) (monitor.MailAuthReceipt, error) {
+	self.deliveryCounts[fmt.Sprintf("%s %+v", day, route)]++
+	return &maildnsPrivateReceipt{canary: self, day: day, route: route}, nil
+}
+
+// Every route of a day was used once: the network's own address and a burner, at three providers.
+func (self *maildnsPrivateCanary) check(t testing.TB) {
+	t.Helper()
+	if count := len(self.deliveryCounts); count == 0 || count%6 != 0 {
+		t.Errorf("the mailbox canary sent %v", self.deliveryCounts)
+	}
+	for delivery, count := range self.deliveryCounts {
+		if count != 1 {
+			t.Errorf("the mailbox canary sent %s %d times", delivery, count)
+		}
+	}
+}
+
+type maildnsPrivateReceipt struct {
+	canary *maildnsPrivateCanary
+	day    string
+	route  monitor.MailAuthRoute
+}
+
+// See monitor.MailAuthReceipt.
+func (self *maildnsPrivateReceipt) Delivery() (string, monitor.MailAuthRoute) {
+	return self.day, self.route
+}
+
+// The field a provider adds to a message that passes.
+func (self *maildnsPrivateReceipt) AuthenticationResults(context.Context) (string, bool, error) {
+	domain := self.canary.settings.MailAuth.NetworkDomain
+	if self.route.Burner {
+		domain = self.canary.settings.MailAuth.BurnerDomain
+	}
+	return self.route.Provider + ".example; spf=pass; dkim=pass header.d=" + domain + "; dmarc=pass", false, nil
 }
 
 // The labels no third party may learn.
@@ -514,8 +730,17 @@ func (self *maildnsPrivate) checkDnsHost(t testing.TB) {
 			t.Errorf("the check never asked the DNS host for %s%s: %v", name, maildnsManagedAcme, asked)
 		}
 	}
-	if applies := host.Applies(); len(applies) != 1 || applies[0].Domain != maildnsManagedAcme || !slices.Equal(applies[0].Groups, []string{"managed"}) {
+	if applies := host.Applies(); len(applies) != 1 || applies[0].Domain != dns.Fqdn(maildnsManagedAcme) || !slices.Equal(applies[0].Groups, []string{"managed"}) {
 		t.Errorf("the DNS host applied %+v, not Manage for me's record alone", applies)
+	}
+	// what the template and Domain Connect's own protocol name, and nothing more of Sam's network
+	known := []string{"domain", "host", "groupId", "key", "sig", "redirect_uri", "state", "providerName", "serviceName", "net", "acme", "tok"}
+	for _, apply := range host.Applies() {
+		for name := range apply.Parameters {
+			if !slices.Contains(known, name) {
+				t.Errorf("the apply told the DNS host %s", name)
+			}
+		}
 	}
 	for _, request := range host.Requests() {
 		for name, values := range request.Parameters {

@@ -37,9 +37,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Two visitors stay signed in through two separate browser sessions. Dana's
+// Two members of Dana's Team stay signed in through two separate browser sessions. Dana's
 // signed removal reaches the actual room and only the departing visitor loses access.
-func TestE2eUserWeb2(t *testing.T) {
+func TestE2eUserWeb2MemberRemoval(t *testing.T) {
 	qualification := readUserWeb2Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })

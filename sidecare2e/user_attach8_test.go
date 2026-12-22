@@ -185,8 +185,7 @@ func userAttach8Prompts(ctx context.Context, t testing.TB, desk *userAttachDesk,
 	if err := desk.answer(t, run, second.Prompt.Id, true); err == nil {
 		t.Error("the phone answered past the relay's time")
 	}
-	desk.closing.Screens().Showed("phone", "a prompt left to the laptop",
-		desk.command(t, ctx, nil, []string{"It waits for your answer at " + desk.laptop.device.Name}, "show", run))
+	desk.show(ctx, t, "a prompt left to the laptop", run, "It waits for your answer at "+desk.laptop.device.Name)
 	written("past the relay's time", "yes")
 	if denied := claude.call(t, &userFlHarnessCall{Op: "guarded", Text: "deny"}); denied.Decision != "deny" {
 		t.Errorf("the prompt Dana declined at the laptop ended %+v", denied)
@@ -409,14 +408,7 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 		path.Version = userAttach8Harnesses[index].version
 		sidecar.OpenAttachedReleaseForTest(t, commit, path)
 	}
-	extension := &directComputeExtension{device: func(core *sidecar.SidecarSettings) {
-		core.Clock = clock
-		if core.Harness == nil {
-			core.Harness = sidecar.DefaultHarnessSettings()
-		}
-		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = userAttachClaim, userAttachClaim
-		core.Harness.SessionClaimRenewAfter = userAttachClaim / 2
-	}}
+	extension := &directComputeExtension{device: func(core *sidecar.SidecarSettings) { userAttachClock(core, clock) }}
 	withUserPar12Harnesses(t, "dana-attach-8", extension, userAttach8Harnesses, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
 		qualification := userParQualificationFor(t, "ATTACH-8", []string{"default"}, userPar12BeforeSessions)
 		qualification.at(t, desk.world, userPar12BeforeSessions)

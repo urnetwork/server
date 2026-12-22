@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -33,6 +34,8 @@ type parStackSettings struct {
 	Models []*sidecar.InferManifestModel
 	// Changes the laptop's core settings before it enrolls.
 	Laptop func(settings *sidecar.SidecarSettings)
+	// Changes the world's settings, as a case's shared close does to join it.
+	ConfigureWorld []func(*WorldSettings)
 }
 
 // The time a case takes here is that of enrollment and signed writes, so four minutes stays well inside 10.3's ten.
@@ -95,7 +98,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		engine := newParEngine(t, settings.Models)
 		sidecar.UseInferReleaseManifestForTest(t, engine.device.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, settings.ConfigureWorld...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.Timeout)
@@ -103,6 +106,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		network, err := world.AddNetwork(ctx, "dana", 1, func(_ string, core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
 			core.Attest.FetchBaseUrls = nil
+			parHoldRuns(core)
 			if settings.Laptop != nil {
 				settings.Laptop(core)
 			}
@@ -114,7 +118,8 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 			t.Fatalf("prepare Dana's hosted plan: %v", err)
 		}
 		laptop := network.Owner()
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
+		phone := openUserSdkPhoneWithApp(ctx, t, space, root, openParPhoneApp, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		vaultId, err := createWorldMemberVault(ctx, network)

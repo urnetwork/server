@@ -22,9 +22,13 @@ type cache21DeskRoute struct {
 	api       sidecar.InferApiForm
 	part      string
 	low, high string
-	cache     *computetest.FakePrefixCache
-	script    func(answers ...*cache21DeskAnswer) error
-	remaining func() int
+	// What its record names the route its calls take.
+	recorded string
+	// Micro-USD per million tokens of input; none on a plan.
+	inputPrice int64
+	cache      *computetest.FakePrefixCache
+	script     func(answers ...*cache21DeskAnswer) error
+	remaining  func() int
 }
 
 // What a conversation's message or item says of a change of effort in it, where it is one.
@@ -114,6 +118,35 @@ func (self *cache21DeskRequest) head(t testing.TB) (string, string) {
 		text += part.Text
 	}
 	return head.Role, text
+}
+
+// The tokens of the part of the request every agent of its run shares, as cache counts them and without a marker's
+// bytes: the system text, and the tools where they come before it.
+func (self *cache21DeskRequest) headTokens(cache *computetest.FakePrefixCache) int64 {
+	settings, head := cache.Settings(), 0
+	if settings.Form == computetest.FakePrefixCacheChatCompletions {
+		head = len(self.input[0])
+	} else {
+		var tools []json.RawMessage
+		if json.Unmarshal(self.members["tools"], &tools) == nil {
+			for _, tool := range tools {
+				head += len(tool)
+			}
+		}
+		if settings.Form == computetest.FakePrefixCacheResponses {
+			head += len(self.input[0])
+		} else {
+			var system []struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(self.members["system"], &system) == nil {
+				for _, block := range system {
+					head += len(block.Text)
+				}
+			}
+		}
+	}
+	return int64(head / settings.TokenByteCount)
 }
 
 // The input map of each tool call in the conversation, by the call's id, as sent.

@@ -964,19 +964,23 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, c
 	dana.acknowledge(t, ctx, userFlTriageReads)
 	dana.requireRefused(t, ctx, dana.laptop, "with evidence of the earlier notice", "")
 	// Her Claude Code session is told why, and the way that is left.
-	const cause, nextStep = "support is not available in this release", "reach support through the app's form"
+	const cause, nextStep = "support cannot be reached from this network now", "reach support through the app's form"
 	told := refuseUserHelpMcp(t, ctx, openUserHelpMcp(t, ctx, laptop, dana.laptop.client, t.TempDir()), userFlRefusedText, nextStep)
 	closing.Screens().Showed("Dana's laptop", "refused support_send", told)
 	closing.Screens().SaysError("Dana's laptop", "refused support_send", cause, nextStep)
 	dana.compose(t, ctx, composed)
 	dana.requireDelivered(t, "under the new notice")
 	dana.requireRecorded(t, ctx, went, stayed)
-	dana.account(t, closing, "Dana's", stayed)
+	dana.account(t, ctx, closing, "Dana's", stayed)
 	return &caseNetwork{
 		network: network.T3Network, client: laptop.Follower().Client(),
 		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Dana's laptop", phone.Sidecar().Identity().SidecarId: "Dana's phone"},
 		draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
-		statements:  []string{"sidecar_admit by Dana's laptop", "repo_create(vault) by Dana's laptop"},
+		statements: []string{
+			"sidecar_admit by Dana's laptop", "repo_create(vault) by Dana's laptop",
+			// the Harness run on her laptop
+			"repo_create(agents) by Dana's laptop", "repo_create(agent) by Dana's laptop",
+		},
 	}
 }
 
@@ -1062,8 +1066,8 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World, closi
 	declined := dana.answer(t, ctx, "The progress bar is back.", sdk.SidecarDecisionDeny, dana.inRun())
 	dana.requireRecorded(t, ctx, asks[:1], []*userFlSupportAsk{declined})
 	omar.requireRecorded(t, ctx, []*userFlSupportAsk{next}, asks[1:])
-	dana.account(t, closing, "the Owner's", []*userFlSupportAsk{declined})
-	omar.account(t, closing, "Omar's", asks[1:])
+	dana.account(t, ctx, closing, "the Owner's", []*userFlSupportAsk{declined})
+	omar.account(t, ctx, closing, "Omar's", asks[1:])
 	names := map[sidecar.Id]string{}
 	for i, device := range []*sidecart3.T3Device{owner[0], owner[1], devices[0], devices[1]} {
 		names[device.Sidecar().Identity().SidecarId] = []string{"the Owner's laptop", "the Owner's phone", "Omar's laptop", "Omar's phone"}[i]
@@ -1071,8 +1075,8 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World, closi
 	return &caseNetwork{
 		network: team.T3Network, client: owner[0].Follower().Client(), deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 		statements: []string{
-			"sidecar_admit by the Owner's laptop", "repo_create(team_directory) by the Owner's laptop", "member_admit by the Owner's laptop",
-			"sidecar_admit by the Owner's laptop", "sidecar_admit by the Owner's laptop", "repo_create(vault) by the Owner's laptop",
+			"sidecar_admit by the Owner's laptop", "repo_create(directory) by the Owner's laptop", "member_admit by the Owner's laptop",
+			"sidecar_admit by the Owner's laptop", "sidecar_admit by Omar's laptop", "repo_create(vault) by the Owner's laptop",
 			"repo_create(vault) by Omar's laptop",
 		},
 	}
@@ -1420,22 +1424,28 @@ func TestE2eUserFl9(t *testing.T) {
 		models := map[string]string{userFlClaude: "opus 5.5", userFlCodex: userFlCodexModel}
 		phone.app.SetDisclosureLocale("en")
 
-		// Her phone's Settings and each terminal of hers list one state of one text.
+		// Her phone's Settings and its terminal list one state of one text, and her laptop's terminal follows.
 		listed := func(id string, state string) *sidecar.ComputeDisclosureView {
 			t.Helper()
 			view := safetyRouteView(t, phone.app, id)
-			for _, cli := range []*userGatewayCli{phone.cli, laptop.cli} {
+			lists := func(cli *userGatewayCli) (bool, string) {
+				t.Helper()
 				stdout, stderr, err := runUserFlScript(ctx, cli, "disclosures")
 				if err != nil {
 					t.Fatalf("ur disclosures: %v\n%s", err, stderr)
 				}
 				lines := strings.Split(stdout, "\n")
 				at := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, id+"  ") })
-				if at < 0 || !strings.HasPrefix(lines[at], fmt.Sprintf("%s  version %d  ", id, view.Version)) || !strings.HasSuffix(lines[at], "  "+state) ||
-					lines[at+1] != "    "+view.Summary {
-					t.Fatalf("ur disclosures does not list %s version %d as %q over its summary:\n%s", id, view.Version, state, stdout)
-				}
+				return 0 <= at && strings.HasPrefix(lines[at], fmt.Sprintf("%s  version %d  ", id, view.Version)) &&
+					strings.HasSuffix(lines[at], "  "+state) && lines[at+1] == "    "+view.Summary, stdout
 			}
+			if held, stdout := lists(phone.cli); !held {
+				t.Fatalf("the phone's ur disclosures does not list %s version %d as %q over its summary:\n%s", id, view.Version, state, stdout)
+			}
+			awaitUserHelp(t, ctx, "the laptop's ur disclosures lists "+id+" as "+state, func() bool {
+				held, _ := lists(laptop.cli)
+				return held
+			})
 			return view
 		}
 
@@ -1532,7 +1542,7 @@ func TestE2eUserFl9(t *testing.T) {
 				notice.English().Exposed[i] = strings.ReplaceAll(fact, "as it is by default on Free, Plus and Pro", now)
 			}
 		}, phone.device, laptop.device)
-		changed := listed("harness:codex", "not acknowledged")
+		changed := listed("harness:codex", fmt.Sprintf("acknowledged at version %d only  changed", codexView.Version))
 		if changed.Covered || changed.GraceDays != 0 || changed.Version != codexView.Version+1 || !strings.Contains(changed.TerminalText(), now) {
 			t.Fatalf("the new default did not require immediate review: %+v", changed)
 		}

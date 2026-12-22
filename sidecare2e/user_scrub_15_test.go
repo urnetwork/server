@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,8 +30,8 @@ const (
 	userScrub15Purpose   = "He checks the staging run."
 	userScrub15Answer    = "The staging desk answered."
 	userScrub15Second    = "The second box answered too."
-	// what a marker of the token's own rule starts with
-	userScrub15Marker = "[REDACTED:github-pat:"
+	// what a marker starts with on the laptop, which never asked about the token: Dana gave it the string herself
+	userScrub15Marker = "[REDACTED:redact:"
 )
 
 // The names a provider's private reasoning has in a run or a transcript.
@@ -56,9 +55,10 @@ func userScrub15Token() string {
 	return "ghp_" + strings.Join([]string{"Rk3Vn8Tq5Zd1", "Mb6Yw2Hs9Lc4", "Xp7Gf0Ja5Ue3"}, "")
 }
 
-// Fails for each form of the token that text holds.
-func (self *userScrub15World) checkClean(t testing.TB, what string, text []byte) {
+// Fails for each form of the token that the export holds, as written and with its encoded values opened.
+func (self *userScrub15World) checkClean(t testing.TB, what string, written []byte) {
 	t.Helper()
+	text := append(slices.Clone(written), openedUserScrub15Lines(t, written)...)
 	capture := sidecartest.NewPrivacyCapture()
 	capture.Forbid("the redacted token", []byte(self.token))
 	capture.Add(sidecartest.PrivacyClassExport, what, text)
@@ -290,7 +290,7 @@ func TestE2eUserScrub15(t *testing.T) {
 			}
 		}
 		output, err := native.run(ctx, "redactions")
-		if err != nil || !strings.Contains(output, "kept on this device alone") || !strings.Contains(output, "github-pat") || !strings.Contains(output, " redact") || strings.Contains(output, token) {
+		if err != nil || !strings.Contains(output, "kept on this device alone") || !strings.Contains(output, "  redact (redact)  redact") || strings.Contains(output, token) {
 			t.Errorf("ur redactions: %v\n%s", err, output)
 		}
 		outageUserScrub15(ctx, t, world, record, vaultId, run)
@@ -349,7 +349,7 @@ func checkUserScrub15Lines(t testing.TB, data []byte, runId sidecar.Id, token st
 				t.Errorf("line %d is masked and still carries %s", index+1, name)
 			}
 		}
-		if text := fmt.Sprint(fields["fields"]); !strings.Contains(text, "[REDACTED:") || strings.Contains(text, token) {
+		if text := openedUserScrub15Lines(t, []byte(line)); !strings.Contains(text, "[REDACTED:") || strings.Contains(text, token) {
 			t.Errorf("line %d says it is masked and is not", index+1)
 		}
 	}

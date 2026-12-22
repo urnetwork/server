@@ -46,6 +46,9 @@ const (
 
 // The orchestrator discovers the worker queue and serves a second name under a separate signed listen approval.
 func TestE2eUserWeb4(t *testing.T) {
+	if runUserWeb4Variant(t) {
+		return
+	}
 	requireLoopbackOnly(t, "the hosted worker fixture")
 	stock := readUserWeb4StockRun(t)
 	if stock != nil {
@@ -76,7 +79,6 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		if err != nil {
 			t.Fatal(err)
 		}
-		nameKey := web4JobKey(ctx, t, world, network)
 		const jobsGrant = `{"src":["autogroup:member"],"dst":["sock:jobs"],"allow":["listen","dial"]}`
 		policy := `{"grants":[` + jobsGrant + `]}`
 		if verifyMcp {
@@ -98,6 +100,7 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		if err := world.AwaitSockets(ctx, orchestrator, nil); err != nil {
 			t.Fatal(err)
 		}
+		nameKey := web4JobKey(t, orchestrator)
 		workers := network.Clients[1:]
 		standby := len(workers) - 1
 		listeners := make([]*sidecar.SocketListener, len(workers))
@@ -754,47 +757,14 @@ func dialWeb4Job(ctx context.Context, t testing.TB, orchestrator *sidecar.Sideca
 	return connection, int(acknowledgment[0]) - 1
 }
 
-// Publishes the private socket key through the authorized config writer, honoring the real base limit.
-func web4JobKey(ctx context.Context, t testing.TB, world *World, network *WorldNetwork) []byte {
+// The jobs name as the sockets service sees it, blinded under the key the network was created with.
+func web4JobKey(t testing.TB, device *sidecart3.T3Device) []byte {
 	t.Helper()
-	writer := network.Owner().Follower().Client().ConfirmedWriter()
-	if writer == nil {
-		t.Fatal("the network's owner has no verified config writer")
+	ring := device.Sidecar().SocketKeyRing()
+	if ring == nil {
+		t.Fatal("the new network's config holds no socket key")
 	}
-	key := sidecar.NewSocketKeyFile()
-	defer clear(key.GetCurrentKey())
-	wire, err := sidecar.MarshalSocketKeyFile(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer clear(wire)
-	saveCtx, cancel := context.WithTimeout(ctx, world.Settings().RateLimitWaitTimeout)
-	defer cancel()
-	for {
-		pin, err := writer.SaveHead(saveCtx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-			return head.WithFile(sidecar.ConfigHeadSocketKeyPath, wire)
-		})
-		if err == nil {
-			if err := network.Sync(ctx, pin.GetVersion()); err != nil {
-				t.Fatal(err)
-			}
-			break
-		}
-		var refusal *sidecar.SidecarApiError
-		if !errors.As(err, &refusal) || refusal.Status != http.StatusTooManyRequests || refusal.RetryAfterMs == 0 {
-			t.Fatalf("save the jobs socket key: %v", err)
-		}
-		select {
-		case <-saveCtx.Done():
-			t.Fatalf("wait to save the jobs socket key: %v", saveCtx.Err())
-		case <-time.After(time.Duration(refusal.RetryAfterMs) * time.Millisecond):
-		}
-	}
-	keys, err := sidecar.NewSocketKeys(sidecar.Id(network.NetworkId), key.GetCurrentKey())
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := keys.TokenPath(web4JobSocket)
+	token, err := ring.Current().TokenPath(web4JobSocket)
 	if err != nil {
 		t.Fatal(err)
 	}

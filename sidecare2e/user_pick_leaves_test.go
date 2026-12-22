@@ -161,7 +161,8 @@ func (self userPick14Request) String() string {
 	return self.service + " " + self.method + " " + self.path
 }
 
-// The requests that ended since the last call, by service.
+// The requests that ended since the last call, by service. What the services ask api among themselves, each on a timer of
+// its own, is left out: a path under /internal/ takes a service's bearer and no device's.
 func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 	t.Helper()
 	requests := []userPick14Request{}
@@ -174,6 +175,9 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 				t.Fatalf("%s keeps a request as %q", service, lines[0])
 			}
 			path, _, _ := strings.Cut(strings.TrimSpace(target), "?")
+			if strings.HasPrefix(path, "/internal/") {
+				continue
+			}
 			request := userPick14Request{service: service, method: method, path: path}
 			for _, line := range lines[1:] {
 				name, _, _ := strings.Cut(line, ":")
@@ -280,9 +284,40 @@ func TestE2eUserPick14(t *testing.T) {
 			t.Errorf("looking through the picker asked the services for %v", requests)
 		}
 
-		// Her three picks are each a push to her vault, and nothing else is asked of any service.
+		// Her three picks are each a push to her vault, and nothing else is asked of any service. A push of her vault first
+		// asks gkm about the vault's key, and a device without a token for it asks api for one: another setting that she
+		// keeps beside her picks shows those requests, and a pick makes no other.
 		picked := map[sidecar.PickerTask]string{sidecar.PickerFiles: userPickQwen, sidecar.PickerHardBug: pair, sidecar.PickerQuickFix: userPickGemma26b}
 		vaultPath := "/evs/v1/repos/" + fmt.Sprintf("%x", team.vault.Bytes()) + "/"
+		inVault := func(request userPick14Request) bool {
+			return request.service == WorldBlockEvs && strings.HasPrefix(request.path, vaultPath)
+		}
+		pushed := func(what string) []userPick14Request {
+			t.Helper()
+			requests := []userPick14Request{}
+			userRecoveryWait(ctx, t, what+" in the vault", func() (bool, error) {
+				requests = append(requests, ingress.since(t)...)
+				return slices.ContainsFunc(requests, func(request userPick14Request) bool {
+					return inVault(request) && request.method == http.MethodPost && request.path == vaultPath+"push"
+				}), nil
+			})
+			return requests
+		}
+		if err := desktop.app.Models().SetSettings(`{"mcp_mail":false}`); err != nil {
+			t.Fatalf("keep another setting: %v", err)
+		}
+		anyPush := map[string]bool{}
+		for _, request := range pushed("another setting") {
+			switch userPick14Id.ReplaceAllString(request.String(), "{id}") {
+			case WorldBlockGkm + " GET /gkm/groups/{id}/gen", "api POST /oauth/token":
+				anyPush[request.String()] = true
+			default:
+				if !inVault(request) {
+					t.Errorf("a push of the vault asked the services for %s", request)
+				}
+			}
+		}
+		ingress.settle(t, ctx)
 		for _, task := range sidecar.PickerTasks() {
 			if picked[task] == "" {
 				continue
@@ -290,15 +325,8 @@ func TestE2eUserPick14(t *testing.T) {
 			if err := desktop.pick(task, desktop.picker(t, task, false).Entry(picked[task])); err != nil {
 				t.Fatalf("pick %s for %s: %v", picked[task], task.Label(), err)
 			}
-			requests := []userPick14Request{}
-			userRecoveryWait(ctx, t, "the pick for "+task.Label()+" in the vault", func() (bool, error) {
-				requests = append(requests, ingress.since(t)...)
-				return slices.ContainsFunc(requests, func(request userPick14Request) bool {
-					return request.service == WorldBlockEvs && request.method == http.MethodPost && request.path == vaultPath+"push"
-				}), nil
-			})
-			for _, request := range requests {
-				if request.service != WorldBlockEvs || !strings.HasPrefix(request.path, vaultPath) {
+			for _, request := range pushed("the pick for " + task.Label()) {
+				if !inVault(request) && !anyPush[request.String()] {
 					t.Errorf("the pick for %s asked the services for %s", task.Label(), request)
 				}
 			}
@@ -325,7 +353,15 @@ func TestE2eUserPick14(t *testing.T) {
 			if calls := world.tee.chutes.Calls(); len(calls) != index+1 {
 				t.Fatalf("after %s Chutes has %d calls", run.name, len(calls))
 			}
-			shapes = append(shapes, userPick14Broker(ingress.since(t)))
+			// a request is kept as its handler ends, which for the call itself may be a moment after the run has its answer
+			requests := []userPick14Request{}
+			userRecoveryWait(ctx, t, "the broker to have relayed "+run.name+"'s call", func() (bool, error) {
+				requests = append(requests, ingress.since(t)...)
+				return slices.ContainsFunc(requests, func(request userPick14Request) bool {
+					return request.service == worldBlockComputeLedger && strings.HasSuffix(request.path, "/v1/infer")
+				}), nil
+			})
+			shapes = append(shapes, userPick14Broker(requests))
 			named := 0
 			for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, worldBlockComputeLedger+" request body")[prepared:] {
 				request := &protocol.InferPrepareRequest{}

@@ -139,7 +139,10 @@ func userFlCoverage(result *sidecar.SearchToolResult) string {
 }
 
 // The ordinary W grant still works without a gateway handle. Verify the
-// committed push on the person's other device.
+// committed push on the person's other device. Where another device holds the
+// store, a write made behind a change that still waits for the holder (the
+// session's own record, here) is queued under a queue_id, and has its version
+// once it is delivered (D-MCP-36).
 func (self *userFlPlace) checkWrite(t testing.TB, ctx context.Context, session *userFlSession) {
 	t.Helper()
 	repoId := self.share(t, ctx)
@@ -147,21 +150,43 @@ func (self *userFlPlace) checkWrite(t testing.TB, ctx context.Context, session *
 	const text = "The rehearsal starts just after noon."
 	var wrote struct {
 		Data struct {
-			Status  string
-			Version uint64
-			PushId  string `json:"push_id"`
+			Status     string
+			Version    uint64
+			PushId     string `json:"push_id"`
+			QueueId    string `json:"queue_id"`
+			QueueCount int    `json:"queue_count"`
 		}
 	}
 	session.toolAnswer(t, &userFlToolCall{name: "evs_write", args: map[string]any{
 		"repo": repoId.String(), "path": path, "content": text, "base_version": 0,
 	}}, &wrote)
-	pushId, err := sidecar.ParseId(wrote.Data.PushId)
-	if err != nil || pushId == (sidecar.Id{}) || wrote.Data.Status != "written" || wrote.Data.Version != 1 {
-		t.Fatal("the read floor interfered with an authorized independent write")
+	id, laptop := wrote.Data.PushId, self.member.devices[0]
+	queued := laptop.t3 == nil && wrote.Data.Status == "queued" && wrote.Data.PushId == "" && wrote.Data.Version == 0 && 0 < wrote.Data.QueueCount
+	if queued {
+		id = wrote.Data.QueueId
 	}
+	changeId, err := sidecar.ParseId(id)
+	if err != nil || changeId == (sidecar.Id{}) || !queued && (wrote.Data.Status != "written" || wrote.Data.Version != 1) {
+		t.Fatalf("the read floor interfered with an authorized independent write: %+v", wrote.Data)
+	}
+	signerId := laptop.Sidecar().Identity().SidecarId
+	reader := self.member.devices[1].Sidecar().EvsClient().Repo(repoId)
 	var body strings.Builder
-	info, err := self.member.devices[1].Sidecar().EvsClient().Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
-	if err != nil || info == nil || info.PushId != pushId || info.Version != wrote.Data.Version || body.String() != text {
-		t.Fatalf("verify the independent write: %v", err)
+	var info *sidecar.EvsFileInfo
+	read := func() error {
+		body.Reset()
+		info, err = reader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
+		return err
+	}
+	if queued {
+		userRecoveryWait(ctx, t, "the queued write on the other device", func() (bool, error) {
+			err := read()
+			return err == nil, err
+		})
+	} else if err := read(); err != nil {
+		t.Fatalf("read the independent write: %v", err)
+	}
+	if info == nil || !queued && info.PushId != changeId || info.Version != 1 || info.SignerSidecarId != signerId || body.String() != text {
+		t.Fatalf("the other device reads another write: %+v, %q", info, body.String())
 	}
 }
