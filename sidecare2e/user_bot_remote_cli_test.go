@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -106,7 +107,9 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 		if err != nil {
 			world.FailProgress(t, "enroll Dana's desk", err, nil)
 		}
-		deskId := network.Owner().Sidecar().Identity().SidecarId
+		desk := network.Owner().Sidecar()
+		registerUserBot5DaemonKey(ctx, t, desk)
+		deskId := desk.Identity().SidecarId
 		laptop := enrollUserBot4Laptop(ctx, t, world, client, network, binary)
 
 		lines := userBot5CliLines(t)
@@ -124,16 +127,24 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 			}
 		}
 
-		output, err := laptop.run(ctx, "harness", "ls", "--json")
-		if err != nil {
-			t.Fatalf("ur harness ls: %v", err)
-		}
-		list := &sidecar.RemoteHarnessList{}
-		if err := json.Unmarshal([]byte(output), list); err != nil {
-			t.Fatalf("read ur harness ls: %v\n%s", err, output)
-		}
-		if !slices.ContainsFunc(list.Harnesses, func(row *sidecar.RemoteHarnessListEntry) bool { return row.Id == "device:"+deskId.String() }) {
-			t.Fatalf("the laptop's list does not name Dana's desk:\n%s", output)
+		// the laptop reads the desk's key from the signed config as its daemon follows it
+		listing, stopListing := context.WithTimeout(ctx, 30*time.Second)
+		defer stopListing()
+		if err := s5Wait(listing, func() error {
+			output, err := laptop.run(listing, "harness", "ls", "--json")
+			if err != nil {
+				return fmt.Errorf("ur harness ls: %w", err)
+			}
+			list := &sidecar.RemoteHarnessList{}
+			if err := json.Unmarshal([]byte(output), list); err != nil {
+				return fmt.Errorf("read ur harness ls: %w\n%s", err, output)
+			}
+			if !slices.ContainsFunc(list.Harnesses, func(row *sidecar.RemoteHarnessListEntry) bool { return row.Id == "device:"+deskId.String() }) {
+				return fmt.Errorf("the laptop's list does not name Dana's desk:\n%s", output)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
