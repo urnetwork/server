@@ -162,26 +162,8 @@ func (self *userScrubListDana) openApp(ctx context.Context, t testing.TB) *sdk.S
 			runtime = directory
 		}
 	}
-	// the tool desk's daemon has an instance name of its own, and an app looks for the usual one
-	if err := os.Symlink(userToolDeskInstance+".sock", filepath.Join(runtime, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_RUNTIME_DIR", runtime)
-	api := self.space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
-	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign())
-	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
-	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
-		t.Fatalf("sign the desk's app in: %+v, %v", signedIn, err)
-	}
-	api.SetByJwt(signedIn.ByClientJwt)
-	app := api.OpenDesktopSidecar(nil)
-	if app == nil {
-		t.Fatalf("the signed-in app does not open the desk's daemon, whose device is %+v and enrolled as %+v", self.desk.core.Status(), self.desk.core.Enrollment())
-	}
-	t.Cleanup(app.Close)
-	return app
+	jwt := session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign()
+	return openUserScrubApp(ctx, t, self.space.GetApi(), jwt, self.desk.core, runtime, userToolDeskInstance)
 }
 
 // One model of a seller's outside any TEE, as the case's agents call it.
