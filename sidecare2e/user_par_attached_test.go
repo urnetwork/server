@@ -344,13 +344,19 @@ func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harn
 
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
 	t.Helper()
+	withExtendedUserPar12Desk(t, name, &directComputeExtension{}, run)
+}
+
+// The same desk in a world with what extension adds.
+func withExtendedUserPar12Desk(t *testing.T, name string, extension *directComputeExtension, run func(context.Context, testing.TB, *userPar12Desk)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	disclosures := readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
 	// no commit of any ledger: a recording proves nothing about the live path
 	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("f", 40), sidecar.AttachedReleasePathForTest{Binary: "claude", Version: "2.1.334", Path: "hook"},
 		sidecar.AttachedReleasePathForTest{Binary: "copilot", Version: "1.0.118", Path: "hook"})
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+	runExtendedSafetyDisclosureWorld(t, extension, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		network, vaultId := addSafetyDisclosurePair(ctx, t, world, name)
 		laptop, phone := network.Owner(), network.Clients[1]
 		policies := []*computetest.FakePolicyDevice{}

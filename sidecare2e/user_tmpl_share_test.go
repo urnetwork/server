@@ -365,13 +365,13 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.I
 		}
 		terminal.awaits(t, "the one question", tmpl18Question)
 	}
-	before := len(tmplPending(ctx, t, dana.laptop.core))
+	before := len(dana.pending(ctx, t))
 	gallery()
 	terminal.keys(t, userParKeyEscape)
 	terminal.awaitShown(t, "the prompt again", func(shown string) bool {
 		return !strings.Contains(shown, "Templates · Esc back") && strings.Contains(shown, agent.Name())
 	})
-	if pending := tmplPending(ctx, t, dana.laptop.core); len(pending) != before {
+	if pending := dana.pending(ctx, t); len(pending) != before {
 		t.Fatalf("Esc left %d approvals", len(pending))
 	}
 	gallery()
@@ -392,16 +392,18 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.I
 	if code, shown := terminal.end(t); code != 0 {
 		t.Fatalf("the console left with %d:\n%s", code, shown)
 	}
-	if pending := tmplPending(ctx, t, dana.laptop.core); len(pending) != before+1 || !slices.Contains(pending, approvalId) || len(dana.host.delivered("acme/web")) != 0 {
+	if pending := dana.pending(ctx, t); len(pending) != before+1 || !slices.Contains(pending, approvalId) || len(dana.host.delivered("acme/web")) != 0 {
 		t.Fatalf("the console's y left the approvals %v", pending)
 	}
 	return approvalId
 }
 
-// The approvals that wait for the person, as core reads them.
-func tmplPending(ctx context.Context, t testing.TB, core *sidecar.Sidecar) []sidecar.Id {
+// The approvals that wait for the person, once whatever the laptop filed is pushed: before that no reader sees one, and
+// an empty list would prove nothing.
+func (self *tmplWorld) pending(ctx context.Context, t testing.TB) []sidecar.Id {
 	t.Helper()
-	approver, err := core.ApprovalApprover()
+	self.pushed(ctx, t)
+	approver, err := self.laptop.core.ApprovalApprover()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,13 +443,13 @@ func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
 	if err := runs.SetProcess(ctx, run, process.Identity); err != nil {
 		t.Fatalf("run the agent in its shell: %v", err)
 	}
-	pending, versions := tmplPending(ctx, t, core), len(tmplPrograms(ctx, t, core))
+	pending, versions := dana.pending(ctx, t), len(tmplPrograms(ctx, t, core))
 	terminal.keys(t, "start\n")
 	_, shown := terminal.end(t)
 	if !strings.Contains(shown, sidecar.ErrProgramPersonAct.Error()) || strings.Contains(shown, "ended 0") || strings.Contains(shown, "[y/N]") {
 		t.Fatalf("the agent's ur program new was not refused:\n%s", shown)
 	}
-	if after := tmplPending(ctx, t, core); !slices.Equal(after, pending) || len(tmplPrograms(ctx, t, core)) != versions {
+	if after := dana.pending(ctx, t); !slices.Equal(after, pending) || len(tmplPrograms(ctx, t, core)) != versions {
 		t.Fatalf("the agent's command left the approvals %v", after)
 	}
 

@@ -110,11 +110,12 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 	for try, command := range tries {
 		turns := []*computetest.ScriptedTurn{}
 		edit, reply := fmt.Sprintf("edit-%d", try), fmt.Sprintf("reply-%d", try)
-		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, Text: []string{play.answer}}
+		// the Harness's own notes may follow the prompt and a command's result
+		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt}, Text: []string{play.answer}}
 		if command != "" {
-			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt},
+			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt},
 				ToolCalls: userReviewCall(t, edit, "bash", map[string]any{"command": command})})
-			answer.Match = &computetest.ScriptedMatch{Model: model, ToolCallId: edit}
+			answer.Match = &computetest.ScriptedMatch{Model: model, AfterToolCallId: edit}
 			call(edit, before)
 			before = []string{edit}
 		}
@@ -702,6 +703,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if answer, err := world.laptop.app.Programs().Install(tmplRequest(t, request)); err == nil {
 			t.Fatalf("Guardrails was installed with no enclave: %s", answer)
 		}
+		world.pushed(ctx, t)
 		if programs := tmplPrograms(ctx, t, world.laptop.core); len(programs) != 0 || len(world.waiting(ctx, t)) != 0 || len(world.host.delivered("acme/shop")) != 0 {
 			t.Fatalf("Sam's refused install left %d programs", len(programs))
 		}

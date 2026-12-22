@@ -1688,6 +1688,15 @@ func TestE2eUserDue9Windows(t *testing.T) {
 	})
 }
 
+// DUE-9, its hold on an open session. Two later items went to the session Dana
+// has open in Claude. At the deadline the session is told to stop the one it
+// works on, and the one that waits there never starts.
+func TestE2eUserDue9Attached(t *testing.T) {
+	withDue9AttachedDesk(t, func(t testing.TB, ctx context.Context, desk *due6Desk, dana *userPar12Runs, claude *userPar12Session) {
+		due9StopsAttached(ctx, t, desk, dana, claude)
+	})
+}
+
 // DUE-10. At 3:40 the first pass isn't done. Known work that fits goes on for
 // 10 minutes, marked Overdue, and an investigation or too much work stops.
 func TestE2eUserDue10(t *testing.T) {
@@ -2360,6 +2369,8 @@ func TestE2eUserDue17(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-17")
 	settings := defaultDueHostWorldSettings("dana-due17")
 	settings.Agents = true
+	// Every tool fits the model, those that launch and await helpers among them.
+	settings.ContextWindow = 1 << 20
 	desktop, build := defaultDueHostSettings("desktop"), defaultDueHostSettings("build1")
 	desktop.Physical, desktop.Logical = 8, 8
 	desktop.Memory, desktop.Available = 64*gib, 40*gib

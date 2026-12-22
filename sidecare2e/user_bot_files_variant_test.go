@@ -152,7 +152,7 @@ func (self *userBot1VariantAgent) end(ctx context.Context, t testing.TB, reader 
 	if self.model.Remaining() != 0 {
 		t.Fatalf("the agent left %d turns of its script", self.model.Remaining())
 	}
-	userBot4Flush(ctx, t, self.record)
+	userBot4PublishHistory(ctx, t, self.core, self.record)
 	checkUserBotFileRecord(ctx, t, prepareUserBotFileRecord(ctx, t, reader), self.journey.vaultId, self.runId, self.agent.Id(),
 		self.core.Identity().SidecarId, self.model, write, self.turns)
 }

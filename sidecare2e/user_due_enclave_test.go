@@ -109,6 +109,7 @@ func runDue27Build(t *testing.T, zone string, checks func(ctx context.Context, t
 		if err != nil {
 			t.Fatal(err)
 		}
+		logDue26Calls(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
@@ -396,7 +397,10 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	step := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.py"}, estimate: 8}
 	finished := step
 	finished.state = "done"
-	edited := strings.Replace(due27Tests, `login("dana"), 200`, `login("dana"), 500`, 1)
+	// Another size as well as another value: Python reads a file written twice in
+	// one second from its first bytecode where the size has not changed.
+	const named, moved = `login("dana"), 200`, `login("dana"), 500, "a failure"`
+	edited := strings.Replace(due27Tests, named, moved, 1)
 	edge := "\n\nclass TestLoginEdge(unittest.TestCase):\n    def test_answer(self):\n        self.assertEqual(login(\"\"), 500)\n"
 	fixed := strings.Replace(code, "    return 500", "    if name == \"dana\":\n        return 200\n    return 500", 1)
 	run := build.open(ctx, t, "login-fixer", due27Mentor)
@@ -411,7 +415,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	}
 	turns := []due26Turn{
 		{holds: []string{prompt}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "gate-plan", sidecar.AgentToolWorkPlan, due27Plan(done, 8, "3:40 pm", step))}},
-		{holds: []string{"gate-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "gate-edit", "test_login.py", `login("dana"), 200`, `login("dana"), 500`)}},
+		{holds: []string{"gate-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "gate-edit", "test_login.py", named, moved)}},
 		{holds: []string{"gate-edit:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "gate-done", sidecar.AgentToolWorkPlan, due27Plan(done, 8, "3:40 pm", finished))}},
 		{holds: []string{"gate-done:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed."}}},
 		{holds: []string{"Check failed.", gate, "500 != 200"}, turn: &computetest.ScriptedTurn{Stall: edgeStall,
@@ -465,6 +469,9 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	stock.moment(ctx, t, build.world, build.vault, userBot5VaultPath)
 	consulted(2)
 	fixStall.Release()
+	if output, code := run.awaitBash(ctx, t, "gate-fix"); code != 0 || !strings.Contains(output, "Ran 3 tests") {
+		t.Fatalf("the fixed code did not pass for the agent: %d (%s)", code, output)
+	}
 
 	results := run.settle(ctx, t)
 	checkDue26Calls(t, build.model.Calls()[first:], turns)

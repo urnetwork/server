@@ -207,6 +207,7 @@ user stack default sidecare2e TestE2eUserTier21
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade
 user stack default sidecare2e TestE2eUserTier22Routes
+user stack default sidecare2e TestE2eUserTier24
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
@@ -227,6 +228,7 @@ user stack default sidecare2e TestE2eUserDue6Behind
 user stack default sidecare2e TestE2eUserDue7
 user stack default sidecare2e TestE2eUserDue8
 user stack default sidecare2e TestE2eUserDue9
+user stack default sidecare2e TestE2eUserDue9Attached
 user stack default sidecare2e TestE2eUserDue9Windows
 user stack default sidecare2e TestE2eUserDue10
 user stack default sidecare2e TestE2eUserDue10Person
@@ -271,7 +273,9 @@ user stack default sidecare2e TestE2eUserTmpl17
 user stack default sidecare2e TestE2eUserTmpl18
 user stack default sidecare2e TestE2eUserTmpl19
 user stack default sidecare2e TestE2eUserIrev7
+user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9
+user stack default sidecare2e TestE2eUserIrev10
 user stack default sidecare2e TestE2eUserIrev11
 user stack default sidecare2e TestE2eUserIrev12
 user stack default sidecare2e TestE2eUserCache6
@@ -279,6 +283,8 @@ user stack hosted sidecare2e TestE2eUserFl6
 user stack default sidecare2e TestE2eUserFl7
 user stack default sidecare2e TestE2eUserFl8
 user stack hosted sidecare2e TestE2eUserFl9
+user stack default sidecare2e TestE2eUserCache18
+user stack default sidecare2e TestE2eUserCache19
 user stack default sidecare2e TestE2eUserCache20
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp15Review
@@ -322,8 +328,15 @@ user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9EarlyEnds tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst2 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst4 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst5 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst6 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst14 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst15 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst16 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
@@ -334,3 +347,6 @@ user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
 user stack default sidecare2e TestE2eUserInst8Download
+user stack default sidecare2e TestE2eUserPar12BusySession
+user stack default sidecare2e TestE2eUserPar13NoWaits
+user stack default sidecare2e TestE2eUserPar13BusySession

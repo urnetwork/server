@@ -500,7 +500,7 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
 		return int(call.Hello.PeerPid) != os.Getpid()
 	})
-	for _, method := range append(sidecar.HarnessDaemonMethods(), instructions...) {
+	for _, method := range append(cli.daemon.HarnessMethods(), instructions...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

@@ -16,6 +16,8 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+
+	"github.com/urnetwork/server/session"
 )
 
 // The stock ur, its host table's settings and the World's domain on that table. The table must be synthetic: no
@@ -86,10 +88,15 @@ type userPayDoors struct {
 
 const userPayDoorsPass = "pay-doors-fixture-passphrase"
 
-// Enrolls a new laptop of person's in the team's network. approver admits it, as the person would from a device they
-// already hold.
+// The signed-in session of the owner of a network of one person.
+func userPayOwnerRoot(network *WorldNetwork) string {
+	return "Bearer " + session.NewByJwt(network.NetworkId, network.OwnerUserId, network.Name, false, false).Testing_Sign()
+}
+
+// Enrolls a new laptop of the network's owner, whose session root is. Their first device admits it, as they would from
+// a device they already hold.
 func newUserPayDoors(ctx context.Context, world *computeLedgerStripeFixture, binary string, clientSettings *sidecar.SidecarSettings,
-	team *WorldTeam, person *WorldTeamMember,
+	network *WorldNetwork, root string,
 ) *userPayDoors {
 	t := world.t
 	t.Helper()
@@ -102,9 +109,9 @@ func newUserPayDoors(ctx context.Context, world *computeLedgerStripeFixture, bin
 		t.Fatalf("start the stock ur daemon: %v", err)
 	}
 	runUserStartSelectionTerminal(ctx, t, self.native, profile.dir, "unlock", "pass: ", userPayDoorsPass)
-	self.binding = enrollUserStartSelectionNetwork(ctx, t, self.native, world.World, team.WorldNetwork, person.Root)
-	approver := person.Devices()[0]
-	approveUserStartSelectionDevice(ctx, t, approver, self.binding, person.MemberId)
+	self.binding = enrollUserStartSelectionNetwork(ctx, t, self.native, world.World, network, root)
+	approver := network.Owner()
+	approveUserStartSelectionDevice(ctx, t, approver, self.binding, approver.MemberId)
 	awaitUserStartSelectionNetworks(ctx, t, self.native, self.binding)
 	if err := approver.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatalf("read the laptop's signed admission: %v", err)

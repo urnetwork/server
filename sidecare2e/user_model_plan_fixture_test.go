@@ -499,7 +499,13 @@ func (self *userPlanWorld) settle(t testing.TB, ctx context.Context, person *use
 
 // What a person's screens and terminal reach on one device.
 func userPlanMethods(ctx context.Context) []*sidecar.DaemonMethod {
-	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil))
+	compute := &sidecar.DaemonComputeBackends{
+		// ur's own daemon asks this before it shows a person's plans beside the network's spend: no harness reads them.
+		Personal: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar != nil && 0 < call.Hello.PeerPid && !call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
+	}
+	return slices.Concat(sidecar.DaemonPlanMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(compute))
 }
 
 // The device's terminal: the released ur over its own daemon.

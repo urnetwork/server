@@ -221,7 +221,11 @@ func (self *userReviewTerminal) turn(t testing.TB, ctx context.Context, agent si
 				turn.checks++
 				turn.reviews = append(turn.reviews, event)
 			case sidecar.HarnessEventApprovalPending, sidecar.HarnessEventUiRequest:
-				t.Fatalf("%s's turn asked for more: %s", agent.Name(), event.Type)
+				asked := ""
+				if request := event.UiRequest(); request != nil {
+					asked = request.Title + "\n" + request.Message
+				}
+				t.Fatalf("%s's turn asked for more: %s %s", agent.Name(), event.Type, asked)
 			case sidecar.HarnessEventAgentSettled:
 				if err := agent.WaitForIdle(ctx); err != nil {
 					t.Fatal(err)
