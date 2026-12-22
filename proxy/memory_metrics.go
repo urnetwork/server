@@ -23,7 +23,13 @@ var proxyDeviceMemoryTargetBytesDesc = prometheus.NewDesc(
 
 var proxyDeviceMemoryUsedBytesDesc = prometheus.NewDesc(
 	"urnetwork_proxy_device_memory_tracked_used_bytes",
-	"Sum of live tracked memory use for installed proxy DeviceLocals",
+	"Live tracked memory use of installed proxy DeviceLocals, with what they share counted once",
+	nil, nil,
+)
+
+var proxyDeviceMemorySharedBytesDesc = prometheus.NewDesc(
+	"urnetwork_proxy_device_memory_tracked_shared_bytes",
+	"Part of the tracked memory use that installed proxy DeviceLocals share and none owns, counted once",
 	nil, nil,
 )
 
@@ -192,9 +198,12 @@ var proxyWireGuardReturnBackpressureDuration = prometheus.NewHistogram(
 
 // Holds one instance-wide sample without per-customer labels or proxy ids.
 type proxyDeviceMemoryUsage struct {
-	DeviceCount                          int
-	TargetByteCount                      sdk.ByteCount
-	UsedByteCount                        sdk.ByteCount
+	DeviceCount     int
+	TargetByteCount sdk.ByteCount
+	// the devices' own memory and, once, what they share
+	UsedByteCount sdk.ByteCount
+	// the shared part of UsedByteCount, which no device's target covers
+	SharedByteCount                      sdk.ByteCount
 	PlatformBudgetByteCount              sdk.ByteCount
 	PlatformUsedByteCount                sdk.ByteCount
 	PlatformMaxTransportCount            int
@@ -279,6 +288,7 @@ func (self *proxyDeviceMemoryMetrics) Describe(ch chan<- *prometheus.Desc) {
 		devicesLiveDesc,
 		proxyDeviceMemoryTargetBytesDesc,
 		proxyDeviceMemoryUsedBytesDesc,
+		proxyDeviceMemorySharedBytesDesc,
 		proxyPlatformTransportBudgetBytesDesc,
 		proxyPlatformTransportUsedBytesDesc,
 		proxyPlatformTransportMaxDesc,
@@ -310,6 +320,7 @@ func (self *proxyDeviceMemoryMetrics) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(devicesLiveDesc, prometheus.GaugeValue, float64(usage.DeviceCount))
 	ch <- prometheus.MustNewConstMetric(proxyDeviceMemoryTargetBytesDesc, prometheus.GaugeValue, float64(usage.TargetByteCount))
 	ch <- prometheus.MustNewConstMetric(proxyDeviceMemoryUsedBytesDesc, prometheus.GaugeValue, float64(usage.UsedByteCount))
+	ch <- prometheus.MustNewConstMetric(proxyDeviceMemorySharedBytesDesc, prometheus.GaugeValue, float64(usage.SharedByteCount))
 	ch <- prometheus.MustNewConstMetric(proxyPlatformTransportBudgetBytesDesc, prometheus.GaugeValue, float64(usage.PlatformBudgetByteCount))
 	ch <- prometheus.MustNewConstMetric(proxyPlatformTransportUsedBytesDesc, prometheus.GaugeValue, float64(usage.PlatformUsedByteCount))
 	ch <- prometheus.MustNewConstMetric(proxyPlatformTransportMaxDesc, prometheus.GaugeValue, float64(usage.PlatformMaxTransportCount))
@@ -351,17 +362,29 @@ func init() {
 
 // Reduces independently sampled devices without retaining customer identity
 // or mutable sdk objects.
+//
+// A device's total includes memory that is not its own: every device reports
+// what the process's pools hold free (sdk DeviceLocalMemoryUsage), so a sum of
+// totals counts the pools once per device. Each total gives them up here and
+// the aggregate takes them once. No device, no shared memory: the pools of a
+// process that hosts none are in the message pool gauges alone.
 func aggregateProxyDeviceMemoryUsage(
 	deviceUsages []*sdk.DeviceLocalMemoryUsage,
 ) proxyDeviceMemoryUsage {
 	aggregate := proxyDeviceMemoryUsage{}
+	poolRetainedByteCount := sdk.ByteCount(0)
 	for _, usage := range deviceUsages {
 		if usage == nil {
 			continue
 		}
 		aggregate.DeviceCount += 1
 		aggregate.TargetByteCount += usage.TargetByteCount
-		aggregate.UsedByteCount += usage.TotalByteCount
+		devicePoolRetainedByteCount := usage.MessagePoolRetainedByteCount + usage.SendItemPoolRetainedByteCount +
+			usage.DecodedPackPoolRetainedByteCount + usage.QuicFreeListRetainedByteCount
+		aggregate.UsedByteCount += usage.TotalByteCount - devicePoolRetainedByteCount
+		// the devices are sampled in turn, so the pools can move between
+		// them: the most any sample saw
+		poolRetainedByteCount = max(poolRetainedByteCount, devicePoolRetainedByteCount)
 		aggregate.PlatformBudgetByteCount += usage.PlatformTransportBudgetByteCount
 		aggregate.PlatformUsedByteCount += usage.PlatformTransportUsedByteCount
 		aggregate.PlatformMaxTransportCount += usage.PlatformTransportMaxCount
@@ -388,6 +411,8 @@ func aggregateProxyDeviceMemoryUsage(
 			}
 		}
 	}
+	aggregate.SharedByteCount = poolRetainedByteCount
+	aggregate.UsedByteCount += aggregate.SharedByteCount
 	return aggregate
 }
 

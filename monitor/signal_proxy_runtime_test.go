@@ -26,6 +26,7 @@ type proxyRuntimeFixtureProcess struct {
 	peers          *float64
 	devices        *float64
 	deviceTracked  *float64
+	deviceShared   *float64
 	poolRetained   *float64
 	nextGC         *float64
 	gogc           *float64
@@ -106,6 +107,44 @@ func TestProxyRuntimeSignalSyntheticConservativeOwnerAccountingHealthy(t *testin
 	alerts := runProxyRuntimeFixture(t, now, proxyRuntimeFixtureJSON(t, now, process))
 	if len(alerts) != 0 {
 		t.Fatalf("owner-accounted runtime sample alerted: %+v", alerts)
+	}
+}
+
+// The hosted devices' tracked use has the message pools in it once, so the
+// signal subtracts them once. Root cause: it subtracted the pool gauge and the
+// devices' whole tracked use, so the pools hid as much of an unexplained heap
+// again: 4 GiB less 1 GiB of pools, twice, was under the 2 GiB band.
+func TestProxyRuntimeSignalSyntheticSharedPoolsAreSubtractedOnce(t *testing.T) {
+	now := time.Date(2026, 9, 1, 6, 1, 30, 0, time.UTC)
+	const pools = float64(1024 * 1024 * 1024)
+	process := completeProxyRuntimeFixture("crisp", "g4", "shared", now.Add(-time.Hour))
+	setProxyRuntimeFixtureValues(
+		&process,
+		float64(5<<30),
+		float64(4<<30),
+		30_000_000,
+		28_000,
+		0,
+		40,
+		pools+float64(64<<20),
+		pools,
+	)
+	shared := pools
+	process.deviceShared = &shared
+
+	alert := requireAlertClass(t, runProxyRuntimeFixture(t, now, proxyRuntimeFixtureJSON(t, now, process)), "proxy-runtime-live-set")
+	for _, want := range []string{"device_shared_bytes=1073741824", "residual_bytes=3154116608"} {
+		if !strings.Contains(alert.Markdown(), want) {
+			t.Fatalf("PROXY_RUNTIME_SUBTRACTS_THE_POOLS_TWICE: the alert is missing %q:\n%s", want, alert.Markdown())
+		}
+	}
+
+	// with the pools counted once the rest of this heap is explained
+	explained := pools + float64(2<<30)
+	process.deviceTracked = &explained
+	alerts := runProxyRuntimeFixture(t, now, proxyRuntimeFixtureJSON(t, now, process))
+	if len(alerts) != 0 {
+		t.Fatalf("an explained heap alerted: %+v", alerts)
 	}
 }
 
@@ -355,6 +394,7 @@ func proxyRuntimeFixtureJSON(
 			{"urnetwork_proxy_wg_peers", process.peers},
 			{"urnetwork_proxy_devices_live", process.devices},
 			{"urnetwork_proxy_device_memory_tracked_used_bytes", process.deviceTracked},
+			{"urnetwork_proxy_device_memory_tracked_shared_bytes", process.deviceShared},
 			{"urnetwork_message_pool_retained_bytes", process.poolRetained},
 			{"go_memstats_next_gc_bytes", process.nextGC},
 			{"go_gc_gogc_percent", process.gogc},

@@ -52,6 +52,34 @@ func TestAggregateProxyDeviceMemoryUsagePreservesCarrierSaturationSignal(t *test
 	}
 }
 
+// The pools are the process's: the aggregate takes the most any device saw of
+// them once, each device's own memory in full, and reports the pools apart from
+// it. A process with no device reports neither.
+func TestAggregateProxyDeviceMemoryUsageTakesThePoolsOnce(t *testing.T) {
+	device := func(ownByteCount int64, poolByteCount int64) *sdk.DeviceLocalMemoryUsage {
+		return &sdk.DeviceLocalMemoryUsage{
+			MessagePoolRetainedByteCount:     poolByteCount - 3,
+			SendItemPoolRetainedByteCount:    1,
+			DecodedPackPoolRetainedByteCount: 1,
+			QuicFreeListRetainedByteCount:    1,
+			TotalByteCount:                   ownByteCount + poolByteCount,
+		}
+	}
+	usage := aggregateProxyDeviceMemoryUsage([]*sdk.DeviceLocalMemoryUsage{
+		device(1000, 5000),
+		nil,
+		device(200, 5010),
+		device(30, 4990),
+	})
+	if usage.DeviceCount != 3 || usage.SharedByteCount != 5010 || usage.UsedByteCount != 1230+5010 {
+		t.Errorf("aggregate usage = %+v, want 1230 bytes of the devices' own and 5010 shared", usage)
+	}
+	usage = aggregateProxyDeviceMemoryUsage(nil)
+	if usage.UsedByteCount != 0 || usage.SharedByteCount != 0 {
+		t.Errorf("a process with no device uses %d bytes and shares %d", usage.UsedByteCount, usage.SharedByteCount)
+	}
+}
+
 // Keeps observed deltas monotonic across device removal, replacement, and reset.
 func TestProxyPlatformPreemptionTrackerPreservesMonotonicProcessCounter(t *testing.T) {
 	tracker := &proxyPlatformPreemptionTracker{}
@@ -103,6 +131,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		DeviceCount:                          1,
 		TargetByteCount:                      24 * 1024 * 1024,
 		UsedByteCount:                        7 * 1024 * 1024,
+		SharedByteCount:                      2 * 1024 * 1024,
 		PlatformBudgetByteCount:              6 * 1024 * 1024,
 		PlatformUsedByteCount:                2 * 1024 * 1024,
 		PlatformMaxTransportCount:            16,
@@ -129,6 +158,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		DeviceCount:                2,
 		TargetByteCount:            48 * 1024 * 1024,
 		UsedByteCount:              10 * 1024 * 1024,
+		SharedByteCount:            3 * 1024 * 1024,
 		PlatformBudgetByteCount:    12 * 1024 * 1024,
 		PlatformUsedByteCount:      3 * 1024 * 1024,
 		PlatformMaxTransportCount:  32,
@@ -172,6 +202,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		devicesLiveDesc:                                      1,
 		proxyDeviceMemoryTargetBytesDesc:                     24 * 1024 * 1024,
 		proxyDeviceMemoryUsedBytesDesc:                       7 * 1024 * 1024,
+		proxyDeviceMemorySharedBytesDesc:                     2 * 1024 * 1024,
 		proxyPlatformTransportBudgetBytesDesc:                6 * 1024 * 1024,
 		proxyPlatformTransportUsedBytesDesc:                  2 * 1024 * 1024,
 		proxyPlatformTransportMaxDesc:                        16,
@@ -189,7 +220,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		proxyPlatformTransportSlotFullH3PreemptionsDesc:      2,
 	})
 
-	metricChannel = make(chan prometheus.Metric, 18)
+	metricChannel = make(chan prometheus.Metric, 19)
 	metrics.Collect(metricChannel)
 	close(metricChannel)
 	snapshot = nil
@@ -200,6 +231,7 @@ func TestProxyDeviceMemoryMetricsCollectsOneSnapshot(t *testing.T) {
 		devicesLiveDesc:                                      2,
 		proxyDeviceMemoryTargetBytesDesc:                     48 * 1024 * 1024,
 		proxyDeviceMemoryUsedBytesDesc:                       10 * 1024 * 1024,
+		proxyDeviceMemorySharedBytesDesc:                     3 * 1024 * 1024,
 		proxyPlatformTransportBudgetBytesDesc:                12 * 1024 * 1024,
 		proxyPlatformTransportUsedBytesDesc:                  3 * 1024 * 1024,
 		proxyPlatformTransportMaxDesc:                        32,
@@ -277,7 +309,7 @@ func TestProxyDeviceMemoryAdmissionMetricsHaveFixedCardinalityAndReset(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(families) != 18 {
+		if len(families) != 19 {
 			t.Fatalf("families=%d for devices=%d", len(families), devices)
 		}
 		for _, family := range families {

@@ -2481,7 +2481,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "device memory target, tracked use, and admission budget",
-      "description": "Aggregate DeviceLocal steady-state target and tracked live use alongside the process admission budget and its fixed per-device reservations. Compare with process RSS for untracked runtime and pool memory.",
+      "description": "Aggregate DeviceLocal steady-state target and tracked live use alongside the process admission budget and its fixed per-device reservations. What the devices of a process share, its buffer pools among it, is in the tracked use once a process and in no target; the shared series shows it. Compare with process RSS for untracked runtime memory.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -2502,6 +2502,11 @@
           "refId": "B",
           "expr": "sum(urnetwork_proxy_device_memory_tracked_used_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
           "legendFormat": "tracked used bytes"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(urnetwork_proxy_device_memory_tracked_shared_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+          "legendFormat": "of it, shared by the devices"
         }
       ]
     },
@@ -2867,7 +2872,7 @@
       "id": 28,
       "type": "timeseries",
       "title": "tracked device memory / target by process",
-      "description": "Sum of private DeviceLocal tracked usage divided by the sum of their 24 MiB targets. This is not an aggregate admission gate or total process RSS; a low ratio must not be read as host spare capacity.",
+      "description": "Sum of private DeviceLocal tracked usage divided by the sum of their targets. What the devices share, the process's buffer pools among it, is no device's and is left out. This is not an aggregate admission gate or total process RSS; a low ratio must not be read as host spare capacity.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -2881,7 +2886,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (block, host, instance) (urnetwork_proxy_device_memory_tracked_used_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"} / clamp_min(urnetwork_proxy_device_memory_target_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"}, 1))",
+          "expr": "max by (block, host, instance) ((urnetwork_proxy_device_memory_tracked_used_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"} - (urnetwork_proxy_device_memory_tracked_shared_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"} or 0 * urnetwork_proxy_device_memory_tracked_used_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})) / clamp_min(urnetwork_proxy_device_memory_target_bytes{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"}, 1))",
           "legendFormat": "{{host}} {{block}} {{instance}}"
         }
       ]
