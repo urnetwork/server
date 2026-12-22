@@ -334,7 +334,7 @@ func (self stLedgerV2ShadowCheckpointStore) Read(ctx context.Context, key string
 	return self.inner.Read(ctx, key, through)
 }
 
-func (self stLedgerV2ShadowCheckpointStore) Put(ctx context.Context, key string, through time.Time, data []byte) error {
+func (self stLedgerV2ShadowCheckpointStore) Put(ctx context.Context, key string, through time.Time, data []byte, replace bool) error {
 	self.shadow.skippedSave()
 	return nil
 }
