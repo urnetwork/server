@@ -23,6 +23,10 @@ import (
 // START-2 verifies the signed admission on both devices, opens a pre-existing
 // file on the laptop, and reads the laptop's signed file in the phone app.
 func TestE2eUserStart2(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserStart2Store(t, newUserVariantRun(t, "START-2", userVariantStore))
+		return
+	}
 	qualification := readUserStart2Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
