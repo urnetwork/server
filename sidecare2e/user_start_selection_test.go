@@ -782,6 +782,7 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 		stop()
 		t.Fatal(err)
 	}
+	native.process = command.Process
 	go func() {
 		native.err = command.Wait()
 		close(native.done)

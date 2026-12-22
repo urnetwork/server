@@ -215,11 +215,16 @@ user stack hosted sidecare2e TestE2eUserMail5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6
 user stack hosted sidecare2e TestE2eUserWeb5
+user stack store sidecare2e TestE2eUserWeb5 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserWeb5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb5Devices tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart7 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail7
 user stack hosted sidecare2e TestE2eUserRec4
 user stack store sidecare2e TestE2eUserHome6
 user stack hosted sidecare2e TestE2eUserWeb4
+user stack store sidecare2e TestE2eUserWeb4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWeb4Devices tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserHelp1
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail8
@@ -234,6 +239,8 @@ user stack default sidecare2e TestE2eUserModel5ProviderLeaves
 user stack store sidecare2e TestE2eUserHome10
 user stack hosted sidecare2e TestE2eUserLife2
 user stack hosted sidecare2e TestE2eUserWeb6
+user stack hosted sidecare2e TestE2eUserWeb6Names
+user stack hosted sidecare2e TestE2eUserWeb6ZoneWatch
 user stack two-versions sidecare2e TestE2eUserLife6
 user stack default sidecare2e TestE2eUserLife7
 user stack recorded sidecare2e TestE2eUserRec6
