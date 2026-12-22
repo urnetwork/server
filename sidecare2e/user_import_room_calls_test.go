@@ -5,7 +5,11 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +34,31 @@ func (self *userImportRoom) tool(ctx context.Context, tool string, args map[stri
 		answered <- &userImportRoomAnswer{reply: reply, err: err}
 	}()
 	return answered
+}
+
+// Fails where a file of the container's keeps a gateway token, or an environment gives its harness another credential.
+func (self *userImportRoom) requireNoCredential(t testing.TB) {
+	t.Helper()
+	if err := filepath.WalkDir(self.root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() || strings.HasPrefix(name, self.path("bin")) {
+			return err
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(data, []byte(sidecar.GatewayTokenPrefix)) {
+			t.Errorf("%s keeps a gateway token", strings.TrimPrefix(name, self.root))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range self.env {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_TOKEN") {
+			t.Errorf("the container's environment has %s", name)
+		}
+	}
 }
 
 func requireImportWaits(t testing.TB, answered <-chan *userImportRoomAnswer) {
