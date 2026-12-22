@@ -341,13 +341,14 @@ func (self *merge2Peer) take(t testing.TB, wire []byte) {
 	}
 	self.seen[string(pack.MessageId)] = true
 	for _, inner := range pack.Frames {
-		message, err := connect.FromFrame(inner)
-		if err != nil {
+		if inner.MessageType != connectprotocol.MessageType_TransferEncryptedControl {
 			continue
 		}
-		if control, ok := message.(*connectprotocol.EncryptedControl); ok {
-			self.controls = append(self.controls, proto.Clone(control).(*connectprotocol.EncryptedControl))
+		control := &connectprotocol.EncryptedControl{}
+		if err := proto.Unmarshal(inner.MessageBytes, control); err != nil {
+			t.Fatal(err)
 		}
+		self.controls = append(self.controls, control)
 	}
 }
 

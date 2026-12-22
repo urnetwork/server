@@ -101,11 +101,17 @@ func merge1Contents(frames []*connectprotocol.Frame) (contents []string) {
 // One plaintext frame as a peer writes it, naming sourceId.
 func merge1Pack(t testing.TB, sourceId connect.Id, destinationId connect.Id, sequenceId connect.Id, sequenceNumber uint64, forceStream bool, message proto.Message) []byte {
 	t.Helper()
-	frame, err := connect.ToFrame(message, connect.DefaultProtocolVersion)
+	frame := &connectprotocol.Frame{MessageType: connectprotocol.MessageType_TransferEncryptedControl}
+	var err error
+	// a session's own control has no codec in connect's frames: the send buffer writes it itself
+	if control, ok := message.(*connectprotocol.EncryptedControl); ok {
+		frame.MessageBytes, err = proto.Marshal(control)
+	} else if frame, err = connect.ToFrame(message, connect.DefaultProtocolVersion); err == nil {
+		defer connect.MessagePoolReturn(frame.MessageBytes)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connect.MessagePoolReturn(frame.MessageBytes)
 	wire, err := connect.ProtoMarshal(&connectprotocol.TransferFrame{
 		TransferPath: connect.TransferPath{SourceId: sourceId, DestinationId: destinationId}.ToProtobuf(),
 		Pack: &connectprotocol.Pack{

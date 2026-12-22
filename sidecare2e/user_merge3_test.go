@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// MERGE-3 (QD-1522, QD-1523): a sidecar's window reaches the overlay through its host's hook, and the exception that
-// lets it covers the network's own block alone. No provider carries an overlay flow out: today's refuses it as not
+// MERGE-3 (QD-1522, QD-1523): in a network whose document lets its members dial each other, a sidecar's window reaches
+// the overlay through its host's hook, and the exception that lets it covers the network's own block alone. No provider carries an overlay flow out: today's refuses it as not
 // public and counts what the drop would decide, and an enforcing exit drops it and reports nobody.
 
 package sidecare2e
@@ -15,6 +15,10 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
+
+// Members dial each other's hosts, and nothing routes a shared address. Without a document a host passes whatever its own
+// network's flows name, its LAN included (§17.6's rule 4), so there the block decides nothing.
+const merge3Policy = `{"grants": [{"src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"]}]}`
 
 func TestE2eUserMerge3(t *testing.T) {
 	reportUserCase(t, "MERGE-3", "default")
@@ -35,6 +39,10 @@ func TestE2eUserMerge3(t *testing.T) {
 	for _, outside := range outsides {
 		host.AddLan(outside)
 	}
+	if plan := world.SaveAclPolicy(merge3Policy); !plan.Rows.GetHasDocument() {
+		t.Fatal("the saved head holds no document")
+	}
+	world.Follow()
 	window := world.OpenWindow("configured", subject, host, nil)
 	upstreamPort := host.Upstream.TcpPort()
 

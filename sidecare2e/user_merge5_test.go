@@ -90,6 +90,9 @@ func TestE2eUserMerge5(t *testing.T) {
 		if err := network.enroll(ctx, t, sensorSidecar, true); err != nil {
 			t.Fatalf("enroll the sensor by its auth key: %v", err)
 		}
+		if err := sensorSidecar.AwaitState(ctx, sidecar.SidecarStateOnline); err != nil {
+			t.Fatalf("the sensor never came Online: %v", err)
+		}
 		sensor := network.clientOf(t, sensorSidecar)
 		apiKey := network.apiKey(ctx, t)
 		runner, refusal := network.apiKeyClient(ctx, t, apiKey, "runner", false)
