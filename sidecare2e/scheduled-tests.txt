@@ -33,6 +33,7 @@ full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRea
 full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
 full stack - sidecare2e TestE2eDnsCertsConcurrency
+full stack - sidecare2e TestE2eWorldDnsHosts TestE2eWorldRetryingMta TestWorldDnsAlarmsPage
 full stack - sidecare2e TestE2eControlPlaneConcurrency TestE2eControlPlaneConcurrencyChaos TestE2eControlPlaneConcurrencyColdGate TestE2eQuotaDowngradeAndRenewal
 full stack - sidecare2e TestE2eChurnLoad
 full stack - sidecare2e TestE2eGrantLag TestE2eGrantLagSourceHandsOutEachEntryOnceDue
