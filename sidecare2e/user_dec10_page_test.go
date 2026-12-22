@@ -1,0 +1,397 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// DEC-10 in ur.io's own Worker: the page Dana opens, its frame and the Worker's js/wasm build, admitted on her laptop as a
+// device of hers. She signs in to Grok there by xAI's code. The page starts no ChatGPT sign-in and uses the login she made
+// on her phone, also once the phone is off, and renews it by itself. Every one of its calls leaves by a volunteer's exit.
+//
+// The Worker is the release's code with what a build of a release fixes and a source build leaves out: the policy it
+// carries and the key that policy is trusted by, here the case's (testdata/page/testbuild).
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userDec10PageTab    = "plans"
+	userDec10PageAnswer = "The page may ask."
+	// where a device fetches newer policies (sidecar's AttestSettings.FetchBaseUrls)
+	userDec10PolicyOrigin = "https://ur.io"
+)
+
+// Dana's world: her phone and laptop, the page, both companies beyond the exits, and the policy that names them.
+type userDec10Browser struct {
+	*userVariantWorld
+	public *userPublicNet
+	plans  *userPlanWorld
+	page   *sitePage
+	// where each of the companies' hosts listens for an exit
+	places map[string]netip.Addr
+}
+
+// What the page shows of Dana's plans.
+type userDec10PagePlans struct {
+	Notice        string `json:"notice"`
+	DeviceRefusal string `json:"device_refusal"`
+	Plans         []struct {
+		Id      string `json:"id"`
+		State   string `json:"state"`
+		Exit    string `json:"exit"`
+		Waiting bool   `json:"waiting"`
+	} `json:"plans"`
+}
+
+func TestE2eUserDec10Browser(t *testing.T) {
+	run := newUserVariantRun(t, "DEC-10", "default")
+	closing := newCaseClose(t, "DEC-10", nil)
+	closing.leaveOutPlanMoney()
+	closing.leaveOut("the page and the phone each show the logins their own sealed copies hold, and TestE2eUserDec10 reads the record", sidecartest.CaseCheckRecord)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) { runUserDec10Browser(t, closing) })
+	run.Complete()
+}
+
+func runUserDec10Browser(t testing.TB, closing *caseClose) {
+	self, ctx, settings, keep := openUserDec10Browser(t, closing)
+	self.openPage(ctx, t, settings)
+	companies := self.plans.companies
+
+	// Before Dana signs in anywhere the page lists nothing and says why it opens no connection of its own.
+	if shown := self.shown(ctx, t); len(shown.Plans) != 0 {
+		t.Fatalf("the page lists plans nobody signed in to: %+v", shown)
+	}
+	self.requireRefused(ctx, t)
+
+	// ChatGPT on the phone, whose app opens OpenAI's page. The page gets a sealed copy of its own.
+	phone := &userPickSeat{name: userVariantPhone, world: &userPickWorld{userPlanWorld: self.plans}, app: self.Phone.app}
+	if err := phone.connectChatGpt(t, ctx); err != nil {
+		t.Fatalf("sign in to ChatGPT on the phone: %v", err)
+	}
+	if err := phone.acceptPlan("Grok", sidecar.PlanIdGrok); err != nil {
+		t.Fatal(err)
+	}
+	self.awaitPlans(ctx, t, sidecar.PlanIdChatGpt)
+
+	// Grok on the page, by the code Dana types at xAI.
+	shown := self.shown(ctx, t)
+	code := struct {
+		Handle   string `json:"handle"`
+		UserCode string `json:"user_code"`
+		Url      string `json:"url"`
+	}{}
+	self.page.Do(ctx, t, userDec10PageTab, "plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true, "notice": shown.Notice}, &code)
+	if code.Handle == "" || code.UserCode == "" || code.Url == "" {
+		t.Fatalf("the page's Grok sign-in shows %+v", code)
+	}
+	if err := self.plans.answerCode(ctx, code.Url, code.UserCode, companies.name, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	self.page.Do(ctx, t, userDec10PageTab, "plan_wait", map[string]any{"handle": code.Handle}, nil)
+	self.awaitPlans(ctx, t, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
+	plansShown := self.page.Request(ctx, t, userDec10PageTab, "plan_list", nil)
+	closing.Screens().Showed("browser", "her plans", string(plansShown.raw))
+	closing.Screens().Says("browser", "her plans", sidecar.PlanIdChatGpt, sidecar.PlanIdGrok, string(sidecar.ConnectionStateActive))
+	requireUserPlanReferrer(t, self.plans)
+	self.requireRefused(ctx, t)
+	awaitPassiveVaultT3(t, ctx, "the page's Grok login on the phone", func(step context.Context) (bool, error) {
+		views, err := self.Phone.app.Core().PlanViews(step)
+		return err == nil && slices.ContainsFunc(views, func(view *sidecar.PlanView) bool {
+			return view.Id == sidecar.PlanIdGrok && view.State == sidecar.ConnectionStateActive
+		}), nil
+	})
+	phoneViews, err := self.Phone.app.Core().PlanViews(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closing.Screens().Showed(userVariantPhone, "her plans", userPlanText(phoneViews))
+	closing.Screens().Says(userVariantPhone, "her plans", sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
+
+	self.ask(ctx, t, "both", sidecar.PlanIdGrok, 1)
+	self.ask(ctx, t, "both", sidecar.PlanIdChatGpt, 1)
+
+	// With the phone off the page goes on by its own copy of the login made there, and renews it once when it lapses.
+	closeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := self.Phone.app.CloseAndWait(closeCtx); err != nil {
+		t.Fatal(err)
+	}
+	self.Phone.app = nil
+	self.ask(ctx, t, "alone", sidecar.PlanIdChatGpt, 1)
+	self.plans.lapsed(func() {
+		renewals := userPlanRenewals(companies.browser)
+		// one call the company refuses for its lapsed token, and one with the renewed token
+		self.ask(ctx, t, "lapsed", sidecar.PlanIdChatGpt, 2)
+		if count := userPlanRenewals(companies.browser) - renewals; count != 1 {
+			t.Errorf("the page renewed its login %d times", count)
+		}
+	})
+	for _, issuer := range []*computetest.FakePlanIssuer{companies.browser, companies.code} {
+		if grants := issuer.Oauth().Grants(); len(grants) != 1 || len(issuer.Oauth().RepeatedPresentations()) != 0 {
+			t.Errorf("a company made %d logins, with %d tokens spent twice, want one login", len(grants), len(issuer.Oauth().RepeatedPresentations()))
+		}
+	}
+	self.requireNoToken(ctx, t, keep)
+	closing.expectPlans(t, self.plans, map[string]int{sidecar.PlanIdChatGpt: 1 + 1 + 2, sidecar.PlanIdGrok: 1}, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
+	closing.finish(ctx, t)
+}
+
+// A newer policy reaching the page. TestE2eUserDec10 holds a native device to it.
+func TestE2eUserDec10BrowserPolicy(t *testing.T) {
+	t.Skip("not run: ur.io's page Worker cannot fetch a newer policy, so it uses a plan the policy turned off until the policy its " +
+		"build carries runs out, up to 90 days, and none after it. A device fetches policies from https://ur.io/compute/policy/v1 " +
+		"(sidecar/attest_settings.go, DESIGN-COMPUTE.md 5.4), an origin the key origin's connect-src does not name (mmm's nginx.conf.j2, " +
+		"DESIGN.md 18.8), and ur.io's nginx lets another origin read a .json there but no .json.sig or .bin. Which origin serves the " +
+		"page its policy is the owner's to decide")
+}
+
+// Sets up the world up to Dana's devices, with neither plan signed in to.
+func openUserDec10Browser(t testing.TB, closing *caseClose) (*userDec10Browser, context.Context, *sitePageSettings, func(page *sitePage)) {
+	t.Helper()
+	model, err := computetest.NewScriptedModel(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+	public := newUserPublicNet(t, nil)
+
+	// Both companies and the policy that names them, by the real clock every device here reads.
+	clock := &directFixtureClock{}
+	signer, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: clock, Seed: t.Name()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	world := &directComputeWorld{clock: clock, fakePolicy: signer}
+	companies := newUserReviewCompanies(t, world)
+	policy := signer.NewPolicy(1)
+	companies.addPlans(t, world, policy, func(id string) []sidecar.PlanModelFamily {
+		return []sidecar.PlanModelFamily{{ModelId: "judge", Family: map[string]string{sidecar.PlanIdGrok: "grok", sidecar.PlanIdChatGpt: "gpt"}[id]}}
+	})
+	signed, err := signer.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseKey := signer.Keys().Release.PublicKey()
+
+	settings := DefaultUserVariantSettings(userVariantHosted)
+	settings.Configure = append(settings.Configure, closing.join, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	// the phone's build carries the same policy
+	settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		t.Helper()
+		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+			settings.Plan.SignInOn = true
+			settings.Oauth.Seal.SyncInterval = 2 * time.Second
+			settings.Attest.FetchBaseUrls = nil
+			settings.Attest.SetTestReleaseForTest([]ssh.PublicKey{releaseKey}, false, signed.Document, signed.Signature)
+		})
+		if err != nil {
+			t.Fatalf("open the phone's app: %v", err)
+		}
+		hearCaseApp(t, app)
+		return app
+	}
+	// the Worker checks the companies' certificates itself, through the exit
+	root, err := computetest.FakeTlsRootPem(t.Name()+string(computetest.FakePlanGrok), computetest.FakeTlsServiceOauth(companies.code.Oauth().Issuer()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageSettings := DefaultSitePageSettings()
+	pageSettings.Model, pageSettings.Roots = model, append(sitePublicNetRoots(), root...)
+	pageSettings.Policy = &sitePagePolicy{Keys: string(ssh.MarshalAuthorizedKey(releaseKey)), Document: string(signed.Document), Signature: string(signed.Signature)}
+	keep := pageSettings.keepCredentials(settings)
+
+	self := &userDec10Browser{public: public, places: map[string]netip.Addr{}}
+	self.userVariantWorld = newUserVariantBase(t, settings)
+	ctx, cancel := self.World.StepContext(t.Context(), 8*time.Minute)
+	userVariantCleanup(t, cancel)
+	compute := attachComputeLedgerWorld(t, self.World)
+	public.start(ctx, self.World)
+	userVariantCleanup(t, public.close)
+	if err := compute.Start(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	self.SignUp(ctx, t)
+	self.OpenDevices(ctx, t)
+	core := self.Phone.app.Core()
+	awaitUserPlanVault(ctx, t, "phone", core, makeUserPlanVault(ctx, t, core, self.Network.MemberId()))
+
+	// The phone reaches the companies from its own address, the page through a volunteer's exit alone.
+	self.plans = &userPlanWorld{directComputeWorld: world, companies: companies, hosts: map[string]netip.AddrPort{}}
+	for index, host := range []string{"auth.chatgpt.plan.example", "api.chatgpt.plan.example", "auth.grok.plan.example", "api.grok.plan.example"} {
+		dial := func(ctx context.Context) (net.Conn, error) {
+			return companies.browser.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+		}
+		conn, err := dial(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.plans.hosts[host] = netip.MustParseAddrPort(conn.RemoteAddr().String())
+		conn.Close()
+		self.places[host] = netip.AddrFrom4([4]byte{203, 0, 113, byte(130 + index)})
+		public.serve(host, self.places[host], dial)
+	}
+	leaf := &userPlanLeaf{hosts: self.plans.hosts, device: self.plans.newExit(userVariantPhone, ""), exits: map[string]*userPlanExit{}}
+	if err := core.InstallServiceEgressDialerForTest(leaf, companies.browser.RootCAs()); err != nil {
+		t.Fatal(err)
+	}
+	return self, ctx, pageSettings, keep
+}
+
+// Dana signs in at ur.io and admits the browser on her laptop.
+func (self *userDec10Browser) openPage(ctx context.Context, t testing.TB, settings *sitePageSettings) {
+	t.Helper()
+	self.page = newSitePage(ctx, t, self.userVariantWorld, settings)
+	self.page.Open(ctx, t, userDec10PageTab)
+	self.page.SignIn(ctx, t, self.mailbox.address, self.mailbox.password)
+	self.page.Enroll(ctx, t, userDec10PageTab)
+	self.page.ApproveOn(ctx, t, userDec10PageTab, self.Laptop)
+}
+
+// Dana's plans as the page shows them, once it can.
+func (self *userDec10Browser) shown(ctx context.Context, t testing.TB) *userDec10PagePlans {
+	t.Helper()
+	var reply *sitePageReply
+	if err := self.page.await(ctx, func() bool {
+		reply = self.page.Request(ctx, t, userDec10PageTab, "plan_list", nil)
+		return reply.Ok
+	}); err != nil {
+		t.Fatalf("the page shows no plans: %v %s\n%s", err, reply.raw, self.page.diagnosis())
+	}
+	shown := &userDec10PagePlans{}
+	reply.into(t, shown)
+	if shown.Notice != sidecar.PlanGrokNotice || !strings.Contains(shown.DeviceRefusal, "a page opens no connection of its own") {
+		t.Fatalf("the page shows its plans with %q and %q", shown.Notice, shown.DeviceRefusal)
+	}
+	return shown
+}
+
+// Waits until the page shows exactly these plans, each ready and leaving by URnetwork.
+func (self *userDec10Browser) awaitPlans(ctx context.Context, t testing.TB, planIds ...string) {
+	t.Helper()
+	var shown *userDec10PagePlans
+	if err := self.page.await(ctx, func() bool {
+		shown = self.shown(ctx, t)
+		ready := 0
+		for _, plan := range shown.Plans {
+			if plan.State == string(sidecar.ConnectionStateActive) && !plan.Waiting && slices.Contains(planIds, plan.Id) {
+				ready += 1
+			}
+		}
+		return ready == len(planIds) && len(shown.Plans) == ready
+	}); err != nil {
+		t.Fatalf("the page shows %+v, not %v: %v\n%s", shown.Plans, planIds, err, self.page.diagnosis())
+	}
+	for _, plan := range shown.Plans {
+		if plan.Exit != string(sidecar.ModelEgressAuto) {
+			t.Errorf("the page's %s leaves by %q", plan.Id, plan.Exit)
+		}
+	}
+}
+
+// The page starts no ChatGPT sign-in, whatever it asks, and no Grok one before Dana accepted the notice it shows. No
+// answer carries an address to go to, and the companies hear nothing.
+func (self *userDec10Browser) requireRefused(ctx context.Context, t testing.TB) {
+	t.Helper()
+	before := userDec10Signins(self.plans)
+	for _, asked := range []struct {
+		operation string
+		fields    map[string]any
+	}{
+		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true, "notice": sidecar.PlanGrokNotice}},
+		{"plan_browser", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
+		{"plan_redirect", map[string]any{"plan": sidecar.PlanIdChatGpt, "confirmed": true}},
+		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true}},
+		{"plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "notice": sidecar.PlanGrokNotice}},
+	} {
+		reply := self.page.Request(ctx, t, userDec10PageTab, asked.operation, asked.fields)
+		answer := map[string]json.RawMessage{}
+		reply.into(t, &answer)
+		if reply.Ok || reply.Code == "" || answer["url"] != nil || answer["user_code"] != nil || answer["handle"] != nil {
+			t.Errorf("the page asked %s %v and was answered %s", asked.operation, asked.fields, reply.raw)
+		}
+	}
+	if now := userDec10Signins(self.plans); now != before {
+		t.Errorf("the page's refused sign-ins sent the companies %d requests", now-before)
+	}
+}
+
+// Dana asks the plan's model on the page and is answered, in count calls that a volunteer's exit carried.
+func (self *userDec10Browser) ask(ctx context.Context, t testing.TB, when string, planId string, count int) {
+	t.Helper()
+	api, model := self.plans.companies.chat, userPlanChatGptModel
+	if planId == sidecar.PlanIdGrok {
+		api, model = self.plans.companies.grok, userPlanGrokModel
+	}
+	if err := api.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{userDec10PageAnswer},
+		Usage: computetest.FakeInferenceUsage{InputTokens: 12, OutputTokens: 4}}); err != nil {
+		t.Fatal(err)
+	}
+	called, dialed := len(userPlanCalls(t, api)), self.dials("api."+planId+".plan.example")
+	bot := self.page.openAgent(ctx, t, userDec10PageTab, map[string]any{"name": when + "-" + planId, "model": model})
+	self.page.Prompt(ctx, t, userDec10PageTab, bot, "Does the policy let the page ask?")
+	self.page.AwaitSaid(ctx, t, userDec10PageTab, bot, userDec10PageAnswer)
+	self.page.AwaitRest(ctx, t, userDec10PageTab, bot)
+	if calls := len(userPlanCalls(t, api)) - called; calls != count {
+		t.Errorf("the page asked %s %s in %d calls, not %d", planId, when, calls, count)
+	}
+	if self.dials("api."+planId+".plan.example") <= dialed {
+		t.Errorf("no exit carried the page's %s call %s", planId, when)
+	}
+	self.page.Do(ctx, t, userDec10PageTab, sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
+}
+
+// How often an exit reached host for a device.
+func (self *userDec10Browser) dials(host string) int {
+	count := 0
+	for _, dial := range self.public.siteDials() {
+		if dial.Served && dial.Address.Addr() == self.places[host] {
+			count += 1
+		}
+	}
+	return count
+}
+
+// The page was told nothing it could sign in with, by URnetwork or by a company, and its browser kept to the origins its
+// policy names. The one it refused is where a newer compute policy is (TestE2eUserDec10BrowserPolicy).
+func (self *userDec10Browser) requireNoToken(ctx context.Context, t testing.TB, keep func(page *sitePage)) {
+	t.Helper()
+	keep(self.page)
+	func() {
+		self.page.stateLock.Lock()
+		defer self.page.stateLock.Unlock()
+		asked := len(self.page.refused)
+		self.page.refused = slices.DeleteFunc(self.page.refused, func(refused string) bool { return refused == "connect "+userDec10PolicyOrigin })
+		if asked == len(self.page.refused) {
+			t.Error("the page, whose person uses a plan, never asked for a newer policy")
+		}
+		tokens := self.plans.tokens()
+		if len(tokens) < 2 {
+			t.Fatalf("the scan has %d credentials to look for", len(tokens))
+		}
+		for _, message := range self.page.shown {
+			for _, token := range tokens {
+				if bytes.Contains(message, token) {
+					t.Errorf("the page was told a company's token: %.300s", message)
+				}
+			}
+		}
+	}()
+	if told := self.page.RequireNoKey(ctx, t); told == 0 {
+		t.Error("the page was told nothing at all")
+	}
+}

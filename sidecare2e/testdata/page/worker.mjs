@@ -23,12 +23,13 @@ const ask = (host, fields) => new Promise((resolve) => {
   parentPort.postMessage({host, id: asked, ...fields});
 });
 
-// What a case's build of the page asks for (build/): its authorities, and a local model whose calls the test answers.
+// What a case's build of the page asks for (build/): its authorities, its policy, and a local model whose calls the test answers.
 const modelCalls = new Map();
 let modelCallCount = 0;
 if (test) {
   globalThis.sidecarPageTest = {
     roots: test.roots,
+    policy: test.policy,
     device: JSON.stringify(test.device),
     ask(request, answered) {
       modelCallCount += 1;

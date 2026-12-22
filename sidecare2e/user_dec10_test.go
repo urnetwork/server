@@ -3,7 +3,8 @@
 // DEC-10: signing in to a person's plans, and each call by them, keeps to the signed policy on every device. Dana's
 // phone signs in to ChatGPT and her ur.io page to Grok. A native device stands in for the page's Worker: it answers the
 // frame's own messages over its enrolled plans (sidecar.PlanPageHostForTest), and Dana has her calls leave by
-// URnetwork, as a page's do. The companies, their pages and the policy's signer are the fixture's.
+// URnetwork, as a page's do. TestE2eUserDec10Browser asks the Worker itself (user_dec10_page_test.go). The companies,
+// their pages and the policy's signer are the fixture's.
 package sidecare2e
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -245,6 +247,9 @@ func requireUserDec10LocalOffer(t testing.TB, ctx context.Context, plans *userPl
 // The policy turns a plan off, and later runs out: no call leaves in either. A run under limited use stays on the
 // phone. With the phone off, ur.io still uses the ChatGPT login that was made there.
 func TestE2eUserDec10(t *testing.T) {
+	closing := newCaseClose(t, "DEC-10", nil)
+	closing.leaveOutPlanMoney()
+	closing.leaveOut("the case reads the run's model calls and the whole of Dana's record on her own devices (modelCalls, userPlanRecord)", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "DEC-10", 3, "default")
 	executable, local := buildUserGatewayUr(t), newUserModel9Local(t)
@@ -318,6 +323,9 @@ func TestE2eUserDec10(t *testing.T) {
 		requireUserDec10Stopped(t, ctx, plans, "with the plan off", sidecar.PlanIdGrok, dana.devices...)
 		if offered := terminal.planRun(t, ctx, "models"); strings.Contains(offered, userPlanGrokModel) || !strings.Contains(offered, userPlanChatGptModel) {
 			t.Errorf("the laptop's models with Grok off:\n%s", offered)
+		} else {
+			closing.Screens().Showed(laptop.Name, "the models with Grok off", offered)
+			closing.Screens().Says(laptop.Name, "the models with Grok off", userPlanChatGptModel)
 		}
 		requireUserDec10Answers(t, ctx, plans, "with Grok off", sidecar.PlanIdChatGpt, dana.devices...)
 		plans.turnUserDec10Plan(t, ctx, sidecar.PlanIdGrok, true)
@@ -369,16 +377,12 @@ func TestE2eUserDec10(t *testing.T) {
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault), map[string][]byte{"what the page was told": page.told.Bytes()})
+		closing.Screens().Showed(browser.Name, "her plans", page.told.String())
+		closing.Screens().Says(browser.Name, "her plans", sidecar.PlanIdChatGpt, sidecar.PlanIdGrok, string(sidecar.ConnectionStateActive))
+		// Each plan answered the three devices in four rounds. ChatGPT also did with Grok off, the chat's first question,
+		// and the page's with the phone off: once, and twice as its token had lapsed.
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 4*3 + 3 + 1 + 1 + 2, sidecar.PlanIdGrok: 4 * 3}, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
+		closing.finish(ctx, t)
 		qualification.complete()
-	})
-}
-
-// The same sign-in and copy in ur.io's own Worker: the released page in a browser, its frame and its Go/Wasm core.
-func TestE2eUserDec10Browser(t *testing.T) {
-	t.Skip("not run: ur.io's released Worker (sdk/js/cmd/sidecarwasm, built with sidecar_page) cannot reach this world's plans. " +
-		"It takes PlanSettings.SignInOn from the defaults, off until the owner's check (QD-1772), and has no way to turn it on, " +
-		"so a Grok sign-in there answers unavailable; it takes a policy signed by the pinned release key alone, and a source build " +
-		"pins none, so it refuses the fixture's policy and with it both plans; and it leaves by URnetwork's own exits, which cannot reach the fixture's companies. A " +
-		"test build of the Worker that takes all three is the missing piece. TestE2eUserDec10 runs the Worker's plan messages on a " +
-		"native device")
+	}, closing.join)
 }

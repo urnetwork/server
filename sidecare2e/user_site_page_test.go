@@ -61,6 +61,8 @@ type sitePageSettings struct {
 	// authorities that build trusts beyond the exits. Nil opens the page as a release builds it.
 	Model *computetest.ScriptedModel
 	Roots []byte
+	// The compute policy that build carries as a release carries its own, with the key it is trusted by. Nil carries none.
+	Policy *sitePagePolicy
 	// How long one request may take, a tab's opening among them: it compiles the page's whole build.
 	ReplyTimeout time.Duration
 	// How long a state the page polls for may take, and how often it asks, as MemberProvider does while it waits.
@@ -68,6 +70,13 @@ type sitePageSettings struct {
 	StateInterval time.Duration
 	// The last lines of the browser's console a failure shows.
 	ConsoleMaxCount int
+}
+
+// A signed policy, and its release key as an authorized_keys line.
+type sitePagePolicy struct {
+	Keys      string `json:"keys"`
+	Document  string `json:"document"`
+	Signature string `json:"signature"`
 }
 
 func DefaultSitePageSettings() *sitePageSettings {
@@ -241,7 +250,11 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		if err != nil {
 			t.Fatal(err)
 		}
-		host["test"] = map[string]any{"device": device, "roots": string(settings.Roots)}
+		test := map[string]any{"device": device, "roots": string(settings.Roots)}
+		if settings.Policy != nil {
+			test["policy"] = settings.Policy
+		}
+		host["test"] = test
 	}
 	chosen, err := json.Marshal(host)
 	if err != nil {
