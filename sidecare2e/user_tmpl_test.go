@@ -593,11 +593,9 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		hers := world.version(ctx, t, web.Program)
-		hers.Program.Agents[0].Spec.Instructions += tmpl17Hers
-		changed, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: hers.Program, Replaces: &hers.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true})
-		if err != nil {
-			t.Fatalf("change the instructions of acme/web's Guardrails: %v", err)
+		changed := tmplEdits(t, world.laptop, web.Program, tmpl17Hers)
+		if !changed.Reapprove {
+			t.Fatalf("the app does not say that acme/web's schedule waits for her: %+v", changed)
 		}
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -670,7 +668,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatalf("a proposal was installed over her changes: %s", answer)
 		}
 		world.deliversNever("acme/web", "Changes checks: Guardrails 1.1")
-		if held := world.version(ctx, t, web.Program); held.EntryId != changed.EntryId || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) || len(world.host.delivered("acme/web")) != 1 {
+		if held := world.version(ctx, t, web.Program); held.EntryId != changed.Version || !strings.HasSuffix(held.Program.Agents[0].Spec.Instructions, tmpl17Hers) || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatal("the proposal moved her program")
 		}
 		qualification.checkpoint(t, world.World)

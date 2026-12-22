@@ -86,6 +86,8 @@ type tmplChecksHost struct {
 	dir    string
 	// Where the CI runner finds the released tools.
 	ci string
+	// The product's own provider serves the devices, and nothing here does.
+	own bool
 
 	stateLock sync.Mutex
 	model     string
