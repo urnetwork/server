@@ -9,10 +9,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -35,6 +39,8 @@ const (
 // Dana's side of the case.
 type userScrub16Dana struct {
 	desk *userParDesk
+	// her app on the laptop, signed in on her network
+	app *sdk.Sidecar
 	// the shared repo with the file that holds the word, and its address
 	repoId sidecar.Id
 	remote string
@@ -70,7 +76,7 @@ func newUserScrub16Dana(ctx context.Context, t testing.TB, desk *userParDesk) *u
 		desk.stores.Forbid(label, []byte(value))
 		desk.unreadable.Forbid(label, []byte(value))
 	}
-	serveUserScrub(t, desk.laptop, sidecar.DaemonRgMethod())
+	dana.app = serveUserScrub(ctx, t, desk.laptop, sidecar.DaemonRgMethod())
 	desk.laptop.core.BindMemberSearch(ctx, desk.laptop.device.EvsClient)
 	dana.repoId = desk.repo(ctx, t, map[string]string{userScrub16Path: userScrub16Text + "\n"})
 	client := desk.laptop.core.EvsClient()
@@ -81,22 +87,58 @@ func newUserScrub16Dana(ctx context.Context, t testing.TB, desk *userParDesk) *u
 	return dana
 }
 
-// Serves a person's redaction list, and more, over the machine's daemon: every caller here is the person's own app or
-// terminal.
-func serveUserScrub(t testing.TB, machine *userParMachine, more ...*sidecar.DaemonMethod) {
+// Serves a person's redaction list, and more, over the machine's daemon, and opens her app there: every caller here is
+// the person's own app or terminal.
+func serveUserScrub(ctx context.Context, t testing.TB, machine *userParMachine, more ...*sidecar.DaemonMethod) *sdk.Sidecar {
 	t.Helper()
-	methods := sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false })
+	desk, daemon := machine.desk, machine.git.daemon
+	methods := append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }),
+		safeDeskStatusMethod(machine.core), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonEventsMethod(daemon.Events()))
 	for _, method := range append(methods, more...) {
-		if err := machine.git.daemon.RegisterMethod(method); err != nil {
+		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatalf("serve %s: %v", method.Name, err)
 		}
 	}
+	jwt := ""
+	if desk.team != nil {
+		jwt = strings.TrimPrefix(desk.team.person.Root, "Bearer ")
+	} else {
+		jwt = session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "dana", false, false).Testing_Sign()
+	}
+	return openUserScrubApp(ctx, t, desk.space.GetApi(), jwt, machine.core, machine.cli.home, machine.cli.instance)
 }
 
-// The list as the machine's app shows it.
-func userScrubList(t testing.TB, machine *userParMachine) (*sidecar.RedactionListView, string) {
+// The person's app as her desktop has it: signed in by jwt, and opened on her network at running's daemon, whose socket
+// is instance's under directory. Her list belongs to one network, so an app that only dials a daemon may not touch it.
+func openUserScrubApp(ctx context.Context, t testing.TB, api *sdk.Api, jwt string, running *sidecar.Sidecar, directory, instance string) *sdk.Sidecar {
 	t.Helper()
-	raw, err := machine.app.Redactions().List()
+	// the installed app looks for the daemon of the default instance, where this system keeps its sockets
+	if err := os.Symlink(instance+".sock", filepath.Join(directory, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
+		t.Fatal(err)
+	}
+	const variable = "XDG_RUNTIME_DIR"
+	defer t.Setenv(variable, os.Getenv(variable))
+	t.Setenv(variable, directory)
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(jwt)
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's computer", DeviceSpec: "synthetic computer"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign Dana's app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("Dana's signed-in app does not open the daemon, whose device is %+v and enrolled as %+v", running.Status(), running.Enrollment())
+	}
+	t.Cleanup(app.Close)
+	return app
+}
+
+// The list as the person's app shows it.
+func userScrubList(t testing.TB, app *sdk.Sidecar) (*sidecar.RedactionListView, string) {
+	t.Helper()
+	raw, err := app.Redactions().List()
 	return userReviewJson[sidecar.RedactionListView](t, raw, err), raw
 }
 
@@ -266,7 +308,7 @@ func (self *userScrub16Dana) testMemory(ctx context.Context, t testing.TB) {
 	runId := agent.Run().Id()
 	agent.finish(t)
 
-	view, raw := userScrubList(t, desk.laptop)
+	view, raw := userScrubList(t, self.app)
 	if len(view.Entries) != 1 || view.Entries[0].State != sidecar.RedactionStateAsked || view.Entries[0].Rule != "github-pat" || strings.Contains(raw, self.token) {
 		t.Errorf("the list after a run that met the token: %s", raw)
 	}
@@ -316,7 +358,7 @@ func (self *userScrub16Dana) testRedacted(ctx context.Context, t testing.TB) {
 	t.Helper()
 	desk := self.desk
 	file := desk.read(ctx, t, self.repoId, userScrub16Path)
-	raw, err := desk.laptop.app.Redactions().Redact([]byte(userScrub16Word))
+	raw, err := self.app.Redactions().Redact([]byte(userScrub16Word))
 	decided := userReviewJson[sidecar.RedactionDecided](t, raw, err)
 	if len(decided.EntryIds) != 1 || !decided.HistoryRewritePending || strings.Contains(raw, userScrub16Word) {
 		t.Errorf("the redaction answers %s", raw)
@@ -348,7 +390,7 @@ func (self *userScrub16Dana) testRedacted(ctx context.Context, t testing.TB) {
 	if after.info == nil || after.body != file.body || !strings.Contains(after.body, userScrub16Word) || after.info.Version != file.info.Version || after.info.PushId != file.info.PushId {
 		t.Errorf("the redaction changed the file: %+v holds %q", after.info, after.body)
 	}
-	view, list := userScrubList(t, desk.laptop)
+	view, list := userScrubList(t, self.app)
 	if !view.DeviceOnly || !view.HistoryRewritePending || strings.Contains(list, userScrub16Word) {
 		t.Errorf("the list after the redaction: %s", list)
 	}

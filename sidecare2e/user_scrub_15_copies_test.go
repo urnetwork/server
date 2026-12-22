@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -62,6 +64,40 @@ func checkUserScrub15Absent(t testing.TB, what, value string, text []byte) {
 	for _, finding := range capture.Scan() {
 		t.Errorf("%s holds what Dana redacted: %s", what, finding)
 	}
+}
+
+// A record export's text and every value in it that is written as base64, opened: a line carries a run's own words as
+// bytes, so what it holds is not to be read off the line.
+func openedUserScrub15Lines(t testing.TB, data []byte) string {
+	t.Helper()
+	opened := &strings.Builder{}
+	var open func(value any)
+	open = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			opened.WriteString(typed + "\n")
+			if text, err := base64.StdEncoding.DecodeString(typed); err == nil {
+				opened.Write(append(text, '\n'))
+			}
+		case []any:
+			for _, item := range typed {
+				open(item)
+			}
+		case map[string]any:
+			for name, item := range typed {
+				opened.WriteString(name + "\n")
+				open(item)
+			}
+		}
+	}
+	for index, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var fields any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			t.Fatalf("line %d of the export: %v", index+1, err)
+		}
+		open(fields)
+	}
+	return opened.String()
 }
 
 // Dana's run on her Grok plan is sealed with the company's private reasoning, which goes back to that company alone. No
@@ -155,7 +191,8 @@ func TestE2eUserScrub15Reasoning(t *testing.T) {
 		for _, line := range lines {
 			exports["the vault's export"] += string(line) + "\n"
 		}
-		for name, text := range exports {
+		for name, written := range exports {
+			text := written + openedUserScrub15Lines(t, []byte(written))
 			for what, value := range map[string]string{"the token": token, "the sealed reasoning": opaque, "its summary": summary} {
 				checkUserScrub15Absent(t, name+", for "+what, value, []byte(text))
 			}
@@ -211,7 +248,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 	var engine *computetest.ScriptedModel
 	models := func(t testing.TB) {
 		t.Helper()
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)},
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel("writer")},
 			Turns: []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{Model: irevWorker}, Text: []string{userScrub15Shelf}, Usage: &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}}}})
 		if err != nil {
 			t.Fatal(err)
@@ -254,9 +291,12 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Fatalf("the share left %d disclosures of its run, want one", len(disclosed))
 		}
 
-		laptop := newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "laptop", core)
-		laptop.serve(t, sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }))
-		raw, err := laptop.app.Redactions().Preview([]byte(userScrub15Phrase))
+		directory := userReviewRuntimeDirectory(t)
+		laptop := newUserReviewTerminal(t, ctx, directory, "laptop", core)
+		laptop.serve(t, append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }), sidecar.DaemonSidecarEnrollmentMethod()))
+		jwt := session.NewByJwt(shares.network.NetworkId, shares.network.OwnerUserId, "dana", false, false).Testing_Sign()
+		app := openUserScrubApp(ctx, t, shares.space.GetApi(), jwt, core, directory, "laptop")
+		raw, err := app.Redactions().Preview([]byte(userScrub15Phrase))
 		if err != nil {
 			t.Fatalf("preview the redaction: %v", err)
 		}
@@ -268,7 +308,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			preview.Exports[0].Format != sidecar.RecordExportFormatPi {
 			t.Errorf("the preview names %+v, want the share's disclosure %s", preview.Exports, disclosed[0])
 		}
-		raw, err = laptop.app.Redactions().Redact([]byte(userScrub15Phrase))
+		raw, err = app.Redactions().Redact([]byte(userScrub15Phrase))
 		if err != nil {
 			t.Fatalf("redact the words: %v", err)
 		}

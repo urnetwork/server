@@ -3,7 +3,8 @@
 // TIER-22's mail (INTEGRATION.md section 7.10): Sam sends from hi@sam.example on his Community network until its five
 // connections a day are used, and a new Community network sends from a domain of its own only once its account is
 // verified. Each message is written in an app paired to the network's laptop, which sends it through smtpedge to a mail
-// server outside URnetwork. That server's owner judges it by the records at the customer's own DNS host.
+// server outside URnetwork. The network's owner reads the first to a new address on his phone and approves it there. That
+// server's owner judges each by the records at the customer's own DNS host.
 
 package sidecare2e
 
@@ -11,6 +12,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"os"
@@ -41,6 +43,8 @@ const (
 	userTierPlanMailDay = 5 * time.Minute
 	// The edge reckons the wait on Redis's clock and the device stamps it when the refusal arrives.
 	userTierPlanMailTransit = 2 * time.Second
+	// What the app's Send answers before the id of the request that waits for a person.
+	userTierPlanMailPending = "approval_pending:"
 )
 
 // A Community network that sends from a domain of its own: its laptop's mail, and an app paired to it.
@@ -54,13 +58,20 @@ type userTierPlanMail struct {
 	from   string
 	client *sidecar.MailClient
 	app    *sdk.SidecarMail
-	// ends the app and the laptop's daemon, before the world they run in
+	// The owner, who answers for his laptop's mail on his phone.
+	owner *casePerson
+	phone *sdk.Sidecar
+	// every message's text, and how many messages the owner was asked about
+	text       string
+	askedCount int
+	// ends the apps and the two daemons, before the world they run in
 	close func()
 }
 
-func newUserTierPlanMailWorld(t testing.TB) (*World, *sdk.NetworkSpace, *WorldDnsHosts) {
+func newUserTierPlanMailWorld(t testing.TB, closing *caseClose) (*World, *sdk.NetworkSpace, *WorldDnsHosts) {
 	t.Helper()
 	world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		closing.join(settings)
 		settings.NetworkCount = 0
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockDns, WorldBlockDnsedge}
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
@@ -87,8 +98,8 @@ func newUserTierPlanMailWorld(t testing.TB) (*World, *sdk.NetworkSpace, *WorldDn
 
 // A Community network named name, past the week and the day a new network and new mail wait, with domain verified and
 // its records copied to its DNS host. Its app and laptop are ready to send as localPart@domain, the laptop through the
-// sender its own mail runs.
-func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, hosts *WorldDnsHosts, name, localPart, domain string) *userTierPlanMail {
+// sender its own mail runs, and its owner's phone to be asked.
+func newUserTierPlanMail(ctx context.Context, t testing.TB, closing *caseClose, world *World, space *sdk.NetworkSpace, hosts *WorldDnsHosts, name, localPart, domain string) *userTierPlanMail {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -98,7 +109,7 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 	}
 	smoke := defaultWorldSmokeMailSettings()
 	// The laptop's own mail sends, on a stand-in for its prover's hardware.
-	network, err := world.AddNetworkBeforeMove(ctx, name, 1, func(_ string, device *sidecar.SidecarSettings) {
+	network, err := world.AddNetworkBeforeMove(ctx, name, 2, func(_ string, device *sidecar.SidecarSettings) {
 		measure := smoke.Prover
 		prover := sidecartest.SmtpSendWorldProver(measure.DataProofByteCount)
 		prover.Measure = &sidecar.SmtpProverMeasure{
@@ -112,7 +123,12 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 		sender.RetryFirstTimeout, sender.RetryMaxTimeout = time.Second, 5*time.Second
 	})
 	check(err)
-	self := &userTierPlanMail{world: world, hosts: hosts, network: network, settings: smoke.Mail, from: localPart + "@" + domain}
+	self := &userTierPlanMail{
+		world: world, hosts: hosts, network: network, settings: smoke.Mail, from: localPart + "@" + domain,
+		owner: newCasePerson(closing, name, nil),
+	}
+	capture := world.T3().Net().Capture()
+	self.text = "The rehearsal room is free on Thursday. " + capture.CanaryText(name+"'s message")
 	if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
 		t.Fatalf("%s is on %s, not Community", name, tier)
 	}
@@ -127,8 +143,8 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 	laptop := network.Owner()
 	_, err = world.SaveAclPolicy(ctx, network, laptop, worldAclPolicy(smoke.AclGrants...))
 	check(err)
-	// The owner says yes on the laptop to his address and to each message he sends.
-	_, err = world.InstallDeviceGate(ctx, laptop, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
+	// The owner's yes to his address stands in here. His mail waits for him.
+	_, err = world.InstallDeviceGate(ctx, laptop, sidecar.SidecarActionAliasCreate)
 	check(err)
 	// before anything asks for the laptop's mail, whose sender would otherwise look for public resolvers
 	anchors, err := world.dnssec.Anchors()
@@ -183,14 +199,79 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 		t.Fatalf("%s's address %s did not open", name, localPart)
 	}
 	check(world.AwaitSockets(ctx, laptop, nil))
+
+	// the phone asks the owner for his laptop, over the record that each device's daemon keeps running in his vault
+	vaultId, err := createWorldMemberVault(ctx, network)
+	check(err)
+	phone := network.Clients[1]
+	_, err = phone.Follower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion())
+	check(err)
+	for _, device := range []*sidecart3.T3Device{laptop, phone} {
+		record := bindUserMailApprovalRecord(ctx, t, device, vaultId)
+		runCtx, stop := context.WithCancel(ctx)
+		var running sync.WaitGroup
+		running.Go(func() { record.Run(runCtx) })
+		ends = append(ends, func() {
+			stop()
+			running.Wait()
+		})
+	}
+	phoneDirectory, err := os.MkdirTemp("", "ur-tier22-")
+	check(err)
+	ends = append(ends, func() { os.RemoveAll(phoneDirectory) })
+	phoneSettings := sdk.DefaultSidecarSettings()
+	phoneSettings.Instance, phoneSettings.DaemonSocketDir = name+"-phone", phoneDirectory
+	phoneDaemon, stopPhoneDaemon := openHome9MailDaemon(t, ctx, phoneDirectory, phoneSettings.Instance, phone.Sidecar())
+	ends = append(ends, stopPhoneDaemon)
+	for _, method := range append(sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalListMethod(phone.Sidecar().PendingApprovals)) {
+		check(phoneDaemon.RegisterMethod(method))
+	}
+	self.phone, err = sdk.NewSidecarRemote(nil, phoneSettings)
+	check(err)
+	ends = append(ends, self.phone.Close)
+	check(s5Wait(ctx, func() error {
+		if self.phone.GetSidecarId() == nil {
+			return errors.New("the phone's app has not read its device")
+		}
+		return nil
+	}))
 	return self
 }
 
-// The app sends one message from the network's own domain to the correspondent outside URnetwork.
+// The app sends one message from the network's own domain to the correspondent outside URnetwork. While the laptop holds
+// it for the owner, he reads it on his phone and approves it there, and the app sends the same draft again.
 func (self *userTierPlanMail) send(ctx context.Context, t testing.TB, subject string) *sdk.SidecarResult {
 	t.Helper()
-	draft := home9MailDraft(self.from, self.world.dnssec.sender.Address("orders"), subject, "The rehearsal room is free on Thursday.")
-	return sendHome9MailSdk(t, ctx, self.app, draft)
+	recipient := self.world.dnssec.sender.Address("orders")
+	draft := home9MailDraft(self.from, recipient, subject, self.text)
+	first := sendHome9MailSdk(t, ctx, self.app, draft)
+	approvalId, waits := strings.CutPrefix(first.Value, userTierPlanMailPending)
+	if !waits {
+		return first
+	}
+	if first.Ok {
+		t.Fatalf("the app says %q went while it waits for its owner: %+v", subject, first)
+	}
+	self.askedCount++
+	card := self.owner.approve(ctx, t, self.network.Name+"'s phone", self.phone, &casePersonCard{
+		Kind: sdk.SidecarApprovalKindRequest, Action: "mail_send", Reads: []string{subject, recipient, self.text},
+	})
+	if card.ApprovalId.String() != approvalId {
+		t.Fatalf("the owner approved %s, not the %s that %q waits for", card.ApprovalId, approvalId, subject)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, self.settings.Timeout)
+	defer cancel()
+	for {
+		again := sendHome9MailSdk(t, waitCtx, self.app, draft)
+		if again.Value != first.Value {
+			return again
+		}
+		select {
+		case <-waitCtx.Done():
+			t.Fatalf("the laptop never took its owner's yes to %q: %v", subject, waitCtx.Err())
+		case <-time.After(self.settings.RetryInterval):
+		}
+	}
 }
 
 // What the app shows of a send once wanted.
@@ -390,19 +471,22 @@ func userTierPlanQuotaRefusals(t testing.TB, reason string) float64 {
 	return count
 }
 
-func runUserTier22Mail(t testing.TB, run *userTierStorageQualification) {
-	world, space, hosts := newUserTierPlanMailWorld(t)
+func runUserTier22Mail(t testing.TB, closing *caseClose, run *userTierStorageQualification) {
+	world, space, hosts := newUserTierPlanMailWorld(t, closing)
 	defer world.Close()
 	ctx, cancel := world.StepContext(t.Context(), 9*time.Minute)
 	defer cancel()
 	shop := world.dnssec.sender
 
 	// The new network's owner has a domain and mail, and an address on his account that he never proved.
-	fresh := newUserTierPlanMail(ctx, t, world, space, hosts, "workshop", "hello", userTierPlanNewDomain)
+	fresh := newUserTierPlanMail(ctx, t, closing, world, space, hosts, "workshop", "hello", userTierPlanNewDomain)
 	defer fresh.close()
 	address := unverifyUserTierPlanAccount(ctx, t, fresh.network)
 	if refused := fresh.send(ctx, t, "Opening hours"); refused.Ok || refused.Value != "" {
 		t.Fatalf("a network whose account isn't verified sent from its own domain: %+v", refused)
+	}
+	if fresh.askedCount != 0 {
+		t.Fatal("the owner was asked to approve a message his network may not send")
 	}
 	fresh.checkOutboxEmpty(ctx, t)
 	if status := fresh.status(ctx, t); status.Today.ConnectionCount != 0 || shop.Mx().Connections() != 0 {
@@ -410,6 +494,9 @@ func runUserTier22Mail(t testing.TB, run *userTierStorageQualification) {
 	}
 	fresh.verifyAccount(ctx, t, address)
 	fresh.deliver(ctx, t, "Opening hours")
+	if fresh.askedCount != 1 {
+		t.Fatalf("the owner was asked %d times about the network's first message", fresh.askedCount)
+	}
 	if run != nil && run.chaos {
 		if err := world.Restart(WorldBlockSmtpedge); err != nil {
 			t.Fatalf("restart the mail edge: %v", err)
@@ -418,7 +505,7 @@ func runUserTier22Mail(t testing.TB, run *userTierStorageQualification) {
 	}
 
 	// Sam's five sends of the day go out, and the sixth is Community's cap.
-	sam := newUserTierPlanMail(ctx, t, world, space, hosts, "sam", "hi", userTierPlanDomain)
+	sam := newUserTierPlanMail(ctx, t, closing, world, space, hosts, "sam", "hi", userTierPlanDomain)
 	defer sam.close()
 	dayEnd := awaitUserTierPlanMailDay(ctx, t)
 	limit := sam.status(ctx, t).Limits[smtpedgeservice.SmtpLimitConnectionsPerDay]
@@ -441,9 +528,11 @@ func runUserTier22Mail(t testing.TB, run *userTierStorageQualification) {
 		until := time.UnixMilli(domain.RetryAtMillis).Sub(dayEnd)
 		return domain.Outcome == sdk.SidecarSendOutcomeDeferred && until.Abs() <= userTierPlanMailTransit
 	})
-	if held.TlsLevel != 0 || held.ReplyCode != 0 || !strings.HasPrefix(held.Copy, "Sending again at ") {
+	// it names the cap, and says when the message goes
+	if held.TlsLevel != 0 || held.ReplyCode != 0 || !strings.Contains(held.Copy, "limit of 5 sends a day") || !strings.Contains(held.Copy, "Sending again at ") {
 		t.Fatalf("the app shows the sixth send as %+v", held)
 	}
+	closing.Screens().Showed("sam's app", "the sixth send", held.Copy)
 	if userTierPlanQuotaRefusals(t, "connections_per_day") <= refusals {
 		t.Fatal("the edge did not refuse the sixth send for the day's connections")
 	}
@@ -457,4 +546,9 @@ func runUserTier22Mail(t testing.TB, run *userTierStorageQualification) {
 
 	// Sam's cap is his own: the other network still sends.
 	fresh.deliver(ctx, t, "Closing hours")
+	// a person who approved one message to an address is not asked about the next (owner decision 280)
+	if sam.askedCount != 1 || fresh.askedCount != 1 {
+		t.Fatalf("Sam was asked about %d of his six messages, and the other owner about %d of two", sam.askedCount, fresh.askedCount)
+	}
+	closing.finish(ctx, t)
 }

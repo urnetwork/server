@@ -409,14 +409,7 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 		path.Version = userAttach8Harnesses[index].version
 		sidecar.OpenAttachedReleaseForTest(t, commit, path)
 	}
-	extension := &directComputeExtension{device: func(core *sidecar.SidecarSettings) {
-		core.Clock = clock
-		if core.Harness == nil {
-			core.Harness = sidecar.DefaultHarnessSettings()
-		}
-		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = userAttachClaim, userAttachClaim
-		core.Harness.SessionClaimRenewAfter = userAttachClaim / 2
-	}}
+	extension := &directComputeExtension{device: func(core *sidecar.SidecarSettings) { userAttachClock(core, clock) }}
 	withUserPar12Harnesses(t, "dana-attach-8", extension, userAttach8Harnesses, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
 		qualification := userParQualificationFor(t, "ATTACH-8", []string{"default"}, userPar12BeforeSessions)
 		qualification.at(t, desk.world, userPar12BeforeSessions)
