@@ -381,6 +381,8 @@ user stack default sidecare2e TestE2eUserPar1Classifier
 user stack default sidecare2e TestE2eUserPar1Disclosure
 user stack default sidecare2e TestE2eUserPar1Scheduled
 user stack default sidecare2e TestE2eUserPar2Timeout
+user stack default sidecare2e TestE2eUserPar3
+user stack default sidecare2e TestE2eUserPar4
 user stack default sidecare2e TestE2eUserPar5
 user stack default sidecare2e TestE2eUserPar12BusySession
 user stack default sidecare2e TestE2eUserPar13NoWaits
