@@ -455,7 +455,11 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: sidecar.NewMonitorValue(0)}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
 	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	// Dana's app is this process, and only it may read or write her standing instructions
+	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
+		return int(call.Hello.PeerPid) != os.Getpid()
+	})
+	for _, method := range append(sidecar.HarnessDaemonMethods(), instructions...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
