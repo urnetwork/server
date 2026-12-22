@@ -22,7 +22,9 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"gopkg.in/yaml.v3"
 
 	"github.com/urfoundation/sn/miner/onchain"
@@ -60,6 +63,8 @@ type snFleetRelaySettings struct {
 	// the most value one transaction may carry from each key, in wei. A key not named
 	// here sends no value at all
 	KeyMaxValueWeis map[string]*big.Int
+	// about what one binding uses, for how many the binding key can still pay
+	BindGas uint64
 }
 
 func defaultSnFleetRelaySettings() *snFleetRelaySettings {
@@ -76,6 +81,7 @@ func defaultSnFleetRelaySettings() *snFleetRelaySettings {
 				big.NewInt(snFleetTopUpWeiPerRao),
 			),
 		},
+		BindGas: 300_000,
 	}
 }
 
@@ -128,6 +134,8 @@ type snFleetCoreRelayer struct {
 	// model's, replaced in tests
 	submit     func(ctx context.Context, params onchain.SubmitParams, hooks onchain.SubmitHooks) (*types.Receipt, error)
 	nonceFloor func(ctx context.Context, deploymentKey model.StDeploymentKey, fromAddress string) uint64
+	// records the signed bytes, false when the row is no longer queued: the model's
+	saveSent func(ctx context.Context, relayId server.Id, fromAddress string, nonce uint64, txHash string, raw []byte) bool
 
 	stateLock sync.Mutex
 	available map[string]bool
@@ -140,6 +148,7 @@ func newSnFleetCoreRelayer(keys map[string]*ecdsa.PrivateKey, settings *snFleetR
 		settings:   settings,
 		submit:     onchain.SubmitWithHooks,
 		nonceFloor: model.GetSnFleetAutoRelayNonceFloor,
+		saveSent:   model.SetSnFleetAutoRelaySent,
 	}
 }
 
@@ -235,6 +244,10 @@ func (self *snFleetCoreRelayer) Available(ctx context.Context, fromKey string) b
 		if balanceErr == nil && priceErr == nil {
 			available = self.settings.keyUsable(balance, price)
 			snFleetRelayBalance.WithLabelValues(fromKey).Set(snFleetWeiToTao(balance))
+			if fromKey == model.SnFleetAutoRelayKeyBinding {
+				payment := new(big.Int).Mul(price, new(big.Int).SetUint64(self.settings.BindGas))
+				snFleetRelayPayment.WithLabelValues(fromKey).Set(snFleetWeiToTao(payment))
+			}
 		}
 	}
 	self.stateLock.Lock()
@@ -267,6 +280,7 @@ func (self *snFleetCoreRelayer) Send(ctx context.Context, relay *model.SnFleetAu
 	if refusal := self.settings.valueRefusal(relay.FromKey, &to, value); refusal != "" {
 		// a row the queue never makes: it fails here, before anything is signed
 		glog.Errorf("[sn]fleet relay %s %s refused: %s\n", relay.Kind, relay.RelayId, refusal)
+		snFleetRelayOverLimit.Inc()
 		return model.SnFleetAutoRelayFailed, refusal, nil
 	}
 	if !self.Available(ctx, relay.FromKey) {
@@ -288,7 +302,11 @@ func (self *snFleetCoreRelayer) Send(ctx context.Context, relay *model.SnFleetAu
 			if err := signed.UnmarshalBinary(raw); err != nil {
 				return err
 			}
-			model.SetSnFleetAutoRelaySent(ctx, relay.RelayId, from, signed.Nonce(), strings.ToLower(hash.Hex()), raw)
+			if !self.saveSent(ctx, relay.RelayId, from, signed.Nonce(), strings.ToLower(hash.Hex()), raw) {
+				// the device left, the hotkey changed or the account went while this
+				// was being signed. Nothing has been sent
+				return errors.New("the row is no longer queued")
+			}
 			saved = true
 			return nil
 		},
@@ -296,17 +314,28 @@ func (self *snFleetCoreRelayer) Send(ctx context.Context, relay *model.SnFleetAu
 	switch {
 	case err == nil && receipt != nil:
 		return model.SnFleetAutoRelayDone, "", nil
-	case err != nil && !saved && strings.Contains(err.Error(), "preflight eth_call failed"):
+	case err != nil && !saved && !snFleetRelayUnanswered(err) && strings.Contains(err.Error(), "preflight eth_call failed"):
 		// the coordinator refused it, and no gas was spent: a stale commitment, a binding
-		// that overlaps, a lost UID. The next batch starts again from what's on chain
+		// that overlaps, a lost UID. It's tried again while it can still start
+		// (RequeueSnFleetAutoRefusedBinds), and the next batch starts from what's on chain
 		return model.SnFleetAutoRelayFailed, err.Error(), nil
-	case err != nil && saved && strings.Contains(err.Error(), "reverted on-chain"):
+	case err != nil && saved && strings.Contains(err.Error(), model.SnFleetAutoRelayReverted):
 		return model.SnFleetAutoRelayFailed, err.Error(), nil
 	case saved:
 		return model.SnFleetAutoRelaySent, "", err
 	default:
 		return model.SnFleetAutoRelayQueued, "", err
 	}
+}
+
+// Whether a call ended with no answer: a timeout, a worker that's stopping, or a broken
+// connection. The sender reports that like a refusal, and the coordinator refused nothing.
+func snFleetRelayUnanswered(err error) bool {
+	var netErr net.Error
+	var httpErr rpc.HTTPError
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.As(err, &netErr) || errors.As(err, &httpErr)
 }
 
 func (self *snFleetCoreRelayer) Settle(ctx context.Context, relay *model.SnFleetAutoRelay) (string, string, error) {
@@ -331,7 +360,7 @@ func (self *snFleetCoreRelayer) Settle(ctx context.Context, relay *model.SnFleet
 			return model.SnFleetAutoRelaySent, "", err
 		}
 		if *relay.Nonce < latest {
-			return model.SnFleetAutoRelayFailed, "another transaction took its nonce", nil
+			return model.SnFleetAutoRelayFailed, model.SnFleetAutoRelayNonceTaken, nil
 		}
 	}
 	var signed types.Transaction
@@ -341,6 +370,7 @@ func (self *snFleetCoreRelayer) Settle(ctx context.Context, relay *model.SnFleet
 	if refusal := self.settings.valueRefusal(relay.FromKey, signed.To(), signed.Value()); refusal != "" {
 		// saved bytes the key's limit refuses are never sent again
 		glog.Errorf("[sn]fleet relay %s %s not sent again: %s\n", relay.Kind, relay.RelayId, refusal)
+		snFleetRelayOverLimit.Inc()
 		return model.SnFleetAutoRelayFailed, refusal, nil
 	}
 	if err := client.SendTransaction(callCtx, &signed); err != nil && !strings.Contains(err.Error(), "already known") {
@@ -354,9 +384,30 @@ func snFleetRelayReceiptStatus(receipt *types.Receipt) (string, string, error) {
 		return model.SnFleetAutoRelaySent, "", errors.New("no receipt")
 	}
 	if receipt.Status != types.ReceiptStatusSuccessful {
-		return model.SnFleetAutoRelayFailed, "reverted on-chain", nil
+		return model.SnFleetAutoRelayFailed, model.SnFleetAutoRelayReverted, nil
 	}
 	return model.SnFleetAutoRelayDone, "", nil
+}
+
+// Why a queued top-up is no longer sent, or "". It can wait days for the key's funds, and
+// what it was queued for may be over by then. An error leaves it queued.
+func snFleetTopUpStale(ctx context.Context, deploymentKey model.StDeploymentKey, relay *model.SnFleetAutoRelay, now time.Time) (string, error) {
+	topUp := model.GetSnFleetAutoTopUp(ctx, deploymentKey, relay.NetworkId)
+	if topUp == nil || topUp.RelayId != relay.RelayId {
+		return "it isn't the network's top-up", nil
+	}
+	coldkey, result, _, err := snFleetTopUpColdkey(ctx, deploymentKey, relay.NetworkId, now)
+	switch {
+	case err != nil:
+		return "", err
+	case result == snFleetTopUpChain || result == snFleetTopUpUnavailable:
+		return "", errors.New("the top-up can't be checked right now")
+	case result != "":
+		return "no longer due: " + result, nil
+	case coldkey != topUp.Coldkey:
+		return "the network's payout key changed", nil
+	}
+	return "", nil
 }
 
 // SnFleetAutoRelayStep works through the relay's open rows, oldest first. A row it can't
@@ -370,6 +421,8 @@ func SnFleetAutoRelayStep(ctx context.Context) {
 		return
 	}
 	relayer := snFleetRelayerFn()
+	now := server.NowUtc()
+	observeSnFleetRelayPass(ctx, deploymentKey, relayer, now)
 	blocked := map[string]bool{}
 	open := model.GetSnFleetAutoRelayOpen(ctx, deploymentKey, snFleetRelayPassLimit)
 	snFleetRelayOpen.Set(float64(len(open)))
@@ -379,9 +432,17 @@ func SnFleetAutoRelayStep(ctx context.Context) {
 		}
 		var status, relayError string
 		var err error
-		if relay.Status == model.SnFleetAutoRelaySent {
+		switch {
+		case relay.Status == model.SnFleetAutoRelaySent:
 			status, relayError, err = relayer.Settle(ctx, relay)
-		} else {
+		case relay.Kind == model.SnFleetAutoRelayTopUp:
+			relayError, err = snFleetTopUpStale(ctx, deploymentKey, relay, now)
+			if relayError != "" {
+				status = model.SnFleetAutoRelayFailed
+			} else if err == nil {
+				status, relayError, err = relayer.Send(ctx, relay)
+			}
+		default:
 			status, relayError, err = relayer.Send(ctx, relay)
 		}
 		if err != nil {

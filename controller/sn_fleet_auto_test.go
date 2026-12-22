@@ -248,18 +248,117 @@ func TestSnFleetAutoRegisterWindow(t *testing.T) {
 	nextStart := uint64(1_050_400)
 
 	state.HeadBlock = 1_000_100
-	after, before, start := snFleetAutoRegisterWindow(state)
+	after, before, start := snFleetAutoRegisterWindow(state, state.HeadBlock, false)
 	if start != nextStart || after != nextStart-snFleetAutoImmunityBlocks || before != nextStart-snFleetAutoRegisterRunwayBlocks {
 		t.Fatalf("%d %d %d", after, before, start)
 	}
 	state.HeadBlock = before
-	if after2, before2, _ := snFleetAutoRegisterWindow(state); after2 != after || before2 != before {
+	if after2, before2, _ := snFleetAutoRegisterWindow(state, state.HeadBlock, false); after2 != after || before2 != before {
 		t.Fatal("the last block of the window moved it")
 	}
 	state.HeadBlock = before + 1
-	after2, before2, _ := snFleetAutoRegisterWindow(state)
+	after2, before2, _ := snFleetAutoRegisterWindow(state, state.HeadBlock, false)
 	if after2 != after+epochBlocks || before2 != before+epochBlocks {
 		t.Fatalf("too late for this epoch: %d %d", after2, before2)
+	}
+}
+
+// Registering is open in the last hours before an epoch only if the network's devices can
+// still be chosen, sign and be bound before it starts. Before, a claim begun then paid for
+// a UID that stayed empty for a week, past the end of its immunity. The same when the
+// epoch's one list was made before the UID was bought.
+func TestSnFleetAutoRegisterWindowLeavesTimeToBind(t *testing.T) {
+	const epochBlocks = 50_400
+	state := &StEpochState{Epoch: 4, EpochStartBlock: 1_000_000, TEpochBlocks: epochBlocks, HeadBlock: 1_040_000}
+	const nextStart = uint64(1_050_400)
+	last := nextStart - snFleetAutoConfig.BindRunwayBlocks
+	for _, c := range []struct {
+		name      string
+		choose    uint64
+		listBuilt bool
+		later     bool
+	}{
+		{name: "devices to choose now", choose: state.HeadBlock},
+		{name: "devices to choose just in time", choose: last},
+		{name: "devices to choose a block late", choose: last + 1, later: true},
+		{name: "this epoch's list is made", choose: state.HeadBlock, listBuilt: true, later: true},
+	} {
+		_, before, _ := snFleetAutoRegisterWindow(state, c.choose, c.listBuilt)
+		if later := nextStart < before; later != c.later {
+			t.Errorf("%s: register by block %d for the epoch at %d", c.name, before, nextStart)
+		}
+	}
+
+	cfg := &StConfig{BlockSeconds: 12}
+	authorization := &model.SnFleetAutoAuthorization{UpdateTime: testingFleetAutoNow}
+	for _, c := range []struct {
+		name          string
+		authorization *model.SnFleetAutoAuthorization
+		now           time.Time
+		want          uint64
+	}{
+		{name: "nothing authorized yet", now: testingFleetAutoNow, want: state.HeadBlock + uint64(snFleetAutoSettle/(12*time.Second))},
+		{name: "authorized now", authorization: authorization, now: testingFleetAutoNow, want: state.HeadBlock + uint64(snFleetAutoSettle/(12*time.Second))},
+		{name: "an hour before the devices have asked", authorization: authorization, now: testingFleetAutoNow.Add(snFleetAutoSettle - time.Hour), want: state.HeadBlock + 300},
+		{name: "long ago", authorization: authorization, now: testingFleetAutoNow.Add(10 * snFleetAutoSettle), want: state.HeadBlock},
+	} {
+		if got := snFleetAutoChooseFromBlock(cfg, state, c.authorization, c.now); got != c.want {
+			t.Errorf("%s: block %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// How long a device stays countable follows from how often it asks: every online device
+// has asked within DeviceReady, and one counted now is still fresh when a list is made for
+// a UID bought now.
+func TestSnFleetAutoSettingsFitTheChecks(t *testing.T) {
+	settings := defaultSnFleetAutoSettings()
+	slowest := snFleetAutoCheckOpen + snFleetAutoCheckOpen/4
+	if settings.NoDeviceAfter < slowest || settings.DeviceReady < slowest {
+		t.Fatalf("a device asks within %s, and is missed after %s and %s", slowest, settings.NoDeviceAfter, settings.DeviceReady)
+	}
+	if snFleetAutoDeviceFresh < settings.DeviceReady+90*time.Minute {
+		t.Fatalf("a device counted at %s may be too old for a list made a census later (%s)", settings.DeviceReady, snFleetAutoDeviceFresh)
+	}
+}
+
+// Which networks count as an empty spot: only a hotkey that held its UID in time for this
+// epoch, and that no device's live binding names. Someone who just authorized or just
+// registered has nothing due yet.
+func TestSnFleetAutoEmptyNetworks(t *testing.T) {
+	state := &StEpochState{Epoch: 10, EpochStartBlock: 500_000, TEpochBlocks: 50_400, HeadBlock: 530_000}
+	// now, and before the last whole epoch: 80,400 blocks back
+	now := testingFleetAutoNow
+	longAgo := now.Add(-81_000 * 12 * time.Second)
+	authorization := func(n byte, updateTime time.Time) *model.SnFleetAutoAuthorization {
+		return &model.SnFleetAutoAuthorization{NetworkId: server.Id{n}, FleetId: [32]byte{0xf0, n}, Hotkey: [32]byte{0xb0, n}, UpdateTime: updateTime}
+	}
+	version := func(n byte, uid uint16) *model.SnFleetBindingVersion {
+		return &model.SnFleetBindingVersion{ClientId: server.Id{0xc0, n}, FleetId: [32]byte{0xf0, n}, Hotkey: [32]byte{0xb0, n}, Uid: uid, Generation: 1, ValidFromEpoch: 9, ValidToEpoch: 20, BoundBlock: 1000}
+	}
+	holder := func(n byte, block uint64) model.SnUidHolder {
+		return model.SnUidHolder{Hotkey: [32]byte{0xb0, n}, BlockAtRegistration: block}
+	}
+	const inTime, tooLate = 400_000, 499_000
+	for _, c := range []struct {
+		name          string
+		authorization *model.SnFleetAutoAuthorization
+		versions      []*model.SnFleetBindingVersion
+		holders       map[uint16]model.SnUidHolder
+		want          snFleetAutoEmpty
+	}{
+		{name: "a bound device", authorization: authorization(1, longAgo), versions: []*model.SnFleetBindingVersion{version(1, 42)}, holders: map[uint16]model.SnUidHolder{42: holder(1, inTime)}},
+		{name: "registered in time and nothing bound", authorization: authorization(1, longAgo), holders: map[uint16]model.SnUidHolder{42: holder(1, inTime)}, want: snFleetAutoEmpty{Registered: 1}},
+		{name: "only another network's device", authorization: authorization(1, longAgo), versions: []*model.SnFleetBindingVersion{version(2, 43)}, holders: map[uint16]model.SnUidHolder{42: holder(1, inTime), 43: holder(2, inTime)}, want: snFleetAutoEmpty{Registered: 1}},
+		{name: "registered too late for this epoch", authorization: authorization(1, longAgo), holders: map[uint16]model.SnUidHolder{42: holder(1, tooLate)}},
+		{name: "bound to a UID it lost", authorization: authorization(1, longAgo), versions: []*model.SnFleetBindingVersion{version(1, 42)}, holders: map[uint16]model.SnUidHolder{42: holder(9, inTime), 57: holder(1, inTime)}, want: snFleetAutoEmpty{Registered: 1}},
+		{name: "authorized long ago and not registered", authorization: authorization(1, longAgo), want: snFleetAutoEmpty{Unregistered: 1}},
+		{name: "authorized yesterday and not registered", authorization: authorization(1, now.Add(-24*time.Hour))},
+	} {
+		got := snFleetAutoEmptyNetworks([]*model.SnFleetAutoAuthorization{c.authorization}, c.versions, &model.SnUidHolders{Holders: c.holders}, state, 12*time.Second, now)
+		if got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }
 

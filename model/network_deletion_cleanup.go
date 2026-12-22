@@ -573,16 +573,17 @@ const deletedNetworkCtfAwardSql = `
 `
 
 // The networks' Top 200 relays that are final on chain (owner 2026-12-12:
-// deleted with the account, except relays still owed): one queued or sent
-// stays for the relay to settle, and the claim's retention deletes it then
-// (RemoveExpiredSnFleetAuto). A relay that holds its key's highest nonce stays
-// until a later one passes it, as the relay signs its next transaction above
-// it (snFleetAutoRelayNonceFloorSql).
+// deleted with the account, except relays still owed): one sent, or a Leave
+// still queued, stays for the relay to settle, and the claim's retention
+// deletes it then (RemoveExpiredSnFleetAuto). A bind or a top-up that nothing
+// was signed for isn't owed to an account that is gone. A relay that holds its
+// key's highest nonce stays until a later one passes it, as the relay signs its
+// next transaction above it (snFleetAutoRelayNonceFloorSql).
 var deletedNetworkSnFleetAutoRelaySql = `
 	DELETE FROM sn_fleet_auto_relay AS relay
 	WHERE
 		relay.network_id = ANY($1) AND
-		relay.status IN ('done', 'failed') AND
+		(relay.status IN ('done', 'failed') OR relay.status = 'queued' AND relay.kind <> 'revoke') AND
 		NOT ` + snFleetAutoRelayNonceFloorSql("relay")
 
 // The counter label of the awards whose link to the account the cleanup

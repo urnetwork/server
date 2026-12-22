@@ -4,9 +4,14 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/urfoundation/sn/miner/onchain"
 	sdkprotocol "github.com/urnetwork/sdk/sn/protocol"
@@ -29,6 +35,11 @@ var snFleetRelayTestCoordinator = common.HexToAddress("0x00000000000000000000000
 
 // Fixed synthetic keys, so every run signs the same bytes.
 func snFleetRelayTestKeys(t *testing.T) map[string]*ecdsa.PrivateKey {
+	t.Helper()
+	return snFleetRelayTestKeysOf(t)
+}
+
+func snFleetRelayTestKeysOf(t testing.TB) map[string]*ecdsa.PrivateKey {
 	t.Helper()
 	keys := map[string]*ecdsa.PrivateKey{}
 	for name, scalar := range map[string]string{
@@ -141,6 +152,50 @@ func TestSnFleetRelaySendRefusesValueOverTheKeysLimit(t *testing.T) {
 		}
 		if status != model.SnFleetAutoRelayFailed || relayError == "" {
 			t.Errorf("%s: status %q (%q), want it failed with a reason", c.name, status, relayError)
+		}
+	}
+}
+
+// Root cause: a preflight call that timed out, lost its connection or was cut off by a
+// stopping worker was read as the coordinator's refusal, and the row failed for good: a
+// device stayed unbound for the epoch, or the network's one top-up was spent on nothing.
+// Only an answer from the chain is a refusal.
+func TestSnFleetRelayUnansweredPreflightStaysQueued(t *testing.T) {
+	snFleetRelayTestConfig(t, []string{"http://192.0.2.1:9"})
+	for _, c := range []struct {
+		name   string
+		cause  error
+		queued bool
+	}{
+		{name: "timed out", cause: context.DeadlineExceeded, queued: true},
+		{name: "the worker is stopping", cause: context.Canceled, queued: true},
+		{name: "the connection closed", cause: &url.Error{Op: "Post", URL: "http://192.0.2.1:9", Err: io.EOF}, queued: true},
+		{name: "refused to connect", cause: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}, queued: true},
+		{name: "too many requests", cause: rpc.HTTPError{StatusCode: http.StatusTooManyRequests, Status: "429 Too Many Requests"}, queued: true},
+		{name: "the coordinator refused", cause: errors.New("execution reverted: stale commitment")},
+	} {
+		relayer := newSnFleetCoreRelayer(snFleetRelayTestKeys(t), defaultSnFleetRelaySettings())
+		relayer.available = map[string]bool{model.SnFleetAutoRelayKeyBinding: true}
+		relayer.expiry = server.NowUtc().Add(time.Hour)
+		relayer.submit = func(ctx context.Context, params onchain.SubmitParams, hooks onchain.SubmitHooks) (*types.Receipt, error) {
+			return nil, fmt.Errorf("preflight eth_call failed: %w", c.cause)
+		}
+		relayer.nonceFloor = func(ctx context.Context, deploymentKey model.StDeploymentKey, fromAddress string) uint64 {
+			return 0
+		}
+		status, relayError, err := relayer.Send(context.Background(), &model.SnFleetAutoRelay{
+			RelayId:   server.NewId(),
+			Kind:      model.SnFleetAutoRelayBind,
+			FromKey:   model.SnFleetAutoRelayKeyBinding,
+			ToAddress: snFleetRelayTestCoordinator.Hex(),
+			Calldata:  []byte{0xcd, 0x6f, 0x4e, 0xb1},
+			ValueWei:  "0",
+		})
+		if c.queued && (err == nil || status == model.SnFleetAutoRelayFailed) {
+			t.Errorf("%s: status %q (%q, %v), want it queued with the error", c.name, status, relayError, err)
+		}
+		if !c.queued && (err != nil || status != model.SnFleetAutoRelayFailed) {
+			t.Errorf("%s: status %q (%q, %v), want it failed", c.name, status, relayError, err)
 		}
 	}
 }
