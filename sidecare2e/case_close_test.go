@@ -109,8 +109,6 @@ func caseBound(caseId string) time.Duration {
 
 func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings := sidecartest.DefaultCaseCloseSettings()
-	// what the close looks for since 2026-12-22 is read off every case's receipt before it fails one
-	closeSettings.TrialNotes = true
 	closeSettings.Bound = caseBound(caseId)
 	closeSettings.Leftovers.RootDirectories = []string{os.TempDir()}
 	// a test container runs nothing else as this user, and a device test's daemon may have left its parent
@@ -573,10 +571,8 @@ func (self *caseClose) hearDaemon(path string) (logPath string, read func(), ret
 			item.Open = func() (io.ReadCloser, error) { return nil, err }
 		}
 		item.Body = body
-		if !self.settings.Close.TrialNotes {
-			for _, line := range caseDaemonErrorLines(body) {
-				self.Surprises().Error(item.Name, line)
-			}
+		for _, line := range caseDaemonErrorLines(body) {
+			self.Surprises().Error(item.Name, line)
 		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -598,6 +594,9 @@ func caseDaemonErrorLines(log []byte) []string {
 
 // The routes of api's that a device's order for a certificate carries its service token to.
 var caseCertRoutes = regexp.MustCompile(`^(GET|POST) /tls/(certs|cert-order|cert-register|custom-(claim|progress|account|challenge))[/?\n]`)
+
+// The routes of the DNS API that a service of the platform carries its class's bearer to (owner decision 417).
+var caseDnsInternalRoutes = regexp.MustCompile(`^[A-Z]+ /dns/internal/`)
 
 // Takes the world's capture and stores as the close's sources, before its blocks start (NewWorld).
 func (self *caseClose) watch(t testing.TB, world *World) {
@@ -635,8 +634,12 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 			t.Fatal(err)
 		}
 	}
-	// api checks a service token on its certificate routes alone (server/api, DESIGN §13.15)
-	if err := capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes); err != nil {
+	// api checks a service token on its certificate routes alone (server/api, DESIGN §13.15), and the DNS API the bearer
+	// of a service on its internal ones
+	if err := errors.Join(
+		capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes),
+		capture.ExpectCredentialAt("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head", caseDnsInternalRoutes),
+	); err != nil {
 		t.Fatal(err)
 	}
 	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
@@ -652,10 +655,8 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 		}
 	}
 	// the key a sign-in used, in the answer api keeps for a retry: readKeptAuthKeys holds it to one that admits nobody
-	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
-		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-			t.Fatal(err)
-		}
+	if err := expectCaseAuthKeys(capture); err != nil {
+		t.Fatal(err)
 	}
 	storesReport, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 	if err != nil {
@@ -750,7 +751,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			reading.Looked("Redis keys", redisKeyCount)
 			reading.Looked("table rows", rowCount)
 			if tables := storesReport.TablesNotRead(); 0 < len(tables) {
-				reading.Note("on trial, tables the scan did not find", strings.Join(tables, ", "))
+				reading.Findf("the scan found no table for %s", strings.Join(tables, ", "))
 			}
 			return reading, nil
 		})
@@ -801,24 +802,11 @@ func (self *caseClose) readDaemonLogs(ctx context.Context) (*sidecartest.CaseRea
 	}()
 	reading := sidecartest.NewCaseReading()
 	reading.Looked("daemons", daemonCount)
-	reading.Note("on trial, logs read", fmt.Sprint(len(items)))
-	empty, errorLines := 0, []string{}
-	for _, item := range items {
-		if len(item.Body) == 0 {
-			empty += 1
-		}
-		for _, line := range caseDaemonErrorLines(item.Body) {
-			errorLines = append(errorLines, item.Name+": "+line)
-		}
+	if len(items) < daemonCount {
+		reading.Findf("%d native daemons ran, and the logs of %d were read once they had ended", daemonCount, len(items))
 	}
-	reading.Note("on trial, empty logs", fmt.Sprint(empty))
-	reading.Note("on trial, error lines", strings.Join(errorLines[:min(len(errorLines), 40)], "\n"))
-	for index, finding := range self.currentCapture().FindIn(items) {
-		if !self.settings.Close.TrialNotes {
-			reading.Findf("%s", finding)
-			continue
-		}
-		reading.Note(fmt.Sprintf("on trial, finding %d", index), finding.String())
+	for _, finding := range self.currentCapture().FindIn(items) {
+		reading.Findf("%s", finding)
 	}
 	return reading, nil
 }
@@ -1199,7 +1187,8 @@ type caseNetwork struct {
 	draws map[string]int64
 	// a Community network: its files and its log are on a device of its own
 	community bool
-	// a device alone on its island was reached from another island's, which a relay may carry
+	// a relay may carry what its devices say to each other's sockets: on Community a device alone on its island that
+	// another island's reached, and on hosted any device a stream reached
 	reached bool
 	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
 	// meter: each network's are one line, "exits <network>"
@@ -1325,6 +1314,9 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			for meter, least := range draws {
 				ledger.DrawsAtLeast(meter+" "+account, account, least)
 			}
+			if each.reached {
+				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
+			}
 			if each.carried {
 				func() {
 					self.stateLock.Lock()
@@ -1429,7 +1421,6 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 	settings.Close.SettleTimeout = 5 * time.Second
 	// every finding prints, so that none of the planted hides behind another
 	settings.Close.FindingLimit = 1000
-	settings.Close.TrialNotes = false
 	closing := newCaseCloseFor(t, recorder, "HARNESS-4", settings)
 	plantedLeaseKey := "{sg_" + server.NewId().String() + "_0123456789abcdef}ix"
 	release := make(chan struct{})
