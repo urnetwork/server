@@ -254,7 +254,9 @@ func (self *WorldDnsHosts) startMonitor() {
 		self.notifier.Close(ctx)
 	})
 	self.signals = []monitor.Signal{
-		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }),
+		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }, &monitor.DnsCanarySettings{
+			Source: dnsservice.DnsCanarySourceSite, ApiUrl: self.world.T3().Api().ServiceOrigin("dns"), Bearer: self.world.credentials.dnsMonitorBearer,
+		}, self.world.apiClient()),
 		monitor.NewLogErrorsSignal(),
 	}
 }

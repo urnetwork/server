@@ -35,7 +35,7 @@ import (
 
 // A port forward needs Ben's signature, carries only the approved port, and
 // retires the listener and connection at the end of Dana's grant.
-func TestE2eUserNet3(t *testing.T) {
+func TestE2eUserNet3Database(t *testing.T) {
 	stock := readUserNet3Qualification(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })

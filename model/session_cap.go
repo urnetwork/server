@@ -148,10 +148,11 @@ func Testing_SetMaxSessions(maxSessions int) func() {
 // state decides.
 //
 // Where MG0 is linked the client limits also exempt a top-level client that
-// declares no egress (§20.8, owner decision 4), and the cap does too (QD-1622),
-// for the client's life: the declaration is a mark set at the mint and never
-// changed (clientMarks), and §20.8's own sidecar_clients limit bounds such
-// clients. The mint reads it from the client's owner row, one primary key
+// declares no egress (§20.8, owner decision 4), and the cap does too (QD-1622)
+// for a strict_exp one (QD-1699), for the client's life: both are marks set at
+// the mint and never changed (clientMarks), and §20.8's own sidecar_clients
+// limit bounds such clients. A client that declared no egress before its mint
+// required strict_exp counts. The mint reads them from the client's owner row, one primary key
 // read, and answers session.ClientCapExemptForLife, so each mint of the
 // client's own session records the exemption until that session's horizon.
 // The client's removal frees the session.
@@ -164,12 +165,13 @@ func clientCapSessionExemptUntilInTx(ctx context.Context, tx server.PgTx, networ
 	clientCapSessionMirror.stateLock.Lock()
 	delete(clientCapSessionMirror.entries, clientId)
 	clientCapSessionMirror.stateLock.Unlock()
-	// a declared no-egress client is exempt for its life, with no Redis read
-	declaresNoEgress, err := clientDeclaresNoEgressInTx(ctx, tx, clientId)
+	// a strict_exp client that declares no egress is exempt for its life, with
+	// no Redis read
+	exemptForLife, err := clientCapExemptForLifeInTx(ctx, tx, clientId)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if declaresNoEgress {
+	if exemptForLife {
 		return session.ClientCapExemptForLife(), nil
 	}
 	now := server.NowUtc()
@@ -202,22 +204,22 @@ func clientCapSessionExemptUntilInTx(ctx context.Context, tx server.PgTx, networ
 	return time.Time{}, nil
 }
 
-// Whether the client's owner row declares no egress (§20.8): one primary key
-// read. False for a client with no owner row, and in a binary that does not
+// Whether the client's owner row declares no egress (§20.8) and is strict_exp
+// (QD-1699): one primary key read. False for a client with no owner row, and in a binary that does not
 // link MG0, which has no owner table.
-func clientDeclaresNoEgressInTx(ctx context.Context, tx server.PgTx, clientId server.Id) (bool, error) {
+func clientCapExemptForLifeInTx(ctx context.Context, tx server.PgTx, clientId server.Id) (bool, error) {
 	if !server.SidecarMg0Linked() {
 		return false, nil
 	}
-	var declaresNoEgress bool
-	err := tx.QueryRow(ctx, `SELECT declares_no_egress FROM network_client_owner WHERE client_id = $1`, clientId).Scan(&declaresNoEgress)
+	var exemptForLife bool
+	err := tx.QueryRow(ctx, `SELECT declares_no_egress AND strict_exp FROM network_client_owner WHERE client_id = $1`, clientId).Scan(&exemptForLife)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return declaresNoEgress, nil
+	return exemptForLife, nil
 }
 
 // The own session of each top-level client whose intent state this process
@@ -226,10 +228,11 @@ func clientDeclaresNoEgressInTx(ctx context.Context, tx server.PgTx, clientId se
 // what changes: a renewal before the recorded end lapses.
 type clientCapSessionMirrorEntry struct {
 	sessionId *server.Id
-	// the client declares no egress: exempt for its life, whatever its intent
-	declaresNoEgress bool
-	end              time.Time
-	at               time.Time
+	// the client is strict_exp and declares no egress: exempt for its life,
+	// whatever its intent
+	exemptForLife bool
+	end           time.Time
+	at            time.Time
 }
 
 var clientCapSessionMirror = struct {
@@ -240,7 +243,7 @@ var clientCapSessionMirror = struct {
 // mirrorClientCapSessionExemption records a top-level client's exemption from
 // the client caps on its own session (session.UpdateSessionCapExemption) after
 // a write of its intent state: the same predicate, read after the write, so a
-// declared no-egress client stays exempt for its life whatever its intent
+// strict_exp no-egress client stays exempt for its life whatever its intent
 // state says. An observation (a presence refresh) records it only when the
 // client's status is exempt and the recorded end is near. Best effort: a
 // failure leaves the recorded end to lapse, and the client's next intent write
@@ -265,16 +268,16 @@ func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, c
 	if !cached {
 		entry = clientCapSessionMirrorEntry{at: now}
 		// the owner row is MG0's: a binary without it reads no declaration
-		declaresNoEgressColumn, ownerJoin := "false", ""
+		exemptForLifeColumn, ownerJoin := "false", ""
 		if server.SidecarMg0Linked() {
-			declaresNoEgressColumn = "COALESCE(network_client_owner.declares_no_egress, false)"
+			exemptForLifeColumn = "COALESCE(network_client_owner.declares_no_egress AND network_client_owner.strict_exp, false)"
 			ownerJoin = ` LEFT JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id`
 		}
 		server.Db(ctx, func(conn server.PgConn) {
 			err := conn.QueryRow(
 				ctx,
 				`
-					SELECT network_client.session_id, `+declaresNoEgressColumn+`
+					SELECT network_client.session_id, `+exemptForLifeColumn+`
 					FROM network_client`+ownerJoin+`
 					WHERE
 						network_client.client_id = $1 AND
@@ -284,7 +287,7 @@ func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, c
 				`,
 				clientId,
 				networkId,
-			).Scan(&entry.sessionId, &entry.declaresNoEgress)
+			).Scan(&entry.sessionId, &entry.exemptForLife)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				server.Raise(err)
 			}
@@ -292,7 +295,7 @@ func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, c
 	}
 	if entry.sessionId != nil {
 		exemptUntil := session.ClientCapExemptForLife()
-		if !entry.declaresNoEgress {
+		if !entry.exemptForLife {
 			var err error
 			exemptUntil, err = ClientCapExemptUntil(ctx, networkId, clientId, now)
 			server.Raise(err)
