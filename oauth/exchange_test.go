@@ -701,8 +701,9 @@ func TestExchangeCommunityRuleOffOrUnreadable(t *testing.T) {
 	})
 }
 
-// Re-seed mode holds a Community network's exchange as every other's, and
-// never opens its evs or gkm outside a grace.
+// Re-seed mode never holds what a Community network's exchange issues, since
+// no log of its here could end the mode, and never opens its evs or gkm
+// outside a grace. In a grace it holds the hosted copies as every other's.
 func TestExchangeCommunityUnderReseed(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
@@ -710,11 +711,19 @@ func TestExchangeCommunityUnderReseed(t *testing.T) {
 		previousResumed := exchangeReseedResumed
 		exchangeReseedResumed = func(ctx context.Context, networkId server.Id) (bool, error) { return false, nil }
 		defer func() { exchangeReseedResumed = previousResumed }()
-		self.community(t, func() (bool, bool, error) { return true, false, nil }, false)
+		inGrace := false
+		self.community(t, func() (bool, bool, error) { return true, inGrace, nil }, false)
 
 		_, err := Exchange(t.Context(), self.args("evs", "repo:"+server.NewId().String()+":admin"))
 		requireExchangeRefused(t, "evs", err, ErrInvalidTarget)
-		_, err = Exchange(t.Context(), self.args("sockets", ""))
-		requireExchangeRefused(t, "sockets", err, ErrRestoreRequired)
+		if _, err := Exchange(t.Context(), self.args("sockets", "")); err != nil {
+			t.Errorf("a Community network's sockets token during another's re-seed: %v", err)
+		}
+		inGrace = true
+		_, err = Exchange(t.Context(), self.args("evs", "repo:"+server.NewId().String()+":r"))
+		requireExchangeRefused(t, "evs in a grace", err, ErrRestoreRequired)
+		if _, err := Exchange(t.Context(), self.args("sockets", "")); err != nil {
+			t.Errorf("a sockets token in a grace: %v", err)
+		}
 	})
 }

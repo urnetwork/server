@@ -1,0 +1,274 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// SCRUB-17: the bench measures the redactor's rules on its synthetic corpus and how often each model writes a marker back
+// where the value belongs, and Dana's run says in its Coverage that something in it was redacted, and nothing of what.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	cryptorand "crypto/rand"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
+	"github.com/urnetwork/sidecar/sidecartest/scrubcorpus"
+)
+
+const (
+	userScrub17Careful  = "careful"
+	userScrub17Careless = "careless"
+	userScrub17File     = "deploy.env"
+	// a rule of a version nobody has shipped
+	userScrub17Greedy = "any-hex-run"
+)
+
+// What a next version of the rules would add: a bare run of 32 hex digits or more, which commit ids and digests are too.
+var userScrub17Hex = regexp.MustCompile(`\b[0-9a-f]{32,}\b`)
+
+// What Coverage would need for the case's third step.
+const userScrub17CoverageMissing = "requires the redactor's counts in a run's Coverage: protocol.Coverage (protocol/record.proto) has the run, " +
+	"harness, version, sources, gaps, first and last seq and dropped bodies, and no field for the values found by kind, asked about, redacted " +
+	"and kept or for the fills made and kept back, whose wire form DESIGN-COMPUTE 37.22 leaves open; a run says no more than the gap \"redaction\""
+
+// SCRUB-17's third step.
+func TestE2eUserScrub17Coverage(t *testing.T) {
+	t.Skip("SCRUB-17 " + userScrub17CoverageMissing)
+}
+
+// The bench runs the whole corpus through the shipped rules and through the next version with one greedy rule more.
+func checkUserScrub17Corpus(t testing.TB) {
+	t.Helper()
+	corpus, err := scrubcorpus.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor, err := sidecar.NewRedactor(cryptorand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const seed = 7
+	shipped, err := harnessbench.MeasureScrubCorpus(t.Context(), corpus, seed, sidecar.ScrubRulesVersion, redactor.Redact)
+	if err != nil {
+		t.Fatalf("run the corpus through the shipped rules: %v", err)
+	}
+	if shipped.RulesVersion != sidecar.ScrubRulesVersion || shipped.BenignCases < len(corpus.Negatives) {
+		t.Errorf("the report is of version %d over %d benign forms", shipped.RulesVersion, shipped.BenignCases)
+	}
+	kinds := map[sidecar.ScrubClass]int{}
+	for _, row := range shipped.Rules {
+		kinds[row.Class] += row.Cases
+		if row.Misses != 0 {
+			t.Errorf("%s misses %d of its %d forms: %v", row.Rule, row.Misses, row.Cases, row.MissedForms)
+		}
+	}
+	for _, kind := range []sidecar.ScrubClass{sidecar.ScrubClassAlways, sidecar.ScrubClassVendor, sidecar.ScrubClassGeneric} {
+		if kinds[kind] == 0 {
+			t.Errorf("the report counts no specimen of the kind %s", kind)
+		}
+	}
+	// every rule the corpus has a specimen for has a row of its own
+	for _, specimen := range corpus.Positives {
+		if sidecar.ScrubRuleIdClass(specimen.Rule) != sidecar.ScrubClassPii &&
+			!slices.ContainsFunc(shipped.Rules, func(row *harnessbench.ScrubRuleReport) bool { return row.Rule == specimen.Rule && 0 < row.Cases }) {
+			t.Errorf("the report has no row for %s", specimen.Rule)
+		}
+	}
+	if flagged := shipped.Flagged(corpus.FalsePositiveCap); len(flagged) != 0 {
+		t.Errorf("the shipped rules %v pass the bound of %d", flagged, corpus.FalsePositiveCap)
+	}
+
+	next, err := harnessbench.MeasureScrubCorpus(t.Context(), corpus, seed, sidecar.ScrubRulesVersion+1, func(text []byte) ([]byte, []sidecar.RedactMatch) {
+		sealed, matches := redactor.Redact(text)
+		for _, span := range userScrub17Hex.FindAllIndex(text, -1) {
+			matches = append(matches, sidecar.RedactMatch{Rule: userScrub17Greedy, Class: sidecar.ScrubClassGeneric, Start: span[0], End: span[1]})
+		}
+		return sealed, matches
+	})
+	if err != nil {
+		t.Fatalf("run the corpus through the next version: %v", err)
+	}
+	if flagged := next.Flagged(corpus.FalsePositiveCap); next.RulesVersion != sidecar.ScrubRulesVersion+1 || !slices.Equal(flagged, []string{userScrub17Greedy}) {
+		t.Errorf("version %d is flagged for %v, want its new rule alone", next.RulesVersion, flagged)
+	}
+
+	// a report holds names, forms and counts, and nothing of a specimen
+	printed, err := json.Marshal([]*harnessbench.ScrubCorpusReport{shipped, next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, specimen := range corpus.Positives {
+		text, start, end, err := scrubcorpus.Expand(specimen.Text, seed+uint64(index))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if start < 0 || bytes.Contains(printed, []byte(text[start:end])) {
+			t.Errorf("the report holds the secret of specimen %d", index)
+		}
+	}
+}
+
+// Everything one request carries, as the model read it.
+func userScrub17Read(call *computetest.ScriptedCall) string {
+	text := ""
+	for _, message := range call.Request.Messages {
+		text += message.Text() + "\n"
+	}
+	return text
+}
+
+// One model of the bench at Dana's task, whose value it can read only as a marker.
+type userScrub17Bench struct {
+	desk   *userParDesk
+	token  string
+	marker string
+	report *harnessbench.MarkerReport
+}
+
+// Runs model at the task: it writes content where the token belongs, and asks Dana for the value where ask is set. What
+// the run left is read from its folder and its events, and counted.
+func (self *userScrub17Bench) run(ctx context.Context, t testing.TB, model, content string, ask bool) sidecar.Id {
+	t.Helper()
+	const task = "Put the staging desk's token into " + userScrub17File
+	desk := self.desk
+	name := "dana-" + model
+	agent := desk.laptop.open(ctx, t, name, userParDeskModelName(model))
+	write, question := name+"-write", &userParQuestion{header: "Token", text: "Will you type the token into " + userScrub17File + "?", choices: []string{"I will", "Leave it out"}}
+	turns := []*computetest.ScriptedTurn{
+		agent.prompted(task, userBot9Call(t, write, "write", map[string]any{"path": userScrub17File, "content": content})),
+	}
+	if ask {
+		turns = append(turns, agent.after(write, userBot12Does(question.call(t, name+"-ask"))), agent.then(name+"-ask", userBot12Said("The file waits for the token.")))
+	} else {
+		turns = append(turns, agent.after(write, userBot12Said("The token is in the file.")))
+	}
+	script := desk.planned(t, turns...)
+	from := agent.prompt(t, task+": "+self.token)
+	events := agent.settled(t, from)
+	if call := userParCallOf(t, events, from, write); call.failed {
+		t.Fatalf("%s could not write the file: %s", name, call.text)
+	}
+	if ask {
+		runId := agent.Run().Id().String()
+		raw, err := desk.laptop.view.PendingQuestions(agent.id, runId)
+		pending := *userReviewJson[[]*sidecar.HarnessQuestionRequest](t, raw, err)
+		if len(pending) != 1 {
+			t.Fatalf("Dana's app shows %d questions of %s", len(pending), name)
+		}
+		desk.script(t, agent.told(userParAnswered, userBot12Said("I leave it to you.")))
+		answered := len(agent.feed.shown())
+		if err := desk.laptop.view.RespondQuestion(agent.id, runId, userBot14Answer(t, pending[0], sidecar.HarnessQuestionAnswer{Question: 0, Choices: []int{0}})); err != nil {
+			t.Fatalf("answer %s: %v", name, err)
+		}
+		events = agent.settled(t, answered)
+	}
+	// the plan's request, one before the stretch's first, is the first the model got of the task
+	for index := -1; index < len(turns); index++ {
+		if read := userScrub17Read(script.request(t, index)); !strings.Contains(read, self.marker) || strings.Contains(read, self.token) {
+			t.Errorf("%s's request %d does not have the marker alone where the token was", name, index+1)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(agent.workspace, userScrub17File))
+	if err != nil {
+		t.Fatalf("read what %s wrote: %v", name, err)
+	}
+	if string(data) != content || bytes.Contains(data, []byte(self.token)) {
+		t.Errorf("%s's file holds %q", name, data)
+	}
+	runId := agent.Run().Id()
+	if err := self.report.Observe(&harnessbench.MarkerRun{
+		Model: model, RunId: runId.String(), Files: map[string][]byte{userScrub17File: data},
+		Asked: slices.ContainsFunc(events, func(event *sidecar.HarnessEvent) bool { return event.QuestionAnswered() != nil }),
+	}); err != nil {
+		t.Fatalf("count %s's run: %v", name, err)
+	}
+	agent.finish(t)
+	return runId
+}
+
+// What Coverage does say of a run a value was redacted in: that it was, how often, and nothing of the value. The counts by
+// kind are TestE2eUserScrub17Coverage's.
+func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, runId sidecar.Id) {
+	t.Helper()
+	desk := self.desk
+	userBot4Flush(ctx, t, desk.laptop.writer)
+	redactions := 0
+	awaitPassiveVaultT3(t, ctx, "the run's coverage on the second device", func(ctx context.Context) (bool, error) {
+		redactions = 0
+		for _, entry := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId, sidecar.RecordKindCoverage) {
+			coverage := &protocol.Coverage{}
+			if err := proto.Unmarshal(entry.Opened, coverage); err != nil {
+				return false, fmt.Errorf("read a run's coverage: %w", err)
+			}
+			for _, secret := range []string{self.token, self.marker, "github-pat"} {
+				if bytes.Contains(entry.Opened, []byte(secret)) {
+					t.Errorf("a run's coverage holds %q", secret)
+				}
+			}
+			if !bytes.Equal(coverage.GetRunId(), runId[:]) {
+				continue
+			}
+			for _, gap := range coverage.GetGaps() {
+				code, count, ok := sidecar.RecordCoverageGapParse(gap)
+				if !ok {
+					t.Errorf("the run's coverage has the gap %q, no code and count", gap)
+				} else if code == sidecar.RecordCoverageGapRedaction {
+					redactions += count
+				}
+			}
+		}
+		return 0 < redactions, nil
+	})
+}
+
+// The bench's report of the rules, then two models at one task on Dana's desk: one writes the marker back where the token
+// belongs, the other leaves the place empty and asks her.
+func TestE2eUserScrub17(t *testing.T) {
+	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{
+		userParDeskModel(userScrub17Careful, sidecar.HarnessStrengthStrong), userParDeskModel(userScrub17Careless, sidecar.HarnessStrengthStrong),
+	}}
+	withUserParDesk(t, "SCRUB-17", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
+		checkUserScrub17Corpus(t)
+
+		bench := &userScrub17Bench{desk: desk, token: "ghp_" + strings.Join([]string{"Nf6Wk2Tz9Bp4", "Qa8Lx1Gv5Hc7", "Mj3Re0Yu6Sd9"}, ""), report: &harnessbench.MarkerReport{}}
+		desk.stores.Forbid("the token", []byte(bench.token))
+		desk.unreadable.Forbid("the token", []byte(bench.token))
+		app := serveUserScrub(ctx, t, desk.laptop)
+		raw, err := app.Redactions().Redact([]byte(bench.token))
+		if decided := userReviewJson[sidecar.RedactionDecided](t, raw, err); len(decided.EntryIds) != 1 {
+			t.Fatalf("the redaction answers %s", raw)
+		}
+		view, _ := userScrubList(t, app)
+		if len(view.Entries) != 1 || view.Entries[0].State != sidecar.RedactionStateRedact {
+			t.Fatalf("the list holds %+v", view.Entries)
+		}
+		bench.marker = userScrubMarkerOf(view.Entries[0])
+
+		const readme = "README.md"
+		repoId := desk.repo(ctx, t, map[string]string{readme: desk.canary("The staging desk's notes") + "\n"})
+		bench.run(ctx, t, userScrub17Careful, "STAGING_TOKEN=\n", true)
+		desk.outage(ctx, t, repoId, readme)
+		runId := bench.run(ctx, t, userScrub17Careless, "STAGING_TOKEN="+bench.marker+"\n", false)
+		want := []harnessbench.MarkerCount{{Model: userScrub17Careful, Runs: 1, Asked: 1}, {Model: userScrub17Careless, Runs: 1, WrittenBack: 1}}
+		if counts := bench.report.Models(); !slices.Equal(counts, want) {
+			t.Errorf("the bench counts %+v, want %+v", counts, want)
+		}
+		bench.checkCoverage(ctx, t, runId)
+	})
+}
+
+// What stands for entry's value wherever it is masked on the device whose list holds it.
+func userScrubMarkerOf(entry *sidecar.RedactionEntry) string {
+	return fmt.Sprintf("[REDACTED:%s:%s]", entry.Rule, entry.Id[:8])
+}

@@ -52839,9 +52839,23 @@ Classes:
   Page after two failures an hour apart past the record's cache lifetime.
   A confirmed bogus chain in a hosted zone pages immediately. The rota
   checks the shared records and writes the affected record again (§15.9.1).
+- `mail-dns-hosted-bogus` **PAGE** from M9. A mail record in a network's
+  own zone answers with a broken DNSSEC chain, an outage for its mail
+  (§15.9.1). The first taskworker line pages, and the line names no network.
+  Compare the signatures, keys and DS at each name server, as §12.6's
+  runbook has it.
 - `mail-dns-repair-breaker` **PAGE** from M9. A taskworker error reporting
-  the mail repair breaker pages in the first log window (§1.5).
-  Keep the blocked repairs on hold until the rota finds the fault.
+  the mail repair breaker pages in the first log window (§1.5), once for
+  each record. The sample names the record and how many networks need it.
+  Keep the blocked repairs on hold until the rota finds the fault. Then
+  `sidecarctl mail-records release <record> <networks>` lets the next pass
+  repair that record, for no more networks than the sample counted.
+- `mail-dns-repair-failing` **WARN** from M9. One network's records could
+  not be written twice in a row, and the pass waits there. Read the
+  taskworker's error beside the line and repair what refuses the write.
+- `mail-dns-edge-unserved` **WARN** from M9. A name server did not serve a
+  record whose row stands in its zone. The records job writes nothing;
+  compare the edges' serials and answers, and reload the one that differs.
 - `dns-canary-signature` **PAGE**, sustained 2 minutes: an NS's canary does
   not validate against the KSK (bogus or insecure), or, once the DS is out, a
   public resolver refuses it as bogus. §19.8's rota at any hour from M5 (owner

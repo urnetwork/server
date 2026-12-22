@@ -409,10 +409,38 @@ func (self *tierReserveWorld) opened(device, path string, body, want []byte) {
 	if !bytes.Equal(body, want) {
 		self.t.Fatalf("%s opened %d bytes of a stored file, not the %d stored", device, len(body), len(want))
 	}
+	// a file starts with its canary
+	const headByteCount = 256
 	screens := self.closing.Screens()
 	screens.Showed(device, "a stored file's path", path)
-	// its canary, which it starts with
-	screens.Showed(device, "a stored file", string(body[:min(len(body), 256)]))
+	screens.Showed(device, "a stored file", string(body[:min(len(body), headByteCount)]))
+	screens.Says(device, "a stored file", string(want[:min(len(want), headByteCount)]))
+}
+
+// device showed text as what, which says every part of parts.
+func (self *tierReserveWorld) showed(device, what, text string, parts ...string) {
+	self.closing.Screens().Showed(device, what, text)
+	self.closing.Screens().Says(device, what, parts...)
+}
+
+// device's app reads the storage reserve at the close as hour, the case's last, left it.
+func (self *tierReserveWorld) reserveShown(device string, app *sdk.Sidecar, hour tierReserveHour) {
+	self.closing.tierAppSays(device, "the storage reserve", app.Compute().Balance,
+		fmt.Sprintf(`"amount_nano_usd":%d,`, hour.amount), fmt.Sprintf(`"held_bytes":%d,`, hour.heldBytes))
+}
+
+// A network's devices by the names its close reports them under.
+func tierReserveDevices(named map[string]*sidecar.Sidecar) map[sidecar.Id]string {
+	names := map[sidecar.Id]string{}
+	for name, device := range named {
+		names[device.Identity().SidecarId] = name
+	}
+	return names
+}
+
+// One version of a file that device wrote.
+func tierReserveFile(repo *sidecar.EvsRepo, path, device string, body []byte) *caseRepoFile {
+	return &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: device, byteCount: len(body)}}}
 }
 
 // Opens a stored file on a device.

@@ -239,6 +239,10 @@ func runUserPar11Laptop(t *testing.T) {
 	settings.HostClass = sdk.SidecarHostClassDesktop
 	settings.StateDir = input.StateDir
 	settings.Components.Add(sdk.SidecarComponentEvs)
+	if input.StoreAtHome {
+		// the store of another device is reached over the network's sockets
+		settings.Components.Add(sdk.SidecarComponentSockets)
+	}
 	keys, err := openUserPar11Keys(input.KeyPath)
 	if err != nil {
 		t.Fatal(err)
@@ -588,6 +592,9 @@ type userPar11Rig struct {
 	phone    *userSdkPhone
 	record   *sidecar.SidecarRecord
 	link     userPar11Cut
+	// how long what waits on the laptop may take to land once it reaches the store
+	// again
+	landing time.Duration
 	// looks for texts of the run wherever a service could read them
 	checkPrivate func(t testing.TB, private []string)
 }
@@ -597,7 +604,7 @@ type userPar11Rig struct {
 func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, phone *userSdkPhone, vaultId sidecar.Id) *userPar11Rig {
 	t.Helper()
 	rig := &userPar11Rig{world: world, vaultId: vaultId, laptopId: laptop.app.Core().Identity().SidecarId, phone: phone,
-		record: userBot4Record(t, phone.app.Core())}
+		record: userBot4Record(t, phone.app.Core()), landing: 30 * time.Second}
 	if err := rig.record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -805,10 +812,13 @@ type userPar11Reading struct {
 	view *sidecar.SessionRunView
 	// the results it shows, by call, in the record's order
 	callIds []string
+	// the entries at its end whose headers have landed and whose bodies have not
+	waiting int
 }
 
 // Reads the run on the phone. Whatever has landed is whole: its nodes follow
-// each other in the writer's stream, each on the one it names, each once.
+// each other in the writer's stream, each on the one it names, each once. Only
+// the last of them may still wait for their bodies.
 func readUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runId sidecar.Id) *userPar11Reading {
 	t.Helper()
 	view, err := rig.record.SessionReader().Open(ctx, rig.vaultId, runId)
@@ -823,11 +833,20 @@ func readUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runI
 	nodes := map[string]bool{string(make([]byte, len(sidecar.Id{}))): true, "": true}
 	seqs := map[uint64]bool{}
 	for i, node := range view.Nodes {
+		if seqs[node.Seq] || 0 < i && node.Seq < view.Nodes[i-1].Seq {
+			t.Fatalf("node %d of the run stands at %d, out of its order", i+1, node.Seq)
+		}
+		if node.State == sidecar.RecordEntryWithheld && node.Invalid == nil && node.Body == nil && node.WriterSidecarId == rig.laptopId {
+			// a push may carry an entry's verified header and leave its body to a later one (§24.5)
+			seqs[node.Seq] = true
+			reading.waiting += 1
+			continue
+		}
 		if node.Invalid != nil || node.Body == nil || node.WriterSidecarId != rig.laptopId || node.State != sidecar.RecordEntryLive {
 			t.Fatalf("node %d of the run does not verify on the phone: %+v", i+1, node)
 		}
-		if seqs[node.Seq] || 0 < i && node.Seq < view.Nodes[i-1].Seq {
-			t.Fatalf("node %d of the run stands at %d, out of its order", i+1, node.Seq)
+		if 0 < reading.waiting {
+			t.Fatalf("node %d of the run is whole on the phone and %d before it are not: a gap in the middle", i+1, reading.waiting)
 		}
 		if nodes[string(node.Body.GetNodeId())] {
 			t.Fatalf("node %d of the run is there twice", i+1)
@@ -862,10 +881,10 @@ func awaitUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, run
 	t.Helper()
 	callIds := task.callIds()
 	var reading *userPar11Reading
-	awaitPassiveVaultT3(t, ctx, "the whole run on the phone", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, rig.landing, "the whole run on the phone", func(ctx context.Context) (bool, error) {
 		reading = readUserPar11Run(ctx, t, rig, runId)
 		reading.checkPrefix(t, task)
-		return len(reading.callIds) == len(callIds) && len(reading.view.Calls) == len(callIds)+1, nil
+		return reading.waiting == 0 && len(reading.callIds) == len(callIds) && len(reading.view.Calls) == len(callIds)+1, nil
 	})
 	_, calls := userBot4Rebuild(ctx, t, rig.record, rig.vaultId, runId, rig.laptopId, computetest.ScriptedModelDefaultName, len(callIds)+1)
 	if len(calls) != len(callIds)+1 {
