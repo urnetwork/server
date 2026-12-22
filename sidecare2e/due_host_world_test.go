@@ -832,10 +832,15 @@ func (self *dueHostWorld) sample(ctx context.Context, t testing.TB, host *dueHos
 	}
 }
 
-// Launch an agent on a host this surface manages, as its person does. A host
+// Launch an agent on a host this surface manages and prompt it, as its person
+// does: the launch only makes the agent, and the prompt starts its work. A host
 // says only that it refused, so a failure adds what the host itself met.
-func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, spec map[string]any) string {
+func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, tools ...string) string {
 	t.Helper()
+	spec := map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": "You work for Dana."}
+	if len(tools) != 0 {
+		spec["tools"] = tools
+	}
 	encoded, err := json.Marshal(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -847,7 +852,10 @@ func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHost
 			t.Fatal(invalid)
 		}
 		_, reason := host.harness.NewAgent(ctx, local)
-		t.Fatalf("launch an agent on the %s: %v; the same agent started on it answers: %v", host.name, err, reason)
+		t.Fatalf("launch %s on the %s: %v; the same agent started on it answers: %v", name, host.name, err, reason)
+	}
+	if err := self.view.Prompt(agentId, prompt); err != nil {
+		t.Fatalf("prompt %s on the %s: %v", name, host.name, err)
 	}
 	return agentId
 }

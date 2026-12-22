@@ -416,6 +416,9 @@ func TestE2eUserImp21(t *testing.T) {
 		if runs := readUserImportRuns(t, world); !maps.Equal(runs, started) {
 			t.Fatalf("the pack's scripts ran %v in the end, want %v", runs, started)
 		}
+		// Dana leaves her two sessions while her desk still runs, whose daemon takes their last hooks
+		beside.close(t)
+		before.close(t)
 		qualification.hold()
 	})
 }

@@ -48,14 +48,23 @@ func (self *cache21DeskModel) name(effort string) string {
 
 // One scripted answer: the model it is for, and what the last message or item of the request holds.
 type cache21DeskAnswer struct {
-	part  string
-	last  string
-	text  string
-	calls []*computetest.ScriptedToolCall
+	// The Harness's independent review of what a launched helper delivered, which goes to any of the case's models.
+	review bool
+	part   string
+	last   string
+	text   string
+	calls  []*computetest.ScriptedToolCall
 }
 
-// The seller's answers, each given once, to the first request that asks for it.
+// The answer that passes a launched helper's delivery.
+func cache21DeskReview() *cache21DeskAnswer {
+	return &cache21DeskAnswer{review: true, text: irevPass}
+}
+
+// The seller's answers, each given once, to the first request that asks for it. A request it has no answer for fails the
+// case: the provider refuses it, and a run may go on without.
 type cache21DeskScript struct {
+	t         testing.TB
 	stateLock sync.Mutex
 	answers   []*cache21DeskAnswer
 }
@@ -76,11 +85,11 @@ func (self *cache21DeskScript) remaining() int {
 
 // The answer to a call, or nil where the script holds none for it, which the provider refuses.
 func (self *cache21DeskScript) respond(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
-	last := cache21DeskLastItem(call.Body)
+	last, review := cache21DeskLastItem(call.Body), userCacheIsReview(call.Body)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	for i, answer := range self.answers {
-		if answer.part != call.DeclaredModel || !bytes.Contains(last, []byte(answer.last)) {
+		if answer.review != review || !review && answer.part != call.DeclaredModel || !bytes.Contains(last, []byte(answer.last)) {
 			continue
 		}
 		self.answers = append(self.answers[:i:i], self.answers[i+1:]...)
@@ -90,6 +99,7 @@ func (self *cache21DeskScript) respond(call *computetest.FakeInferenceCall) *com
 		}
 		return turn
 	}
+	self.t.Errorf("the script has no answer for a request to %s that ends %.600s", call.DeclaredModel, last)
 	return nil
 }
 
@@ -135,7 +145,7 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 		defer cancel()
 		watchCache21DeskPrivacy(t, ledgerWorld.World)
 		clock := &directFixtureClock{}
-		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
+		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{t: t}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
 		run(ctx, world)
 	})
@@ -293,17 +303,19 @@ func (self *cache21DeskSeller) checkCharges(ctx context.Context, caller *directC
 	}
 }
 
-// What the app showed one turn's calls cost, the agent's and its children's.
+// What the app showed one turn's calls cost, the agent's, its children's and their reviews'.
 func (self *cache21DeskTurn) charge(t testing.TB) uint64 {
 	t.Helper()
 	total := uint64(0)
 	for _, event := range self.events {
-		if event.Type != sidecar.HarnessEventUsage {
+		// a review's own card says what it cost
+		member := map[sidecar.HarnessEventType]string{sidecar.HarnessEventUsage: "chargeNanoUsd", sidecar.HarnessEventReview: "cost"}[event.Type]
+		if member == "" {
 			continue
 		}
 		var charge uint64
-		if !event.Decode("chargeNanoUsd", &charge) {
-			t.Fatal("a call's usage names no charge")
+		if !event.Decode(member, &charge) {
+			t.Fatalf("a call's %s names no charge", event.Type)
 		}
 		total += charge
 	}
@@ -315,7 +327,11 @@ func (self *cache21DeskTurn) misses(agent sidecar.HarnessAgent) []string {
 	labels := []string{}
 	for _, event := range self.of(agent, sidecar.HarnessEventUsage) {
 		if miss := event.CacheMiss(); miss != nil {
-			labels = append(labels, miss.Text())
+			label := miss.Text()
+			if miss.Part != "" {
+				label += " in " + string(miss.Part)
+			}
+			labels = append(labels, label)
 		}
 	}
 	return labels

@@ -86,9 +86,13 @@ func (self *userBot6Desk) await(t testing.TB, ctx context.Context, run, what str
 	return found
 }
 
+// Waits for the card to read state. The phone alone shows a task as queued from
+// the start, so queued counts once the session's device has read the task.
 func (self *userBot6Desk) awaitState(t testing.TB, ctx context.Context, run, state string) *userBot6Card {
 	t.Helper()
-	return self.await(t, ctx, run, "reads "+state, func(card *userBot6Card) bool { return card.State == state })
+	return self.await(t, ctx, run, "reads "+state, func(card *userBot6Card) bool {
+		return card.State == state && (state != "queued" || card.Acknowledged)
+	})
 }
 
 // Sends one request of the app's composer.
@@ -127,7 +131,9 @@ func (self *userBot6Desk) hand(t testing.TB, ctx context.Context, session *userF
 	t.Helper()
 	self.awaitState(t, ctx, run, "queued")
 	if handed := session.finish(t); !strings.Contains(handed, task) {
-		t.Fatalf("%s's next turn is not the task: %q", session.sessionId, handed)
+		t.Errorf("%s's next turn is not the task: %q", session.sessionId, handed)
+		// a device that refused the task says why on its card
+		t.Fatalf("the task's card reads %+v", self.await(t, ctx, run, "leaves the queue", func(card *userBot6Card) bool { return card.State != "queued" }))
 	}
 	self.took(run)
 	self.awaitState(t, ctx, run, "started")
@@ -147,7 +153,7 @@ func (self *userBot6Desk) result(t testing.TB, ctx context.Context, session *use
 	}
 	card := self.awaitState(t, ctx, run, "finished")
 	if !strings.Contains(card.Result, "Recorded answer from the ") || card.Prompt != nil || card.Stoppable || card.Steer != "" {
-		t.Fatalf("the finished task's card reads %+v", card)
+		t.Errorf("the finished task's card reads %+v", card)
 	}
 	return card
 }
@@ -161,7 +167,7 @@ func (self *userBot6Desk) command(t testing.TB, ctx context.Context, answers []u
 	}
 	for _, text := range says {
 		if !strings.Contains(ended.output, text) {
-			t.Fatalf("ur run %s does not say %q:\n%s", args[0], text, ended.output)
+			t.Errorf("ur run %s does not say %q:\n%s", args[0], text, ended.output)
 		}
 	}
 	return ended.output
@@ -189,13 +195,13 @@ func (self *userBot6Desk) checkOrigins(t testing.TB, ctx context.Context) {
 		}
 		if !slices.Equal(origin.GetSidecarId(), device.Sidecar().Identity().SidecarId.Bytes()) || !slices.Equal(origin.GetMemberId(), device.MemberId.Bytes()) ||
 			origin.GetTainted() != (origin.GetAgent() != "") {
-			t.Fatalf("the record gives run %s the origin %v, which is not %s's", run, origin, device.Name)
+			t.Errorf("the record gives run %s the origin %v, which is not %s's", run, origin, device.Name)
 		}
 	}
 	for _, check := range []struct{ got, want []string }{{person, self.person}, {agent, self.agent}} {
 		slices.Sort(check.got)
 		if want := slices.Sorted(slices.Values(check.want)); !slices.Equal(check.got, want) {
-			t.Fatalf("the record holds the runs %v, want %v", check.got, want)
+			t.Errorf("the record holds the runs %v, want %v", check.got, want)
 		}
 	}
 }
@@ -281,7 +287,7 @@ func TestE2eUserBot6(t *testing.T) {
 		})
 		asleep := phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", userFlFixText)...)
 		if asleep.err == nil || !strings.Contains(asleep.output, "no open matching session of Claude Code") {
-			t.Fatalf("the phone sent a task to a sleeping laptop: %v\n%s", asleep.err, asleep.output)
+			t.Errorf("the phone sent a task to a sleeping laptop: %v\n%s", asleep.err, asleep.output)
 		}
 		closing.finish(ctx, t)
 		schedule.finish(t)
@@ -297,11 +303,11 @@ func userBot6Offered(t testing.TB, ctx context.Context, desk *userBot6Desk, team
 	offer := userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession), userFlClaudeSession)
 	name := userFlClaudeName + laptop.device.Name
 	if rows := userFlHarnessRows(phone.picker(t, false)); !maps.Equal(rows, map[string]string{name: ""}) {
-		t.Fatalf("the picker's sessions are %v, want %q", rows, name)
+		t.Errorf("the picker's sessions are %v, want %q", rows, name)
 	}
 	listed := phone.cli.converse(ctx, nil, "models", "--harness")
 	if listed.err != nil || !strings.Contains(listed.output, "Opus 5.5") || !strings.Contains(listed.output, laptop.device.Name) {
-		t.Fatalf("ur models --harness does not list the session: %v\n%s", listed.err, listed.output)
+		t.Errorf("ur models --harness does not list the session: %v\n%s", listed.err, listed.output)
 	}
 
 	if offer.Disclosure == nil || offer.Disclosure.Acknowledged || offer.Disclosure.Id != "harness:"+userFlClaude {
@@ -328,7 +334,7 @@ func userBot6Offered(t testing.TB, ctx context.Context, desk *userBot6Desk, team
 	// Ana owns the network and Dana's sessions are still not hers; a CI runner has no person at all.
 	ana := newUserFlPhone(t, ctx, team.anaCli.executable, team.ana)
 	if seen, err := ana.app.HarnessRuns().Offers(); err == nil && strings.TrimSpace(seen) != "[]" && strings.TrimSpace(seen) != "null" {
-		t.Fatalf("another member sees Dana's sessions: %s", seen)
+		t.Errorf("another member sees Dana's sessions: %s", seen)
 	}
 	tagged, err := team.AddTagged(ctx, team.ana.t3, "ci", 1)
 	if err != nil {
@@ -339,10 +345,10 @@ func userBot6Offered(t testing.TB, ctx context.Context, desk *userBot6Desk, team
 		ended := cli.converse(ctx, nil, userFlRunArgs("opus 5.5", userFlFixText)...)
 		if ended.err == nil || strings.Contains(ended.output, "[y/N]") || strings.Contains(ended.output, userFlClaudeSession) ||
 			strings.Contains(ended.output, laptop.device.Name) {
-			t.Fatalf("%s's task was not refused at once: %v\n%s", who, ended.err, ended.output)
+			t.Errorf("%s's task was not refused at once: %v\n%s", who, ended.err, ended.output)
 		}
 		if who == "a tagged sidecar" && !strings.Contains(ended.output, "not_own_device") {
-			t.Fatalf("a tagged sidecar is not told why:\n%s", ended.output)
+			t.Errorf("a tagged sidecar is not told why:\n%s", ended.output)
 		}
 	}
 	// neither holds the key the sessions' files are sealed under, which is what an indexer would need too
@@ -352,7 +358,7 @@ func userBot6Offered(t testing.TB, ctx context.Context, desk *userBot6Desk, team
 			t.Fatal(err)
 		}
 		if _, err := client.Repo(desk.dana.vaultId).List(ctx, &sidecar.EvsReadArgs{Path: "offers", NoWait: true}); err == nil {
-			t.Fatalf("%s lists Dana's open sessions", device.Name)
+			t.Errorf("%s lists Dana's open sessions", device.Name)
 		}
 	}
 	return claude
@@ -375,7 +381,7 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 	waiting := desk.awaitState(t, ctx, run, "queued")
 	if waiting.Reason != userBot6SameFolder || waiting.Position != 1 || waiting.Device != laptop.device.Name || waiting.Project != userFlProject ||
 		waiting.Session != userFlClaudeSession {
-		t.Fatalf("the waiting task's card reads %+v", waiting)
+		t.Errorf("the waiting task's card reads %+v", waiting)
 	}
 	desk.command(t, ctx, nil, []string{run, userBot6SameFolder, "place 1"}, "show", run)
 	at(userBot6WhileQueued)
@@ -383,7 +389,7 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 	for _, thread := range userFlThreads(t, ctx, phone.device) {
 		if request := thread.Messages[0].Message.Run; thread.Thread.String() == run &&
 			(request.Model != "harness/"+userFlClaude+"/"+userFlOwnModels[userFlClaude] || request.Effort != offer.Effort) {
-			t.Fatalf("the task asks for %s at %s, not the model and effort Dana named", request.Model, request.Effort)
+			t.Errorf("the task asks for %s at %s, not the model and effort Dana named", request.Model, request.Effort)
 		}
 	}
 
@@ -394,24 +400,24 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 		card := desk.await(t, ctx, run, "shows the prompt", func(card *userBot6Card) bool { return card.State == "waiting" && card.Prompt != nil })
 		if !card.Prompt.Relayed || !card.Prompt.Local || !card.Prompt.Personal || card.Prompt.Device != laptop.device.Name ||
 			!strings.Contains(card.Prompt.Text, strconv.Quote(command)) || strings.Contains(card.Prompt.Text, "addRules") {
-			t.Fatalf("the phone shows the prompt %+v", card.Prompt)
+			t.Errorf("the phone shows the prompt %+v", card.Prompt)
 		}
 		return card
 	}
 	const write = "printf fixed > flaky_test.txt"
 	first := ask(write)
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the command ran before Dana answered: %v", err)
+		t.Errorf("the command ran before Dana answered: %v", err)
 	}
 	for _, standing := range []string{`"allow":true,"always":true`, `"decision":"always"`, `"allow":true,"remember":"session"`} {
 		if err := phone.app.HarnessRuns().Answer(`{"run":"` + run + `","prompt":"` + first.Prompt.Id + `",` + standing + `}`); err == nil {
-			t.Fatalf("the phone takes the standing answer %s", standing)
+			t.Errorf("the phone takes the standing answer %s", standing)
 		}
 	}
 	desk.command(t, ctx, []userFlAnswer{{question: "Confirm allow for this prompt only", reply: "y"}}, []string{write}, "answer", run, first.Prompt.Id, "allow")
 	allowed := claude.call(t, &userFlHarnessCall{Op: "guarded"})
 	if data, err := os.ReadFile(file); err != nil || string(data) != "fixed" || allowed.Decision != "allow" || allowed.ExitCode != 0 {
-		t.Fatalf("the allowed command ended %+v and left %q: %v", allowed, data, err)
+		t.Errorf("the allowed command ended %+v and left %q: %v", allowed, data, err)
 	}
 	claude.asks++
 	desk.awaitState(t, ctx, run, "started")
@@ -419,33 +425,33 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 
 	second := ask("rm flaky_test.txt")
 	if second.Prompt.Id == first.Prompt.Id {
-		t.Fatal("the next command took the first one's prompt")
+		t.Error("the next command took the first one's prompt")
 	}
 	if err := phone.app.HarnessRuns().Answer(`{"run":"` + run + `","prompt":"` + first.Prompt.Id + `","allow":true}`); err == nil {
-		t.Fatal("an answered prompt took another answer")
+		t.Error("an answered prompt took another answer")
 	}
 	if err := phone.app.HarnessRuns().Answer(`{"run":"` + run + `","prompt":"` + second.Prompt.Id + `","allow":false}`); err != nil {
 		t.Fatalf("deny the second command: %v", err)
 	}
 	if denied := claude.call(t, &userFlHarnessCall{Op: "guarded"}); denied.Decision != "deny" {
-		t.Fatalf("the denied command ended %+v", denied)
+		t.Errorf("the denied command ended %+v", denied)
 	}
 	claude.asks++
 	if _, err := os.Stat(file); err != nil {
-		t.Fatalf("the denied command ran: %v", err)
+		t.Errorf("the denied command ran: %v", err)
 	}
 	if card := desk.awaitState(t, ctx, run, "started"); card.Steer != "after_turn" {
-		t.Fatalf("the running task's card reads %+v", card)
+		t.Errorf("the running task's card reads %+v", card)
 	}
 
 	desk.command(t, ctx, []userFlAnswer{{question: "Send follow_up to run " + run, reply: "y"}}, nil, "steer", "--follow-up", run, steer)
 	if handed := claude.finish(t); handed != steer {
-		t.Fatalf("the session's next turn is not Dana's steer: %q", handed)
+		t.Errorf("the session's next turn is not Dana's steer: %q", handed)
 	}
 	card := desk.result(t, ctx, claude, run)
 	transcript := claude.transcript(t)
 	if strings.Count(transcript, fix) != 1 || strings.Count(transcript, steer) != 1 {
-		t.Fatal("the session did not take the task and the steer once each")
+		t.Error("the session did not take the task and the steer once each")
 	}
 	desk.closing.Screens().Showed("phone", "ur run show", desk.command(t, ctx, nil, []string{"finished", card.Result}, "show", run))
 	claude.show(t, desk.closing, fix, steer)
@@ -475,13 +481,13 @@ func userBot6Pick(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 	slices.Sort(want)
 	slices.Sort(matches)
 	if run != "" || !slices.Equal(matches, want) {
-		t.Fatalf("a task two sessions could take opened %q and offered %v, want %v", run, matches, want)
+		t.Errorf("a task two sessions could take opened %q and offered %v, want %v", run, matches, want)
 	}
 	picked := phone.runInSession(t, ctx, site, "opus 5.5", "name the slow pages",
 		userFlAnswer{question: "Opus 5.5 · Claude Code · " + userBot6SiteFolder, until: "Choose one session by number  ", reply: strconv.Itoa(number)},
 		userFlAnswer{question: "Send a task to ", reply: "y"})
 	if picked.Session != userBot6Site || picked.Project != userBot6SiteFolder || strings.Contains(claude.transcript(t), "name the slow pages") {
-		t.Fatalf("the task did not go to the session Dana picked: %+v", picked)
+		t.Errorf("the task did not go to the session Dana picked: %+v", picked)
 	}
 	desk.took(picked.Id)
 
@@ -490,10 +496,10 @@ func userBot6Pick(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 	desk.awaitState(t, ctx, waiting, "queued")
 	desk.command(t, ctx, []userFlAnswer{{question: "Stop or withdraw run " + waiting, reply: "y"}}, nil, "stop", waiting)
 	if card := desk.awaitState(t, ctx, waiting, "stopped"); card.Stopped != "withdrawn" || card.Result != "" {
-		t.Fatalf("the withdrawn task's card reads %+v", card)
+		t.Errorf("the withdrawn task's card reads %+v", card)
 	}
 	if handed := claude.finish(t); handed != "" {
-		t.Fatalf("the session received a withdrawn task: %q", handed)
+		t.Errorf("the session received a withdrawn task: %q", handed)
 	}
 	desk.closing.Effects().Refused(userFlRunEffect, waiting)
 	site.close(t)
@@ -509,7 +515,7 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	codex := laptop.open(t, ctx, userFlCodex, userFlCodexSession, "codex")
 	offer := userFlOfferOf(t, phone.awaitOffers(t, ctx, userFlClaudeSession, userFlCodexSession), userFlCodexSession)
 	if offer.Disclosure == nil || offer.Disclosure.Acknowledged {
-		t.Fatalf("Claude Code's disclosure stands for Codex: %+v", offer.Disclosure)
+		t.Errorf("Claude Code's disclosure stands for Codex: %+v", offer.Disclosure)
 	}
 	codex.prompt(t, userBot6Text)
 	run := phone.start(t, offer, "check the lint")
@@ -517,18 +523,18 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	codex.call(t, &userFlHarnessCall{Op: "guard", Text: "printf clean > lint.txt"})
 	card := desk.await(t, ctx, run, "shows the prompt", func(card *userBot6Card) bool { return card.State == "waiting" && card.Prompt != nil })
 	if card.Prompt.Relayed || card.Prompt.Device != laptop.device.Name || !strings.Contains(card.Prompt.Text, "lint.txt") {
-		t.Fatalf("Codex's prompt reads %+v on the phone", card.Prompt)
+		t.Errorf("Codex's prompt reads %+v on the phone", card.Prompt)
 	}
 	shown := desk.command(t, ctx, nil, []string{"It waits for your answer at " + laptop.device.Name}, "show", run)
 	desk.closing.Screens().Showed("phone", "a prompt at the laptop", shown)
 	if err := phone.app.HarnessRuns().Answer(`{"run":"` + run + `","prompt":"` + card.Prompt.Id + `","allow":true}`); err == nil {
-		t.Fatal("the phone answered a prompt Codex can't relay")
+		t.Error("the phone answered a prompt Codex can't relay")
 	}
 	if held := codex.call(t, &userFlHarnessCall{Op: "guarded"}); !held.Waiting || held.Decision != "" {
-		t.Fatalf("Codex's prompt was answered without Dana: %+v", held)
+		t.Errorf("Codex's prompt was answered without Dana: %+v", held)
 	}
 	if done := codex.call(t, &userFlHarnessCall{Op: "guarded", Text: "allow"}); done.Decision != "allow" || done.ExitCode != 0 {
-		t.Fatalf("the command Dana allowed at the laptop ended %+v", done)
+		t.Errorf("the command Dana allowed at the laptop ended %+v", done)
 	}
 	desk.await(t, ctx, run, "goes on", func(card *userBot6Card) bool { return card.State != "waiting" && card.Prompt == nil })
 	desk.result(t, ctx, codex, run)
@@ -538,7 +544,7 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	listed := userBot6Tool(t, codex, "harness_models", map[string]any{})
 	model := "harness/" + userFlClaude + "/" + userFlOwnModels[userFlClaude]
 	if listed.Trust != mcp.McpTrustUntrusted || !slices.ContainsFunc(listed.Data.Models, func(row *mcp.McpHarnessModel) bool { return row.Model == model }) {
-		t.Fatalf("harness_models lists %+v as %s", listed.Data.Models, listed.Trust)
+		t.Errorf("harness_models lists %+v as %s", listed.Data.Models, listed.Trust)
 	}
 	const task = "Read flaky_test.txt and say whether it holds."
 	args := map[string]any{"harness": userFlClaude, "model": model, "task": task, "when_busy": "queue"}
@@ -548,7 +554,7 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	}
 	claude.prompt(t, userBot6Text)
 	if handed := claude.finish(t); handed != "" {
-		t.Fatalf("the session received a task Dana has not approved: %q", handed)
+		t.Errorf("the session received a task Dana has not approved: %q", handed)
 	}
 	if err := desk.dana.records[1].Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -570,16 +576,16 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	claude.prompt(t, userBot6Text)
 	desk.awaitState(t, ctx, sent.Data.Run, "queued")
 	if handed := claude.finish(t); !strings.Contains(handed, task) || !strings.Contains(handed, mcp.McpUntrustedBegin) {
-		t.Fatalf("the agent's task reached the session as Dana's own words: %q", handed)
+		t.Errorf("the agent's task reached the session as Dana's own words: %q", handed)
 	}
 	desk.agent = append(desk.agent, sent.Data.Run)
 	desk.closing.Effects().Did(userFlRunEffect, sent.Data.Run)
 	if again := claude.finish(t); again != "" {
-		t.Fatalf("the session was handed another task: %q", again)
+		t.Errorf("the session was handed another task: %q", again)
 	}
 	if done := userBot6Tool(t, codex, "harness_run_wait", map[string]any{"run": sent.Data.Run, "timeout": 20}); done.Data.State != "done" ||
 		!strings.Contains(done.Data.Result, "Recorded answer from the Claude plan.") {
-		t.Fatalf("the agent reads its task's end as %+v", done.Data)
+		t.Errorf("the agent reads its task's end as %+v", done.Data)
 	}
 	if handed := codex.finish(t); handed != "" {
 		t.Fatalf("Codex was handed %q", handed)
@@ -602,7 +608,7 @@ func userBot6Approve(ctx context.Context, t testing.TB, desk *userBot6Desk, gate
 		t.Fatalf("the phone holds no signed request of the approval it shows: %+v", item)
 	}
 	if !strings.Contains(item.Text, task) {
-		t.Fatalf("the phone's approval does not show the task:\n%s", item.Text)
+		t.Errorf("the phone's approval does not show the task:\n%s", item.Text)
 	}
 	approveUserRecordAction(ctx, t, desk.phone.app.GetApprovals(), desk.dana.records[0], desk.dana.records[1], gate, approvalId, sdk.SidecarDecisionApprove,
 		desk.phone.device.Sidecar().Identity().SidecarId, pending[index].Request)
@@ -619,7 +625,7 @@ func userBot6Ends(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 	desk.hand(t, ctx, claude, limited, "profile the test")
 	claude.call(t, &userFlHarnessCall{Op: "limit"})
 	if card := desk.awaitState(t, ctx, limited, "finished"); card.Stopped != "limit" || card.Reason != "rate_limit" || !strings.Contains(card.Result, userBot6LimitText) {
-		t.Fatalf("the task the plan's limit ended reads %+v", card)
+		t.Errorf("the task the plan's limit ended reads %+v", card)
 	}
 	desk.closing.Screens().Showed("phone", "a task the plan's limit ended", desk.command(t, ctx, nil, []string{"rate_limit", "limit", userBot6LimitText}, "show", limited))
 
@@ -630,16 +636,16 @@ func userBot6Ends(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 	desk.awaitState(t, ctx, behind, "queued")
 	claude.close(t)
 	if card := desk.awaitState(t, ctx, cut, "stopped"); card.Stopped != "session_closed" || card.Result != "" || card.Stoppable {
-		t.Fatalf("the task its session closed under reads %+v", card)
+		t.Errorf("the task its session closed under reads %+v", card)
 	}
 	if card := desk.awaitState(t, ctx, behind, "failed"); !strings.Contains(card.Reason, "The session closed before it reached this task.") {
-		t.Fatalf("the task behind the closed session reads %+v", card)
+		t.Errorf("the task behind the closed session reads %+v", card)
 	}
 	desk.closing.Effects().Refused(userFlRunEffect, behind)
 	phone.awaitOffers(t, ctx)
 	none := phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", userFlFixText)...)
 	if none.err == nil || !strings.Contains(none.output, "no open matching session of Claude Code") || strings.Contains(none.output, "[y/N]") {
-		t.Fatalf("Dana is not told which harness offers the model: %v\n%s", none.err, none.output)
+		t.Errorf("Dana is not told which harness offers the model: %v\n%s", none.err, none.output)
 	}
 	desk.closing.Screens().Showed("phone", "no session offers the model", none.output)
 }
@@ -665,6 +671,6 @@ func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, clos
 	desk.hand(t, ctx, claude, run, "list the tests")
 	desk.result(t, ctx, claude, run)
 	if transcript := claude.transcript(t); strings.Count(transcript, "count the tests") != 1 || strings.Count(transcript, "list the tests") != 1 {
-		t.Fatal("the session did not take each task once")
+		t.Error("the session did not take each task once")
 	}
 }

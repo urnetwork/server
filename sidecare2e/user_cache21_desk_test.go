@@ -141,12 +141,13 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 				self.t.Fatalf("an event the app could not read: %v", err)
 			}
 			turn.events = append(turn.events, event)
+			if event.Type == sidecar.HarnessEventUiRequest {
+				self.t.Fatalf("a run asked its person something the case does not answer: %s, after\n%s", line, turn.results())
+			}
 			if event.Agent != agent.Id().String() {
 				continue
 			}
 			switch event.Type {
-			case sidecar.HarnessEventUiRequest:
-				self.t.Fatalf("the run asked its person something the case does not answer: %s", line)
 			case sidecar.HarnessEventAgentSettled:
 				var end struct {
 					StopReason string `json:"stopReason"`
@@ -154,6 +155,8 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 				if err := json.Unmarshal([]byte(line), &end); err != nil || end.StopReason != sidecar.HarnessStopEnded {
 					self.t.Fatalf("%s did not finish its turn: %s", agent.Name(), line)
 				}
+				// the run says it settled a moment before it takes the next prompt
+				userCacheAwaitIdle(self.t, ctx, agent)
 				return turn
 			}
 		case <-ctx.Done():
@@ -257,9 +260,19 @@ func (self *cache21Desk) recordedResult(run *sidecar.SessionRunView, toolCallId 
 	return ""
 }
 
-// Closes the agent from the app and checks that its workspace went with it.
+// Closes the agent from the app and checks that its workspace went with it. The helpers it launched stay open for more
+// work until they are closed too, which the app does only for the agents it opened itself.
 func (self *cache21Desk) close(agent sidecar.HarnessAgent) {
 	self.t.Helper()
+	harness, err := self.device.Sidecar().Harness()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, open := range harness.Agents() {
+		if open.Id() != agent.Id() {
+			open.Close()
+		}
+	}
 	if err := self.view.Close(agent.Id().String()); err != nil {
 		self.t.Fatalf("close %s: %v", agent.Name(), err)
 	}

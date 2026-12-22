@@ -36,6 +36,17 @@ func (self *userOffComputer) Approve(ctx context.Context, t testing.TB, sidecarI
 	}
 }
 
+// Makes a repo of a folder of the person's, which then is in the store the computer holds and nowhere else.
+func (self *userOffComputer) MakeRepo(ctx context.Context, t testing.TB, name string) {
+	t.Helper()
+	folder := self.Home() + "/" + name
+	self.Do(ctx, t, 0, "git", "init", "--quiet", "--initial-branch=main", folder)
+	screen := self.At(ctx, t, 0, []string{"ur", "mount", "add", folder}, userOffAnswer{"[y/N] ", "yes"})
+	if !strings.Contains(screen, " is mounted for "+folder) {
+		t.Fatalf("%s: ur mount add made no repo of %s:\n%s", self.Name, folder, screen)
+	}
+}
+
 // Joins the computer to the store holder holds, a terminal open on each. Its own island stays on it until it moves.
 func (self *userOffComputer) Join(ctx context.Context, t testing.TB, holder *userOffComputer) {
 	t.Helper()
@@ -157,8 +168,8 @@ func (self *userOffComputer) AwaitUnlisted(ctx context.Context, t testing.TB) {
 // Sam takes ur off his laptop twice, once keeping its data and once not, and tries it on the desktop that holds the
 // network's store. No flag deletes a store: the laptop's goes by two typed answers, and the desktop's not at all.
 //
-// store: the laptop had an island and then joined the desktop's store, so its own island is still on it alone and the
-// phone, which uses that store too, lists it. island: the laptop's island is the store in use, whose export ur offers;
+// store: the laptop had an island with a repo of Sam's and then joined the desktop's store, so its own island is still on
+// it alone and the phone, which uses that store too, lists it. island: the laptop's island is the store in use, whose export ur offers;
 // each island keeps its own log, so the account's device list is where the phone sees the laptop go.
 func TestE2eUserInst17(t *testing.T) {
 	run := newUserVariantRun(t, "INST-17", userVariantStore, userVariantIsland)
@@ -190,6 +201,7 @@ func TestE2eUserInst17(t *testing.T) {
 			joinUserVariantApp(ctx, tb, phone, desktop.Binding.SidecarId, func(sidecarId string) (string, func()) { return desktop.Approve(ctx, tb, sidecarId) })
 			world.StandPhone(ctx, tb)
 			laptop := island("laptop")
+			laptop.MakeRepo(ctx, tb, "notes")
 			laptop.Join(ctx, tb, desktop)
 			laptop.RequireLive(tb)
 
@@ -214,6 +226,7 @@ func TestE2eUserInst17(t *testing.T) {
 		} else {
 			world.OpenPhone(ctx, tb)
 			laptop := island("laptop")
+			laptop.MakeRepo(ctx, tb, "notes")
 			laptop.AwaitListed(ctx, tb, true)
 			before := userOffFiles(tb, laptop, laptop.State(), nil)
 			screen := laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep)

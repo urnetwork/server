@@ -279,9 +279,12 @@ func TestE2eUserTier27(t *testing.T) {
 		// 10 GB are stored with their retention set aside, and 2 credits are left beside it
 		folder := tierReserveRepo(t, device, folderId)
 		notesPath, draftPath := world.path("notes"), world.path("drafts")
-		notes, _, err := world.upload(ctx, folder, notesPath, 8_900_000, "")
+		notes, _, err := world.upload(ctx, folder, notesPath, 900_000, "")
 		if err != nil {
 			t.Fatalf("upload the notes: %v", err)
+		}
+		if _, _, err := world.upload(ctx, folder, world.path("photos"), 8_000_000, ""); err != nil {
+			t.Fatalf("upload the photos: %v", err)
 		}
 		if _, _, err := world.upload(ctx, folder, draftPath, 1_000_000, sidecar.EvsVersioningOff); err != nil {
 			t.Fatalf("upload the draft: %v", err)
@@ -590,23 +593,26 @@ func TestE2eUserTier29(t *testing.T) {
 			t.Fatalf("create Dana's project: %v", err)
 		}
 		laptop := newTierReserveLaptop(ctx, t, device, git, repoId)
-		if err := model.SetNetworkStoredByteCount(ctx, network.NetworkId, storedByteCount); err != nil {
-			t.Fatal(err)
-		}
 
 		// mail-indexer runs at $0.006 an hour with its month reserved, then the store's hour sets its own aside
 		const indexerHourNanoUsd, indexerMonthNanoUsd = 6_000_000, 720 * 6_000_000
 		enclaves := newPayEnclaves(world.computeLedgerWorld, device, indexerHourNanoUsd)
 		indexer := enclaves.launch(ctx, protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, true)
+		// the reports of what is stored so far would add to the count set here; a device's own records may still follow it
+		world.awaitStored(ctx, network.NetworkId)
+		if err := model.SetNetworkStoredByteCount(ctx, network.NetworkId, storedByteCount); err != nil {
+			t.Fatal(err)
+		}
 		hour := world.nextHour(ctx, network.NetworkId)
-		charge := world.settings.StorageNanoUsd(storedByteCount, world.settings.StorageChargeInterval)
-		if hour.heldBytes != storedByteCount || hour.amount != world.storageTarget(storedByteCount) || hour.settled != credits-charge {
-			t.Fatalf("the hour left %+v, want %d bytes, a reserve of %d and %d settled", hour, storedByteCount, world.storageTarget(storedByteCount), credits-charge)
+		charge := world.settings.StorageNanoUsd(hour.heldBytes, world.settings.StorageChargeInterval)
+		if hour.heldBytes < storedByteCount || storedByteCount+tierReserveRecordByteCount < hour.heldBytes ||
+			hour.amount != world.storageTarget(hour.heldBytes) || hour.settled != credits-charge {
+			t.Fatalf("the hour left %+v, want %d bytes, a reserve of %d and %d settled", hour, storedByteCount, world.storageTarget(hour.heldBytes), credits-charge)
 		}
 
 		// T7: the storage reserve beside the enclave's month
 		balance := tierReserveAppBalance(t, phone.app)
-		if row := balance.StorageReserve; row == nil || !row.Funded || row.HeldBytes != storedByteCount || row.AmountNanoUsd != hour.amount ||
+		if row := balance.StorageReserve; row == nil || !row.Funded || row.HeldBytes != hour.heldBytes || row.AmountNanoUsd != hour.amount ||
 			sidecar.ComputeCreditsText(row.AmountNanoUsd) != "5.92" {
 			t.Fatalf("T7 reads the storage reserve %+v, want 5.92 credits for 120 GB", balance.StorageReserve)
 		}
@@ -626,7 +632,7 @@ func TestE2eUserTier29(t *testing.T) {
 		// her terminal shows the same, and the storage screen's words say why it is set aside
 		status := laptop.terminal("compute", "status")
 		for _, line := range []string{
-			fmt.Sprintf("for %d bytes\n", storedByteCount),
+			fmt.Sprintf("for %d bytes\n", hour.heldBytes),
 			fmt.Sprintf("Enclave %s  4.32 credits reserved through %s\n", indexer.Ref.EnclaveId, monthEnd.Format("Jan 2, 2006")),
 		} {
 			if strings.Count(status, line) != 1 {
