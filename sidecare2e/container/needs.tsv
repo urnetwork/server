@@ -54,6 +54,9 @@ TestE2eUserStart1	host-table	store5
 TestE2eUserStart1EnrollmentResumesAfterEachCut	host-table	store5
 TestE2eUserStart1RefusesAnotherGenesis	host-table	store5
 TestE2eUserStart2	host-table	store5
+TestE2eUserStart2RefusesASwappedKey	host-table	store5
+TestE2eUserStart2RefusesForgedKeys	host-table	store5
+TestE2eUserStart2SelfAdmitOffNeedsAnAdmin	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserSafe3	host-table	store5
 TestE2eUserMaildns18	host-table	store5
