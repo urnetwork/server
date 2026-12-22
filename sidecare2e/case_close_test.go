@@ -895,10 +895,23 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			return keys, nil
 		})
+		// one path may stand in two repos, so where the case wrote several each file says which, in the order it names them
+		repoIds := []sidecar.Id{}
+		for _, file := range each.files {
+			if !slices.Contains(repoIds, file.repo.RepoId()) {
+				repoIds = append(repoIds, file.repo.RepoId())
+			}
+		}
+		repoPrefix := func(file *caseRepoFile) string {
+			if len(repoIds) == 1 {
+				return ""
+			}
+			return fmt.Sprintf("repo %d's ", slices.Index(repoIds, file.repo.RepoId())+1)
+		}
 		written := int64(0)
 		for _, file := range each.files {
 			for index, write := range file.versions {
-				effects.Did(versions, caseFileVersion(file.path, uint64(index+1), write.deviceName))
+				effects.Did(versions, repoPrefix(file)+caseFileVersion(file.path, uint64(index+1), write.deviceName))
 				written += int64(write.byteCount)
 			}
 		}
@@ -910,16 +923,14 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 					if err != nil {
 						return nil, err
 					}
-					keys = append(keys, fileKeys...)
+					for _, key := range fileKeys {
+						keys = append(keys, repoPrefix(file)+key)
+					}
 				}
 				return keys, nil
 			})
 		}
 		if each.community {
-			repoIds := []sidecar.Id{}
-			for _, file := range each.files {
-				repoIds = append(repoIds, file.repo.RepoId())
-			}
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
 		} else {
