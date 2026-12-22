@@ -56,9 +56,6 @@ type VerifyStorePurchaseResult struct {
 	// (PurchaseErrorCodeSandboxPurchase; the app shows a neutral line). Added
 	// after status; older clients ignore it and stop at invalid.
 	Error *OnboardingError `json:"error,omitempty"`
-	// beside status pending: the checkout is still open, so nobody has paid it
-	// (stripeProCheckoutRefusal). Not part of the answer.
-	checkoutOpen bool
 	// The invoice a card purchase stands on (in_...), on a card payment
 	// report's credited, already_credited or pending answer for the caller's
 	// own network: the id the stripe_invoice ledger and the renewals key the

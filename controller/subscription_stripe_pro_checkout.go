@@ -1,21 +1,21 @@
 package controller
 
-// No second Pro purchase beside a web checkout that is paid and not credited
-// yet.
+// A paid web checkout is credited before the next card purchase.
 //
 // A finished Checkout session is a subscription at Stripe before it is
 // anything here: its invoice.paid webhook can be late, and a network that
 // bought through web checkout has no stripe_customer row that leads to it. In
-// that window stripeNewSubscriptionRefusal found nothing to refuse, so a person
-// who still saw Free, or bought again on another device, was billed twice.
+// that window a person who still saw Free, or bought again on another device, was
+// sold a second card plan beside the one they had just paid for.
 //
 // So a network's Pro checkouts are remembered for as long as one can be paid,
 // and before a new card subscription Stripe is asked about each. One it
 // completed is credited there and then, through the client report's own code
-// (verifyStripeCheckoutSession), and the purchase is refused.
+// (verifyStripeCheckoutSession), and the purchase meets the plan it gave.
 //
-// An open checkout, which nobody has paid, refuses nothing and is left open: two
-// tabs that are both paid still make two subscriptions.
+// Nothing here refuses a purchase (the owner, 2026-12-22: a payment is never
+// blocked). A checkout nobody has paid, or whose payment Stripe is still taking, is
+// no plan yet. If it is paid as well, both are credited, one after the other.
 
 import (
 	"context"
@@ -34,10 +34,6 @@ const (
 	stripeProCheckoutLimit   = 10
 	stripeProCheckoutTimeout = 5 * time.Second
 )
-
-// What a new card subscription is refused with while Stripe is still taking the
-// payment of the last one.
-const stripePaymentProcessingMessage = "A payment for this account is still being processed, so no new payment was made. Try again in a few minutes."
 
 // The origin key of a network's Pro checkouts (stripeCardHoldStore): the
 // session ids, each kept for OriginRetention.
@@ -63,11 +59,9 @@ func stripeRecordProCheckout(ctx context.Context, networkId server.Id, checkoutS
 	})
 }
 
-// Credits the network's Pro checkouts that are paid and not credited yet, and
-// returns what a new subscription beside them is refused with, "" for none. A
-// checkout that was already credited refuses nothing here: its recorded renewal
-// does, while it runs. A Redis or Stripe error does not block the purchase.
-func stripeProCheckoutRefusal(clientSession *session.ClientSession) (refusal string) {
+// Credits the network's Pro checkouts that are paid and not credited yet. A Redis
+// or Stripe error leaves them to their webhooks.
+func stripeCreditPaidProCheckouts(clientSession *session.ClientSession) {
 	networkId := clientSession.ByJwt.NetworkId
 	holds := stripeCardHolds
 	var checkoutSessionIds []string
@@ -92,16 +86,8 @@ func stripeProCheckoutRefusal(clientSession *session.ClientSession) (refusal str
 			glog.Infof("[stripe]could not read the pro checkout %s of network %s: %s\n", checkoutSessionId, networkId, err)
 			continue
 		}
-		switch result.Status {
-		case VerifyPurchaseStatusCredited:
+		if result.Status == VerifyPurchaseStatusCredited {
 			glog.Infof("[stripe]the pro checkout %s of network %s was paid and is credited now\n", checkoutSessionId, networkId)
-			return stripeAlreadySubscribedMessage
-		case VerifyPurchaseStatusPending:
-			if !result.checkoutOpen {
-				// another of them may be credited
-				refusal = stripePaymentProcessingMessage
-			}
 		}
 	}
-	return refusal
 }
