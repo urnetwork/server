@@ -14,7 +14,7 @@ package taskworker
 //     (BAL-M12-04), so no row is booked twice and no loop holds a transaction across another's;
 //   - compute_provider_balance (GAMMA-M12-10) is an hourly chain only where the process installed its run
 //     (work.ComputeJobDeps.ProviderBalanceRun) before registering; this process installs none yet, since taskworker
-//     holds no provider registry or adapters' credentials, so its name is bound and its chain does not start, and the
+//     holds no adapters' credentials, so its name is bound and its chain does not start, and the
 //     retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152) only acknowledge a run queued
 //     before they were retired;
 //   - compute_model_mirror is queued, once a file, by `sidecarctl compute models mirror`, and starts nothing here.
@@ -27,7 +27,7 @@ package taskworker
 // What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the
 // settings, the model mirror's store over the process's blob store, where vault configures one, compute_storage's
 // sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log. Web
-// search's three runs are installed beside them (compute_search.go).
+// search's three runs are installed beside them (compute_search.go), and compute_provider_prices' (compute_provider_prices.go).
 
 import (
 	"context"
@@ -122,6 +122,10 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	deps.StorageSampler = newComputeStorageSampler()
 	installComputeTeeRecoveryRun(deps, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
+	removePrices, err := installComputeProviderPricesRun(nil, runtime.linked)
+	if err != nil {
+		glog.Errorf("[computejobs]compute_provider_prices is not installed, so its runs wait: %v\n", err)
+	}
 	removeSearch, err := installComputeSearchRuns(&computeSearchJobArgs{}, runtime.linked)
 	if err != nil {
 		glog.Errorf("[computejobs]web search's jobs are not installed, so their runs wait: %v\n", err)
@@ -136,6 +140,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	lifetime.Go(func() {
 		<-ctx.Done()
 		removeDeps()
+		removePrices()
 		removeSearch()
 	})
 	registerComputeJobsOnce.Do(runtime.register)
