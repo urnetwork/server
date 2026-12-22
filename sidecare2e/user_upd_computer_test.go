@@ -261,8 +261,9 @@ func updAwaitRestart(ctx context.Context, t testing.TB, on *userOffComputer, per
 func updIdleRestart(ctx context.Context, t testing.TB, on *userOffComputer, person string, before string, quiet time.Time) {
 	t.Helper()
 	const (
-		stretch = 45 * time.Second
-		look    = 20 * time.Second
+		// under the 30 s the daemon gives the command that restarts it, which a longer one would cut short
+		stretch = 25 * time.Second
+		look    = 8 * time.Second
 		// the idle minute, the minute between two looks of the daemon's, and a stretch that passed them at once
 		most = 3 * time.Minute
 	)
