@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -136,6 +137,37 @@ type userParDeskArgs struct {
 	Roomy bool
 	// The variant the case's header names; empty for default.
 	Variant string
+	// The case's shared close, which the desk joins, feeds and finishes; nil for a case that ends in the desk's checks alone.
+	Close *userParDeskClose
+}
+
+// What a case at the desk reads itself, each a reason for the shared close to leave that check out.
+type userParDeskReads struct {
+	Once   string
+	Money  string
+	Record string
+	Screen string
+}
+
+// The shared close of a case at the desk (INTEGRATION.md 10.3), with the case's schedule.
+type userParDeskClose struct {
+	*caseClose
+	stock *userParStock
+}
+
+// Makes the close, and the schedule's report before it, so that a finding withholds the report. Call it before anything
+// else of the case, its enclave's container too: whatever is made later must be gone by the end.
+func newUserParDeskClose(t *testing.T, name, variant string, reads *userParDeskReads) *userParDeskClose {
+	t.Helper()
+	requireUserSdkFixture(t)
+	stock := readUserParStockOn(t, name, variant)
+	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, name, nil)
+	closing.leaveOut(reads.Once, sidecartest.CaseCheckOnce)
+	closing.leaveOut(reads.Money, sidecartest.CaseCheckMoney)
+	closing.leaveOut(reads.Record, sidecartest.CaseCheckRecord)
+	closing.leaveOut(reads.Screen, sidecartest.CaseCheckScreen)
+	return &userParDeskClose{caseClose: closing, stock: stock}
 }
 
 // One computer of the person's: its Sidecar and daemon, and the app and the CLI over that daemon.
@@ -174,6 +206,9 @@ type userParDesk struct {
 	vaultId    sidecar.Id
 	stores     *sidecartest.PrivacyCapture
 	unreadable *sidecartest.PrivacyCapture
+	// the case's shared close, nil without one, and the agents whose runs it has not been given yet
+	closing *caseClose
+	agents  []*userParAgent
 }
 
 // A local model of one maker the desk's agents run on, in the harness the bench measured for it.
@@ -201,9 +236,14 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	var stock *userParStock
+	if args.Close != nil {
+		stock = args.Close.stock
+	} else {
+		stock = readUserParStockOn(t, name, cmp.Or(args.Variant, "default"))
+		t.Cleanup(func() { stock.report(t) })
+	}
 	executable := userParExecutable(t)
-	stock := readUserParStockOn(t, name, cmp.Or(args.Variant, "default"))
-	t.Cleanup(func() { stock.report(t) })
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: args.Models})
 		if err != nil {
@@ -212,6 +252,9 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 		parDeskExplain(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		configure := []func(*WorldSettings){}
+		if args.Close != nil {
+			configure = append(configure, args.Close.join)
+		}
 		if args.World != nil {
 			configure = append(configure, args.World)
 		}
@@ -229,6 +272,9 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 		ctx, cancel := world.StepContext(t.Context(), settings.CaseTimeout)
 		defer cancel()
 		desk := &userParDesk{settings: settings, stock: stock, random: stock.rand(), world: world, space: space, model: model}
+		if args.Close != nil {
+			desk.closing = args.Close.caseClose
+		}
 		if args.Calendar {
 			desk.calendar = &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
 		}
@@ -253,6 +299,7 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 			t.Fatalf("the script kept %d turns no request took", remaining)
 		}
 		desk.checkPrivate(t)
+		desk.finishClose(ctx, t)
 		stock.completed = true
 	})
 }
@@ -443,6 +490,75 @@ func (self *userParDesk) checkPrivate(t testing.TB) {
 	}
 }
 
+// Gives the close what agent's machine showed: its run as the app was told it, and the files it worked on.
+func (self *userParDesk) showed(t testing.TB, agent *userParAgent) {
+	t.Helper()
+	if self.closing == nil {
+		return
+	}
+	device := "laptop"
+	if agent.machine.container != nil {
+		device = "enclave"
+	}
+	self.showedRun(t, device, agent)
+	self.showedFiles(t, device, agent.Name()+"'s files", agent.workspace)
+}
+
+// Gives the close agent's run as the app on device was told it.
+func (self *userParDesk) showedRun(t testing.TB, device string, agent *userParAgent) {
+	t.Helper()
+	if self.closing == nil {
+		return
+	}
+	lines := []string{}
+	for _, event := range agent.feed.shown() {
+		line, err := json.Marshal(event)
+		if err != nil {
+			t.Fatalf("read what the app was told of %s: %v", agent.Name(), err)
+		}
+		lines = append(lines, string(line))
+	}
+	self.closing.Screens().Showed(device, agent.Name()+"'s run", strings.Join(lines, "\n"))
+}
+
+// Gives the close the files under root, but Git's own, as the person opens them on device.
+func (self *userParDesk) showedFiles(t testing.TB, device, what, root string) {
+	t.Helper()
+	var text strings.Builder
+	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && entry.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		body, err := os.ReadFile(path)
+		text.Write(body)
+		return err
+	}); err != nil {
+		t.Fatalf("read %s: %v", what, err)
+	}
+	self.closing.Screens().Showed(device, what, text.String())
+}
+
+// The case's last step, where it has a shared close: gives it what is still open, and has it judge the world.
+func (self *userParDesk) finishClose(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if self.closing == nil {
+		return
+	}
+	for _, agent := range self.agents {
+		self.showed(t, agent)
+	}
+	if self.build != nil {
+		self.showedFiles(t, "enclave", "the container's files", self.build.container.root)
+	}
+	self.closing.finish(ctx, t)
+}
+
 // A shared repo of the person's with files at their first version.
 func (self *userParDesk) repo(ctx context.Context, t testing.TB, pathTexts map[string]string) sidecar.Id {
 	t.Helper()
@@ -549,6 +665,9 @@ func (self *userParDesk) outage(ctx context.Context, t testing.TB, repoId sideca
 	if before.info == nil {
 		t.Fatalf("the outage needs %s", path)
 	}
+	if self.closing != nil {
+		self.closing.Screens().Showed("second device", path, before.body)
+	}
 	block := self.world.Block(WorldBlockEvs)
 	runCount := block.RunCount()
 	if err := self.world.Stop(WorldBlockEvs); err != nil {
@@ -636,12 +755,18 @@ func (self *userParMachine) openSpec(ctx context.Context, t testing.TB, spec *si
 	}
 	agent.feed = newUserParFeed(ctx, self.desk.settings, agent.id)
 	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
+	if self.desk.closing != nil {
+		self.desk.agents = append(self.desk.agents, agent)
+	}
 	return agent
 }
 
 // Closes the agent from the app and checks its own workspace went with it.
 func (self *userParAgent) finish(t testing.TB) {
 	t.Helper()
+	desk := self.machine.desk
+	desk.showed(t, self)
+	desk.agents = slices.DeleteFunc(desk.agents, func(agent *userParAgent) bool { return agent == self })
 	if err := self.machine.view.Close(self.id); err != nil {
 		t.Fatalf("close %s from the app: %v", self.Name(), err)
 	}
