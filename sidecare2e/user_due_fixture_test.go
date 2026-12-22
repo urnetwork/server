@@ -221,9 +221,10 @@ type dueStack struct {
 	start    time.Time
 	vaultId  sidecar.Id
 	zonePath string
-	// each device's writer and reader of the record in Dana's vault
+	// each device's writer and reader of the record in Dana's vault, the enclave's where the case has one
 	phoneRecord  *sidecar.SidecarRecord
 	laptopRecord *sidecar.SidecarRecord
+	buildRecord  *sidecar.SidecarRecord
 	privacy      *duePrivacy
 	// nil where no scheduler asked for the run
 	qualification *dueQualification
@@ -383,10 +384,15 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 				t.Fatal(err)
 			}
 		}
+		var buildRecord *sidecar.SidecarRecord
+		if build != nil {
+			// its Harness claims each run in Dana's vault too
+			buildRecord = prepareUserBotFileRecord(ctx, t, build.Sidecar())
+		}
 		run(t, ctx, &dueStack{settings: settings, world: world, network: network, laptop: laptop, build: build, container: container, phone: phone.app, device: phone, openPhone: openPhone,
 			space: space, model: model,
 			clock: clock, start: start, vaultId: vaultId, zonePath: zonePath,
-			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()),
+			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()), buildRecord: buildRecord,
 			privacy: privacy, qualification: qualification})
 		for _, call := range model.Calls() {
 			if call.Turn < 0 {

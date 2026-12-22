@@ -1344,7 +1344,7 @@ func TestE2eUserDue5(t *testing.T) {
 		}
 
 		// she reads the results on her laptop: what was kept, what was not and which test says why
-		view := stack.recorded(ctx, t, prepareUserBotFileRecord(ctx, t, stack.build.Sidecar()), stack.laptopRecord, agent.agent)
+		view := stack.recorded(ctx, t, stack.buildRecord, stack.laptopRecord, agent.agent)
 		results := dueWantPasses(t, view, stack.build.Sidecar().Identity().SidecarId, "delivered", "kept", "tried, not kept", "kept")
 		for i, result := range results[1:] {
 			if result.Index != i+1 {
@@ -1429,7 +1429,7 @@ func TestE2eUserDue5Offered(t *testing.T) {
 		if err := agent.agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		view := stack.recorded(ctx, t, prepareUserBotFileRecord(ctx, t, stack.build.Sidecar()), stack.laptopRecord, agent.agent)
+		view := stack.recorded(ctx, t, stack.buildRecord, stack.laptopRecord, agent.agent)
 		results := dueWantPasses(t, view, stack.build.Sidecar().Identity().SidecarId, "delivered", "kept", "tried, not kept", "tried, not kept")
 		stack.container.wantTree(ctx, t, results[1].Branch, map[string]string{dueBuildLogin: dueBuildNamed})
 		if offered := results[2]; !strings.Contains(offered.Detail, "Offer this change separately.") {
@@ -3579,7 +3579,9 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	if err != nil {
 		t.Fatal(err)
 	}
-	if choice.Test != "" {
+	if choice.Test != "" || self.build != nil && core == self.build.Sidecar() {
+		// an app opens agents of the local profile alone (§7.5), so an enclave's own Harness makes its agent and the view finds
+		// it by its name
 		harness, err := core.Harness()
 		if err != nil {
 			t.Fatal(err)
