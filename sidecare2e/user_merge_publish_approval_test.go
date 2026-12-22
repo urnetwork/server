@@ -5,7 +5,6 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,18 +31,7 @@ const merge8SignInVersion = 6
 // invitations are, Dana says at her terminal.
 func TestE2eUserMerge8(t *testing.T) {
 	runMergeTls(t, "MERGE-8", 3, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
-		targets := []string{}
-		for _, host := range []string{"cafe", "shop", "wiki"} {
-			targets = append(targets, "dns:"+host, "sock:tls/443/"+host)
-		}
-		policy, err := json.Marshal(map[string]any{"requests": []map[string]any{{
-			"src": []string{"autogroup:member"}, "dst": targets, "allow": []string{"publish", "listen"},
-			"maxExpiry": "24h", "approver": []string{"autogroup:member"}, "evidence": []string{"device"},
-		}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		team, dana := world.team(ctx, t, "dana-gate", string(policy))
+		team, dana := world.team(ctx, t, "dana-gate", mergeTlsRequests(t, "autogroup:member", "cafe", "shop", "wiki"))
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8Desk(ctx, t, world, team, dana, cleo, devices)
 		world.checkpoint(t)
@@ -258,7 +246,7 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 			row.settings.ExpiresAt = row.settings.ExpiresAt.Add(time.Minute)
 			self.approve(ctx, t, self.admin, self.ask(ctx, t, row.settings))
 		}
-		result, err := core.PublishTls(ctx, row.settings)
+		result, err := self.laptop.publishTls(ctx, row.settings)
 		if err != nil || len(result.GrantId) == 0 {
 			t.Fatalf("publish %s once approved: %+v, %v", host, result, err)
 		}
@@ -334,8 +322,7 @@ func merge8Config(ctx context.Context, t testing.TB, device *sidecart3.T3Device)
 func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mergeTlsSite) {
 	t.Helper()
 	const guest, question = "guest-canary-91c4@outside.example", "Write these to the network's config?"
-	capture := self.world.T3().Net().Capture()
-	capture.Forbid("an invited person's address", []byte(guest))
+	self.world.closing.Plant(self.world.T3().Net().Capture(), "an invited person's address", guest)
 	terminal := newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "dana", self.dana.device.Sidecar())
 	terminal.serve(t, sidecar.DaemonTlsMethods())
 	table := func(host string, routes ...string) []string {
@@ -393,6 +380,7 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 		{args: guests},
 	} {
 		output := terminal.confirm(t, ctx, question, "y", row.args...)
+		self.world.closing.Screens().Showed("Dana's terminal", "the rules", output)
 		if !strings.Contains(output, "saved in the network's config") || strings.Contains(output, "carries no open routes") != row.closed {
 			t.Errorf("ur %s: %s", strings.Join(row.args, " "), output)
 		}

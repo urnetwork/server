@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -12,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/connect"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/server"
@@ -205,9 +205,23 @@ func merge11EmptyBalance(ctx context.Context, t testing.TB, world *mergeTlsWorld
 	if err := model.AddBasicTransferBalance(ctx, cleo.networkId, 1<<40, now, now.Add(24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	world.T3().Net().Fakes().Quota.SetBalance(connect.Id(cleo.networkId), 1<<40)
-	browser.reconnect()
-	requireMergeTlsServed(t, "after the top-up", browser.visit(ctx, t, paid.origin+"/"))
+	// the edge asks for her balance again once its last reading is a few seconds old
+	waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := dnsCertsRetry(waitCtx, time.Second, func() error {
+		browser.reconnect()
+		answer, err := browser.send(waitCtx, http.MethodGet, paid.origin+"/", mergeTlsNavigation("none"))
+		if err != nil {
+			return err
+		}
+		if answer.StatusCode == http.StatusPaymentRequired {
+			return errors.New("the top-up page again")
+		}
+		requireMergeTlsServed(t, "after the top-up", answer)
+		return nil
+	}); err != nil {
+		t.Fatalf("a minute after the top-up: %v", err)
+	}
 	if request := paid.service.only(t, "after the top-up"); request.visitor == nil || request.visitor.Charge != "visitor" || request.visitor.Subject != cleo.userId.String() {
 		t.Fatalf("the paid site was told %+v", request.visitor)
 	}

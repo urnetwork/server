@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,13 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 )
 
 // MERGE-10: Dana's network keeps its publishes where the issuer reads them, so no address her visitors are sent with
-// says otherwise what they pay; Sam's Community network keeps its log at home, and its front says it. The issuer then
+// says otherwise what they pay; Sam's and Bea's Community networks keep their logs at home, and their fronts say it. The issuer then
 // changes the key it signs a visitor's consent with, and every consent goes on binding as long as its key is listed
 // and it has not run out, and nothing else the issuer signs ever binds.
 func TestE2eUserMerge10(t *testing.T) {
@@ -126,26 +129,56 @@ func merge10Stored(ctx context.Context, t testing.TB, world *mergeTlsWorld, tips
 	}
 }
 
-// Sam's network, whose log is in his own store: his front's word is all the issuer has.
-func merge10Community(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
+// Publishes host from a Community network of name's, as they let their desktop from their phone, and answers the site with
+// its owner's account. Community publishes one name, and none without such a yes.
+func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorld, name string, publish *sidecar.TlsPublishSettings) (*mergeTlsSite, *mergeTlsVisitor) {
 	t.Helper()
 	settings := world.T3().Settings()
 	store := settings.NetworkStore
+	defer func() { settings.NetworkStore = store }()
 	settings.NetworkStore = sidecart3.T3WorldStoreLocal
-	network, err := world.AddNetworkBeforeMove(ctx, "sam", 1, world.configure)
-	settings.NetworkStore = store
+	network, err := world.AddNetworkBeforeMove(ctx, name, 2, world.configure)
 	if err != nil {
 		t.Fatal(err)
 	}
 	world.admit(ctx, t, network)
-	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(
-		mergeTlsRule("home", sidecar.TlsPublishAudienceMembers, `"visitor_pays":"required"`), mergeTlsRule("shed", sidecar.TlsPublishAudienceMembers))); err != nil {
+	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), mergeTlsRequests(t, "autogroup:self", publish.Host)); err != nil {
 		t.Fatal(err)
 	}
-	publisher := world.publisher(ctx, t, network, network.Owner())
-	home := publisher.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "home", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, VisitorPays: "required"})
-	shed := publisher.publish(ctx, t, &sidecar.TlsPublishSettings{Host: "shed", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers})
-	sam := world.account(ctx, t, "sam", network.OwnerUserId, network.NetworkId)
+	publisher, service := world.publisher(ctx, t, network, network.Owner()), startMergeTlsService(t)
+	publish.Target = strings.TrimPrefix(service.server.URL, "http://")
+	var pending *sidecar.ApprovalPendingError
+	if result, err := network.Owner().Sidecar().PublishTls(ctx, publish); result != nil || !errors.As(err, &pending) {
+		t.Fatalf("%s is published with nobody's approval: %+v, %v", publish.Host, result, err)
+	}
+	publish.Decision = approveUserPay6Publish(ctx, t, network, publish.Host, pending.ApprovalId)
+	result, err := publisher.publishTls(ctx, publish)
+	if err != nil {
+		t.Fatalf("publish %s once approved: %v", publish.Host, err)
+	}
+	return publisher.serve(ctx, t, publish, result, service), world.account(ctx, t, name, network.OwnerUserId, network.NetworkId)
+}
+
+// Takes away the head row api kept of owner's network, whose log is in their own store.
+func merge10ForgetHead(ctx context.Context, t testing.TB, owner *mergeTlsVisitor) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, owner.networkId))
+	})
+	if local, headed, err := model.NetworkLogLocal(ctx, owner.networkId); err != nil || !local || headed {
+		t.Fatalf("%s's log is local %t, with a head row at api %t: %v", owner.name, local, headed, err)
+	}
+}
+
+// Networks whose logs are in their owners' own stores: the word of each front is all the issuer has.
+func merge10Community(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
+	t.Helper()
+	home, sam := merge10CommunitySite(ctx, t, world, "sam", &sidecar.TlsPublishSettings{Host: "home", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, VisitorPays: "required"})
+	shed, bea := merge10CommunitySite(ctx, t, world, "bea", &sidecar.TlsPublishSettings{Host: "shed", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers})
+	// both published through api's copy of their logs, as before Community's logs moved home: api holds none from here
+	defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+	merge10ForgetHead(ctx, t, sam)
+	merge10ForgetHead(ctx, t, bea)
 
 	browser := world.browser(t, sam.credential, "203.0.113.70")
 	login := world.login(t, browser.visit(ctx, t, home.origin+"/"), home.origin)
@@ -172,21 +205,21 @@ func merge10Community(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 	}
 
 	// with payment off the front says nothing, and nothing is asked
-	browser = world.browser(t, sam.credential, "203.0.113.70")
+	browser = world.browser(t, bea.credential, "203.0.113.71")
 	login = world.login(t, browser.visit(ctx, t, shed.origin+"/"), shed.origin)
 	if login.Has("ur_visitor_pays") {
 		t.Errorf("a front whose visitors pay nothing states %q", login["ur_visitor_pays"])
 	}
 	if shown := browser.consent(ctx, t, login); shown.VisitorPays != "" || shown.ConsentRequired {
-		t.Errorf("the consent page of Sam's free site shows %+v", shown)
+		t.Errorf("the consent page of Bea's site shows %+v", shown)
 	}
 	browser.returned(t, browser.approve(ctx, t, login, nil), "/")
 	if world.issued.last(t).ChargeGrant != "" {
 		t.Error("a site whose visitors pay nothing got a charge grant")
 	}
-	requireMergeTlsServed(t, "Sam's free site", browser.visit(ctx, t, shed.origin+"/"))
-	if request := shed.service.only(t, "for Sam"); request.visitor == nil || request.visitor.Charge != "none" {
-		t.Errorf("Sam's free site was told %+v", request.visitor)
+	requireMergeTlsServed(t, "Bea's site", browser.visit(ctx, t, shed.origin+"/"))
+	if request := shed.service.only(t, "for Bea"); request.visitor == nil || request.visitor.Charge != "none" {
+		t.Errorf("Bea's site was told %+v", request.visitor)
 	}
 }
 

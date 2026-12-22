@@ -111,8 +111,10 @@ func merge9Invites(ctx context.Context, t testing.TB, world *mergeTlsWorld, room
 	t.Helper()
 	const home, work, guest = "ann@home.example", "ann@work.example", "guest-canary-3b7d@outside.example"
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_user_auth_password (user_id, user_auth, auth_type, verified) VALUES ($1, $2, $3, true)`,
-			ann.userId, home, string(model.UserAuthTypeEmail)))
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO network_user_auth_password (user_id, user_auth, auth_type, verified) VALUES ($1, $2, $3, true)
+			ON CONFLICT (user_id, auth_type) DO UPDATE SET user_auth = EXCLUDED.user_auth, verified = true
+		`, ann.userId, home, string(model.UserAuthTypeEmail)))
 		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_user_auth_sso (user_id, auth_type, auth_jwt, user_auth) VALUES ($1, $2, $3, $4)`,
 			ann.userId, string(model.AuthTypeGoogle), "synthetic-jwt", work))
 	})

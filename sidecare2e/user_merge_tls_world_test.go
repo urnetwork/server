@@ -59,6 +59,7 @@ const (
 // One world of a merge case.
 type mergeTlsWorld struct {
 	*World
+	closing     *caseClose
 	space       *sdk.NetworkSpace
 	stack       *dnsCertsStack
 	issuer      *url.URL
@@ -96,7 +97,7 @@ func runMergeTls(t *testing.T, name string, checkpointCount int, configure func(
 		}
 		return
 	}
-	closing := newCaseClose(t, name, nil)
+	closing := newCaseClose(t, name, defaultPebbleCaseCloseSettings(name))
 	closing.leaveOut("each request is taken from the service that got it, one at a time", sidecartest.CaseCheckOnce)
 	closing.leaveOut("who pays for a connection is read from the edge's record of it and its token", sidecartest.CaseCheckMoney)
 	closing.leaveOut("each sign-in, grant, approval and rule is read where its step makes it", sidecartest.CaseCheckRecord)
@@ -120,7 +121,7 @@ func runMergeTls(t *testing.T, name string, checkpointCount int, configure func(
 		defer cancel()
 		// without it every network counts as new, which publishes one name alone
 		world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
-		self := &mergeTlsWorld{World: world, space: space, mount: mount, issued: &mergeTlsIssuer{}, issuerRoots: x509.NewCertPool()}
+		self := &mergeTlsWorld{World: world, closing: closing, space: space, mount: mount, issued: &mergeTlsIssuer{}, issuerRoots: x509.NewCertPool()}
 		defer self.installIssuer(t)()
 		authority, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
 		if err != nil || !self.issuerRoots.AppendCertsFromPEM(authority) {
@@ -130,13 +131,27 @@ func runMergeTls(t *testing.T, name string, checkpointCount int, configure func(
 			t.Fatalf("the world's issuer is %v, not its own %s: %v", self.issuer, oauth.Issuer(), err)
 		}
 		self.stack = startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
+		capture := world.T3().Net().Capture()
+		// a device's order at api's certs routes carries its service token, and the edge and the certs worker each their
+		// own key at the dns API
+		for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {
+			if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Nothing a service answers a signed-in visitor is anything a server of ours stores or logs.
-		world.T3().Net().Capture().Forbid("what the published service says", []byte(mergeTlsSecret))
+		const page = "what the published service says"
+		capture.Forbid(page, []byte(mergeTlsSecret))
 		self.checkpoint = func(t testing.TB) {
 			t.Helper()
 			qualification.checkpoint(t, world)
 		}
 		body(ctx, t, self)
+		// a case that signs nobody in has a canary of its own
+		if answers := string(self.answered()); strings.Contains(answers, mergeTlsSecret) {
+			closing.Plant(capture, page, mergeTlsSecret)
+			closing.Screens().Showed("a visitor's browser", "the sites' answers", answers)
+		}
 		closing.finish(ctx, t)
 		if !t.Failed() {
 			qualification.finish(t)
@@ -362,10 +377,12 @@ type mergeTlsPublisher struct {
 	// ends component
 	stop  func()
 	sites []*mergeTlsSite
+	// whether its first publish got the device its certificate
+	certified bool
 }
 
-// Runs on device what its daemon publishes with: its approval gate, its sockets, its network's label from api, its TLS
-// component and the certificate it orders. network's policy is saved before.
+// Runs on device what its daemon publishes with: its approval gate, its sockets, its network's label from api and its
+// TLS component. network's policy is saved before.
 func (self *mergeTlsWorld) publisher(ctx context.Context, t testing.TB, network *WorldNetwork, device *sidecart3.T3Device) *mergeTlsPublisher {
 	t.Helper()
 	core, settings := device.Sidecar(), self.stack.settings
@@ -411,31 +428,75 @@ func (self *mergeTlsWorld) publisher(ctx context.Context, t testing.TB, network 
 		t.Fatal(err)
 	}
 
-	orderCtx, cancelOrder := context.WithTimeout(ctx, settings.OrderTimeout)
-	defer cancelOrder()
-	order := &dnsCertsPublisher{Network: &dnsCertsNetwork{WorldNetwork: network}, Device: device, Component: component, SidecarId: core.Identity().SidecarId}
-	var ordering sync.WaitGroup
-	ordering.Go(func() { order.ordered(dnsCertsEnsureCertificate(orderCtx, device, settings)) })
-	if err = dnsCertsAwaitRows(orderCtx, []*dnsCertsPublisher{order}, settings, func(publisher *dnsCertsPublisher, rows []*sidecar.TlsCertRecord) bool {
+	if err := dnsCertsRetry(waitCtx, settings.Tls.RetryInterval, func() error {
+		if standing, loaded := self.stack.apiCertsAbuse.Standing(connect.Id(network.NetworkId)); !loaded || !standing.Known() || standing == sidecar.AbuseStandingSuspended {
+			return fmt.Errorf("api's certs see its standing %q, loaded %t", standing, loaded)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: %v", device.Name, err)
+	}
+	return publisher
+}
+
+// Publishes what settings asks, as a rule or an approval lets the device. Its first publish orders the certificate the
+// device serves all its names under, which api takes only from a device that may publish, and the certs worker is told
+// of the order rather than left to its next pass.
+func (self *mergeTlsPublisher) publishTls(ctx context.Context, settings *sidecar.TlsPublishSettings) (*sidecar.TlsPublishResult, error) {
+	core := self.device.Sidecar()
+	if self.certified {
+		return core.PublishTls(ctx, settings)
+	}
+	stack := self.world.stack
+	orderCtx, cancel := context.WithTimeout(ctx, stack.settings.OrderTimeout)
+	defer cancel()
+	order := &dnsCertsPublisher{Network: &dnsCertsNetwork{WorldNetwork: self.network}, Device: self.device, Component: self.component, SidecarId: core.Identity().SidecarId}
+	var result *sidecar.TlsPublishResult
+	var publishing sync.WaitGroup
+	publishing.Go(func() {
+		published, err := core.PublishTls(orderCtx, settings)
+		result = published
+		order.ordered(nil, err)
+	})
+	err := dnsCertsAwaitRows(orderCtx, []*dnsCertsPublisher{order}, stack.settings, func(publisher *dnsCertsPublisher, rows []*sidecar.TlsCertRecord) bool {
 		_, err := publisher.Order()
 		return len(rows) != 0 || err != nil
-	}); err == nil {
+	})
+	if err == nil {
 		_, err = dnsCertsKick(orderCtx, "tls_cert_orders")
 	}
 	if err != nil {
-		cancelOrder()
+		cancel()
 	}
-	ordering.Wait()
-	if certificate, orderErr := order.Order(); err != nil || orderErr != nil || certificate == nil {
-		t.Fatalf("order %s's certificate: %v, %v\n%s", device.Name, err, orderErr, self.stack.DescribeCerts())
+	publishing.Wait()
+	if _, publishErr := order.Order(); err != nil || publishErr != nil {
+		return nil, fmt.Errorf("%w\n%s", errors.Join(publishErr, err), stack.DescribeCerts())
 	}
-	return publisher
+	self.certified = true
+	return result, nil
 }
 
 // The rule that lets the network's own members publish host for audience until tomorrow, terms its further fields.
 func mergeTlsRule(host, audience string, terms ...string) string {
 	return fmt.Sprintf(`{"src":["autogroup:member"],"dst":["dns:%s","sock:tls/443/%s"],"allow":["publish","listen"],"audience":%q,"app_mode":"http","expires":%q%s}`,
 		host, host, audience, time.Now().Add(24*time.Hour).UTC().Format(time.RFC3339), strings.Join(append([]string{""}, terms...), ","))
+}
+
+// The policy that lets a member publish each of hosts for a day once approver, on a device, lets this one publish.
+func mergeTlsRequests(t testing.TB, approver string, hosts ...string) string {
+	t.Helper()
+	targets := []string{}
+	for _, host := range hosts {
+		targets = append(targets, "dns:"+host, "sock:tls/443/"+host)
+	}
+	policy, err := json.Marshal(map[string]any{"requests": []map[string]any{{
+		"src": []string{"autogroup:member"}, "dst": targets, "allow": []string{"publish", "listen"},
+		"maxExpiry": "24h", "approver": []string{approver}, "evidence": []string{"device"},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(policy)
 }
 
 // A person's network of one desktop that publishes under rules.
@@ -520,7 +581,7 @@ func (self *mergeTlsPublisher) publish(ctx context.Context, t testing.TB, settin
 	t.Helper()
 	service := startMergeTlsService(t)
 	settings.Target = strings.TrimPrefix(service.server.URL, "http://")
-	result, err := self.device.Sidecar().PublishTls(ctx, settings)
+	result, err := self.publishTls(ctx, settings)
 	if err != nil {
 		t.Fatalf("publish %s: %v", settings.Host, err)
 	}
