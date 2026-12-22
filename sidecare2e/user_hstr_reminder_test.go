@@ -273,7 +273,12 @@ func checkHstr12External(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	sam := newUserFlHarnessHome(t, newUserFlHome(t, buildUserGatewayUr(t)), "claude")
+	// a laptop with no daemon of ur's yet, which an install does not need
+	executable, home := buildUserGatewayUr(t), t.TempDir()
+	sam := newUserFlHarnessHome(t, &userGatewayCli{executable: executable, home: home, instance: "summary", env: []string{
+		"HOME=" + home, "XDG_STATE_HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(),
+		"UR_INSTANCE=summary", "PATH=" + filepath.Dir(executable), "TERM=dumb",
+	}}, "claude")
 	installed := sam.converse(ctx, []userFlAnswer{{question: "write these changes to claude's files and record its config seal?", reply: "y"}}, "install", "claude")
 	if installed.err != nil {
 		t.Fatalf("ur install claude: %v\n%s", installed.err, installed.output)
