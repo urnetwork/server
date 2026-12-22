@@ -35,7 +35,7 @@ type parStackSettings struct {
 	Laptop func(settings *sidecar.SidecarSettings)
 }
 
-// The time a case takes here is that of enrollment and signed writes, so four minutes stays inside 10.3's five.
+// The time a case takes here is that of enrollment and signed writes, so four minutes stays well inside 10.3's ten.
 func defaultParStackSettings() *parStackSettings {
 	return &parStackSettings{Timeout: 4 * time.Minute, Models: []*sidecar.InferManifestModel{parModel("par", 200*1024)}}
 }
