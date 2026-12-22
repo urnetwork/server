@@ -284,9 +284,6 @@ func TestE2eUserPar7(t *testing.T) {
 	settings := defaultParStackSettings()
 	settings.Timeout = 8 * time.Minute
 	settings.Laptop = func(core *sidecar.SidecarSettings) {
-		if core.Harness == nil {
-			core.Harness = sidecar.DefaultHarnessSettings()
-		}
 		core.Harness.WorkspaceDesktopByteCount = parWorkspaceByteCount
 	}
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
