@@ -504,7 +504,9 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	// a client signs in to the exchange with the token api minted for it, in the head or in its first message, which the
 	// exchange sends back to say it is in
 	for _, source := range []string{" request head", " request message", " response message"} {
-		expected = append(expected, [2]string{"a bearer sent to ", caseExchangeName + source}, [2]string{"by_client_jwt", caseExchangeName + source})
+		expected = append(expected, [2]string{"a bearer sent to ", caseExchangeName + source}, [2]string{"by_client_jwt", caseExchangeName + source},
+			// a client that starts again signs in with the token api renewed for it
+			[2]string{"by_jwt from GET /auth/refresh", caseExchangeName + source})
 	}
 	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
 		expected = append(expected, [2]string{key, "api "})
