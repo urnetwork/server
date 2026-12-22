@@ -483,6 +483,8 @@ type World struct {
 	dnssec       *worldDnssec
 	// what the platform listener's intakes answered across its runs (world_report_intake_test.go)
 	reportOutcomes *worldReportOutcomes
+	// what evs tells of its transfers and its batches; nil where nothing records it
+	evsUsage *sidecart3.EvsUsageRecorder
 
 	blocks []*worldBlock
 
@@ -521,8 +523,13 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		statusClient:   &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 		lbTransport:    &http.Transport{DisableCompression: true},
 		reportOutcomes: newWorldReportOutcomes(),
+		evsUsage:       settings.EvsUsage,
 	}
 	t.Cleanup(self.Close)
+	if self.evsUsage == nil && settings.CaseClose != nil {
+		// a case's close holds what each network drew to what evs says crossed it
+		self.evsUsage = sidecart3.NewEvsUsageRecorder(nil)
+	}
 
 	t3Settings := settings.T3
 	if t3Settings == nil {

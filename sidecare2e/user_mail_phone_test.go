@@ -70,7 +70,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 
 		route := home.route(ctx, t, phone.app.Core(), home.domain)
 		identity := phone.app.Core().Identity()
-		vendor := sidecartest.NewFakeWakeVendor(sdk.SidecarPushPlatformApns, world.T3().Host().ClockOrReal())
+		vendor := newCaseWakeVendor(world, sdk.SidecarPushPlatformApns)
 		token := "fixture-mail1-apns-" + sidecar.NewId().String()
 		s12SdkResult(ctx, t, "register the phone for wakes", func(callback sdk.SidecarResultCallback) {
 			phone.app.SetPushToken(sdk.SidecarPushPlatformApns, token, callback)
