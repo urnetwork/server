@@ -1,9 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// build1, the enclave of the DUE cases. This test's own container stands for
-// the agents' container of a measured machine, which nspawn can't start here:
-// the Harness's every command runs in it for real, on a repository with git
-// and tests of its own.
+// build1, the enclave of the DUE cases. A directory of the test's stands for
+// the root of the agents' container, which nspawn can't start here: the
+// Harness's every command runs there for real, on a repository with git and
+// tests of its own.
 package sidecare2e
 
 import (
@@ -23,7 +23,6 @@ import (
 
 // The enclave's repository. The image has no Go toolchain, so its tests are Python's, run by its make test.
 const (
-	dueBuildRoot     = "/workspace"
 	dueBuildLogin    = "auth/login.py"
 	dueBuildBroken   = "def login(password, want):\n    return password != want\n"
 	dueBuildFixed    = "def login(password, want):\n    return password == want\n"
@@ -39,25 +38,56 @@ const (
 	dueBuildDocs  = "docs/login.md"
 )
 
-// Runs the agents' commands in this test's own container.
-type dueContainer struct{}
+// Runs the agents' commands under a root directory of the test's.
+type dueContainer struct {
+	root string
+	// a path inside the container to the same one under root
+	paths *strings.Replacer
+}
+
+func newDueContainer(t testing.TB) *dueContainer {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"workspace", "tmp", "root"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &dueContainer{root: root, paths: strings.NewReplacer("/workspace", root+"/workspace", "/tmp/ur-later-", root+"/tmp/ur-later-", "HOME=/root", "HOME="+root+"/root")}
+}
+
+// The repository, as this test reads it from outside.
+func (self *dueContainer) repository() string {
+	return filepath.Join(self.root, "workspace")
+}
 
 // See sidecar.HarnessContainer. The agents' container always has a plan, whose repository is /workspace.
-func (dueContainer) Plan() *sidecar.EnclaveContainerPlan {
+func (self *dueContainer) Plan() *sidecar.EnclaveContainerPlan {
 	return &sidecar.EnclaveContainerPlan{}
 }
 
 // See sidecar.HarnessContainer.
-func (dueContainer) Exec(ctx context.Context, spec *sidecar.EnclaveContainerExec) (sidecar.EnclaveContainerProcess, error) {
+func (self *dueContainer) Exec(ctx context.Context, spec *sidecar.EnclaveContainerExec) (sidecar.EnclaveContainerProcess, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	command := exec.Command(spec.Argv[0], spec.Argv[1:]...)
+	inside := func(words []string) []string {
+		words = slices.Clone(words)
+		for i, word := range words {
+			words[i] = self.paths.Replace(word)
+		}
+		return words
+	}
+	argv := inside(spec.Argv)
+	command := exec.Command(argv[0], argv[1:]...)
 	command.Dir = "/"
 	if spec.Dir != "" {
-		command.Dir = spec.Dir
+		command.Dir = self.paths.Replace(spec.Dir)
 	}
-	command.Env = append(slices.Clone(spec.Env), "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	command.Env = append(inside(spec.Env), "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 	command.Stdin, command.Stdout, command.Stderr = spec.Stdin, spec.Stdout, spec.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
@@ -98,18 +128,11 @@ func (self *dueProcess) Kill() error {
 }
 
 // Makes the repository and enrolls build1, whose Harness serves the enclave's profile over it.
-func addDueBuild(ctx context.Context, t testing.TB, network *WorldNetwork, adjust func(*sidecar.SidecarSettings)) *sidecart3.T3Device {
+func addDueBuild(ctx context.Context, t testing.TB, network *WorldNetwork, adjust func(*sidecar.SidecarSettings)) (*sidecart3.T3Device, *dueContainer) {
 	t.Helper()
-	if err := os.Mkdir(dueBuildRoot, 0700); err != nil {
-		t.Fatalf("the enclave's repository needs %s for itself: %v", dueBuildRoot, err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dueBuildRoot); err != nil {
-			t.Errorf("remove the enclave's repository: %v", err)
-		}
-	})
+	container := newDueContainer(t)
 	for name, text := range map[string]string{"Makefile": dueBuildMake, "auth/__init__.py": "", dueBuildLogin: dueBuildBroken, dueBuildTestPath: dueBuildTest} {
-		file := filepath.Join(dueBuildRoot, name)
+		file := filepath.Join(container.repository(), name)
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -117,15 +140,15 @@ func addDueBuild(ctx context.Context, t testing.TB, network *WorldNetwork, adjus
 			t.Fatal(err)
 		}
 	}
-	dueGit(ctx, t, "init", "-q", "-b", "main")
-	dueGit(ctx, t, "add", "--all")
-	dueGit(ctx, t, "commit", "-q", "-m", "Sign people in")
+	container.git(ctx, t, "init", "-q", "-b", "main")
+	container.git(ctx, t, "add", "--all")
+	container.git(ctx, t, "commit", "-q", "-m", "Sign people in")
 	devices, err := network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Count: 1, Name: "build1", Settings: func(_ string, core *sidecar.SidecarSettings) {
 		adjust(core)
 		if core.Harness == nil {
 			core.Harness = sidecar.DefaultHarnessSettings()
 		}
-		sidecar.UseHarnessContainerForTest(t, core.Harness, dueContainer{})
+		sidecar.UseHarnessContainerForTest(t, core.Harness, container)
 	}})
 	if err != nil {
 		t.Fatalf("enroll build1: %v", err)
@@ -134,13 +157,13 @@ func addDueBuild(ctx context.Context, t testing.TB, network *WorldNetwork, adjus
 		t.Fatalf("admit build1: %v", err)
 	}
 	network.Clients = append(network.Clients, devices...)
-	return devices[0]
+	return devices[0], container
 }
 
 // What git prints for args in the enclave's repository.
-func dueGit(ctx context.Context, t testing.TB, args ...string) string {
+func (self *dueContainer) git(ctx context.Context, t testing.TB, args ...string) string {
 	t.Helper()
-	return dueIn(ctx, t, dueBuildRoot, "git", append([]string{"-c", "user.name=Dana", "-c", "user.email=dana@sidecar.example"}, args...)...)
+	return dueIn(ctx, t, self.repository(), "git", append([]string{"-c", "user.name=Dana", "-c", "user.email=dana@sidecar.example"}, args...)...)
 }
 
 // What a command prints in directory, which it must end well.
@@ -162,18 +185,18 @@ func dueShellWrite(name, text string) string {
 }
 
 // Fails unless the commit holds exactly these files, besides the ones the repository began with.
-func dueWantTree(ctx context.Context, t testing.TB, commit string, files map[string]string) {
+func (self *dueContainer) wantTree(ctx context.Context, t testing.TB, commit string, files map[string]string) {
 	t.Helper()
 	want := map[string]string{"Makefile": dueBuildMake, "auth/__init__.py": "", dueBuildTestPath: dueBuildTest}
 	for name, text := range files {
 		want[name] = text
 	}
-	names := strings.Split(dueGit(ctx, t, "ls-tree", "-r", "--name-only", commit), "\n")
+	names := strings.Split(self.git(ctx, t, "ls-tree", "-r", "--name-only", commit), "\n")
 	if len(names) != len(want) {
 		t.Fatalf("%s holds %q, want %d files", commit, names, len(want))
 	}
 	for name, text := range want {
-		if held := dueGit(ctx, t, "show", commit+":"+name); held != strings.TrimSuffix(text, "\n") {
+		if held := self.git(ctx, t, "show", commit+":"+name); held != strings.TrimSuffix(text, "\n") {
 			t.Fatalf("%s in %s reads %q, want %q", name, commit, held, text)
 		}
 	}

@@ -1471,7 +1471,7 @@ func TestE2eUserDue5(t *testing.T) {
 		fix.stall.Release()
 		script.request(ctx, t, report)
 		first := agent.firstPass(ctx, t)
-		dueWantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
 
 		// a new test is kept, a refactor that breaks TestLogin is not, and the docs go on top of the test
 		done = done.with(map[string]string{"empty": "done"})
@@ -1516,21 +1516,21 @@ func TestE2eUserDue5(t *testing.T) {
 		}
 
 		// each state stands on the one before that passed, and the refactor only on its own branch
-		parent := func(branch string) string { return dueGit(ctx, t, "rev-parse", branch+"^") }
-		commit := func(branch string) string { return dueGit(ctx, t, "rev-parse", branch) }
+		parent := func(branch string) string { return stack.container.git(ctx, t, "rev-parse", branch+"^") }
+		commit := func(branch string) string { return stack.container.git(ctx, t, "rev-parse", branch) }
 		if parent(results[1].Branch) != commit(results[0].Branch) || parent(results[2].Branch) != commit(results[1].Branch) || parent(results[3].Branch) != commit(results[1].Branch) {
 			t.Fatal("a later item did not start from the last checkpoint that passed")
 		}
-		dueWantTree(ctx, t, results[2].Branch, map[string]string{dueBuildLogin: dueBuildRefactor, dueBuildEmpty: dueBuildNoEmpty})
+		stack.container.wantTree(ctx, t, results[2].Branch, map[string]string{dueBuildLogin: dueBuildRefactor, dueBuildEmpty: dueBuildNoEmpty})
 		delivered := results[3].Branch
-		dueWantTree(ctx, t, delivered, map[string]string{dueBuildLogin: dueBuildFixed, dueBuildEmpty: dueBuildNoEmpty, dueBuildDocs: dueDocsText})
+		stack.container.wantTree(ctx, t, delivered, map[string]string{dueBuildLogin: dueBuildFixed, dueBuildEmpty: dueBuildNoEmpty, dueBuildDocs: dueDocsText})
 		take := filepath.Join(t.TempDir(), "take")
-		dueGit(ctx, t, "clone", "-q", "--branch", delivered, "--", dueBuildRoot, take)
+		stack.container.git(ctx, t, "clone", "-q", "--branch", delivered, "--", stack.container.repository(), take)
 		dueIn(ctx, t, take, "make", "test")
-		if files := dueIn(ctx, t, dueBuildRoot, "git", "show", "main:"+dueBuildLogin); files+"\n" != dueBuildBroken {
+		if held := stack.container.git(ctx, t, "show", "main:"+dueBuildLogin); held+"\n" != dueBuildBroken {
 			t.Fatal("the run moved Dana's own branch")
 		}
-		if left, err := filepath.Glob("/tmp/ur-later-*"); err != nil || len(left) != 0 {
+		if left, err := filepath.Glob(filepath.Join(stack.container.root, "tmp", "ur-later-*")); err != nil || len(left) != 0 {
 			t.Fatalf("the later items left %q behind: %v", left, err)
 		}
 	})
@@ -1573,13 +1573,13 @@ func TestE2eUserDue5Offered(t *testing.T) {
 		if offered := results[1]; !strings.Contains(offered.Detail, "Offer this change separately.") {
 			t.Fatalf("the change to the first pass's own work came to %+v", offered)
 		}
-		dueWantTree(ctx, t, results[1].Branch, map[string]string{dueBuildLogin: dueBuildNamed})
+		stack.container.wantTree(ctx, t, results[1].Branch, map[string]string{dueBuildLogin: dueBuildNamed})
 		if late := results[2]; late.Checks != "failed" || !strings.Contains(late.Detail, "stopped before the checks could finish") {
 			t.Fatalf("the item open at the deadline came to %+v", late)
 		}
 		if clock := agent.deadline(t); clock.LaterKept != 0 || clock.Phase != "stop" {
 			t.Fatalf("the run ended in %s with %d later items kept", clock.Phase, clock.LaterKept)
 		}
-		dueWantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
 	})
 }

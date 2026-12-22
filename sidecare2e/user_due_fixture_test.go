@@ -192,9 +192,10 @@ type dueStack struct {
 	world    *World
 	network  *WorldNetwork
 	laptop   *sidecart3.T3Device
-	// her enclave where the case has one, its repository in this container's /workspace
-	build *sidecart3.T3Device
-	phone *sdk.Sidecar
+	// her enclave where the case has one, and the container its agents work in
+	build     *sidecart3.T3Device
+	container *dueContainer
+	phone     *sdk.Sidecar
 	// the phone under the app, and how its app opens on the test's clock
 	device    *userSdkPhone
 	openPhone func(testing.TB, *userSdkPhone) *sdk.Sidecar
@@ -309,8 +310,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 		}
 		laptop := network.Owner()
 		var build *sidecart3.T3Device
+		var container *dueContainer
 		if options.Build {
-			build = addDueBuild(ctx, t, network, adjust)
+			build, container = addDueBuild(ctx, t, network, adjust)
 		}
 		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 		openPhone := func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
@@ -342,7 +344,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 				t.Fatal(err)
 			}
 		}
-		run(t, ctx, &dueStack{settings: settings, world: world, network: network, laptop: laptop, build: build, phone: phone.app, device: phone, openPhone: openPhone,
+		run(t, ctx, &dueStack{settings: settings, world: world, network: network, laptop: laptop, build: build, container: container, phone: phone.app, device: phone, openPhone: openPhone,
 			space: space, model: model,
 			clock: clock, start: start, vaultId: vaultId, zonePath: zonePath,
 			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()),
