@@ -28,22 +28,23 @@ import (
 )
 
 const (
-	userPay6PaidWrite        = "Pro lifted the two caps and signed bytes were readable"
+	userPay6CommunityRefusal = "Community refused a device and a transfer"
+	userPay6ProRefund        = "Pro lifted both, refused a hosted write, and its refund restored Community"
+	userPay6PaidWrite        = "a compute plan took the hosted write and signed bytes were readable"
 	userPay6PendingDowngrade = "signed downgrade preference kept Pro active"
 	userPay6RefundRead       = "signed refund replay restored Community caps and retained signed bytes"
 	userPay6ChildResult      = "SIDECAR_PAY6_COMPANION_CHILD "
-	userPay6QuotaSetupRuns   = 4 // Initial EVS plus the three original quota refreshes.
+	userPay6QuotaSetupRuns   = 3 // Initial EVS plus the two quota refreshes, all before the first checkpoint.
 )
 
 var userPay6Checkpoints = [...]string{userPay6PaidWrite, userPay6PendingDowngrade, userPay6RefundRead}
 
-// This diagnostic is distinct from the unscheduled PAY-6 row. It does not
-// prove Team store billing, approved seat proration, four other service quotas,
-// or standing-name suspension and renewal within the signed billing journey.
+// The same journey as TestE2eUserPay6 from a private launcher's own seed and
+// mode, whose witness is not a stock qualification.
 func TestPay6SyntheticHostedCompanion(t *testing.T) {
 	companion := readUserPay6Companion(t)
 	requireUserHomeDowngradePrivateNetwork(t)
-	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserPay6World, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		runUserPay6Plans(ctx, world, companion)
 		companion.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
 	})
@@ -82,6 +83,25 @@ func readUserPay6Companion(t testing.TB) *userPay6Companion {
 	}
 	checkpoint := userPay6Checkpoints[seed%uint64(len(userPay6Checkpoints))]
 	return &userPay6Companion{seed: seedText, chaos: mode == "evs-outage", checkpoint: checkpoint,
+		evidence: userPay6Evidence{Seed: seedText, Checkpoint: checkpoint}}
+}
+
+// The scheduled run draws the same checkpoint and outage from the stock runner's seed and chaos. nil outside it.
+func readUserPay6StockRun(t testing.TB) *userPay6Companion {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !variantSet && !chaosSet {
+		return nil
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatal("PAY-6 requires the default stack variant, a canonical decimal seed and an explicit chaos mode")
+	}
+	checkpoint := userPay6Checkpoints[seed%uint64(len(userPay6Checkpoints))]
+	return &userPay6Companion{seed: seedText, chaos: chaos == "1", checkpoint: checkpoint,
 		evidence: userPay6Evidence{Seed: seedText, Checkpoint: checkpoint}}
 }
 
@@ -195,9 +215,9 @@ func (self *userPay6Companion) checkpointAt(ctx context.Context, world *computeL
 		t.Fatal("the PAY-6 fault must stop only the owned EVS block")
 	}
 	self.evidence.DuringHTTP = refusal.Status
-	devices, storage := int64(userPay6ProDevices), int64(userPay6ProStorage)
+	devices, storage := int64(userPay6ProDevices), int64(userPay6HostedStorage)
 	if tier == model.NetworkTierFree {
-		devices, storage = userPay6FreeDevices, userPay6FreeStorage
+		devices, storage = userPay6FreeDevices, userPay6NoHostedStorage
 	}
 	requireUserPay6Limits(ctx, t, world.World, phone, tier, devices, storage)
 	if err := world.Start(WorldBlockEvs); err != nil {
@@ -229,14 +249,11 @@ func (self *userPay6Companion) report(t *testing.T, child []byte, ranChild bool)
 		faults, status = 1, http.StatusServiceUnavailable
 	}
 	valid := func(evidence userPay6Evidence) bool {
-		before := userPay6QuotaSetupRuns - 1
-		if self.checkpoint == userPay6RefundRead {
-			before++
-		}
+		const before = userPay6QuotaSetupRuns
 		return evidence.Seed == self.seed && evidence.Checkpoint == self.checkpoint && evidence.FileVersion > 0 &&
 			evidence.Faults == faults && evidence.DuringHTTP == status && evidence.EvsBefore == before &&
 			evidence.EvsAfter == before+faults && evidence.EvsTotal == userPay6QuotaSetupRuns+faults &&
-			slices.Equal(evidence.Stages, []string{"community device and storage refusal", userPay6PaidWrite,
+			slices.Equal(evidence.Stages, []string{userPay6CommunityRefusal, userPay6ProRefund, userPay6PaidWrite,
 				userPay6PendingDowngrade, userPay6RefundRead, "stripe invoice replay", "UTC meter 3/5/4, then zero recent seats"})
 	}
 	if !ranChild {
