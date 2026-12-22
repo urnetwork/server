@@ -614,3 +614,8 @@ user stack hosted sidecare2e TestE2eUserSafe3
 user stack default sidecare2e TestE2eUserSafe1
 user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
+user stack default sidecare2e TestE2eUserOpen1
+user stack default sidecare2e TestE2eUserOpen2 TestE2eUserOpen2Team TestE2eUserOpen2FetchedPage
+user stack default sidecare2e TestE2eUserOpen3
+user stack default sidecare2e TestE2eUserOpen4 TestE2eUserOpen4Enclave
+user stack default sidecare2e TestE2eUserOpen5
