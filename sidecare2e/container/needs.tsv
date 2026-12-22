@@ -17,7 +17,7 @@ TestE2eUserUpd3	host-table	store5
 TestE2eUserUpd4	release-ur	store5
 TestE2eUserUpd4	host-table	store5
 TestE2eUserSite2	module-test	sidecar/sidecartest/computetest
-TestE2eUserSite3	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
+TestE2eSitePageHarnessCarrier	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
 TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar
 TestE2eUserWeb1	host-table	web1-browser
 TestE2eUserWeb2	host-table	web1-browser
@@ -116,3 +116,7 @@ TestE2eUserUpd5	release-ur	store5
 TestE2eUserUpd6	release-ur	store5
 TestE2eUserUpd7	release-ur	store5
 TestE2eUserUpd8	release-ur	store5
+TestE2eUserSite1	host-table	store5
+TestE2eSitePageBecomesADevice	host-table	store5
+TestE2eUserSite3	host-table	store5
+TestE2eUserSite4	host-table	store5
