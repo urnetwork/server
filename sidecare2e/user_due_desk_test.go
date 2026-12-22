@@ -145,7 +145,21 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 			options.Mail(t, ctx, stack)
 		}
 		run(t, ctx, stack.openDesk(ctx, t, executable))
+		stack.wantPlayed(t)
 	})
+}
+
+// Fails where an agent asked its model for more than the case expects, or for less.
+func (self *dueStack) wantPlayed(t testing.TB) {
+	t.Helper()
+	for i, call := range self.model.Calls() {
+		if call.Turn < 0 {
+			t.Errorf("call %d, to %s, had no answer in the script: %v\n%s", i+1, call.Name, call.Err, dueTail(call.Request))
+		}
+	}
+	if left := self.model.Remaining(); left != 0 {
+		t.Errorf("%d scripted answers were never asked for", left)
+	}
 }
 
 // Starts the laptop's daemon, the app on it and the terminal beside it.

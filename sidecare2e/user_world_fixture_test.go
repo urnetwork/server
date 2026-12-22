@@ -59,6 +59,11 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 			http.NotFound(w, r)
 			return
 		}
+		// the answer may start before the last of the body has gone on, as at the lb. Otherwise this server closes the
+		// body then, and the call it is still being sent on breaks off
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Errorf("answer while the request is read: %v", err)
+		}
 		request := r.Clone(r.Context())
 		request.RequestURI = ""
 		request.URL.Scheme, request.URL.Host = "https", r.Host

@@ -370,6 +370,8 @@ func TestE2eUserDue13(t *testing.T) {
 		read := parts.turn(t, "", dueCall(t, "check-read", "read", map[string]string{"path": "brief.md"}))
 		checked := parts.turn(t, "The parts are checked.")
 		done := role.turn(t, "", dueCall(t, "wait-check", "agent_wait", map[string]any{"agent": due13Check}))
+		// the lead stays for the extras still at work, so that each one's end finds it waiting
+		stayed := role.turn(t, "", dueCall(t, "wait-rest", "agent_wait", map[string]any{"agents": extraNames, "mode": "all"}))
 		finished := role.turn(t, "The atlas is written.")
 		launched.stall.Release()
 		parts.request(ctx, t, read)
@@ -384,7 +386,7 @@ func TestE2eUserDue13(t *testing.T) {
 		role.request(ctx, t, done)
 		done.stall.Release()
 		checked.stall.Release()
-		role.request(ctx, t, finished)
+		role.request(ctx, t, stayed)
 		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
 			t.Fatal("the check ended after the later search it was to run before")
 		}
@@ -397,7 +399,7 @@ func TestE2eUserDue13(t *testing.T) {
 		}
 
 		// the cores are idle again: the same search runs whole, asked for once
-		finished.stall.Release()
+		stayed.stall.Release()
 		if answer := dueText(extras.request(ctx, t, archived)); !strings.Contains(answer, due13Needle) {
 			t.Fatalf("the search that ran again found\n%s", answer)
 		}
@@ -408,6 +410,10 @@ func TestE2eUserDue13(t *testing.T) {
 		for _, turn := range extraTurns[2:] {
 			turn.stall.Release()
 		}
+		if answer := dueText(role.request(ctx, t, finished)); strings.Count(answer, "This extra is written.") < due13ExtraCount-1 || !strings.Contains(answer, "The archive names the meridian.") {
+			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.calls(leadModel)[finished.index]))
+		}
+		finished.stall.Release()
 		for name, agent := range desk.named("") {
 			if err := agent.WaitForIdle(ctx); err != nil {
 				t.Fatalf("wait for %s: %v", name, err)
