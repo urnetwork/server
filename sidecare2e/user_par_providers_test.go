@@ -700,6 +700,7 @@ func parSellerAlone(ctx context.Context, t testing.TB, sellers *parSellers, besi
 			t.Fatalf("save %s: %v", name, err)
 		}
 		userBot4Flush(ctx, t, sellers.laptopRecord)
+		sellers.turnProgramReviewOff(ctx, t, program.Id.String())
 		slow, engyHeld := parSellerHeld(parSellerTurn(answer, 200))
 		defer engyHeld.Release()
 		sellers.engy.Script(slow)
