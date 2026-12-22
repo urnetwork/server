@@ -96,9 +96,9 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 		return parCall(t, id, sidecar.HarnessToolAgentLaunch, map[string]any{"name": name, "model": parModelName,
 			"instructions": task, "intent": intent, "paths": paths, "tools": tools})
 	}
-	lead := stack.engine.script(t, ask,
+	lead := stack.engine.script(t, ask, parPlans(t, "Document release 2.4"),
 		parCalls(launch("launch-api", "api-docs", apiTask, []string{"docs/api.md"}, []string{sidecar.HarnessToolAskPerson, sidecar.AgentToolInbox}),
-			launch("launch-changelog", "changelog", changelogTask, []string{"CHANGELOG.md"}, []string{sidecar.AgentToolSend})),
+			launch("launch-changelog", "changelog", changelogTask, []string{"CHANGELOG.md"}, []string{sidecar.AgentToolWorkPlan, sidecar.AgentToolSend})),
 		parCalls(parCall(t, "write-index", "write", map[string]any{"path": "index.md", "content": "# Release 2.4\n"})),
 		parSays("Both parts are under way."), parSays("The changelog is in."), parSays("The whole release is documented."))
 	apiAsks, apiHeld := parHeld(parCalls(parCall(t, "ask-version", sidecar.HarnessToolAskPerson, map[string]any{"questions": []any{map[string]any{
@@ -110,19 +110,19 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 	api := stack.engine.script(t, apiTask, apiAsks, apiReads, parSays(apiAnswer))
 	changelogSends, changelogHeld := parHeld(parCalls(parCall(t, "send-note", sidecar.AgentToolSend,
 		map[string]any{"to": "api-docs", "subject": "The renamed call", "body": note})))
-	changelog := stack.engine.script(t, changelogTask, changelogSends, parSays(changelogAnswer))
+	changelog := stack.engine.script(t, changelogTask, parPlans(t, "Write the changelog"), changelogSends, parSays(changelogAnswer))
 	defer apiHeld.Release()
 	defer apiReadHeld.Release()
 	defer changelogHeld.Release()
 
 	agent := stack.newAgent(t, "release")
 	leadId := agent.Id()
-	// the terminal returns with the lead's answer while both children are still at their first request
+	// the terminal returns with the lead's answer while both children are still at work
 	output := runUserBotFileTerminal(ctx, t, stack.terminal, "release", "Document the release. "+ask, "Both parts are under way.")
 	awaitParStall(ctx, t, apiHeld, "api-docs' first request")
-	awaitParStall(ctx, t, changelogHeld, "changelog's first request")
-	if !strings.Contains(output, "api-docs") || !strings.Contains(output, "changelog") || len(lead.Calls()) != 3 {
-		t.Fatalf("the terminal did not show both launches, or the lead made %d requests beside its children, want 3", len(lead.Calls()))
+	awaitParStall(ctx, t, changelogHeld, "changelog's request after its plan")
+	if !strings.Contains(output, "api-docs") || !strings.Contains(output, "changelog") || len(lead.Calls()) != 4 {
+		t.Fatalf("the terminal did not show both launches, or the lead made %d requests beside its children, want 4", len(lead.Calls()))
 	}
 	apiId, changelogId := stack.child(t, "api-docs").Id(), stack.child(t, "changelog").Id()
 	for name, first := range map[string]struct {
@@ -338,7 +338,7 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 		launches = append(launches, parCall(t, "launch-"+name, sidecar.HarnessToolAgentLaunch,
 			map[string]any{"name": name, "model": parModelName, "instructions": tasks[i], "tools": []string{"read"}}))
 	}
-	lead := stack.engine.script(t, ask, parCalls(launches...),
+	lead := stack.engine.script(t, ask, parPlans(t, "Survey the three areas"), parCalls(launches...),
 		parCalls(parCall(t, "wait-any", sidecar.HarnessToolAgentWait, map[string]any{"agents": names, "mode": "any"})),
 		parCalls(parCall(t, "wait-all", sidecar.HarnessToolAgentWait, map[string]any{"agents": names, "mode": "all"})),
 		parSays("Two of three are in."), parSays("The survey is whole."))
@@ -365,7 +365,7 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 	if err := second.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(lead.Calls()) != 3 {
+	if len(lead.Calls()) != 4 {
 		t.Fatal("the wait for all three returned while one still ran")
 	}
 	clock.advance(10 * time.Minute)
@@ -418,7 +418,7 @@ func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
 		launches = append(launches, parCall(t, fmt.Sprintf("launch-page-%d", i), sidecar.HarnessToolAgentLaunch,
 			map[string]any{"name": fmt.Sprintf("page-%d", i), "model": parModelName, "instructions": task, "tools": []string{"read"}}))
 	}
-	lead := stack.engine.script(t, ask, parCalls(launches...), parSays("Forty pages are out."))
+	lead := stack.engine.script(t, ask, parPlans(t, "Read forty pages"), parCalls(launches...), parSays("Forty pages are out."))
 	// answers that come together may share a request, so the lead needs at most one turn a child
 	stack.engine.spare(t, ask, count)
 	agent := stack.newAgent(t, "reader")
@@ -520,20 +520,22 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 	clerkTask, countTask, visitTask := stack.canary("PAR-6 clerk task"), stack.canary("PAR-6 counter task"), stack.canary("PAR-6 visitor task")
 	clerkAnswer, visitAnswer := stack.canary("PAR-6 clerk answer"), stack.canary("PAR-6 visitor answer")
 	countNote, visitNote := stack.canary("PAR-6 counter's outside note"), stack.canary("PAR-6 visitor's outside note")
-	launch := func(name, task, tool string, more map[string]any) *computetest.ScriptedToolCall {
-		args := map[string]any{"name": name, "model": parModelName, "instructions": task, "tools": []string{tool}}
+	launch := func(name, task string, tools []string, more map[string]any) *computetest.ScriptedToolCall {
+		args := map[string]any{"name": name, "model": parModelName, "instructions": task, "tools": tools}
 		for field, value := range more {
 			args[field] = value
 		}
 		return parCall(t, "launch-"+name, sidecar.HarnessToolAgentLaunch, args)
 	}
-	lead := stack.engine.script(t, ask, parCalls(launch("clerk", clerkTask, sidecar.HarnessToolEvsWrite, nil),
-		launch("counter", countTask, sidecar.AgentToolInbox, map[string]any{"answer_schema": map[string]any{"type": "object", "properties": map[string]any{
-			"pages": map[string]any{"type": "integer", "minimum": 0, "maximum": 500}, "ready": map[string]any{"type": "boolean"}}}}),
-		launch("visitor", visitTask, sidecar.AgentToolInbox, nil)),
+	reader := []string{sidecar.AgentToolInbox}
+	lead := stack.engine.script(t, ask, parPlans(t, "Bring the handbook up to date"),
+		parCalls(launch("clerk", clerkTask, []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsWrite}, nil),
+			launch("counter", countTask, reader, map[string]any{"answer_schema": map[string]any{"type": "object", "properties": map[string]any{
+				"pages": map[string]any{"type": "integer", "minimum": 0, "maximum": 500}, "ready": map[string]any{"type": "boolean"}}}}),
+			launch("visitor", visitTask, reader, nil)),
 		parSays("Three parts are under way."), parSays("The clerk is done."), parSays("The count is in."), parSays("The visit is in."))
 	clerkWaits, clerkHeld := parHeld(parSays("The change waits for Dana."))
-	clerk := stack.engine.script(t, clerkTask, parCalls(parCall(t, "write-guide", sidecar.HarnessToolEvsWrite,
+	clerk := stack.engine.script(t, clerkTask, parPlans(t, "Add a line to the handbook"), parCalls(parCall(t, "write-guide", sidecar.HarnessToolEvsWrite,
 		map[string]any{"repo": repoId.String(), "path": parGuidePath, "content": guide, "base_version": seed.PathVersion})), clerkWaits, parSays(clerkAnswer))
 	reads := func(id string) (*computetest.ScriptedTurn, *computetest.ScriptedStall) {
 		return parHeld(parCalls(parCall(t, id, sidecar.AgentToolInbox, map[string]any{})))
@@ -561,8 +563,8 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 	if err != nil || held.String() != guide || info.Version != seed.PathVersion+1 {
 		t.Fatalf("the approved change did not land once: %v", err)
 	}
-	if final := parLastRequest(t, clerk); parCountIn(final, "waited on") != 1 || len(clerk.Calls()) != 3 {
-		t.Fatalf("the clerk read its call's result %d times over %d requests, want once over 3", parCountIn(final, "waited on"), len(clerk.Calls()))
+	if final := parLastRequest(t, clerk); parCountIn(final, "waited on") != 1 || len(clerk.Calls()) != 4 {
+		t.Fatalf("the clerk read its call's result %d times over %d requests, want once over 4", parCountIn(final, "waited on"), len(clerk.Calls()))
 	}
 
 	outside, closeOutside, err := openAgentsMcp(ctx, stack.laptop, "outside")
@@ -672,14 +674,14 @@ func parChildrenDepth(ctx context.Context, t testing.TB, stack *parStack) {
 	}
 	launch := func(level int, task string) *computetest.ScriptedToolCall {
 		return parCall(t, "launch-next", sidecar.HarnessToolAgentLaunch, map[string]any{"name": fmt.Sprintf("level-%d", level), "model": parModelName,
-			"instructions": task, "tools": []string{sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
+			"instructions": task, "tools": []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
 	}
 	for level := 1; level < depth; level++ {
-		scripts[level-1] = stack.engine.script(t, tasks[level-1], parCalls(launch(level+1, tasks[level])),
+		scripts[level-1] = stack.engine.script(t, tasks[level-1], parPlans(t, "Go one level deeper"), parCalls(launch(level+1, tasks[level])),
 			parCalls(parCall(t, "wait-next", sidecar.HarnessToolAgentWait, map[string]any{"agent": fmt.Sprintf("level-%d", level+1)})),
 			parSays(fmt.Sprintf("Level %d is done.", level)))
 	}
-	scripts[depth-1] = stack.engine.script(t, tasks[depth-1], parCalls(launch(depth+1, "Go one level deeper.")), parSays("Level 4 is done."))
+	scripts[depth-1] = stack.engine.script(t, tasks[depth-1], parPlans(t, "Go one level deeper"), parCalls(launch(depth+1, "Go one level deeper.")), parSays("Level 4 is done."))
 	agent := stack.newAgent(t, "level-1")
 	if err := stack.view.Prompt(agent.Id().String(), tasks[0]); err != nil {
 		t.Fatal(err)

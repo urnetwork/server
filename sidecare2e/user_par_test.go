@@ -26,6 +26,7 @@ func TestE2eUserPar1(t *testing.T) {
 			".mcp.json":     `{"mcpServers":{}}` + "\n",
 		}}
 		site.repoId = desk.team.repo(ctx, t, desk, site.pathTexts)
+		site.versions = desk.versions(ctx, t, site.repoId, "docs/setup.md", "docs/faq.md", "AGENTS.md", ".mcp.json")
 		site.userParAgent = desk.laptop.open(ctx, t, "cleo-site", userParDeskModelName(model))
 		site.testApproved(t)
 		site.testDenied(t)
@@ -333,6 +334,13 @@ func TestE2eUserPar9Instance(t *testing.T) {
 		parInstanceFirst(ctx, t, instances)
 		instances.checkServices(t)
 	})
+}
+
+// PAR-9 on a subscription, whose models have one provider and take no alternate.
+func TestE2eUserPar9Plan(t *testing.T) {
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
+	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })
 }
 
 // PAR-10: a long task's summary is ready before its context needs it, on Sam's phone and in a weak harness.

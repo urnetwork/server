@@ -7,11 +7,14 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/creack/pty"
 	"github.com/urnetwork/sidecar"
@@ -89,14 +92,34 @@ func readUserReviewRefusal(t testing.TB, command *exec.Cmd) (string, error) {
 	return shown.String(), command.Wait()
 }
 
-// Whether the app lists model as one the person can pick.
-func (self *userReviewTerminal) offers(t testing.TB, model string) bool {
+// Waits for the app's picker to offer every model of offered and none of
+// withheld, as a person sees it once the list has loaded.
+func (self *userReviewTerminal) offers(t testing.TB, ctx context.Context, offered, withheld []string) {
 	t.Helper()
-	raw, err := self.app.Models().Picker(string(sidecar.PickerChat), true)
-	picker := userReviewJson[sidecar.InferPicker](t, raw, err)
-	return slices.ContainsFunc(picker.Rows, func(row *sidecar.InferPickerRow) bool {
-		return row != nil && row.Worker != nil && row.Worker.Name == model && row.Worker.Unavailable == "" && row.Disabled == ""
-	})
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		raw, err := self.app.Models().Picker(string(sidecar.PickerChat), true)
+		if err != nil {
+			return err
+		}
+		picker := userReviewJson[sidecar.InferPicker](t, raw, nil)
+		rows := map[string]string{}
+		for _, row := range picker.Rows {
+			if row != nil && row.Worker != nil && row.Mentor == nil {
+				rows[row.Worker.Name] = cmp.Or(row.Worker.Unavailable, row.Disabled, "offered")
+			}
+		}
+		wrong := func(want bool) func(string) bool {
+			return func(name string) bool { return (rows[name] == "offered") != want }
+		}
+		if slices.ContainsFunc(offered, wrong(true)) || slices.ContainsFunc(withheld, wrong(false)) {
+			return fmt.Errorf("the picker shows %q, want %q offered and %q not", rows, offered, withheld)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func runUserReviewFloors(t *testing.T, directory string, qualification *userReviewQualification) {
@@ -129,9 +152,7 @@ func runUserReviewFloors(t *testing.T, directory string, qualification *userRevi
 		desk := newUserReviewTerminal(t, ctx, directory, "dana", core)
 
 		// the plan's model is one she can pick, and its company's line is in her disclosures
-		if !desk.offers(t, irevPlan) || !desk.offers(t, userPolicyTee) {
-			t.Fatal("Dana's picker lacks the plan's model or the TEE model")
-		}
+		desk.offers(t, ctx, []string{irevPlan, userPolicyTee}, nil)
 		if disclosures, err := desk.app.Disclosures(); err != nil || !strings.Contains(disclosures, `"`+sidecar.PlanDisclosureId(sidecar.PlanIdGrok)+`"`) || !strings.Contains(disclosures, irevPlanText) {
 			t.Fatalf("Dana's disclosures do not name the plan's company: %s, %v", disclosures, err)
 		}
@@ -187,9 +208,7 @@ func runUserReviewFloors(t *testing.T, directory string, qualification *userRevi
 		if err := desk.app.Models().SetSettings(`{"tee_only":true}`); err != nil {
 			t.Fatal(err)
 		}
-		if desk.offers(t, irevPlan) || !desk.offers(t, userPolicyTee) {
-			t.Fatal("TEE only left the plan's model in Dana's picker or took the TEE model out")
-		}
+		desk.offers(t, ctx, []string{userPolicyTee}, []string{irevPlan})
 		desk.refusesPlan(t, ctx, inventory, userPolicyTeeOnlyText)
 		if err := desk.view.Prompt(agent.Id().String(), irevGoal); err != nil {
 			t.Fatal(err)

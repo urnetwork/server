@@ -108,7 +108,8 @@ func newPar15Outside(t testing.TB, clock sidecar.Clock) *par15Outside {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(par15Root(t, google.Hosts()[0], google.RootCAs(), google.DialContext))
-	roots.AddCert(par15Root(t, par15CalendarHost, calendar.RootCAs(), calendar.DialContext))
+	// the CalDAV host answers only once an account names it, on the authority of the hosts that always do
+	roots.AddCert(par15Root(t, calendar.Hosts()[0], calendar.RootCAs(), calendar.DialContext))
 	return &par15Outside{parallel: parallel, google: google, calendar: calendar, roots: roots, line: line,
 		services: par15GoogleDefinition(t, google), exit: sidecar.NewId(), hosts: map[string]int{}}
 }
