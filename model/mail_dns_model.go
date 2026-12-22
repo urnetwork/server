@@ -326,6 +326,9 @@ func (self *mailDnsCheck) finding(now time.Time, evidence MailDnsEvidence) MailD
 			result.State, result.Reason = "propagating", "waiting_for_dns"
 		}
 	}
+	if result.State == "ok" && result.Reason == mailDnsNoReceiver {
+		result.State = "by_design"
+	}
 	return result
 }
 

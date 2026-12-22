@@ -44,9 +44,9 @@ Unqualified variants appear as `not run` in the nightly and full receipts. The s
 - `Internet().Host(name)` adds and removes records as the customer would, opens a Domain Connect apply link, and logs every query and apply.
 - `Internet().Resolver(name)` and `Internet().Relay(name)` take faults: a stale or forged answer, a lost query, a server that lags the other. A fault counts where it acted and the log marks each old answer, so a case can require that it did.
 - The devices' questions are in the log of `Resolver("devices")`, and a device's own check of its selector is in the relays' logs. `world.dnssec.As(name)` gives a device a resolver that logs its questions under that name.
-- `NewReceiver` judges mail as an outside mail server's owner would, under RFC 7489 or RFC 9989, and gives the rows of its aggregate report. `NewMta` is an outside sender that retries for days.
+- `NewReceiver` judges mail as an outside mail server's owner would, under RFC 7489 or RFC 9989, and gives the rows of its aggregate report. `NewMta` is an outside sending server that caches an MTA-STS policy and retries for days on its clock.
 - `RunCheck` runs one whole pass of the mail records job at a given time. `RunMonitor` runs the monitor's shared check and its log check, and pages the fake rota at `Pager`.
-- `NewMta` makes a sending mail server that caches an MTA-STS policy and retries for days on its clock. `NewReceiver` makes a receiver that judges DMARC by RFC 7489 or RFC 9989.
+- The check judges a mail host's TLSA by its key alone, so a receiver on its own certificate reads `ok`. An MTA-STS row also needs a trusted certificate, so a case about one sets `CheckRoots`. With no receiver online both read `by_design` with the reason `no_receiver`.
 
 The API reads real time and ignores a check dated in the future. A case that moves days takes one clock that many days back, `clock.Skewed("dns", -30*24*time.Hour)` of the world clock in [Time](#time), and gives it to the hosts, `RunOn` and the MTA, so that it ends near the present.
 
