@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,10 +66,7 @@ func readLife6Qualification(t *testing.T) *life6Qualification {
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatal("LIFE-6 scheduling requires the two-versions stack variant, an explicit chaos mode and a canonical decimal seed")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("LIFE-6 stock scheduling requires a private namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "LIFE-6 stock scheduling")
 	for _, name := range []string{"UR_LIFE6_OLDER_BINARY", "UR_LIFE6_NEWER_BINARY", "UR_LIFE6_EVS_OLDER_BINARY",
 		"UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_OLDER_SHA256", "UR_LIFE6_EVS_NEWER_SHA256"} {
 		if os.Getenv(name) == "" {
