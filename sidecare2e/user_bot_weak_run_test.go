@@ -38,6 +38,8 @@ const (
 	// A weak model of the laptop's whose window a thousand turns do not fill.
 	userBot7Loop       = "bot7-loop"
 	userBot7LoopWindow = 512 * 1024
+	// how many turns the looping agent works between two edits of its context
+	userBot7LoopTrim = 50
 	// A weak model of the laptop's whose window one long message fills.
 	userBot7Ledger       = "bot7-ledger"
 	userBot7LedgerWindow = 64 * 1024
