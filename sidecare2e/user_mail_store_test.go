@@ -104,7 +104,7 @@ func (self *userMailStore) openHome(ctx context.Context, t testing.TB) {
 	self.home = home
 	home.network, home.root = &WorldNetwork{T3Network: self.Network}, self.Credential
 	home.components = []string{sdk.SidecarComponentSockets}
-	home.admit = self.joinPhone
+	home.admit, home.searches = self.joinPhone, true
 	home.kept = func(_ context.Context, t testing.TB, closing *caseClose) {
 		t.Helper()
 		closing.keepsItsOwnStore(self.Network, self.sidecarIds)

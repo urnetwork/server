@@ -35,6 +35,8 @@ type userMailHome struct {
 	root       string
 	components []string
 	admit      func(ctx context.Context, t testing.TB, phone *userSdkPhone)
+	// The laptop indexes the mail it takes in, as an app does by itself, so Sam can search it.
+	searches bool
 	// What the case's close asks of a network that keeps its own store. Nil for a hosted one.
 	kept func(ctx context.Context, t testing.TB, closing *caseClose)
 }
