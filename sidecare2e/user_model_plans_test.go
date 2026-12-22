@@ -432,18 +432,23 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		shared := userPlanLogin(t, ctx, cleo.devices[1], sidecar.PlanIdChatGpt)
 		qualification.at(t, ctx, plans, 0, cleo.devices[0])
 
-		// No app or command starts a member's own Leave yet, so the device's core runs the act its screen will.
-		leave, err := dana.devices[0].Sidecar().ConnectionLeave()
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan, err := leave.Plan(ctx)
-		if err != nil || len(plan.Plans) != 1 {
-			t.Fatalf("what leaving would end: %+v, %v", plan, err)
-		}
-		left, err := leave.Leave(ctx, &sidecar.ConnectionLeaveArgs{Origin: sidecar.SidecarActConfirmed})
-		if err != nil || len(left.Plans) != 1 {
-			t.Fatalf("Dana's Leave: %+v, %v", left, err)
+		// Dana ends her logins herself before she leaves. The terminal names what goes and what stays, and nothing ends
+		// before her yes.
+		quiet := len(issuer.Requests()) + len(chat.Requests())
+		transcript, err := newUserModelPolicyCli(t, ctx, executable, dana.devices[0].Sidecar(),
+			slices.Concat(userPlanMethods(ctx), sidecar.DaemonConnectionMethods())...).planConverse(t, ctx, []userPlanStep{
+			{prompt: "End all of these on all your devices, as you leave this network?", answer: "y", act: func(shown string) {
+				if !strings.Contains(shown, "chatgpt") {
+					t.Errorf("the terminal asked before it named the login:\n%s", shown)
+				}
+				if now := len(issuer.Requests()) + len(chat.Requests()); now != quiet || issuer.Oauth().Grants()[0].Ended {
+					t.Errorf("%d requests reached the company before Dana said yes", now-quiet)
+				}
+			}},
+		}, "disconnect", "--all")
+		if err != nil || !strings.Contains(transcript, "Disconnected chatgpt.") ||
+			!strings.Contains(transcript, "You are still a member of this network until an Admin removes you.") {
+			t.Fatalf("ur disconnect --all: %v\n%s", err, transcript)
 		}
 		grants = issuer.Oauth().Grants()
 		if !grants[0].Ended || grants[0].EndReason != computetest.FakeOauthGrantRevoked || grants[1].Ended {
