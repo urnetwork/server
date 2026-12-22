@@ -266,12 +266,11 @@ func tlsCertsGateFromVault(ctx context.Context) (*TlsCertsGate, error) {
 		Blobs: clusters,
 		Abuse: abuse,
 	})
-	gateSettings := sidecar.DefaultAclGateSettings()
-	cache := sidecar.NewAclGateCache(ctx, sidecar.NewAclGateDirectSource(host.Redis, host.Blobs, gateSettings), host.Clock, gateSettings)
-	removeWatch, err := cache.Watch(host.Redis)
+	// every serving process's cache, §16.6's spend check with it: without that no publish a person approved is in force
+	// here, and its device's order would be refused
+	cache, closeCache, err := sidecarhost.WatchAclGate(ctx, host, nil, nil)
 	if err != nil {
 		// with no events the cache would learn of no change
-		cache.Close()
 		abuse.Close()
 		clusters.Close()
 		return nil, fmt.Errorf("%w: the gate cache cannot watch {acl_}v: %v", ErrTlsCertsInstall, err)
@@ -281,8 +280,7 @@ func tlsCertsGateFromVault(ctx context.Context) (*TlsCertsGate, error) {
 		States: cache,
 		Abuse:  abuse,
 		Close: func() {
-			removeWatch()
-			cache.Close()
+			closeCache()
 			abuse.Close()
 			clusters.Close()
 		},
