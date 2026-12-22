@@ -31,6 +31,7 @@ sys.path.insert(0, str(CONTAINER.parent))
 import run as runner  # noqa: E402  the plan is run.py's own, on both sides of the container
 
 
+HOST_TABLES = CONTAINER.parent / "testdata"
 PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
 GO_FLAGS = "-mod=readonly -trimpath"
 LINK_FLAGS = "-s -w"
@@ -95,7 +96,8 @@ def read_needs(path=CONTAINER / "needs.tsv"):
         if not line.strip() or line.startswith("#"):
             continue
         name, need, value, tags = (line.split("\t") + [""])[:4]
-        if not re.fullmatch(r"TestE2eUser[A-Za-z0-9]+", name) or need not in ("host-table", "module-test"):
+        if (not re.fullmatch(r"TestE2eUser[A-Za-z0-9]+", name) or need not in ("host-table", "module-test", "test-binary") or
+                (need == "test-binary" and not re.fullmatch(r"UR_[A-Z0-9_]+=[a-z][a-z0-9_/-]*", value))):
             raise ValueError(f"invalid need at row {number}")
         needs.setdefault(name, []).append((need, value, tags))
     return needs
@@ -116,12 +118,12 @@ def checkouts(go):
     return module, paths
 
 
-def revisions(paths):
-    def git(path, *words):
+def revision(path):
+    """A checkout's commit, and whether its files are the commit's."""
+    def git(*words):
         return output(["git", "--no-optional-locks", "-C", str(path), *words]).strip()
 
-    return {name: (git(path, "rev-parse", "HEAD"), "modified" if git(path, "status", "--porcelain") else "clean")
-            for name, path in sorted(paths.items())}
+    return git("rev-parse", "HEAD"), "modified" if git("status", "--porcelain") else "clean"
 
 
 def listed_files(path, *patterns):
@@ -130,96 +132,113 @@ def listed_files(path, *patterns):
     return [name for name in sorted(set(names.split("\0"))) if name and (path / name).is_file()]
 
 
-def build(go, folder, plan, needs, paths, module):
-    """Builds what the plan's phases run, and returns the manifest the go stand-in answers from."""
-    folder.mkdir(parents=True, exist_ok=True)
-    environment = {**os.environ, **PLATFORM, "GOWORK": "off", "GOFLAGS": GO_FLAGS}
-    module_path = module["Module"]["Path"]
-    files = {}
+class Build:
+    """What the plan's phases run, cross-compiled once each, with the manifest the go stand-in answers from."""
 
-    def compile_to(name, directory, *words, overlay=None, extra=None):
-        command = [go, *words[:1], *(["-overlay", str(overlay)] if overlay else []), *words[1:-1], "-o",
-                   str(folder / name), words[-1]]
-        done = subprocess.run(command, cwd=directory, env={**environment, **(extra or {})}, text=True,
+    def __init__(self, go, folder, module, paths, needs):
+        self.go, self.folder, self.module, self.paths, self.needs = go, folder, module, paths, needs
+        self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": GO_FLAGS,
+                         "link_flags": LINK_FLAGS, "tests": [], "inputs": {}}
+        self.files = {}  # served name: path on this host
+        self.hosts = []
+        self.phase_files = {}  # phase key: the served names its shard needs
+        self.compiled = {}
+        (folder / "go.mod.json").write_text(json.dumps(module, indent=2) + "\n")
+        self.files["go.mod.json"] = folder / "go.mod.json"
+        self.compile("test2json", SERVER, "build", "cmd/test2json")
+        self.common = set(self.files)
+
+    def compile(self, name, directory, *words, overlay=None, target=PLATFORM):
+        """Runs one go build to a named file. The last word is the package, and the first the go command."""
+        if name in self.compiled:
+            return self.compiled[name]
+        overlay_words = ["-overlay", str(overlay)] if overlay else []
+        command = [self.go, words[0], *overlay_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
+        environment = {**os.environ, "GOWORK": "off", "GOFLAGS": GO_FLAGS, **target}
+        done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode:
             raise ValueError(f"build failed: {' '.join(command)}\n{done.stdout[-6000:]}")
-        files[name] = folder / name
-        return {"file": name, "sha256": sha256(folder / name)}
-
-    def test_binary(name, directory, package, tags, overlay=None):
-        entry = compile_to(name, directory, "test", "-c", "-vet=off", f"-ldflags={LINK_FLAGS}", "-tags", tags, package,
-                           overlay=overlay)
         say(f"built {name}")
-        return entry
+        self.files[name] = self.folder / name
+        self.compiled[name] = {"file": name, "sha256": sha256(self.folder / name)}
+        return self.compiled[name]
 
-    def command_line(name, overlay=None):
-        entry = compile_to(name, paths["sidecar"] / "cli", "build", f"-ldflags={LINK_FLAGS}", ".", overlay=overlay)
-        say(f"built {name}")
-        return entry
+    def test_binary(self, repository, path, tags, table=""):
+        words = [path.replace("/", ".") or repository, hashlib.sha256(tags.encode()).hexdigest()[:8], table]
+        return self.compile("-".join(filter(None, words)) + ".test", self.paths[repository], "test", "-c", "-vet=off",
+                            f"-ldflags={LINK_FLAGS}", "-tags", tags, f"./{path}" if path else ".", overlay=self.overlay(table))
 
-    manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": GO_FLAGS,
-                "link_flags": LINK_FLAGS, "tests": []}
-    general, tabled, module_tests, hosts = {}, {}, {}, []
-    for phase in plan:
-        if "command" not in phase:
-            continue
-        package, tags = phase["command"][-1], phase["command"][phase["command"].index("-tags") + 1]
-        table = None
-        for name in phase["required"]:
-            for need, value, extra in needs.get(name, []):
-                if need == "host-table":
-                    table = value
-                else:
-                    module_tests[(value, extra)] = True
-        if table:
-            tabled.setdefault((package, tags, table), set()).update(phase["required"])
-        else:
-            general[(package, tags)] = True
+    def command_line(self, table=""):
+        return self.compile("-".join(filter(None, ["ur", table])), self.paths["sidecar"] / "cli", "build",
+                            f"-ldflags={LINK_FLAGS}", ".", overlay=self.overlay(table))
 
-    ur = command_line("ur") if any(package == SUITE for package, _ in general) else None
-    for package, tags in general:
-        path = package.removeprefix("./")
-        name = f"{path.replace('/', '.')}-{hashlib.sha256(tags.encode()).hexdigest()[:8]}.test"
-        manifest["tests"].append({"package": package, "import_path": f"{module_path}/{path}", "directory": f"server/{path}",
-                                  "tags": tags, "only": [], "ur": ur if package == SUITE else None,
-                                  **test_binary(name, SERVER, package, tags)})
-    for (package, tags, table), names in tabled.items():
-        fixture = SERVER / "sidecare2e/testdata" / table
-        overlay = folder / f"{table}.overlay.json"
-        overlay.write_text(json.dumps({"Replace": {str(paths["sidecar"] / "api_hosts_v1.json"):
-                                                   str(fixture / "api_hosts_v1.json")}}))
-        path = package.removeprefix("./")
-        name = f"{path.replace('/', '.')}-{hashlib.sha256(tags.encode()).hexdigest()[:8]}-{table}.test"
-        manifest["tests"].append({"package": package, "import_path": f"{module_path}/{path}", "directory": f"server/{path}",
-                                  "tags": tags, "only": sorted(names), "host_table": table,
-                                  "ur": command_line(f"ur-{table}", overlay),
-                                  **test_binary(name, SERVER, package, tags, overlay)})
-        hosts.append((fixture / "hosts").read_text())
-    for value, tags in module_tests:
-        repository, _, path = value.partition("/")
-        if repository not in paths:
-            repository, path = "sidecar", value
-        name = f"{path.replace('/', '.')}-{hashlib.sha256(tags.encode()).hexdigest()[:8]}.test"
-        manifest["tests"].append({"package": f"github.com/urnetwork/{repository}/{path}",
-                                  "import_path": f"github.com/urnetwork/{repository}/{path}",
-                                  "directory": f"{repository}/{path}", "tags": tags, "only": [], "ur": None,
-                                  **test_binary(name, paths[repository], f"./{path}", tags)})
-        source = paths[repository] / path / "page_world.go"
-        if source.is_file() and "page" not in manifest:
+    def overlay(self, table):
+        """Puts one of the suite's host tables in the place of Sidecar's."""
+        if not table:
+            return None
+        path = self.folder / f"{table}.overlay.json"
+        path.write_text(json.dumps({"Replace": {str(self.paths["sidecar"] / "api_hosts_v1.json"):
+                                                str(HOST_TABLES / table / "api_hosts_v1.json")}}))
+        return path
+
+    def page_guest(self, repository, path):
+        """The page Worker's Go build, which computetest's own tests ask the go command for."""
+        source = self.paths[repository] / path / "page_world.go"
+        if not source.is_file():
+            return set()
+        if "page" not in self.manifest:
             embedded = re.search(r"//go:embed (\S+)\nvar pageWorkerSource", source.read_text(encoding="utf-8"))
-            page = folder / "page"
+            page = self.folder / "page"
             page.mkdir(exist_ok=True)
             shutil.copy(source.parent / embedded[1], page / "main.go")
-            files["page.go.txt"] = page / "main.go"
-            manifest["page"] = {"source": "page.go.txt",
-                                **compile_to("page.wasm", page, "build", str(page / "main.go"),
-                                             extra={"GOOS": "js", "GOARCH": "wasm"})}
-            files["goroot/lib/wasm"] = Path(output([go, "env", "GOROOT"]).strip()) / "lib/wasm"
-    compile_to("test2json", SERVER, "build", "cmd/test2json")
-    (folder / "go.mod.json").write_text(json.dumps(module, indent=2) + "\n")
-    files["go.mod.json"] = folder / "go.mod.json"
-    return manifest, files, hosts
+            self.files["page.go.txt"] = page / "main.go"
+            self.manifest["page"] = {"source": "page.go.txt",
+                                     **self.compile("page.wasm", page, "build", str(page / "main.go"),
+                                                    target={"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"})}
+            self.files["goroot/lib/wasm"] = Path(output([self.go, "env", "GOROOT"]).strip()) / "lib/wasm"
+        return {"page.go.txt", "page.wasm", "goroot/lib/wasm"}
+
+    def answer(self, package, import_path, directory, tags, built, table="", ur=None):
+        """The manifest's entry for one `go test` command, made on its first use."""
+        for entry in self.manifest["tests"]:
+            if (entry["package"], entry["tags"], entry["host_table"]) == (package, tags, table):
+                return entry
+        self.manifest["tests"].append({"package": package, "import_path": import_path, "directory": directory, "tags": tags,
+                                       "host_table": table, "only": [], "ur": ur, **built})
+        return self.manifest["tests"][-1]
+
+    def add(self, phase):
+        package, tags = phase["command"][-1], phase["command"][phase["command"].index("-tags") + 1]
+        path = package.removeprefix("./")
+        wanted = [(name, *need) for name in phase["required"] for need in self.needs.get(name, [])]
+        table = next((value for _, need, value, _ in wanted if need == "host-table"), "")
+        if table and table not in (entry["host_table"] for entry in self.manifest["tests"]):
+            self.hosts.append((HOST_TABLES / table / "hosts").read_text(encoding="utf-8"))
+        ur = self.command_line(table) if package == SUITE else None
+        entry = self.answer(package, f"{self.module['Module']['Path']}/{path}", f"server/{path}", tags,
+                            self.test_binary("server", path, tags, table), table, ur)
+        if table:
+            entry["only"] = sorted({*entry["only"], *phase["required"]})
+        names = {entry["file"]} | ({ur["file"]} if ur else set())
+        for name, need, value, need_tags in wanted:
+            if need == "host-table":
+                continue
+            variable, _, target = value.rpartition("=")
+            repository, _, target_path = target.partition("/")
+            built = self.test_binary(repository, target_path, need_tags)
+            names.add(built["file"])
+            if need == "test-binary":
+                self.manifest["inputs"].setdefault(name, {})[variable] = built
+            else:
+                import_path = f"github.com/urnetwork/{target}"
+                self.answer(import_path, import_path, target, need_tags, built)
+                names |= self.page_guest(repository, target_path)
+        self.phase_files[phase_key(phase)] = names
+
+    def shard_files(self, phases):
+        names = self.common.union(*(self.phase_files[phase_key(phase)] for phase in phases if "command" in phase))
+        return {name: self.files[name] for name in sorted(names)}
 
 
 def local_stack_password(sidecar):
@@ -241,7 +260,7 @@ def add_text(archive, name, text, mode=0o644):
     add_bytes(archive, name, text.encode(), mode)
 
 
-def write_input(stream, settings, campaign, shard):
+def write_input(stream, settings, campaign, shard, files):
     """The worker's whole input: its scripts, private fixture resources, sources without Go code, and binaries."""
     paths, module = campaign["paths"], campaign["module"]
     resources = SERVER / "local/testdata"
@@ -263,7 +282,7 @@ def write_input(stream, settings, campaign, shard):
         archive.add(CONTAINER / "entry.sh", "work/entry.sh", filter=executable)
         archive.add(CONTAINER / "go", "work/bin/go", filter=executable)
         archive.add(CONTAINER / "nc", "work/bin/nc", filter=executable)
-        add_text(archive, "work/hosts", "".join([(CONTAINER / "hosts").read_text(), *campaign["hosts"]]))
+        add_text(archive, "work/hosts", "".join([(CONTAINER / "hosts").read_text(), *campaign["build"].hosts]))
         add_text(archive, "work/stores.env", "".join(f"{name}={quote(value)}\n" for name, value in stores.items()), 0o600)
         add_text(archive, "work/fixture-env.sh", "".join(f"export {name}={quote(value)}\n"
                                                         for name, value in FIXTURE_ENVIRONMENT.items()))
@@ -298,8 +317,8 @@ def write_input(stream, settings, campaign, shard):
             if not SIDECAR_SKIPPED.search(name):
                 archive.add(paths["sidecar"] / name, f"work/src/sidecar/{name}", filter=readable)
 
-        add_text(archive, "binaries/manifest.json", json.dumps(campaign["manifest"], indent=2) + "\n")
-        for name, path in campaign["files"].items():
+        add_text(archive, "binaries/manifest.json", json.dumps(campaign["build"].manifest, indent=2) + "\n")
+        for name, path in files.items():
             archive.add(path, f"binaries/{name}", filter=readable)
 
 
@@ -335,6 +354,7 @@ def take_slot(settings, stopping):
 
 def run_shard(settings, campaign, index, count, stopping):
     shard = f"{index}/{count}"
+    files = campaign["build"].shard_files(runner.shard_plan(campaign["plan"], (index, count)))
     folder = campaign["folder"] / f"shard-{index:02d}"
     folder.mkdir()
     slot = take_slot(settings, stopping)
@@ -355,10 +375,12 @@ def run_shard(settings, campaign, index, count, stopping):
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True)
             try:
-                write_input(process.stdin, settings, campaign, shard)
+                write_input(process.stdin, settings, campaign, shard, files)
                 process.stdin.close()
-            except BrokenPipeError:
-                say(f"shard {shard} stopped before it had its input")
+            except (OSError, ValueError) as error:
+                # The container ends on its cut input, and this shard's phases have no result.
+                say(f"shard {shard} did not get its input: {error}")
+                subprocess.run(["docker", "kill", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             deadline = started + 60 * (runner.WALL_MINUTES[settings.mode] + settings.margin_minutes)
             while (status := process.poll()) is None:
                 if stopping.wait(1) or time.monotonic() > deadline:
@@ -482,15 +504,18 @@ def main(settings):
     folder = Path(tempfile.mkdtemp(prefix=f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{settings.mode}-", dir=root))
     say(f"{settings.mode} logs in {folder}")
     image = output(["docker", "image", "inspect", "--format", "{{.Id}}", settings.image]).strip()
-    tips = revisions(paths)
+    tips = {name: revision(path) for name, path in sorted(paths.items())}
     build_folder = settings.binaries or root / "binaries"
     build_folder.mkdir(parents=True, exist_ok=True)
     with open(build_folder / ".lock", "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        manifest, files, hosts = build(go, build_folder.resolve(), plan, read_needs(), paths, module)
-        # Another campaign may rebuild while this one runs. Its shards all read the files this build made.
+        build = Build(go, build_folder.resolve(), module, paths, read_needs())
+        for phase in plan:
+            if "command" in phase:
+                build.add(phase)
+        # Another campaign may rebuild while this one runs. This one's shards all read the files its own build made.
         pinned = folder / "binaries"
-        for name, path in files.items():
+        for name, path in build.files.items():
             if path.is_file():
                 target = pinned / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -498,18 +523,19 @@ def main(settings):
                     os.link(path, target)
                 except OSError:
                     shutil.copy2(path, target)
-                files[name] = target
-    if revisions(paths) != tips:
-        raise ValueError("a checkout changed during the build: run again")
+                build.files[name] = target
+    changed = [name for name, path in sorted(paths.items()) if revision(path) != tips[name]]
+    if changed:
+        raise ValueError(f"{', '.join(changed)} changed during the build: run again")
     chosen = [word for name in ("leg", "test", "variant") if getattr(settings, name)
               for word in (f"--{name}", getattr(settings, name))]
-    campaign = {"folder": folder, "plan": plan, "paths": paths, "module": module, "revisions": tips, "manifest": manifest,
-                "files": files, "hosts": hosts, "seed": str(seed), "selection": chosen, "image": image}
+    campaign = {"folder": folder, "plan": plan, "paths": paths, "module": module, "revisions": tips,
+                "build": build, "seed": str(seed), "selection": chosen, "image": image}
     receipt = {"mode": settings.mode, "leg": settings.leg or "stack", "selection": chosen, "seed": str(seed),
                "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "image": {"name": settings.image, "id": image},
                "sources": {name: {"revision": revision, "modified": state != "clean"} for name, (revision, state) in tips.items()},
                "worker_sha256": {path.name: sha256(path) for path in sorted(CONTAINER.iterdir()) if path.is_file()},
-               "prebuilt": manifest, "shards": []}
+               "prebuilt": build.manifest, "shards": []}
 
     stopping = threading.Event()
     for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
