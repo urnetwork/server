@@ -78,7 +78,7 @@ func TestStEpochUsageArchiveJoinReadsOnlyTheWindow(t *testing.T) {
 			for _, setting := range stWholeWindowPlanMainCosts {
 				server.RaisePgResult(tx.Exec(ctx, setting))
 			}
-			server.Raise(stEpochProviderUsageWholeWindowPlanInTx(ctx, tx))
+			server.Raise(stEpochUsageLegacyStatements.planWholeWindowInTx(ctx, tx))
 			for _, setting := range []string{
 				// Main's hash memory is about 3.66 GB against tens of millions of
 				// archive rows; this is the same budget against 30000

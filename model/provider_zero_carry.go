@@ -1037,9 +1037,10 @@ func readProviderZeroCarryEvidence(
 	if len(candidates) == 0 || batchSize <= 0 || readLimit <= 0 || (confirming && olderSearchLimit <= 0) {
 		return evidence
 	}
-	query := providerZeroCarryEvidenceSql()
+	statements := providerZeroCarryStatementsFor(ctx, now.Add(-ProviderZeroCarryWindow))
+	query := statements.evidence()
 	if confirming {
-		query = providerZeroCarryConfirmationSql()
+		query = statements.confirmation()
 	}
 	contractIdFloor := providerZeroCarryContractIdFloor(now.Add(-ProviderZeroCarryWindow))
 	providerZeroCarryRead(ctx, settings.StatementTimeout, func(conn server.PgCanQuery) {

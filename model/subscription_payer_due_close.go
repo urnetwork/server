@@ -165,16 +165,26 @@ type PayerDueContractSummary struct {
 	NewestDeadline *time.Time
 }
 
-// Summarizes the contracts ReadPayerDueContracts would return without a limit.
-func SummarizePayerDueContracts(ctx context.Context, payerNetworkId server.Id, dueBefore time.Time) (summary *PayerDueContractSummary, returnErr error) {
-	server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			summary = &PayerDueContractSummary{}
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*),COALESCE(sum(transfer_byte_count),0),
+// SummarizePayerDueContracts's statement.
+const payerDueContractsSummarySql = `SELECT count(*),COALESCE(sum(transfer_byte_count),0),
 					min(COALESCE(expiration_time,create_time+make_interval(secs => $4))),max(COALESCE(expiration_time,create_time+make_interval(secs => $4)))
 				FROM transfer_contract
 				WHERE payer_network_id=$1 AND (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END)
-					AND (expiration_time<=$2 OR (expiration_time IS NULL AND create_time<=$3))`,
+					AND (expiration_time<=$2 OR (expiration_time IS NULL AND create_time<=$3))`
+
+// DigestPayerDueContracts's statement.
+const payerDueContractsDigestSql = `SELECT count(*), md5(string_agg(contract_id::text, ',' ORDER BY contract_id))
+				FROM transfer_contract
+				WHERE payer_network_id=$1 AND (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END)
+					AND (expiration_time<=$2 OR (expiration_time IS NULL AND create_time<=$3))`
+
+// Summarizes the contracts ReadPayerDueContracts would return without a limit.
+func SummarizePayerDueContracts(ctx context.Context, payerNetworkId server.Id, dueBefore time.Time) (summary *PayerDueContractSummary, returnErr error) {
+	summaryStatement, _ := payerDueContractSetStatements(ctx)
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			summary = &PayerDueContractSummary{}
+			server.Raise(conn.QueryRow(ctx, summaryStatement,
 				payerNetworkId, dueBefore.UTC(), dueBefore.UTC().Add(-DefaultContractExpiration), DefaultContractExpiration.Seconds()).Scan(
 				&summary.Count, &summary.ByteCount, &summary.OldestDeadline, &summary.NewestDeadline))
 		}, server.OptNoRetry())
@@ -189,12 +199,10 @@ func SummarizePayerDueContracts(ctx context.Context, payerNetworkId server.Id, d
 // another closer retired some meanwhile.
 func DigestPayerDueContracts(ctx context.Context, payerNetworkId server.Id, dueBefore time.Time) (count int, digest string, returnErr error) {
 	var idsDigest *string
+	_, digestStatement := payerDueContractSetStatements(ctx)
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*), md5(string_agg(contract_id::text, ',' ORDER BY contract_id))
-				FROM transfer_contract
-				WHERE payer_network_id=$1 AND (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END)
-					AND (expiration_time<=$2 OR (expiration_time IS NULL AND create_time<=$3))`,
+			server.Raise(conn.QueryRow(ctx, digestStatement,
 				payerNetworkId, dueBefore.UTC(), dueBefore.UTC().Add(-DefaultContractExpiration)).Scan(&count, &idsDigest))
 		}, server.OptNoRetry())
 	}, func(err error) { count, returnErr = 0, err })

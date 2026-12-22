@@ -381,8 +381,9 @@ const proberShardHasUnsettledEscrowSql = `
 // terminal-but-unsettled accounting remain debt, never invented zero usage.
 func settleReportedProberShardContracts(ctx context.Context, key ProberShardKey) error {
 	var contracts []server.Id
+	statement := proberShardContractStatementsFor(ctx).reported
 	server.Db(ctx, func(conn server.PgConn) {
-		rows, err := conn.Query(ctx, proberShardReportedContractsSql,
+		rows, err := conn.Query(ctx, statement,
 			key.TaskId, key.Epoch, ContractPartySource, ContractPartyDestination)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
@@ -474,6 +475,7 @@ func reapProberShard(ctx context.Context, key ProberShardKey) (*proberShardReap,
 		// the balances the delete removed, for their net escrow mirrors; a
 		// resumed cleanup knows only the shard's own credit
 		var retiredBalanceIds []server.Id
+		hasUnresolvedStatement := proberShardContractStatementsFor(ctx).hasUnresolved
 		server.Tx(ctx, func(tx server.PgTx) {
 			// a retried attempt starts over
 			reap = &proberShardReap{deleted: map[string]int64{}}
@@ -560,7 +562,7 @@ func reapProberShard(ctx context.Context, key ProberShardKey) (*proberShardReap,
 				reap.blocked = proberShardReapBlockedUnsettled
 				return
 			}
-			server.Raise(tx.QueryRow(ctx, proberShardHasUnresolvedContractsSql, owner.NetworkId).Scan(&blocked))
+			server.Raise(tx.QueryRow(ctx, hasUnresolvedStatement, owner.NetworkId).Scan(&blocked))
 			if blocked {
 				reap.blocked = proberShardReapBlockedUnresolved
 				return
@@ -701,6 +703,7 @@ func SettleProberShard(ctx context.Context, key ProberShardKey) error {
 		if err := settleReportedProberShardContracts(ctx, key); err != nil {
 			return struct{}{}, err
 		}
+		hasUnresolvedStatement := proberShardContractStatementsFor(ctx).hasUnresolved
 		server.Tx(ctx, func(tx server.PgTx) {
 			owner, err := scanProberShard(tx.QueryRow(ctx, `SELECT `+proberShardColumns+` FROM prober_shard_run WHERE task_id=$1 AND epoch=$2 FOR UPDATE`, key.TaskId, key.Epoch))
 			server.Raise(err)
@@ -722,7 +725,7 @@ func SettleProberShard(ctx context.Context, key ProberShardKey) error {
 				server.Raise(errors.New("probe shard funding record is missing or changed"))
 			}
 			var unsettled bool
-			server.Raise(tx.QueryRow(ctx, proberShardHasUnresolvedContractsSql, owner.NetworkId).Scan(&unsettled))
+			server.Raise(tx.QueryRow(ctx, hasUnresolvedStatement, owner.NetworkId).Scan(&unsettled))
 			if !unsettled {
 				server.Raise(tx.QueryRow(ctx, proberShardHasUnsettledEscrowSql, owner.NetworkId).Scan(&unsettled))
 			}

@@ -292,7 +292,7 @@ func TestStExtenderDbAmendedUsageWholeWindow(t *testing.T) {
 			for _, setting := range stWholeWindowPlanMainCosts {
 				server.RaisePgResult(tx.Exec(ctx, setting))
 			}
-			server.Raise(stEpochProviderUsageWholeWindowPlanInTx(ctx, tx))
+			server.Raise(stEpochUsageLegacyStatements.planWholeWindowInTx(ctx, tx))
 			server.Raise(tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+stEpochAmendedUsageSql, start, end).Scan(&raw))
 		})
 		var plan any

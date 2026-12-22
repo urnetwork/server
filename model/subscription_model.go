@@ -2610,10 +2610,7 @@ func companionOriginExists(
 	destinationId server.Id,
 	originContractTimeout time.Duration,
 ) (exists bool) {
-	existsSql := companionOriginExistsSql
-	if !contractOriginLingerReads.ready(ctx) {
-		existsSql = legacyCompanionOriginExistsSql
-	}
+	existsSql := companionOriginStatementsFor(ctx).exists
 	server.Db(ctx, func(conn server.PgConn) {
 		leaveRead := server.BeginContractCompanionOriginRead(ctx, server.ContractCompanionOriginPrecheck)
 		defer leaveRead()
@@ -2672,6 +2669,153 @@ func CreateCompanionTransferEscrow(
 	return
 }
 
+// createCompanionTransferEscrow's plain origin selection, with its closed arms
+// through the lingering origins' side table (contract_origin_linger.go).
+var companionPlainOriginSql = `
+                SELECT contract_id,
+                    CASE WHEN transfer_byte_count >= $5::bigint THEN NULL
+                    WHEN EXISTS (SELECT 1 FROM prober_identity WHERE singleton AND network_id = $4
+                        UNION ALL SELECT 1 FROM prober_shard_run WHERE network_id = $4)
+                    THEN GREATEST(transfer_byte_count, (
+                        SELECT max(transfer_byte_count)
+                        FROM (
+                            SELECT transfer_byte_count FROM transfer_contract
+                            WHERE
+                                (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
+                                ` + unexpiredContractIdBoundSql("contract_id") + ` AND
+                                COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
+                                source_id = $1 AND destination_id = $2 AND
+                                companion_contract_id IS NULL
+                            UNION ALL
+                            SELECT transfer_byte_count FROM ` + contractOriginLingerClosedSql + ` AS closed_origin
+                            WHERE companion_contract_id IS NULL
+                        ) AS eligible_probe_origins
+                    )) END AS prober_reservation_byte_count
+                FROM (
+                    (
+                        SELECT contract_id, create_time, transfer_byte_count
+                        FROM transfer_contract
+                        WHERE
+							-- The CASE is equivalent to the generated open flag but
+							-- opaque to legacy false-zero open/outcome indexes.
+							(CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
+                            -- ids lead with their creation millisecond: an
+                            -- unexpired contract's id is at least this bound
+                            ` + unexpiredContractIdBoundSql("contract_id") + ` AND
+                            COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
+                            source_id = $1 AND
+                            destination_id = $2 AND
+                            companion_contract_id IS NULL
+                        ORDER BY create_time ASC
+                        LIMIT 1
+                    )
+
+                    UNION ALL
+
+                    (
+                        SELECT contract_id, create_time, transfer_byte_count
+                        FROM (
+                            SELECT contract_id, create_time, transfer_byte_count
+                            FROM ` + contractOriginLingerClosedSql + ` AS lingering_origin
+                            WHERE companion_contract_id IS NULL
+                            -- read the pair's lingering rows whole: no
+                            -- ordered scan of another index may serve the LIMIT
+                            OFFSET 0
+                        ) AS closed_origin
+                        ORDER BY create_time ASC
+                        LIMIT 1
+                    )
+
+                    -- the two branches are disjoint on open, so the global
+                    -- earliest is the earlier of each branch's earliest; each
+                    -- inner query is bounded (the open pair partial indexes
+                    -- bounded by the contract id, and the side table's pair
+                    -- range with each contract's primary key), which keeps
+                    -- the planner off the create_time full scan
+                    ORDER BY create_time ASC
+                    LIMIT 1
+                ) AS earliest_origin
+            `
+
+// createCompanionTransferEscrow's chained origin selection, likewise.
+var companionChainedOriginSql = `
+                    SELECT contract_id,
+                        CASE WHEN transfer_byte_count >= $7::bigint THEN NULL
+                        WHEN EXISTS (SELECT 1 FROM prober_identity WHERE singleton AND network_id = $4
+                            UNION ALL SELECT 1 FROM prober_shard_run WHERE network_id = $4)
+                        THEN GREATEST(transfer_byte_count, (
+                            SELECT max(transfer_byte_count)
+                            FROM (
+                                SELECT transfer_byte_count, payer_network_id,
+                                    source_network_id, destination_network_id
+                                FROM transfer_contract
+                                WHERE
+                                    (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
+                                    ` + unexpiredContractIdBoundSql("contract_id") + ` AND
+                                    COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
+                                    source_id = $1 AND destination_id = $2 AND
+                                    companion_contract_id IS NOT NULL
+                                UNION ALL
+                                SELECT transfer_byte_count, payer_network_id,
+                                    source_network_id, destination_network_id
+                                FROM ` + contractOriginLingerClosedSql + ` AS closed_companion_origin
+                                WHERE companion_contract_id IS NOT NULL
+                                -- Filter private ownership outside the pair boundary;
+                                -- false-zero stats must not substitute a payer scan.
+                                OFFSET 0
+                            ) AS eligible_probe_companion_origins
+                            WHERE ($4::uuid <> $5 OR (payer_network_id = $4 AND
+                                source_network_id = $6 AND destination_network_id = $5))
+                        )) END AS prober_reservation_byte_count,
+                        -- between two networks a reply carrier inherits its
+                        -- exact reverse anchor's payer, this request's source;
+                        -- a zero escrow anchor's would-be payer is its
+                        -- destination
+                        CASE WHEN $5::uuid <> $6
+                            AND (payer_network_id IS NULL OR payer_network_id = $5)
+                            AND source_network_id = $6 AND destination_network_id = $5
+                        THEN $5::uuid END AS inherited_payer
+                    FROM (
+                        (
+                            SELECT contract_id, create_time, transfer_byte_count,
+                                payer_network_id, source_network_id, destination_network_id
+                            FROM transfer_contract
+                            WHERE
+								-- Keep both generic open and outcome-null partial
+								-- indexes ineligible for this pair lookup.
+								(CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
+                                -- ids lead with their creation millisecond: an
+                                -- unexpired contract's id is at least this bound
+                                ` + unexpiredContractIdBoundSql("contract_id") + ` AND
+                                COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
+                                source_id = $1 AND
+                                destination_id = $2 AND
+                                companion_contract_id IS NOT NULL
+                            ORDER BY create_time ASC
+                            LIMIT 1
+                        )
+
+                        UNION ALL
+
+                        (
+                            SELECT contract_id, create_time, transfer_byte_count,
+                                payer_network_id, source_network_id, destination_network_id
+                            FROM (
+                                SELECT contract_id, create_time, transfer_byte_count,
+                                    payer_network_id, source_network_id, destination_network_id
+                                FROM ` + contractOriginLingerClosedSql + ` AS lingering_companion_origin
+                                WHERE companion_contract_id IS NOT NULL
+                                OFFSET 0
+                            ) AS closed_companion_origin
+                            ORDER BY create_time ASC
+                            LIMIT 1
+                        )
+
+                        ORDER BY create_time ASC
+                        LIMIT 1
+                    ) AS earliest_companion_origin
+                `
+
 // Shared transaction owner; public entry points always supply Redis admission.
 // Raw contexts retain the legacy ledger path for compatibility and recovery controls.
 func createCompanionTransferEscrow(
@@ -2704,10 +2848,9 @@ func createCompanionTransferEscrow(
 	var inheritedPayer *server.Id
 	var companionContractId *server.Id
 	var proberReservationByteCount *ByteCount
-	// The closed origin arms read the side table once it is complete, and
-	// their previous statements before (contract_origin_linger.go). Decided
-	// before the payer's turn and any connection.
-	lingerReads := contractOriginLingerReads.ready(ctx)
+	// The origin selections' statements, decided before the payer's turn and
+	// any connection (contract_hot_close_readers_origin.go).
+	originStatements := companionOriginStatementsFor(ctx)
 	// Each read is an autocommit statement, so no transaction is open across
 	// the selection, the payer handoff or the reservation. Like any read
 	// committed statement it reads the latest committed origins.
@@ -2726,95 +2869,16 @@ func createCompanionTransferEscrow(
 		// Keep the full eligible maximum for every request above that anchor.
 		leavePlainOriginRead := server.BeginContractCompanionOriginRead(ctx, server.ContractCompanionPlainOrigin)
 		defer leavePlainOriginRead()
-		var result server.PgResult
-		var err error
-		if lingerReads {
-			result, err = conn.Query(
-				ctx,
-				days.render(`
-                SELECT contract_id,
-                    CASE WHEN transfer_byte_count >= $5::bigint THEN NULL
-                    WHEN EXISTS (SELECT 1 FROM prober_identity WHERE singleton AND network_id = $4
-                        UNION ALL SELECT 1 FROM prober_shard_run WHERE network_id = $4)
-                    THEN GREATEST(transfer_byte_count, (
-                        SELECT max(transfer_byte_count)
-                        FROM (
-                            SELECT transfer_byte_count FROM transfer_contract
-                            WHERE
-                                (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
-                                `+unexpiredContractIdBoundSql("contract_id")+` AND
-                                COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
-                                source_id = $1 AND destination_id = $2 AND
-                                companion_contract_id IS NULL
-                            UNION ALL
-                            SELECT transfer_byte_count FROM `+contractOriginLingerClosedSql+` AS closed_origin
-                            WHERE companion_contract_id IS NULL
-                        ) AS eligible_probe_origins
-                    )) END AS prober_reservation_byte_count
-                FROM (
-                    (
-                        SELECT contract_id, create_time, transfer_byte_count
-                        FROM transfer_contract
-                        WHERE
-							-- The CASE is equivalent to the generated open flag but
-							-- opaque to legacy false-zero open/outcome indexes.
-							(CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
-                            -- ids lead with their creation millisecond: an
-                            -- unexpired contract's id is at least this bound
-                            `+unexpiredContractIdBoundSql("contract_id")+` AND
-                            COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
-                            source_id = $1 AND
-                            destination_id = $2 AND
-                            companion_contract_id IS NULL
-                        ORDER BY create_time ASC
-                        LIMIT 1
-                    )
-
-                    UNION ALL
-
-                    (
-                        SELECT contract_id, create_time, transfer_byte_count
-                        FROM (
-                            SELECT contract_id, create_time, transfer_byte_count
-                            FROM `+contractOriginLingerClosedSql+` AS lingering_origin
-                            WHERE companion_contract_id IS NULL
-                            -- read the pair's lingering rows whole: no
-                            -- ordered scan of another index may serve the LIMIT
-                            OFFSET 0
-                        ) AS closed_origin
-                        ORDER BY create_time ASC
-                        LIMIT 1
-                    )
-
-                    -- the two branches are disjoint on open, so the global
-                    -- earliest is the earlier of each branch's earliest; each
-                    -- inner query is bounded (the open pair partial indexes
-                    -- bounded by the contract id, and the side table's pair
-                    -- range with each contract's primary key), which keeps
-                    -- the planner off the create_time full scan
-                    ORDER BY create_time ASC
-                    LIMIT 1
-                ) AS earliest_origin
-            `),
-				// note the origin direction is reversed
-				destinationId,
-				sourceId,
-				server.NowUtc().Add(-originContractTimeout),
-				destinationNetworkId,
-				requestedBytes,
-			)
-		} else {
-			result, err = conn.Query(
-				ctx,
-				days.render(legacyCompanionPlainOriginSql),
-				// note the origin direction is reversed
-				destinationId,
-				sourceId,
-				server.NowUtc().Add(-originContractTimeout),
-				destinationNetworkId,
-				requestedBytes,
-			)
-		}
+		result, err := conn.Query(
+			ctx,
+			days.render(originStatements.plainOrigin),
+			// note the origin direction is reversed
+			destinationId,
+			sourceId,
+			server.NowUtc().Add(-originContractTimeout),
+			destinationNetworkId,
+			requestedBytes,
+		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(&companionContractId, &proberReservationByteCount))
@@ -2853,109 +2917,17 @@ func createCompanionTransferEscrow(
 			// the shard as its payer.
 			leaveFallbackOriginRead := server.BeginContractCompanionOriginRead(ctx, server.ContractCompanionFallbackOrigin)
 			defer leaveFallbackOriginRead()
-			var result server.PgResult
-			var err error
-			if lingerReads {
-				result, err = conn.Query(
-					ctx,
-					days.render(`
-                    SELECT contract_id,
-                        CASE WHEN transfer_byte_count >= $7::bigint THEN NULL
-                        WHEN EXISTS (SELECT 1 FROM prober_identity WHERE singleton AND network_id = $4
-                            UNION ALL SELECT 1 FROM prober_shard_run WHERE network_id = $4)
-                        THEN GREATEST(transfer_byte_count, (
-                            SELECT max(transfer_byte_count)
-                            FROM (
-                                SELECT transfer_byte_count, payer_network_id,
-                                    source_network_id, destination_network_id
-                                FROM transfer_contract
-                                WHERE
-                                    (CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
-                                    `+unexpiredContractIdBoundSql("contract_id")+` AND
-                                    COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
-                                    source_id = $1 AND destination_id = $2 AND
-                                    companion_contract_id IS NOT NULL
-                                UNION ALL
-                                SELECT transfer_byte_count, payer_network_id,
-                                    source_network_id, destination_network_id
-                                FROM `+contractOriginLingerClosedSql+` AS closed_companion_origin
-                                WHERE companion_contract_id IS NOT NULL
-                                -- Filter private ownership outside the pair boundary;
-                                -- false-zero stats must not substitute a payer scan.
-                                OFFSET 0
-                            ) AS eligible_probe_companion_origins
-                            WHERE ($4::uuid <> $5 OR (payer_network_id = $4 AND
-                                source_network_id = $6 AND destination_network_id = $5))
-                        )) END AS prober_reservation_byte_count,
-                        -- between two networks a reply carrier inherits its
-                        -- exact reverse anchor's payer, this request's source;
-                        -- a zero escrow anchor's would-be payer is its
-                        -- destination
-                        CASE WHEN $5::uuid <> $6
-                            AND (payer_network_id IS NULL OR payer_network_id = $5)
-                            AND source_network_id = $6 AND destination_network_id = $5
-                        THEN $5::uuid END AS inherited_payer
-                    FROM (
-                        (
-                            SELECT contract_id, create_time, transfer_byte_count,
-                                payer_network_id, source_network_id, destination_network_id
-                            FROM transfer_contract
-                            WHERE
-								-- Keep both generic open and outcome-null partial
-								-- indexes ineligible for this pair lookup.
-								(CASE WHEN outcome IS NULL THEN dispute = false ELSE false END) AND
-                                -- ids lead with their creation millisecond: an
-                                -- unexpired contract's id is at least this bound
-                                `+unexpiredContractIdBoundSql("contract_id")+` AND
-                                COALESCE(expiration_time, create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
-                                source_id = $1 AND
-                                destination_id = $2 AND
-                                companion_contract_id IS NOT NULL
-                            ORDER BY create_time ASC
-                            LIMIT 1
-                        )
-
-                        UNION ALL
-
-                        (
-                            SELECT contract_id, create_time, transfer_byte_count,
-                                payer_network_id, source_network_id, destination_network_id
-                            FROM (
-                                SELECT contract_id, create_time, transfer_byte_count,
-                                    payer_network_id, source_network_id, destination_network_id
-                                FROM `+contractOriginLingerClosedSql+` AS lingering_companion_origin
-                                WHERE companion_contract_id IS NOT NULL
-                                OFFSET 0
-                            ) AS closed_companion_origin
-                            ORDER BY create_time ASC
-                            LIMIT 1
-                        )
-
-                        ORDER BY create_time ASC
-                        LIMIT 1
-                    ) AS earliest_companion_origin
-                `),
-					destinationId,
-					sourceId,
-					server.NowUtc().Add(-originContractTimeout),
-					payerNetworkId,
-					sourceNetworkId,
-					destinationNetworkId,
-					requestedBytes,
-				)
-			} else {
-				result, err = conn.Query(
-					ctx,
-					days.render(legacyCompanionChainedOriginSql),
-					destinationId,
-					sourceId,
-					server.NowUtc().Add(-originContractTimeout),
-					payerNetworkId,
-					sourceNetworkId,
-					destinationNetworkId,
-					requestedBytes,
-				)
-			}
+			result, err := conn.Query(
+				ctx,
+				days.render(originStatements.chainedOrigin),
+				destinationId,
+				sourceId,
+				server.NowUtc().Add(-originContractTimeout),
+				payerNetworkId,
+				sourceNetworkId,
+				destinationNetworkId,
+				requestedBytes,
+			)
 			server.WithPgResult(result, err, func() {
 				if result.Next() {
 					server.Raise(result.Scan(&companionContractId, &proberReservationByteCount, &inheritedPayer))
@@ -3052,6 +3024,43 @@ func createCompanionTransferEscrow(
 	return
 }
 
+// GetOpenTransferEscrowsOrderedByCreateTime's statement.
+var openTransferEscrowsSql = `
+                SELECT
+
+                    transfer_contract.contract_id,
+                    transfer_contract.transfer_byte_count
+
+                FROM transfer_contract
+
+                -- the bound is part of the join: a close row of a contract
+                -- inside the bound is inside it too, so the anti-join is
+                -- unchanged, and PostgreSQL does not carry an inequality
+                -- across the join equality
+                LEFT OUTER JOIN contract_close ON
+                    contract_close.contract_id = transfer_contract.contract_id AND
+                    ` + unexpiredContractIdBoundSql("contract_close.contract_id") + `
+
+                INNER JOIN transfer_escrow ON
+                    transfer_escrow.contract_id = transfer_contract.contract_id AND
+                    ` + unexpiredContractIdBoundSql("transfer_escrow.contract_id") + `
+
+                WHERE
+					-- This is equivalent to the generated-open expression but
+					-- remains opaque to false-zero legacy partial indexes.
+					(CASE WHEN transfer_contract.outcome IS NULL THEN transfer_contract.dispute = false ELSE false END) AND
+                    -- ids lead with their creation millisecond: an unexpired
+                    -- contract's id is at least this bound
+                    ` + unexpiredContractIdBoundSql("transfer_contract.contract_id") + ` AND
+                    COALESCE(transfer_contract.expiration_time, transfer_contract.create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
+                    transfer_contract.source_id = $1 AND
+                    transfer_contract.destination_id = $2 AND
+                    transfer_contract.transfer_byte_count <= $3 AND
+                    contract_close.contract_id IS NULL
+
+                ORDER BY transfer_contract.create_time ASC
+            `
+
 // contract_ids ordered by create time with:
 // - at least `contractTransferByteCount` available
 // - not closed by any party
@@ -3070,44 +3079,11 @@ func GetOpenTransferEscrowsOrderedByCreateTime(
 ) []*TransferEscrow {
 	transferEscrows := []*TransferEscrow{}
 
+	statement := openTransferEscrowsStatement(ctx)
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
-			unexpiredContractDaysAt(server.NowUtc()).render(`
-                SELECT
-
-                    transfer_contract.contract_id,
-                    transfer_contract.transfer_byte_count
-
-                FROM transfer_contract
-
-                -- the bound is part of the join: a close row of a contract
-                -- inside the bound is inside it too, so the anti-join is
-                -- unchanged, and PostgreSQL does not carry an inequality
-                -- across the join equality
-                LEFT OUTER JOIN contract_close ON
-                    contract_close.contract_id = transfer_contract.contract_id AND
-                    `+unexpiredContractIdBoundSql("contract_close.contract_id")+`
-
-                INNER JOIN transfer_escrow ON
-                    transfer_escrow.contract_id = transfer_contract.contract_id AND
-                    `+unexpiredContractIdBoundSql("transfer_escrow.contract_id")+`
-
-                WHERE
-					-- This is equivalent to the generated-open expression but
-					-- remains opaque to false-zero legacy partial indexes.
-					(CASE WHEN transfer_contract.outcome IS NULL THEN transfer_contract.dispute = false ELSE false END) AND
-                    -- ids lead with their creation millisecond: an unexpired
-                    -- contract's id is at least this bound
-                    `+unexpiredContractIdBoundSql("transfer_contract.contract_id")+` AND
-                    COALESCE(transfer_contract.expiration_time, transfer_contract.create_time + interval '60 minutes') > statement_timestamp() AT TIME ZONE 'UTC' AND
-                    transfer_contract.source_id = $1 AND
-                    transfer_contract.destination_id = $2 AND
-                    transfer_contract.transfer_byte_count <= $3 AND
-                    contract_close.contract_id IS NULL
-
-                ORDER BY transfer_contract.create_time ASC
-            `),
+			unexpiredContractDaysAt(server.NowUtc()).render(statement),
 			sourceId,
 			destinationId,
 			contractTransferByteCount,

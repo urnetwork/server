@@ -76,7 +76,7 @@ func stWholeWindowPlan(t testing.TB, ctx context.Context, whole bool, start, end
 			server.RaisePgResult(tx.Exec(ctx, setting))
 		}
 		if whole {
-			server.Raise(stEpochProviderUsageWholeWindowPlanInTx(ctx, tx))
+			server.Raise(stEpochUsageLegacyStatements.planWholeWindowInTx(ctx, tx))
 		}
 		server.Raise(tx.QueryRow(ctx, `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) `+stEpochProviderUsageSql, start, end).Scan(&raw))
 	})

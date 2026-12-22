@@ -10,6 +10,12 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// A page of the scan: the unresolved contracts after $1 in contract id order,
+// created by $2.
+const synchronousContractClosurePageSql = `SELECT contract_id,expiration_time FROM transfer_contract
+					WHERE outcome IS NULL AND contract_id>$1 AND create_time<=$2
+					ORDER BY contract_id LIMIT $3`
+
 // At fixes the scan boundary and eligibility clock. Missing historical
 // deadlines use this explicit operator retirement time, never a fabricated age.
 type ContractClosureScanOptions struct {
@@ -52,10 +58,9 @@ func CloseOpenContractsSynchronously(ctx context.Context, options ContractClosur
 			if options.Limit > 0 {
 				count = min(count, options.Limit-result.Visited)
 			}
+			statement := synchronousContractClosurePageStatement(ctx)
 			server.MaintenanceDb(ctx, func(conn server.PgConn) {
-				rows, err := conn.Query(ctx, `SELECT contract_id,expiration_time FROM transfer_contract
-					WHERE outcome IS NULL AND contract_id>$1 AND create_time<=$2
-					ORDER BY contract_id LIMIT $3`, after, options.At, count)
+				rows, err := conn.Query(ctx, statement, after, options.At, count)
 				server.WithPgResult(rows, err, func() {
 					for rows.Next() {
 						var value candidate

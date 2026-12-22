@@ -103,16 +103,6 @@ var stEpochProviderUsageWholeWindowSettings = []string{
 	`SET LOCAL plan_cache_mode = force_custom_plan`,
 }
 
-// Plans the rest of tx's statements as whole-window reads.
-func stEpochProviderUsageWholeWindowPlanInTx(ctx context.Context, tx server.PgTx) error {
-	for _, setting := range stEpochProviderUsageWholeWindowSettings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // One usage statement row. The amended statement (st_extender_pool.go) also
 // reads a live contract's usage origin network and payer, which the extender
 // amendment classifies its shares by; the other statements leave them unset.
@@ -404,6 +394,9 @@ func getStEpochProviderUsageWithCensus(ctx context.Context, epoch uint64, startT
 		}
 		return nil
 	}
+	// The close-time indexes or the side tables, decided before the read
+	// acquires its connection (contract_hot_close_readers_epoch.go).
+	statements := stEpochUsageStatementsFor(ctx, queryStart)
 	// originals: the census statement, with its report and window columns
 	read := func(conn server.PgCanQuery, query string, originals bool) {
 		rows, err := conn.Query(ctx, query, queryStart, queryEnd)
@@ -452,7 +445,7 @@ func getStEpochProviderUsageWithCensus(ctx context.Context, epoch uint64, startT
 	readWhole := func(tx server.PgTx) {
 		queryCtx, cancelQuery := context.WithCancel(ctx)
 		defer cancelQuery()
-		rows, err := tx.Query(queryCtx, stEpochProviderUsageSql, queryStart, queryEnd)
+		rows, err := tx.Query(queryCtx, statements.wholeUsage, queryStart, queryEnd)
 		if err != nil {
 			returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 			return
@@ -500,15 +493,15 @@ func getStEpochProviderUsageWithCensus(ctx context.Context, epoch uint64, startT
 				}
 			}
 			var bounded int
-			if err := tx.QueryRow(ctx, stEpochProviderUsageBoundSql, queryStart, queryEnd, payoutartifact.MaxClosedWorkRecords+1).Scan(&bounded); err != nil {
+			if err := tx.QueryRow(ctx, statements.bound, queryStart, queryEnd, payoutartifact.MaxClosedWorkRecords+1).Scan(&bounded); err != nil {
 				returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 				return
 			}
 			if bounded <= payoutartifact.MaxClosedWorkRecords {
 				if census != nil {
-					read(tx, stEpochProviderOriginalUsageSql, true)
+					read(tx, statements.originalUsage, true)
 				} else {
-					read(tx, stEpochProviderUsageSql, false)
+					read(tx, statements.usage, false)
 				}
 				return
 			}
@@ -516,7 +509,7 @@ func getStEpochProviderUsageWithCensus(ctx context.Context, epoch uint64, startT
 			// row that overflows it discards every record before it), so the
 			// census statement's report and window columns would all be
 			// discarded. The usage statement alone returns the same rows.
-			if err := stEpochProviderUsageWholeWindowPlanInTx(ctx, tx); err != nil {
+			if err := statements.planWholeWindowInTx(ctx, tx); err != nil {
 				returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 				return
 			}

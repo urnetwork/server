@@ -634,6 +634,7 @@ type proberShardWindowBatch struct {
 func (self *proberShardWindowRun) removeWindowBatch(ctx context.Context, pass *proberShardWindowPass) (batch *proberShardWindowBatch, returnErr error) {
 	start := time.Now()
 	deleted := map[string]int64{}
+	hasUnresolvedStatement := proberShardContractStatementsFor(ctx).hasUnresolved
 	returnErr = proberShardRetentionRecover(func() {
 		server.MaintenanceTx(ctx, func(tx server.PgTx) {
 			// a retried transaction starts over
@@ -666,7 +667,7 @@ func (self *proberShardWindowRun) removeWindowBatch(ctx context.Context, pass *p
 			settled := false
 			if proberShardWindowAction(state, deadline, true, self.now, self.settings) == proberShardWindowActionRemove {
 				var unsettled bool
-				server.Raise(tx.QueryRow(ctx, proberShardHasUnresolvedContractsSql, networkId).Scan(&unsettled))
+				server.Raise(tx.QueryRow(ctx, hasUnresolvedStatement, networkId).Scan(&unsettled))
 				if !unsettled {
 					server.Raise(tx.QueryRow(ctx, proberShardHasUnsettledEscrowSql, networkId).Scan(&unsettled))
 				}
@@ -727,6 +728,7 @@ func (self *proberShardWindowRun) dryRun(ctx context.Context) error {
 		return self.fail(ctx, err)
 	}
 	self.report.Stop = proberShardRetentionStopDryRun
+	hasUnresolvedStatement := proberShardContractStatementsFor(ctx).hasUnresolved
 	for _, pass := range passes {
 		settled := false
 		var eligible int64
@@ -738,7 +740,7 @@ func (self *proberShardWindowRun) dryRun(ctx context.Context) error {
 					return
 				}
 				var unsettled bool
-				server.Raise(conn.QueryRow(ctx, proberShardHasUnresolvedContractsSql, pass.networkId).Scan(&unsettled))
+				server.Raise(conn.QueryRow(ctx, hasUnresolvedStatement, pass.networkId).Scan(&unsettled))
 				if !unsettled {
 					server.Raise(conn.QueryRow(ctx, proberShardHasUnsettledEscrowSql, pass.networkId).Scan(&unsettled))
 				}

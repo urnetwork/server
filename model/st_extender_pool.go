@@ -340,9 +340,12 @@ func readStEpochAmendedUsageWindow(
 			return 0, err
 		}
 	}
-	query, scan := stEpochAmendedUsageSql, scanStEpochAmendedUsageRow
+	// The close-time indexes or the side tables, decided before the read
+	// acquires its connection (contract_hot_close_readers_epoch.go).
+	statements := stEpochUsageStatementsFor(ctx, windowStart)
+	query, wholeQuery, scan := statements.amendedUsage, statements.wholeAmendedUsage, scanStEpochAmendedUsageRow
 	if reader.plain {
-		query, scan = stEpochProviderUsageSql, scanStEpochPlainUsageRow
+		query, wholeQuery, scan = statements.usage, statements.wholeUsage, scanStEpochPlainUsageRow
 	}
 	usageRows := 0
 	var returnErr error
@@ -391,7 +394,7 @@ func readStEpochAmendedUsageWindow(
 	readWhole := func(tx server.PgTx) {
 		queryCtx, cancelQuery := context.WithCancel(ctx)
 		defer cancelQuery()
-		rows, err := tx.Query(queryCtx, query, windowStart, windowEnd)
+		rows, err := tx.Query(queryCtx, wholeQuery, windowStart, windowEnd)
 		if err != nil {
 			returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 			return
@@ -418,7 +421,7 @@ func readStEpochAmendedUsageWindow(
 		// read only, so a rollback ends it
 		defer tx.Rollback(context.WithoutCancel(ctx))
 		var bounded int
-		if err := tx.QueryRow(ctx, stEpochProviderUsageBoundSql, windowStart, windowEnd, payoutartifact.MaxClosedWorkRecords+1).Scan(&bounded); err != nil {
+		if err := tx.QueryRow(ctx, statements.bound, windowStart, windowEnd, payoutartifact.MaxClosedWorkRecords+1).Scan(&bounded); err != nil {
 			returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 			return
 		}
@@ -426,7 +429,7 @@ func readStEpochAmendedUsageWindow(
 			read(tx)
 			return
 		}
-		if err := stEpochProviderUsageWholeWindowPlanInTx(ctx, tx); err != nil {
+		if err := statements.planWholeWindowInTx(ctx, tx); err != nil {
 			returnErr = fmt.Errorf("read epoch provider usage: %w", err)
 			return
 		}

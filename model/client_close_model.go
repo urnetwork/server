@@ -357,10 +357,11 @@ var removedClientOpenContractsSql = `
 // `clientRemovedOpenContractLimit` contracts in each direction.
 func RequestRemovedClientContractCloses(ctx context.Context, clientId server.Id) {
 	peerContractIds := map[server.Id][]server.Id{}
+	statement := removedClientOpenContractsStatement(ctx)
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
-			unexpiredContractDaysAt(server.NowUtc()).render(removedClientOpenContractsSql),
+			unexpiredContractDaysAt(server.NowUtc()).render(statement),
 			clientId,
 			clientRemovedOpenContractLimit,
 		)

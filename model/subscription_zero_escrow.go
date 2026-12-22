@@ -296,9 +296,9 @@ func CreateZeroEscrowCompanionContract(
 	// the stream state the insert binds is read before the transaction
 	// (contract_stream_binding.go)
 	resolveContractStreamBinding(ctx)
-	// the closed origin arms' statements, decided before the transaction
-	// (contract_origin_linger.go)
-	lingerReads := contractOriginLingerReads.ready(ctx)
+	// the origin reads' statements, decided before the transaction
+	// (contract_hot_close_readers_origin.go)
+	originStatements := companionOriginStatementsFor(ctx)
 	leaveTransaction := server.EnterContractCreationStage(ctx, server.ContractStageTransaction)
 	defer leaveTransaction()
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -313,7 +313,7 @@ func CreateZeroEscrowCompanionContract(
 			destinationNetworkId,
 			destinationId,
 			originContractTimeout,
-			lingerReads,
+			originStatements,
 		)
 		if companionContractId == nil {
 			originOutcome = server.ContractCompanionOriginMissing
@@ -449,8 +449,8 @@ func createZeroEscrowContractInTx(
 // createCompanionTransferEscrow). Both are nil when there is neither. The
 // inherited payer is set only for a chained reply carrier that inherits its
 // anchor's payer, its own source.
-// lingerReads selects the closed arms' statements: the side table once it is
-// complete, the previous statements before (contract_origin_linger.go).
+// originStatements holds the statements the caller chose before the transaction
+// (companionOriginStatementsFor).
 func zeroEscrowCompanionOriginInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -459,19 +459,15 @@ func zeroEscrowCompanionOriginInTx(
 	destinationNetworkId server.Id,
 	destinationId server.Id,
 	originContractTimeout time.Duration,
-	lingerReads bool,
+	originStatements *companionOriginStatements,
 ) (originContractId *server.Id, inheritedPayerNetworkId *server.Id) {
 	lingerCloseTime := server.NowUtc().Add(-originContractTimeout)
-	plainOriginSql, chainedOriginSql := zeroEscrowPlainOriginSql, zeroEscrowChainedOriginSql
-	if !lingerReads {
-		plainOriginSql, chainedOriginSql = legacyZeroEscrowPlainOriginSql, legacyZeroEscrowChainedOriginSql
-	}
 	days := unexpiredContractDaysAt(server.NowUtc())
 	func() {
 		leaveRead := server.BeginContractCompanionOriginRead(ctx, server.ContractCompanionPlainOrigin)
 		defer leaveRead()
 		// the origin direction is reversed
-		result, err := tx.Query(ctx, days.render(plainOriginSql), destinationId, sourceId, lingerCloseTime)
+		result, err := tx.Query(ctx, days.render(originStatements.zeroEscrowPlainOrigin), destinationId, sourceId, lingerCloseTime)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(&originContractId))
@@ -486,7 +482,7 @@ func zeroEscrowCompanionOriginInTx(
 		defer leaveRead()
 		result, err := tx.Query(
 			ctx,
-			days.render(chainedOriginSql),
+			days.render(originStatements.zeroEscrowChainedOrigin),
 			destinationId,
 			sourceId,
 			lingerCloseTime,

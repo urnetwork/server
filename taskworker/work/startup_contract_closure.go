@@ -105,9 +105,9 @@ func ScheduleOpenContractClosures(args *ScheduleOpenContractClosuresArgs, client
 		contracts := make([]ScheduledContractClose, 0, pageSize)
 		pageCount := 0
 		var pageLastContractId server.Id
+		statement := model.UnresolvedContractExpirationPageStatement(clientSession.Ctx)
 		server.MaintenanceDb(clientSession.Ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(clientSession.Ctx, `SELECT contract_id,expiration_time FROM transfer_contract
-				WHERE outcome IS NULL AND contract_id>$2 ORDER BY contract_id LIMIT $1`, pageSize, lastContractId)
+			rows, err := conn.Query(clientSession.Ctx, statement, pageSize, lastContractId)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
 					var contractId server.Id
