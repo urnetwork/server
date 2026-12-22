@@ -519,20 +519,33 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 		t.Fatalf("%d writes waited and %d reached Google", len(turn.parked), len(sam.google()))
 	}
 
-	// Sam moves the fitting before answering, so the change the agent read for
-	// is stale. The stand-up's stands.
+	// Sam moves the fitting before answering, so what the card asks is not what
+	// the write would do now. It goes back to Sam with the fitting as it stands,
+	// and nothing is written on the first answer (DESIGN-COMPUTE §34.6).
 	if err := put(fitting, "Fitting", days.at(1, 13, 0), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call shift"}, Text: []string{"The stand-up moved, the fitting had changed."}})
-	world.decideEvents(ctx, agent, turn.parked[0], []int64{0, 1}, func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
-		cards, _ := sam.card(item, asked)
-		if item.Calendar.Label != userTool3Work || item.Calendar.Name != "Work" || len(cards) != 2 || cards[0].Occurrence != days.text(7, 9, 30) ||
-			cards[1].Occurrence != "" || cards[1].Before == nil || cards[1].Before.Start != days.text(1, 11, 0) {
-			t.Fatalf("the phone showed the work calendar's changes as %s", userTool3CardsNamed(cards))
+	shifted := func(fittingStart string) func(*sdk.SidecarApprovalItem, *userToolAsked) {
+		return func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
+			cards, _ := sam.card(item, asked)
+			if item.Calendar.Label != userTool3Work || item.Calendar.Name != "Work" || len(cards) != 2 || cards[0].Occurrence != days.text(7, 9, 30) ||
+				cards[0].Before == nil || cards[0].Before.Start != days.text(7, 9, 30) || cards[1].Occurrence != "" ||
+				cards[1].Before == nil || cards[1].Before.Start != fittingStart {
+				t.Fatalf("the phone showed the work calendar's changes as %s", userTool3CardsNamed(cards))
+			}
 		}
-	})
-	sam.requireStates(sam.told(), "updated", "failed:conflict")
+	}
+	shift := turn.parked[0]
+	desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call shift"}, Text: []string{"The fitting has moved since, so I asked again."}})
+	changed := world.decideEventsTo(ctx, agent, shift, []int64{0, 1}, sidecar.HarnessParkedChanged, shifted(days.text(1, 11, 0))).ended[0]
+	if changed.ChangedFrom == nil || *changed.ChangedFrom != shift.ApprovalId || changed.ApprovalId == shift.ApprovalId || changed.Row != "K-58" ||
+		!strings.Contains(desk.lastRead(), "changed what it would do since the person saw it") || len(sam.google()) != 0 {
+		t.Fatalf("a change to an event that had moved came back as %+v after %d writes, and the agent read %q", changed, len(sam.google()), desk.lastRead())
+	}
+	// Sam keeps the fitting where it is now. The stand-up's change stands.
+	desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call shift"}, Text: []string{"The stand-up moved, and the fitting stays."}})
+	world.decideEvents(ctx, agent, changed, []int64{0}, shifted(days.text(1, 13, 0)))
+	sam.requireStates(sam.told(), "updated", "declined:declined")
 	if writes := sam.google(); len(writes) != 1 || writes[0].Method != http.MethodPatch || writes[0].SendUpdates == "all" {
 		t.Fatalf("Google took the writes %s for one stand-up", userTool3WritesNamed(writes))
 	}
