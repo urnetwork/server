@@ -73,6 +73,8 @@ type userImportRoomWorldSettings struct {
 	Measured *userTeeEnclaves
 	// Lets the person's own devices run commands in the rooms over SSH.
 	Commands bool
+	// The egress of a room the person launches for their own agents, empty for the launch's default.
+	Egress string
 	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
 	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
 	// Adjusts the broker's enclave settings before it starts.
@@ -576,8 +578,10 @@ func (self *userImportRoomWorld) readsNotice(t testing.TB, id string) {
 // Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.
 func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB, name string) *userImportRoom {
 	t.Helper()
+	spec := self.sponsor.newSpec(name)
+	spec.Egress = self.settings.Egress
 	var target sidecar.EnclaveLifecycleTarget
-	self.makeOwn(func() { target = self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name)) })
+	self.makeOwn(func() { target = self.sponsor.mustLaunch(ctx, spec) })
 	return self.ownRoom(ctx, t, name, target)
 }
 
