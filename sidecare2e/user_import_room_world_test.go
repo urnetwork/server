@@ -47,6 +47,10 @@ type userImportRoomWorldSettings struct {
 	// The fixture packs on the git host.
 	Packs   []string
 	Timeout time.Duration
+	// What the enclave provider asks for an hour of a room, and the grid its time is charged on; zero for the shared
+	// fixture's price and a release's grid.
+	ProviderHourNanoUsd int64
+	ChargeInterval      time.Duration
 	// How long a request of the desk's waits for its decision; zero for a release's.
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
@@ -73,6 +77,8 @@ type userImportRoomWorld struct {
 	rooms     map[*enclaveRoom]*userImportRoom
 	// What the phone answers a Get's approval, approve where empty.
 	getVerdict string
+	// Whether the rooms made now are the person's own agents' enclaves and no import's.
+	own bool
 	// The name the Get under way was given, and each import's by its enclave.
 	importing string
 	names     map[sidecar.Id]string
@@ -156,6 +162,11 @@ func refuseUserImportRoomDial(context.Context, sidecar.Id, sidecar.Id) (net.Conn
 // The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
 func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB, world *computeLedgerWorld, _ *userPublicNet) {
 	t.Helper()
+	if interval := self.settings.ChargeInterval; 0 < interval {
+		// the meter looks back over half an hour of slots, all in one pass
+		world.settings.EnclaveInterval, world.settings.OpReleaseAfter = interval, 30*time.Minute
+		world.settings.RecoverBatchRowCount = int(world.settings.OpReleaseAfter/interval) + 1
+	}
 	if err := world.Start(worldBlockComputeLedger); err != nil {
 		t.Fatalf("start compute: %v", err)
 	}
@@ -167,6 +178,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	broker.ReviewInterval = time.Second
 	self.enclaves = attachComputeEnclaveWorld(t, world, origin, broker)
 	self.enclaves.extension = self.roomExtension(world)
+	if price := self.settings.ProviderHourNanoUsd; 0 < price {
+		self.enclaves.cathedral.Templates[0].HourNanoUsd = price
+	}
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
@@ -179,6 +193,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 		},
 		settings: func(settings *computeservice.ComputeEngineSettings) {
 			settings.Providers.ProviderEnvironments[computeservice.ComputeProviderIdCathedral] = []string{"direct-fixture"}
+			if 0 < self.settings.ChargeInterval {
+				settings.Broker.Ledger = world.settings
+			}
 		},
 		deps: self.installEnclaveRoutes,
 	})
@@ -368,6 +385,36 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 	return self.roomNamed(t, self.installed(t, name).Reference.Enclave)
 }
 
+// Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.
+func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB, name string) *userImportRoom {
+	t.Helper()
+	set := func(own bool) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.own = own
+	}
+	set(true)
+	defer set(false)
+	target := self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name))
+	room := self.roomAt(target)
+	if room == nil {
+		t.Fatalf("%s has no room", name)
+	}
+	if err := room.await(ctx); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	room.stateLock.Lock()
+	defer room.stateLock.Unlock()
+	room.target = target
+	return room
+}
+
+func (self *userImportRoomWorld) ownRooms() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.own
+}
+
 func (self *userImportRoomWorld) roomOf(room *enclaveRoom) *userImportRoom {
 	self = self.root()
 	self.stateLock.Lock()
@@ -377,6 +424,12 @@ func (self *userImportRoomWorld) roomOf(room *enclaveRoom) *userImportRoom {
 
 // The room target names, or nil.
 func (self *userImportRoomWorld) roomAt(target sidecar.EnclaveLifecycleTarget) *userImportRoom {
+	// a stopped room's guest has no identity left to find it by
+	for _, made := range self.everyRoom() {
+		if made.holds(func() bool { return made.target == target }) {
+			return made
+		}
+	}
 	room := self.enclaves.rooms.of(target.SidecarId)
 	if room == nil {
 		return nil
