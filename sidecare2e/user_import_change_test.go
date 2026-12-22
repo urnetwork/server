@@ -75,7 +75,8 @@ func (self *userImportRoomWorld) runningHold(ctx context.Context) (int64, error)
 			return 0, err
 		}
 		if record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
-			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval) / int64(time.Hour)
+			// in seconds, which every interval is whole ones of: a price times nanoseconds passes an int64
+			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval/time.Second) / int64(time.Hour/time.Second)
 		}
 	}
 	return held, nil
