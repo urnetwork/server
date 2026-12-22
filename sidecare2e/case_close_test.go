@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -627,27 +628,88 @@ func caseFileVersions(ctx context.Context, repo *sidecar.EvsRepo, signerNames ma
 	return keys, nil
 }
 
-// One path of one repo, for a case that writes to several.
-type caseRepoFile struct {
-	repo *sidecar.EvsRepo
-	path string
-}
-
-// caseFileVersions over files of several repos.
-func caseRepoFileVersions(ctx context.Context, signerNames map[sidecar.Id]string, files ...*caseRepoFile) ([]string, error) {
-	keys := []string{}
-	for _, file := range files {
-		versions, err := caseFileVersions(ctx, file.repo, signerNames, file.path)
-		if err != nil {
-			return nil, err
-		}
-		keys = append(keys, versions...)
-	}
-	return keys, nil
-}
-
 func caseFileVersion(path string, version uint64, signerName string) string {
 	return fmt.Sprintf("%s v%d by %s", path, version, signerName)
+}
+
+// One network of a case as the case's steps left it: what expect holds the world to.
+type caseNetwork struct {
+	network *sidecart3.T3Network
+	// of a device still admitted at the close
+	client *sidecar.ConfigClient
+	// every device the network admitted, a revoked one too
+	deviceNames map[sidecar.Id]string
+	files       []*caseRepoFile
+	// each signed statement of its log, as "<type> by <device>", with how many it holds
+	statementCounts map[string]int
+}
+
+// One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
+type caseRepoFile struct {
+	repo     *sidecar.EvsRepo
+	path     string
+	versions []*caseFileWrite
+}
+
+type caseFileWrite struct {
+	deviceName string
+	byteCount  int
+}
+
+// Holds the close to what the case did on each of its networks: each device admitted once, each write one version, the
+// bytes drawn at least those written, and the log's statements. A case with more to say adds its own beside these.
+func (self *caseClose) expect(networks ...*caseNetwork) {
+	effects := self.Effects()
+	t3Networks := []*sidecart3.T3Network{}
+	for _, each := range networks {
+		t3Networks = append(t3Networks, each.network)
+	}
+	ledger := self.transferLedger(t3Networks...)
+	for _, each := range networks {
+		name := each.network.Name
+		admissions, versions := "admission to "+name, "file version in "+name
+		for _, deviceName := range each.deviceNames {
+			effects.Did(admissions, deviceName)
+		}
+		effects.Read(admissions, func(ctx context.Context) ([]string, error) {
+			if err := each.client.CatchUp(ctx); err != nil {
+				return nil, err
+			}
+			keys := []string{}
+			for _, id := range each.client.State().SidecarIds() {
+				keys = append(keys, cmp.Or(each.deviceNames[id], id.String()))
+			}
+			return keys, nil
+		})
+		written := int64(0)
+		for _, file := range each.files {
+			for index, write := range file.versions {
+				effects.Did(versions, caseFileVersion(file.path, uint64(index+1), write.deviceName))
+				written += int64(write.byteCount)
+			}
+		}
+		if 0 < len(each.files) {
+			effects.Read(versions, func(ctx context.Context) ([]string, error) {
+				keys := []string{}
+				for _, file := range each.files {
+					fileKeys, err := caseFileVersions(ctx, file.repo, each.deviceNames, file.path)
+					if err != nil {
+						return nil, err
+					}
+					keys = append(keys, fileKeys...)
+				}
+				return keys, nil
+			})
+			ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+name, name, written)
+		}
+		record := self.authorityRecord(name, each.client, each.deviceNames)
+		for statement, count := range each.statementCounts {
+			kind, signer, _ := strings.Cut(statement, " ")
+			for range count {
+				record.Holds(kind, signer)
+			}
+		}
+	}
 }
 
 // Every sidecar the network has enrolled, once for each time its client was bound.

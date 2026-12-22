@@ -4,11 +4,9 @@ package sidecare2e
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
-	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -274,47 +272,29 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 		}
 
 		capture := world.T3().Net().Capture()
-		names := map[sidecar.Id]string{
-			owner.Identity().SidecarId: "first device", phoneIdentity.SidecarId: "phone", laptopIdentity.SidecarId: "laptop",
-		}
-		effects := closing.Effects()
-		for _, id := range slices.Collect(maps.Keys(names)) {
-			effects.Did("admission", names[id])
-		}
-		effects.Read("admission", func(ctx context.Context) ([]string, error) {
-			keys := []string{}
-			for _, id := range phoneConfig.State().SidecarIds() {
-				keys = append(keys, cmp.Or(names[id], id.String()))
-			}
-			return keys, nil
-		})
-		files := []*caseRepoFile{{repo: writeRepo, path: path}}
-		effects.Did("file version", caseFileVersion(path, 1, "laptop"))
 		closing.Plant(capture, "new note", string(body))
 		closing.Screens().Showed("phone", "new note", string(body))
-		record := closing.authorityRecord("Dana's network", phoneConfig, names)
-		record.Holds("sidecar_admit", "by first device")
-		record.Holds("sidecar_admit", "by phone")
-		record.Holds("repo_create", "by first device")
-		record.Holds("repo_admin", "by first device")
-		written := int64(len(body))
+		home := &caseNetwork{
+			network: network.T3Network, client: phoneConfig,
+			deviceNames: map[sidecar.Id]string{
+				owner.Identity().SidecarId: "desktop", phoneIdentity.SidecarId: "phone", laptopIdentity.SidecarId: "laptop",
+			},
+			files:           []*caseRepoFile{{repo: writeRepo, path: path, versions: []*caseFileWrite{{"laptop", len(body)}}}},
+			statementCounts: map[string]int{"sidecar_admit by desktop": 1, "sidecar_admit by phone": 1, "repo_create by desktop": 1, "repo_admin by desktop": 1},
+		}
 		if verifySignedJoin {
-			files = append(files, &caseRepoFile{repo: writer.Repo(repoId), path: savedPath})
-			effects.Did("file version", caseFileVersion(savedPath, 1, "first device"))
+			savedRepo := writer.Repo(repoId)
 			closing.Plant(capture, "saved note", string(savedBody))
 			closing.Screens().Reads("laptop", "saved note", func(ctx context.Context) (string, error) {
 				var content bytes.Buffer
-				_, err := writer.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: savedPath, Fresh: true}, &content)
+				_, err := savedRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: savedPath, Fresh: true}, &content)
 				return content.String(), err
 			})
-			record.Holds("repo_create", "by laptop")
-			record.Holds("repo_admin", "by first device")
-			written += int64(len(savedBody))
+			home.files = append(home.files, &caseRepoFile{repo: savedRepo, path: savedPath, versions: []*caseFileWrite{{"desktop", len(savedBody)}}})
+			home.statementCounts["repo_create by laptop"] = 1
+			home.statementCounts["repo_admin by desktop"] += 1
 		}
-		effects.Read("file version", func(ctx context.Context) ([]string, error) {
-			return caseRepoFileVersions(ctx, names, files...)
-		})
-		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, written)
+		closing.expect(home)
 		closing.finish(ctx, t)
 	})
 }
