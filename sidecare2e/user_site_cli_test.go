@@ -134,13 +134,72 @@ func site7Publications(t *testing.T) (projected *harnessbench.TagPublication, me
 	t.Helper()
 	runUserPickBench(t, "tags-2026-12", func(t testing.TB, ctx context.Context, bench *userPickBench) {
 		projected = bench.publication(t)
-		bench.count(t, ctx,
-			&userPickCount{task: sidecar.PickerFiles, combination: userPickBaseline, date: "2026-12-20", passes: 22, worker: userPickBenchSpent(1), takes: 4 * time.Minute},
-			&userPickCount{task: sidecar.PickerFiles, combination: site7Pair, date: "2026-12-20", passes: 18, worker: userPickBenchSpent(1),
-				mentor: sidecar.PickerClasses{Fresh: 2_000, Output: 290}, takes: 800 * time.Second})
+		for _, count := range []*site7Count{
+			{combination: userPickBaseline, passes: 22, worker: userPickBenchSpent(1), takes: 4 * time.Minute},
+			{combination: site7Pair, passes: 18, worker: userPickBenchSpent(1), mentor: sidecar.PickerClasses{Fresh: 2_000, Output: 290}, takes: 800 * time.Second},
+		} {
+			count.measure(ctx, t, bench)
+		}
 		measured = bench.publication(t)
 	})
 	return projected, measured
+}
+
+// What the bench finds of one combination on Files and data: what each member spends on a run, how long it takes and how
+// many of its runs pass.
+type site7Count struct {
+	combination    string
+	passes         int
+	worker, mentor sidecar.PickerClasses
+	takes          time.Duration
+}
+
+// Measures the cell from the evidence of its runs, which a stand-in gives, since this case is about what the bench
+// publishes of runs. A run's answer follows from its first call, its second is wasted, and a mentor reads what the worker
+// did before the last, for a tenth of the run's time.
+func (self *site7Count) measure(ctx context.Context, t testing.TB, bench *userPickBench) {
+	t.Helper()
+	worker, mentor, paired := strings.Cut(self.combination, userPickMentor)
+	setup := func(id string) sidecar.PickerSetup {
+		model := bench.model(id)
+		return sidecar.PickerSetup{Provider: model.Provider, Serving: model.Serving, Quantization: "fixture", Effort: "high", Strength: "strong"}
+	}
+	charge := func(id string, tokens sidecar.PickerClasses) int64 {
+		price := bench.model(id).Price.NanoUsd
+		return tokens.Fresh*price.Fresh + tokens.Read*price.Read + tokens.Output*price.Output
+	}
+	cell := sidecar.PickerMeasurement{Task: sidecar.PickerFiles, Combination: self.combination, Bench: bench.tags.Results.Bench, Date: "2026-12-20", Worker: setup(worker)}
+	advises, charged := time.Duration(0), charge(worker, self.worker)
+	if paired {
+		reviewer := setup(mentor)
+		cell.Mentor = &reviewer
+		advises = self.takes / 10
+		charged += charge(mentor, self.mentor)
+	}
+	works, useful := (self.takes - advises).Milliseconds(), userPickBenchUseful
+	calls := []harnessbench.RecordedCall{
+		{Id: "source", Usage: sidecar.PickerUsage{Tokens: useful, ActiveMs: works / 4}},
+		{Id: "waste", Usage: sidecar.PickerUsage{ActiveMs: works - 2*(works/4), Tokens: sidecar.PickerClasses{
+			Fresh: self.worker.Fresh - 2*useful.Fresh, Read: self.worker.Read - 2*useful.Read, Output: self.worker.Output - 2*useful.Output}}},
+	}
+	if paired {
+		calls = append(calls, harnessbench.RecordedCall{Id: "consult", Mentor: true, Consult: true,
+			Usage: sidecar.PickerUsage{Tokens: self.mentor, ActiveMs: advises.Milliseconds()}})
+	}
+	calls = append(calls, harnessbench.RecordedCall{Id: "answer", Depends: []string{"source"}, Usage: sidecar.PickerUsage{Tokens: useful, ActiveMs: works / 4}})
+	runs, misses := 0, userPickBenchRuns-self.passes
+	if err := bench.tags.Measure(ctx, cell, bench.fixtures, nil, func(context.Context, harnessbench.TagFixture, sidecar.PickerMeasurement, int64, int64) (harnessbench.TagTrial, error) {
+		trial := harnessbench.TagTrial{Id: harnessbench.RunId(sidecar.NewId()), Checker: harnessbench.CheckerPass, Record: harnessbench.RecordClean, ChargeNanoUsd: charged,
+			CallRecord: harnessbench.RecordedRun{Calls: slices.Clone(calls), Kept: []string{"answer"}, ElapsedMs: self.takes.Milliseconds()}}
+		// the misses fall evenly among the rounds
+		if (runs+1)*misses/userPickBenchRuns != runs*misses/userPickBenchRuns {
+			trial.Checker = harnessbench.CheckerFail
+		}
+		runs++
+		return trial, nil
+	}); err != nil {
+		t.Fatalf("measure %s: %v", self.combination, err)
+	}
 }
 
 // The rows of a published report, and the one of the pair on Files and data.
@@ -170,8 +229,11 @@ func writeSite7Ledger(t *testing.T, site string, ledger []byte, publication *har
 	} {
 		site1Write(t, file, data)
 	}
-	output := site1Command(t, t.Context(), "node", filepath.Join(site, "claims", "scripts", "cli-claim-evidence.mjs"), folder, "--ledger", name,
-		"--approval", "SITE-7's fixture", "--name", userPickGemma26b+"=Gemma 4 26B on a 48 GiB desktop", "--name", userPickLuna+"=GPT-6 Luna on a ChatGPT plan")
+	output, err := exec.CommandContext(t.Context(), "node", filepath.Join(site, "claims", "scripts", "cli-claim-evidence.mjs"), folder, "--ledger", name,
+		"--approval", "SITE-7's fixture", "--name", userPickGemma26b+"=Gemma 4 26B on a 48 GiB desktop", "--name", userPickLuna+"=GPT-6 Luna on a ChatGPT plan").CombinedOutput()
+	if err != nil {
+		t.Fatalf("write the claim ledger: %v\n%s", err, output)
+	}
 	t.Logf("%s", output)
 	return site1Read(t, name)
 }
