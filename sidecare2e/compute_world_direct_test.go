@@ -85,7 +85,7 @@ type directComputeWorld struct {
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
 	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
-	edits     []func(host *sidecarhost.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
+	edits     []func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
 	extension *directComputeExtension
 }
 

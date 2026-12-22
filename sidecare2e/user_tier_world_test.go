@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,9 +150,23 @@ type userTierDevice struct {
 	device *sidecart3.T3Device
 	core   *sidecar.Sidecar
 	caller *directComputeCaller
-	clock  *userRecoveryClock
+	clock  *userTierCalendar
 	app    *sdk.Sidecar
 	needed chan string
+}
+
+// A device's own calendar, which a case moves on by itself: Not now ends by it, and no certificate or token does.
+type userTierCalendar struct {
+	sidecar.RealClock
+	offset atomic.Int64
+}
+
+func (self *userTierCalendar) Now() time.Time {
+	return time.Now().Add(time.Duration(self.offset.Load()))
+}
+
+func (self *userTierCalendar) advanceTo(at time.Time) {
+	self.offset.Store(int64(time.Until(at)))
 }
 
 // Enrolls a person's devices on a network with no compute plan, each app open over its own daemon. The world's
@@ -159,11 +174,11 @@ type userTierDevice struct {
 func (self *userTierSheets) open(ctx context.Context, name string, deviceNames ...string) *userTierPerson {
 	t := self.t
 	t.Helper()
-	clocks := []*userRecoveryClock{}
+	clocks := []*userTierCalendar{}
 	network := self.addNetwork(ctx, name, len(deviceNames), func(name string, settings *sidecar.SidecarSettings) {
 		self.configureStripeBuyer(name, settings)
 		self.broker.configureDirectDevice(name, settings)
-		clock := &userRecoveryClock{}
+		clock := &userTierCalendar{}
 		settings.Clock = clock
 		clocks = append(clocks, clock)
 	})
