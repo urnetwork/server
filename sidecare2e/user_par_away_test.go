@@ -44,7 +44,7 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 			return app
 		}
 		variant := newUserVariantWorld(t, settings)
-		desk := &userParDesk{settings: deskSettings, stock: stock, random: stock.rand(), world: variant.World, space: variant.Space, model: model}
+		desk := &userParDesk{settings: deskSettings, stock: stock, random: stock.rand(), world: variant.World, space: variant.Space, model: model, stores: privacy.Capture}
 		ctx, cancel := variant.World.StepContext(t.Context(), desk.settings.CaseTimeout)
 		defer cancel()
 
@@ -89,6 +89,7 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 		}
 
 		runId := agent.Run().Id()
+		builder.checkMeter(t)
 		agent.finish(t)
 		userBot4PublishHistory(ctx, t, machine.core, machine.writer)
 		desk.reader = prepareUserBotFileRecord(ctx, t, phone.Core())
@@ -127,6 +128,7 @@ func (self *userParBuilder) testHolderAway(t testing.TB, nas *userVariantNative,
 	prompt := fmt.Sprintf("Read note %d to me.", round)
 	const waiting = "Your NAS is away. I'll read it to you when it is back."
 	answer := fmt.Sprintf("Note %d is what your phone wrote.", round)
+	self.desk.private(prompt, waiting, answer)
 	script := self.desk.script(t, self.prompted(prompt, userParEvsRead(id, self.repoId, path)),
 		self.after(id, &computetest.ScriptedTurn{Text: []string{waiting}}),
 		self.told("Job result\n", &computetest.ScriptedTurn{Text: []string{answer}}))

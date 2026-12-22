@@ -81,7 +81,7 @@ func TestE2eUserPar2(t *testing.T) {
 	})
 }
 
-// Dana's program gives a question 45 minutes, and then the recommended choice stands.
+// Dana's laptop gives a question 45 minutes, and then the recommended choice stands.
 func TestE2eUserPar2Timeout(t *testing.T) {
 	const model = "asking"
 	args := &userParDeskArgs{Who: "dana", Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
@@ -167,6 +167,7 @@ func TestE2eUserPar5(t *testing.T) {
 		if !agent.Run().Tainted() {
 			t.Fatal("the commands' output did not taint the run")
 		}
+		builder.checkMeter(t)
 		agent.finish(t)
 		builder.checkRecord(t, desk.build.record(ctx, t, runId, builder.model))
 	})

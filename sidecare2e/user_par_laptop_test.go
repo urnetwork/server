@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
@@ -337,12 +339,23 @@ func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.Sidecar
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
 	}
+	// what else runs on the test's host is no load of the person's machine
+	newUserParHost(name).install(settings)
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
 	}
 	if args.Device != nil {
 		args.Device(settings)
 	}
+}
+
+// A machine with room for all a case runs at once, so that its calls and jobs wait only for each other.
+func newUserParHost(name string) *dueHost {
+	const gib = int64(1) << 30
+	settings := defaultDueHostSettings(name)
+	settings.Physical, settings.Logical = 16, 32
+	settings.Memory, settings.Available = 256*gib, 224*gib
+	return newDueHost(settings)
 }
 
 // A device's record and its Harness on the case's model.
@@ -394,6 +407,18 @@ func (self *userParDesk) canary(text string) string {
 	mark := self.stores.CanaryText(text)
 	self.unreadable.Forbid(text, []byte(mark))
 	return text + " " + mark
+}
+
+// Has checkPrivate look for what the person and the agent say to each other, beside the files' own marks.
+func (self *userParDesk) private(texts ...string) {
+	for _, capture := range []*sidecartest.PrivacyCapture{self.stores, self.unreadable} {
+		if capture == nil {
+			continue
+		}
+		for _, text := range texts {
+			capture.Forbid(text, []byte(text))
+		}
+	}
 }
 
 // Nothing the person or the agent wrote left the laptop in the clear.
@@ -887,6 +912,8 @@ type userParRecord struct {
 	callCounts    map[string]int
 	answerCounts  map[string]int
 	receiptCounts map[string]int
+	// Each call's receipt.
+	receipts map[string]*protocol.ToolCallBody
 	// Each call's answer, and what came between turns, in order.
 	results map[string]string
 	told    []string
@@ -895,7 +922,8 @@ type userParRecord struct {
 // Reads view's messages, with the tool receipts of its calls.
 func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, view *sidecar.SessionRunView) *userParRecord {
 	t.Helper()
-	record := &userParRecord{callCounts: map[string]int{}, answerCounts: map[string]int{}, receiptCounts: map[string]int{}, results: map[string]string{}}
+	record := &userParRecord{callCounts: map[string]int{}, answerCounts: map[string]int{}, receiptCounts: map[string]int{},
+		receipts: map[string]*protocol.ToolCallBody{}, results: map[string]string{}}
 	for _, node := range view.Nodes {
 		if node.Body == nil || node.Body.GetType() != uint32(sidecar.SessionNodeMessage) {
 			continue
@@ -929,7 +957,12 @@ func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidec
 		}
 		for _, receipt := range receipts {
 			if receipt.State == sidecar.RecordEntryLive && bytes.Equal(receipt.Header.Header.GetActionId(), actionId[:]) {
+				body := &protocol.ToolCallBody{}
+				if err := proto.Unmarshal(receipt.Body, body); err != nil {
+					t.Fatalf("the receipt of %s does not read: %v", id, err)
+				}
 				record.receiptCounts[id]++
+				record.receipts[id] = body
 			}
 		}
 	}
