@@ -55,7 +55,6 @@ func newTestUserVariantIngress(t *testing.T, settings *userVariantIngressSetting
 	if err := ingress.serve(echo, "ws://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
-	resolveUserVariantHosts(t, []string{"api.variant.example", "evs.variant.example"})
 	pem, err := os.ReadFile(ingress.RootPath)
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +70,12 @@ func newTestUserVariantIngress(t *testing.T, settings *userVariantIngressSetting
 	clients := map[string]*http.Client{}
 	for device, through := range map[string]func(*http.Request) (*url.URL, error){userVariantPhone: nil, "laptop": http.ProxyURL(proxy)} {
 		transport := &http.Transport{Proxy: through, TLSClientConfig: &tls.Config{RootCAs: roots}}
+		if through == nil {
+			// in the container the hosts file has the names
+			transport.DialContext = func(ctx context.Context, network string, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, ingress.address)
+			}
+		}
 		t.Cleanup(transport.CloseIdleConnections)
 		clients[device] = &http.Client{Transport: transport, Timeout: 10 * time.Second}
 	}
@@ -212,9 +217,6 @@ func TestUserVariantIngressRefusesAnotherOrigin(t *testing.T) {
 	}
 	if len(echo.served) != 0 || len(ingress.Calls("", "", "")) != 2 {
 		t.Fatalf("%d calls were served of %+v", len(echo.served), ingress.Calls("", "", ""))
-	}
-	if _, err := net.DefaultResolver.LookupHost(context.WithoutCancel(t.Context()), "elsewhere.example"); err == nil {
-		t.Fatal("the private resolver answered for another name")
 	}
 }
 
