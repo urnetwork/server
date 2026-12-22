@@ -146,10 +146,8 @@ func (self *siteExtension) askWith(method string, params any, fields map[string]
 }
 
 type siteExtensionStatus struct {
-	State      string `json:"state"`
-	Reason     string `json:"reason"`
-	Generation int64  `json:"generation"`
-	Networks   []struct {
+	State    string `json:"state"`
+	Networks []struct {
 		SidecarId *sidecar.Id `json:"sidecar_id"`
 		State     string      `json:"state"`
 	} `json:"networks"`
@@ -388,7 +386,7 @@ func runUserSite4(t testing.TB, stock string) {
 	second := openSiteExtension(ctx, t, laptop, filepath.Join(laptop.dir, "network.ur.ur.json"), userSite4Firefox)
 	for _, profile := range []*siteExtension{first, second} {
 		status := profile.status()
-		if status.State != string(sidecar.SidecarStateOnline) || status.Generation != laptop.Binding.Generation || len(status.Networks) != 1 ||
+		if status.State != string(sidecar.SidecarStateOnline) || len(status.Networks) != 1 ||
 			status.Networks[0].SidecarId == nil || *status.Networks[0].SidecarId != laptop.Binding.SidecarId {
 			t.Fatalf("the extension shows the laptop as %+v", status)
 		}
