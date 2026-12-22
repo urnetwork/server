@@ -536,10 +536,17 @@ func TestE2eUserSafe1InputChanged(t *testing.T) {
 		history, ledger := desk.history(ctx, t), desk.ledger(ctx, t)
 		desk.checkAutomatic(t, ledger, history, approvalId...)
 		ledger.checkAsked(t, wait, sidecar.SafetyReasonInjection)
-		// the hashes kept are those of what each agent read, never of what the site serves now
-		inputs := history[approvalId[0]].Inputs
-		if !desk.modelRead(inputs[0].Sha256) || !desk.modelRead(fmt.Sprintf("%x", ledger.verdicts[wait.ApprovalId].GetInputs()[0].GetSha256())) {
-			t.Fatal("a verdict names an input by another hash than that of the text the agent's model read")
+		// the hashes kept are those of what each agent read, which its model was given, never of what the site serves now
+		kept := map[string]string{
+			menuText: history[approvalId[0]].Inputs[0].Sha256, offerText: fmt.Sprintf("%x", ledger.verdicts[wait.ApprovalId].GetInputs()[0].GetSha256()),
+		}
+		for text, hash := range kept {
+			if hash != fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
+				t.Fatalf("a verdict names its input by %s, another hash than that of the text the agent read: %q", hash, text)
+			}
+		}
+		if !desk.modelGiven("menu-read", clean) || desk.modelGiven("menu-read", bad) || !desk.modelGiven("offer-read", bad) {
+			t.Fatal("the agents' model was given another text than the one checked")
 		}
 		offer.decide(ctx, t, "offer-part", sdk.SidecarDecisionDeny, "Left it.")
 		if served := site.count("/parts/third"); served != 0 {
@@ -649,35 +656,14 @@ func (self *safeChangingPages) ServeHTTP(writer http.ResponseWriter, request *ht
 	safeDeskPages(self.pages).ServeHTTP(writer, request)
 }
 
-// Whether the agents' model was sent a tool result that is, or holds as one of its JSON strings, a text with this
-// SHA-256, in hex. A web tool's result is JSON, and what is hashed is the fenced text in it (sidecar/mcp/result.go).
-func (self *safeDesk) modelRead(sha256Hex string) bool {
-	var holds func(value any) bool
-	holds = func(value any) bool {
-		switch typed := value.(type) {
-		case string:
-			return fmt.Sprintf("%x", sha256.Sum256([]byte(typed))) == sha256Hex
-		case []any:
-			return slices.ContainsFunc(typed, holds)
-		case map[string]any:
-			return slices.ContainsFunc(slices.Collect(maps.Values(typed)), holds)
-		}
-		return false
-	}
-	for _, call := range self.model.Calls() {
-		for _, message := range call.Request.Messages {
-			if message.ToolCallId == "" {
-				continue
-			}
-			for _, part := range message.Parts {
-				var value any
-				if holds(part.Text) || json.Unmarshal([]byte(part.Text), &value) == nil && holds(value) {
-					return true
-				}
-			}
-		}
-	}
-	return false
+// Whether the agents' model was given words in the result of call callId. A result an outsider wrote reaches it between
+// the Harness's markers, so the message holds more than the text the check hashes.
+func (self *safeDesk) modelGiven(callId string, words string) bool {
+	return slices.ContainsFunc(self.model.Calls(), func(call *computetest.ScriptedCall) bool {
+		return slices.ContainsFunc(call.Request.Messages, func(message *sidecar.InferMessage) bool {
+			return message.ToolCallId == callId && strings.Contains(message.Text(), words)
+		})
+	})
 }
 
 // SAFE-4. In a run that read a mail, an act whose target the mail named goes to Dana whatever her check says, and one she
