@@ -277,7 +277,9 @@ func worldSmokeMailOutbound(t testing.TB, world *World, settings *worldSmokeSett
 	result, err := world.AwaitMailSendResult(ctx, sender, ownerMail, sent.SendId, func(result *sidecar.SmtpSendResult) bool {
 		return len(result.Domains) == 1 && result.Domains[0].Outcome != sidecar.SmtpOutcomeQueued && result.Domains[0].Outcome != sidecar.SmtpOutcomeDeferred
 	}, mailSettings.Mail)
-	if err != nil {
+	// what a send that did not go says of itself: its outcomes, the events and lines its prover host kept, and the
+	// recipient's DNS as smtpedge's resolver validates it
+	describe := func() string {
 		outcomes := []string{}
 		if result != nil {
 			for _, outcome := range result.Domains {
@@ -288,10 +290,15 @@ func worldSmokeMailOutbound(t testing.TB, world *World, settings *worldSmokeSett
 		for _, event := range sender.Events() {
 			events = append(events, fmt.Sprintf("%s %s %s", event.Kind, event.State, event.Reason))
 		}
-		world.FailProgress(t, "the send through smtpedge", fmt.Errorf("%w; its outcomes %v; the sender's events %v", err, outcomes, events), nil)
+		_, recipientDomain, _ := strings.Cut(mailbox.Address, "@")
+		return fmt.Sprintf("its outcomes %v; the sender's events %v; the sender's lines:\n%s\nthe recipient's DNS:\n%s",
+			outcomes, events, strings.Join(sender.LogLines(world), "\n"), world.dnssec.DescribeMx(t.Context(), recipientDomain))
+	}
+	if err != nil {
+		world.FailProgress(t, "the send through smtpedge", fmt.Errorf("%w; %s", err, describe()), nil)
 	}
 	if outcome := result.Domains[0]; outcome.Outcome != sidecar.SmtpOutcomeSent {
-		t.Fatalf("smtpedge's send to %s ended %+v, not sent", mailbox.Network.Name, *outcome)
+		t.Fatalf("smtpedge's send to %s did not end sent: %s", mailbox.Network.Name, describe())
 	}
 	got, err := world.AwaitMailMessage(ctx, mailbox.Reader, mailbox.Mail, mailSettings.SendSubject, changes, mailSettings.Mail)
 	if err != nil {

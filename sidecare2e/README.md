@@ -115,21 +115,9 @@ Every device reaches the services through `Ingress`, at the origins of the host 
 
 ## Redis process restart
 
-Run this selector on its own on Linux. Set `redis_fixture` to the absolute physical path of a fresh fixture directory owned by the worker with mode 0700. Set `redis_owner` to the unique label value used when provisioning that fixture. Use 1–64 ASCII letters, digits, dashes, or underscores, starting with a letter or digit.
+`TestE2eComputeLedgerAfterRedisProcessRestart` needs the extra tag `sidecar_redis_restart_diagnostics` and a namespace with only loopback up. It starts a second `redis-server` on loopback port 56401 for the ledger, stops that process once PostgreSQL holds both outstanding states, sees a fresh connection refused, and starts another. The new process must have its own process and run ids and hold no key, and the coordinator Redis on 56379 must stay the same process throughout.
 
-The fixture supplies private PostgreSQL, MinIO, and coordinator Redis on loopback port 56379. Put the full IDs in `anchor.cid` and `redis.cid`. Name those containers `<redis_owner>-net` and `<redis_owner>-redis` and label both `urnetwork.sidecar-integration=<redis_owner>`. Use Docker's `none` network for the anchor and share its network namespace with the store containers. The supervisor checks the full IDs, label, names, namespace, Redis image and port configuration.
-
-On the host, start `sidecare2e/compute_redis_process_restart.sh "$redis_fixture" "$redis_owner"` with access to local Docker and namespace inspection. After `$redis_fixture/redis-restart/supervisor-ready` appears, run the following from the checkout inside the fixture's loopback-only namespace with the private `test-env.sh` environment. Run Go under the fixture owner's unprivileged identity with no access to the Docker socket.
-
-```sh
-export SIDECAR_LEDGER_REDIS_RESTART_DIR="$redis_fixture/redis-restart"
-export WARP_TEST_ENV_FAIL_FAST=1
-go test -mod=readonly -count=1 -p 1 -timeout 10m \
-  -tags sidecar_e2e,sidecar_pending,sidecar_localstack,sidecar_redis_restart_diagnostics \
-  -run '^TestE2eComputeLedgerAfterRedisProcessRestart$' ./sidecare2e
-```
-
-After Go exits, publish an atomic copy of `supervisor-ready` as `runner-finished` in the same directory, even if Go fails. Wait for the supervisor to exit before base fixture teardown. It owns the dedicated ledger Redis on port 56401, waits for the test to witness the outage, records both Redis process identities, and removes its container. A passing run requires both successful exits and the test's `verified` marker. The fixture uses fresh Redis sockets and synthetic inference outcomes at the ledger controller.
+The test takes `redis-server` from the PATH or the end-to-end image. Set `SIDECAR_LEDGER_REDIS_SERVER` to its command, words split at spaces, to use another. Without one the test reports `not run`. It uses fresh Redis sockets and synthetic inference outcomes at the ledger controller.
 
 ## STORE-5 private replay
 
