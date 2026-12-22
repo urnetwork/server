@@ -27,6 +27,7 @@ const (
 // device's words run on the desktop, in the one session, and both devices show both turns in the same order. The joined
 // phone prompts and nothing more, and its view ends with the desktop's hold.
 func TestE2eUserBot4Shared(t *testing.T) {
+	reportUserCase(t, "BOT-4", "hosted")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBot4Model(t, false,

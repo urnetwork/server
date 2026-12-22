@@ -10,12 +10,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
@@ -27,18 +32,20 @@ import (
 )
 
 // Community holds one record and one published name. Sam's second of each is refused with the number he has and what
-// lifts it, Pro bought in the App Store lets both through, and its third is refused in turn. Once Apple refunds him the
-// newer record and name stand for 14 days, are then withheld, and return when he subscribes again, with no case
-// against his network.
+// lifts it, Pro bought in the App Store lets both through, and its third is refused in turn. He cancels, and has Pro to
+// the end of the month he paid for. Then the newer record and name stand for 14 days, are withheld, and return when he
+// subscribes again, with no case against his network.
 func TestE2eUserPay6Names(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-6 names")
 	qualification := readTierQualification(t, "PAY-6", "default", 1)
+	closing := newTierClose(t, "PAY-6", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// Team's limits are what a full Pro plan is offered
 		defer worldInstallTeamLimits(DefaultWorldTeamSidecarLimits())()
-		names := newQuotaDowngradeNames(t, "sam-names", 2)
+		names := newQuotaDowngradeNames(t, "sam-names", 2, closing)
 		defer names.close()
 		ctx, world, networkId := names.ctx, names.world, names.network.NetworkId
+		closing.tierNote(ctx, t, names.network)
 		// api installs this at its start. Without it every network counts as in its first week, which holds one published
 		// name on any plan, a cap that no purchase lifts (§21.7); Sam's is a month old.
 		world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
@@ -90,12 +97,13 @@ func TestE2eUserPay6Names(t *testing.T) {
 
 		names.publish()
 		names.checkSuspension(func() time.Time {
-			store.refund(ctx, purchase)
+			store.cancel(ctx, purchase, func() { requireRecordRefused("third", 2) })
 			return requireUserHomeDowngradeExit(ctx, t, networkId, model.NetworkTierPro)
 		}, func() { store.subscribe(ctx) })
 		if model.NetworkHasOpenAbuseCase(ctx, networkId) {
 			t.Fatal("reaching his limits, or his plan's end, opened a case against Sam")
 		}
+		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
 }
@@ -112,12 +120,12 @@ func TestE2eUserPay6Sends(t *testing.T) {
 	qualification.finish(t)
 }
 
-// Asks for a public publish of host for lasting from Sam's laptop as `ur bridge public-tls` asks it, approves it on his
-// phone, the network's second device, and spends the approval, which files the grant. Answers why the grant did not
-// activate, nil once it has.
+// Asks for a public publish of host for lasting from Sam's laptop as `ur bridge public-tls` asks it, has him approve it
+// on his phone, the network's second device, and spends the approval, which files the grant. Answers why the grant did
+// not activate, nil once it has.
 func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwork, grants *sidecar.AclGrantFiler, host string, lasting time.Duration) error {
 	t.Helper()
-	running, phone := network.Owner().Sidecar(), network.Clients[1]
+	running := network.Owner().Sidecar()
 	now := time.Now()
 	stored, err := grants.Action(ctx, &protocol.CanonicalAction{
 		Kind: uint32(sidecar.SidecarActionPublish), Version: 1, Host: host, Port: 443,
@@ -142,40 +150,7 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	if _, err := authorize(nil); !errors.As(err, &pending) {
 		t.Fatalf("the publish of %s did not wait for Sam: %v", host, err)
 	}
-	ledger, err := running.ApprovalLedger()
-	if err != nil {
-		t.Fatal(err)
-	}
-	approval, err := ledger.State(pending.ApprovalId)
-	if err != nil || approval.Request == nil {
-		t.Fatalf("read the publish's request: %v", err)
-	}
-	request, err := sidecar.ParseStoredApprovalRequest(approval.Request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// what the phone's approval sheet signs once Sam confirms it
-	pin := phone.Follower().Client().Pin()
-	// the laptop judges the approval on its own copy of the log, and refuses one signed on a later copy (§16.6)
-	if _, err := network.Owner().Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
-		t.Fatalf("Sam's laptop did not follow the log to his phone's %d: %v", pin.GetVersion(), err)
-	}
-	requestSha256, payloadSha256 := request.Sha256(), request.Action.PayloadSha256()
-	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ApprovalDecision{
-		ApprovalId: bytes.Clone(request.Request.GetApprovalId()), RequestSha256: requestSha256[:], PayloadSha256: payloadSha256[:],
-		Decision: uint32(protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE), Uses: 1, NotAfterMillis: request.Request.GetNotAfterMillis(),
-		ApproverMemberId: phone.MemberId.Bytes(), Channel: uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE),
-		RequesterSidecarId: bytes.Clone(request.Request.GetRequesterSidecarId()),
-		AuthPin:            &bridge.AuthPin{Version: pin.GetVersion(), Chain: bytes.Clone(pin.GetChain())}, Version: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decision, err := phone.Sidecar().Sign(sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION, body, nil)
-	if err != nil {
-		t.Fatalf("sign Sam's approval on his phone: %v", err)
-	}
-	outcome, err := authorize(decision)
+	outcome, err := authorize(approveUserPay6Publish(ctx, t, network, pending.ApprovalId, host, protocol.AclAudience_ACL_AUDIENCE_PUBLIC, "public"))
 	switch {
 	case err != nil:
 		return err
@@ -189,6 +164,86 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 		t.Fatalf("Sam's laptop did not follow the grant of %s it filed: %v", host, err)
 	}
 	return nil
+}
+
+// Sam reads the laptop's request to publish host for audience, called word, in his phone's app and approves it there.
+// Answers what the phone signed, once the laptop holds the log it was signed on: the laptop judges the approval on its
+// own copy, and refuses one signed on a later copy (§16.6).
+func approveUserPay6Publish(ctx context.Context, t testing.TB, network *WorldNetwork, approvalId sidecar.Id, host string, audience protocol.AclAudience, word string) *bridge.Signed {
+	t.Helper()
+	laptop, phone := network.Owner(), network.Clients[1]
+	ledger, err := laptop.Sidecar().ApprovalLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := ledger.State(approvalId)
+	if err != nil || state.Request == nil {
+		t.Fatalf("read the publish's request: %v", err)
+	}
+	request, err := sidecar.ParseStoredApprovalRequest(state.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried := &userPay6ApprovalLog{waiting: &sidecar.RecordPendingApproval{
+		LogId: sidecar.NewId(), EntryId: sidecar.NewId(), Request: request, WriterSidecarId: laptop.Sidecar().Identity().SidecarId,
+	}}
+	defer phone.Sidecar().InstallApproverLog(carried)()
+	approvals := sdk.NewSidecarApprovalsForTest(t, phone.Sidecar())
+	card := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
+	if card.Kind != sdk.SidecarApprovalKindRequest || card.Action != "publish" || card.Refused != "" || card.Uses != 1 || card.Channel != "device" ||
+		!card.Decisions.Contains(sdk.SidecarDecisionApprove) || !strings.Contains(card.Text, "host: "+host+"\n") || !strings.Contains(card.Text, fmt.Sprintf("audience: %d (%s)", audience, word)) {
+		t.Fatalf("Sam's phone does not show the publish of %s for his answer: %+v", host, card)
+	}
+	s12SdkResult(ctx, t, "approve the publish on the phone", func(callback sdk.SidecarResultCallback) {
+		approvals.Decide(card.ApprovalId, sdk.SidecarDecisionApprove, callback)
+	})
+	decision := &bridge.Signed{}
+	if signed := carried.answer(); signed == nil || proto.Unmarshal(signed, decision) != nil {
+		t.Fatalf("Sam's phone filed no decision on the publish of %s", host)
+	}
+	version := phone.Follower().Client().Pin().GetVersion()
+	if _, err := laptop.Follower().Client().WaitFor(ctx, version); err != nil {
+		t.Fatalf("Sam's laptop did not follow the log to his phone's %d: %v", version, err)
+	}
+	return decision
+}
+
+// One request of the laptop's as Sam's phone reads it, and the decision his phone files. The store his devices share
+// carries both between them (§48.11). This world runs the hosted store alone, which takes no record from a Pro network
+// without a compute plan, so the test carries them. The embedded interface supplies ApproverLog's unexported log
+// listing, which a cancel alone calls.
+type userPay6ApprovalLog struct {
+	sidecar.ApproverLog
+	waiting *sidecar.RecordPendingApproval
+
+	stateLock sync.Mutex
+	decision  []byte
+}
+
+// The request, until it is decided.
+func (self *userPay6ApprovalLog) Pending(ctx context.Context) ([]*sidecar.RecordPendingApproval, error) {
+	if self.answer() != nil {
+		return []*sidecar.RecordPendingApproval{}, nil
+	}
+	return []*sidecar.RecordPendingApproval{self.waiting}, nil
+}
+
+// Keeps the one decision the phone signs.
+func (self *userPay6ApprovalLog) FileDecision(ctx context.Context, logId sidecar.Id, storedSigned []byte, runId *sidecar.Id) (*sidecar.RecordEntryRef, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.decision != nil || logId != self.waiting.LogId {
+		return nil, errors.New("the phone decided the publish twice, or another request")
+	}
+	self.decision = bytes.Clone(storedSigned)
+	return &sidecar.RecordEntryRef{LogId: logId, EntryId: sidecar.NewId()}, nil
+}
+
+// The decision's signed bytes, nil before there is one.
+func (self *userPay6ApprovalLog) answer() []byte {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.decision
 }
 
 // Sam's App Store account and the purchase routes his app reports it by.
@@ -244,12 +299,32 @@ func (self *userPay6AppStore) subscribe(ctx context.Context) *computetest.FakeAp
 	return purchase
 }
 
-// Apple refunds the purchase and tells the API, which ends the plan at once.
-func (self *userPay6AppStore) refund(ctx context.Context, purchase *computetest.FakeAppleTransaction) {
-	self.t.Helper()
-	if err := self.store.Refund(purchase.TransactionId); err != nil {
-		self.t.Fatal(err)
+// Sam turns renewal off in the App Store, which tells the API. He keeps Pro, as check reads it, to the last minute of
+// the month he paid for. He is on Community once the day's grace the server gives a store period is over too. The API
+// reads Pro on the wall clock, so its rows move and not the clock. Apple's EXPIRED notice is not posted: the API refuses
+// one signed ahead of its clock, and TIER-8 posts it on a clock of its own.
+func (self *userPay6AppStore) cancel(ctx context.Context, purchase *computetest.FakeAppleTransaction, check func()) {
+	t, networkId := self.t, self.network.NetworkId
+	t.Helper()
+	if err := self.store.TurnOffRenewal(purchase.OriginalTransactionId); err != nil {
+		t.Fatal(err)
 	}
-	postUserHomeDowngradeAppleEvent(ctx, self.t, self.world, self.store.Notifications().Last("REFUND"))
-	requireUserHomeDowngradeTier(ctx, self.t, self.network.NetworkId, model.NetworkTierFree)
+	postUserHomeDowngradeAppleEvent(ctx, t, self.world, self.store.Notifications().Last("DID_CHANGE_RENEWAL_STATUS/AUTO_RENEW_DISABLED"))
+	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierPro)
+	const left = time.Minute
+	for _, step := range []struct {
+		age  time.Duration
+		tier model.NetworkTier
+	}{
+		{age: purchase.ExpiresDate.Add(-left).Sub(server.NowUtc()), tier: model.NetworkTierPro},
+		{age: left + controller.SubscriptionGracePeriod + time.Hour, tier: model.NetworkTierFree},
+	} {
+		if err := worldAgeProRows(ctx, networkId, step.age); err != nil {
+			t.Fatal(err)
+		}
+		requireUserHomeDowngradeTier(ctx, t, networkId, step.tier)
+		if step.tier == model.NetworkTierPro {
+			check()
+		}
+	}
 }

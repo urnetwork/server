@@ -172,6 +172,9 @@ func (self *userOffComputer) AllowUr(t testing.TB) int {
 
 const userDocRule = "mcp__ur__evs_repos"
 
+// As much of the daemon's own log as a failure shows.
+const userDocLogTail = 4096
+
 // Holds that a doctor's run wrote nowhere but in the harnesses' files and the seals.
 func requireUserDocWrote(t testing.TB, on *userOffComputer, daemons map[int]bool, from int) {
 	t.Helper()
@@ -203,7 +206,8 @@ func (self *userOffComputer) AwaitToolsSeen(ctx context.Context, t testing.TB, h
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("%s: the record of the %s session: %v", self.Name, harness, err)
+		words, _ := self.ReadFile("/run/user/1000/units/ur@default.service.log")
+		t.Fatalf("%s: the record of the %s session: %v\nits daemon says\n%s", self.Name, harness, err, words[max(0, len(words)-userDocLogTail):])
 	}
 }
 
