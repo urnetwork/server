@@ -215,6 +215,9 @@ func dnsWriteDkimSelectorInTx(ctx context.Context, tx server.PgTx, selector *Dns
 	if errors.Is(err, dnsservice.ErrDnsWriteEmpty) {
 		return nil, nil
 	}
+	if err == nil && put {
+		mailDnsDeviceFixInTx(ctx, tx, selector.NetworkId, owner, dns.TypeTXT)
+	}
 	return result, err
 }
 

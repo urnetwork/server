@@ -110,6 +110,7 @@ func checkUserParQuestion(t testing.TB, agent *userParAgent, request *sidecar.Ha
 	if request.AgentId.String() != agent.id || request.RunId != agent.Run().Id() || !request.Attended || request.Tainted || len(request.Questions) != 1 {
 		t.Fatalf("the phone shows %+v", request)
 	}
+	agent.machine.desk.private(question.text)
 	shown, choices := request.Questions[0], []string{}
 	for _, option := range shown.Options {
 		choices = append(choices, option.Label)
@@ -174,6 +175,7 @@ func (self *userParNotes) testWorkingOn(t testing.TB) {
 	changelog := &userParQuestion{header: "Changelog", text: "Link the CHANGELOG?", choices: []string{"Link it", "Leave it out"}}
 	headings := &userParQuestion{header: "Headings", text: "Keep the old headings?", choices: []string{"Keep them", "Use the new ones"}}
 	const why = "the CHANGELOG is already linked"
+	self.desk.private(prompt, why)
 	stalls := []*computetest.ScriptedStall{}
 	for range 4 {
 		stall := computetest.NewScriptedStall(0)
@@ -292,6 +294,7 @@ func (self *userParNotes) testFortyMinutes(t testing.TB, headings *userParQuesti
 func (self *userParNotes) testBothDevices(t testing.TB) {
 	t.Helper()
 	const prompt = "Put the notes in one order."
+	self.desk.private(prompt)
 	order := &userParQuestion{header: "Order", text: "Newest first?", choices: []string{"Newest first", "Oldest first"}}
 	self.desk.script(t, self.prompted(prompt, order.call(t, "ask-order")),
 		self.after("ask-order", &computetest.ScriptedTurn{Text: []string{"I order them once you say."}}))
@@ -355,6 +358,7 @@ func (self *userParNotes) checkKept(t testing.TB) {
 func testUserParAskAndWait(ctx context.Context, t testing.TB, desk *userParDesk, phone *userParPhone, model string) {
 	t.Helper()
 	const prompt = "Tidy up the release notes, and ask first."
+	desk.private(prompt)
 	agent := desk.laptop.open(ctx, t, "dana-patient", model)
 	phone.follow(t)
 	release := &userParQuestion{header: "Release", text: "Which release comes first?", choices: []string{"2.4", "2.3", "2.2"}}
@@ -408,6 +412,7 @@ func awaitUserParQuestion(ctx context.Context, t testing.TB, phone *userParPhone
 func testUserParWeakAsks(ctx context.Context, t testing.TB, desk *userParDesk, phone *userParPhone, model string) {
 	t.Helper()
 	const prompt = "Tidy up the notes of one release."
+	desk.private(prompt)
 	agent := desk.laptop.open(ctx, t, "dana-small", model)
 	phone.follow(t)
 	release := &userParQuestion{header: "Release", text: "Which release is it?", choices: []string{"2.4", "2.3"}}
@@ -437,6 +442,7 @@ func testUserParWeakAsks(ctx context.Context, t testing.TB, desk *userParDesk, p
 func testUserParUnattended(ctx context.Context, t testing.TB, desk *userParDesk, model string) {
 	t.Helper()
 	const prompt = "Tidy up the notes overnight."
+	desk.private(prompt)
 	agent := desk.laptop.open(ctx, t, "dana-night", model)
 	// the app's listener is the person at the run, so it closes, and the laptop's own Harness keeps the events
 	agent.closeFeed()
@@ -473,10 +479,12 @@ func checkUserParDecided(t testing.TB, events []*sidecar.HarnessEvent, from int,
 	}
 }
 
-// A question past its program's timeout takes the recommended choice, in a message, and the run lists it.
+// A question past its timeout takes the recommended choice, in a message, and the run lists it. The timeout is the
+// laptop's own setting: no program holds one of its own (§29.4 names no such field).
 func testUserParQuestionTimeout(ctx context.Context, t testing.TB, desk *userParDesk, model string) {
 	t.Helper()
 	const prompt = "Tidy up the release notes by tonight."
+	desk.private(prompt)
 	agent := desk.laptop.open(ctx, t, "dana-notes", model)
 	release := &userParQuestion{header: "Release", text: "Which release?", choices: []string{"2.4", "2.3"}}
 	desk.script(t, agent.prompted(prompt, release.call(t, "ask")),
