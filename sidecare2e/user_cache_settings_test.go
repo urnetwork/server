@@ -28,7 +28,7 @@ import (
 const (
 	cache16Line = "Keeps a cached prompt at a provider up to an hour where that saves money. OpenAI may keep it up to 24 hours in GPU-local storage and Gemini up to 12 hours on SSD on their own; Off asks them for the shortest."
 	// The type of work the signed policy has a prior for: a person answers nine times in ten before the next expiry.
-	cache16Task = "code"
+	cache16Task = string(sidecar.PickerBuild)
 	// A renewal goes out this long after the request before it began, a tenth of the 5 minutes before it lapses.
 	cache16PingGap   = 270 * time.Second
 	cache16PingCount = 5
@@ -75,6 +75,10 @@ func (self *cache16World) extend(t testing.TB, clock *directFixtureClock) *direc
 	extension.device = func(settings *sidecar.SidecarSettings) {
 		device(settings)
 		settings.Harness.AskAndContinue = false
+		// An open run renews its session's lease every 30 seconds of the harness's clock, which the case moves by minutes
+		// at a time: the lease outlasts the case instead of lapsing in one move, as it would on a device left asleep.
+		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 24*time.Hour, 24*time.Hour
+		settings.Harness.SessionClaimRenewAfter = 12 * time.Hour
 	}
 	extension.catalog = func(model *protocol.InferCatalogModel) {
 		catalog(model)
@@ -202,7 +206,7 @@ func (self *cache16World) turnOff(ctx context.Context) {
 	}
 }
 
-// An agent whose tasks are code, open in the app.
+// An agent whose task is to build, open in the app.
 func (self *cache16World) openAgent(ctx context.Context, name string, model string) sidecar.HarnessAgent {
 	t := self.t
 	t.Helper()
@@ -224,6 +228,7 @@ func (self *cache16World) awaitSettled(ctx context.Context, agent sidecar.Harnes
 	case <-ctx.Done():
 		self.FailProgress(self.t, "wait for the app to show "+agent.Name()+" settled", ctx.Err(), nil)
 	}
+	self.screen.checkAnswered(self.t, len(self.screen.of(sidecar.HarnessEventAgentSettled)))
 	if err := agent.WaitForIdle(ctx); err != nil {
 		self.t.Fatal(err)
 	}

@@ -737,6 +737,57 @@ func TestFileClusterRequestWhoseDeadlinePassesInTheCappedWaitIsNotSent(t *testin
 	}
 }
 
+// With the cap at one and a HEAD holding the host's one connection, a create of an immutable key whose deadline
+// passes as it waits comes back as never sent and reads nothing back: the read would wait in the queue that kept the
+// create. The host hears of neither, stays unmarked, and the same create lands once a connection is free.
+func TestFileClusterImmutableCreateUnsentAtTheCapReadsNothingBack(t *testing.T) {
+	store := newFakeS3(1, "build-1")
+	host := newFileClusterHeldHostOver(t, store)
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	settings := fileClusterHeldSettings(1, clock)
+	clusters := newFileClustersOnHost(t, host.server.URL, settings, settings)
+	cluster := clusters.clusterIdClusters["meta-1"]
+	fileClusterTestPoolsChecked(cluster)
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := cluster.Head(t.Context(), "held/first")
+		first <- err
+	}()
+	<-host.arrived
+	key := "log/repo-1/ref-1/0.e"
+	late := make(chan error, 1)
+	go func() {
+		_, err := sidecar.PutImmutable(t.Context(), cluster, key, []byte("a page"), nil)
+		late <- err
+	}()
+	// the create's deadline, set as it starts to wait
+	if err := clock.AwaitTimers(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(settings.RequestTimeout)
+	err := <-late
+	var unknown *sidecar.BlobUnknownError
+	if !errors.Is(err, sidecar.ErrBlobUnsent) || !errors.As(err, &unknown) {
+		t.Fatalf("a create whose deadline passed in the wait: %v", err)
+	}
+	host.release <- struct{}{}
+	if err := <-first; err != nil {
+		t.Fatalf("the request that held the connection: %v", err)
+	}
+	if paths := host.requestPaths(); len(paths) != 1 {
+		t.Errorf("the host was sent %q, want the held request alone", paths)
+	}
+	if cluster.picker.hosts[0].failedAtNanos.Load() != 0 {
+		t.Error("a wait for a capped connection marked a healthy host failed")
+	}
+
+	fileClusterTestPoolsChecked(cluster)
+	if _, err := sidecar.PutImmutable(t.Context(), cluster, key, []byte("a page"), nil); err != nil {
+		t.Fatalf("the same create with a connection free: %v", err)
+	}
+}
+
 // A request whose deadline passes just as the slot it waits for frees, before its deadline's timer runs, gives the
 // slot back unsent: it fails with errFileClusterConnWait, takes no connection, and no host is marked. The slot frees
 // as a held PUT's body breaks, a failure of its client's that marks no host either.

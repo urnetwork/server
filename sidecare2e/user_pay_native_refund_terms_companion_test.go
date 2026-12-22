@@ -8,9 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,39 +26,16 @@ const nativePay2Facts = "sdk_redeem=1 cli_redeem_replay=1 terms_receipts=1 paid_
 // The native companion uses the stock daemon and terminal to confirm the
 // published terms and make the refund. It does not run the canonical PAY-2
 // selector, start a search provider, or book an enclave running interval.
-func TestPay2NativeRefundAndTermsCompanion(t *testing.T) {
-	binary := os.Getenv(nativePublicTlsBinaryEnv)
-	if binary == "" {
-		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's stock ur binary")
-	}
-	if !filepath.IsAbs(binary) {
-		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
-	}
-	requireLoopbackOnly(t, "the native payment fixture")
-	hosts, err := sidecar.SidecarHostListV1()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, host := range hosts.Hosts {
-		if !strings.HasSuffix(host.Host, ".example") {
-			t.Fatal("build the test and stock ur with the same synthetic .example host table")
-		}
-	}
-	clientSettings := sidecar.DefaultSidecarSettings()
-	if err := hosts.ApplyServiceUrls(clientSettings); err != nil {
-		t.Fatal(err)
-	}
-	api, err := url.Parse(clientSettings.ApiUrl)
-	if err != nil || !strings.HasPrefix(api.Host, "api.") || !strings.HasSuffix(api.Host, ".example") {
-		t.Fatal("the native payment fixture requires a synthetic API origin")
-	}
+func TestE2eUserPay2NativeRefundTerms(t *testing.T) {
+	run := readUserPayRun(t, "PAY-2", 1)
+	binary, clientSettings, domain := userPayNativeHosts(t, "the native payment fixture")
 
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, func(t testing.TB) *computeLedgerWorld {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		configureComputeLedgerWorld(settings, strings.TrimPrefix(api.Host, "api."))
+		configureComputeLedgerWorld(settings, domain)
 		settings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -70,7 +44,7 @@ func TestPay2NativeRefundAndTermsCompanion(t *testing.T) {
 		}
 		return world
 	}, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay2NativeRefundAndTerms(ctx, world, binary, clientSettings)
+		checkPay2NativeRefundAndTerms(ctx, world, run, binary, clientSettings)
 		complete = true
 	})
 	if !parent {
@@ -78,6 +52,7 @@ func TestPay2NativeRefundAndTermsCompanion(t *testing.T) {
 			t.Fatal("the private child did not complete the native journey")
 		}
 		fmt.Println(nativePay2Witness + nativePay2Facts)
+		run.qualify(t, nil, false)
 		return
 	}
 	count := 0
@@ -93,9 +68,10 @@ func TestPay2NativeRefundAndTermsCompanion(t *testing.T) {
 		t.Fatalf("the private child emitted %d native payment witnesses, want one", count)
 	}
 	t.Log(nativePay2Witness + nativePay2Facts)
+	run.qualify(t, child, true)
 }
 
-func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStripeFixture, binary string, clientSettings *sidecar.SidecarSettings) {
+func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, binary string, clientSettings *sidecar.SidecarSettings) {
 	t := world.t
 	t.Helper()
 	clause := computemodel.ComputeTermsClauseText{
@@ -155,9 +131,11 @@ func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStri
 
 	const promoValue = 5 * computeLedgerCredit
 	campaign := world.promo(ctx, promoValue)
+	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	if campaign == nil || len(campaign.Code) < 4 {
 		t.Fatal("the operator did not issue a private campaign")
 	}
+	checkUserPay2AgentRedeem(ctx, t, native, campaign.Code)
 	world.checkPromoCredit(ctx, reader, nil, 0)
 	promoAt := world.clock.Now()
 	expires := promoAt.Add(30 * 24 * time.Hour)
@@ -187,6 +165,7 @@ func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStri
 		t.Fatalf("the ledger started with unintended search consent: %t, %v", accepted, err)
 	}
 	const termsPrompt = "Accept this clause for the network, so its searches run under it? [y/N] "
+	checkUserPay2AgentTerms(ctx, t, native, clause.Text, termsPrompt)
 	pay2NativeNoTty(ctx, t, native, "terms", "accept")
 	if _, stderr, err := pay2NativeAnswer(ctx, t, native, clause.Text, termsPrompt, "no", "terms", "accept"); err == nil || !strings.Contains(stderr, "nothing was recorded") {
 		t.Fatalf("declining the displayed clause must refuse confirmation: %v", err)
@@ -274,6 +253,7 @@ func checkPay2NativeFunding(ctx context.Context, world *computeLedgerStripeFixtu
 	before = readPay2NativeWallet(ctx, t, reader, promoValue+remainder, promoValue, 0)
 	const refunds = "POST /v1/refunds"
 	pay2NativeNoTty(ctx, t, native, "refund", paid.LotId.String())
+	checkUserPay2AgentRefund(ctx, t, native, paid.LotId)
 	if _, stderr, err := pay2NativeRefund(ctx, t, native, paid.LotId, "no"); err == nil || !strings.Contains(stderr, "nothing was refunded") {
 		t.Fatalf("declining a native refund did not refuse confirmation: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -220,7 +221,42 @@ func TestDnsCustomHostDoesNotScanProgramPages(t *testing.T) {
 	})
 }
 
-// Community's current listener takes one unit even without a hosted log. The pending mapping takes the other,
+// A Community network serves a custom host on its one unit: the mapping takes it and pays for the listener on the host
+// it maps to, whichever came first. A second mapping, on that host or another, is past the unit.
+func TestDnsCustomHostServesOnCommunitysOneEndpoint(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		testDnsScopeSource(t, world.networkId)
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 1})()
+		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 1)
+		for _, liveNames := range [][]string{{}, {"tls/443/shop"}} {
+			SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return liveNames, nil })
+			defer SetTlsLiveNamesSource(nil)
+			first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
+			if _, err := world.add(ctx, first); err != nil {
+				t.Fatalf("the custom host beside %q: %v", liveNames, err)
+			}
+			facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
+			if err != nil || facts.TlsEndpoints != 0 || !slices.Equal(facts.CustomHostOwners, []string{"shop"}) {
+				t.Fatalf("listen facts with the custom host: %+v, %v", facts, err)
+			}
+			for _, owner := range []string{"shop.", "wiki."} {
+				_, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: owner + world.apex})
+				if e := testDnsApiError(t, err); e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Used != 1 {
+					t.Fatalf("a second custom host on %s past the unit: %+v", owner, e)
+				}
+			}
+			if _, err := RemoveDnsCustomHost(ctx, &DnsCustomHostRequest{Root: world.root, NetworkId: world.networkId, Remove: &sidecar.DnsCustomHostRemoveRequest{Host: first.Host}, ActorKind: AdminEventActorSystem}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// A live listener no custom host maps to takes one unit even without a hosted log. The pending mapping takes the other,
 // including at the listen gate. Replaying that mapping is safe during a listing outage, adding a new one is not.
 func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -236,7 +272,7 @@ func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 			if !available || networkId != world.networkId {
 				return nil, ErrTlsPublishedNamesUnavailable
 			}
-			return []string{"tls/443/shop", "tls/443/mta-sts"}, nil
+			return []string{"tls/443/shop", "tls/443/wiki", "tls/443/mta-sts"}, nil
 		})
 		defer SetTlsLiveNamesSource(nil)
 
@@ -246,7 +282,7 @@ func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
-		if err != nil || facts.TlsEndpoints != 1 {
+		if err != nil || facts.TlsEndpoints != 1 || !slices.Equal(facts.CustomHostOwners, []string{"shop"}) {
 			t.Fatalf("listen facts with one custom host: %+v, %v", facts, err)
 		}
 		_, err = world.add(ctx, second)

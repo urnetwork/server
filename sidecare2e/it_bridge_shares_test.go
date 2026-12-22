@@ -60,6 +60,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -561,9 +562,11 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 						errs = append(errs, fmt.Errorf("%s: %s never reached %s at its alias %s over %s in %d tries while the share was in force, last %s: %s; "+
 							"%s's client provides %v, and a share link's contracts settle FriendsAndFamily only to a client providing it "+
 							"(controller's resolveNonCompanionProvideMode), which a host holds while it serves the share (Subprotocol.HoldProvideMode); "+
-							"%s's links asked %d share links",
+							"%s's links asked %d share links; %s's newest session lines:\n%s\n%s's newest lines:\n%s",
 							self.name, client.name, shareTarget.target.name, shareTarget.alias, ipProtocol, tryCount, last.Address, last.Err,
-							host.name, itBridgeProvideModes(ctx, clientId), client.name, client.shareLinkCount()))
+							host.name, itBridgeProvideModes(ctx, clientId), client.name, client.shareLinkCount(),
+							host.name, strings.Join(itBridgeSessionLines(self.x.world.SidecarLogLines(host.t3.Name)), "\n"),
+							client.name, strings.Join(y.world.SidecarLogLines(client.t3.Name), "\n")))
 					}
 				})
 			}
@@ -571,6 +574,14 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 	}
 	group.Wait()
 	return errs
+}
+
+// The newest of lines about a peer's session: its handshake, its keys and its contracts, not the frames it carries.
+func itBridgeSessionLines(lines []string) []string {
+	kept := slices.DeleteFunc(lines, func(line string) bool {
+		return !strings.HasPrefix(line, "[tls]") && !strings.HasPrefix(line, "[key]") && !strings.HasPrefix(line, "[contract]")
+	})
+	return kept[max(0, len(kept)-120):]
 }
 
 // How many share links device's current wire asked for.

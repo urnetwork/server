@@ -623,6 +623,29 @@ func TestApplyNetworkDowngradesCustomHostRoom(t *testing.T) {
 	})
 }
 
+// The host a network's custom hosts map to is published, as it must be to serve them, and takes no unit beside theirs:
+// a step down to Community keeps the oldest custom host and its publish, never none of them.
+func TestApplyNetworkDowngradesKeepsAPublishedCustomHost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDowngradeWorld(t, ctx)
+		now := server.NowUtc()
+		for _, label := range []string{"a", "s"} {
+			if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{
+				Host: label + "." + world.domain, Owner: "shop." + world.apex,
+				Mode: sidecar.DnsCustomHostModeWeak, WeakDisclosureAccepted: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		world.names = []*TlsPublishedName{world.name("shop", 443, time.Time{})}
+		world.teamGrantEnded(t, ctx, now.Add(-20*testDowngradeDay))
+		result := testDowngradePass(t, ctx, now)
+		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsWithheldCount: 1})
+		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": sidecar.DnsCustomHostStateActive, "s": DnsCustomHostStateWithheld})
+	})
+}
+
 // dns_entries and tls_endpoints are dark while enforce_sidecar_limits is off: nothing is withheld for them and
 // what was is served again, including custom hosts. A network whose names cannot be read keeps its
 // kills as they stood and is counted as not finished.
