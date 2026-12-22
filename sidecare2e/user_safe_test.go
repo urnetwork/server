@@ -1069,7 +1069,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		app := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer app.close(t)
 		userFindAdmitPhone(ctx, t, ana, app.app)
-		terminal, _, _ := safeDeskDaemon(ctx, t, executable, anaPhone.Sidecar(), safeDelegationsMethod(anaPhone.Sidecar()))
+		terminal, _ := safeDeskDaemon(ctx, t, executable, anaPhone.Sidecar(), safeDelegationsMethod(anaPhone.Sidecar()))
 
 		// what acme works on: a repo ana and ben write and cleo reads, and a socket ana serves
 		const plan, buildName, pageHost = "plan.md", "acme-build", "acme"
