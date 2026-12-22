@@ -42,10 +42,15 @@ type userPay4Devices struct {
 	approval      *computeBudgetApproval
 }
 
-// Runs body in a child process, which trusts the private broker's certificate.
 func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
 	t.Helper()
-	run := readUserPayRun(t, "PAY-4", checkpoints)
+	runUserPayDevices(t, "PAY-4", checkpoints, 200*computeLedgerCredit, prepare, body)
+}
+
+// Runs body in a child process, which trusts the private broker's certificate, with fundingNanoUsd of paid credit.
+func runUserPayDevices(t *testing.T, name string, checkpoints int, fundingNanoUsd int64, prepare func(t testing.TB), body func(ctx context.Context, run *userPayRun, devices *userPay4Devices)) {
+	t.Helper()
+	run := readUserPayRun(t, name, checkpoints)
 	if os.Getenv(computeBudgetChildEnv) != strconv.Itoa(os.Getppid()) {
 		timeout := defaultE2eHostsSettings().CaseTimeout
 		ctx, cancel := context.WithTimeout(t.Context(), timeout)
@@ -59,7 +64,7 @@ func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB
 			"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
 		output, err := command.CombinedOutput()
 		if err != nil {
-			t.Fatalf("isolated PAY-4 test: %v\n%s", err, output)
+			t.Fatalf("isolated %s test: %v\n%s", name, err, output)
 		}
 		run.qualify(t, output, true)
 		return
@@ -80,7 +85,7 @@ func runUserPay4Devices(t *testing.T, checkpoints int, prepare func(t testing.TB
 		world.provider.SetBalance(world.signer.key.Hotkey(), 100_000_000)
 		brokerTls := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: ledger.Block(worldBlockComputeLedger)})
 		defer brokerTls.Close()
-		callers := world.addCallersWithFunding(ctx, "dana-agents", 2, 200*computeLedgerCredit)
+		callers := world.addCallersWithFunding(ctx, "dana-agents", 2, fundingNanoUsd)
 		devices := &userPay4Devices{directComputeWorld: world, laptop: callers[0], phone: callers[1],
 			networkId: callers[0].device.Sidecar().Identity().NetworkId}
 		world.confirmDirect(ctx, devices.laptop)
