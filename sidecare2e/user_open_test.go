@@ -1214,7 +1214,11 @@ func TestE2eUserOpen6(t *testing.T) {
 		thirdRecord := userBot5ApprovalReplica(ctx, t, third.app, stack.laptop, stack.vaultId)
 		notes.awaitReader(ctx, t, "tablet", third.app.Core())
 		tablet := openOpen6Screen(t, "tablet", third, nil)
-		if view := tablet.open(ctx, t, address, ""); view.Text != rooms || view.Revision.DraftId != second.Id || !view.Dirty {
+		if cards, err := (&open6Files{device: "tablet", app: third.app}).cards(t, sidecar.FileOpenArgs{Path: address}); err != nil || len(cards.Cards) != 1 ||
+			!slices.Equal(cards.Cards[0].DraftIds, []string{second.Id}) {
+			t.Fatalf("the tablet's card reads %+v, %v, want the restored draft on it", cards, err)
+		}
+		if view := tablet.open(ctx, t, address, ""); view.Text != rooms || view.Revision.State != sidecar.HarnessFileDraft || !view.Dirty {
 			t.Fatalf("the tablet opened %+v, want the restored draft", view)
 		}
 		if view := tablet.save(ctx, t, ""); view.Revision.State != sidecar.HarnessFileSaved || view.Dirty {
@@ -1273,8 +1277,11 @@ func TestE2eUserOpen6(t *testing.T) {
 		stack.reopenPhone(ctx, t, func() {})
 		phone.app = stack.phone.app
 		screen = openOpen6Screen(t, "phone", stack.phone, nil)
+		if cards, err := phone.cards(t, sidecar.FileOpenArgs{Path: address}); err != nil || len(cards.Cards) != 1 || !slices.Equal(cards.Cards[0].DraftIds, []string{killed.Id}) {
+			t.Fatalf("after the kill the phone's card reads %+v, %v, want the draft on it", cards, err)
+		}
 		view = screen.open(ctx, t, address, "")
-		if view.Revision.DraftId != killed.Id || !view.Dirty || view.Text != typed[1] && view.Text != typed[2] {
+		if view.Revision.State != sidecar.HarnessFileDraft || !view.Dirty || view.Text != typed[1] && view.Text != typed[2] {
 			t.Fatalf("after the kill the phone opened %+v, want what she had typed", view)
 		}
 		notes.want(ctx, t, "after the kill", open6Path, version, text)
@@ -1296,7 +1303,13 @@ func TestE2eUserOpen6(t *testing.T) {
 // The one open draft of the file in a review whose indicator reads "1 unmerged".
 func open6Left(t testing.TB, review *sidecar.ThreadReview) *sidecar.ThreadReviewRow {
 	t.Helper()
-	row := open6Row(t, review, "waiting", open6Title)
+	return open6LeftAs(t, review, open6Title)
+}
+
+// The one open draft in such a review, by its title.
+func open6LeftAs(t testing.TB, review *sidecar.ThreadReview, title string) *sidecar.ThreadReviewRow {
+	t.Helper()
+	row := open6Row(t, review, "waiting", title)
 	if review.Work != 1 || review.Questions != 0 || review.Problems != 0 || review.Amber || row == nil || row.State != "open" {
 		t.Fatalf("the review counts %d of work, %d questions and %d problems, and shows the draft as %+v", review.Work, review.Questions, review.Problems, row)
 	}
@@ -1443,14 +1456,14 @@ func TestE2eUserOpen11(t *testing.T) {
 		console.press(t, userPar12Enter)
 		console.awaitSaid(ctx, t, "Saved a copy, "+open6CopyPath)
 		notes.want(ctx, t, "after the copy", open6Path, version, theirs)
-		notes.want(ctx, t, "after the copy", open6CopyPath, 1, mine)
+		notes.wantNew(ctx, t, "after the copy", open6CopyPath, mine)
 
 		// 5: forty files, then five hundred
 		qualification.at(t, stack.world, open11BeforeList)
 		notes.fill(ctx, t, 0, 38)
 		console.awaitPrompt(ctx, t, "")
 		console.press(t, "/open notes"+userPar12Enter)
-		frame = console.awaitPainted(ctx, t, "five of forty files", open6Holds("\n1. ", "\n5. ", "35 more. Open number, m for more, Esc to the prompt"))
+		frame = console.awaitPainted(ctx, t, "five of forty files", open6Holds("1. "+notes.url, "\n5. ", "35 more. Open number, m for more, Esc to the prompt"))
 		if strings.Contains(frame, "\n6. ") {
 			t.Errorf("more than five cards show:\n%q", frame)
 		}
@@ -1741,11 +1754,13 @@ func TestE2eUserOpen7(t *testing.T) {
 		notes.want(ctx, t, "after Resolve here", open6Path, history.version(), resolved)
 
 		conflict("Eight", "Four lamps")
-		if saved = laptop.save(t, opened.SessionId, mine, "copy"); saved.State != sidecar.HarnessFileCopied || saved.Name != open6CopyPath || saved.VersionNumber != 1 || saved.Text != mine {
+		if saved = laptop.save(t, opened.SessionId, mine, "copy"); saved.State != sidecar.HarnessFileCopied || saved.Name != open6CopyPath || saved.Text != mine {
 			t.Errorf("Save mine as a copy answered %+v", saved)
 		}
 		copied := mine
-		notes.want(ctx, t, "after the copy", open6CopyPath, 1, copied)
+		if version := notes.wantNew(ctx, t, "after the copy", open6CopyPath, copied); saved.VersionNumber != version {
+			t.Errorf("the copy says it is version %d and is %d", saved.VersionNumber, version)
+		}
 		notes.want(ctx, t, "beside the copy", open6Path, history.version(), history.text())
 		laptop.leave(t, opened.SessionId)
 		opened = laptop.open(t, sidecar.FileOpenArgs{Path: address})
@@ -1827,7 +1842,9 @@ const (
 // the agent goes on.
 func TestE2eUserOpen7Parked(t *testing.T) {
 	qualification := userParQualificationFor(t, "OPEN-7", []string{"default"}, open7BeforeEdit, open7BeforeLeft)
-	withUserParStack(t, "dana-open-7-parked", func(t testing.TB, ctx context.Context, stack *userParStack) {
+	// the laptop's clock alone passes the quarter of an hour, and what she saves after it is dated by it
+	ahead := func(world *WorldSettings) { world.EvsTimeBound = 20 * time.Minute }
+	withUserParStackWorld(t, "dana-open-7-parked", nil, ahead, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, "read", "write", "edit")
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		file := sidecar.FileOpenArgs{Path: open6Path, AgentId: agent.Id().String()}
@@ -2060,7 +2077,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		})
 		stack.prompt(ctx, t, agent, send)
 		userProgramIdle(ctx, t, agent)
-		if !strings.Contains(refused, "files_export not found") {
+		if !strings.Contains(refused, "That tool is unavailable.") || strings.Contains(refused, "export") || strings.Contains(refused, "share") {
 			t.Errorf("the agent's own export answered %q", refused)
 		}
 		for _, tool := range stack.model.requestsOf(agent.Id().String())[0].Tools {

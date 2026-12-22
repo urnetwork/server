@@ -117,6 +117,17 @@ func (self *open6Notes) fill(ctx context.Context, t testing.TB, from, to int) {
 	}
 }
 
+// Fails unless the file is a new one with text: its one version has the number of the commit that made it, since a
+// path's versions start past its ref's and never again from 1.
+func (self *open6Notes) wantNew(ctx context.Context, t testing.TB, when, path, text string) uint64 {
+	t.Helper()
+	held, signed := self.head(ctx, t, path)
+	if signed.Version != signed.CommitVersion || held != text {
+		t.Errorf("%s, %s is at version %d of commit %d with %q, want a new file with %q", when, path, signed.Version, signed.CommitVersion, held, text)
+	}
+	return signed.Version
+}
+
 // Fails unless the file is at version with text.
 func (self *open6Notes) want(ctx context.Context, t testing.TB, when, path string, version uint64, text string) {
 	t.Helper()
