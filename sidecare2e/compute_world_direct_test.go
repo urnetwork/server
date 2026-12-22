@@ -84,8 +84,6 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
-	// The payer of web searches, read at each broker start. nil: the broker has no web search.
-	searchSigner computeservice.SearchSignerClient
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -237,15 +235,6 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 				return nil, fmt.Errorf("direct fixture has no %s file", name)
 			}
 		},
-	}
-	if self.searchSigner != nil {
-		// The stack's Redis keeps no snapshot and no append-only file, as admissions require of theirs.
-		deps.SearchSigner, deps.AdmissionsRedis = self.searchSigner, host.Redis
-		deps.AdmissionsPersistence = func(context.Context) (*computeservice.ComputeRedisPersistence, error) {
-			return &computeservice.ComputeRedisPersistence{}, nil
-		}
-		// This broker never restores from a backup, whose recovery holds the signer's reports.
-		deps.SearchRecoveryHeld = func(context.Context) bool { return false }
 	}
 	if err := computeservice.SetComputeEngineTestDeps(deps, &computeservice.ComputeEngineTestDeps{
 		// The production broker asks the real ledger about the request's provider.

@@ -260,7 +260,15 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	// the first pass starts the signer's cursor, without which it signs nothing
 	self.settle(ctx, 0)
 
-	world.searchSigner = self
+	world.extension.deps = func(deps *computeservice.ComputeEngineDeps) {
+		// The stack's Redis keeps no snapshot and no append-only file, as admissions require of theirs.
+		deps.SearchSigner, deps.AdmissionsRedis = self, redis
+		deps.AdmissionsPersistence = func(context.Context) (*computeservice.ComputeRedisPersistence, error) {
+			return &computeservice.ComputeRedisPersistence{}, nil
+		}
+		// This broker never restores from a backup, whose recovery holds the signer's reports.
+		deps.SearchRecoveryHeld = func(context.Context) bool { return false }
+	}
 	search := computeservice.DefaultComputeSearchSettings()
 	search.ReportPollInterval = userPay7SignerPoll
 	world.settings.Search = search
