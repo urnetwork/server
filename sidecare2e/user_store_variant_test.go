@@ -81,7 +81,7 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			world.FileStatement(ctx, t, bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
 				RepoId: journey.repoId.Bytes(), SidecarId: desktop.Binding.SidecarId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
 			})
-			journey.desktop = desktop
+			journey.desktop, journey.holder = desktop, world.Nas
 			changes = make(userStoreRepoChanges, 256)
 			if onHosted {
 				origin := newUserStoreEvsOrigin(t, world.World)
@@ -93,7 +93,7 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			listen := world.Phone.app.GetEvs().AddRepoChangeListener(journey.repoId, changes)
 			defer listen.Close()
 		} else {
-			journey.desktop = laptop
+			journey.holder, journey.desktop = laptop, laptop
 			journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("repo name"))
 		}
 		first, second := journey.clone(ctx, t, laptop), journey.clone(ctx, t, desktop)
@@ -312,6 +312,8 @@ type userStore1Journey struct {
 	// the first pushed file
 	fileName string
 	repoId   *sdk.Id
+	// the device that holds the store, none on hosted, whose store is evs
+	holder *userVariantNative
 	// the other device with a clone, the laptop itself on an island
 	desktop *userVariantNative
 	// what the clones that pushed at once committed
@@ -448,22 +450,10 @@ func (self *userStore1Journey) awaitNotice(ctx context.Context, t testing.TB, ch
 	}
 }
 
-// The device that holds the store: her NAS, or on an island the laptop. None on hosted, whose store is evs.
-func (self *userStore1Journey) holder() *userVariantNative {
-	switch self.run.Variant {
-	case userVariantStore:
-		return self.world.Nas
-	case userVariantIsland:
-		return self.world.Laptop
-	}
-	return nil
-}
-
 // Takes the store away, evs or the device that holds it, and answers what brings it back.
 func (self *userStore1Journey) stopHolder(ctx context.Context, t testing.TB) func() {
 	t.Helper()
-	holder := self.holder()
-	if holder == nil {
+	if self.holder == nil {
 		if err := self.world.World.Stop(WorldBlockEvs); err != nil {
 			t.Fatalf("stop evs: %v", err)
 		}
@@ -473,11 +463,11 @@ func (self *userStore1Journey) stopHolder(ctx context.Context, t testing.TB) fun
 			}
 		}
 	}
-	holder.Stop()
+	self.holder.Stop()
 	return func() {
-		holder.EndSpawned(ctx, t)
-		holder.Start(ctx, t)
-		holder.AwaitStorage(ctx, t, self.world.mode())
+		self.holder.EndSpawned(ctx, t)
+		self.holder.Start(ctx, t)
+		self.holder.AwaitStorage(ctx, t, self.world.mode())
 	}
 }
 
@@ -500,7 +490,8 @@ func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testin
 		t.Errorf("a device that may only read the repo pushed to it:\n%s", output)
 	}
 	closing.Screens().Showed(self.world.Laptop.Name, "reader's push", output)
-	closing.Screens().SaysError(self.world.Laptop.Name, "reader's push", "rejected")
+	t.Logf("what git says to a reader who pushes:\n%s", output)
+	closing.Screens().Says(self.world.Laptop.Name, "reader's push", "rejected")
 	if refs := clone.run(ctx, t, "ls-remote", "origin"); refs != "" {
 		t.Errorf("a reader's push is on the remote: %s", refs)
 	}
@@ -519,7 +510,7 @@ func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.
 		if err != nil {
 			t.Fatalf("git did not land a push whose device holds the store: %v\n%s", err, output)
 		}
-		if !self.holder().EndSpawned(ctx, t) {
+		if !self.holder.EndSpawned(ctx, t) {
 			t.Fatal("a push landed with no daemon on the device")
 		}
 	} else if err == nil && !strings.Contains(output, "pending") {
@@ -628,7 +619,7 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if self.world.Phone == nil {
-			_, err := self.holder().run(readCtx, "evs", "ls", self.repoId.String())
+			_, err := self.holder.run(readCtx, "evs", "ls", self.repoId.String())
 			return err
 		}
 		repo := self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))

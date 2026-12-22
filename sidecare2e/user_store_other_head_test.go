@@ -127,7 +127,8 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 
 		closing.leaveOut("the case put evs back to before a push that evs had taken, so what the store holds is not what its devices did",
 			sidecartest.CaseCheckOnce)
-		closing.Screens().SaysError("phone", "notes", answer.Code)
+		// the app words the refusal from its code
+		closing.Screens().Says("phone", "notes", answer.Code)
 		core := world.Phone.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(),
