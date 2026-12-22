@@ -22,6 +22,40 @@ func newTestSidecarConfigReader(load func(previous *SidecarConfig) *SidecarConfi
 	return reader, &now
 }
 
+// A read under way as a test pushes its file may hold the file before the push, so it answers its own caller and is
+// not kept: the next caller reads the pushed file, on a first read and on a reread alike.
+func TestSidecarConfigReaderKeepsNoReadThatForgetOvertook(t *testing.T) {
+	before, pushed := &SidecarConfig{parsed: true}, &SidecarConfig{parsed: true}
+	for _, first := range []bool{true, false} {
+		var reader *sidecarConfigReader
+		var now *time.Time
+		overtake, loadCount := first, 0
+		reader, now = newTestSidecarConfigReader(func(previous *SidecarConfig) *SidecarConfig {
+			loadCount += 1
+			if overtake {
+				overtake = false
+				reader.forget()
+				return before
+			}
+			return pushed
+		})
+		if !first {
+			reader.get()
+			*now = now.Add(reader.settings.RereadInterval)
+			overtake = true
+		}
+		if config := reader.get(); config != before {
+			t.Fatalf("first %t: the overtaken read did not answer its own caller", first)
+		}
+		wantLoadCount := loadCount + 1
+		for range 2 {
+			if config := reader.get(); config != pushed || loadCount != wantLoadCount {
+				t.Fatalf("first %t: the pushed file was not read once and kept: %d reads", first, loadCount)
+			}
+		}
+	}
+}
+
 // Points Config at a new, empty config home for the rest of the test.
 func newTestSidecarConfigHome(t *testing.T) string {
 	t.Helper()
