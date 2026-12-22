@@ -61,6 +61,16 @@ type userPar12Harness struct {
 
 func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.AttachedHarnessHost, laptop *sidecar.Sidecar, pid int, harness *userPar12Harness) *userPar12Session {
 	t.Helper()
+	session := newUserPar12Session(t, host, laptop, pid, harness)
+	if err := session.start(ctx, "hook"); err != nil {
+		t.Fatalf("open the recorded %s session: %v", harness.binary, err)
+	}
+	return session
+}
+
+// The harness's session before its first hook.
+func newUserPar12Session(t testing.TB, host *sidecar.AttachedHarnessHost, laptop *sidecar.Sidecar, pid int, harness *userPar12Harness) *userPar12Session {
+	t.Helper()
 	networkId := laptop.Identity().NetworkId
 	process := sidecar.ProcessIdentity{Pid: pid, StartMillis: 91}
 	model := cmp.Or(harness.model, "recorded")
@@ -82,13 +92,15 @@ func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.Attac
 			return nil
 		},
 	}
-	// its first hook, inside a turn its own person started
-	start := session.hook
-	start.Start, start.Paths = true, []string{"hook"}
-	if err := host.Observe(ctx, session.relay, &start); err != nil {
-		t.Fatalf("open the recorded %s session: %v", harness.binary, err)
-	}
 	return session
+}
+
+// Its first hook, inside a turn its own person started, says the ways it has to
+// take a run.
+func (self *userPar12Session) start(ctx context.Context, paths ...string) error {
+	start := self.hook
+	start.Start, start.Paths = true, paths
+	return self.host.Observe(ctx, self.relay, &start)
 }
 
 // The session's next hook: its turn's end where idle, else one inside a turn.
@@ -332,6 +344,8 @@ type userPar12Desk struct {
 	app     *sdk.Sidecar
 	cli     *userGatewayCli
 	vaultId sidecar.Id
+	// Each harness's agent, by the harness's binary.
+	agentIds map[string]sidecar.Id
 }
 
 // The harness PAR-12 sends most of its runs to.
@@ -369,84 +383,110 @@ func withUserPar12Harnesses(t *testing.T, name string, extension *directComputeE
 	requireUserSdkFixture(t)
 	disclosures := readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
-	// no commit of any ledger: a recording proves nothing about the live path
-	paths, terms := []sidecar.AttachedReleasePathForTest{}, []string{}
-	for _, harness := range harnesses {
-		paths = append(paths, sidecar.AttachedReleasePathForTest{Binary: harness.binary, Version: harness.version, Path: "hook"})
-		terms = append(terms, "harness:"+harness.binary)
-	}
-	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("f", 40), paths...)
+	// no commit of any ledger: a recording proves nothing about the live path;
+	// and two of these harnesses offer only in a release after version 1
+	sidecar.OpenAttachedLaterReleaseForTest(t, userPar12Commit, userPar12Hooks(harnesses)...)
 	runExtendedSafetyDisclosureWorld(t, extension, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		network, vaultId := addSafetyDisclosurePair(ctx, t, world, name)
-		laptop, phone := network.Owner(), network.Clients[1]
-		policies := []*computetest.FakePolicyDevice{}
-		for _, device := range network.Clients {
-			policy, _ := installUserModelRunnerPolicy(t, ctx, world, device.Sidecar(), world.apiClient(), nil, world.clock)
-			policies = append(policies, policy)
-		}
-		policy := world.fakePolicy.NewPolicy(2)
-		policy.Disclosures = disclosures
-		signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
-		if err != nil {
-			t.Fatal(err)
-		}
-		publishSafetyRoutePolicy(ctx, t, world, signed, policies...)
+		run(ctx, t, openUserPar12Desk(ctx, t, world, network, vaultId, disclosures, executable, harnesses))
+	}, userPar12Format2)
+}
 
-		me, err := userBotAgentsClient(t, phone).RegisterMe(ctx, nil)
+// The commit an opened path names, which no ledger holds.
+var userPar12Commit = strings.Repeat("f", 40)
+
+// An open session's offer is a file with no versions, which only format 2 takes.
+const userPar12Format2 = "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}"
+
+// The harnesses' hook paths, the ones their recordings implement.
+func userPar12Hooks(harnesses []*userPar12Harness) []sidecar.AttachedReleasePathForTest {
+	paths := []sidecar.AttachedReleasePathForTest{}
+	for _, harness := range harnesses {
+		paths = append(paths, sidecar.AttachedReleasePathForTest{Binary: harness.binary, Version: harness.version, Path: "hook"})
+	}
+	return paths
+}
+
+// Sets the desk up on one member's two devices, the laptop first, in a network
+// that may have more members: each harness's terms published, read and
+// accepted, its agent registered and the laptop's host open.
+func openUserPar12Desk(ctx context.Context, t testing.TB, world *directComputeWorld, network *WorldNetwork, vaultId sidecar.Id,
+	disclosures []*sidecar.ComputePolicyDisclosure, executable string, harnesses []*userPar12Harness) *userPar12Desk {
+	t.Helper()
+	terms := []string{}
+	for _, harness := range harnesses {
+		terms = append(terms, "harness:"+harness.binary)
+	}
+	laptop, phone := network.Owner(), network.Clients[1]
+	policies := []*computetest.FakePolicyDevice{}
+	for _, device := range network.Clients {
+		policy, _ := installUserModelRunnerPolicy(t, ctx, world, device.Sidecar(), world.apiClient(), nil, world.clock)
+		policies = append(policies, policy)
+	}
+	policy := world.fakePolicy.NewPolicy(2)
+	policy.Disclosures = disclosures
+	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishSafetyRoutePolicy(ctx, t, world, signed, policies...)
+
+	me, err := userBotAgentsClient(t, phone).RegisterMe(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWorldRepoKeys(t, ctx, world.World, network, me.AgentsRepoId, me.InboxRepoId)
+	agentIds := map[string]sidecar.Id{}
+	for _, harness := range harnesses {
+		registration, err := userBotAgentsClient(t, laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: harness.binary, Harness: harness.binary, Model: "recorded"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitWorldRepoKeys(t, ctx, world.World, network, me.AgentsRepoId, me.InboxRepoId)
-		for _, harness := range harnesses {
-			registration, err := userBotAgentsClient(t, laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: harness.binary, Harness: harness.binary, Model: "recorded"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			awaitWorldRepoKeys(t, ctx, world.World, network, registration.InboxRepoId)
+		awaitWorldRepoKeys(t, ctx, world.World, network, registration.InboxRepoId)
+		agentIds[harness.binary] = registration.Card.AgentId
+	}
+	methods := append(sidecar.DaemonComputeDisclosureMethods(nil), userFlRunMethods()...)
+	methods = append(methods, sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	})...)
+	app := net6SdkApp(t, ctx, phone.Sidecar(), append(methods, sidecar.HarnessDaemonMethods()...))
+	// Sam reads each notice before accepting it
+	shown, err := app.Disclosures()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range terms {
+		if !strings.Contains(shown, strconv.Quote(id)) {
+			t.Fatalf("the phone shows no notice for %s", id)
 		}
-		methods := append(sidecar.DaemonComputeDisclosureMethods(nil), userFlRunMethods()...)
-		methods = append(methods, sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
-			return call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
-		})...)
-		app := net6SdkApp(t, ctx, phone.Sidecar(), append(methods, sidecar.HarnessDaemonMethods()...))
-		// Sam reads each notice before accepting it
-		shown, err := app.Disclosures()
+		if err := app.AckDisclosure(id); err != nil {
+			t.Fatalf("accept %s: %v", id, err)
+		}
+	}
+	// the laptop asks for the same acceptance before a session may take a run
+	awaitPassiveVaultT3(t, ctx, "Sam's acceptance on the laptop", func(ctx context.Context) (bool, error) {
+		list, err := laptop.Sidecar().ComputeDisclosures(ctx, "en")
 		if err != nil {
-			t.Fatal(err)
+			return false, err
 		}
-		for _, id := range terms {
-			if !strings.Contains(shown, strconv.Quote(id)) {
-				t.Fatalf("the phone shows no notice for %s", id)
-			}
-			if err := app.AckDisclosure(id); err != nil {
-				t.Fatalf("accept %s: %v", id, err)
+		covered := 0
+		for _, view := range list.Disclosures {
+			if view.Covered && slices.Contains(terms, view.Id) {
+				covered++
 			}
 		}
-		// the laptop asks for the same acceptance before a session may take a run
-		awaitPassiveVaultT3(t, ctx, "Sam's acceptance on the laptop", func(ctx context.Context) (bool, error) {
-			list, err := laptop.Sidecar().ComputeDisclosures(ctx, "en")
-			if err != nil {
-				return false, err
-			}
-			covered := 0
-			for _, view := range list.Disclosures {
-				if view.Covered && slices.Contains(terms, view.Id) {
-					covered++
-				}
-			}
-			return covered == len(terms), nil
-		})
-		// a session is claimed under the laptop's own right to write its record
-		userProgramWriter(ctx, t, laptop)
-		host, err := laptop.Sidecar().NewAttachedHarnessHost()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := host.BindQueue(sidecar.NewHarnessSessionQueue(nil)); err != nil {
-			t.Fatal(err)
-		}
-		run(ctx, t, &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, sender: phone, app: app, vaultId: vaultId,
-			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
-		// an open session's offer is a file with no versions, which only format 2 takes
-	}, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		return covered == len(terms), nil
+	})
+	// a session is claimed under the laptop's own right to write its record
+	userProgramWriter(ctx, t, laptop)
+	host, err := laptop.Sidecar().NewAttachedHarnessHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.BindQueue(sidecar.NewHarnessSessionQueue(nil)); err != nil {
+		t.Fatal(err)
+	}
+	return &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()},
+		sender: phone, app: app, vaultId: vaultId, agentIds: agentIds,
+		cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)}
 }

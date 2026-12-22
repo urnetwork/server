@@ -46,7 +46,7 @@ const (
 func TestE2eUserPay7Search(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-7 search payer")
 	qualification := readTierQualification(t, "PAY-7", "default", 1)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runPayClosedCompute(t, newTierClose(t, "PAY-7", false), func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		payer := newUserPay7Payer(ctx, world)
 		caller := world.addCallers(ctx, "dana-search-stop", 1)[0]

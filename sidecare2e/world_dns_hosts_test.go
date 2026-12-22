@@ -368,8 +368,9 @@ func (self *WorldDnsHosts) delegateSender() error {
 	if !delegated {
 		return nil
 	}
+	// the server's address, for the zones whose delegation carries no glue; one under example. has written it already
 	address := self.settings.SenderServer.Address
-	if err := self.internet.Registry().AddRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
+	if err := self.internet.Registry().ReplaceRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
 		return err
 	}
 	self.internet.Network().Add(netip.AddrPortFrom(address, worldDnsPort), "", sidecartest.FakeDnsAuthorityFunc(

@@ -3,13 +3,11 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -251,14 +249,16 @@ func (self *tierExpiryWorld) endPaygo(ctx context.Context, network *WorldNetwork
 // promotion does not, whoever may pay is told 30 and 7 days ahead, and at the date what no reserve holds lapses.
 func TestE2eUserTier30(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newTierClose(t, "TIER-30", true)
 	git := requireTierReserveGit(t)
-	qualification := readTierReserveQualification(t, "TIER-30")
+	qualification := readTierQualification(t, "TIER-30", "default", 1)
 	marketClock := &tierReserveJobClock{}
 	var storage *tierReserveWorld
-	runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
+	child, parent := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
 		t.Cleanup(server.Config.PushSimpleResource("crypto_pay.yml", []byte("crypto_pay:\n  assets:\n    usdc_solana:\n      enabled: true\n      network: mainnet\n")))
 		storage = newTierReserveWorld(t, &tierReserveArgs{
-			seed: qualification.seed, format2: "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}", gbByteCount: tierReserveGb,
+			closing: closing, qualification: qualification, hours: 3,
+			format2: "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}", gbByteCount: tierReserveGb,
 			yaml: []string{"  compute_credit_terms: 2026-01-01"},
 		})
 		return storage.computeLedgerWorld
@@ -312,7 +312,7 @@ func TestE2eUserTier30(t *testing.T) {
 		began := world.clock.Now()
 		world.purchase(ctx, samClient, 20)
 		samDate := began.UTC().AddDate(1, 0, 0)
-		film, filmPath := world.content(49_800_000), world.path("films")
+		film, filmPath := world.content(tierReserveStored, 49_800_000), world.path(tierReserveStored, "films")
 		if printed, err := terminal.push(filmPath, film); err != nil {
 			t.Fatalf("store Sam's 50 GB: %v\n%s", err, printed)
 		}
@@ -393,9 +393,11 @@ func TestE2eUserTier30(t *testing.T) {
 		world.requireNotices(ctx, "30 days before", map[string]time.Time{samMail: samDate})
 		world.moveTo(samDate.Add(-29 * day))
 		world.requireNotices(ctx, "29 days before", nil)
-		if status := terminal.terminal("compute", "status"); strings.Count(status, "Credits expire "+samDate.Format("Jan 2, 2006")+"\n") != 1 {
+		status, expires := terminal.terminal("compute", "status"), "Credits expire "+samDate.Format("Jan 2, 2006")+"\n"
+		if strings.Count(status, expires) != 1 {
 			t.Fatalf("ur compute status does not say when Sam's credits expire:\n%s", status)
 		}
+		world.showed("Sam's laptop", "ur compute status", status, expires)
 		world.moveTo(samDate.Add(-7 * day))
 		world.requireNotices(ctx, "7 days before Sam's date", map[string]time.Time{samMail: samDate, acme.Owner.Email: acmeDate, fin.Email: acmeDate})
 
@@ -536,7 +538,7 @@ func TestE2eUserTier30(t *testing.T) {
 		hour = world.nextHour(ctx, sam.NetworkId)
 		enclaves.meter(ctx)
 		world.runLedgerJob(ctx, work.ComputeJobSettle, work.ComputeSettleJobArgs(computemodel.ComputeOpShard(world.settings, sidecar.Id(sam.NetworkId))))
-		charge := world.settings.StorageNanoUsd(stored, world.settings.StorageChargeInterval)
+		charge := world.storageCharge(stored)
 		drawn := tierReserveAppBalance(t, phone.app)
 		storageAfter, monthAfter = reserved(drawn)
 		if hour.drawn-drawnBefore != charge || storageAfter != storageLeft-charge || monthLeft <= monthAfter || drawn.BalanceNanoUsd != 0 || drawn.StorageReserve.Funded {
@@ -562,17 +564,47 @@ func TestE2eUserTier30(t *testing.T) {
 		if err := world.Start(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
-		if printed, err := terminal.push(world.path("films"), world.content(200_000)); err == nil || !strings.Contains(printed, "(QUOTA_PAYMENT)") {
+		if printed, err := terminal.push(world.path(tierReserveRefused, "films"), world.content(tierReserveRefused, 200_000)); err == nil || !strings.Contains(printed, "(QUOTA_PAYMENT)") {
 			t.Fatalf("Sam's store still takes uploads (%v):\n%s", err, printed)
 		}
-		downloadDir := filepath.Join(filepath.Dir(terminal.cloneDir), "download")
-		terminal.run("clone", "--quiet", terminal.url, downloadDir)
-		if downloaded, err := os.ReadFile(filepath.Join(downloadDir, filmPath)); err != nil || !bytes.Equal(downloaded, film) {
-			t.Fatalf("Sam cannot download what he stored: %v", err)
-		}
-		world.requirePrivate()
+		world.download("Sam's laptop", terminal, "download", map[string][]byte{filmPath: film})
+		closing.Screens().Reads("Sam's phone", "the balance", func(context.Context) (string, error) { return phone.app.Compute().Balance() })
+		closing.Screens().Says("Sam's phone", "the balance", fmt.Sprintf(`"state":%q`, sidecar.ComputeAccountStateSuspended), `"storage_delete_time":`)
+		// what each network's devices wrote of their own config
+		ownConfig := map[string]int64{sidecar.QuotaMeterEvs: 1}
+		closing.expect(
+			&caseNetwork{
+				network: sam.T3Network, client: laptop.Follower().Client(),
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Sam's laptop": laptop.Sidecar(), "Sam's phone": phone.app.Core()}),
+				draws:       map[string]int64{sidecar.QuotaMeterEvs: int64(len(film))},
+				statements:  []string{"sidecar_admit by Sam's laptop", "repo_create by Sam's laptop", "repo_grant by Sam's laptop"},
+			},
+			&caseNetwork{
+				network: dana.T3Network, client: dana.Owner().Follower().Client(), draws: ownConfig,
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Dana's laptop": dana.Owner().Sidecar()}),
+				unwritten:   "Dana's one device buys a plan, which no signed log records",
+			},
+			&caseNetwork{
+				network: lee.T3Network, client: lee.Owner().Follower().Client(), draws: ownConfig,
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Lee's laptop": lee.Owner().Sidecar()}),
+				unwritten:   "Lee's one device buys a plan, which no signed log records",
+			},
+			&caseNetwork{
+				network: acme.T3Network, client: ana.Follower().Client(), draws: ownConfig,
+				deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{
+					"Ana's laptop": ana.Sidecar(), "Fin's laptop": finLaptop.Sidecar(), "Ben's laptop": benLaptop.Sidecar(),
+				}),
+				statements: []string{
+					"repo_create(directory) by Ana's laptop",
+					"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+					"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				},
+			},
+		)
+		closing.finish(ctx, t)
+		qualification.completed = true
 	})
-	qualification.report(t)
+	qualification.report(t, child, parent)
 }
 
 // A member of the Team with a laptop that may open Stripe's checkout.

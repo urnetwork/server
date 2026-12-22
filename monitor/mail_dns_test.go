@@ -3,6 +3,7 @@ package monitor
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,7 +287,7 @@ func TestMailDnsRepairBreakerPage(t *testing.T) {
 		row.hours != pageHoursAny || row.bothAtOnce || row.row != "the mail records breaker tripping" {
 		t.Fatal("mail repair breaker disagrees with §19.8")
 	}
-	const message = "[maildns] repair_breaker"
+	const message = "[maildns] repair_breaker _smtp._tls.TXT 60"
 	const direct = "E1219 13:30:32.451126    8440 mail_dns_job_model.go:43] " + message
 	const prefix = "[synthetic-private.example][taskworker][g2][cid:abcdef123456][E][2026-12-19T19:30:32.451126Z][mail_dns_job_model.go:43]"
 	const wrapped = prefix + message
@@ -311,7 +312,7 @@ func TestMailDnsRepairBreakerPage(t *testing.T) {
 	for _, text := range []string{wrapped, wrapped + "\n" + wrapped, direct} {
 		alerts := run("taskworker", text)
 		alert := requireAlertClass(t, alerts, name)
-		if len(alerts) != 1 || alert.Target != "taskworker" || alert.Frame != "" || alert.Severity != SeverityPage ||
+		if len(alerts) != 1 || alert.Target != "taskworker" || alert.Frame != "_smtp._tls.TXT" || alert.Severity != SeverityPage ||
 			alert.Sustain != 1 || !strings.HasSuffix(alert.Evidence, "sample: "+message) {
 			t.Fatal("expected one immediate page with a fixed sample")
 		}
@@ -322,6 +323,16 @@ func TestMailDnsRepairBreakerPage(t *testing.T) {
 	}
 	if len(harness.sink.Attempts()) != 1 {
 		t.Fatal("duplicate breaker diagnostics notified the rota twice")
+	}
+	// another record in the same pass is a fault of its own
+	alerts := run("taskworker", wrapped+"\n"+strings.Replace(wrapped, "_smtp._tls.TXT 60", "*.MX 71", 1))
+	frames := []string{}
+	for _, alert := range alerts {
+		frames = append(frames, alert.Frame)
+	}
+	slices.Sort(frames)
+	if !slices.Equal(frames, []string{"*.MX", "_smtp._tls.TXT"}) {
+		t.Fatalf("two records raised %v", frames)
 	}
 	reject := func(service, text string) {
 		t.Helper()
@@ -335,6 +346,7 @@ func TestMailDnsRepairBreakerPage(t *testing.T) {
 	reject("api", wrapped)
 	for _, text := range []string{
 		message, wrapped + "_extra", wrapped + " sender.example", prefix + "forwarded " + message,
+		prefix + "[maildns] repair_breaker", prefix + "[maildns] repair_breaker sender.example.TXT 60", prefix + "[maildns] repair_breaker b.TXT 0",
 		prefix + "[maildns] network_repair_failed", prefix + "[maildns] hosted_dnssec", prefix + "[maildns] edge_disagreement",
 		strings.Replace(wrapped, "[E]", "[W]", 1), strings.Replace(wrapped, "[taskworker]", "[api]", 1),
 		strings.Replace(wrapped, "mail_dns_job_model.go", "worker.go", 1), "W" + direct[1:],

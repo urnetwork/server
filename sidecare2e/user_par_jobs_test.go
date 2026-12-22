@@ -4,6 +4,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -30,7 +34,7 @@ type userParBuilder struct {
 	ctx    context.Context
 	desk   *userParDesk
 	repoId sidecar.Id
-	// the calls that became jobs
+	// the calls that became jobs, and whether each did at the foreground limit
 	jobCallIds map[string]bool
 }
 
@@ -77,8 +81,8 @@ func (self *userParBuilder) awaitJob(t testing.TB, from int, callId, what string
 	events := self.feed.await(t, what, func(events []*sidecar.HarnessEvent) bool {
 		return slices.ContainsFunc(userParJobEvents(events, from, callId), done)
 	})
-	self.jobCallIds[callId] = true
 	jobs := userParJobEvents(events, from, callId)
+	self.jobCallIds[callId] = jobs[0].Why == "foreground_limit"
 	return jobs[slices.IndexFunc(jobs, done)]
 }
 
@@ -175,6 +179,31 @@ func userParJobCall(id, tool, arguments string) *computetest.ScriptedToolCall {
 	return &computetest.ScriptedToolCall{Id: id, Name: tool, Arguments: arguments}
 }
 
+// What a test of 400 cases prints as it runs, some 10 KB.
+func userParTestLines(name string) string {
+	lines := strings.Builder{}
+	for index := range 400 {
+		fmt.Fprintf(&lines, "=== RUN   %s/%03d\n", name, index)
+	}
+	return lines.String()
+}
+
+// What the agent does while its jobs run: a note in the repo's README, which no job of the workspace holds.
+func (self *userParBuilder) note(id string, base uint64) *computetest.ScriptedToolCall {
+	return userParEvsWrite(id, self.repoId, "README.md", self.desk.canary("build1 checks the parser, and noted "+id)+"\n", base)
+}
+
+// The note landed beside the jobs.
+func (self *userParBuilder) checkNoted(t testing.TB, events []*sidecar.HarnessEvent, from int, id string) {
+	t.Helper()
+	if call := userParCallOf(t, events, from, id); call.failed {
+		t.Fatalf("the note beside the jobs answered %q", call.text)
+	}
+	if file := self.desk.read(self.ctx, t, self.repoId, "README.md"); !strings.Contains(file.body, "noted "+id) {
+		t.Fatalf("the README does not hold the note of %s", id)
+	}
+}
+
 // Steps 1 and 2. The tests run past the limit, and the agent edits the README in the repo meanwhile; they end while
 // its next answer is on its way, and their result is there with the request after it.
 func (self *userParBuilder) testSlowTests(t testing.TB) {
@@ -189,13 +218,16 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 	started := self.desk.planned(t, self.prompted(prompt, userParBash("tests", command, `,"timeout_s":1800`)))
 	from := self.prompt(t, prompt)
 	gate.await(self.ctx, t)
-	head := self.desk.canary("ok example.com/build1/parse 0.21s")
-	gate.print(t, head+"\n")
+	self.desk.private(prompt)
+	// more than the call's answer holds, which has the first and the last of it
+	head, newest := self.desk.canary("ok example.com/build1/parse 0.21s"), self.desk.canary("ok example.com/build1/lex 0.30s")
+	gate.print(t, head+"\n"+userParTestLines("TestLexer")+newest+"\n")
 	readme := self.desk.canary("build1 checks the parser, and its tests run") + "\n"
 	edited := self.desk.script(t, self.after("tests", &computetest.ScriptedTurn{Stall: first,
 		ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("readme", self.repoId, "README.md", readme, base)}}))
 	job := self.awaitJob(t, from, "tests", "the tests to become a job", userParJobStarted)
-	if job.Why != "foreground_limit" || job.Status != "running" || job.ElapsedMs < userParForegroundLimit.Milliseconds() || !strings.Contains(job.Output, head) {
+	if job.Why != "foreground_limit" || job.Status != "running" || job.ElapsedMs < userParForegroundLimit.Milliseconds() ||
+		!strings.Contains(job.Output, head) || !strings.Contains(job.Output, newest) || userParJobExcerpt < len(job.Output) {
 		t.Fatalf("the tests became a job as %+v", job)
 	}
 	// the next request is with the model while the tests still run
@@ -204,13 +236,14 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 		t.Fatalf("build1 ran %v when the agent went on", running)
 	}
 	early := userParCallOf(t, self.feed.shown(), from, "tests")
-	if view := readUserParJob[userParJobView](t, early.text); early.failed || view.Job != job.Job || view.Status != "running" || !strings.Contains(view.SoFar, head) {
+	if view := readUserParJob[userParJobView](t, early.text); early.failed || view.Job != job.Job || view.Status != "running" ||
+		!strings.HasPrefix(view.SoFar, head) || !strings.HasSuffix(view.SoFar, newest+"\n") || userParJobExcerpt < len(view.SoFar) {
 		t.Fatalf("the call answered %q", early.text)
 	}
 	self.desk.script(t, self.after("readme", &computetest.ScriptedTurn{Stall: second,
 		ToolCalls: []*computetest.ScriptedToolCall{userParJobCall("so-far", sidecar.HarnessToolJobRead, fmt.Sprintf(`{"id":%q}`, job.Job))}}))
 	self.desk.script(t, self.after("so-far", &computetest.ScriptedTurn{Stall: third,
-		ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("again", self.repoId, "README.md")}}))
+		ToolCalls: []*computetest.ScriptedToolCall{self.note("again", base+1)}}))
 	last := self.desk.script(t,
 		self.told("Job result\n", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{userParJobCall("final", sidecar.HarnessToolJobRead, fmt.Sprintf(`{"id":%q}`, job.Job))}}),
 		self.after("final", &computetest.ScriptedTurn{Text: []string{"One test fails, and the README says how to run them."}}))
@@ -235,12 +268,8 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 	}
 
 	// the tests end with more output than a message holds, so the message has its head and tail
-	lines := strings.Builder{}
-	for index := range 400 {
-		fmt.Fprintf(&lines, "=== RUN   TestTable/%03d\n", index)
-	}
 	tail := "FAIL example.com/build1/print 4.02s"
-	gate.print(t, lines.String()+tail+"\n")
+	gate.print(t, userParTestLines("TestTable")+tail+"\n")
 	gate.end(t, 1)
 	end := self.awaitJob(t, from, "tests", "the tests to end", userParJobEnded)
 	if end.Job != job.Job || end.Status != "done" || end.StopReason != "done" || end.Failed || end.ElapsedMs < job.ElapsedMs {
@@ -249,6 +278,7 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 	self.feed.await(t, "the tests' result to be on its way", func(events []*sidecar.HarnessEvent) bool { return userParJobTold(events, from, "tests") })
 	third.Release()
 	events := self.settled(t, from)
+	self.checkNoted(t, events, from, "again")
 	previous := int64(0)
 	for _, shown := range userParJobEvents(events, from, "tests") {
 		if shown.Type == sidecar.HarnessEventJobUpdate && shown.ElapsedMs-previous < userParForegroundLimit.Milliseconds() {
@@ -283,13 +313,15 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 func (self *userParBuilder) testStopped(t testing.TB) {
 	t.Helper()
 	const prompt, command = "Soak the parser until I say stop.", "go test -run TestSoak -count=200 ./..."
+	self.desk.private(prompt, command)
 	container := self.machine.container
 	gate := container.hold(t, command)
 	bridge, stopping := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer bridge.Release()
 	defer stopping.Release()
+	base := self.desk.versions(self.ctx, t, self.repoId, "README.md")["README.md"]
 	self.desk.planned(t, self.prompted(prompt, userParBash("soak", command, `,"background":true`)),
-		self.after("soak", &computetest.ScriptedTurn{Stall: bridge, ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("meanwhile", self.repoId, "README.md")}}))
+		self.after("soak", &computetest.ScriptedTurn{Stall: bridge, ToolCalls: []*computetest.ScriptedToolCall{self.note("meanwhile", base)}}))
 	from := self.prompt(t, prompt)
 	job := self.awaitJob(t, from, "soak", "the soak to start as a job", userParJobStarted)
 	self.awaitStall(self.ctx, t, bridge)
@@ -311,7 +343,9 @@ func (self *userParBuilder) testStopped(t testing.TB) {
 	if end.Job != job.Job || end.Status != "stopped" || end.StopReason != "stopped" || !strings.Contains(end.Output, round) {
 		t.Fatalf("the stopped soak ended as %+v", end)
 	}
-	if messages := userParJobMessages(t, self.hear(t, from, stopped, 1, stopping, "soak"), "soak"); len(messages) != 1 || messages[0].Status != "stopped" || !strings.Contains(messages[0].SoFar, round) {
+	heard := self.hear(t, from, stopped, 1, stopping, "soak")
+	self.checkNoted(t, self.feed.shown(), from, "meanwhile")
+	if messages := userParJobMessages(t, heard, "soak"); len(messages) != 1 || messages[0].Status != "stopped" || !strings.Contains(messages[0].SoFar, round) {
 		t.Fatalf("the agent heard of the stopped soak as %+v", messages)
 	}
 }
@@ -320,6 +354,7 @@ func (self *userParBuilder) testStopped(t testing.TB) {
 func (self *userParBuilder) testNine(t testing.TB) {
 	t.Helper()
 	const prompt, count = "Read the nine build logs.", 9
+	self.desk.private(prompt)
 	container := self.machine.container
 	calls, ids, gates := []*computetest.ScriptedToolCall{}, []string{}, []*userParGate{}
 	for index := 1; index <= count; index++ {
@@ -371,11 +406,13 @@ func (self *userParBuilder) testNine(t testing.TB) {
 	}
 }
 
-// Step 5. The agent ends its turn with a job running, the run shows it, and the job's end resumes the run.
+// Step 5. The agent ends its turn with a job running, the run shows it, and the job's end resumes the run. The build
+// prints more than bash keeps of a stream, and the job's result is cut there as the call's would be.
 func (self *userParBuilder) testEndedTurn(t testing.TB) {
 	t.Helper()
 	const prompt, command = "Check the build in the background, and tell me when it's done.", "go build ./..."
 	const waiting, answer = "The build is running. I'll tell you when it ends.", "The build is done."
+	self.desk.private(prompt, waiting, answer)
 	gate := self.machine.container.hold(t, command)
 	script := self.desk.planned(t, self.prompted(prompt, userParBash("build", command, `,"background":true`)),
 		self.after("build", &computetest.ScriptedTurn{Text: []string{waiting}}),
@@ -389,10 +426,14 @@ func (self *userParBuilder) testEndedTurn(t testing.TB) {
 	self.awaitActivity(self.ctx, t, "the run to show its running job", func(run *sidecar.HarnessRunActivity) bool {
 		return len(run.Jobs) == 1 && run.Jobs[0].Id == job.Job && run.Jobs[0].Status == "running"
 	})
+	built, past := self.desk.canary("# example.com/build1"), "the build's last line"
+	kept := int(self.machine.harness.Settings().BashStreamByteCount)
+	gate.print(t, built+"\n"+strings.Repeat("compile: a package of build1\n", kept/len("compile: a package of build1\n")+1)+past+"\n")
 	gate.end(t, 0)
 	events = self.settled(t, ended+1)
 	messages := userParJobMessages(t, script.request(t, 2), "build")
-	if len(messages) != 1 || messages[0].Job != job.Job || !strings.Contains(messages[0].Result, `"exit_code":0`) {
+	if len(messages) != 1 || messages[0].Job != job.Job || !strings.Contains(messages[0].Result, `"exit_code":0`) || !strings.Contains(messages[0].Result, built) ||
+		!strings.HasSuffix(messages[0].Result, `"stdout_truncated":true}`) || strings.Contains(messages[0].Result, past) || userParJobExcerpt < len(messages[0].Result) {
 		t.Fatalf("the agent heard of the build as %+v", messages)
 	}
 	self.awaitActivity(self.ctx, t, "the run to show no job", func(run *sidecar.HarnessRunActivity) bool { return len(run.Jobs) == 0 })
@@ -402,6 +443,7 @@ func (self *userParBuilder) testEndedTurn(t testing.TB) {
 func (self *userParBuilder) testHardStop(t testing.TB) {
 	t.Helper()
 	const prompt, command = "Vet the repo, for eight seconds at most.", "go vet ./..."
+	self.desk.private(prompt)
 	gate := self.machine.container.hold(t, command)
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
@@ -432,6 +474,7 @@ type userParWaitView struct {
 func (self *userParBuilder) testWaits(t testing.TB) {
 	t.Helper()
 	const prompt = "Read both reports and wait for them."
+	self.desk.private(prompt)
 	const timeoutMs = 1500
 	container := self.machine.container
 	for _, name := range []string{"one.txt", "two.txt"} {
@@ -442,8 +485,9 @@ func (self *userParBuilder) testWaits(t testing.TB) {
 	gates := map[string]*userParGate{"one": container.hold(t, "cat one.txt"), "two": container.hold(t, "cat two.txt")}
 	bridge := computetest.NewScriptedStall(0)
 	defer bridge.Release()
+	base := self.desk.versions(self.ctx, t, self.repoId, "README.md")["README.md"]
 	self.desk.planned(t, self.prompted(prompt, userParBash("one", "cat one.txt", `,"background":true`), userParBash("two", "cat two.txt", `,"background":true`)),
-		self.after("two", &computetest.ScriptedTurn{Stall: bridge, ToolCalls: []*computetest.ScriptedToolCall{userParEvsRead("while", self.repoId, "README.md")}}))
+		self.after("two", &computetest.ScriptedTurn{Stall: bridge, ToolCalls: []*computetest.ScriptedToolCall{self.note("while", base)}}))
 	from := self.prompt(t, prompt)
 	jobIds := map[string]string{}
 	for id, gate := range gates {
@@ -499,6 +543,7 @@ func (self *userParBuilder) testWaits(t testing.TB) {
 	gates[late].end(t, 0)
 	self.hear(t, from, script, 3, stall, early, late)
 	events = self.feed.shown()
+	self.checkNoted(t, events, from, "while")
 	if all := readUserParJob[userParWaitView](t, userParCallOf(t, events, from, "all").text); len(all.Settled) != 2 || len(all.Working) != 0 {
 		t.Fatalf("job_wait for both returned %d settled and %d working", len(all.Settled), len(all.Working))
 	}
@@ -523,6 +568,7 @@ func userParJobWaitOf(events []*sidecar.HarnessEvent, from int, callId string) *
 func (self *userParBuilder) testBehind(t testing.TB) {
 	t.Helper()
 	const prompt, command = "Generate the tables, then note it in the workspace.", "go generate ./..."
+	self.desk.private(prompt)
 	gate := self.machine.container.hold(t, command)
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
@@ -551,7 +597,27 @@ func (self *userParBuilder) testBehind(t testing.TB) {
 	}
 }
 
-// Holds. Each job is one call in the signed record: its result once, as the call gave it, and its end as a message.
+// Holds. The run's meter counts the time every job ran, whichever turn it ended in.
+func (self *userParBuilder) checkMeter(t testing.TB) {
+	t.Helper()
+	meter, err := self.machine.harness.ParallelMeter(self.Id(), self.Run().Id())
+	if err != nil || meter == nil {
+		t.Fatalf("the run has no meter: %v", err)
+	}
+	events, ranMs := self.feed.shown(), int64(0)
+	for id := range self.jobCallIds {
+		jobs := userParJobEvents(events, 0, id)
+		ranMs += jobs[len(jobs)-1].ElapsedMs
+	}
+	// a job's own clock starts a moment before the meter counts it
+	if ranMs == 0 || meter.WorkMs+int64(len(self.jobCallIds)) < ranMs {
+		t.Fatalf("the meter counts %d ms of work, and the jobs alone ran %d ms", meter.WorkMs, ranMs)
+	}
+}
+
+// Holds. Each job is one call in the signed record: its result once, as the call gave it, with the time it took to give
+// it, and its end as a message. A command and a read of the person's own files cost nothing, as a job or not: the run's
+// charge is its model calls'.
 func (self *userParBuilder) checkRecord(t testing.TB, view *sidecar.SessionRunView) {
 	t.Helper()
 	record, ends := self.desk.recorded(self.ctx, t, view.RunId, view), map[string]int{}
@@ -560,10 +626,35 @@ func (self *userParBuilder) checkRecord(t testing.TB, view *sidecar.SessionRunVi
 			ends[readUserParJob[userParJobView](t, text).Call]++
 		}
 	}
-	for id := range self.jobCallIds {
+	limitMs := self.machine.harness.Settings().JobForegroundLimit.Milliseconds()
+	for id, atLimit := range self.jobCallIds {
 		record.checkCalls(t, id)
 		if ends[id] != 1 {
 			t.Fatalf("the record holds %d ends of %s", ends[id], id)
 		}
+		receipt := record.receipts[id]
+		tookMs := receipt.GetEndedMillis() - receipt.GetStartedMillis()
+		if receipt.GetStartedMillis() <= 0 || tookMs < 0 || atLimit && tookMs < limitMs {
+			t.Fatalf("the record says %s took %d ms", id, tookMs)
+		}
+	}
+
+	var usage []*protocol.ModelUsage
+	entries, _ := self.desk.reader.Reader().EntriesOfKinds(self.desk.vaultId, 0, sidecar.RecordKindCost)
+	for _, entry := range entries {
+		if !bytes.Equal(entry.Header.Header.GetRunId(), view.RunId.Bytes()) {
+			continue
+		}
+		cost := &protocol.RunCostBody{}
+		if entry.State != sidecar.RecordEntryLive || proto.Unmarshal(entry.Body, cost) != nil || len(cost.GetUsage()) != 1 || cost.GetMeteredBytes() != 0 {
+			t.Fatalf("the record holds a cost of the run as %+v", cost)
+		}
+		// each idle writes the run's cost so far
+		if usage == nil || usage[0].GetCalls() < cost.GetUsage()[0].GetCalls() {
+			usage = cost.GetUsage()
+		}
+	}
+	if usage == nil || usage[0].GetCalls() != uint64(len(view.Calls)) || usage[0].GetReportedMicroUsd() != 0 {
+		t.Fatalf("the record charges the run %+v for its %d model calls", usage, len(view.Calls))
 	}
 }

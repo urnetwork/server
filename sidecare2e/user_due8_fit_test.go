@@ -37,7 +37,8 @@ func (self *due6Plan) cut(t testing.TB, id, why string) *due6Plan {
 	for _, step := range self.Steps {
 		moved := *step
 		if step.Id == id {
-			moved.Pass, moved.State, moved.Note = "later", "todo", why
+			// only a first-pass step can be of the skeleton
+			moved.Pass, moved.State, moved.Note, moved.Skeleton = "later", "todo", why, false
 		}
 		next.Steps = append(next.Steps, &moved)
 	}
@@ -66,13 +67,13 @@ func due8SlowStart(t testing.TB, plan *due6Plan) []*due6Turn {
 	return turns
 }
 
-// Asks the person to move the deadline.
-func due8Ask(t testing.TB, id string) *computetest.ScriptedToolCall {
+// Asks the person to move the deadline, for what the longer time brings.
+func due8Ask(t testing.TB, id, brings string) *computetest.ScriptedToolCall {
 	t.Helper()
 	arguments, err := json.Marshal(map[string]any{"questions": []sidecar.HarnessQuestion{{
 		Question: "Move the deadline to 4:05?", Header: "Deadline",
 		Options: []sidecar.HarnessQuestionOption{
-			{Label: "Yes, 4:05", Description: "The cover gets painted too"},
+			{Label: "Yes, 4:05", Description: brings},
 			{Label: "No", Description: "The cover waits for the next program"},
 		},
 	}}})
@@ -99,7 +100,8 @@ func (self *due6Run) cuts(t testing.TB) []sidecar.HarnessPlanCut {
 // Steps 1 to 3. The agent asks, goes on, and Dana answers from the phone.
 func due8AsksDana(ctx context.Context, t testing.TB, desk *due6Desk, prompt string) {
 	t.Helper()
-	const why = "The cover can wait for the next print."
+	why := "The cover can wait for the next print of " + desk.privacy.word("the reason of a cut") + "."
+	brings := "The cover gets painted too, with " + desk.privacy.word("an answer's own words")
 	run := desk.agent(t, "asks", due6ModelName("due-strong"))
 	plan := due8ProgramPlan()
 	turns := due8SlowStart(t, plan)
@@ -107,7 +109,7 @@ func due8AsksDana(ctx context.Context, t testing.TB, desk *due6Desk, prompt stri
 	// the agent's own word for the deadline moves nothing
 	cut.Deadline = "45 minutes"
 	turns = append(turns,
-		&due6Turn{at: 15*time.Minute + 30*time.Second, sees: []string{due6CutReminder, "min behind."}, calls: due6Calls(due8Ask(t, "ask"))},
+		&due6Turn{at: 15*time.Minute + 30*time.Second, sees: []string{due6CutReminder, "min behind."}, calls: due6Calls(due8Ask(t, "ask", brings))},
 		// the ask answered at once, and no check may go
 		&due6Turn{at: 16 * time.Minute, sees: []string{`"asked":`, "Go on with what the answer won't change"}, calls: due6Calls(plan.cut(t, "links", "No time to check.").call(t, "cut-check"))},
 		&due6Turn{at: 16*time.Minute + 30*time.Second, sees: []string{"keep the agreed first"}, calls: due6Calls(cut.call(t, "cut-cover"))},
@@ -118,7 +120,7 @@ func due8AsksDana(ctx context.Context, t testing.TB, desk *due6Desk, prompt stri
 			}
 			desk.phone.open(ctx, t, run)
 			pending := desk.phone.questions(t, run)
-			if len(pending) != 1 || pending[0].Questions[0].Question != "Move the deadline to 4:05?" || !pending[0].Working {
+			if len(pending) != 1 || pending[0].Questions[0].Question != "Move the deadline to 4:05?" || pending[0].Questions[0].Options[0].Description != brings || !pending[0].Working {
 				t.Fatalf("the phone shows the questions %+v", pending)
 			}
 			if list := desk.phone.phone.app.GetApprovals().GetPending(); list != nil && list.Len() != 0 {
@@ -127,6 +129,9 @@ func due8AsksDana(ctx context.Context, t testing.TB, desk *due6Desk, prompt stri
 			moved := desk.phone.tap(t, run, sidecar.HarnessDeadlineChange{Extend: 15 * time.Minute})
 			if due6Time(moved.Due) != "4:05 pm" || moved.Source != sidecar.HarnessDeadlinePerson || !run.clock(t).Due.Equal(moved.Due) {
 				t.Fatalf("Dana's tap moved the deadline to %s (%s)", due6Time(moved.Due), moved.Source)
+			}
+			if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, " · due 4:05 pm") {
+				t.Fatalf("after Dana's tap ur harness deadline shows %q", shown)
 			}
 			desk.phone.answer(t, run, 0)
 		}, calls: due6Calls(due6Write(t, "photos", "photos.json", `{"photos":["stage"]}`))},
@@ -185,6 +190,50 @@ func due8CutsInstead(ctx context.Context, t testing.TB, desk *due6Desk, prompt s
 	record := run.recorded(ctx, t)
 	record.wantBounds(t, "cuts", due6Bound{Due: 30 * time.Minute, Source: sidecar.HarnessDeadlinePerson})
 	if stages := record.stages(); !slices.Equal(stages, []string{"delivered"}) {
+		t.Fatalf("the run delivered %v", stages)
+	}
+	run.close(t)
+}
+
+// A cut never takes the skeleton. Its last step is open at the 25% check, which asks for a cut by itself. The model
+// first cuts the photos, a skeleton step, beside the cover, and only the cover may go.
+func due8KeepsSkeleton(ctx context.Context, t testing.TB, desk *due6Desk, prompt string) {
+	t.Helper()
+	run := desk.agent(t, "skeleton", due6ModelName("due-strong"))
+	plan := due8ProgramPlan()
+	for _, step := range plan.Steps {
+		switch step.Id {
+		case "photos":
+			step.Skeleton = true
+		case "links":
+			// nothing that stays needs the photos, so the skeleton alone keeps them in
+			step.After = []string{"story"}
+		}
+	}
+	cut := plan.cut(t, "cover", "The cover is worth the least.")
+	run.play(ctx, t, prompt, []*due6Turn{
+		{at: time.Minute, calls: due6Calls(plan.call(t, "plan", "page=doing"))},
+		{at: 3 * time.Minute, calls: due6Calls(due6Write(t, "page", "page.json", `{"page":"two columns"}`))},
+		{at: 4 * time.Minute, calls: due6Calls(plan.call(t, "one", "page=done", "story=doing"))},
+		{at: 6 * time.Minute, calls: due6Calls(due6Write(t, "story", "story.json", `{"story":"three acts"}`))},
+		{at: 7 * time.Minute, calls: due6Calls(plan.call(t, "two", "story=done", "photos=doing"))},
+		{at: 10 * time.Minute, lacks: []string{due6CutReminder}, calls: due6Calls(due6Read("story-read", "story.json"))},
+		{at: 10*time.Minute + 30*time.Second, sees: []string{due6CutReminder, "The skeleton isn't working yet."},
+			calls: due6Calls(plan.cut(t, "cover", "It can wait.").cut(t, "photos", "They can wait.").call(t, "cut-skeleton"))},
+		{at: 11 * time.Minute, sees: []string{"keep the agreed first-pass order"}, calls: due6Calls(cut.call(t, "cut-cover", "page=done", "story=done", "photos=doing"))},
+		{at: 12 * time.Minute, lacks: []string{due6CutReminder}, calls: due6Calls(due6Write(t, "photos", "photos.json", `{"photos":["stage"]}`))},
+		{at: 13 * time.Minute, calls: due6Calls(cut.call(t, "three", "photos=done", "links=doing"))},
+		{at: 14 * time.Minute, calls: due6Calls(due6Write(t, "links", "links.json", `{"links":"checked"}`))},
+		{at: 15 * time.Minute, calls: due6Calls(cut.call(t, "four", "links=done"))},
+		{text: "The program is laid out."},
+	})
+	if cuts := run.cuts(t); len(cuts) != 1 || cuts[0].Step != "cover" {
+		t.Fatalf("the app showed the cuts %+v", cuts)
+	}
+	if card := run.card(t); !card.Fit.SkeletonWorking || !slices.Equal(card.FirstPass, []string{"page", "story", "photos", "links"}) {
+		t.Fatalf("the card shows the first pass %v, its skeleton working %t", card.FirstPass, card.Fit.SkeletonWorking)
+	}
+	if stages := run.recorded(ctx, t).stages(); !slices.Equal(stages, []string{"delivered"}) {
 		t.Fatalf("the run delivered %v", stages)
 	}
 	run.close(t)

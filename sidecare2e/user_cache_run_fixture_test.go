@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -569,6 +570,27 @@ func (self *userCacheBlocks) requireStarts(t testing.TB, name string, earlier *u
 			now = string(self.Blocks[shared])
 		}
 		t.Fatalf("%s: block %d of %d moved:\n was %s\n now %s", name, shared, len(earlier.Blocks), userCacheClip(string(earlier.Blocks[shared])), userCacheClip(now))
+	}
+}
+
+// Requires none of texts, by the name a finding gives, where URnetwork could read it: in the services' and the devices'
+// logs, in a request a server got, or in what the servers' stores keep.
+func userCacheRequirePrivate(t testing.TB, world *directComputeWorld, texts map[string]string) {
+	t.Helper()
+	capture := world.T3().Net().Capture()
+	for name, text := range texts {
+		world.serviceLog.Forbid(name, []byte(text))
+		capture.Forbid(name, []byte(text))
+	}
+	stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
+	}
+	if findings := append(world.serviceLog.Scan(), capture.Scan()...); len(findings) != 0 {
+		t.Fatalf("URnetwork holds the run's content in %d places, first %+v", len(findings), findings[0])
 	}
 }
 
