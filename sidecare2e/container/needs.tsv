@@ -26,7 +26,9 @@ TestE2eUserTier20Page	site	mmm/ur.io/react
 TestE2eUserStart1	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
-TestE2eUserTier22Harness	host-table	store5
+TestE2eUserSafe3	host-table	store5
+TestE2eUserFl4	host-table	store5
+TestE2eUserFl5	host-table	store5
 TestE2eUserInst1	host-table	store5
 TestE2eUserInst2	host-table	store5
 TestE2eUserInst3	host-table	store5
@@ -38,3 +40,8 @@ TestE2eUserInst4	release-ur	store5
 TestE2eUserInst14	host-table	store5
 TestE2eUserInst16	host-table	store5
 TestE2eUserInst18	host-table	store5
+TestE2eUserPar5HolderAway	host-table	store5
+TestE2eUserTier22Harness	host-table	store5
+TestE2eUserTier21StoreIndexer	host-table	store5
+TestE2eUserInst15	host-table	store5
+TestE2eUserInst17	host-table	store5

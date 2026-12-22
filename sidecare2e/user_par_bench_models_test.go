@@ -18,6 +18,8 @@ const (
 	par16Question1 = "Which evening suits the group?"
 	par16Reminder  = "Make the calls that don't depend on each other in one response."
 	par16Dropped   = "The plan drops Tuesday. Add it back."
+	// what a helper hears of its parent's deadline
+	par16HelperSteer = "Deliver the first pass on its checks."
 )
 
 var par16Notes = []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot"}
@@ -245,6 +247,15 @@ func (self par16Style) asks(script *par16Script, arm par16Arm) {
 	script.says(computetest.ScriptedMatch{ToolCallId: "schedule"}, "Done.")
 }
 
+// What the helper called name answers. Each works toward its parent's deadline, and all but weak hear of it after their
+// instructions.
+func (self par16Style) helper(name string) computetest.ScriptedMatch {
+	if self == par16Weak {
+		return computetest.ScriptedMatch{UserText: "Report on " + name}
+	}
+	return computetest.ScriptedMatch{UserText: par16HelperSteer}
+}
+
 // Two children beside a read of the parent's own, which strong does while they work and the others after them.
 func (self par16Style) launches(script *par16Script, arm par16Arm) {
 	launch := func(name string) *computetest.ScriptedToolCall {
@@ -252,7 +263,7 @@ func (self par16Style) launches(script *par16Script, arm par16Arm) {
 			"instructions": "Report on " + name + ".", "tools": []string{"read"}})
 	}
 	for _, name := range []string{"north", "south"} {
-		script.says(computetest.ScriptedMatch{UserText: "Report on " + name}, "The "+name+" is ready.")
+		script.says(self.helper(name), "The report is ready.")
 	}
 	script.starts(self, "Have two helpers report", launch("north"), launch("south"))
 	wait := script.call("wait", sidecar.HarnessToolAgentWait, map[string]any{"agents": []string{"north", "south"}, "mode": "all"})
@@ -332,7 +343,7 @@ func (self par16Style) singleCall(t testing.TB, setting string, enabled bool, mo
 		trial.prompt, trial.tools = "Have a helper report.", []string{"read", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch}
 		script.starts(self, "Have a helper", script.call("launch-north", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "north", "model": model,
 			"instructions": "Report on north.", "tools": []string{"read"}}))
-		script.says(computetest.ScriptedMatch{UserText: "Report on north"}, "The north is ready.")
+		script.says(self.helper("north"), "The report is ready.")
 		children = 1
 	}
 	trial.turns = len(script.turns) - children

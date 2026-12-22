@@ -268,7 +268,15 @@ func (self *tmplChecksWorld) approve(ctx context.Context, t testing.TB, template
 	if !preview.CanInstall || preview.Runner != tmplChecksRunner || len(preview.Unsupported) != 0 {
 		t.Fatalf("the preview of %s on %s: runner %q, missing pins %v, unsupported %v, can install %t", template, repository, preview.Runner, preview.MissingPins, preview.Unsupported, preview.CanInstall)
 	}
-	request := tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, PreviewSha256: preview.PreviewSha256})
+	return self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository}, preview), preview
+}
+
+// Files the previewed install or update, which the phone approves. See approve.
+func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) string {
+	t.Helper()
+	template, repository := asked.Template, asked.Repository
+	asked.PreviewSha256 = preview.PreviewSha256
+	request := tmplChecksRequest(t, asked)
 	raw, err := self.laptop.app.Programs().Install(request)
 	waiting := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
 	approvalId, err := sidecar.ParseId(waiting.Pending)
@@ -295,7 +303,35 @@ func (self *tmplChecksWorld) approve(ctx context.Context, t testing.TB, template
 	if err := self.gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return request, preview
+	return request
+}
+
+// Moves an installed template to this release's version, by Dana's act on the laptop and her approval on the phone. The
+// changed checks stay parked for her.
+func (self *tmplChecksWorld) update(ctx context.Context, t testing.TB, template, repository string) *sidecar.ProgramTemplateResult {
+	t.Helper()
+	request := &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, Update: true}
+	read := func() *sidecar.ProgramTemplatePreview {
+		raw, err := self.laptop.app.Programs().Preview(tmplChecksRequest(t, request))
+		return userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+	}
+	preview := read()
+	if 0 < len(preview.MissingPins) {
+		self.host.release(preview.MissingPins...)
+		preview = read()
+	}
+	if preview.Proposal || !preview.CanInstall {
+		t.Fatalf("the update of %s on %s from %s to %s: a proposal %t, can install %t", template, repository, preview.Previous, preview.Version, preview.Proposal, preview.CanInstall)
+	}
+	raw, err := self.laptop.app.Programs().Install(self.file(ctx, t, request, preview))
+	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
+	if result.Pending != "" || !result.Parked {
+		t.Fatalf("the approved update of %s came to %+v", template, result)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return result
 }
 
 // Installs a template on a repository: the app's preview, the phone's approval and the first run, whose draft pull

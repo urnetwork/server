@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // PAR-5's store holder that is away. It runs in the variants' world (user_variant_world_test.go): Dana's network is on
 // Community, her NAS, a stock `ur`, holds its store, and her laptop and phone are apps in this process.

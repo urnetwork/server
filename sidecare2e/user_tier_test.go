@@ -1262,18 +1262,6 @@ func TestE2eUserTier19Wizard(t *testing.T) {
 	t.Skip("no hosted store can move to local islands yet: sidecar/storage_migrate_whole.go refuses a whole move before anything moves (errStorageMigrateWholeIncomplete), since its log handover, config and repo copy are not wired")
 }
 
-// TIER-22. Sam's Community network verifies sam.example and serves blog.sam.example on the TLS edge, its CAA set naming
-// his own ACME account as a Team's does, and the check of mail records covers the domain in his app and in ur.
-func TestE2eUserTier22(t *testing.T) {
-	requireUserSdkFixture(t)
-	binary := requireUserTierStorageCli(t)
-	run := readUserTierStorageQualification(t, "TIER-22")
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Domain(t, binary, run)
-	})
-	run.report(t)
-}
-
 // TIER-22's routing: Sam's home server routes his LAN on his Community network exactly as on his Pro one, each route
 // after his approval and for the device his policy names alone, and the Pro network's route outlives its plan.
 func TestE2eUserTier22Routes(t *testing.T) {
@@ -1281,29 +1269,6 @@ func TestE2eUserTier22Routes(t *testing.T) {
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		runUserTier22Routes(t, run)
-	})
-	run.report(t)
-}
-
-// TIER-22's step down: Sam's Pro network serves two hosts of his domain. On Community, which includes one, only the one
-// past it is held back.
-func TestE2eUserTier22Downgrade(t *testing.T) {
-	requireUserSdkFixture(t)
-	run := readUserTierStorageQualification(t, "TIER-22")
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Downgrade(t, run)
-	})
-	run.report(t)
-}
-
-// TIER-22's mail: Sam sends from hi@sam.example on Community, and his sixth message of the day waits for the next one
-// at the plan's five connections a day. A new network's first message from its own domain waits for its account's
-// verification.
-func TestE2eUserTier22Mail(t *testing.T) {
-	requireUserSdkFixture(t)
-	run := readUserTierStorageQualification(t, "TIER-22")
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Mail(t, run)
 	})
 	run.report(t)
 }
@@ -1588,8 +1553,11 @@ func TestE2eUserTier24(t *testing.T) {
 			t.Fatalf("the app says the drops freed %d and %d bytes, want three files and one", render.FreedBytes, master.FreedBytes)
 		}
 		status := dana.checkBalance(ctx, balance.nanoUsd)
-		if strings.Contains(strings.ToLower(status), "hold") || strings.Contains(strings.ToLower(status), "preserv") {
-			t.Fatalf("ur compute status tells Dana of the hold:\n%s", status)
+		for line := range strings.Lines(strings.ToLower(status)) {
+			// the holds on the balance's own line are those of unsettled calls
+			if !strings.HasPrefix(line, "balance ") && strings.Contains(line, "hold") || strings.Contains(line, "preserv") {
+				t.Fatalf("ur compute status tells Dana of the hold:\n%s", status)
+			}
 		}
 		// What came back came back as credits: no lot was refunded, and the hours alone drew them.
 		if refunded := world.sum(ctx, `SELECT coalesce(sum(refunded_nano_usd), 0)::bigint FROM compute_lot WHERE network_id = $1`, networkId); refunded != 0 {
@@ -1633,7 +1601,7 @@ func TestE2eUserTier25(t *testing.T) {
 		jobs := newUserTierStorageJobs(ctx, t, world)
 		defer jobs.close()
 
-		libraryId, campaignId := acme.createRepo(ctx, "Library"), acme.createRepo(ctx, "Old campaign")
+		libraryId, campaignId := acme.createRepo(ctx, "Library"), acme.createLaptopRepo(ctx)
 		library := world.write(ctx, acme.laptop, libraryId, "library", 1, 15)
 		world.write(ctx, acme.laptop, campaignId, "campaign", 2, 5)
 		world.scale(world.count(ctx, networkId), 200)
@@ -1769,6 +1737,10 @@ func TestE2eUserTier21(t *testing.T) {
 		if segments < fileCount*fileByteCount || pushed.requestBody <= segments || pushed.requestHead == 0 || pushed.responseHead == 0 || pushed.responseBody == 0 {
 			t.Fatalf("the push crossed as %+v for %d bytes of segments", pushed, segments)
 		}
+		// the laptop replays its own push from evs, once, and no segment twice for the files it holds
+		if segments*11/10 < pushed.responseBody {
+			t.Fatalf("the push of %d bytes of segments brought %d bytes back", segments, pushed.responseBody)
+		}
 		// what evs was told each object is, is what it keeps
 		if stored < segments || pushed.requestBody < stored {
 			t.Fatalf("evs keeps %d bytes of the %d uploaded as segments, after %d crossed", stored, segments, pushed.requestBody)
@@ -1786,7 +1758,7 @@ func TestE2eUserTier21(t *testing.T) {
 			}
 		}
 		fetched := front.settled(ctx, meter, danaId).minus(beforeFetch)
-		if fetched.responseBody < fileCount*fileByteCount || fetched.requestBody == 0 {
+		if fetched.responseBody < fileCount*fileByteCount || segments*11/10 < fetched.responseBody || fetched.requestBody == 0 {
 			t.Fatalf("the phone's fetch crossed as %+v", fetched)
 		}
 		qualification.outage(t, world)
@@ -1827,7 +1799,8 @@ func TestE2eUserTier21(t *testing.T) {
 		balance := dana.balance()
 		balance.hour(ctx)
 		world.checkStorageSpend(ctx, dana, world.hourPrice(balance.heldByteCount))
-		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v", danaPaid, pushed, fetched)
+		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v, with %+v left before their end",
+			danaPaid, pushed, fetched, front.leftOf(danaId))
 	})
 	qualification.report(t)
 }
@@ -1860,4 +1833,45 @@ func TestE2eUserTier4(t *testing.T) {
 // checkout, with §9.11's limits stopping a purchase before any money moves.
 func TestE2eUserTier5(t *testing.T) {
 	runUserTierCredits(t)
+}
+
+// TIER-22. Sam's Community network verifies sam.example and serves blog.sam.example on the TLS edge, its CAA set naming
+// his own ACME account as a Team's does, and the check of mail records covers the domain in his app and in ur.
+func TestE2eUserTier22(t *testing.T) {
+	requireUserSdkFixture(t)
+	binary := requireUserTierStorageCli(t)
+	run := readUserTierStorageQualification(t, "TIER-22")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runUserTier22Domain(t, binary, run)
+	})
+	run.report(t)
+}
+
+// TIER-22's step down: Sam's Pro network serves two hosts of his domain. On Community, which includes one, only the one
+// past it is held back.
+func TestE2eUserTier22Downgrade(t *testing.T) {
+	requireUserSdkFixture(t)
+	run := readUserTierStorageQualification(t, "TIER-22")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runUserTier22Downgrade(t, run)
+	})
+	run.report(t)
+}
+
+// TIER-22's mail: Sam sends from hi@sam.example on Community, and his sixth message of the day waits for the next one
+// at the plan's five connections a day. A new network's first message from its own domain waits for its account's
+// verification.
+func TestE2eUserTier22Mail(t *testing.T) {
+	requireUserSdkFixture(t)
+	run := readUserTierStorageQualification(t, "TIER-22")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		runUserTier22Mail(t, run)
+	})
+	run.report(t)
+}
+
+// TIER-21's move: Dana takes a repo from the hosted store to a local island with the migration wizard. The copy is one
+// crossing of evs on her transfer balance, and the next hour's storage charge falls by the bytes that left.
+func TestE2eUserTier21Migration(t *testing.T) {
+	t.Skip("the wizard moves no repo off the hosted store: Sidecar.StorageMigrations gives its engine neither Groups, which a move within one Genesis needs, nor MergeAccess, which a move into an island of its own Genesis needs, so each ends with ErrStorageMigrationIncomplete")
 }
