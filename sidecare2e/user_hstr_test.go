@@ -10,14 +10,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -236,6 +246,509 @@ func userHstrCallIds(calls []*computetest.ScriptedToolCall) []string {
 		ids = append(ids, call.Id)
 	}
 	return ids
+}
+
+const (
+	userHstr2AfterModels = 0
+	userHstr2AfterRuns   = 1
+
+	// The terminal's foot under a highlighted row, and what stands behind a strength no bench measured yet.
+	userHstr2Foot   = " harness · by default"
+	userHstr2Ask    = "Which models could you call?"
+	userHstr2Answer = "I read the list."
+)
+
+// What a surface says of a model's or a run's strength.
+type userHstrSaid struct {
+	Strength sidecar.HarnessStrength `json:"harness"`
+	// nil where the surface leaves the member out
+	Measured *bool  `json:"measured"`
+	Name     string `json:"name"`
+	Session  string `json:"session"`
+}
+
+// The combination a picker lists for id, whose worker must say want.
+func checkUserHstrRow(t testing.TB, where string, view *sidecar.InferPicker, id string, want sidecar.HarnessStrength) {
+	t.Helper()
+	row := view.Entry(id)
+	if row == nil || row.Worker == nil {
+		t.Errorf("%s lists no %s: %v", where, id, userPickIds(view.Rows))
+		return
+	}
+	if worker := row.Worker; worker.HarnessStrength != want || worker.Measured || worker.MeasuredOn != "" || worker.Frontier != (want == sidecar.HarnessStrengthWeak) {
+		t.Errorf("%s says of %s: %s harness, measured %t on %q, frontier %t, want %s and not yet measured", where, id, worker.HarnessStrength, worker.Measured, worker.MeasuredOn, worker.Frontier, want)
+	}
+}
+
+// Holds a list an agent read to the strengths the app's picker gives the same models, each said not to be measured.
+func checkUserHstrAgentList(t testing.TB, where, result string, view *sidecar.InferPicker) {
+	t.Helper()
+	list := struct{ Models []userHstrSaid }{}
+	from, to := strings.Index(result, "{"), strings.LastIndex(result, "}")
+	if from < 0 || to < from {
+		t.Errorf("%s answers %q", where, result)
+		return
+	}
+	if err := json.Unmarshal([]byte(result[from:to+1]), &list); err != nil {
+		t.Errorf("%s answers %q: %v", where, result, err)
+		return
+	}
+	found := []string{}
+	for _, model := range list.Models {
+		row := view.Entry(model.Name)
+		if model.Session != "" || row == nil || row.Worker == nil {
+			continue
+		}
+		found = append(found, model.Name)
+		if model.Strength != row.Worker.HarnessStrength || model.Measured == nil || *model.Measured != row.Worker.Measured {
+			t.Errorf("%s says of %s: %+v, want the picker's %s, measured %t", where, model.Name, model, row.Worker.HarnessStrength, row.Worker.Measured)
+		}
+	}
+	for _, name := range []string{userPickAstra, userPickQwen} {
+		if !slices.Contains(found, name) {
+			t.Errorf("%s lists %v without %s", where, found, name)
+		}
+	}
+}
+
+// The result the plan's model was sent of its call of that id.
+func (self *userPickWorld) planResult(t testing.TB, id string) string {
+	t.Helper()
+	for _, call := range slices.Backward(userPlanCalls(t, self.companies.chat)) {
+		sent := struct {
+			Input []struct {
+				Type   string          `json:"type"`
+				CallId string          `json:"call_id"`
+				Output json.RawMessage `json:"output"`
+			} `json:"input"`
+		}{}
+		if err := json.Unmarshal(call.Body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range sent.Input {
+			if item.Type != "function_call_output" || item.CallId != id {
+				continue
+			}
+			text := ""
+			if err := json.Unmarshal(item.Output, &text); err == nil {
+				return text
+			}
+			parts := []struct{ Text string }{}
+			if err := json.Unmarshal(item.Output, &parts); err != nil {
+				t.Fatalf("the result of %s is %s: %v", id, item.Output, err)
+			}
+			for _, part := range parts {
+				text += part.Text
+			}
+			return text
+		}
+	}
+	t.Fatalf("no request to ChatGPT carries the result of %s", id)
+	return ""
+}
+
+// Goes down the window's open picker to the row of the one model name, and answers the screen with it highlighted.
+func highlightUserHstr(ctx context.Context, t testing.TB, window *userPar12Console, name string) *userPar12Screen {
+	t.Helper()
+	row := ""
+	for {
+		before := row
+		screen := userPick13Frame(ctx, t, window, "a row below "+before, func(screen *userPar12Screen) bool {
+			for _, line := range screen.rows {
+				if strings.HasPrefix(line, "› ") {
+					row = line
+				}
+			}
+			return row != before
+		})
+		if strings.Contains(row, name) && !strings.Contains(row, userPickMentor) && !strings.Contains(row, userPickFallback) &&
+			!strings.Contains(row, ", mentored by ") && !strings.Contains(row, " with ") {
+			return screen
+		}
+		window.press(t, userPar12Down)
+	}
+}
+
+// Dana's devices, her terminal, her agents and ur.io name a model's strength and a run's alike, and only as a strong or
+// a weak harness. Neither ur.io's WebAssembly build nor a native app's own screen is in this test: the page Worker's
+// host and the sdk answer here in the JSON those read, and TestE2eUserHstr2Strings reads the words they show.
+func TestE2eUserHstr2(t *testing.T) {
+	qualification := readUserPlanQualification(t, "HSTR-2", 2, "hosted", "node")
+	closing := newCaseClose(t, "HSTR-2", nil)
+	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
+	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
+	strengths := map[string]sidecar.HarnessStrength{userPickAstra: sidecar.HarnessStrengthWeak, userPickQwen: sidecar.HarnessStrengthStrong}
+	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		world.adjust = func(name string, settings *sidecar.SidecarSettings) {
+			// the third device is the page Worker of her tab
+			if strings.HasSuffix(name, "-2") {
+				settings.Infer.BrowserTab = true
+			}
+		}
+		world.publishPlans(t, ctx, func(line map[string]any) {
+			if line["id"] == sidecar.PlanIdChatGpt {
+				line["model_strengths"] = []sidecar.PlanModelStrength{{ModelId: userHstrAstraId, Frontier: true}}
+			}
+		})
+		dana := world.enrollAlone(t, ctx, "dana-strength", 3, nil)
+		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[0], userPickPhone)
+		laptop := world.seat(t, ctx, closing, "dana's laptop", dana.devices[1], userPickLaptop)
+		tab := world.openTab(t, ctx, closing, "dana's tab at ur.io", dana.devices[2])
+		unspent := world.watchBalance(t, ctx, laptop.device)
+		if err := laptop.connectChatGpt(t, ctx); err != nil {
+			t.Fatalf("sign in to ChatGPT on the laptop: %v", err)
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, phone.device, laptop.device, tab.device)
+		for _, seat := range []*userPickSeat{phone, laptop} {
+			seat.awaitRows(t, ctx, userPickAstra, userPickQwen)
+		}
+		awaitUserHelp(t, ctx, "ur.io's models", func() bool {
+			view := tab.shown(t, ctx, sidecar.PickerChat, false)
+			return view.Entry(userPickAstra) != nil && view.Entry(userPickQwen) != nil
+		})
+		qualification.at(t, ctx, world.userPlanWorld, userHstr2AfterModels, laptop.device)
+
+		// Step 1: the detail of a combination, on each device and at ur.io. Every member of every row names its strength.
+		pickers := map[string]func(task sidecar.PickerTask) *sidecar.InferPicker{
+			phone.name:  func(task sidecar.PickerTask) *sidecar.InferPicker { return phone.picker(t, task, true) },
+			laptop.name: func(task sidecar.PickerTask) *sidecar.InferPicker { return laptop.picker(t, task, true) },
+			tab.name:    func(task sidecar.PickerTask) *sidecar.InferPicker { return tab.shown(t, ctx, task, true) },
+		}
+		for name, picker := range pickers {
+			for _, task := range sidecar.PickerTasks() {
+				view, where := picker(task), name+"'s "+task.Label()
+				for id, want := range strengths {
+					checkUserHstrRow(t, where, view, id, want)
+				}
+				for _, row := range view.Rows {
+					for _, member := range []*sidecar.InferModelsEntry{row.Worker, row.Mentor} {
+						if member != nil && member.Kind != sidecar.InferCatalogKindAttached && member.HarnessStrength != sidecar.HarnessStrengthStrong && member.HarnessStrength != sidecar.HarnessStrengthWeak {
+							t.Errorf("%s has %s in a %q harness", where, member.Name, member.HarnessStrength)
+						}
+					}
+				}
+			}
+		}
+
+		// Step 3, at the terminal: the strength, where it came from and the line that explains it, for a person and as data.
+		cli := laptop.consoleTerminal(t, ctx)
+		serveUserHarnessShow(t, cli.daemon, laptop.device.Sidecar())
+		for id, want := range map[string]*userBot7Listed{
+			userPickAstra: {strength: sidecar.HarnessStrengthWeak, frontier: true},
+			userPickQwen:  {strength: sidecar.HarnessStrengthStrong},
+		} {
+			shown := cli.planRun(t, ctx, "models", "show", id)
+			if !strings.Contains(shown, "    "+want.line()+"\n    "+userHstrLine+"\n") {
+				t.Errorf("ur models show %s prints no %q with its line:\n%s", id, want.line(), shown)
+			}
+			closing.Screens().Showed(laptop.name, "ur models show "+id, shown)
+			closing.Screens().Says(laptop.name, "ur models show "+id, "harness: "+string(want.strength), userHstrLine)
+		}
+		output := cli.planRun(t, ctx, "models", "--json")
+		listed := struct {
+			Rows []struct {
+				Id     string        `json:"id"`
+				Worker *userHstrSaid `json:"worker"`
+			} `json:"rows"`
+		}{}
+		if err := json.Unmarshal([]byte(output), &listed); err != nil {
+			t.Fatalf("ur models --json: %v\n%s", err, output)
+		}
+		for id, want := range strengths {
+			said := false
+			for _, row := range listed.Rows {
+				if row.Id == id && row.Worker != nil {
+					said = row.Worker.Strength == want && row.Worker.Measured != nil && !*row.Worker.Measured
+				}
+			}
+			if !said {
+				t.Errorf("ur models --json does not say \"harness\": %q, \"measured\": false of %s:\n%s", want, id, output)
+			}
+		}
+
+		// Steps 2 and 3: a run of each strength on the laptop, whose card, record and own list of models name it.
+		usage := computetest.FakeInferenceUsage{InputTokens: 50, OutputTokens: 5}
+		if err := world.companies.chat.Script(
+			computetest.FakePlanTurn{Model: userHstrAstraId, Usage: usage, ToolCalls: []computetest.FakePlanToolCall{
+				{Id: "ur-models", Name: "ur", Arguments: `{"command":"models"}`},
+				{Id: "ur-models-show", Name: "ur", Arguments: fmt.Sprintf(`{"command":%q}`, "models show "+userPickQwen)},
+			}},
+			computetest.FakePlanTurn{Model: userHstrAstraId, Usage: usage, TextDeltas: []string{userHstr2Answer}},
+		); err != nil {
+			t.Fatal(err)
+		}
+		weak := laptop.toolAgent(t, ctx, "desk-astra", sidecar.PickerChat, userPickAstra)
+		laptop.exchange(t, ctx, weak, userPickQuestion, userHstr2Ask, userHstr2Answer)
+		all := laptop.picker(t, sidecar.PickerChat, true)
+		checkUserHstrAgentList(t, "the agent's ur models", world.planResult(t, "ur-models"), all)
+		if shown := world.planResult(t, "ur-models-show"); !strings.Contains(shown, `"harness":"strong"`) || !strings.Contains(shown, `"measured":false`) || strings.Contains(shown, userPickAstra) {
+			t.Errorf("the agent's ur models show %s answers %q", userPickQwen, shown)
+		}
+		strong := laptop.toolAgent(t, ctx, "desk-qwen", sidecar.PickerChat, userPickQwen, "models_list")
+		laptop.listedModels(t, ctx, strong, userPickQwen)
+		checkUserHstrAgentList(t, "the agent's models_list", world.toolResult(t, "list-models"), all)
+		for chat, want := range map[*userPlanChat]string{weak: "Weak harness", strong: "Strong harness"} {
+			states := *readUserBotAgentsJson[[]struct {
+				Agent, Run string
+				Strength   sidecar.HarnessStrength `json:"harness"`
+			}](t, chat.view.Agents)
+			run := ""
+			for _, state := range states {
+				if state.Agent == chat.id {
+					run = state.Run
+					if words := map[sidecar.HarnessStrength]string{sidecar.HarnessStrengthStrong: "Strong harness", sidecar.HarnessStrengthWeak: "Weak harness"}[state.Strength]; words != want {
+						t.Errorf("%s's card says a %q harness, want %q", chat.name, state.Strength, want)
+					}
+				}
+			}
+			if run == "" {
+				t.Fatalf("the app has no card of %s: %+v", chat.name, states)
+			}
+			shown := cli.planRun(t, ctx, "harness", "show", run)
+			if !strings.HasPrefix(shown, want+"\n"+userHstrLine+"\n") {
+				t.Errorf("ur harness show opens %s's run with %.200q, want %q and the line under it", chat.name, shown, want)
+			}
+			closing.Screens().Showed(laptop.name, "ur harness show "+chat.name, shown)
+			closing.Screens().Says(laptop.name, "ur harness show "+chat.name, want, userHstrLine)
+		}
+		qualification.at(t, ctx, world.userPlanWorld, userHstr2AfterRuns, laptop.device)
+
+		// Step 2, at ur.io: the page lists each of its runs with the strength it runs at.
+		if err := world.companies.chat.Script(computetest.FakePlanTurn{Model: userHstrAstraId, Usage: usage, TextDeltas: []string{userHstr2Answer}}); err != nil {
+			t.Fatal(err)
+		}
+		world.answer(t, userPickQwen, userHstr2Answer)
+		opened := map[string]sidecar.HarnessStrength{}
+		for _, id := range []string{userPickAstra, userPickQwen} {
+			view := &sidecar.HarnessPageAgentView{}
+			tab.page.ask(ctx, t, view, sidecar.HarnessPageOpAgent, map[string]any{"name": "web-" + string(strengths[id]), "model": id})
+			if view.Model != id || view.Strength != strengths[id] {
+				t.Errorf("ur.io opens %s as %+v, want a %s harness", id, view, strengths[id])
+			}
+			tab.says(t, ctx, view, userHstr2Ask, userHstr2Answer)
+			opened[view.Agent] = strengths[id]
+		}
+		views := []*sidecar.HarnessPageAgentView{}
+		tab.page.ask(ctx, t, &views, sidecar.HarnessPageOpAgents, nil)
+		if len(views) != len(opened) {
+			t.Errorf("ur.io lists %d of %d agents", len(views), len(opened))
+		}
+		for _, view := range views {
+			if view.Strength != opened[view.Agent] {
+				t.Errorf("ur.io lists %s in a %q harness, want %s", view.Name, view.Strength, opened[view.Agent])
+			}
+		}
+
+		// Also: the console's model takeover names the highlighted row's strength at its foot.
+		window := laptop.window(t, ctx, cli, "desk-console")
+		window.open(ctx, t, "Model")
+		laptop.awaitFor(t, ctx, window, sidecar.PickerChat)
+		order := []string{userPickQwen, userPickAstra}
+		if ids := userPickIds(laptop.picker(t, sidecar.PickerChat, false).Rows); slices.Index(ids, userPickAstra) < slices.Index(ids, userPickQwen) {
+			slices.Reverse(order)
+		}
+		for _, id := range order {
+			screen, want := highlightUserHstr(ctx, t, window, id), string(strengths[id])+userHstr2Foot
+			if foot := strings.TrimSpace(screen.rows[userPar12Rows]); foot != want {
+				t.Errorf("the console's foot under %s reads %q, want %q:\n%s", id, foot, want, screen)
+			}
+			closing.Screens().Showed(laptop.name, "the model takeover on "+id, screen.String())
+			closing.Screens().Says(laptop.name, "the model takeover on "+id, want)
+		}
+		window.press(t, userPar12Escape)
+		window.await(ctx, t, "the prompt after the takeover", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
+		window.leave(ctx, t)
+
+		// Holds: nothing either seller's models were sent names a strength by another word.
+		for _, call := range userPlanCalls(t, world.companies.chat) {
+			checkUserHstrWords(t, "a request to "+userPickAstra, string(call.Body))
+		}
+		for _, call := range world.chutes.Calls() {
+			raw, err := json.Marshal(call.Request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkUserHstrWords(t, "a request to "+userPickQwen, string(raw))
+		}
+
+		world.checkCalls(t, ctx, closing, phone.device, dana.vault, userPickAstra+" plan", userPickAstra+" plan", userPickQwen+" tee", userPickQwen+" tee",
+			userPickAstra+" plan", userPickQwen+" tee")
+		unspent()
+		world.checkUnnamed(t)
+		world.checkTokens(t)
+		closing.finish(ctx, t)
+		qualification.complete()
+	})
+}
+
+// A strength's former names, which no shipped text uses for one any more.
+var userHstrFormerNames = regexp.MustCompile(`(?i)\b(guided|lean)\b`)
+
+func checkUserHstrWords(t testing.TB, where, text string) {
+	t.Helper()
+	for _, place := range userHstrFormerNames.FindAllStringIndex(text, -1) {
+		t.Errorf("%s says %q: ...%s...", where, text[place[0]:place[1]], text[max(0, place[0]-80):min(len(text), place[1]+80)])
+	}
+}
+
+// Reads every text sidecar's own packages can show a person or a model, their string literals and the files they embed,
+// and answers how many it read. The one other use of either word is the guided review of a DMARC policy. A reader of
+// records and policies from before the rename knows each former name as the whole value of a member.
+func checkUserHstrSources(t testing.TB, root string) int {
+	t.Helper()
+	count := 0
+	fold := func(where, text string) {
+		count++
+		if value := strings.Trim(text, `"`); value != "guided" && value != "lean" && !strings.Contains(text, "policy") && !strings.Contains(text, "DMARC") {
+			checkUserHstrWords(t, where, text)
+		}
+	}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		label, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if name := entry.Name(); name == "testdata" || label == "sidecartest" || label == "design" || strings.HasPrefix(name, ".") && label != "." {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		source, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(source, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.ImportSpec:
+				return false
+			case *ast.Field:
+				// a member's tag names no text
+				if node.Tag != nil {
+					node.Tag = nil
+				}
+			case *ast.BasicLit:
+				if text, err := strconv.Unquote(node.Value); node.Kind == token.STRING && err == nil {
+					fold(label, text)
+				}
+			}
+			return true
+		})
+		for _, group := range source.Comments {
+			for _, comment := range group.List {
+				patterns, ok := strings.CutPrefix(comment.Text, "//go:embed ")
+				if !ok {
+					continue
+				}
+				for _, pattern := range strings.Fields(patterns) {
+					files, err := filepath.Glob(filepath.Join(filepath.Dir(path), strings.TrimPrefix(strings.Trim(pattern, "\"`"), "all:")))
+					if err != nil {
+						return err
+					}
+					for _, file := range files {
+						if extension := filepath.Ext(file); extension != ".md" && extension != ".txt" && extension != ".html" {
+							continue
+						}
+						text, err := os.ReadFile(file)
+						if err != nil {
+							return err
+						}
+						fold(filepath.Base(file), string(text))
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+// The keys of the apps' strings that name a strength, by its English words, and the ones that explain the two.
+var userHstrKeys = map[string][]string{
+	"Strong harness": {"bot_harness_strong", "picker_strong"},
+	"Weak harness":   {"bot_harness_weak", "picker_weak"},
+	userHstrLine:     {"bot_harness_strength_explanation", "picker_harness_note"},
+}
+
+// See INTEGRATION.md, HSTR-2's Holds. The release's own texts, the console's, the terminal's help and every one a model
+// reads among them, name a strength only as a strong or a weak harness.
+func TestE2eUserHstr2Texts(t *testing.T) {
+	module := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
+	module.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
+	dir, err := module.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := checkUserHstrSources(t, strings.TrimSpace(string(dir))); count < 10_000 {
+		t.Errorf("read %d texts of the release's, too few to be all of them", count)
+	}
+}
+
+// See INTEGRATION.md, HSTR-2's Holds. The apps say each strength, and the line that explains the two, in one way on
+// every screen of each locale. Their strings are the localizations checkout beside the site's, UR_SITE1_FRONTEND_ROOT,
+// as TEE-14 reads them.
+func TestE2eUserHstr2Strings(t *testing.T) {
+	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
+	if frontend == "" {
+		t.Skip("the apps' strings need UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it: not read")
+	}
+	folder := filepath.Join(filepath.Dir(frontend), "localizations", "keys")
+	files, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := map[string]map[string]string{}
+	for _, file := range files {
+		id, ok := strings.CutSuffix(file.Name(), ".yaml")
+		if !ok {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(folder, file.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := struct {
+			Source        string
+			Localizations map[string]any
+		}{}
+		if err := yaml.Unmarshal(raw, &key); err != nil {
+			t.Fatalf("%s: %v", file.Name(), err)
+		}
+		if !strings.Contains(key.Source, "policy") && !strings.Contains(key.Source, "DMARC") {
+			checkUserHstrWords(t, id, key.Source)
+		}
+		said[id] = map[string]string{}
+		for locale, text := range key.Localizations {
+			if words, ok := text.(string); ok {
+				said[id][locale] = words
+			}
+		}
+	}
+	for english, ids := range userHstrKeys {
+		first := said[ids[0]]
+		if first["en"] != english || len(first) != 30 {
+			t.Errorf("%s reads %q in English and has %d locales, want %q in 30", ids[0], first["en"], len(first), english)
+		}
+		for _, id := range ids[1:] {
+			for _, locale := range slices.Sorted(maps.Keys(first)) {
+				if said[id][locale] != first[locale] {
+					t.Errorf("in %s, %s says %q and %s %q", locale, ids[0], first[locale], id, said[id][locale])
+				}
+			}
+			if len(said[id]) != len(first) {
+				t.Errorf("%s has %d locales and %s %d", id, len(said[id]), ids[0], len(first))
+			}
+		}
+	}
 }
 
 const (
@@ -1106,7 +1619,7 @@ func TestE2eUserHstr8(t *testing.T) {
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
-		userHstr8Rows(t, desk, build1)
+		userHstr8Rows(ctx, t, desk, laptop, build1)
 		// ur harness deadline knows the agents of its own daemon
 		cores := &userHstr8Desk{world: world, build1: build1, app: app, terminal: build1.openDesk(ctx, t, "hstr8-build1"), shell: shell, private: private}
 
@@ -1157,6 +1670,8 @@ func TestE2eUserHstr10(t *testing.T) {
 			}
 			// the schedule alone moves
 			settings.Program.SetScheduleClockForTest(clock)
+			// a night's run ends within a second, and its end is on the program's page with its next status
+			settings.Skill.StatusMinInterval = time.Second
 		}}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		testUserHstr10Nights(ctx, t, desk, container, clock)
 	})

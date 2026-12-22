@@ -148,6 +148,9 @@ func (self *cacheTeeScreen) OnEvent(line string) {
 	if json.Unmarshal([]byte(line), event) != nil {
 		return
 	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Screens().Showed(cache21DeskLaptop, cache21DeskView, line)
+	}
 	self.stateLock.Lock()
 	self.events = append(self.events, event)
 	self.stateLock.Unlock()
@@ -294,9 +297,9 @@ func (self *cacheTeeWorld) openAgent(ctx context.Context, name string) {
 
 // A text of byteCount bytes on one line, told from every other by its label, with a canary no server may see.
 func (self *cacheTeeWorld) text(label string, byteCount int) string {
-	canary := self.serviceLog.CanaryText("cache " + label)
+	canary := self.T3().Net().Capture().CanaryText("cache " + label)
 	self.canaryCount.Add(1)
-	self.T3().Net().Capture().Forbid("cache "+label, []byte(canary))
+	self.serviceLog.Forbid("cache "+label, []byte(canary))
 	text := &strings.Builder{}
 	fmt.Fprintf(text, "%s %s.", label, canary)
 	for line := 1; text.Len() < byteCount; line++ {
@@ -356,6 +359,7 @@ func (self *cacheTeeWorld) terminalPrompt(ctx context.Context, text string) stri
 	if err != nil {
 		self.t.Fatalf("ur harness: %v\n%s", err, output)
 	}
+	caseCloseRunning.Load().Screens().Showed(cache21DeskLaptop, cacheRunTerminal, string(output))
 	self.awaitSettled(ctx)
 	return string(output)
 }
@@ -512,25 +516,19 @@ func (self *cacheTeeWorld) checkLedger(ctx context.Context) []*sidecar.ComputeCh
 	return rows
 }
 
-// No text of the run reached a URnetwork server, on the wire, in a store or in a log, and no call left the TEE.
+// No text of the run was in what the laptop sent the broker or in the broker's log, and no call left the TEE. The case's
+// close looks through every server's traffic, the stores, the logs and the metrics for the same canaries.
 func (self *cacheTeeWorld) checkPrivacy() {
 	t := self.t
 	t.Helper()
 	if requests := self.chutes.PlainRequests(); len(requests) != 0 {
 		t.Fatalf("%d requests reached the seller outside its TEE", len(requests))
 	}
-	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
+	for _, finding := range self.serviceLog.Scan() {
+		t.Errorf("%s appeared in %s of %s as %s", finding.Needle, finding.Class, finding.Source, finding.Form)
 	}
-	for _, capture := range []*sidecartest.PrivacyCapture{self.serviceLog, self.T3().Net().Capture()} {
-		for _, finding := range capture.Scan() {
-			t.Errorf("%s appeared in %s of %s as %s", finding.Needle, finding.Class, finding.Source, finding.Form)
-		}
-	}
-	objects, keys, rows := stores.Counts()
-	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || self.canaryCount.Load() == 0 ||
-		self.serviceLog.ItemCount(sidecartest.PrivacyClassHandler) == 0 || self.serviceLog.ItemCount(sidecartest.PrivacyClassLog) == 0 {
-		t.Fatalf("the scan read %d objects, %d keys and %d rows for %d canaries, errors %v", objects, keys, rows, self.canaryCount.Load(), stores.Errors())
+	requests, lines := self.serviceLog.ItemCount(sidecartest.PrivacyClassHandler), self.serviceLog.ItemCount(sidecartest.PrivacyClassLog)
+	if self.canaryCount.Load() == 0 || requests == 0 || lines == 0 {
+		t.Fatalf("the scan read %d requests and %d log lines for %d canaries", requests, lines, self.canaryCount.Load())
 	}
 }

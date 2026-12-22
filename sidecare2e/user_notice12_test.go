@@ -551,7 +551,8 @@ func TestE2eUserNotice12(t *testing.T) {
 		outbox.checkRow(t, "with a draft", 1, notice12Draft)
 		screens.Says("phone", "outbox", notice12StageWords[notice12Draft], notice12MemoryOnly)
 		dana.checkSends(ctx, t, "with a draft")
-		plans.From = "nobody@" + address[strings.LastIndex(address, "@")+1:]
+		// a domain of hers that nobody has verified
+		plans.From = "dana@books-by-dana.example"
 		outbox.press(plans, true)
 		if answer := outbox.awaitAnswer(ctx, t, plans); answer.Ok || plans.stage != notice12NotSent || answer.Code == "" {
 			t.Fatalf("a send from an address that is not hers answered %+v", answer)
@@ -822,8 +823,8 @@ func TestE2eUserNotice12(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{laptopId: "laptop", phoneId: "phone", tabletId: "tablet"},
 			draws:       map[string]int64{sidecar.QuotaMeterSmtp: int64(len(plans.Body) + len(invite.Body) + len(programme.Body))},
 			statements: []string{
-				"repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop",
-				"repo_create(mailbox) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
+				"repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(vault) by phone",
 			},
 		})
 		closing.finish(ctx, t)

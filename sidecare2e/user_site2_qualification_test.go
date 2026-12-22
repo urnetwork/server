@@ -45,8 +45,7 @@ func checkSite2Node(t *testing.T) {
 	if chaos {
 		faults = checkSite2NodeOutage(t, seed, seedText, output)
 	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"SITE-2","leg":"stack","variant":"node","seed":%q,"chaos":%t,"faults":%d}`,
-		seedText, chaos, faults)
+	t.Logf("SITE-2's model download passed with seed %s and %d faults", seedText, faults)
 }
 
 // Only the exact Node child can report the fixture's interrupted transfer.

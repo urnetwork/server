@@ -194,6 +194,18 @@ func (self *userEncWorld) tellLogs(t testing.TB) {
 	}
 }
 
+// In a chaos run, takes the vaults' host down and brings it back on its stores, and counts that fault.
+func userEncRestartVaults(t testing.TB, world *World, run *userVariantRun) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if err := world.Restart(WorldBlockEvs); err != nil {
+		t.Fatalf("restart the vaults' host: %v", err)
+	}
+	run.AddFaults(1)
+}
+
 // Brings the ledger's clock, which stands, up to the present: a month an enclave reserves starts no later than the
 // ledger's now, and the broker asks for it by its own clock.
 func (self *userEncWorld) followLedger() {

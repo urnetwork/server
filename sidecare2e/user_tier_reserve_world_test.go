@@ -425,10 +425,8 @@ func (self *tierReserveWorld) showed(device, what, text string, parts ...string)
 
 // device's app reads the storage reserve at the close as hour, the case's last, left it.
 func (self *tierReserveWorld) reserveShown(device string, app *sdk.Sidecar, hour tierReserveHour) {
-	const what = "the storage reserve"
-	screens := self.closing.Screens()
-	screens.Reads(device, what, func(context.Context) (string, error) { return app.Compute().Balance() })
-	screens.Says(device, what, fmt.Sprintf(`"amount_nano_usd":%d,`, hour.amount), fmt.Sprintf(`"held_bytes":%d,`, hour.heldBytes))
+	self.closing.tierAppSays(device, "the storage reserve", app.Compute().Balance,
+		fmt.Sprintf(`"amount_nano_usd":%d,`, hour.amount), fmt.Sprintf(`"held_bytes":%d,`, hour.heldBytes))
 }
 
 // A network's devices by the names its close reports them under.
