@@ -47,7 +47,8 @@ const (
 	// what a person takes to answer, and what the build and the checks take, longer than the 30 s a call holds its agent
 	par16PersonTime = time.Minute
 	par16BuildTime  = 75 * time.Second
-	par16ChildTime  = 10 * time.Second
+	// a helper ends during a turn of strong and weak, which then hear of both at once
+	par16ChildTime = 3 * time.Second
 	// longer than any trial takes, so one that stalls says what it still waited for
 	par16TrialLimit = 6 * time.Hour
 
@@ -644,7 +645,7 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	}
 	trial := self.style.trial(self.t, par16KindOf(request.Trial.TaskId), arm, model)
 	if request.SingleCall {
-		trial = self.style.singleCall(self.t, request.Setting, request.Enabled, model)
+		trial = self.style.singleCall(self.t, self.profile, request.Setting, request.Enabled, model)
 	}
 	self.stateLock.Lock()
 	self.trial, self.steps, self.sent, self.polls, self.running = trial, nil, nil, 0, map[string]time.Time{}
