@@ -17,7 +17,9 @@ const (
 	userPickBaseline     = "anthropic-opus-5.5-high"
 	userPickBaselineName = "Opus 5.5"
 	userPickPriceDate    = "2026-12-08"
-	userPickSource       = "goodput analysis, definition v3"
+	userPickAnalysis     = "goodput analysis, definition v3"
+	// Where the release's projections are published. An app opens a tag's source as a link only on ur.io.
+	userPickSource = "https://ur.io/docs/bench/pick-fixture"
 
 	userPickGemma26b = "local-gemma-4-26b-a4b-off"
 	userPickGemmaE4b = "local-gemma-4-e4b-off"
@@ -207,7 +209,7 @@ func userPickRelease() *sidecar.PickerRelease {
 		mentorShare = 0.25
 	)
 	release := &sidecar.PickerRelease{
-		Version: "pick-fixture", Analysis: userPickSource, Baseline: userPickBaseline, BaselineName: userPickBaselineName,
+		Version: "pick-fixture", Analysis: userPickAnalysis, Baseline: userPickBaseline, BaselineName: userPickBaselineName,
 		BaselineSetup: sidecar.PickerSetup{Provider: "anthropic", Serving: "fixture", Quantization: "fixture", Effort: "high", Strength: "weak"},
 		PriceDate:     userPickPriceDate, PriceSource: "the release's price table", Models: userPickModels(),
 		Rates: sidecar.PickerReferenceRates(sidecar.PickerClasses{Fresh: 30, Output: 1250}, kwhNanoUsd),

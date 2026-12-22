@@ -297,8 +297,8 @@ func TestE2eUserPick2(t *testing.T) {
 			}
 		}
 
-		// Step 3: what stands behind a tag, which How tags are made tells: the app has it with every tag, for each type, and
-		// so does her terminal.
+		// Step 3: what How tags are made tells beside its own words: the app has the baseline, the day of the prices and the
+		// link to the published projections with every tag, for each type, and so does her terminal.
 		for _, task := range sidecar.PickerTasks() {
 			tagged := 0
 			for _, row := range desktop.picker(t, task, false).Rows {
