@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -271,11 +272,35 @@ func (self due29Skill) Register(_ context.Context, registration *sidecar.Harness
 	return registration.Name, nil
 }
 
+// Where a trial's session and run are kept.
+type due29Device struct {
+	journal *sidecar.SessionJournal
+	runs    *sidecar.RunStore
+}
+
+// Adds a device to the bench host. A journal takes one entry at a time, so
+// trials side by side need more than one.
+func newDue29Device(t testing.TB, net *sidecartest.Net, name string) due29Device {
+	t.Helper()
+	device, err := net.AddSidecar(name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, err := device.Sidecar().SessionJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := device.Sidecar().Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return due29Device{journal: journal, runs: runs}
+}
+
 // One model's place on the bench host.
 type due29Bench struct {
 	model     due29Model
-	journal   *sidecar.SessionJournal
-	runs      *sidecar.RunStore
+	devices   []due29Device
 	directory string
 	container func(directory string) (sidecar.HarnessContainer, string)
 	// The windows the bench set, by task, for the trials which come without one.
@@ -409,7 +434,7 @@ func (self *due29Bench) setting(ctx context.Context, request harnessbench.Settin
 
 // One trial: a fresh Harness, run and folder, and then the key.
 func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTrial, row *sidecar.HarnessModelSettings) (outcome harnessbench.DeadlineOutcome, err error) {
-	self.count.Add(1)
+	device := self.devices[self.count.Add(1)%int64(len(self.devices))]
 	directory, err := os.MkdirTemp(self.directory, "trial-")
 	if err != nil {
 		return outcome, err
@@ -447,12 +472,12 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 	if err != nil {
 		return outcome, err
 	}
-	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: self.journal, Runs: self.runs, Version: sidecar.Version, Clock: clock})
+	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: device.journal, Runs: device.runs, Version: sidecar.Version, Clock: clock})
 	settings := sidecar.DefaultHarnessSettings()
 	settings.RetryCount = 0
 	watch := &due29Watch{settled: make(chan struct{})}
 	args := &sidecar.HarnessArgs{
-		Router: router, Settings: settings, Clock: clock, Journal: sources.Journal, Runs: self.runs, Skill: due29Skill{},
+		Router: router, Settings: settings, Clock: clock, Journal: sources.Journal, Runs: device.runs, Skill: due29Skill{},
 		WorkspaceParent: directory, TurnHooks: map[string]sidecar.HarnessTurnHook{},
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)

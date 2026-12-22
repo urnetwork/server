@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -372,24 +371,13 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 	measured, failures := make([]*due29Measured, len(models)), make([]error, len(models))
 	arms := make([]due29Arms, len(models))
 	benches := make([]*due29Bench, len(models))
-	// Thousands of short runs, each with a small heap of its own, would
-	// otherwise spend a fifth of their time collecting it.
-	defer debug.SetGCPercent(debug.SetGCPercent(400))
 	var wait sync.WaitGroup
 	for index, model := range models {
-		device, err := net.AddSidecar(fmt.Sprintf("bench-%d", index+1), nil)
-		if err != nil {
-			t.Fatal(err)
+		devices := make([]due29Device, 4)
+		for number := range devices {
+			devices[number] = newDue29Device(t, net, fmt.Sprintf("bench-%d-%d", index+1, number+1))
 		}
-		journal, err := device.Sidecar().SessionJournal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs, err := device.Sidecar().Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		bench := &due29Bench{model: model, journal: journal, runs: runs, directory: t.TempDir(), windows: map[string]time.Duration{},
+		bench := &due29Bench{model: model, devices: devices, directory: t.TempDir(), windows: map[string]time.Duration{},
 			ahead: map[harnessbench.DeadlineTrial]harnessbench.DeadlineOutcome{}, ran: map[harnessbench.DeadlineTrial]harnessbench.CalibrationObservation{},
 			container: func(directory string) (sidecar.HarnessContainer, string) {
 				held := sidecar.NewHarnessProcessContainerForTest(t, directory)
