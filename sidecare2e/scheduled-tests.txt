@@ -291,7 +291,6 @@ user stack default sidecare2e TestE2eUserLife7EachNotice
 user stack default sidecare2e TestE2eUserLife7TwoNetworks
 user stack default sidecare2e TestE2eUserLife7WrongClock
 user stack default sidecare2e TestE2eUserLife7HostedRetiredPhones
-user stack recorded sidecare2e TestE2eUserRec6
 user stack recorded sidecare2e TestE2eUserRec6 tags=sidecar_native_s5
 user stack recorded sidecare2e TestE2eUserRec6Project tags=sidecar_native_s5
 user stack recorded sidecare2e TestE2eUserRec6ConfiguredByHand tags=sidecar_native_s5
