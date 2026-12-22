@@ -1343,7 +1343,12 @@ func openUserStoreGitDeviceNamed(ctx context.Context, t testing.TB, device *side
 // Fetch the existing network's label from the real API into the device's table.
 func userStoreDeviceLabel(ctx context.Context, t testing.TB, device *sidecart3.T3Device) string {
 	t.Helper()
-	running := device.Sidecar()
+	return userStoreCoreLabel(ctx, t, device.Sidecar())
+}
+
+// The same for the core of an app.
+func userStoreCoreLabel(ctx context.Context, t testing.TB, running *sidecar.Sidecar) string {
+	t.Helper()
 	remove, err := running.AddComponent(running.NewNetworkLabelRefreshComponent(&sidecar.NetworkLabelRefreshSettings{
 		RetryInterval: time.Second, RetryMaxInterval: 2 * time.Second,
 	}))
