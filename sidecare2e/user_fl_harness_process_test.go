@@ -61,7 +61,8 @@ type userFlHarnessCall struct {
 	// "finish" ends the turn and "end" leaves the harness. "aside" has a
 	// subagent call a tool while the harness goes on, "asked" says whether that
 	// call still waits, and "answer" waits for its answer. BOT-6 adds its own
-	// (user_bot_harness_process_test.go).
+	// (user_bot_harness_process_test.go), and so does ATTACH-8
+	// (user_attach_process_test.go).
 	Op   string         `json:"op"`
 	Text string         `json:"text,omitempty"`
 	Tool string         `json:"tool,omitempty"`
@@ -82,6 +83,8 @@ type userFlHarnessReply struct {
 	Refusal string          `json:"refusal,omitempty"`
 	// The subagent's call has no answer yet.
 	Waiting bool `json:"waiting,omitempty"`
+	// The Stop hook had the harness go on no further, as a stop from elsewhere does.
+	Halted bool `json:"halted,omitempty"`
 	// What decided a shell command's permission prompt: the hook's own answer, or the dialog in the session.
 	Decision string `json:"decision,omitempty"`
 	// What a shell command printed, and how it ended.
@@ -148,6 +151,8 @@ type userFlHarness struct {
 	pushed chan string
 	// Each hook it waited for, which the test takes with "hooks".
 	hooked []userRecHook
+	// ur's own waiter for the session's next task, nil while none runs.
+	watching *userAttachWatch
 }
 
 // One stdio server of Claude Code's own settings.
@@ -576,6 +581,10 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.limit(ctx)
 	case "pushed":
 		return self.takePushed(ctx, reply)
+	case "watch":
+		return self.watch(ctx, call)
+	case "watched":
+		return self.takeWatched(ctx, reply)
 	case "finish":
 		printed, err := self.hook(ctx, "Stop", map[string]any{"stop_hook_active": self.stopActive})
 		if err != nil {
@@ -588,8 +597,15 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		var answer struct {
 			Decision string `json:"decision"`
 			Reason   string `json:"reason"`
+			Continue *bool  `json:"continue"`
 		}
-		if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Decision != "block" || answer.Reason == "" {
+		err = json.Unmarshal([]byte(printed), &answer)
+		if err == nil && answer.Continue != nil && !*answer.Continue && answer.Decision == "" && self.binary == userFlClaude {
+			// Claude Code stops there and waits for the person at the session.
+			reply.Halted = true
+			return nil
+		}
+		if err != nil || answer.Decision != "block" || answer.Reason == "" {
 			return fmt.Errorf("the Stop hook answered neither silence nor a next turn: %s", printed)
 		}
 		// Both vendors take a blocked stop's reason as the session's next turn.
@@ -600,6 +616,7 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.ask(ctx, reply)
 	case "end":
 		_, err := self.hook(ctx, "SessionEnd", map[string]any{"reason": "exit"})
+		err = errors.Join(err, self.endWatch(ctx))
 		for _, other := range self.others {
 			err = errors.Join(err, other.Close())
 		}
