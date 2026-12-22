@@ -1942,7 +1942,16 @@ func SetContractStream(
 //
 // The join of the contract is bound to its day (contract_id_day_bound.go);
 // callers render it with the contract's id.
-var contractExtenderInsertSql = boundContractIdEqualities(`
+//
+// Nearly every contract has no such endpoint and gets no row, so a creation
+// first asks for the endpoints alone and sends the insert only for those it
+// was given (contract_extender_endpoints.go). A prober shard's creation sends
+// this statement, whose reply carries its completion clock.
+var contractExtenderInsertSql = contractExtenderInsertFromSql(contractExtenderEndpointsSql("$2", "$3", "$4", "$5"), "$4")
+
+// The insert for the endpoints (extender_id, party, client_id) a query names.
+func contractExtenderInsertFromSql(endpointsSql string, sourceParty string) string {
+	return boundContractIdEqualities(`
 	INSERT INTO contract_extender (
 		contract_id,
 		extender_id,
@@ -1958,23 +1967,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 		network_extender.client_id,
 		network_extender.network_id,
 		transfer_contract.create_time
-	FROM (
-		SELECT DISTINCT extender_id, $4::varchar AS party, client_id
-		FROM network_client_connection
-		WHERE
-			client_id = $2 AND
-			connected AND
-			extender_id IS NOT NULL
-
-		UNION ALL
-
-		SELECT DISTINCT extender_id, $5::varchar AS party, client_id
-		FROM network_client_connection
-		WHERE
-			client_id = $3 AND
-			connected AND
-			extender_id IS NOT NULL
-	) AS endpoint
+	FROM (`+endpointsSql+`) AS endpoint
 	INNER JOIN network_extender ON
 		network_extender.extender_id = endpoint.extender_id AND
 		network_extender.active
@@ -1984,7 +1977,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 		-- the extender's own network relays nothing to itself: its own
 		-- provider client, and the clients of its network behind its address
 		network_extender.network_id <> CASE
-			WHEN endpoint.party = $4::varchar THEN transfer_contract.source_network_id
+			WHEN endpoint.party = `+sourceParty+`::varchar THEN transfer_contract.source_network_id
 			ELSE transfer_contract.destination_network_id
 		END AND
 		-- a public provider dials the platform directly (J4)
@@ -2033,6 +2026,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 			)
 		)
 `, "transfer_contract.contract_id = $1", 1)
+}
 
 // The ProvideModePublic key that marks a public provider in
 // contractExtenderInsertSql, as the literal the statement compares
@@ -2260,6 +2254,7 @@ func createTransferEscrowInTx(
 	streamId := bindContractStreamAtInsert(ctx, contractId)
 	var expirationTime time.Time
 	var completedAt *time.Time
+	var extenders *contractExtenderEndpoints
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		for _, balanceId := range balanceIds {
 			escrow := balanceEscrows[balanceId]
@@ -2323,16 +2318,22 @@ func createTransferEscrowInTx(
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 
 		if 0 < contractTransferByteCount {
-			batch.Queue(renderContractIdDays(contractExtenderInsertSql, contractId), contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+			if shardDeadline == nil {
+				extenders = queueContractExtenderEndpoints(batch, sourceId, destinationId)
+			} else {
+				// before the statement below, whose reply is the completion clock
+				batch.Queue(renderContractIdDays(contractExtenderInsertSql, contractId), contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+			}
 			// The same commit publishes only the exact expected revision. A
 			// legacy or concurrent writer leaves a miss rather than stale credit.
 			completedAt = queueContractPublicationClock(batch, netEscrowPublishAdmissionCacheSQL, netEscrowPublishAdmissionCacheCompletionClockSql,
 				shardDeadline, netEscrowAdmissionCacheArgs(pending, balanceIds)...)
 		} else {
-			completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
+			extenders, completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
 		}
 	})
 	requireContractPublicationDeadline(shardDeadline, completedAt)
+	extenders.insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, contractId)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "create", expirationTime)
@@ -3329,15 +3330,7 @@ func createContractNoEscrowInTx(
 		DefaultContractExpiration.Milliseconds(),
 		streamId,
 	).Scan(&expirationTime))
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		renderContractIdDays(contractExtenderInsertSql, contractId),
-		contractId,
-		sourceId,
-		destinationId,
-		ContractPartySource,
-		ContractPartyDestination,
-	))
+	readContractExtenderEndpointsInTx(ctx, tx, sourceId, destinationId).insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, contractId)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "create", expirationTime)

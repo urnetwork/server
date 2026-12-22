@@ -34,6 +34,7 @@ func contractDaysRenderTestStatements() map[string]string {
 		"contractCloseReportOrderPriorSql":         contractCloseReportOrderPriorSql,
 		"contractCloseReportPendingSql":            contractCloseReportPendingSql,
 		"contractExtenderInsertCompletionClockSql": contractExtenderInsertCompletionClockSql,
+		"contractExtenderGivenInsertSql":           contractExtenderGivenInsertSql,
 		"contractExtenderInsertSql":                contractExtenderInsertSql,
 		"contractExpirationTimeSql":                contractExpirationTimeSql,
 		"contractExpiryClosesSql":                  contractExpiryClosesSql,

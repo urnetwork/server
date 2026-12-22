@@ -90,6 +90,9 @@ func contractIdDayStatements() []contractIdDayStatement {
 		{"contract extender insert", contractExtenderInsertSql, func(f contractIdDayFixture) []any {
 			return []any{f.contractId, f.sourceId, f.destinationId, ContractPartySource, ContractPartyDestination}
 		}},
+		{"contract extender insert of given endpoints", contractExtenderGivenInsertSql, func(f contractIdDayFixture) []any {
+			return []any{f.contractId, []server.Id{server.NewId()}, []ContractParty{ContractPartySource}, []server.Id{f.sourceId}, ContractPartySource}
+		}},
 	}, contractIdDayLastStatements()...)
 }
 
