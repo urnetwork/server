@@ -387,9 +387,13 @@ user stack default sidecare2e TestE2eUserIrev4Left
 user stack default sidecare2e TestE2eUserIrev5
 user stack default sidecare2e TestE2eUserIrev6
 user stack default sidecare2e TestE2eUserTmpl16
+user stack default sidecare2e TestE2eUserTmpl16Bench
 user stack default sidecare2e TestE2eUserTmpl17
+user stack default sidecare2e TestE2eUserTmpl17Update
 user stack default sidecare2e TestE2eUserTmpl18
+user stack default sidecare2e TestE2eUserTmpl18Program
 user stack default sidecare2e TestE2eUserTmpl19
+user stack default sidecare2e TestE2eUserTmpl19Enclave
 user stack default sidecare2e TestE2eUserIrev7
 user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9

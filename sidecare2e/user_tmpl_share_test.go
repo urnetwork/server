@@ -39,11 +39,11 @@ var tmpl18Page = regexp.MustCompile(`Page ([0-9]+)/([0-9]+) `)
 // The one approval the console filed.
 var tmpl18Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`)
 
-// TMPL-18. Dana shares the Guardrails program she runs on acme/api. Sam reads its page, imports the file and sees whose
-// it is, unchanged and untrusted; his edit makes it his. The console's gallery installs with one question from the
-// terminal, and neither an agent's command nor any tool can.
-func TestE2eUserTmpl18(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-18", 3)
+// TMPL-18 on the test's own repository host. Dana shares the Guardrails program she runs on acme/api. Sam reads its page,
+// imports the file and sees whose it is, unchanged and untrusted; his edit makes it his. The console's gallery installs
+// with one question from the terminal, and neither an agent's command nor any tool can.
+func TestE2eUserTmpl18Program(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-18 program", 3)
 	ran := false
 	var engine *computetest.ScriptedModel
 	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t, "") }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
