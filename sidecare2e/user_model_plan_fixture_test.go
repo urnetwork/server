@@ -501,14 +501,19 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 		}
 	}
 	// A device signs an agent's calls into the person's record once it has read its own stream there, which its record's
-	// loop does on a running ur. A call from before that is a gap.
+	// loop does on a running ur. A call from before that is a gap. A device new to the network waits there for the keys
+	// another of its devices wraps to it.
 	record, err := core.Record()
-	if err == nil {
-		err = record.PrepareDirectWrites(ctx)
-	}
 	if err != nil {
 		t.Fatalf("%s's own stream in the record: %v", name, err)
 	}
+	awaitPassiveVaultT3(t, ctx, name+"'s own stream in the record", func(ctx context.Context) (bool, error) {
+		err := record.PrepareDirectWrites(ctx)
+		if errors.Is(err, sidecar.ErrGkmUnavailable) || errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			return false, nil
+		}
+		return err == nil, err
+	})
 	installed := &userPlanDevice{Name: name, core: core, world: self, infer: infer, policy: policy, leaf: leaf}
 	self.devices = append(self.devices, installed)
 	return installed
@@ -651,23 +656,31 @@ func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar 
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
-// Signs a changed policy and has every device verify it, as a publish does.
+// Signs a policy whose plans change made different and has every device verify it, as a publish does.
 func (self *userPlanWorld) publishPlans(t testing.TB, ctx context.Context, change func(line map[string]any)) {
+	t.Helper()
+	self.publishPolicy(t, ctx, func(policy *sidecar.ComputePolicy) {
+		lines := []map[string]any{}
+		if err := json.Unmarshal(policy.Plans, &lines); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			change(line)
+		}
+		raw, err := json.Marshal(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.Plans = raw
+	})
+}
+
+// Signs the next version of the policy, as change leaves it, and has every device verify it.
+func (self *userPlanWorld) publishPolicy(t testing.TB, ctx context.Context, change func(policy *sidecar.ComputePolicy)) {
 	t.Helper()
 	policy := *self.policy.Policy
 	policy.Version++
-	lines := []map[string]any{}
-	if err := json.Unmarshal(policy.Plans, &lines); err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range lines {
-		change(line)
-	}
-	raw, err := json.Marshal(lines)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy.Plans = raw
+	change(&policy)
 	signed, err := self.fakePolicy.Sign(&policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -928,7 +941,11 @@ func (self *userPlanDevice) modelCalls(t testing.TB, ctx context.Context, vault 
 	if _, err := reader.FetchBodies(ctx, vault, nil); err != nil {
 		t.Fatal(err)
 	}
+	// a reader has each device's stream in order, and the streams as they came
 	entries, _ := reader.EntriesOfKinds(vault, 0, sidecar.RecordKindModelCall)
+	slices.SortStableFunc(entries, func(a, b *sidecar.RecordReadEntry) int {
+		return cmp.Compare(a.Header.Header.GetTimeMillis(), b.Header.Header.GetTimeMillis())
+	})
 	calls := []*protocol.ModelCallBody{}
 	for _, entry := range entries {
 		body := &protocol.ModelCallBody{}

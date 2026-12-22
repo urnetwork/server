@@ -11,11 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Dana's enclave, and the notice of its provider that she reads before her agent uses it.
 const (
 	par15RoomName       = "build1"
 	par15RoomDisclosure = "enclave:" + string(computeservice.ComputeProviderIdReference)
@@ -58,6 +61,12 @@ func (self *par15RoomEdge) List(context.Context, string, string) (string, error)
 // command while it can't say what a command could reach.
 func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
+	self.installMode(ctx, t, core, sidecar.EnclaveEgressAuto)
+}
+
+// Applies one egress mode by the daemon's own plan.
+func (self *par15RoomEdge) installMode(ctx context.Context, t testing.TB, core *sidecar.Sidecar, mode sidecar.EnclaveEgressMode) {
+	t.Helper()
 	firewall := sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: self})
 	if err := firewall.Install(ctx, &sidecar.EnclaveFirewallPlan{TunInterface: "ur-ur", Mode: sidecar.EnclaveEgressNone}); err != nil {
 		t.Fatal(err)
@@ -66,7 +75,7 @@ func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *side
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: sidecar.EnclaveEgressAuto}); err != nil {
+	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: mode}); err != nil {
 		t.Fatal(err)
 	}
 	remove, err := core.InstallWebFetchEnclaveEgress(plan)
@@ -76,12 +85,26 @@ func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *side
 	t.Cleanup(remove)
 }
 
+// What each of the two logged of the sessions between them, which no run prints.
+func par15SshLogs(world *userImportRoomWorld, ends ...*sidecart3.T3Sidecar) string {
+	lines := []string{}
+	for _, end := range ends {
+		for _, body := range world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+end.Name) {
+			if line := strings.TrimSpace(string(body)); strings.Contains(line, "[ssh]") {
+				lines = append(lines, end.Name+" "+line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // PAR-15 step 4's ssh_exec. Dana's laptop holds no ssh, and its agent runs a command in her enclave all the same: the
 // Harness's own client reaches it, checks its evidence and its registered key, and brings the command's output back.
 func TestE2eUserPar15Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "PAR-15")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Commands, settings.Measured = "dana-par15", true, newUserTeeEnclaves(t)
+	settings.Egress = string(sidecar.EnclaveEgressNone)
 	settings.Disclosures = []*sidecar.ComputePolicyDisclosure{{Id: par15RoomDisclosure, Version: 1, GraceDays: 14, SinceMs: time.Now().Add(-time.Hour).UnixMilli(),
 		Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en", Summary: "Synthetic text of the enclave's provider.",
 			Exposed: []string{"What the enclave's provider could see."}, Private: []string{"What the enclave's provider can't see."}}}}}
@@ -92,7 +115,8 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		settings.Measured.measure(ctx, t, world, room)
 		world.readsNotice(t, par15RoomDisclosure)
 		guest, desk := room.room.guest.Sidecar(), world.desk.core
-		(&par15RoomEdge{}).install(ctx, t, guest)
+		// the one mode ur's enclave daemon applies (cli/cmd_enclave_daemon.go), which Dana launched the room with
+		(&par15RoomEdge{}).installMode(ctx, t, guest, sidecar.EnclaveEgressNone)
 		// the check Dana's image has and her laptop doesn't
 		if err := os.WriteFile(room.path("bin/parsecheck"), []byte("#!/bin/sh\nread line\necho \"checked $line\"\necho \"one case skipped\" >&2\nexit 3\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -113,11 +137,12 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		turn := world.desk.prompt(ctx, agent, prompt)
 		remote, result := turn.call(t, "remote"), &sidecar.SshExecResult{}
 		if remote.failed {
-			t.Fatalf("ssh_exec in %s answered %q, the relay carried %s", par15RoomName, remote.text, relay.told())
+			t.Fatalf("ssh_exec in %s answered %q, the relay carried %s\n%s", par15RoomName, remote.text, relay.told(),
+				par15SshLogs(world, world.desk.device.T3Sidecar, room.room.guest))
 		}
 		want := sidecar.SshExecResult{Stdout: "checked " + note + "\n", Stderr: "one case skipped\n", ExitCode: 3}
 		if err := json.Unmarshal(remote.details, result); err != nil || *result != want {
-			t.Errorf("ssh_exec in %s answered %+v (%v), wanted %+v", par15RoomName, result, err, want)
+			t.Errorf("ssh_exec in %s answered %q (%v), wanted %+v; the relay carried %s", par15RoomName, remote.text, err, want, relay.told())
 		}
 		if turn.answer != answer || len(turn.parked) != 0 {
 			t.Errorf("the run ended with %q and %d parked calls", turn.answer, len(turn.parked))

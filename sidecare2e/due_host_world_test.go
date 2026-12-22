@@ -349,6 +349,14 @@ func (self *dueHostDesk) terminal(ctx context.Context, t testing.TB, prompt stri
 	return strings.ReplaceAll(shown.String(), "\r\n", "\n")
 }
 
+// Turn off the independent review of launched agents' answers, as their person
+// does. It is on unless she says otherwise, IREV's cases cover it (§49.10), and
+// its calls would take the answers scripted for the agents.
+func (self *dueHostDesk) skipReview(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.terminal(ctx, t, "Turn off independent review for unattended runs?", "harness", "reviewer", "none", "--default")
+}
+
 // One surface's Harness view and every event it was delivered, in order.
 type dueHostView struct {
 	name string
@@ -532,28 +540,33 @@ func (self *dueHostView) registerKey(t testing.TB) {
 	}
 }
 
-// Turn off the independent review of launched agents' answers, as their person
-// does from the shown preview. It is on unless she says otherwise, IREV's cases
-// cover it (§49.10), and its calls would take the answers scripted for the agents.
-func (self *dueHostView) skipReview(t testing.TB) {
+// Have the Harness keep and recall no finished tasks, as their person does in
+// the app's Settings. A run that recalled one is marked private, and a private
+// run's steps stay on their host whatever the other hosts have free. One word
+// in common with an earlier prompt is enough to recall it.
+func (self *dueHostView) forgetTasks(t testing.TB) {
 	t.Helper()
-	text, err := self.view.ReviewerPreview("", "", "none")
+	text, err := self.view.Memory()
 	if err != nil {
-		t.Fatalf("preview no review on the %s: %v", self.name, err)
+		t.Fatalf("read what the %s's Harness remembers: %v", self.name, err)
 	}
-	var preview sidecar.HarnessReviewerPreview
-	if err := json.Unmarshal([]byte(text), &preview); err != nil {
+	var memory sidecar.HarnessMemory
+	if err := json.Unmarshal([]byte(text), &memory); err != nil {
 		t.Fatal(err)
 	}
-	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
-		t.Fatalf("turn the review off on the %s: %v", self.name, err)
+	if memory.Disabled {
+		return
 	}
-	if text, err = self.view.Reviewers(); err != nil {
-		t.Fatalf("read the reviewers on the %s: %v", self.name, err)
+	off := true
+	edit, err := json.Marshal(&sidecar.HarnessMemoryEdit{Vault: memory.Vault, Version: memory.Version, Disable: &off})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var chosen sidecar.HarnessReviewers
-	if err := json.Unmarshal([]byte(text), &chosen); err != nil || chosen.Default.On {
-		t.Fatalf("the review stayed on: %s, %v", text, err)
+	if text, err = self.view.EditMemory(string(edit), true); err != nil {
+		t.Fatalf("turn off what the %s's Harness remembers: %v", self.name, err)
+	}
+	if err := json.Unmarshal([]byte(text), &memory); err != nil || !memory.Disabled {
+		t.Fatalf("the %s's Harness still remembers tasks: %s, %v", self.name, text, err)
 	}
 }
 

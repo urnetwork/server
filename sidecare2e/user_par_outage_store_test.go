@@ -22,16 +22,20 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The file the run writes, and the times the case allows.
 const (
 	par15StorePath = "plan.md"
 	// where the seed may restart the NAS once more
 	par15StoreCuts = 3
 	// past the 45 seconds a peer may be silent and the dial after them
 	par15StoreSilence = 90 * time.Second
+	// past the 30 seconds between a device's dials of a holder that was away, and the dial after them
+	par15StoreRedial = 90 * time.Second
 	// past the case's end
 	par15StoreClaim = time.Hour
 )
 
+// Dana's phone, the NAS that holds her network's store, and the tablet that reads what landed.
 type par15Store struct {
 	world  *userVariantWorld
 	run    *userVariantRun
@@ -58,6 +62,7 @@ func (self *par15Store) away(ctx context.Context, t testing.TB) {
 	}
 }
 
+// The NAS comes back, and the store answers from it again.
 func (self *par15Store) back(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.world.Nas.Start(ctx, t)
@@ -78,8 +83,17 @@ func (self *par15Store) cut(ctx context.Context, t testing.TB, at uint64) {
 // Waits until no change of the phone's waits for the NAS, none of them refused or in conflict.
 func (self *par15Store) delivered(ctx context.Context, t testing.TB) {
 	t.Helper()
-	evs := self.world.Phone.app.Core().EvsClient()
-	awaitPassiveVaultT3(t, ctx, "the phone's changes to reach the NAS", func(context.Context) (bool, error) { return evs.QueueCount() == 0, nil })
+	core := self.world.Phone.app.Core()
+	evs := core.EvsClient()
+	defer func() {
+		if t.Failed() {
+			status, err := evs.QueueStatus()
+			t.Logf("the phone's queue is %+v, %v, and its storage %+v", status, err, core.StorageStatus())
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, par15StoreRedial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
+		return evs.QueueCount() == 0, nil
+	})
 	if status, err := evs.QueueStatus(); err != nil || status.Conflicts != 0 || status.Refused != 0 {
 		t.Fatalf("the phone's queue ended as %+v, %v", status, err)
 	}
@@ -92,7 +106,7 @@ func (self *par15Store) landed(ctx context.Context, t testing.TB, version uint64
 	args := &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true}
 	var body bytes.Buffer
 	var last error
-	awaitPassiveVaultT3(t, ctx, "the plan on the tablet", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, par15StoreRedial, "the plan on the tablet", func(ctx context.Context) (bool, error) {
 		body.Reset()
 		var info *sidecar.EvsFileInfo
 		if info, last = repo.ReadHead(ctx, args, &body); last != nil {

@@ -17,6 +17,7 @@ const (
 	userPickBaseline     = "anthropic-opus-5.5-high"
 	userPickBaselineName = "Opus 5.5"
 	userPickPriceDate    = "2026-12-08"
+	userPickPrices       = "Prices of Dec 8"
 	userPickSource       = "goodput analysis, definition v3"
 
 	userPickGemma26b = "local-gemma-4-26b-a4b-off"

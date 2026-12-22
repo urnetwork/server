@@ -100,8 +100,30 @@ func TestDirectOverrunQuestionSurvivesBookingAndRebuild(t *testing.T) {
 			}
 		}
 		checkProjection("1")
+		// a device that asks again is told the same overrun and the budget it ran past while the row stands (QD-1976,
+		// QD-1979); the booking deletes the row, and the charge then names both
+		replay := func(hold *controller.ComputeHoldAnswer) *controller.ComputeSettleAnswer {
+			t.Helper()
+			answer, err := controller.ComputeSettle(t3.env, t3.ctx, direct.settings, &controller.ComputeSettleRequest{
+				NetworkId: direct.networkId, OpKey: hold.OpKey, Path: model.ComputeHoldPathDirect, Outcome: computeT3Outcome(receipt.chargeNanoUsd),
+			})
+			if err != nil {
+				t.Fatalf("replay a settlement: %v", err)
+			}
+			return answer
+		}
+		for _, hold := range []*controller.ComputeHoldAnswer{first, second} {
+			if answer := replay(hold); answer.State != controller.ComputeSettleRepeat || answer.OverrunNanoUsd != computeT3Usd(1) || answer.BindingBudget != "agent_day" {
+				t.Fatalf("the replay before the booking: %+v", answer)
+			}
+		}
 		if result := direct.book(); result.BookedCount != 2 {
 			t.Fatalf("booked %+v", result)
+		}
+		for _, hold := range []*controller.ComputeHoldAnswer{first, second} {
+			if answer := replay(hold); answer.State != controller.ComputeSettleGone {
+				t.Fatalf("the replay after the booking: %+v", answer)
+			}
 		}
 		direct.checkOverrunView(&direct.memberId, 2)
 		if got := t3.queryInt(`SELECT count(*) FROM compute_charge WHERE network_id=$1 AND binding_budget='agent_day'`, direct.networkId); got != 2 {

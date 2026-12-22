@@ -304,10 +304,14 @@ func TestE2eUserDue23(t *testing.T) {
 		host.Memory, host.Available = 32*due23Gib, 30*due23Gib
 		host.Storage, host.Free = 100*due23Mib, 50*due23Mib
 	}
+	// Something else on build1 holds the rest until the journey gives it back.
+	build.Available = 14 * due23Gib
 	settings := defaultDueHostWorldSettings("dana-due23")
 	settings.Hosts = append(settings.Hosts, build, depot, defaultDueHostSettings("studio"))
 	settings.ContextWindow = 1 << 18
 	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
+		// Git names a hosted repo by the network's label below this root.
+		settings.UserRoot = userStoreLabelRoot
 		if host == build.Name {
 			settings.Harness.SetContainerForTest(shell)
 		}
@@ -344,7 +348,7 @@ func TestE2eUserDue23(t *testing.T) {
 		desk := self.laptop.openDesk(ctx, t, "due23")
 		self.app = newDueHostView(t, "laptop", desk.app)
 		self.app.registerKey(t)
-		self.app.skipReview(t)
+		desk.skipReview(ctx, t)
 		world.links.join(t, self.laptop.device.Sidecar())
 		for _, host := range []*dueHostDevice{self.build1, self.depot} {
 			world.links.join(t, host.device.Sidecar())
@@ -366,9 +370,9 @@ func TestE2eUserDue23(t *testing.T) {
 	})
 }
 
-// Steps 1 and 4, both holds on memory, and the job no host can hold. A job is
-// measured by what is available before it and while it runs, so the test
-// changes build1's memory only between jobs.
+// Steps 1 and 4, both holds on memory, and the job no host can hold. Work that
+// runs alone, the agent's own model call too, is measured by what is available
+// before it and while it runs. So the memory beside build1's jobs only grows.
 func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private string) {
 	t.Helper()
 	const integration, db, lint, giant = "cd integration && make integration", "cd db && make db", "cd lint && make lint", "cd giant && make giant"
@@ -392,9 +396,11 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	began := func(name string, count int) func(*dueShellState) bool {
 		return func(state *dueShellState) bool { return state.Begun[name] == count }
 	}
+	// The agent's own next turn waits without a call.
+	const nextTurn = ""
 	waits := func(callId string, count int) {
 		t.Helper()
-		app.awaitWhere(ctx, t, fmt.Sprintf("%s waiting for build1's memory", callId), func(event *sidecar.HarnessEvent) bool {
+		app.awaitWhere(ctx, t, fmt.Sprintf("call %q waiting for build1's memory", callId), func(event *sidecar.HarnessEvent) bool {
 			return dueHostWait(event, "host "+self.build1.id().String()+": memory") && event.Wait().CallId == callId
 		}, count)
 	}
@@ -418,20 +424,21 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	agent := self.launch(ctx, t, self.build1, "dana-checks", prompt, "bash", sidecar.HarnessToolJobWait)
 	plan.await(ctx, t, "its plan")
 	plan.release()
+	// Not even the agent's next turn, on the model build1 serves, starts beside it.
 	first.await(ctx, t, "its first command")
-	self.memory(ctx, t, 14*due23Gib)
 	first.release()
 	shell.await(ctx, t, "the integration tests", began("integration", 1))
-	behind.await(ctx, t, "the lint behind them")
+	waits(nextTurn, 1)
+	self.world.sample(ctx, t, self.build1)
+	finish("integration")
+	// The lint needs 2 GB and there are 14. It was never measured, so it counts
+	// as the largest command that was.
+	behind.await(ctx, t, "the lint after them")
 	behind.release()
 	waits("behind-000", 1)
 	self.world.sample(ctx, t, self.build1)
 	still("lint", 0)
-	// The lint needs 2 GB and there are 14. It was never measured, so it counts
-	// as the largest command that was.
-	finish("integration")
-	still("lint", 0)
-	self.memory(ctx, t, 30*due23Gib)
+	self.memory(ctx, t, 20*due23Gib)
 	shell.await(ctx, t, "the lint once a guess of 12 GB fits", began("lint", 1))
 	self.world.sample(ctx, t, self.build1)
 	finish("lint")
@@ -441,7 +448,6 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	// Step 1. The database takes 6 of 20 GB. With the 14 left the integration
 	// tests would break the 3.2 GB of headroom, and the lint behind them starts.
 	other.await(ctx, t, "the database")
-	self.memory(ctx, t, 20*due23Gib)
 	other.release()
 	shell.await(ctx, t, "the database", began("db", 1))
 	self.world.sample(ctx, t, self.build1)
@@ -497,10 +503,15 @@ func (self *due23Case) checkJobs(ctx context.Context, t testing.TB, private stri
 	if len(calls) != len(turns) {
 		t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
 	}
-	// All but the last digit of the 29.9 GB.
-	needs := fmt.Sprintf("no host fits the required memory (%d", 26*due23Gib*115/100/10)
-	if said := dueCapacityRequest(t, calls[len(calls)-1]); !strings.Contains(said, needs) {
-		t.Fatalf("a job no host can hold was answered:\n%s", said)
+	// Its 26 GB were measured beside the agent's own next turn, which held some
+	// of what build1 had less.
+	said := dueCapacityRequest(t, calls[len(calls)-1])
+	var needs int64
+	if _, text, ok := strings.Cut(said, "no host fits the required memory ("); ok {
+		fmt.Sscan(text, &needs)
+	}
+	if most := 26*due23Gib*115/100 + 1; needs <= most-due23Gib || needs > most {
+		t.Errorf("a job no host can hold was said to need %d bytes, want nearly %d:\n%s", needs, most, said)
 	}
 	// The killed job is one job to its agent, and it passed.
 	for i, turn := range turns {

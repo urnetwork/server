@@ -317,7 +317,8 @@ func TestE2eUserDue22(t *testing.T) {
 		desk := self.laptop.openDesk(ctx, t, "due22")
 		self.app = newDueHostView(t, "laptop", desk.app)
 		self.app.registerKey(t)
-		self.app.skipReview(t)
+		desk.skipReview(ctx, t)
+		self.app.forgetTasks(t)
 
 		started := due22Children(t)
 		self.checkConsole(ctx, t, desk, engine, private)
@@ -454,16 +455,22 @@ func (self *due22Case) checkConsole(ctx context.Context, t testing.TB, desk *due
 	settles := len(self.app.eventsOf(sidecar.HarnessEventAgentSettled))
 	begun = time.Now()
 	console.press(t, "\x1b[B"+dueConsoleEnter)
-	// Sam sees the run end. Its record leaves for EVS after that, which nobody
-	// waits on.
-	self.app.await(ctx, t, sidecar.HarnessEventAgentSettled, settles+1)
-	stopped := time.Since(begun)
+	// The searches end, and Sam sees each end. Only then does the run file what
+	// it leaves with EVS and say that it settled, which nobody waits on.
 	due22AwaitNone(ctx, t, "Stop")
 	idled := time.Since(begun)
+	self.app.awaitWhere(ctx, t, "the end of the searches Sam stopped", func(event *sidecar.HarnessEvent) bool {
+		var id string
+		return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Agent == agentId && event.Decode("toolCallId", &id) &&
+			slices.ContainsFunc(later.calls, func(call *computetest.ScriptedToolCall) bool { return call.Id == id })
+	}, len(later.calls))
+	stopped := time.Since(begun)
+	self.app.await(ctx, t, sidecar.HarnessEventAgentSettled, settles+1)
+	settled := time.Since(begun)
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("Stop: the run settled after %s, nothing ran lowered after %s, its record had left after %s", stopped, idled, time.Since(begun))
+	t.Logf("Stop: nothing ran lowered after %s, the searches showed as ended after %s, the run settled after %s", idled, stopped, settled)
 	if stopped > due22Act {
 		t.Errorf("Stop took %s to show", stopped)
 	}
@@ -733,6 +740,7 @@ func (self *due22Case) checkReturn(ctx context.Context, t testing.TB, private fu
 	self.world.checkRecord(ctx, t, self.laptop.record, self.desktop, agent, calls[len(calls)-2:], back)
 
 	view.openSessions(ctx, t, self.laptop)
+	view.forgetTasks(t)
 	scouts := view.openScouts(ctx, t, self.desktop, "sam-desk-pages", []*dueHostDevice{self.laptop, self.desktop}, dueScoutStep("away", 30))
 	self.read(ctx, t, self.desktop, func(sample *sidecar.HarnessHostSample) { sample.Load = 1 })
 	scouts.plan.release()

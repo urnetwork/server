@@ -73,8 +73,14 @@ func TestE2eUserInst26(t *testing.T) {
 		if data := userDocData(screen); !slices.Equal(data, waits) {
 			t.Errorf("ur doctor names the data %q, want %q", data, waits)
 		}
-		if fixes := userDocSection(screen, userDocProposed); !slices.Equal(fixes, []string{"Restore claude from ur install's template and check the seal."}) || userDocSection(screen, userDocForYou) != nil {
+		fixes := userDocSection(screen, userDocProposed)
+		if len(fixes) == 0 || fixes[0] != "Restore claude from ur install's template and check the seal." || userDocSection(screen, userDocForYou) != nil {
 			t.Errorf("the preview is %q:\n%s", fixes, screen)
+		}
+		// of the diff, the one line that is not ur install's goes
+		gone := slices.DeleteFunc(slices.Clone(fixes), func(line string) bool { return !strings.HasPrefix(line, "-") || strings.HasPrefix(line, "--- ") })
+		if len(gone) != 1 || !strings.Contains(gone[0], laptop.Home()+"/bin/my-ur") {
+			t.Errorf("the preview takes out %q", gone)
 		}
 		requireUserDocWrote(t, laptop, daemons, writes)
 		if ran := laptop.UrRan(started); len(ran) != 1 || !strings.HasSuffix(ran[0], "ur doctor") {
@@ -108,7 +114,7 @@ func TestE2eUserInst26(t *testing.T) {
 		if words := laptop.Do(ctx, t, 1, "ur", "evs", "repair", repoId); !strings.Contains(words, "prefix write rules are deferred past launch") {
 			t.Errorf("ur evs repair says %q", words)
 		}
-		laptop.RequireLive(t)
+		laptop.AwaitListed(ctx, t, true)
 	}})
 }
 
