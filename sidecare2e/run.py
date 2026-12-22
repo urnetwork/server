@@ -18,6 +18,9 @@ from typing import NamedTuple
 SCHEDULED_TESTS = Path(__file__).with_name("scheduled-tests.txt")
 USER_TESTS = Path(__file__).with_name("user-tests.tsv")
 USER_BUILD_TAGS = ("sidecar_pending", "sidecar_e2e", "sidecar_localstack", "sidecar_testhooks")
+# It adds the stock `ur` devices to the suite. Every user case is written and qualified in a build that has them, so the
+# scheduled one has them too, whether or not the case's row names the tag.
+NATIVE_BUILD_TAG = "sidecar_native_s5"
 SEED_LIMIT = 2 ** 64
 NOT_QUALIFIED = "stack variant has not qualified for the schedule"
 # The walls sidecar-e2e.sh puts around one shard.
@@ -69,12 +72,18 @@ def planned_test(users, name):
 def test_selection(mode, users):
     selection = {}
     qualified = {}
+    rows = set()
+    cadences = {}
     for line_number, line in enumerate(SCHEDULED_TESTS.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.partition("#")[0].split()
         if not fields:
             continue
         if len(fields) < 5:
             raise ValueError(f"incomplete test inventory row {line_number}")
+        # A merge that keeps both sides' rows can keep one twice. An exact repeat says nothing new, and any other is an error.
+        if tuple(fields) in rows:
+            continue
+        rows.add(tuple(fields))
         cadence, leg, variant, package, *tests = fields
         extra_tags = ()
         if cadence == "user" and tests[-1].startswith("tags="):
@@ -97,11 +106,12 @@ def test_selection(mode, users):
             continue
         if cadence not in {"nightly", "full"} or variant != "-" or any(name.startswith("TestE2eUser") for name in tests):
             raise ValueError(f"invalid test inventory row {line_number}")
-        if (cadence == "nightly" and mode == "nightly") or mode == "full":
-            names = selection.setdefault(package, [])
-            for test in tests:
-                if test in names:
-                    raise ValueError(f"duplicate test inventory entry {package} {test}")
+        for test in tests:
+            # A merge also keeps the older version of a row that has since gained tests.
+            if cadences.setdefault((package, test), cadence) != cadence:
+                raise ValueError(f"{package} {test} is listed as both nightly and full")
+            names = selection.setdefault(package, []) if mode in ("full", cadence) else [test]
+            if test not in names:
                 names.append(test)
     if mode != "smoke" and ("sidecare2e" not in selection or len(selection) < 2):
         raise ValueError("the inventory requires E2E and Server package tests")
@@ -188,7 +198,7 @@ def verify_events(log, package, required, qualification=None):
         counts[name] = Counter()
     problems = []
     qualifications = []
-    last_words = {}
+    last_words, errors, world_errors = {}, {}, {}
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -201,9 +211,15 @@ def verify_events(log, package, required, qualification=None):
                 continue
             action = event["Action"]
             if action == "output":
-                words = re.match(r"(?:\s+[^\s:]+\.go:\d+: |(?=panic: ))(.*)", str(event.get("Output", "")))
+                words = re.match(r"(?:\s+([^\s:]+\.go):\d+: |(?=panic: ))(.*)", str(event.get("Output", "")))
                 if words:
-                    last_words[event.get("Test")] = words[1]
+                    name = event.get("Test")
+                    last_words[name] = words[2]
+                    # A test inside TestEnv.Run logs each error from that wrapper's file, which Go does not mark as one.
+                    if words[1] == "test_util.go":
+                        world_errors.setdefault(name, words[2])
+                    elif words[1] is None or event.get("OutputType") == "error":
+                        errors.setdefault(name, words[2])
             if action == "output" and qualification is not None:
                 output = event.get("Output", "")
                 marker = (re.fullmatch(r"\s*(?:[^\s:]+\.go:\d+:\s+)?SIDECAR_E2E_QUALIFICATION(?:[ \t]+(.*))?\s*", output)
@@ -250,8 +266,10 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
-            if action in {"fail", "skip"} and name in last_words:
-                problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {last_words[name]}")
+            if action == "fail" and name in last_words:
+                problems.append(f"{name} failed: {world_errors.get(name) or errors.get(name) or last_words[name]}")
+            if action == "skip" and name in last_words:
+                problems.append(f"{name} skipped: {last_words[name]}")
 
     expected_parent = set(required)
     for name, outcomes in counts.items():
@@ -320,7 +338,7 @@ def user_plan(options, go, module, users, qualified, base_seed):
                          "required_for_exit": available or explicit}
                 if available:
                     prefix = f"user.{test.name}.{variant}.{seed}"
-                    tags = ",".join((*USER_BUILD_TAGS, *qualified[qualifier]))
+                    tags = ",".join(dict.fromkeys((*USER_BUILD_TAGS, NATIVE_BUILD_TAG, *qualified[qualifier])))
                     phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes, prefix))
                     phase["environment"] = {"SIDECAR_E2E_LEG": leg, "SIDECAR_E2E_VARIANT": variant,
                                             "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if chaos else "0"}

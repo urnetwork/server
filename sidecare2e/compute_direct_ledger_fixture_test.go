@@ -123,6 +123,7 @@ func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservi
 		refusal := computeledger.ComputeRefusalAnswer(answer.Refusal)
 		result.Refusal = &computeservice.ComputeRefusal{
 			Code: computeservice.ComputeRefusalCode(refusal.Code), Reason: refusal.Reason, RetryAfter: refusal.RetryAfter,
+			Budget: refusal.Budget, Period: refusal.Period,
 		}
 	}
 	if answer.Admitted {
@@ -157,17 +158,37 @@ func (self *directFixtureLedger) mismatchCount(networkId sidecar.Id) int {
 
 // Captures each attempt the device hands to settlement and mismatch reporting.
 type directFixtureEvents struct {
+	// The device's own settlement keeper, for a case that settles as the app does. Nil only records.
+	settlement sidecar.InferDirectSettlement
+
 	stateLock sync.Mutex
 	calls     []*sidecar.InferDirectCall
 	reports   []*sidecar.InferDirectReceiptReport
+	handOff   func(ctx context.Context, call *sidecar.InferDirectCall)
 }
 
-// The test delivers the captured call later, so there is no synchronous charge.
-func (self *directFixtureEvents) Keep(_ context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
+// Without the device's keeper the test delivers the captured call later, so there is no synchronous charge.
+func (self *directFixtureEvents) Keep(ctx context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
+	settlement, handOff := func() (sidecar.InferDirectSettlement, func(context.Context, *sidecar.InferDirectCall)) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.calls = append(self.calls, call)
+		return self.settlement, self.handOff
+	}()
+	if handOff != nil {
+		handOff(ctx, call)
+	}
+	if settlement == nil {
+		return nil
+	}
+	return settlement.Keep(ctx, call)
+}
+
+// Runs handOff on each later call before the answer's end reaches its caller.
+func (self *directFixtureEvents) onKeep(handOff func(ctx context.Context, call *sidecar.InferDirectCall)) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.calls = append(self.calls, call)
-	return nil
+	self.handOff = handOff
 }
 
 func (self *directFixtureEvents) ReportReceipt(_ context.Context, report *sidecar.InferDirectReceiptReport) {

@@ -536,9 +536,6 @@ type safeDeskCheck struct {
 	calls   int
 }
 
-// The release server's address in the desk's own web, which nothing else dials.
-var safeDeskModelAddress = netip.MustParseAddr("203.0.113.240")
-
 // The fixture vocabulary's index of the planted word, after its unknown, class, separator and space pieces.
 const safeDeskPlantedToken = 4
 
@@ -550,7 +547,7 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(web.Close)
-	web.AddSite(&computetest.FakeWebSite{Name: safeDeskModelHost, Answers: [][]netip.Addr{{safeDeskModelAddress}}, Pages: map[string]*computetest.FakeWebPage{}})
+	web.AddSite(&computetest.FakeWebSite{Name: safeDeskModelHost, Answers: [][]netip.Addr{{netip.MustParseAddr("203.0.113.70")}}})
 	client := web.HttpClient()
 	t.Cleanup(client.CloseIdleConnections)
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {

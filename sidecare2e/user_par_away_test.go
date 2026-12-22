@@ -1,0 +1,145 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// PAR-5's store holder that is away. It runs in the variants' world (user_variant_world_test.go): Dana's network is on
+// Community, her NAS, a stock `ur`, holds its store, and her laptop and phone are apps in this process.
+package sidecare2e
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// Dana's agent asks for a note her phone wrote while the NAS that holds it is off. The read becomes a job at the
+// limit, the agent goes on, and the note reaches it once the NAS is back.
+func TestE2eUserPar5HolderAway(t *testing.T) {
+	const name = "away"
+	stock := readUserParStock(t, "PAR-5")
+	t.Cleanup(func() { stock.report(t) })
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
+			Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Laptop = false
+		variant := newUserVariantWorld(t, settings)
+		desk := &userParDesk{settings: defaultUserParDeskSettings(), stock: stock, random: stock.rand(), world: variant.World, space: variant.Space, model: model}
+		ctx, cancel := variant.World.StepContext(t.Context(), desk.settings.CaseTimeout)
+		defer cancel()
+
+		// Dana's repo of notes, which each of her devices may read
+		phone, laptop := variant.Phone.app, variant.AddPhone(ctx, t).app
+		created := userVariantResult(ctx, t, "create the notes", func(callback sdk.SidecarResultCallback) {
+			phone.GetEvs().CreateRepo("general", "notes", false, callback)
+		})
+		notesId, err := sdk.ParseId(created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		variant.Grant(ctx, t, notesId, variant.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		repoId, err := sidecar.IdFromBytes(notesId.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		memberId := sidecar.Id(variant.Network.MemberId())
+		vault, err := laptop.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		desk.vaultId = vault.RepoId()
+		machine := openUserParAwayLaptop(ctx, t, desk, laptop)
+		agent := machine.open(ctx, t, "dana-notes", userParDeskModelName(name))
+		builder := &userParBuilder{userParAgent: agent, ctx: ctx, desk: desk, repoId: repoId, jobCallIds: map[string]bool{}}
+
+		// a run with an added outage loses the NAS twice
+		rounds := 1
+		if stock.chaos {
+			rounds = 2
+		}
+		for round := 1; round <= rounds; round++ {
+			path, text := fmt.Sprintf("note-%d.md", round), privacy.Capture.CanaryText(fmt.Sprintf("what Dana's phone wrote %d", round))
+			userVariantResult(ctx, t, "write a note on the phone", func(callback sdk.SidecarResultCallback) {
+				phone.GetEvs().Write(notesId, path, []byte(text+"\n"), "", callback)
+			})
+			builder.testHolderAway(t, variant.Nas, round, path, text)
+			if 1 < round {
+				stock.cuts++
+			}
+		}
+
+		runId := agent.Run().Id()
+		agent.finish(t)
+		desk.reader = prepareUserBotFileRecord(ctx, t, phone.Core())
+		builder.checkRecord(t, machine.record(ctx, t, runId, builder.model))
+		if remaining := model.Remaining(); remaining != 0 {
+			t.Fatalf("the script kept %d turns no request took", remaining)
+		}
+		privacy.Check(ctx, t)
+		stock.completed = true
+	})
+}
+
+// Dana's laptop as one of the desk's computers: the app in this process, with the case's model on it.
+func openUserParAwayLaptop(ctx context.Context, t testing.TB, desk *userParDesk, app *sdk.Sidecar) *userParMachine {
+	t.Helper()
+	machine := &userParMachine{desk: desk, core: app.Core(), app: app}
+	machine.writer = prepareUserBotFileRecord(ctx, t, machine.core)
+	if err := machine.core.SetInferLocalEngine(desk.model); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if machine.harness, err = machine.core.Harness(); err != nil {
+		t.Fatal(err)
+	}
+	if machine.view, err = app.NewHarness(`{}`); err != nil {
+		t.Fatal(err)
+	}
+	desk.laptop = machine
+	return machine
+}
+
+// One read of path while the NAS is off, and its result once the NAS is back.
+func (self *userParBuilder) testHolderAway(t testing.TB, nas *userVariantNative, round int, path, text string) {
+	t.Helper()
+	id := fmt.Sprintf("read-%d", round)
+	prompt := fmt.Sprintf("Read note %d to me.", round)
+	const waiting = "Your NAS is away. I'll read it to you when it is back."
+	answer := fmt.Sprintf("Note %d is what your phone wrote.", round)
+	script := self.desk.script(t, self.prompted(prompt, userParEvsRead(id, self.repoId, path)),
+		self.after(id, &computetest.ScriptedTurn{Text: []string{waiting}}),
+		self.told("Job result\n", &computetest.ScriptedTurn{Text: []string{answer}}))
+	nas.Stop()
+	from := self.prompt(t, prompt)
+	job := self.awaitJob(t, from, id, "the read to become a job", userParJobStarted)
+	events := self.settled(t, from)
+	ended := userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
+	view := readUserParJob[userParJobView](t, userParResults(t, script.request(t, 1), id)[0].Text())
+	if view.Job != job.Job || strings.Contains(userParCallOf(t, events, from, id).text, text) {
+		t.Fatalf("while the NAS was off, the read answered %+v", view)
+	}
+	self.awaitActivity(self.ctx, t, "the run to show the read as its running job", func(run *sidecar.HarnessRunActivity) bool {
+		return len(run.Jobs) == 1 && run.Jobs[0].Id == job.Job && run.Jobs[0].Status == "running"
+	})
+
+	nas.Start(self.ctx, t)
+	events = self.settled(t, ended+1)
+	messages := userParJobMessages(t, script.request(t, 2), id)
+	if len(messages) != 1 || messages[0].Job != job.Job || messages[0].Error || !strings.Contains(messages[0].Result, text) {
+		t.Fatalf("the agent heard of the read as %+v", messages)
+	}
+	if !userParJobTold(events, from, id) {
+		t.Fatal("the app did not show the note arrive")
+	}
+	self.awaitActivity(self.ctx, t, "the run to show no job", func(run *sidecar.HarnessRunActivity) bool { return len(run.Jobs) == 0 })
+}

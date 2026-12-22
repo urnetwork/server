@@ -33,8 +33,8 @@ package controller
 //	                                       PaymentIntent (ComputeMonthlyGrant), an upgrade's prorated invoice the new
 //	                                       tier's grant less the old tier's unused part (ComputeTierPlanChange), and
 //	                                       the invoice's period recorded in compute_tier; then the period's Pro through
-//	                                       Pro's cycle chain (ComputeTierGrantPro); a closed account's refunded and its
-//	                                       tier cancelled
+//	                                       Pro's cycle chain (ComputeTierGrantPro), and the end of the Pro the tier
+//	                                       replaced (endReplacedPro); a closed account's refunded and its tier cancelled
 //	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
 //	                                       (ComputeMonthlyPaymentFailed); Stripe's billing retry follows
 //	invoice.voided, .marked_uncollectible  acknowledged, so Pro's dunning never reads a compute invoice
@@ -82,6 +82,8 @@ const (
 	computeStripeRenewTier = "tier"
 	// Pro itself, distinct from the compute tier named pro.
 	computeStripeFromPro = "urnetwork_pro"
+	// The cancellation's comment on a Pro subscription a tier's Checkout replaced.
+	computeStripeProReplaced = "replaced by a compute tier"
 	// Stripe's words: a subscription's monthly interval, a session's subscription mode, an invoice's reason for a
 	// subscription's change, and the proration an upgrade invoices at once and a downgrade leaves to its renewal.
 	computeStripeIntervalMonth        = "month"
@@ -701,7 +703,10 @@ func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json
 	if err != nil {
 		return err
 	}
-	return self.replacePro(ctx, renewal.networkId)
+	if err := self.replacePro(ctx, renewal.networkId); err != nil {
+		return err
+	}
+	return self.endReplacedPro(ctx, renewal.networkId, subscriptionId)
 }
 
 // Cancels networkId's Pro subscriptions on Stripe at once, Stripe prorating the unused part as the customer's credit,
@@ -732,13 +737,79 @@ func (self *ComputeServerStripe) replacePro(ctx context.Context, networkId serve
 		if !computeStripeProSubscription(current, networkId) {
 			continue
 		}
-		cancel := &stripe.SubscriptionCancelParams{InvoiceNow: stripe.Bool(true), Prorate: stripe.Bool(true)}
+		cancel := &stripe.SubscriptionCancelParams{
+			InvoiceNow: stripe.Bool(true), Prorate: stripe.Bool(true),
+			CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{Comment: stripe.String(computeStripeProReplaced)},
+		}
 		if _, err := client.V1Subscriptions.Cancel(ctx, subscription.ID, cancel); err != nil && !computeStripeGone(err) {
 			return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", subscription.ID, err)
 		}
 		glog.Infof("[compute]stripe: %s's tier replaced its Pro subscription %s, prorated\n", networkId, subscription.ID)
 	}
 	return nil
+}
+
+// Ends the Pro networkId's tier replaced on Stripe, once the tier's own Pro is open, so there is no gap (§48.6). Its
+// unused part is the payer's credit, which pays for the tier, so a window left open to the old period's end would give
+// the network the same months of Pro again once the tier is cancelled. The replaced Pro is the subscription moved in
+// place, tierSubscriptionId itself, or one replacePro cancelled, which the cancellation's comment names. Pro its payer
+// cancelled keeps the period paid for, and so does another store's or a coin's. Whichever of the tier's two events
+// comes last ends it, and a repeat finds nothing open.
+func (self *ComputeServerStripe) endReplacedPro(ctx context.Context, networkId server.Id, tierSubscriptionId string) error {
+	invoiceIds, tierPro := []string{}, false
+	for _, renewal := range model.GetActiveSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter) {
+		switch renewal.Market {
+		case model.SubscriptionMarketComputeTier:
+			tierPro = true
+		case model.SubscriptionMarketStripe:
+			if renewal.TransactionId != "" {
+				invoiceIds = append(invoiceIds, renewal.TransactionId)
+			}
+		}
+	}
+	if !tierPro || len(invoiceIds) == 0 {
+		return nil
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	replaced := []string{}
+	for _, invoiceId := range invoiceIds {
+		invoice, err := client.V1Invoices.Retrieve(ctx, invoiceId, nil)
+		if computeStripeGone(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("compute stripe: the replaced Pro's invoice %s: %w", invoiceId, err)
+		}
+		if invoice.Parent == nil || invoice.Parent.SubscriptionDetails == nil || invoice.Parent.SubscriptionDetails.Subscription == nil {
+			continue
+		}
+		proId := invoice.Parent.SubscriptionDetails.Subscription.ID
+		if proId != tierSubscriptionId {
+			pro, err := client.V1Subscriptions.Retrieve(ctx, proId, nil)
+			if computeStripeGone(err) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("compute stripe: the replaced Pro subscription %s: %w", proId, err)
+			}
+			if pro.CancellationDetails == nil || pro.CancellationDetails.Comment != computeStripeProReplaced {
+				continue
+			}
+		}
+		replaced = append(replaced, invoiceId)
+	}
+	server.HandleError(func() {
+		ended := model.EndReconciledEntitlementForTransactions(ctx, model.SubscriptionMarketStripe, replaced, server.NowUtc())
+		if 0 < len(ended) {
+			glog.Infof("[compute]stripe: %s's tier replaced the Pro that %v paid for\n", networkId, replaced)
+		}
+	}, func(endErr error) {
+		err = fmt.Errorf("compute stripe: the end of %s's replaced Pro: %w", networkId, endErr)
+	})
+	return err
 }
 
 // The PaymentIntent that paid invoiceId: its paid payment's, "" where none is listed yet.
@@ -877,7 +948,10 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		NetworkId: renewal.networkId, Tier: renewal.tier, StartTime: periodStart, PaidEndTime: periodEnd,
 		Grace: self.deps.TierPro.StripeGrace, TransactionId: invoice.Id, PurchaseToken: subscriptionId,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return self.endReplacedPro(ctx, renewal.networkId, subscriptionId)
 }
 
 // What an upgrade's prorated invoice credits: the new tier's grant less the old tier's for the part of the month,

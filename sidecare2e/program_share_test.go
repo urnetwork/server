@@ -117,6 +117,10 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 		if err := writer.PrepareDirectWrites(ctx); err != nil {
 			t.Fatal(err)
 		}
+		// the note the phone reads to know it opened the desktop's own vault
+		if _, err := first.Sidecar().EvsClient().Repo(vault).Write(ctx, &sidecar.EvsWriteArgs{Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote))}); err != nil {
+			t.Fatal(err)
+		}
 		other, err := second.Sidecar().Record()
 		if err != nil {
 			t.Fatal(err)
@@ -146,8 +150,8 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 	})
 }
 
-// Starts what each desktop of network serves a share with, as ur daemon does: its approval gate, its sockets, its tls
-// component and the network's certificate on its own key. It answers their gates.
+// Starts what each desktop of network serves a share with, as ur daemon does: its approval gate, its sockets, the
+// network's label from api, its tls component and the network's certificate on its own key. It answers their gates.
 func (self *programShareWorld) startDesktops(ctx context.Context, t testing.TB, world *World, network *WorldNetwork) []*sidecar.ApprovalGate {
 	t.Helper()
 	gates := []*sidecar.ApprovalGate{}
@@ -164,6 +168,26 @@ func (self *programShareWorld) startDesktops(ctx context.Context, t testing.TB, 
 		}
 		if err := world.AwaitSockets(ctx, device, self.stack.settings.Tls); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := core.AddComponent(core.NewNetworkLabelRefreshComponent(nil)); err != nil {
+			t.Fatal(err)
+		}
+		labels, err := core.NetworkLabels()
+		if err != nil {
+			t.Fatal(err)
+		}
+		labelCtx, cancel := context.WithTimeout(ctx, self.stack.settings.Tls.Timeout)
+		err = dnsCertsRetry(labelCtx, self.stack.settings.Tls.RetryInterval, func() error {
+			if !slices.ContainsFunc(labels.Networks(), func(row sidecar.NetworkLabelRow) bool {
+				return row.NetworkId == sidecar.Id(network.NetworkId) && row.Root == userStoreLabelRoot && row.Label != ""
+			}) {
+				return errors.New("api has not named the network's label")
+			}
+			return nil
+		})
+		cancel()
+		if err != nil {
+			t.Fatalf("%s: %v", device.Name, err)
 		}
 		args, err := core.TlsForegroundComponentArgs()
 		if err != nil {

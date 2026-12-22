@@ -26,6 +26,7 @@ func TestE2eUserPar1(t *testing.T) {
 			".mcp.json":     `{"mcpServers":{}}` + "\n",
 		}}
 		site.repoId = desk.team.repo(ctx, t, desk, site.pathTexts)
+		site.versions = desk.versions(ctx, t, site.repoId, "docs/setup.md", "docs/faq.md", "AGENTS.md", ".mcp.json")
 		site.userParAgent = desk.laptop.open(ctx, t, "cleo-site", userParDeskModelName(model))
 		site.testApproved(t)
 		site.testDenied(t)
@@ -53,7 +54,7 @@ func TestE2eUserPar2(t *testing.T) {
 		phone := desk.openPhone(ctx, t)
 		defer phone.close(t)
 		notes := &userParNotes{userParAgent: desk.laptop.open(ctx, t, "dana-notes", userParDeskModelName(strong)), ctx: ctx, desk: desk, phone: phone,
-			repoId: desk.repo(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
+			repoId: desk.laptop.source(ctx, t, pathTexts), pathTexts: pathTexts, idCalls: map[string]*sidecar.HarnessQuestionRequest{}}
 		desk.laptop.clone(ctx, t, notes.repoId, notes.workspace)
 		notes.phoneFeed = newUserParFeed(ctx, desk.settings, notes.id)
 		defer phone.view.AddListener(notes.phoneFeed).Close()
@@ -114,7 +115,7 @@ func TestE2eUserPar4(t *testing.T) {
 		for index := 1; index <= 5; index++ {
 			pathTexts[fmt.Sprintf("list-%d.md", index)] = desk.canary(fmt.Sprintf("list %d of the garden", index)) + "\n"
 		}
-		repoId := desk.repo(ctx, t, pathTexts)
+		repoId := desk.laptop.source(ctx, t, pathTexts)
 		for _, strength := range []sidecar.HarnessStrength{sidecar.HarnessStrengthStrong, sidecar.HarnessStrengthWeak} {
 			testUserParEarlyReads(ctx, t, desk, repoId, pathTexts, strength, userParDeskModelName(strengthNames[strength]))
 			desk.outage(ctx, t, repoId, "a.md")
@@ -134,7 +135,7 @@ func TestE2eUserPar5(t *testing.T) {
 		}}
 	withUserParDesk(t, "PAR-5", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		readme := desk.canary("build1 checks the parser") + "\n"
-		repoId := desk.repo(ctx, t, map[string]string{
+		repoId := desk.build.source(ctx, t, map[string]string{
 			"README.md": readme, "go.mod": "module example.com/build1\n\ngo 1.27\n", "main.go": "package main\n\nfunc main() {}\n",
 		})
 		desk.build.clone(ctx, t, repoId, container.root)
@@ -172,16 +173,11 @@ func TestE2eUserPar15(t *testing.T) {
 	}
 }
 
-// PAR-15's working ssh_exec, and a command its enclave's image lacks.
+// PAR-15 step 4's ssh_exec that works on a laptop with no ssh of its own.
 func TestE2eUserPar15Enclave(t *testing.T) {
-	t.Skip("PAR-15 step 4's ssh_exec and the missing command need a measured enclave guest that serves SSH to a laptop's Harness: " +
-		"sidecare2e has no fixture that boots one, and sidecar's own (newTestSshCommand in ssh_command_test.go) attests an in-memory guest inside its package's tests")
-}
-
-// PAR-15 on Community while the store's holder is away: reads come from the cache and writes queue (R-HARN-13).
-func TestE2eUserPar15StoreAway(t *testing.T) {
-	t.Skip("PAR-15's store away needs the shared store-holder world (INTEGRATION.md 10.8 item 10), a Community network whose " +
-		"store indexer the test can take away: sidecare2e's own holder (user_home_holder_test.go) serves sealed objects alone, not evs/store")
+	t.Skip("PAR-15 step 4's ssh_exec needs an enclave guest that takes a laptop's commands: InstallCommands (sidecar's ssh_command_linux.go) " +
+		"takes only a container systemd-nspawn runs in a build with ur_enclave, and each SSH session needs a quote the laptop's compute policy admits, " +
+		"while the enclaves world's rooms (compute_world_enclaves_test.go) run no container, quote nothing and let nobody in over SSH")
 }
 
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
@@ -338,6 +334,13 @@ func TestE2eUserPar9Instance(t *testing.T) {
 		parInstanceFirst(ctx, t, instances)
 		instances.checkServices(t)
 	})
+}
+
+// PAR-9 on a subscription, whose models have one provider and take no alternate.
+func TestE2eUserPar9Plan(t *testing.T) {
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
+	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })
 }
 
 // PAR-10: a long task's summary is ready before its context needs it, on Sam's phone and in a weak harness.

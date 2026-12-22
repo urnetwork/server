@@ -162,9 +162,31 @@ func (self *programWorld) await(ctx context.Context, t testing.TB, label string,
 			}
 			seen = append(seen, string(event.Type))
 		case <-ctx.Done():
-			t.Fatalf("wait for %s after %v: %v", label, seen, ctx.Err())
+			t.Fatalf("wait for %s after %v: %v; %s", label, seen, ctx.Err(), self.standing())
 		}
 	}
+}
+
+// What the desktop's schedules and its model came to, for a failure's words.
+func (self *programWorld) standing() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	words := []string{}
+	sheet, err := self.core.ProgramSchedules()
+	if err != nil {
+		return err.Error()
+	}
+	rows, err := sheet.List(ctx)
+	if err != nil {
+		words = append(words, "the schedules do not read: "+err.Error())
+	}
+	for _, row := range rows {
+		words = append(words, fmt.Sprintf("schedule %v is %s, waits on %q, last %q, next %s", row.ScheduleId, row.State, row.WaitsOn, row.LastOutcome, row.NextRun.UTC().Format(time.RFC3339)))
+	}
+	for i, call := range self.model.Calls() {
+		words = append(words, fmt.Sprintf("model call %d of %s ended with %v", i+1, call.Name, call.Err))
+	}
+	return strings.Join(words, "; ")
 }
 
 // The next call the desktop's Harness parks, which must be callId's.

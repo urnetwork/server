@@ -481,6 +481,13 @@ type userRecordHarness struct {
 // Starts the released IPC hook, MCP catalog, change scanner and OTLP handler on the laptop.
 func newUserRecordHarness(ctx context.Context, t testing.TB, executable, project, git string, laptop *sidecart3.T3Device) *userRecordHarness {
 	t.Helper()
+	return newUserRecordHarnessOn(ctx, t, executable, project, git, laptop.Sidecar(), laptop.Settings)
+}
+
+// newUserRecordHarness on a running sidecar of any host, whose settings are deviceSettings.
+func newUserRecordHarnessOn(ctx context.Context, t testing.TB, executable, project, git string, running *sidecar.Sidecar,
+	deviceSettings *sidecar.SidecarSettings) *userRecordHarness {
+	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-user-record-")
 	if err != nil {
 		t.Fatal(err)
@@ -500,7 +507,7 @@ func newUserRecordHarness(ctx context.Context, t testing.TB, executable, project
 	}}
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: instance, Home: home, StateDirectory: stateDirectory, Version: sidecar.Version,
-		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: laptop.Settings.LocalSettings,
+		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: deviceSettings.LocalSettings,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -513,11 +520,10 @@ func newUserRecordHarness(ctx context.Context, t testing.TB, executable, project
 			t.Errorf("close the recording daemon: %v", err)
 		}
 	})
-	running := laptop.Sidecar()
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	settings := mcp.NewMcpServerSettings(laptop.Settings, sidecar.Version)
+	settings := mcp.NewMcpServerSettings(deviceSettings, sidecar.Version)
 	settings.Ingest.ModelCalls = true
 	server := mcp.NewMcpServer(mcp.DaemonOf(daemon), settings)
 	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
@@ -533,7 +539,7 @@ func newUserRecordHarness(ctx context.Context, t testing.TB, executable, project
 	})
 	server.Binder().SetConfigCheck(hashes.Check)
 	points := mcp.NewRestorePoints(&mcp.RestorePointsArgs{Clock: settings.Clock, Ingest: settings.Ingest, Git: git})
-	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Restore: points, Home: home, Record: laptop.Settings.Record})
+	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Restore: points, Home: home, Record: deviceSettings.Record})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -712,6 +718,19 @@ func (self *userRecordHarness) run(ctx context.Context, t testing.TB, sessionId 
 		t.Fatalf("session %q did not open a record run", sessionId)
 	}
 	return runs[index]
+}
+
+// Starts the installed relay as the harness does for its MCP server.
+func (self *userRecordHarness) openRelay(ctx context.Context, t testing.TB) *mcpclient.ClientSession {
+	t.Helper()
+	cmd := self.cli.command(ctx, self.config.relay, self.config.relayArgs...)
+	cmd.Dir = self.project
+	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "record-fixture", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcpclient.CommandTransport{Command: cmd}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatalf("open the installed ur MCP relay: %v", err)
+	}
+	return session
 }
 
 // Reads one loopback page as the external harness does, then reports the tool's output.
@@ -930,13 +949,7 @@ func (self *userRecordHarness) askFromAnotherRun(ctx context.Context, t testing.
 	if writeRecall {
 		self.hook(ctx, t, sessionId, "UserPromptSubmit", map[string]any{"prompt": userRecordRecallPrompt})
 	}
-	cmd := self.cli.command(ctx, self.config.relay, self.config.relayArgs...)
-	cmd.Dir = self.project
-	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "record-fixture", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcpclient.CommandTransport{Command: cmd}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-	if err != nil {
-		t.Fatalf("open the installed ur MCP relay: %v", err)
-	}
+	session := self.openRelay(ctx, t)
 	defer session.Close()
 	var model struct {
 		Stale bool
@@ -986,6 +999,7 @@ func (self *userRecordHarness) askFromAnotherRun(ctx context.Context, t testing.
 		}
 		var reply userRecordRecallReply
 		readUserRecordMcp(ctx, t, session, "record_append", map[string]any{"kind": "note", "text": recall.text, "targets": recall.targets}, &reply)
+		var err error
 		recall.entryId, err = sidecar.ParseId(reply.EntryId)
 		if err != nil || recall.entryId == (sidecar.Id{}) || reply.Spooled || reply.Log != sidecar.EvsKeyId(vaultId) {
 			t.Fatalf("the installed relay did not return a sealed note in Dana's vault: %v", err)

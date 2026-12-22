@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,13 +60,25 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
+	identity := core.Identity()
+	if err := daemon.AddSidecar(identity.NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
+	// what the native daemon's status names of a network, which the app binds
+	// its calls to
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := core.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
 	for _, methods := range [][]*sidecar.DaemonMethod{
-		{sidecar.DaemonApprovalListMethod(core.PendingApprovals)},
+		{status, sidecar.DaemonEventsMethod(daemon.Events()), sidecar.DaemonApprovalListMethod(core.PendingApprovals)},
 		userReviewApprovalMethods(core),
-		sidecar.HarnessDaemonMethods(),
+		// the hosted devices tell a person's call from one a harness made;
+		// without them every caller counts as a harness
+		sidecar.HarnessDaemonMethods(daemon.Sidecars),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}),
 		sidecar.DaemonComputeMethods(&sidecar.DaemonComputeBackends{Personal: func(context.Context, *sidecar.DaemonCall) bool { return true }}),
 		sidecar.DaemonComputeDisclosureMethods(nil),
@@ -94,6 +107,15 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
+	// The app names its network in every call, once it has read the daemon's device.
+	if err := s5Wait(ctx, func() error {
+		if app.GetSidecarId() == nil {
+			return errors.New("the app has not read the daemon's device")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	view, err := app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)

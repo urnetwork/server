@@ -1,0 +1,397 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// One import's room, as the enclave provider would run it for IMP-6 to IMP-10: what it does with the approved pack
+// during setup, and what it answers of the import while it runs. No deployment supplies this provider yet, so the
+// product's side of it is the seam of sidecar/program_import_rooms_testhooks.go and nothing here is evidence of one.
+//
+// The broker refuses every call of an agents' enclave but the read of its own row (computeservice/engine.go), so no
+// room can list or pay for a remote model yet. A room here therefore runs the local model of its own host, which its
+// sponsor's settings name for each tier. The owner still demands the approved model's name in what it observes, so
+// that one field says what was approved and not what ran.
+package sidecare2e
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+type userImportRoom struct {
+	world  *userImportRoomWorld
+	room   *enclaveRoom
+	root   string
+	env    []string
+	system *userImportRoomSystem
+	// Set before served closes.
+	container *sidecar.EnclaveContainer
+	served    chan struct{}
+	model     *userImportRoomModel
+
+	stateLock sync.Mutex
+	claim     sidecar.ProgramImportClaimForTest
+	target    sidecar.EnclaveLifecycleTarget
+	install   *sidecar.ProgramImportInstall
+	trust     map[string]string
+	pack      *sidecar.ProgramImportSetup
+	archive   []byte
+	snapshot  sidecar.ProgramSha256
+	seal      sidecar.ProgramSha256
+	runtime   *sidecar.ProgramSettings
+	payments  *sidecar.ProgramImportPaymentsForTest
+	session   *userImportRoomSession
+	agentId   sidecar.Id
+	runId     sidecar.Id
+	// Changes with the session and with each turn's start and end.
+	revision sidecar.Id
+	turns    int
+}
+
+// Edits the room's Sidecar before it starts: an import's dedicated guest, with nothing bound to it yet.
+func (self *userImportRoom) configure(settings *sidecar.SidecarSettings) error {
+	settings.Attest.FetchBaseUrls = nil
+	if err := settings.Harness.ReserveEnclaveProfile(); err != nil {
+		return err
+	}
+	sidecar.SetProgramImportGuestForTest(self.world.t, settings, func() *sidecar.ProgramSettings {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.runtime
+	})
+	return nil
+}
+
+func (self *userImportRoom) current() *userImportRoomSession {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.session
+}
+
+// Waits until the room's agents' role serves, or its guest ended.
+func (self *userImportRoom) await(ctx context.Context) error {
+	select {
+	case <-self.served:
+		return nil
+	case <-self.room.done:
+		return fmt.Errorf("the room's guest ended: %w", self.room.bootErr)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// The room's side of the import during setup (sidecar.ProgramImportEnclave).
+type userImportRoomGuest struct {
+	*sidecar.ProgramImportPublicForTest
+	room *userImportRoom
+}
+
+var _ sidecar.ProgramImportEnclave = (*userImportRoomGuest)(nil)
+
+func (self *userImportRoom) guest(ctx context.Context) (sidecar.ProgramImportEnclave, error) {
+	if err := self.await(ctx); err != nil {
+		return nil, err
+	}
+	public, err := sidecar.NewProgramImportPublicForTest(ctx, self.room.guest.Sidecar())
+	if err != nil {
+		return nil, fmt.Errorf("the room's exits: %w", err)
+	}
+	return &userImportRoomGuest{ProgramImportPublicForTest: public, room: self}, nil
+}
+
+// Writes the approved pack and runs its script in the container, whose one way out is the approved network's proxy.
+func (self *userImportRoomGuest) Setup(ctx context.Context, request *sidecar.ProgramImportSetup) error {
+	self.room.keepPack(request)
+	for name, data := range request.Pack {
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("the pack names %q", name)
+		}
+		mode := fs.FileMode(0o600)
+		if slices.Contains(request.Executable, name) {
+			mode = 0o700
+		}
+		if err := writeUserImportRoomFile(self.room.path("work/pack/"+name), data, mode); err != nil {
+			return err
+		}
+	}
+	if request.Script == "" {
+		return ctx.Err()
+	}
+	environment, stop, err := self.openProxy(ctx, request.Network)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	maps.Copy(environment, request.Environment)
+	_, err = self.room.exec(ctx, environment, "/bin/sh", "-c", "cd pack && exec "+request.Script)
+	return err
+}
+
+// Places the approved items and the trust, then runs the image's own `ur install <harness> --gateway`.
+func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.ProgramImportInstall) error {
+	for name, text := range request.Trust {
+		target := self.room.path("home/" + name)
+		if name == "managed-settings.json" {
+			target = self.room.path("etc/claude-code/" + name)
+		}
+		if err := writeUserImportRoomFile(target, []byte(text), 0o600); err != nil {
+			return err
+		}
+		// the installer merges its own entries into the harness's files, so the seal reads the trust from a copy
+		if err := writeUserImportRoomFile(self.room.path("trust/"+name), []byte(text), 0o600); err != nil {
+			return err
+		}
+	}
+	for _, item := range request.Items {
+		if err := self.room.place(item, request.Command[2]); err != nil {
+			return err
+		}
+	}
+	if _, err := self.room.exec(ctx, request.Environment, request.Command...); err != nil {
+		return err
+	}
+	self.room.stateLock.Lock()
+	defer self.room.stateLock.Unlock()
+	self.room.install, self.room.trust = request, maps.Clone(request.Trust)
+	return ctx.Err()
+}
+
+// Puts one enabled item where its harness finds it.
+func (self *userImportRoom) place(item sidecar.ProgramImportItem, harness string) error {
+	const claude = "home/.claude/"
+	switch item.Kind {
+	case "skill":
+		// one copy, which Codex reads where it is and Claude Code through a link
+		skill := self.path("home/.agents/skills/" + item.Name)
+		if err := os.CopyFS(skill, os.DirFS(self.path("work/pack/"+path.Dir(item.Path)))); err != nil || harness != "claude" {
+			return err
+		}
+		if err := os.MkdirAll(self.path(claude+"skills"), 0o700); err != nil {
+			return err
+		}
+		return os.Symlink(skill, self.path(claude+"skills/"+item.Name))
+	case "plugin":
+		// a marketplace's plugin is in a folder of its name, and a pack that is one plugin is its own folder
+		name, _, _ := strings.Cut(item.Name, "@")
+		source := self.path("work/pack/plugins/" + name)
+		if _, err := os.Stat(source); errors.Is(err, fs.ErrNotExist) {
+			source = self.path("work/pack")
+		}
+		return os.CopyFS(self.path(claude+"plugins/"+name), os.DirFS(source))
+	case "hooks":
+		// its entries are in the managed settings the trust carries
+		return nil
+	}
+	return fmt.Errorf("the room places no %s of %s", item.Kind, item.Path)
+}
+
+// Every settings and trust file as it stands, but the harness's own transcripts.
+func (self *userImportRoomGuest) Configuration(ctx context.Context) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	for folder, prefix := range map[string]string{"trust": "", "home": "home/", "etc": "etc/"} {
+		root := self.room.path(folder)
+		if err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			relative, err := filepath.Rel(root, name)
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if folder == "home" && (relative == ".claude/projects" || relative == ".codex/sessions") {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !entry.Type().IsRegular() {
+				return nil
+			}
+			data, err := os.ReadFile(name)
+			files[prefix+filepath.ToSlash(relative)] = data
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return files, ctx.Err()
+}
+
+// Keeps the installed files, then starts the import's harness, whose run is what the owner observes from here on.
+func (self *userImportRoomGuest) Snapshot(ctx context.Context, name string, seal sidecar.ProgramSha256) (sidecar.ProgramSha256, error) {
+	files, err := self.Configuration(ctx)
+	if err != nil {
+		return sidecar.ProgramSha256{}, err
+	}
+	archive := &bytes.Buffer{}
+	writer := tar.NewWriter(archive)
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		if err := writer.WriteHeader(&tar.Header{Name: file, Mode: 0o600, Size: int64(len(files[file])), Typeflag: tar.TypeReg, Format: tar.FormatPAX}); err != nil {
+			return sidecar.ProgramSha256{}, err
+		}
+		if _, err := writer.Write(files[file]); err != nil {
+			return sidecar.ProgramSha256{}, err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return sidecar.ProgramSha256{}, err
+	}
+	snapshot := sidecar.ProgramSha256(sha256.Sum256(archive.Bytes()))
+	func() {
+		self.room.stateLock.Lock()
+		defer self.room.stateLock.Unlock()
+		self.room.archive, self.room.snapshot, self.room.seal = archive.Bytes(), snapshot, seal
+	}()
+	return snapshot, self.room.start(ctx)
+}
+
+// Starts the import's harness in the container and waits for the run its first hook opened.
+func (self *userImportRoom) start(ctx context.Context) error {
+	self.stateLock.Lock()
+	harness := self.install.Command[2]
+	self.stateLock.Unlock()
+	session, err := self.openSession(ctx, harness)
+	if err != nil {
+		return err
+	}
+	self.stateLock.Lock()
+	self.session = session
+	self.stateLock.Unlock()
+	core := self.room.guest.Sidecar()
+	runs, err := core.Runs()
+	if err != nil {
+		return err
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		listed, err := runs.List(ctx)
+		if err != nil {
+			return err
+		}
+		for _, run := range listed {
+			if !slices.Contains(run.SessionIds, session.id) {
+				continue
+			}
+			agentId, err := core.ResolveAgentId(harness)
+			if err != nil {
+				return err
+			}
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.runId, self.agentId, self.revision = run.RunId, agentId, sidecar.NewId()
+			return nil
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return fmt.Errorf("the import's %s opened no run: %w", harness, ctx.Err())
+		}
+	}
+}
+
+// Has the import's harness take one call, as its own turn: the provider asks for the payment check first, and the
+// import shows as working until the call has its answer.
+func (self *userImportRoom) turn(ctx context.Context, call *userFlHarnessCall) (*userFlHarnessReply, error) {
+	session := self.current()
+	self.stateLock.Lock()
+	payments := self.payments
+	self.stateLock.Unlock()
+	if session == nil || payments == nil {
+		return nil, errors.New("the import does not run")
+	}
+	if err := payments.Check(ctx); err != nil {
+		return nil, fmt.Errorf("the turn's payment: %w", err)
+	}
+	self.work(1)
+	defer self.work(-1)
+	return session.call(call)
+}
+
+func (self *userImportRoom) work(change int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.turns += change
+	self.revision = sidecar.NewId()
+}
+
+// What the room's provider observes of it.
+func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, period string) (*sidecar.ProgramImportObservationForTest, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.target != target || self.install == nil || self.runId == (sidecar.Id{}) {
+		return nil, errors.New("the room runs no such import")
+	}
+	run, err := self.room.guest.Sidecar().Runs()
+	if err != nil {
+		return nil, err
+	}
+	status := sidecar.AgentStateIdle
+	if 0 < self.turns {
+		status = sidecar.AgentStateWorking
+	}
+	return &sidecar.ProgramImportObservationForTest{
+		Target: target, MemberId: self.claim.MemberId, BillingAgentId: self.claim.AgentId, Snapshot: self.snapshot, Seal: self.seal,
+		Revision: self.revision, Period: period, HoldNanoUsds: map[sidecar.Id]uint64{}, Restored: true,
+		Tainted: run.Tainted(self.runId), GatewayOnly: true,
+		// the approved model's name (this file's header)
+		Agent: sidecar.HarnessManageAgent{Name: self.world.importName(self.claim.EnclaveId), Id: self.agentId, Model: self.install.Model, Run: self.runId, Status: status},
+	}, nil
+}
+
+func writeUserImportRoomFile(name string, data []byte, mode fs.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(name, data, mode)
+}
+
+// The room host's local model: it answers each question with one line and keeps what it was asked. The scripted model
+// it embeds tells the device it runs on, as the desk's does.
+type userImportRoomModel struct {
+	*computetest.ScriptedModel
+
+	stateLock sync.Mutex
+	calls     []*sidecar.InferCall
+}
+
+func newUserImportRoomModel() (*userImportRoomModel, error) {
+	device, err := computetest.NewScriptedModel(nil)
+	if err != nil {
+		return nil, err
+	}
+	return &userImportRoomModel{ScriptedModel: device}, nil
+}
+
+// See sidecar.InferLocalEngine.
+func (self *userImportRoomModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.calls = append(self.calls, call)
+	}()
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "Read."})
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 10, OutputTokens: 2}})
+	return ctx.Err()
+}
+
+// How many calls the room's model answered.
+func (self *userImportRoomModel) count() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return len(self.calls)
+}

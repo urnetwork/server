@@ -305,6 +305,9 @@ func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int
 		if err == nil {
 			err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
 		}
+		if err == nil {
+			err = record.PrepareDirectWrites(ctx)
+		}
 		if err != nil {
 			self.t.Fatalf("bind the record on %s: %v", caller.device.Name, err)
 		}
@@ -350,9 +353,24 @@ func cutCacheBroker(ctx context.Context, world *directComputeWorld, calls func()
 	t.Logf("the broker was down ahead of %s and came back on its stores", at)
 }
 
-// Dana's app on her desktop, over the daemon her terminal uses.
-func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli) *sdk.Sidecar {
+// Dana's app on her desktop, over the daemon her terminal uses, which tells it of running.
+func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli, running *sidecar.Sidecar) *sdk.Sidecar {
 	t.Helper()
+	identity := running.Identity()
+	for _, method := range []*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(cli.daemon.Events()), {
+		Name: "status",
+		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+			status := running.Status()
+			return map[string]any{"networks": []map[string]any{{
+				"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+				"state": status.State, "reason": status.Reason, "generation": status.Generation,
+			}}}, nil
+		},
+	}} {
+		if err := cli.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, entry := range cli.env {
 		if directory, ok := strings.CutPrefix(entry, "XDG_RUNTIME_DIR="); ok {
 			t.Setenv("XDG_RUNTIME_DIR", directory)
@@ -366,7 +384,7 @@ func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli) *
 	}
 	t.Cleanup(func() { closeUserStartSelectionRemote(t, app) })
 	if err := s5Wait(ctx, func() error {
-		if app.GetSidecarId() == nil {
+		if id := app.GetSidecarId(); id == nil || id.String() != identity.SidecarId.String() {
 			return errors.New("the app has not read the daemon's device")
 		}
 		return nil

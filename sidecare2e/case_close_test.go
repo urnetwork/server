@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -64,12 +65,15 @@ type caseLease struct {
 	What string
 	// The whole of a key.
 	Pattern *regexp.Regexp
+	// The longest a lease runs past its holder's last beat (§9.5). A device that stops says nothing: its lease lapses, so
+	// one that ends later than this once every device and block has closed is held by nobody and is left.
+	Lifetime time.Duration
 }
 
-// A socket listener renews its lease while it lives and removes it as it closes (§9.8). An evs subscription is not
-// here: it stands for seven days, so that a sleeping device is hinted.
+// A socket listener renews its lease while it lives, and it lapses 45 s after its device stops (§9.5's Lease). An evs
+// subscription is not here: it stands for seven days, so that a sleeping device is hinted.
 func defaultCaseLeases() []*caseLease {
-	return []*caseLease{{What: "a socket listener's lease", Pattern: regexp.MustCompile(`^\{sg_[^}]+\}ix$`)}}
+	return []*caseLease{{What: "a socket listener's lease", Pattern: regexp.MustCompile(`^\{sg_[^}]+\}ix$`), Lifetime: 45 * time.Second}}
 }
 
 // Every planned user case, with its priority.
@@ -94,6 +98,9 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings.Leftovers.RootDirectories = []string{os.TempDir()}
 	// a test container runs nothing else as this user, and a device test's daemon may have left its parent
 	closeSettings.Leftovers.CountOrphans = os.Getenv("UR_S12_PUBLIC_SDK") == "1"
+	closeSettings.Leftovers.SharedGoroutines = append(closeSettings.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
+		Frame: "server/model/client_close_model.go", Reason: "the workers a process starts at its first client removal, which wait for the next",
+	})
 	return &caseCloseSettings{
 		Close:   closeSettings,
 		Privacy: sidecartest.DefaultCasePrivacySettings(),
@@ -123,6 +130,10 @@ type caseClose struct {
 	// the leases that ran on once every device and block had closed
 	leases    []string
 	leasesErr error
+	// read from the stores once every device and block has closed
+	closedReads []func(ctx context.Context)
+	// the networks that keep their store on a device of their own
+	communities []*sidecartest.SchemaGuardCommunityNetwork
 }
 
 // The close of the case that is running, nil where it makes none. A process runs one case at a time: its log and its
@@ -279,9 +290,9 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `pro\.yml (cannot be read|is NOT PRESENT)`, 0, 2); err != nil {
 		t.Fatal(err)
 	}
-	// said at each network's grant, so as often as the case creates a paid one
-	if err := surprises.Expect("the private environment has no pro.yml, so a Pro network's data cycle has no amount to grant",
-		sidecartest.CaseSurpriseError, `no Pro data amount configured \(is pro\.yml present\?\)`, 0, 64); err != nil {
+	// said at each network's grant, so as often as the case signs one up or creates a paid one
+	if err := surprises.Expect("the private environment has no pro.yml, so a network's data cycle has no amount to grant",
+		sidecartest.CaseSurpriseError, `no (Pro )?data amount configured `, 0, 64); err != nil {
 		t.Fatal(err)
 	}
 	surprises.Collect(func(ctx context.Context) error {
@@ -399,16 +410,29 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 		self.world, self.capture = world, capture
 	}()
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
-	// traffic, its answer and then the exchange that spends it, and in no other server's
-	expected := [][2]string{{"a bearer sent to ", "api "}}
+	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
+	// the answer that mints it and then a bearer
+	expected := [][2]string{{"a bearer sent to ", "api "}, {"service_token", "api response body"}}
 	for _, name := range WorldBlockNames() {
-		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"})
+		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
 	}
 	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
 		expected = append(expected, [2]string{key, "api "})
 	}
 	for _, each := range expected {
 		if err := capture.ExpectCredential(each[0], sidecartest.PrivacyClassHandler, each[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
+	// listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2)
+	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassHandler, WorldBlockSockets+" response body"); err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range [][2]string{
+		{"socket_ticket_lease_key", "redis {sg_"}, {"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"},
+	} {
+		if err := capture.ExpectCredential(each[0], sidecartest.PrivacyClassRedis, each[1]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -429,10 +453,17 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	self.OnStall(func() string { return strings.Join(world.progressLines(nil), "\n") })
 	// once every device and block has closed, and before the stores go
 	world.T3().OnClose(func() {
-		leases, err := self.readLeases(sidecartest.InspectContext(context.Background()))
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.leases, self.leasesErr = leases, err
+		inspect := sidecartest.InspectContext(context.Background())
+		leases, err := self.readLeases(inspect)
+		reads := func() []func(ctx context.Context) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.leases, self.leasesErr = leases, err
+			return self.closedReads
+		}()
+		for _, read := range reads {
+			read(inspect)
+		}
 	})
 }
 
@@ -466,7 +497,9 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			if err != nil {
 				return nil, nil, err
 			}
-			return &sidecartest.SchemaGuardStores{Blobs: world.T3().Net().Host().Blobs, RedisKeys: keys}, nil, nil
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return &sidecartest.SchemaGuardStores{Blobs: world.T3().Net().Host().Blobs, RedisKeys: keys}, self.communities, nil
 		})
 	}
 	self.Leftovers().Gone("lease", self.leasesLeft)
@@ -501,7 +534,7 @@ func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 	self.CheckWorld(ctx)
 }
 
-// Every lease that has not ended, by its key and its holder.
+// Every lease that runs on past its lifetime, by its key and its holder.
 func (self *caseClose) readLeases(ctx context.Context) (leases []string, returnErr error) {
 	keys, err := sidecart3.RedisKeyNames(ctx, nil)
 	if err != nil {
@@ -515,7 +548,7 @@ func (self *caseClose) readLeases(ctx context.Context) (leases []string, returnE
 						continue
 					}
 					holders, err := client.ZRangeByScore(ctx, key, &redis.ZRangeBy{
-						Min: fmt.Sprintf("(%d", server.NowUtc().UnixMilli()), Max: "+inf",
+						Min: fmt.Sprintf("(%d", server.NowUtc().Add(lease.Lifetime).UnixMilli()), Max: "+inf",
 					}).Result()
 					server.Raise(err)
 					for _, holder := range holders {
@@ -537,25 +570,45 @@ func (self *caseClose) leasesLeft(ctx context.Context) ([]string, error) {
 	return self.leases, self.leasesErr
 }
 
-// The transfer ledger of networks as it stands at the close: each meter's applied usage is a line, by the cause "<meter>
-// <network name>", and each network's balances are its account. The usage and the balances are two tables that one
-// flush writes, read in one statement; what is still in the debit journal is in neither.
+// The transfer ledger of networks as the world left it: each meter's applied usage is a line, by the cause "<meter>
+// <network name>", and each network's balances are its account. A block holds what its clients drew on a lease and
+// settles it as it stops, so the ledger is read once the blocks have, and before the stores go. The usage and the
+// balances are two tables that one flush writes, read in one statement; what is still in the debit journal is in
+// neither.
 func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecartest.CaseLedger {
-	return self.Ledgers().Add("transfer", "bytes", func(ctx context.Context) (*sidecartest.CaseLedgerState, error) {
-		inspect := sidecartest.InspectContext(ctx)
-		if err := worldFlushServiceDebits(inspect); err != nil {
-			return nil, err
-		}
-		state := &sidecartest.CaseLedgerState{OpeningAmounts: map[string]int64{}, Amounts: map[string]int64{}}
-		networkNames := map[server.Id]string{}
-		for _, network := range networks {
-			networkNames[network.NetworkId] = network.Name
-			state.OpeningAmounts[network.Name], state.Amounts[network.Name] = 0, 0
-		}
-		var returnErr error
-		server.HandleError(func() {
-			server.Db(inspect, func(conn server.PgConn) {
-				result, err := conn.Query(inspect, `
+	var state *sidecartest.CaseLedgerState
+	err := errors.New("the world has not closed")
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.closedReads = append(self.closedReads, func(ctx context.Context) {
+			readState, readErr := caseTransferLedger(ctx, networks)
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			state, err = readState, readErr
+		})
+	}()
+	return self.Ledgers().AddAfter("transfer", "bytes", func(ctx context.Context) (*sidecartest.CaseLedgerState, error) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return state, err
+	})
+}
+
+func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*sidecartest.CaseLedgerState, error) {
+	if err := worldFlushServiceDebits(ctx); err != nil {
+		return nil, err
+	}
+	state := &sidecartest.CaseLedgerState{OpeningAmounts: map[string]int64{}, Amounts: map[string]int64{}}
+	networkNames := map[server.Id]string{}
+	for _, network := range networks {
+		networkNames[network.NetworkId] = network.Name
+		state.OpeningAmounts[network.Name], state.Amounts[network.Name] = 0, 0
+	}
+	var returnErr error
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `
 					SELECT network_id, 'opening' AS kind, '' AS meter, SUM(start_balance_byte_count)::bigint AS byte_count
 						FROM transfer_balance GROUP BY network_id
 					UNION ALL
@@ -564,43 +617,42 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 					UNION ALL
 					SELECT network_id, 'usage', meter, SUM(quantity)::bigint
 						FROM network_service_usage GROUP BY network_id, meter
-				`)
-				server.WithPgResult(result, err, func() {
-					for result.Next() {
-						var networkId server.Id
-						var kind, meter string
-						var byteCount int64
-						server.Raise(result.Scan(&networkId, &kind, &meter, &byteCount))
-						name, known := networkNames[networkId]
-						if !known {
-							// an account outside the case: a line there is a finding, and a balance nobody drew on is not
-							name = networkId.String()
-						}
-						switch {
-						case kind == "usage" && byteCount != 0:
-							state.Lines = append(state.Lines, &sidecartest.CaseLedgerLine{
-								Id: name + " " + meter, Cause: meter + " " + name, Account: name, Amount: -byteCount,
-							})
-						case kind == "opening" && known:
-							state.OpeningAmounts[name] = byteCount
-						case kind == "balance" && known:
-							state.Amounts[name] = byteCount
-						}
+			`)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var networkId server.Id
+					var kind, meter string
+					var byteCount int64
+					server.Raise(result.Scan(&networkId, &kind, &meter, &byteCount))
+					name, known := networkNames[networkId]
+					if !known {
+						// an account outside the case: a line there is a finding, and a balance nobody drew on is not
+						name = networkId.String()
 					}
-				})
+					switch {
+					case kind == "usage" && byteCount != 0:
+						state.Lines = append(state.Lines, &sidecartest.CaseLedgerLine{
+							Id: name + " " + meter, Cause: meter + " " + name, Account: name, Amount: -byteCount,
+						})
+					case kind == "opening" && known:
+						state.OpeningAmounts[name] = byteCount
+					case kind == "balance" && known:
+						state.Amounts[name] = byteCount
+					}
+				}
 			})
-		}, func(err error) {
-			returnErr = err
 		})
-		return state, returnErr
+	}, func(err error) {
+		returnErr = err
 	})
+	return state, returnErr
 }
 
-// The network's authorization log as client verified it, oldest first: every signed statement, by its type and its
-// signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
+// The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
+// repo's kind where it is not a general one, and its signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
 // client holds, and the signature under the key of a sidecar the verified state admits.
 func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient, signerNames map[sidecar.Id]string) *sidecartest.CaseRecord {
-	return self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
+	record := self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
 		if err := client.CatchUp(ctx); err != nil {
 			return nil, err
 		}
@@ -637,7 +689,16 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			if recoveryKeySha256 != nil {
 				signerName = caseRecoverySigner
 			}
+			kind := strings.ToLower(strings.TrimPrefix(bridge.SignedType(signed.GetType()).String(), "SIGNED_"))
 			switch bridge.SignedType(signed.GetType()) {
+			case bridge.SignedType_SIGNED_REPO_CREATE:
+				create := &protocol.RepoCreate{}
+				if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
+					return nil, fmt.Errorf("entry %d's repo: %w", each.N, err)
+				}
+				if repoKind := create.GetKind(); repoKind != protocol.RepoKind_REPO_KIND_GENERAL {
+					kind += "(" + strings.ToLower(strings.TrimPrefix(repoKind.String(), "REPO_KIND_")) + ")"
+				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
 				bind := &protocol.RecoveryBind{}
@@ -651,7 +712,7 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				recoveryKeySha256s[memberId] = bind.GetSigningKeySha256()
 			}
 			entries = append(entries, &sidecartest.CaseRecordEntry{
-				Kind: strings.ToLower(strings.TrimPrefix(bridge.SignedType(signed.GetType()).String(), "SIGNED_")),
+				Kind: kind,
 				Key:  "by " + signerName,
 				Verify: func(ctx context.Context) error {
 					chain, held := client.ChainAt(entry.GetN())
@@ -680,6 +741,9 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		}
 		return entries, nil
 	})
+	record.MayHold("repo_create(listeners)", "the first device that may write the network's config files its listeners repo "+
+		"ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), and a short case ends before")
+	return record
 }
 
 // The signer a record entry names where a member's recovery key signed it (§7.9's Recovery).
@@ -749,7 +813,12 @@ type caseNetwork struct {
 	// every device the network admitted, a revoked one too
 	deviceNames map[sidecar.Id]string
 	files       []*caseRepoFile
-	// every signed statement of its log, as "<type> by <device>", in the log's order
+	// the least each meter drew beyond the files' bytes on evs, by its name: mail on mx, a mailbox's entries on evs
+	draws map[string]int64
+	// a Community network: its files and its log are on a device of its own
+	community bool
+	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
+	// "repo_create(vault) by <device>"
 	statements []string
 }
 
@@ -765,8 +834,19 @@ type caseFileWrite struct {
 	byteCount  int
 }
 
+// Holds the stores to nothing of a Community network: no object, log, repo or key of it, of its sidecars or of repoIds.
+func (self *caseClose) keepsItsOwnStore(network *sidecart3.T3Network, sidecarIds []sidecar.Id, repoIds ...sidecar.Id) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.communities = append(self.communities, &sidecartest.SchemaGuardCommunityNetwork{
+		NetworkId: sidecar.Id(network.NetworkId), SidecarIds: sidecarIds, RepoIds: repoIds, MemberIds: []sidecar.Id{network.MemberId()},
+	})
+	self.settings.Close.NoObjectsReason = "a Community network keeps its files, its log and its keys on a device of its own"
+}
+
 // Holds the close to what the case did on each of its networks: each device admitted once, each write one version, the
-// bytes drawn at least those written, and the log's statements. A case with more to say adds its own beside these.
+// bytes drawn at least those written, or on Community none, and the log's statements. A case with more to say adds its
+// own beside these.
 func (self *caseClose) expect(networks ...*caseNetwork) {
 	effects := self.Effects()
 	t3Networks := []*sidecart3.T3Network{}
@@ -809,7 +889,23 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 				}
 				return keys, nil
 			})
-			ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+name, name, written)
+		}
+		if each.community {
+			repoIds := []sidecar.Id{}
+			for _, file := range each.files {
+				repoIds = append(repoIds, file.repo.RepoId())
+			}
+			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
+			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
+		} else {
+			draws := map[string]int64{}
+			maps.Copy(draws, each.draws)
+			if 0 < len(each.files) {
+				draws[sidecar.QuotaMeterEvs] += written
+			}
+			for meter, least := range draws {
+				ledger.DrawsAtLeast(meter+" "+name, name, least)
+			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
 		for _, statement := range each.statements {
@@ -959,13 +1055,12 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		})
 		// 3, once: an effect of the case that no store holds
 		closing.Effects().Did("file version", caseFileVersion("note.txt", 2, "laptop"))
-		// 4, money: usage that no balance paid
+		// 4, money: a byte of usage that no balance paid, which the write's own is added to as evs stops
 		server.Tx(ctx, func(tx server.PgTx) {
-			tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE network_service_usage SET quantity = quantity + 1 WHERE network_id = $1 AND meter = $2`,
-				network.NetworkId, sidecar.QuotaMeterEvs))
-			if tag.RowsAffected() == 0 {
-				t.Fatal("the network's write was not metered, so the planted usage reaches no line")
-			}
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO network_service_usage (network_id, usage_day, meter, quantity) VALUES ($1, (now() AT TIME ZONE 'UTC')::date, $2, 1)
+				ON CONFLICT (network_id, usage_day, meter) DO UPDATE SET quantity = network_service_usage.quantity + 1
+			`, network.NetworkId, sidecar.QuotaMeterEvs))
 		})
 		// 5, record: a statement the case made that the log does not hold
 		record.Holds("sidecar_revoke", "by laptop")
@@ -1015,7 +1110,7 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		{sidecartest.CaseCheckPrivacy, "note"},
 		{sidecartest.CaseCheckMetadata, "case_planted"},
 		{sidecartest.CaseCheckOnce, "note.txt v2 by laptop"},
-		{sidecartest.CaseCheckMoney, "dana"},
+		{sidecartest.CaseCheckMoney, "bytes on the transfer ledger, and its lines come to"},
 		{sidecartest.CaseCheckRecord, "sidecar_revoke"},
 		{sidecartest.CaseCheckScreen, "a line the note does not hold"},
 		{sidecartest.CaseCheckSurprises, "case planted service error"},

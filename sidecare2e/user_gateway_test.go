@@ -65,10 +65,7 @@ func TestE2eUserGate1(t *testing.T) {
 		desk.setModels("codex", directFixtureModel, "model")
 		desk.cli.confirm(t, ctx, "write these changes", "install", "codex")
 		personal := readUserGateFiles(t, desk.cli.home)
-		transcript := desk.converse([]userGateAnswer{
-			{prompt: `Type "I understand"`, answer: sidecar.HarnessDisclosureAcknowledgment},
-			{prompt: "write these changes", answer: "y"},
-		}, "install", "codex", "--gateway")
+		transcript := desk.installGateway("codex")
 		view := userDirectDisclosureView(t, ctx, desk.laptop.device.Sidecar(), 1, 1)
 		if !strings.Contains(transcript, strings.TrimSpace(view.TerminalText())) || !strings.Contains(transcript, "codex --profile ur") {
 			t.Fatalf("the install asked without the provider's whole disclosure or named no way to start: %s", transcript)
@@ -460,7 +457,7 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		publishUserGateCatalog(t, ctx, world)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-long", nil)
 		desk.setModels("codex", userGateLocalModel, "model")
-		desk.cli.confirm(t, ctx, "write these changes", "install", "codex", "--gateway")
+		desk.installGateway("codex")
 		codex := startUserGateHarness(t, ctx, desk.cli, "codex", "codex", "--profile", "ur")
 		const prompt, line = "Find the last encore.", "Season note 0000000: the quartet played an encore.\n"
 		var history strings.Builder
@@ -506,10 +503,7 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		publishUserGateCatalog(t, ctx, world)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-restart", nil)
 		desk.setModels("codex", directFixtureModel, "model")
-		desk.converse([]userGateAnswer{
-			{prompt: `Type "I understand"`, answer: sidecar.HarnessDisclosureAcknowledgment},
-			{prompt: "write these changes", answer: "y"},
-		}, "install", "codex", "--gateway")
+		desk.installGateway("codex")
 		address := desk.gatewayAddress()
 		codex := startUserGateHarness(t, ctx, desk.cli, "codex", "codex", "--profile", "ur")
 		day := &userGateDay{desk: desk, codex: codex}
@@ -566,13 +560,9 @@ func TestE2eUserGate2(t *testing.T) {
 		desk.setModels("claude", userGateLocalModel, "haiku")
 		desk.cli.confirm(t, ctx, "write these changes", "install", "claude")
 		personal := readUserGateFiles(t, desk.cli.home)
-		transcript := desk.converse([]userGateAnswer{
-			{prompt: `Type "I understand"`, answer: sidecar.HarnessDisclosureAcknowledgment},
-			{prompt: `Type "I understand"`, answer: sidecar.HarnessDisclosureAcknowledgment},
-			{prompt: "write these changes", answer: "y"},
-		}, "install", "claude", "--gateway")
-		if !strings.Contains(transcript, "Parallel") || !strings.Contains(transcript, "run ur claude") {
-			t.Fatalf("the install did not disclose the web search or name how to start: %s", transcript)
+		transcript := desk.installGateway("claude")
+		if !strings.Contains(transcript, "inference:engy") || !strings.Contains(transcript, "search:parallel") || !strings.Contains(transcript, "run ur claude") {
+			t.Fatalf("the install did not disclose the provider and the web search, or name how to start: %s", transcript)
 		}
 		checkUserGateClaudeSettings(t, desk, personal)
 
@@ -633,11 +623,8 @@ func TestE2eUserGate3(t *testing.T) {
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-sessions", nil)
 		desk.setModels("codex", directFixtureModel, "model")
 		desk.setModels("claude", directFixtureModel, "opus", "sonnet", "haiku")
-		desk.converse([]userGateAnswer{
-			{prompt: `Type "I understand"`, answer: sidecar.HarnessDisclosureAcknowledgment},
-			{prompt: "write these changes", answer: "y"},
-		}, "install", "codex", "--gateway")
-		desk.cli.confirm(t, ctx, "write these changes", "install", "claude", "--gateway")
+		desk.installGateway("codex")
+		desk.installGateway("claude")
 
 		harnesses := map[string]*userGateHarness{}
 		open := func(name, harness string, command ...string) *userGateHarness {
@@ -814,6 +801,10 @@ func TestE2eUserGate4(t *testing.T) {
 		publishUserGateCatalog(t, ctx, world)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-plan", nil)
 		laptop := desk.laptop.device.Sidecar()
+		// the login's file is versionless, which the laptop writes once core answered that its network takes them
+		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+			return laptop.EvsClient().Format2Admitted(), nil
+		})
 		companies.connect(t, ctx, desk.router, laptop)
 
 		// no install turns the plan on, though the plan stands on this device
@@ -821,7 +812,7 @@ func TestE2eUserGate4(t *testing.T) {
 		desk.setModels("claude", userGateLocalModel, "opus", "sonnet", "haiku")
 		for _, harness := range []string{"codex", "claude"} {
 			desk.cli.confirm(t, ctx, "write these changes", "install", harness)
-			desk.cli.confirm(t, ctx, "write these changes", "install", harness, "--gateway")
+			desk.installGateway(harness)
 			if plans := desk.grant(harness).Grant.Plans; len(plans) != 0 {
 				t.Fatalf("ur install %s --gateway turned on the plans %v", harness, plans)
 			}
@@ -1189,12 +1180,19 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 	mcpServer := mcp.NewMcpServer(mcp.DaemonOf(daemon), mcp.NewMcpServerSettings(settings, sidecar.Version))
 	gateway.SetRunBinder(mcpServer.Binder().GatewayRunBinder())
 	gateway.MountFronts(&sidecar.GatewayFrontsArgs{Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts})})
+	// a device that holds router lists its models itself, against its own policy
+	installed, err := running.InferRouter()
+	lists := err == nil && installed == router
 	for _, method := range sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}) {
-		if method.Name == sidecar.DaemonMethodModelsList {
+		if method.Name == sidecar.DaemonMethodModelsList && !lists {
 			method.Handler = func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
 				var args sidecar.DaemonModelsListParams
 				if err := json.Unmarshal(call.Params, &args); err != nil {
 					return nil, err
+				}
+				// a device that runs this router itself lists it under its own policy
+				if own, err := running.InferRouter(); err == nil && own == router {
+					return running.InferModels(ctx, &args.InferModelsFilter, nil)
 				}
 				catalog, err := router.Catalog(ctx)
 				if err != nil {
@@ -1207,7 +1205,7 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 			t.Fatal(err)
 		}
 	}
-	for _, method := range append(gateway.DaemonMethods(), sidecar.DaemonComputeDisclosureMethods(nil)...) {
+	for _, method := range slices.Concat(gateway.DaemonMethods(), gateway.RunnerDaemonMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -1228,6 +1226,8 @@ func (self *userGatewayCli) command(ctx context.Context, path string, args ...st
 // Sends Dana's response through the CLI's controlling terminal once it displays the expected prompt.
 func (self *userGatewayCli) confirm(t testing.TB, ctx context.Context, prompt string, args ...string) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userGateCommandTimeout)
+	defer cancel()
 	cmd := self.command(ctx, self.executable, args...)
 	terminal, err := pty.Start(cmd)
 	if err != nil {

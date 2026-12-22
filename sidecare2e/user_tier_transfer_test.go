@@ -1,0 +1,474 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// What crosses evs, for the TIER cases that check the transfer balance against it (TIER-21). Three counts of the same
+// bytes meet here: the front's, which reads each body on its way between a device and evs once TLS has ended; the
+// meter's own, by part (sidecart3.EvsUsageRecorder); and what §20.6's usage batches debited the network, as the
+// ledger holds it. A case passes only where the three agree to the byte.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
+)
+
+// Bytes by the direction they crossed in.
+type userTierTransferCount struct {
+	requestHead  int64
+	requestBody  int64
+	responseHead int64
+	responseBody int64
+}
+
+func (self *userTierTransferCount) total() int64 {
+	return self.requestHead + self.requestBody + self.responseHead + self.responseBody
+}
+
+func (self userTierTransferCount) minus(earlier userTierTransferCount) userTierTransferCount {
+	return userTierTransferCount{
+		requestHead: self.requestHead - earlier.requestHead, requestBody: self.requestBody - earlier.requestBody,
+		responseHead: self.responseHead - earlier.responseHead, responseBody: self.responseBody - earlier.responseBody,
+	}
+}
+
+// What evs's block told its operator (10.8 item 17), summed by part for one network.
+type userTierTransferMeter struct {
+	*sidecart3.EvsUsageRecorder
+}
+
+func newUserTierTransferMeter() *userTierTransferMeter {
+	return &userTierTransferMeter{EvsUsageRecorder: sidecart3.NewEvsUsageRecorder(nil)}
+}
+
+// The network's bytes and requests so far, a re-seed's left out as its balance leaves them out.
+func (self *userTierTransferMeter) of(networkId server.Id) (count userTierTransferCount, requests int) {
+	for _, record := range self.Transfers(connect.Id(networkId)) {
+		if record.Reseed {
+			continue
+		}
+		count.requestHead += record.RequestHeadByteCount
+		count.requestBody += record.RequestBodyByteCount
+		count.responseHead += record.ResponseHeadByteCount
+		count.responseBody += record.ResponseBodyByteCount
+		requests++
+	}
+	return count, requests
+}
+
+// The front between the devices and evs. It passes each request on, counts the bodies that cross it by the token's
+// network, and holds every head and body to the case's forbidden bytes. Armed, it drops one upload's connection.
+type userTierTransferFront struct {
+	t         testing.TB
+	lb        http.Handler
+	stateLock sync.Mutex
+	networks  map[server.Id]*userTierTransferCount
+	requests  map[server.Id]int
+	// Requests still crossing, whose bytes the two sides may not have counted alike yet.
+	open map[server.Id]int
+	// The accepted segment uploads: what evs was told each is, by its id.
+	segments map[string]int64
+	forbid   map[string][]byte
+	// The bytes of a segment upload to let through before its connection drops; 0 drops none.
+	cutAfter int64
+	// What crossed of the upload that was cut, and whose it was.
+	cutByteCount int64
+	cutNetwork   server.Id
+}
+
+// Puts the front in place of the world's own, over the same running evs.
+func newUserTierTransferFront(t testing.TB, world *World) *userTierTransferFront {
+	t.Helper()
+	block := world.Block(WorldBlockEvs)
+	front := &userTierTransferFront{
+		t: t, lb: &worldLb{block: block}, networks: map[server.Id]*userTierTransferCount{}, requests: map[server.Id]int{},
+		open: map[server.Id]int{}, segments: map[string]int64{}, forbid: map[string][]byte{},
+	}
+	api := world.T3().Api()
+	if err := api.ServeService(block.service, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.ServeService(block.service, front); err != nil {
+		t.Fatal(err)
+	}
+	return front
+}
+
+// The network a service token names.
+func userTierTransferNetwork(r *http.Request) server.Id {
+	parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+	if len(parts) != 3 {
+		return server.Id{}
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	claims := &struct {
+		NetworkId string `json:"network_id"`
+	}{}
+	if err != nil || json.Unmarshal(payload, claims) != nil {
+		return server.Id{}
+	}
+	networkId, err := server.ParseId(claims.NetworkId)
+	if err != nil {
+		return server.Id{}
+	}
+	return networkId
+}
+
+// Drops the next segment upload's connection once byteCount of its body has crossed.
+func (self *userTierTransferFront) cutNextUpload(byteCount int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.cutAfter = byteCount
+}
+
+// What crossed of the upload that was cut, 0 while none was.
+func (self *userTierTransferFront) cut() int64 {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.cutByteCount
+}
+
+// Holds every byte that crosses from now on to not carrying value.
+func (self *userTierTransferFront) forbidBytes(name string, value []byte) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.forbid[name] = bytes.Clone(value)
+}
+
+func (self *userTierTransferFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	networkId := userTierTransferNetwork(r)
+	segment := ""
+	if _, id, ok := strings.Cut(r.URL.Path, "/segments/"); ok && r.Method == http.MethodPut {
+		segment = id
+	}
+	crossing := &userTierTransferCrossing{front: self, network: networkId, ResponseWriter: w}
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if self.networks[networkId] == nil {
+			self.networks[networkId] = &userTierTransferCount{}
+		}
+		self.open[networkId]++
+		self.requests[networkId]++
+		if segment != "" && 0 < self.cutAfter && self.cutAfter < r.ContentLength {
+			crossing.cutAfter, self.cutAfter = self.cutAfter, 0
+		}
+	}()
+	defer func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.open[networkId]--
+		if crossing.wasCut {
+			self.cutByteCount, self.cutNetwork = crossing.requestByteCount, networkId
+		} else if segment != "" && 200 <= crossing.status && crossing.status < 300 {
+			self.segments[segment] = r.ContentLength
+		}
+	}()
+	head := &bytes.Buffer{}
+	head.WriteString(r.URL.RequestURI())
+	r.Header.Write(head)
+	(&userTierTransferScan{front: self, name: r.Method + " " + r.URL.Path + " head"}).check(head.Bytes())
+	crossing.response.front, crossing.response.name = self, r.Method+" "+r.URL.Path+" reply"
+	if r.Body != nil {
+		r.Body = &userTierTransferBody{ReadCloser: r.Body, crossing: crossing, scan: userTierTransferScan{front: self, name: r.Method + " " + r.URL.Path + " body"}}
+	}
+	self.lb.ServeHTTP(crossing, r)
+	if crossing.dropped() {
+		// the device sees its connection end, with no answer
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// The front's bodies and requests of the network so far, and whether nothing of it is still crossing.
+func (self *userTierTransferFront) of(networkId server.Id) (count userTierTransferCount, requests int, quiet bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if held := self.networks[networkId]; held != nil {
+		count = *held
+	}
+	return count, self.requests[networkId], self.open[networkId] == 0
+}
+
+// The bytes of the segments the store accepted, each once.
+func (self *userTierTransferFront) segmentByteCount() (total int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, byteCount := range self.segments {
+		total += byteCount
+	}
+	return
+}
+
+// One request on its way across, and its reply's writer.
+type userTierTransferCrossing struct {
+	http.ResponseWriter
+	front    *userTierTransferFront
+	network  server.Id
+	status   int
+	response userTierTransferScan
+	cutAfter int64
+
+	// The request body's own goroutine writes these, under the front's lock; the handler reads them too.
+	requestByteCount int64
+	wasCut           bool
+}
+
+// Whether the device's connection dropped on the way.
+func (self *userTierTransferCrossing) dropped() bool {
+	self.front.stateLock.Lock()
+	defer self.front.stateLock.Unlock()
+	return self.wasCut
+}
+
+func (self *userTierTransferCrossing) WriteHeader(status int) {
+	self.status = status
+	head := &bytes.Buffer{}
+	self.Header().Write(head)
+	(&userTierTransferScan{front: self.front, name: self.response.name + " head"}).check(head.Bytes())
+	self.ResponseWriter.WriteHeader(status)
+}
+
+func (self *userTierTransferCrossing) Write(body []byte) (int, error) {
+	n, err := self.ResponseWriter.Write(body)
+	self.response.check(body[:n])
+	self.front.stateLock.Lock()
+	defer self.front.stateLock.Unlock()
+	if !self.wasCut {
+		// past the cut this is the balancer's own word for its lost upstream, which evs never wrote
+		self.front.networks[self.network].responseBody += int64(n)
+	}
+	return n, err
+}
+
+func (self *userTierTransferCrossing) Unwrap() http.ResponseWriter {
+	return self.ResponseWriter
+}
+
+func (self *userTierTransferCrossing) Flush() {
+	if flusher, ok := self.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// The request's body as it crosses.
+type userTierTransferBody struct {
+	io.ReadCloser
+	crossing *userTierTransferCrossing
+	scan     userTierTransferScan
+}
+
+func (self *userTierTransferBody) Read(body []byte) (int, error) {
+	crossing := self.crossing
+	if 0 < crossing.cutAfter {
+		left := crossing.cutAfter - crossing.requestByteCount
+		if left <= 0 {
+			crossing.front.stateLock.Lock()
+			defer crossing.front.stateLock.Unlock()
+			crossing.wasCut = true
+			return 0, io.ErrUnexpectedEOF
+		}
+		body = body[:min(int64(len(body)), left)]
+	}
+	n, err := self.ReadCloser.Read(body)
+	if 0 < n {
+		self.scan.check(body[:n])
+		crossing.front.stateLock.Lock()
+		defer crossing.front.stateLock.Unlock()
+		crossing.requestByteCount += int64(n)
+		crossing.front.networks[crossing.network].requestBody += int64(n)
+	}
+	return n, err
+}
+
+// Looks for the forbidden bytes in a stream, across its reads.
+type userTierTransferScan struct {
+	front *userTierTransferFront
+	name  string
+	tail  []byte
+}
+
+func (self *userTierTransferScan) check(chunk []byte) {
+	self.front.stateLock.Lock()
+	defer self.front.stateLock.Unlock()
+	longest := 0
+	window := append(self.tail, chunk...)
+	for name, value := range self.front.forbid {
+		if bytes.Contains(window, value) {
+			self.front.t.Errorf("%s reached evs in %s", name, self.name)
+		}
+		longest = max(longest, len(value))
+	}
+	self.tail = bytes.Clone(window[max(0, len(window)-max(0, longest-1)):])
+}
+
+// Waits until what the devices sent the network's way and what evs metered are the same requests, then returns the
+// meter's count. The bodies agree to the byte, but for the connection that dropped: the front saw bytes leave that evs
+// never read, and evs wrote a refusal that reached no one.
+func (self *userTierTransferFront) settled(ctx context.Context, meter *userTierTransferMeter, networkId server.Id) userTierTransferCount {
+	self.t.Helper()
+	var front, metered userTierTransferCount
+	awaitPassiveVaultT3(self.t, ctx, "evs's meter to count what the front carried", func(context.Context) (bool, error) {
+		sent, sentRequests, quiet := self.of(networkId)
+		counted, countedRequests := meter.of(networkId)
+		front, metered = sent, counted
+		return quiet && sentRequests == countedRequests, nil
+	})
+	cut, refusal := self.cutOf(networkId), int64(0)
+	if 0 < cut {
+		refusal = userTierTransferRefusalByteCount
+	}
+	unread, unanswered := front.requestBody-metered.requestBody, metered.responseBody-front.responseBody
+	if unread < 0 || cut < unread || unanswered < 0 || refusal < unanswered {
+		self.t.Fatalf("the front carried %+v, evs metered %+v, with %d bytes on the connection that dropped", front, metered, cut)
+	}
+	return metered
+}
+
+// What crossed of the network's upload that was cut, 0 while none of its was.
+func (self *userTierTransferFront) cutOf(networkId server.Id) int64 {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.cutNetwork != networkId {
+		return 0
+	}
+	return self.cutByteCount
+}
+
+// The longest refusal evs writes to a connection that dropped.
+const userTierTransferRefusalByteCount = 64
+
+// How long the usage batches may take to land, one window of evs's producer and its report, and how often it is read.
+const (
+	userTierTransferSettleTimeout  = 2 * time.Minute
+	userTierTransferSettleInterval = 500 * time.Millisecond
+)
+
+// Waits until §20.6's usage batches have debited the network for every byte the meter counted, flushed as taskworker
+// flushes them, and checks the transfer balance fell by exactly the debits. The devices go on asking evs for news
+// meanwhile, so the two meet at whatever the meter reads then, never past it. Returns the bytes both hold.
+func (self *userTierStorageWorld) settleTransfer(ctx context.Context, meter *userTierTransferMeter, networkId server.Id) int64 {
+	self.t.Helper()
+	settleCtx, cancel := context.WithTimeout(ctx, userTierTransferSettleTimeout)
+	defer cancel()
+	tick := time.NewTicker(userTierTransferSettleInterval)
+	defer tick.Stop()
+	for {
+		if err := worldFlushServiceDebits(settleCtx); err != nil {
+			self.t.Fatal(err)
+		}
+		debited, err := worldAppliedServiceUsage(settleCtx, networkId)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		waiting, err := worldJournaledServiceDebits(settleCtx, networkId)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		after, err := worldNetworkLedger(settleCtx, networkId)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		// read last, so a request that ends meanwhile can only leave the debits behind
+		count, _ := meter.of(networkId)
+		evs := debited[sidecar.QuotaMeterEvs]
+		if count.total() < evs {
+			self.t.Fatalf("evs debited the network %d bytes for the %d that crossed", evs, count.total())
+		}
+		if reported, _ := meter.Reported(connect.Id(networkId)); evs == count.total() && evs == reported && len(waiting) == 0 {
+			if err := meter.Complete(); err != nil {
+				self.t.Fatal(err)
+			}
+			total := int64(0)
+			for _, byteCount := range debited {
+				total += byteCount
+			}
+			if fell := after.DebitedByteCount(); fell != total {
+				self.t.Fatalf("the transfer balance fell by %d bytes for debits of %v", fell, debited)
+			}
+			return evs
+		}
+		select {
+		case <-tick.C:
+		case <-settleCtx.Done():
+			self.t.Fatalf("the usage batches debited %d of the %d bytes that crossed, %v waiting: %v", evs, count.total(), waiting, settleCtx.Err())
+		}
+	}
+}
+
+// A file the team shares, and the member's device that may read it.
+type userTierTeamFile struct {
+	repoId sidecar.Id
+	path   string
+	body   []byte
+	member *sidecart3.T3Device
+}
+
+// The Owner invites a member, whose laptop joins, and shares a repo holding one file with them.
+func newUserTierTeamFile(ctx context.Context, t testing.TB, world *World, team *WorldTeam, byteCount int) *userTierTeamFile {
+	t.Helper()
+	owner := team.Owner.Devices()[0]
+	member, laptop := addUserTeam5Member(ctx, t, world, team, owner, "cleo")
+	repo, err := team.CreateRepo(ctx, owner, protocol.RepoKind_REPO_KIND_GENERAL)
+	if err != nil {
+		t.Fatalf("create the team's repo: %v", err)
+	}
+	file := &userTierTeamFile{repoId: repo.RepoId(), path: "reports/quarter.bin", body: make([]byte, byteCount), member: laptop}
+	if _, err := rand.NewChaCha8([32]byte{21, 0xff}).Read(file.body); err != nil {
+		t.Fatal(err)
+	}
+	if written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: file.path, Content: bytes.NewReader(file.body), Size: int64(byteCount)}); err != nil || written == nil {
+		t.Fatalf("write the team's file: %+v, %v", written, err)
+	}
+	if _, err := team.Grant(ctx, owner, file.repoId, member.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
+		t.Fatalf("share the team's repo with the member: %v", err)
+	}
+	if _, err := worldKeysAwaitGeneration(ctx, laptop, file.repoId, 1, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("the member's laptop receives the repo's key: %v", err)
+	}
+	return file
+}
+
+// The app's charges and spend view, and ur's, show one hour of storage for amount and no other charge: what crossed
+// evs is the transfer balance's, never credits.
+func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *userTierStorageOwner, amount int64) {
+	self.t.Helper()
+	raw, err := owner.phone.app.Compute().Charges("")
+	charges := &sidecar.ComputeCharges{}
+	if err != nil || json.Unmarshal([]byte(raw), charges) != nil || len(charges.Charges) != 1 || charges.NextCursor != "" ||
+		charges.Charges[0].Kind != sidecar.ComputeChargeKindStorage || charges.Charges[0].AmountNanoUsd != amount {
+		self.t.Fatalf("the app's charges are not the hour's %d nano-USD of storage: %v, %s", amount, err, raw)
+	}
+	raw, err = owner.phone.app.Compute().Spend("")
+	self.checkStorageSpendView([]byte(raw), err, amount)
+	printed, err := owner.cli.command(ctx, owner.cli.executable, "compute", "spend", "--json").CombinedOutput()
+	self.checkStorageSpendView(printed, err, amount)
+	text, err := owner.cli.command(ctx, owner.cli.executable, "compute", "spend").CombinedOutput()
+	if err != nil || strings.Count(string(text), "in all") != 2 || !strings.Contains(string(text), "all        "+sidecar.ComputeMoneyText(amount)+" in all") {
+		self.t.Fatalf("ur compute spend: %v, %s", err, text)
+	}
+}
+
+func (self *userTierStorageWorld) checkStorageSpendView(raw []byte, err error, amount int64) {
+	self.t.Helper()
+	view := &sidecar.ComputeSpendView{}
+	if err != nil || json.Unmarshal(raw, view) != nil || len(view.Lines) != 1 || view.Lines[0].Kind != sidecar.ComputeChargeKindStorage ||
+		view.Lines[0].Total == nil || view.Lines[0].Total.AmountNanoUsd != amount || view.AllTotal == nil || view.AllTotal.AmountNanoUsd != amount || view.HeldNanoUsd != 0 {
+		self.t.Fatalf("the spend view is not the hour's %d nano-USD of storage: %v, %s", amount, err, raw)
+	}
+}
