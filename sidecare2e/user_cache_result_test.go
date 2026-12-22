@@ -47,6 +47,7 @@ var userCache23Marker = regexp.MustCompile(`\n\[\.\.\. lines (\d+) to (\d+), (\d
 // how to read the rest, the agent reads the lines that failed, and her other device reads the whole log in the record.
 func TestE2eUserCache23(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-23")
+	closing := newCache21DeskClose(t, "CACHE-23", cache21DeskNothingMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -57,11 +58,12 @@ func TestE2eUserCache23(t *testing.T) {
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, scripted.Manifest())
-		world := NewWorld(t, DefaultWorldSettings())
+		worldSettings := DefaultWorldSettings()
+		closing.join(worldSettings)
+		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
-		watchCache21DeskPrivacy(t, world)
 		canary := world.T3().Net().Capture().CanaryText("CACHE-23 test log")
 
 		commands := &userCache23Container{directory: t.TempDir()}
@@ -191,7 +193,8 @@ exit 1
 		}
 		stock.at(ctx, desk, agent.Run().Id(), 1, 2)
 		desk.close(agent)
-		checkCache21DeskPrivacy(t, world)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, userCache23Answer)
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }

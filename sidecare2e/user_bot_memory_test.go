@@ -402,7 +402,7 @@ func (self *userBot12Dana) checkOther(ctx context.Context, t testing.TB) {
 	ben := self.desk.team.admin.Sidecar()
 	var body bytes.Buffer
 	_, err := ben.EvsClient().Repo(self.desk.vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userBot12Path, Fresh: true}, &body)
-	if refusal, ok := sidecar.EvsErrorOf(err); !ok || refusal.Status < 400 || 500 <= refusal.Status || body.Len() != 0 {
+	if !userCloudVaultReadScopeRefused(err) || body.Len() != 0 {
 		t.Errorf("Ben's device read %d bytes of Dana's memory: %v", body.Len(), err)
 	}
 	if memory, err := ben.HarnessMemory(ctx); err == nil && (memory.Vault == self.desk.vaultId || len(memory.Entries) != 0) {

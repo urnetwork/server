@@ -109,10 +109,22 @@ func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, 
 	return text.String()
 }
 
+// The test as its close's reporter. The close drops what it found where the case was skipped, and a case that ends with
+// endUserImportPart has run the steps the close judges: once the close has read the world, a finding fails it.
+type userImportPartReporter struct {
+	*testing.T
+	checked bool
+}
+
+func (self *userImportPartReporter) Skipped() bool {
+	return !self.checked && self.T.Skipped()
+}
+
 // IMP-20: through the whole life of an import, URnetwork's servers see an enclave like any other and sealed writes. What it
 // was made from, what Dana types to it and what it answers reach no request, answer, store, log or metric of theirs.
 func TestE2eUserImp20(t *testing.T) {
-	closing := newCaseClose(t, "IMP-20", nil)
+	reporter := &userImportPartReporter{T: t}
+	closing := newCaseCloseFor(t, reporter, "IMP-20", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
@@ -215,6 +227,7 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.takeCards(t, userImportDeleteCard)
 		dana.requireGone(ctx, t, updated)
 		dana.sponsor.change(ctx, other.at(), true)
+		dana.takeCards(t, userImportDeleteCard)
 		// the update stopped the import's first room, so a second enclave of Dana's own is stopped too
 		another := dana.launchAgents(ctx, t, stopped)
 		dana.takeCards(t, userImportCreateCard)
@@ -296,6 +309,7 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.leaveOut("requireRunning reads each enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 		// 2. and the scan: none of the planted words is in anything a server took, answered, kept, logged or counted
 		closing.finish(ctx, t)
+		reporter.checked = true
 	})
 	endUserImportPart(t, "IMP-20", "programImportRepository, which pushes an import's branch and opens its pull request, has no implementation, so step 1 opens none; "+
 		"and the broker refuses an agents' enclave its model calls (computeservice/engine.go), so no gateway call of an import is there to compare with another enclave's")

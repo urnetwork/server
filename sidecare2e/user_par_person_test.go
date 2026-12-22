@@ -177,6 +177,7 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 		t.Fatalf("the phone shows %d calls of a laptop cut off after %d", len(reading.callIds), userPar11FirstTask.stallAt)
 	}
 	running.kill(t)
+	rig.input.Away = true
 	running = startUserPar11Laptop(ctx, t, rig.input)
 	defer func() { running.close(t) }()
 	if refused, _ := rig.link.set(true, 0); refused == 0 {

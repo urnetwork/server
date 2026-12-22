@@ -47,14 +47,16 @@ const (
 	userBot8Frontier = "frontier-model"
 	userBot8Day      = "2026-12-21"
 	// What one run on the laptop may spend, below the day's budget, in nano-USD.
-	userBot8RunBudget  = 1_000_000_000
-	userBot8PageHost   = "workshop.notes.example"
-	userBot8NextHost   = "next.notes.example"
-	userBot8PageUrl    = "https://" + userBot8PageHost + "/today"
-	userBot8PageText   = "The workshop meets by the north door."
-	userBot8AfterFirst = "after the unmeasured models"
-	userBot8AfterBench = "after the bench's policy"
-	userBot8PageEffect = "an opened page"
+	userBot8RunBudget = 1_000_000_000
+	// The design's own meter line with every part it may show, DESIGN-COMPUTE §7.4: no turn ends with a longer one.
+	userBot8MeterByteCount = 264
+	userBot8PageHost       = "workshop.notes.example"
+	userBot8NextHost       = "next.notes.example"
+	userBot8PageUrl        = "https://" + userBot8PageHost + "/today"
+	userBot8PageText       = "The workshop meets by the north door."
+	userBot8AfterFirst     = "after the unmeasured models"
+	userBot8AfterBench     = "after the bench's policy"
+	userBot8PageEffect     = "an opened page"
 )
 
 // The members a person's or an agent's request might name a strength by. None is one.
@@ -169,7 +171,7 @@ func checkUserBot8PhoneMeters(t testing.TB, result userBot8PromptResult, turnCap
 	for index, meter := range result.meters {
 		text := meter.Text()
 		if !strings.HasPrefix(text, fmt.Sprintf("[sidecar] turn %d of %d | ", index+1, turnCap)) || !strings.Contains(text, " | local, no charge | ") || strings.Contains(text, "budget left") ||
-			strings.Contains(text, "\n") || 200 < len(text) {
+			strings.Contains(text, "\n") || userBot8MeterByteCount < len(text) {
 			t.Fatalf("turn %d ends with %q", index+1, text)
 		}
 		if index < len(results) && (!strings.HasSuffix(results[index], "\n"+text) || strings.Count(results[index], "[sidecar] turn ") != 1) {
@@ -499,14 +501,21 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 		if entries, err = readUserBot7Session(ctx, want.reader, want.vaultId, want.runId); entries == nil {
 			return false, err
 		}
-		kept := []string{}
+		// A compaction goes on along a branch, which repeats the results it kept after its summary.
+		kept, held := []string{}, map[string]string{}
 		for _, each := range entries {
 			if each.node.WriterSidecarId != want.writerId || each.node.State != sidecar.RecordEntryLive {
 				return false, errors.New("an entry is not the device's own signed one")
 			}
 			if message := each.entry.Message(); message != nil {
 				if meter := message.TurnMeter(); meter != nil {
-					kept = append(kept, meter.Text())
+					id, text := message.ToolCallId(), meter.Text()
+					if before, repeated := held[id]; !repeated {
+						kept = append(kept, text)
+					} else if before != text {
+						return false, fmt.Errorf("the record ends %s with %q and then %q", id, before, text)
+					}
+					held[id] = text
 				}
 			}
 		}
@@ -647,7 +656,11 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	if family == "" {
 		family = "synthetic-" + part
 	}
-	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
+	// Dana's laptop reads the seller's transport and the vendors' microcode floors, which this world's policy already has,
+	// so the sitting signs them again
+	settings := sidecar.DefaultComputePolicyBuildSettings()
+	settings.TeeTransportSignable, settings.SellerPolicySignable = true, true
+	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
 		Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Models: []*sidecar.ComputePolicyModelChange{{
 			Provider: userTeeProvider, Model: part, Family: family, ProviderModelId: row.ProviderModelId,
 			HarnessStrength: strength, Measured: true, MeasuredOn: userBot8Day,
@@ -772,7 +785,7 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 	self.metered = dana.checkMeters(t, self.script, shown, self.metered, userBot8RunBudget)
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil {
-			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "run" || 200 < len(meter.Text()) {
+			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "run" || userBot8MeterByteCount < len(meter.Text()) {
 				t.Errorf("%s's turn ends with %q", self.agent.Name(), meter.Text())
 			}
 			self.meters = append(self.meters, meter)

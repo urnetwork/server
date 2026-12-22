@@ -108,7 +108,13 @@ func TestE2eUserInst27(t *testing.T) {
 		if !strings.HasSuffix(reason, again) || !strings.Contains(words, "1 of 2 set up.\n") {
 			t.Errorf("ur install does not say how to go on after Codex:\n%s", words)
 		}
-		screen = on.At(ctx, t, 1, on.urCommand("setup"), userOffAnswer{inst7RowsEnd, ""})
+		picking := on.Open(ctx, t, on.urCommand("setup")...)
+		on.Expect(ctx, t, picking, userImportChecklistHint)
+		// both are checked, and Enter goes on with them
+		if err := picking.Type("\r"); err != nil {
+			t.Fatal(err)
+		}
+		screen = on.Finish(ctx, t, picking, 1)
 		requireUserDocNamed(t, on, screen, "ur setup: ur install: codex failed: "+reason)
 		words = on.Do(ctx, t, 1, "ur", "uninstall", "--yes", "codex")
 		if _, left, _ := strings.Cut(words, "ur uninstall: codex failed: "); !strings.HasSuffix(left, ", or run ur doctor\n") {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -585,17 +586,8 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 		t.Fatal(err)
 	}
 	defer closeOutside()
-	// the note comes to an agent at work by itself, so it is queued for the reader before the reader's held turn goes on
-	tell := func(name, note string) {
-		readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": name, "subject": "A note", "body": note}, new(map[string]any))
-		stack.events.await(ctx, t, "the outside note in "+name+"'s queue", stack.child(t, name).Id(), 1, func(event *sidecar.HarnessEvent) bool {
-			steering := []string{}
-			return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
-				slices.ContainsFunc(steering, func(text string) bool { return strings.Contains(text, note) })
-		})
-	}
-	tell("counter", countNote)
-	tell("visitor", visitNote)
+	stack.tell(ctx, t, outside, "counter", countNote)
+	stack.tell(ctx, t, outside, "visitor", visitNote)
 	countHeld.Release()
 	stack.events.await(ctx, t, "the lead's answer to the count", agent.Id(), 1, parSaid("The count is in."))
 	if parCountIn(parLastRequest(t, counter), countNote) != 1 || !stack.child(t, "counter").Run().Tainted() {
@@ -630,6 +622,18 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 	}
 }
 
+// Sends an open child, held in the middle of its turn, a note from an agent outside the Harness. It comes to an agent
+// at work by itself, so it is in the child's queue before the held turn goes on.
+func (self *parStack) tell(ctx context.Context, t testing.TB, outside *mcpclient.ClientSession, name, note string) {
+	t.Helper()
+	readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": name, "subject": "A note", "body": note}, new(map[string]any))
+	self.events.await(ctx, t, "the outside note in "+name+"'s queue", self.child(t, name).Id(), 1, func(event *sidecar.HarnessEvent) bool {
+		steering := []string{}
+		return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
+			slices.ContainsFunc(steering, func(text string) bool { return strings.Contains(text, note) })
+	})
+}
+
 // The clerk's change waits on Dana's phone under the clerk's own run, and runs once she approves it there.
 func parClerkApproved(ctx context.Context, t testing.TB, stack *parStack, gate *sidecar.ApprovalGate, clerk, lead sidecar.HarnessAgent, repoId sidecar.Id) {
 	t.Helper()
@@ -646,6 +650,19 @@ func parClerkApproved(ctx context.Context, t testing.TB, stack *parStack, gate *
 	}
 	userBot4Flush(ctx, t, stack.laptopRecord)
 	approvals := stack.phone.app.GetApprovals()
+	// after the backstop the phone still reads the record of forty launches, which comes before the request's
+	var asked *sidecar.RecordPendingApproval
+	awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the clerk's request in the phone's record", func(ctx context.Context) (bool, error) {
+		items, err := stack.phoneRecord.Approvals().Pending(ctx)
+		index := slices.IndexFunc(items, func(item *sidecar.RecordPendingApproval) bool {
+			return item.Request != nil && item.Request.ApprovalId() == approvalId
+		})
+		if err != nil || index < 0 {
+			return false, err
+		}
+		asked = items[index]
+		return true, nil
+	})
 	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
 	if shown.Channel != "device" || !strings.Contains(shown.Text, parGuidePath) ||
 		!strings.Contains(shown.Text, fmt.Sprintf("run %s, agent %s", clerk.Run().Id(), clerk.Id())) ||
@@ -655,26 +672,16 @@ func parClerkApproved(ctx context.Context, t testing.TB, stack *parStack, gate *
 	if entry := stack.phoneAgent(ctx, t, "clerk", nil); entry.Run != parIdHex(clerk.Run().Id()) || entry.Parent != lead.Name() {
 		t.Fatalf("the phone does not name the requesting run: %+v", entry)
 	}
-	if asked := stack.events.of(lead.Id(), func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventApprovalPending }); len(asked) != 0 {
+	if others := stack.events.of(lead.Id(), func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventApprovalPending }); len(others) != 0 {
 		t.Fatal("the clerk's request was also shown as its lead's")
 	}
-	items, err := stack.phoneRecord.Approvals().Pending(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := slices.IndexFunc(items, func(item *sidecar.RecordPendingApproval) bool {
-		return item.Request != nil && item.Request.ApprovalId() == approvalId
-	})
-	if index < 0 {
-		t.Fatal("the phone's record does not hold the clerk's request")
-	}
-	action := items[index].Request.Action.Action
-	if items[index].Request.Request.GetTainted() || action.GetKind() != uint32(sidecar.SidecarActionAgentConfigWrite) ||
-		!slices.Equal(action.GetRepoId(), repoId.Bytes()) || !slices.Equal(items[index].Request.Request.GetAgentId(), clerk.Id().Bytes()) {
+	action := asked.Request.Action.Action
+	if asked.Request.Request.GetTainted() || action.GetKind() != uint32(sidecar.SidecarActionAgentConfigWrite) ||
+		!slices.Equal(action.GetRepoId(), repoId.Bytes()) || !slices.Equal(asked.Request.Request.GetAgentId(), clerk.Id().Bytes()) {
 		t.Fatal("the signed request is not the clerk's own change")
 	}
 	approveUserRecordAction(ctx, t, approvals, stack.phoneRecord, stack.laptopRecord, gate, approvalId, sdk.SidecarDecisionApprove,
-		stack.phone.app.Core().Identity().SidecarId, items[index].Request)
+		stack.phone.app.Core().Identity().SidecarId, asked.Request)
 	// the change's result is queued for the clerk before its held turn goes on, so one run holds both
 	stack.events.await(ctx, t, "the clerk's result", clerk.Id(), 1, func(event *sidecar.HarnessEvent) bool {
 		steering := []string{}
