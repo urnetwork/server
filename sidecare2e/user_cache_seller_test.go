@@ -213,14 +213,6 @@ func newUserCacheFormsDevice(t testing.TB, ctx context.Context, world *directCom
 	return &userCacheFormsDevice{directComputeCaller: caller, harness: harness, view: view}
 }
 
-// The Harness's methods on a daemon that hosts running. Made without the networks its daemon hosts, they take no
-// caller for a person.
-func userCacheHarnessMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
-	return sidecar.HarnessDaemonMethods(func() []sidecar.DaemonNetwork {
-		return []sidecar.DaemonNetwork{{NetworkId: running.Identity().NetworkId, Sidecar: running}}
-	})
-}
-
 // Turns the independent reviewer on for name's deliveries, as Dana confirms it from the quote.
 func (self *userCacheFormsDevice) reviewBy(t testing.TB, name string, reviewer *userCacheFormsModel) {
 	t.Helper()
