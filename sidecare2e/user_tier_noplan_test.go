@@ -162,13 +162,14 @@ func runUserTierNoPlan(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ur compute plan: %v\n%s", err, output)
 		}
-		rows := strings.Split(strings.TrimSpace(string(output)), "\n")
+		// the plan in force is marked, and every other row starts with the two spaces of its place
+		rows := strings.Split(strings.TrimRight(string(output), "\n"), "\n")
 		for index, want := range []string{"  Community", "  Pro", "* Compute Mini", "  Compute Pro", "  Compute Ultra", "  Team"} {
 			if len(rows) <= index || !strings.HasPrefix(rows[index], want) {
 				t.Fatalf("ur compute plan printed\n%s\nwant row %d to start with %q", output, index, want)
 			}
 		}
-		if !strings.Contains(rows[2], "$14.99 a month") || !strings.Contains(rows[2], "Pro, mail enclave and 5 compute credits a month") {
+		if !strings.Contains(rows[2], "$14.99 a month") || !strings.Contains(rows[2], "Includes Pro, a mail enclave and 5 compute credits a month") {
 			t.Fatalf("ur compute plan prints Compute Mini as %q", rows[2])
 		}
 		world.checkpoint(ctx, userTierNoPlanBought, dana)

@@ -35,14 +35,22 @@ type par15Store struct {
 	tablet *sidecar.Sidecar
 }
 
-// The NAS goes off, and the phone learns it: only the store's holder answers a fresh read.
+// The NAS goes off, and the phone learns it: only the store's holder answers a fresh read, whose first try may still go
+// out on the connection the NAS left.
 func (self *par15Store) away(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.world.Nas.Stop()
 	repo := self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
-	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true, NoWait: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsHolderOffline) {
-		t.Fatalf("a fresh read with the NAS off answered %v", err)
-	}
+	awaitPassiveVaultT3(t, ctx, "the phone to find the NAS off", func(ctx context.Context) (bool, error) {
+		_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: par15StorePath, Fresh: true, NoWait: true}, io.Discard)
+		if err == nil {
+			return false, errors.New("a fresh read answered with the NAS off")
+		}
+		if errors.Is(err, sidecar.ErrSocketReset) {
+			return false, nil
+		}
+		return errors.Is(err, sidecar.ErrEvsHolderOffline), err
+	})
 }
 
 func (self *par15Store) back(ctx context.Context, t testing.TB) {

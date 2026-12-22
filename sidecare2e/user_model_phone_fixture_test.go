@@ -179,6 +179,8 @@ type userModelPhoneChat struct {
 	view   *sdk.SidecarHarness
 	agent  string
 	events chan string
+	// the device whose agent this is, where the case holds it
+	device *sidecar.Sidecar
 }
 
 func (self *userModelPhone) chat(ctx context.Context, t testing.TB, name string, model string) *userModelPhoneChat {
@@ -198,17 +200,17 @@ func openUserModelPhoneChatIn(ctx context.Context, t testing.TB, app *sdk.Sideca
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listenUserModelPhoneChat(ctx, t, view, name, model)
+	return listenUserModelPhoneChat(ctx, t, app.Core(), view, name, model)
 }
 
-// The same through any view of an app, a desktop's over its daemon among them.
-func listenUserModelPhoneChat(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, name string, model string) *userModelPhoneChat {
+// The same through any view of an app, a desktop's over its daemon among them, whose agent runs on device.
+func listenUserModelPhoneChat(ctx context.Context, t testing.TB, device *sidecar.Sidecar, view *sdk.SidecarHarness, name string, model string) *userModelPhoneChat {
 	t.Helper()
 	agent, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
 	if err != nil {
 		t.Fatalf("open the app's chat on %s: %v", model, err)
 	}
-	chat := &userModelPhoneChat{view: view, agent: agent, events: make(chan string, 512)}
+	chat := &userModelPhoneChat{view: view, agent: agent, events: make(chan string, 512), device: device}
 	listener := view.AddListener(userModelHarnessListener(func(event string) {
 		select {
 		case chat.events <- event:
@@ -244,6 +246,9 @@ func (self *userModelPhoneChat) await(ctx context.Context, t testing.TB, kind si
 				t.Fatal(err)
 			}
 			if event.Type == kind {
+				if kind == sidecar.HarnessEventAgentSettled {
+					self.idle(ctx, t)
+				}
 				return event
 			}
 			if event.Type == sidecar.HarnessEventAgentSettled {
@@ -251,6 +256,28 @@ func (self *userModelPhoneChat) await(ctx context.Context, t testing.TB, kind si
 			}
 		case <-ctx.Done():
 			t.Fatalf("wait for the phone's %s: %v", kind, ctx.Err())
+		}
+	}
+}
+
+// Waits until the agent takes the next prompt. Its app shows a turn settled just before the turn's journal closes,
+// which no person outruns.
+func (self *userModelPhoneChat) idle(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if self.device == nil {
+		return
+	}
+	harness, err := self.device.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := sidecar.ParseId(self.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent, ok := harness.Agent(id); ok {
+		if err := agent.WaitForIdle(ctx); err != nil {
+			t.Fatalf("wait for the settled chat to be idle: %v", err)
 		}
 	}
 }
@@ -276,6 +303,7 @@ func (self *userModelPhoneChat) settle(ctx context.Context, t testing.TB) {
 			case sidecar.HarnessEventUiRequest:
 				self.respond(t, event, `{"cancelled":true}`)
 			case sidecar.HarnessEventAgentSettled:
+				self.idle(ctx, t)
 				return
 			}
 		case <-ctx.Done():

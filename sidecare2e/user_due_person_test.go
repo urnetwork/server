@@ -6,7 +6,6 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -681,15 +680,8 @@ func (self *due22Case) checkReturn(ctx context.Context, t testing.TB, private fu
 	end := &dueCapacityTurn{text: "The desktop's notes name no place."}
 	scriptDueCapacityTurns(t, self.desktop.model, "due22-desk", prompt, []*dueCapacityTurn{searches})
 	scriptDueCapacityTurns(t, self.desktop.model, "due22-back", back, []*dueCapacityTurn{end})
-	spec, err := json.Marshal(map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "instructions": prompt, "tools": []string{sidecar.HarnessToolRg}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agentId, err := self.app.view.Launch(self.app.manage(t, self.desktop), string(spec))
-	if err != nil {
-		t.Fatalf("launch an agent on the desktop: %v", err)
-	}
-	agent := self.desktop.agent(t, agentId)
+	self.app.manage(t, self.desktop)
+	agent := self.desktop.agent(t, self.app.launch(ctx, t, self.desktop, name, prompt, sidecar.HarnessToolRg))
 	searches.await(ctx, t, "its searches")
 	due22Write(t, filepath.Join(self.workspace(t, self.desktop, known), "big"), self.repoBytes)
 	console := desk.console(ctx, t, name)

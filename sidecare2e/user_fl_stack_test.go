@@ -373,7 +373,11 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 	member.vaultId = vault.RepoId()
 	awaitUserFlKeys(t, ctx, devices, member.vaultId)
 	for _, device := range devices {
-		awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
+		if device.t3 != nil {
+			// a device offers its open sessions in a versionless file. A device's own store admits none by default
+			// (SidecarStorageSettings.Format2), and no case there sends a task to a session.
+			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
+		}
 		member.records = append(member.records, bindUserFlRecord(t, device))
 	}
 	agents, err := first.Sidecar().AgentsClient()
@@ -932,6 +936,7 @@ func (self *userFlPhone) runInSession(t testing.TB, ctx context.Context, session
 		known[card.Id] = true
 	}
 	session.prompt(t, "Look at the build output.")
+	self.awaitBusy(t, ctx, session.sessionId)
 	terminal := self.cli.converseAside(ctx, answers, userFlRunArgs(model, task)...)
 	run := ""
 	awaitUserHelp(t, ctx, "the phone's terminal opens a run", func() bool {
@@ -1032,10 +1037,17 @@ func (self *userFlStack) askAgent(t testing.TB, ctx context.Context, prompt stri
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if remaining := self.tee.model.Remaining(); remaining != 0 {
-		t.Fatalf("the agent's run ended %d turns early", remaining)
-	}
 	stateLock.Lock()
 	defer stateLock.Unlock()
+	if remaining := self.tee.model.Remaining(); remaining != 0 {
+		for callId, end := range ends {
+			t.Logf("the agent's call %s ended with %s", callId, end.Field("result"))
+		}
+		for _, call := range self.tee.model.Calls() {
+			last := call.Request.Messages[len(call.Request.Messages)-1]
+			t.Logf("the model took turn %d (%v) after %s", call.Turn, call.Err, last.Text())
+		}
+		t.Fatalf("the agent's run ended %d turns early", remaining)
+	}
 	return ends
 }

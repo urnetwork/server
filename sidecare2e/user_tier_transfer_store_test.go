@@ -117,7 +117,7 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 	tick := time.NewTicker(userTierTransferSettleInterval)
 	defer tick.Stop()
 	for {
-		contracts, err := itBridgeRelayedContracts(settleCtx, networkId)
+		contracts, err := itBridgeRelayedContracts(ctx, networkId)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,18 +135,18 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 		for _, count := range settled {
 			total += count
 		}
-		if err := worldFlushServiceDebits(settleCtx); err != nil {
+		if err := worldFlushServiceDebits(ctx); err != nil {
 			t.Fatal(err)
 		}
-		applied, err := worldAppliedServiceUsage(settleCtx, networkId)
+		applied, err := worldAppliedServiceUsage(ctx, networkId)
 		if err != nil {
 			t.Fatal(err)
 		}
-		waiting, err := worldJournaledServiceDebits(settleCtx, networkId)
+		waiting, err := worldJournaledServiceDebits(ctx, networkId)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ledger, err := worldNetworkLedger(settleCtx, networkId)
+		ledger, err := worldNetworkLedger(ctx, networkId)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,6 +160,13 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 		}
 		last = fmt.Sprintf("%d contracts, %d open, settle %d bytes relayed and %d direct; the balance fell by %d, for %v applied and %v waiting",
 			len(contracts), open, total, direct, ledger.DebitedByteCount(), applied, waiting)
+		for _, contract := range contracts {
+			if contract.Open || contract.SettledByteCount() != contract.RelayDebitByteCount {
+				last += fmt.Sprintf("\n%s from %s: %d granted, open %t, %q, closed at %v with checkpoints %v, %d debited",
+					contract.ContractId, contract.SourceId, contract.TransferByteCount, contract.Open, contract.Outcome,
+					contract.CloseReports, contract.CheckpointReports, contract.RelayDebitByteCount)
+			}
+		}
 		select {
 		case <-tick.C:
 		case <-settleCtx.Done():

@@ -278,7 +278,11 @@ func TestE2eUserImp19(t *testing.T) {
 
 		// 3. the state and the spend the app has, beside the values of the review
 		row := world.installed(t, "skills")
-		line := fmt.Sprintf("skills  %s  codex  %s  %s  %s this month", row.Phase, fields.Model, fields.Commit, userImportUsd(row.MonthSpentNanoUsd))
+		spent := "none"
+		if row.MonthSpentNanoUsd != 0 {
+			spent = userImportUsd(row.MonthSpentNanoUsd)
+		}
+		line := fmt.Sprintf("skills  %s  codex  %s  %s  %s this month", row.Phase, fields.Model, fields.Commit, spent)
 		if row.Phase == "" || row.Reference.Enclave == "" {
 			t.Fatalf("the app shows no state of the import: %+v", row)
 		}

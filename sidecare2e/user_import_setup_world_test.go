@@ -126,7 +126,7 @@ func (self *userImportRoom) packages(t testing.TB) []string {
 	return names
 }
 
-// Runs check once the next card is on the phone, before Dana answers it. Nil ends it.
+// Runs check once an import's own card is on the phone, before Dana answers it. Nil ends it.
 func (self *userImportRoomWorld) whileCardWaits(check func() error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

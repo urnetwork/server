@@ -203,6 +203,12 @@ type userTeeWorldArgs struct {
 	Mail bool
 	// The region the seller claims for its model; empty for userTeeRegion.
 	Region string
+	// When the seller's own gate passed; zero for the world's start.
+	GateTime time.Time
+	// Changes the broker's settings before it starts with the seller; nil for the world's.
+	Broker func(*computeservice.ComputeEngineSettings)
+	// What the CPU vendor signs; nil for the fake's defaults.
+	Evidence *computetest.FakeTeeEvidenceSettings
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -251,7 +257,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		sellerClock.stepMax = 0
 	}
 	var err error
-	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Clock: clock}); err != nil {
+	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Settings: args.Evidence, Clock: clock}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.evidence.Close)
@@ -343,6 +349,7 @@ type userTeeIngress struct {
 	capture   *sidecartest.PrivacyCapture
 	stateLock sync.Mutex
 	narrow    func(*protocol.InferPrepareAnswer)
+	relist    func(*protocol.InferCatalogAnswer)
 	lose      func() bool
 }
 
@@ -379,6 +386,13 @@ func (self *userTeeIngress) setNarrow(narrow func(*protocol.InferPrepareAnswer))
 	self.narrow = narrow
 }
 
+// Edits every catalog the broker answers from here on, as a broker that lists what it likes; nil passes them unread.
+func (self *userTeeIngress) setRelist(relist func(*protocol.InferCatalogAnswer)) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.relist = relist
+}
+
 // Asks lose of every relayed answer from here on; where it says so the device's connection drops and the answer is lost
 // on its way.
 func (self *userTeeIngress) setLose(lose func() bool) {
@@ -409,7 +423,7 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	lb := &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow, lose := self.narrow, self.lose
+	narrow, relist, lose := self.narrow, self.relist, self.lose
 	self.stateLock.Unlock()
 	if lose != nil && request.URL.Path == "/v1/infer" {
 		recorder := httptest.NewRecorder()
@@ -424,17 +438,21 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 		writer.Write(recorder.Body.Bytes())
 		return
 	}
-	if narrow == nil || request.URL.Path != "/v1/infer/prepare" {
+	var edit func([]byte) []byte
+	switch {
+	case narrow != nil && request.URL.Path == "/v1/infer/prepare":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferPrepareAnswer{}, narrow) }
+	case relist != nil && request.URL.Path == "/v1/catalog":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferCatalogAnswer{}, relist) }
+	default:
 		lb.ServeHTTP(writer, forwarded)
 		return
 	}
 	recorder := httptest.NewRecorder()
 	lb.ServeHTTP(recorder, forwarded)
 	body := recorder.Body.Bytes()
-	answer := &protocol.InferPrepareAnswer{}
-	if recorder.Code == http.StatusOK && proto.Unmarshal(body, answer) == nil {
-		narrow(answer)
-		body, _ = proto.Marshal(answer)
+	if recorder.Code == http.StatusOK {
+		body = edit(body)
 	}
 	for name, values := range recorder.Header() {
 		if name != "Content-Length" {
@@ -443,6 +461,19 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	writer.WriteHeader(recorder.Code)
 	writer.Write(body)
+}
+
+// body with edit made to the message it encodes, as it is where it encodes none.
+func userTeeEdited[M proto.Message](body []byte, message M, edit func(M)) []byte {
+	if proto.Unmarshal(body, message) != nil {
+		return body
+	}
+	edit(message)
+	edited, err := proto.Marshal(message)
+	if err != nil {
+		return body
+	}
+	return edited
 }
 
 // The seller's billing contract, which a deployment supplies: one account, and every answer read from the seller's own
@@ -552,6 +583,8 @@ type userTeeWorld struct {
 	verified atomic.Pointer[sidecar.ComputePolicy]
 	// How many times the broker was cut and came back (cut).
 	faults int
+	// When the case began, its world's start included.
+	started time.Time
 }
 
 // Runs one TEE case in its own world and prints its qualification line where the scheduled runner asked for one.
@@ -560,6 +593,7 @@ func runUserTeeCase(t *testing.T, number int, args *userTeeWorldArgs, run func(c
 	requireUserSdkFixture(t)
 	qualification := readUserTeeQualification(t, number)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		started := time.Now()
 		seller := newUserTeeSeller(t, args)
 		var local *computetest.ScriptedModel
 		if args.LocalModel {
@@ -577,7 +611,7 @@ func runUserTeeCase(t *testing.T, number int, args *userTeeWorldArgs, run func(c
 		ctx, cancel := ledger.StepContext(t.Context(), 285*time.Second)
 		defer cancel()
 		world := newUserTeeWorld(ctx, t, ledger, seller, ingress, args)
-		world.local = local
+		world.local, world.started = local, started
 		run(ctx, world)
 		qualification.finish(t, world)
 	})
@@ -628,6 +662,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	self.settings.Tunnel.OpenMaxCount = 1_000_000
 	self.settings.Collateral = computeservice.DefaultComputeCollateralSettings()
 	self.settings.Collateral.Attest = seller.evidence.AttestSettings()
+	if args.Broker != nil {
+		args.Broker(self.settings)
+	}
 	self.Block(worldBlockComputeLedger).run = self.runBroker
 	if err := self.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
@@ -688,8 +725,30 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	}
 	providerId := computeservice.ComputeProviderIdChutes
 	gate, _ := computeservice.ComputeProviderGateOf(providerId)
+	gateTime := self.args.GateTime
+	if gateTime.IsZero() {
+		gateTime = time.Now().UTC()
+	}
 	if _, err := computeservice.NewComputeProviderStore(db, self.settings.Providers).RecordGate(ctx, providerId,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, time.Now().UTC()); err != nil {
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, gateTime); err != nil {
+		self.t.Fatal(err)
+	}
+	region := self.args.Region
+	if region == "" {
+		region = userTeeRegion
+	}
+	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
+		for _, model := range self.seller.models() {
+			answer.Models = append(answer.Models, self.listedModel(model, region))
+		}
+	})
+}
+
+// Publishes the broker's newest catalog again, with edit made to it, as its next version.
+func (self *userTeeWorld) editCatalog(ctx context.Context, edit func(*protocol.InferCatalogAnswer)) {
+	self.t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
 		self.t.Fatal(err)
 	}
 	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
@@ -697,18 +756,12 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	if err != nil || len(versions) != 1 {
 		self.t.Fatalf("read the broker's catalog: %v", err)
 	}
-	region := self.args.Region
-	if region == "" {
-		region = userTeeRegion
-	}
 	version := versions[0]
 	version.Version += 1
 	version.PublishedTime = time.Now().UTC()
 	version.Answer.Version = version.Version
 	version.Answer.PublishedMs = version.PublishedTime.UnixMilli()
-	for _, model := range self.seller.models() {
-		version.Answer.Models = append(version.Answer.Models, self.listedModel(model, region))
-	}
+	edit(version.Answer)
 	if err := store.Publish(ctx, version); err != nil {
 		self.t.Fatal(err)
 	}
@@ -824,6 +877,12 @@ func (self *userTeeWorld) cut(ctx context.Context, people ...*userTeePerson) {
 		}
 	}
 	self.faults += 1
+}
+
+// Logs how far into the case what was reached: a scheduled case has five minutes in all.
+func (self *userTeeWorld) reached(what string) {
+	self.t.Helper()
+	self.t.Logf("reached %s after %s", what, time.Since(self.started).Round(time.Second))
 }
 
 // Scripts one plain answer for each text, in the order the seller's machines open calls.
