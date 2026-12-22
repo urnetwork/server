@@ -341,27 +341,49 @@ func (self *tmplChecksWorld) approve(ctx context.Context, t testing.TB, template
 // Files the previewed install or update, which the phone approves. See approve.
 func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) string {
 	t.Helper()
-	template, repository := asked.Template, asked.Repository
+	request, shown := self.ask(ctx, t, asked, preview)
+	self.allow(ctx, t, shown)
+	return request
+}
+
+// Files the previewed install or update, which then waits on the phone.
+func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) (string, *sdk.SidecarApprovalItem) {
+	t.Helper()
 	asked.PreviewSha256 = preview.PreviewSha256
 	request := tmplChecksRequest(t, asked)
 	raw, err := self.laptop.app.Programs().Install(request)
 	waiting := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
 	approvalId, err := sidecar.ParseId(waiting.Pending)
 	if err != nil {
-		t.Fatalf("the install of %s did not wait for Dana: %+v", template, waiting)
+		t.Fatalf("the install of %s did not wait for Dana: %+v", asked.Template, waiting)
 	}
+	return request, self.card(ctx, t, approvalId, asked.Repository, preview.Name)
+}
+
+// The approval as Dana's phone shows it, a schedule that names the repository and the program.
+func (self *tmplChecksWorld) card(ctx context.Context, t testing.TB, approvalId sidecar.Id, repository, name string) *sdk.SidecarApprovalItem {
+	t.Helper()
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	approvals := self.phone.app.GetApprovals()
-	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
-	if shown.Action != "program_schedule" || !strings.Contains(shown.Text, repository) || !strings.Contains(shown.Text, preview.Name) {
+	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), approvalId)
+	if shown.Action != "program_schedule" || !strings.Contains(shown.Text, repository) || !strings.Contains(shown.Text, name) {
 		t.Fatalf("the phone shows a %s:\n%s", shown.Action, shown.Text)
 	}
+	return shown
+}
+
+// Dana's yes on the phone, once the laptop holds it.
+func (self *tmplChecksWorld) allow(ctx context.Context, t testing.TB, shown *sdk.SidecarApprovalItem) {
+	t.Helper()
 	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		self.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := self.answers.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	approvalId, err := sidecar.ParseId(shown.ApprovalId.String())
+	if err != nil {
 		t.Fatal(err)
 	}
 	if decision, err := self.writer.Approvals().Decision(ctx, approvalId); err != nil || decision == nil {
@@ -370,7 +392,6 @@ func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *side
 	if err := self.gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return request
 }
 
 // Moves an installed template to this release's version, by Dana's act on the laptop and her approval on the phone. The
