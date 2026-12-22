@@ -113,9 +113,9 @@ type userPar12Console struct {
 	drained chan struct{}
 
 	stateLock sync.Mutex
-	// everything the window painted, and what of it since the screen was last cleared
+	frame     string
+	// all that the window was ever sent, which a terminal's own history may keep
 	output strings.Builder
-	frame  string
 	// how many frames the window painted
 	frameCount int
 	changed    chan struct{}
@@ -177,17 +177,17 @@ func (self *userPar12Console) paint(output string) {
 	self.changed = make(chan struct{})
 }
 
-// Everything the window painted since it opened, for what must never have been on it.
-func (self *userPar12Console) whole() string {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return self.output.String()
-}
-
 func (self *userPar12Console) painted() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.frame
+}
+
+// Everything the window was sent since it opened.
+func (self *userPar12Console) sentWhole() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.output.String()
 }
 
 // Waits until the screen shows what holds asks for.

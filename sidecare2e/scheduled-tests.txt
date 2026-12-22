@@ -624,6 +624,11 @@ user stack default sidecare2e TestE2eUserSafe1Race
 user stack default sidecare2e TestE2eUserSafe1Mcp
 user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserScrub6
+user stack default sidecare2e TestE2eUserScrub7
+user stack default sidecare2e TestE2eUserScrub8
+user stack default sidecare2e TestE2eUserScrub8Ingest
+user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserHuman6OwnShell
 user stack default sidecare2e TestE2eUserHuman7Presence
 user stack default sidecare2e TestE2eUserHuman8
