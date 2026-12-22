@@ -100,6 +100,9 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
+		// the mail edges take the networks' names under the root the DNS gives them
+		settings.Hosts.TlsEdgeRoot, settings.Hosts.MxRouteRoot = clientSettings.UserRoot, clientSettings.UserRoot
+		settings.Hosts.MxPlatformRoot, settings.Hosts.SmtpRoot = clientSettings.UserRoot, clientSettings.UserRoot
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = strings.TrimPrefix(apiOrigin.Host, "api.")
 		settings.T3.Sidecar.ApiOrigin = clientSettings.ApiUrl
