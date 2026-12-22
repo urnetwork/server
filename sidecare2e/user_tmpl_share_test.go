@@ -464,12 +464,12 @@ func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
 			t.Fatalf("list the agent's MCP tools: %v", err)
 		}
 		count++
-		raw, err := json.Marshal(tool)
+		schema, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(strings.ToLower(string(raw)), "template") {
-			t.Fatalf("the MCP tool %s speaks of templates: %s", tool.Name, raw)
+		if tmpl18Installs(t, tool.Name, tool.Description, schema) {
+			t.Fatalf("the MCP tool %s offers a program template: %s\n%s", tool.Name, tool.Description, schema)
 		}
 	}
 	if count == 0 {
@@ -477,10 +477,33 @@ func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
 	}
 	calls := dana.model.Calls()
 	for _, tool := range calls[len(calls)-1].Request.Tools {
-		if strings.Contains(strings.ToLower(tool.Name+tool.Description), "template") {
-			t.Fatalf("the agent has the tool %s", tool.Name)
+		if tmpl18Installs(t, tool.Name, tool.Description, tool.Schema) {
+			t.Fatalf("the agent's tool %s offers a program template: %s\n%s", tool.Name, tool.Description, tool.Schema)
 		}
 	}
+}
+
+// Whether a tool offers a program template: by its name, by an argument, or by naming one that ships. The template of a
+// call, which mail_send asks an approval for, is another thing.
+func tmpl18Installs(t testing.TB, name, description string, schema []byte) bool {
+	t.Helper()
+	var arguments struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if len(schema) != 0 {
+		if err := json.Unmarshal(schema, &arguments); err != nil {
+			t.Fatalf("read the arguments of %s: %v", name, err)
+		}
+	}
+	names := []string{name}
+	for argument := range arguments.Properties {
+		names = append(names, argument)
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.Contains(strings.ToLower(name), "template") }) {
+		return true
+	}
+	words := strings.ToLower(description + "\n" + string(schema))
+	return strings.Contains(words, "program template") || strings.Contains(words, "guardrails")
 }
 
 // The newest version of every program core reads.
