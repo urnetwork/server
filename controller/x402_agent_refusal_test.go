@@ -19,6 +19,12 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// The tests of an earlier quote pass on any date, past the real last quote too.
+// Those of the end itself set it, or read it.
+func init() {
+	x402ProMonthQuotesEndTime = server.NowUtc().Add(24 * time.Hour)
+}
+
 // auth-client's refusal for each kind of caller: a person's text stays as it
 // was, and an agent's names what x402 sells and who can add a plan.
 func TestAnswerAgentRefusalTellsAnAgentWhatItCanBuy(t *testing.T) {
