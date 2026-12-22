@@ -241,7 +241,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	if err != nil {
 		t.Fatal(err)
 	}
-	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Home: home, Record: device.settings.Record,
+	ingest := mcp.NewIngest(&mcp.IngestArgs{Server: server, Home: home, Record: device.settings.Record, FileWatch: device.watch,
 		Restore: mcp.NewRestorePoints(&mcp.RestorePointsArgs{Clock: settings.Clock, Ingest: settings.Ingest, Git: git})})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
