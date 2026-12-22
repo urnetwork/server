@@ -4,11 +4,10 @@
 // stock `ur` whose daemon is one of her network's devices. Her phone reads what the laptop records. A test types at
 // `ur`'s terminal through inst1Terminal, runs a recorded harness with Session and reads its run with AwaitRun.
 //
-//	world := newInst1World(ctx, t, "INST-2", &computetest.FakeHomeArgs{Harnesses: ...})
+//	runInst1(t, "INST-2", &computetest.FakeHomeArgs{Harnesses: ...}, nativeInst1Ur(t), func(ctx, t, world) { ... })
 //	terminal := world.Laptop.Terminal(ctx, t, "install")
 //	terminal.AwaitRows("every row", func(rows []inst1Row) bool { ... })
 //	terminal.Press(inst1KeyDown)
-
 package sidecare2e
 
 import (
@@ -68,14 +67,28 @@ type inst1World struct {
 	sessions []*inst1Run
 }
 
-// Dana's network with her phone, her laptop laid out as home says and her vault, on the stock `ur`.
-func newInst1World(ctx context.Context, t *testing.T, name string, home *computetest.FakeHomeArgs) *inst1World {
+// Runs one case on Dana's network, whose laptop is laid out as home says and runs binary as its `ur`.
+func runInst1(t *testing.T, name string, home *computetest.FakeHomeArgs, binary string, run func(ctx context.Context, t testing.TB, world *inst1World)) {
+	t.Helper()
+	qualification := newUserVariantRun(t, name, "default")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newInst1World(t.Context(), t, qualification, home, binary)
+		ctx, cancel := world.World.StepContext(t.Context(), world.Settings.CaseTimeout)
+		defer cancel()
+		run(ctx, t, world)
+		world.Finish(ctx, t)
+	})
+	qualification.Complete()
+}
+
+// The stock `ur` of this tree.
+func nativeInst1Ur(t testing.TB) string {
 	t.Helper()
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
 	}
-	return newInst1WorldOf(ctx, t, name, home, binary)
+	return binary
 }
 
 // The `ur` of a release that turned on what this tree's keeps off, built from the tree. The test is not run without
@@ -97,10 +110,10 @@ func inst1ReleaseUr(t testing.TB, what string, args *computetest.FakeReleaseUrAr
 	return binary
 }
 
-func newInst1WorldOf(ctx context.Context, t *testing.T, name string, home *computetest.FakeHomeArgs, binary string) *inst1World {
+// Dana's network with her phone, her laptop and her vault.
+func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, home *computetest.FakeHomeArgs, binary string) *inst1World {
 	t.Helper()
 	settings := DefaultInst1Settings()
-	run := newUserVariantRun(t, name, "default")
 	privacy := newUserVariantPrivacy(t)
 	variant := DefaultUserVariantSettings(userVariantHosted)
 	variant.Laptop = false
@@ -177,9 +190,6 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 		}
 	}
 	self.Privacy.Check(ctx, t)
-	if !t.Failed() {
-		self.Run.Complete()
-	}
 }
 
 type inst1Laptop struct {
@@ -250,6 +260,13 @@ func (self *inst1Laptop) With(env ...string) *inst1Laptop {
 	laptop := *self
 	laptop.userVariantNative = &native
 	return &laptop
+}
+
+// The same laptop with another release's `ur`.
+func (self *inst1Laptop) Running(binary string) *inst1Laptop {
+	laptop := self.With()
+	laptop.s5NativeUr.binary = binary
+	return laptop
 }
 
 // A path below the home.
