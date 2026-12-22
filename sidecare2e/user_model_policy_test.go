@@ -515,7 +515,7 @@ func newUserModelPolicyDaemon(t testing.TB, ctx context.Context, executable stri
 			t.Fatal(err)
 		}
 	}
-	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+	return &userGatewayCli{daemon: daemon, executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
 	}}, daemon

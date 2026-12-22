@@ -170,6 +170,11 @@ user stack store sidecare2e TestE2eUserModel9
 user stack default sidecare2e TestE2eUserModel10
 user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserTier5
+user stack default sidecare2e TestE2eUserCache7Messages
+user stack default sidecare2e TestE2eUserCache8Direct
+user stack default sidecare2e TestE2eUserCache9Direct
+user stack default sidecare2e TestE2eUserCache10
+user stack default sidecare2e TestE2eUserCache10Gemini
 user stack default sidecare2e TestE2eUserCache11
 user stack default sidecare2e TestE2eUserCache12
 user stack default sidecare2e TestE2eUserCache13
