@@ -169,6 +169,10 @@ func TestE2eUserProg1(t *testing.T) {
 		if output := laptop.run(t, ctx, "program", "unshare", review.ShareId); !strings.Contains(output, "Revoked share "+review.ShareId) {
 			t.Fatalf("the terminal's revocation answered: %s", output)
 		}
+		unknown, _, err := sidecar.NewProgramShareId(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, browser := range []*programShareBrowser{stranger, visitor} {
 			browser.reconnect()
 			for _, path := range []string{"", "/graph", "/program.agentx"} {
@@ -179,7 +183,7 @@ func TestE2eUserProg1(t *testing.T) {
 				if browser == stranger && path != "" {
 					// whoever is not signed in is asked to first, at a link that never was as at this one
 					shares.signIn(t, response)
-					never, _ := browser.get(ctx, t, "/"+strings.Repeat("a", len(review.ShareId))+path)
+					never, _ := browser.get(ctx, t, "/"+unknown+path)
 					shares.signIn(t, never)
 				} else if response.StatusCode != http.StatusNotFound {
 					t.Errorf("the revoked link's %q answered %d", path, response.StatusCode)

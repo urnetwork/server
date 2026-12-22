@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -387,8 +388,13 @@ func TestE2eUserTeep10AppStrings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the whole file, its keys' names and notes to translators too
-		codenames.requireAbsent(filepath.Base(file), string(data))
+		// each line as it stands, a key's name and a note to translators too, and each text whole, which may run over
+		// several. The file as one text would join a locale's last word to the next locale's code.
+		texts := map[string]any{}
+		if err := yaml.Unmarshal(data, &texts); err != nil {
+			t.Fatalf("%s: %v", filepath.Base(file), err)
+		}
+		codenames.requireAbsent(filepath.Base(file), append(userTeepStrings(t, texts), strings.Split(string(data), "\n")...)...)
 	}
 	t.Logf("%d keys in %d locales hold no codename", len(files), len(release.languages))
 	if qualification != nil {

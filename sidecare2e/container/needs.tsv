@@ -62,8 +62,6 @@ TestE2eUserStart1EnrollmentResumesAfterEachCut	host-table	store5
 TestE2eUserStart1RefusesAnotherGenesis	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStart2RefusesASwappedKey	host-table	store5
-TestE2eUserStart2RefusesForgedKeys	host-table	store5
-TestE2eUserStart2SelfAdmitOffNeedsAnAdmin	host-table	store5
 TestE2eUserStart3	host-table	store5
 TestE2eUserStart4	host-table	store5
 TestE2eUserStart4ClosesWhatThePhoneHadOpen	host-table	store5
@@ -249,7 +247,7 @@ TestE2eUserBw4	host-table	store5
 TestE2eUserAttach17	js-program	UR_ATTACH17_VERIFIER=sidecar/sidecartest/cmd/attestverify	sidecar_page
 TestE2eUserRec7	host-table	store5
 TestE2eUserNotice9	host-table	store5
-TestE2eUserScrub15	host-table	store5
+TestE2eUserScrub15	host-table	web1-browser
 TestE2eUserHome5	host-table	store5
 TestE2eUserHome6	host-table	store5
 TestE2eUserScope6	host-table	store5
@@ -294,3 +292,5 @@ TestE2eUserProg3	host-table	store5
 TestE2eUserScope10Island	host-table	store5
 TestE2eUserTeam5AppAndTerminal	host-table	store5
 TestE2eUserTeam8GilReadsEveryAct	host-table	store5
+TestE2eUserDec5Review	host-table	store5
+TestE2eUserPar11	host-table	store5

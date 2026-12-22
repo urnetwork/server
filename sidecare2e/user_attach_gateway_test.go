@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,15 +151,16 @@ func TestE2eUserAttach3(t *testing.T) {
 		if left.seal.Gateway != nil || left.seal.ConfigSha256 != plain.seal.ConfigSha256 || !strings.Contains(removed, attach3Sealed+plain.seal.ConfigSha256) {
 			t.Fatalf("taking the gateway out left the seal %+v, want the plain install's %s:\n%s", left.seal, plain.seal.ConfigSha256, removed)
 		}
-		if !strings.Contains(removed, "revoked    grant ") || strings.Contains(strings.ToLower(removed), "mail") {
+		// one question and no more: mail is a setting of its own (QD-1658)
+		if !strings.Contains(removed, "revoked    grant ") || strings.Count(removed, "[y/N]") != 1 {
 			t.Fatalf("the uninstall says:\n%s", removed)
 		}
 		world.closing.Screens().Says("laptop", "ur uninstall claude --gateway", "revoked    grant ", attach3Sealed+plain.seal.ConfigSha256)
 		if after := laptop.cli.status(t, ctx); after.Listener.Serving || len(after.Grants.Grants) != 0 {
 			t.Fatalf("taking the gateway out left %+v", after)
 		}
-		if status, err := inst7GatewayModels(ctx, port, string(token)); err == nil {
-			t.Fatalf("the gateway that Dana took out answers %d", status)
+		if status, err := inst7GatewayModels(ctx, port, string(token)); err == nil && status == http.StatusOK {
+			t.Fatal("the gateway that Dana took out still takes the revoked grant's token")
 		}
 
 		// ur is still in Claude Code. A session on Dana's own plan is recorded and reads what the streamed one wrote.

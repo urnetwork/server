@@ -204,7 +204,7 @@ func (self *thr15Program) wantOpen(ctx context.Context, t testing.TB, repo *thr1
 		shows func() *sidecar.ThreadReview
 	}{
 		{name: "the laptop", shows: func() *sidecar.ThreadReview {
-			return thrWorkAwaitReview(ctx, t, "the branch of "+self.name+" on the laptop", self.desk.app, nil, self.shown)
+			return thrWorkAwaitReview(ctx, t, "the branch of "+self.name+" on the laptop", self.desk.app, self.desk.laptopRecord, self.shown)
 		}},
 		{name: "the phone", shows: func() *sidecar.ThreadReview {
 			return thrWorkAwaitReview(ctx, t, "the branch of "+self.name+" on the phone", self.desk.phone, self.desk.laptopRecord, self.shown)
@@ -224,8 +224,11 @@ func (self *thr15Program) wantOpen(ctx context.Context, t testing.TB, repo *thr1
 	return row
 }
 
+// Whether the review shows the program's branch from the record, which names the run that left it. Until the filing is
+// pushed there, the branch stands under its repository alone.
 func (self *thr15Program) shown(review *sidecar.ThreadReview) bool {
-	return len(thrFolderBranches(review, self.writes)) == 1
+	rows := thrFolderBranches(review, self.writes)
+	return len(rows) == 1 && rows[self.writes].SourceRunId != ""
 }
 
 // The program's row in the laptop's list of programs.
@@ -314,6 +317,8 @@ func TestE2eUserThr15(t *testing.T) {
 		changed := newThr15Program(ctx, t, desk, "nightly-index", models[1])
 		changed.scheduleToFinish(ctx, t, repo, "daily 02:10")
 		strays := newThr15Program(ctx, t, desk, "nightly-links", models[2])
+		// short enough that the line about it is not cut
+		strays.branch, strays.writes = strays.name, strays.name
 		strays.scheduleToFinish(ctx, t, repo, "once "+night(0, 20).In(time.Local).Format("2006-01-02 15:04"))
 		strays.writes = "links-" + desk.privacy.word("the branch the links program should not write")
 		asks := newThr15Program(ctx, t, desk, "nightly-ideas", models[3], sidecar.HarnessToolAskPerson)
@@ -348,14 +353,22 @@ func TestE2eUserThr15(t *testing.T) {
 		ask := dueCall(t, "ask", sidecar.HarnessToolAskPerson, map[string]any{"questions": []map[string]any{{"question": asked, "header": "Order", "recommended": 0,
 			"options": []map[string]any{{"label": "Newest", "description": "The newest first."}, {"label": "Oldest", "description": "The oldest first."}}}}})
 		_, ending, asker := asks.run(ctx, t, night(0, 30), known, "Tonight's ideas are on their branch.\n\nShould I keep the old ones too?", asks.notes(t, repo, ask)...)
-		if decided := dueAnswer(t, ending, "ask"); !strings.Contains(decided, "Newest") {
-			t.Errorf("the question of a scheduled run was answered %q", decided)
+		// its plan was done in the same turn, so the next request starts afresh: the tool's own result says what it was told
+		told := desk.events.await(ctx, t, "the answer to "+asks.name, func(event *sidecar.HarnessEvent) bool {
+			var id string
+			return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Agent == asker.Id().String() && event.Decode("toolCallId", &id) && id == "ask"
+		})
+		var decided struct {
+			Content []*sidecar.HarnessPiBlock `json:"content"`
+		}
+		if !told.Decode("result", &decided) || len(decided.Content) == 0 || !strings.Contains(decided.Content[0].Text(), "Newest") {
+			t.Errorf("the question of a scheduled run was answered %+v", decided)
 		}
 		ended := desk.events.await(ctx, t, "the end of "+asks.name, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventAgentEnd && event.Agent == asker.Id().String()
 		})
 		decisions := []sidecar.HarnessQuestionDecision{}
-		if !ended.Decode("decided_for_you", &decisions) || len(decisions) != 1 || decisions[0].Question != asked {
+		if !ended.Decode("decided_for_you", &decisions) || len(decisions) != 1 || decisions[0].Question != asked || decisions[0].Choice != "Newest" {
 			t.Errorf("the run's result lists the decisions %+v", decisions)
 		}
 		idea := asks.wantOpen(ctx, t, repo, thr15Review)

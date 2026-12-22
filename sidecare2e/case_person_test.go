@@ -71,7 +71,10 @@ func casePersonCardText(item *sdk.SidecarApprovalItem) (string, error) {
 	return strings.Join([]string{item.Kind, item.Action, item.SafetyNumber, item.Text, item.Refused, string(fields)}, "\n"), nil
 }
 
-// The one card on app that is card, once it shows.
+// The one card on app that is card, once it shows. The person finds theirs by what they read, so a card of the kind that
+// says something else is another's, and they wait for their own beside it. Two that both say it they cannot tell apart.
+// One that says something else, and alone to the end, is what the device shows for theirs: decide reads it, and does not
+// answer it.
 func (self *casePerson) awaitCard(ctx context.Context, app *sdk.Sidecar, card *casePersonCard) (*sdk.SidecarApprovalItem, error) {
 	wait, cancel := context.WithTimeout(ctx, self.settings.ShowTimeout)
 	defer cancel()
@@ -90,22 +93,25 @@ func (self *casePerson) awaitCard(ctx context.Context, app *sdk.Sidecar, card *c
 				}
 			}
 		}
-		// among several of one kind the person finds theirs by what they read
-		if 1 < len(matches) {
-			matches = slices.DeleteFunc(matches, func(item *sdk.SidecarApprovalItem) bool {
-				text, err := casePersonCardText(item)
-				return err != nil || !casePersonReads(text, card.Reads)
-			})
-			if len(matches) != 1 {
-				return nil, fmt.Errorf("%d cards of %s say %q, so the person cannot tell which is theirs", len(matches), card.Kind, card.Reads)
-			}
+		theirs := slices.DeleteFunc(slices.Clone(matches), func(item *sdk.SidecarApprovalItem) bool {
+			text, err := casePersonCardText(item)
+			return err != nil || !casePersonReads(text, card.Reads)
+		})
+		if len(theirs) == 1 {
+			return theirs[0], nil
 		}
-		if len(matches) == 1 {
-			return matches[0], nil
+		if 1 < len(theirs) {
+			return nil, fmt.Errorf("%d cards of %s say %q, so the person cannot tell which is theirs", len(theirs), card.Kind, card.Reads)
 		}
 		select {
 		case <-poll.C:
 		case <-wait.Done():
+			if len(matches) == 1 {
+				return matches[0], nil
+			}
+			if 1 < len(matches) {
+				return nil, fmt.Errorf("none of %d cards of %s says %q, so the person cannot tell which is theirs", len(matches), card.Kind, card.Reads)
+			}
 			return nil, fmt.Errorf("the device never showed a %s %s card, only %q: %w", card.Kind, card.Action, shown, wait.Err())
 		}
 	}
@@ -342,6 +348,7 @@ func TestE2eCasePersonDecidesOnTheirPhone(t *testing.T) {
 		}{
 			{"a card she did not read", admission(), "does not say what the person reads first"},
 			{"one she cannot tell from another", admission(network.MemberId().String()), "cannot tell which is theirs"},
+			{"one of several that says none of it", admission("another number"), "none of 2 cards of admission says"},
 			{"a card that never shows", &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "mail_send", Reads: []string{"bob"}}, "never showed a request mail_send card"},
 		} {
 			if _, err := hasty.decide(ctx, "phone", phone.app, check.card, sdk.SidecarDecisionApprove); err == nil || !strings.Contains(err.Error(), check.want) {
