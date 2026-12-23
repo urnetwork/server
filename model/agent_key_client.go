@@ -6,10 +6,11 @@ package model
 // so its revoke removes them and the usage drain counts their bytes to it. A
 // key with no policy row, a plain API key, is neither checked nor recorded.
 //
-// A proxy's location is checked as it is created: its initial location and,
-// for a unique exit, every exit location it may draw from. A client with no
-// proxy (a device the egress packages or ur sign in) picks its providers on
-// the device, so only its key's revoke, expiry and transfer caps hold it here.
+// A proxy's location is checked as it is created: every place it may leave
+// from (agentKeyProxyPlaces), once a country code is resolved to its location.
+// A client with no proxy (a device the egress packages or ur sign in) picks its
+// providers on the device, so only its key's revoke, expiry and transfer caps
+// hold it here.
 
 import (
 	"context"
@@ -30,15 +31,18 @@ import (
 // network is not reissued to it, and it opens no child of one: either would
 // be a token the key's limits do not follow. Another's client answers as one
 // that does not exist. A key without a policy is no agent key: nil.
-func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (agentKeyId *server.Id, refused *AuthNetworkClientResult) {
+//
+// proxyLocation is the location the proxy was checked at, which is the one it
+// is opened at. nil when the request opens no proxy or names no location.
+func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (agentKeyId *server.Id, proxyLocation *sdk.ConnectLocation, refused *AuthNetworkClientResult) {
 	if clientSession == nil || clientSession.ByJwt == nil || authClient == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	if clientSession.ApiKeyId != nil {
 		if GetAgentKeyPolicy(ctx, *clientSession.ApiKeyId) == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		agentKeyId = clientSession.ApiKeyId
 		for _, namedClientId := range []*server.Id{authClient.ClientId, authClient.SourceClientId} {
@@ -46,7 +50,7 @@ func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *s
 				continue
 			}
 			if openedBy := agentKeyOfClient(ctx, *namedClientId); openedBy == nil || *openedBy != *agentKeyId {
-				return nil, &AuthNetworkClientResult{
+				return nil, nil, &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
 						Message: "Client does not exist.",
 					},
@@ -57,33 +61,108 @@ func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *s
 		agentKeyId = agentKeyOfClient(ctx, *clientSession.ByJwt.ClientId)
 	}
 	if agentKeyId == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	if refused = agentKeyClientRefused(ctx, authClient, *agentKeyId, networkId); refused != nil {
-		return nil, refused
+	proxyLocation = agentKeyProxyLocation(ctx, GetAgentKeyPolicy(ctx, *agentKeyId), authClient.ProxyConfig)
+	if refused = agentKeyClientRefused(ctx, authClient, proxyLocation, *agentKeyId, networkId); refused != nil {
+		return nil, nil, refused
 	}
-	return agentKeyId, nil
+	return agentKeyId, proxyLocation, nil
 }
 
-// The refusal of a client the agent key may not open, or nil.
-func agentKeyClientRefused(ctx context.Context, authClient *AuthNetworkClientArgs, apiKeyId server.Id, networkId server.Id) *AuthNetworkClientResult {
+// The location a key's proxy is opened at: the one the request names, or when
+// it names none the key's only location. A country code that names no country
+// is not replaced: it stays without a location, which is refused.
+func agentKeyProxyLocation(ctx context.Context, policy *AgentKeyPolicy, proxyConfig *ProxyConfig) *sdk.ConnectLocation {
+	if proxyConfig == nil {
+		return nil
+	}
+	if location := proxyConfigLocation(ctx, proxyConfig); location != nil {
+		return location
+	}
+	if proxyConfig.InitialDeviceState != nil && proxyConfig.InitialDeviceState.CountryCode != "" {
+		return nil
+	}
+	return agentKeyOnlyLocation(ctx, policy)
+}
+
+// The one location a key allows. nil for a key that allows any location, and
+// for one that allows several: a proxy has one location, so the caller names
+// it.
+func agentKeyOnlyLocation(ctx context.Context, policy *AgentKeyPolicy) *sdk.ConnectLocation {
+	if policy == nil || len(policy.Locations) != 1 {
+		return nil
+	}
+	allowed := policy.Locations[0]
+	locationId, err := server.ParseId(allowed)
+	if err != nil {
+		return GetConnectLocationForCountryCode(ctx, allowed)
+	}
+	location := GetLocation(ctx, locationId)
+	if location == nil {
+		return nil
+	}
+	return connectLocationOfLocation(location)
+}
+
+// The location a session's agent key opens a proxy at when the call names
+// none: the key's only location. nil for every other session and key.
+func AgentKeyDefaultLocation(clientSession *session.ClientSession) *sdk.ConnectLocation {
+	if !agentKeySession(clientSession) {
+		return nil
+	}
+	return agentKeyOnlyLocation(clientSession.Ctx, GetAgentKeyPolicy(clientSession.Ctx, *clientSession.ApiKeyId))
+}
+
+// Every place a proxy opened at location may leave from: the location, the
+// locations a unique exit is drawn from, and the backup of a fixed IP.
+func agentKeyProxyPlaces(proxyConfig *ProxyConfig, location *sdk.ConnectLocation) []*sdk.ConnectLocation {
+	places := []*sdk.ConnectLocation{location}
+	for _, exitLocationId := range proxyConfig.ExitLocationIds {
+		places = append(places, &sdk.ConnectLocation{
+			ConnectLocationId: &sdk.ConnectLocationId{LocationId: server.ToSdkId(exitLocationId)},
+		})
+	}
+	if initialDeviceState := proxyConfig.InitialDeviceState; initialDeviceState != nil &&
+		initialDeviceState.PerformanceProfile != nil && initialDeviceState.PerformanceProfile.FixedIpBackup != nil {
+		places = append(places, fixedIpBackupPlace(initialDeviceState.PerformanceProfile.FixedIpBackup))
+	}
+	return places
+}
+
+// The place a fixed IP's backup names. An id that does not parse names none.
+func fixedIpBackupPlace(backup *sdk.FixedIpBackupSpec) *sdk.ConnectLocation {
+	placeId := &sdk.ConnectLocationId{}
+	for _, named := range []struct {
+		value string
+		id    **sdk.Id
+	}{
+		{backup.ClientId, &placeId.ClientId},
+		{backup.LocationId, &placeId.LocationId},
+		{backup.LocationGroupId, &placeId.LocationGroupId},
+	} {
+		if named.value == "" {
+			continue
+		}
+		id, err := sdk.ParseId(named.value)
+		if err != nil {
+			return nil
+		}
+		*named.id = id
+	}
+	return &sdk.ConnectLocation{ConnectLocationId: placeId}
+}
+
+// The refusal of a client the agent key may not open, or nil. A proxy is
+// opened at proxyLocation.
+func agentKeyClientRefused(ctx context.Context, authClient *AuthNetworkClientArgs, proxyLocation *sdk.ConnectLocation, apiKeyId server.Id, networkId server.Id) *AuthNetworkClientResult {
 	refusal := AgentKeyRefusalNone
 	if proxyConfig := authClient.ProxyConfig; proxyConfig == nil {
 		// a client with no proxy has no location here to check
 		refusal = checkAgentKeyClientCreateNoLocation(ctx, apiKeyId, networkId)
 	} else {
-		var location *sdk.ConnectLocation
-		if proxyConfig.InitialDeviceState != nil {
-			location = proxyConfig.InitialDeviceState.Location
-		}
-		locations := []*sdk.ConnectLocation{location}
-		for _, exitLocationId := range proxyConfig.ExitLocationIds {
-			locations = append(locations, &sdk.ConnectLocation{
-				ConnectLocationId: &sdk.ConnectLocationId{LocationId: sdk.RequireIdFromBytes(exitLocationId.Bytes())},
-			})
-		}
-		for _, location := range locations {
-			if refusal = CheckAgentKeyClientCreate(ctx, networkId, apiKeyId, location); refusal != AgentKeyRefusalNone {
+		for _, place := range agentKeyProxyPlaces(proxyConfig, proxyLocation) {
+			if refusal = CheckAgentKeyClientCreate(ctx, networkId, apiKeyId, place); refusal != AgentKeyRefusalNone {
 				break
 			}
 		}

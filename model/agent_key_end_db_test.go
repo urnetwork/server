@@ -212,7 +212,7 @@ func TestAgentKeyEndedAfterAdmissionOpensNoClient(t *testing.T) {
 		keySession := agentKeyDbTestKeySession(ctx, networkId, userId, agent.Id)
 		args := &AuthNetworkClientArgs{Description: "agent client", DeviceSpec: "agent"}
 
-		agentKeyId, refused := agentKeyClientAdmission(args, keySession)
+		agentKeyId, proxyLocation, refused := agentKeyClientAdmission(args, keySession)
 		if refused != nil || agentKeyId == nil {
 			t.Fatalf("the live key was refused: %+v", refused)
 		}
@@ -220,7 +220,7 @@ func TestAgentKeyEndedAfterAdmissionOpensNoClient(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := agentKeyEndTestCount(ctx, `SELECT count(*) FROM network_client WHERE network_id = $1`, networkId)
-		result, err := mintNetworkClient(args, keySession, nil, false, agentKeyId)
+		result, err := mintNetworkClient(args, keySession, nil, false, agentKeyId, proxyLocation)
 		connect.AssertEqual(t, err, nil)
 		if result.Error == nil || result.Error.AgentKeyRefused != AgentKeyRefusalRevoked || result.ClientId != nil {
 			t.Fatalf("the ended key opened a client: %+v", result)

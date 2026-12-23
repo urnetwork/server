@@ -38,6 +38,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/proxy"
+	"github.com/urnetwork/sdk"
 )
 
 const NetworkClientHandlerHeartbeatTimeout = 60 * time.Second
@@ -422,17 +423,19 @@ func authNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 // every client and proxy it opens, and every one is recorded for its revoke
 // to end (agent_key_client.go).
 func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, internalProbe ...bool) (*AuthNetworkClientResult, error) {
-	agentKeyId, refused := agentKeyClientAdmission(authClient, clientSession)
+	agentKeyId, proxyLocation, refused := agentKeyClientAdmission(authClient, clientSession)
 	if refused != nil {
 		return refused, nil
 	}
-	return mintNetworkClient(authClient, clientSession, registration, validateParent, agentKeyId, internalProbe...)
+	return mintNetworkClient(authClient, clientSession, registration, validateParent, agentKeyId, proxyLocation, internalProbe...)
 }
 
 // Parent validation belongs to the transaction that creates the child. Other
 // entry points keep their existing caller-owned authentication boundary. A
-// client agentKeyId opens is recorded as the key's in that transaction too.
-func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, agentKeyId *server.Id, internalProbe ...bool) (authClientResult *AuthNetworkClientResult, authClientError error) {
+// client agentKeyId opens is recorded as the key's in that transaction too, and
+// its proxy is opened at proxyLocation, where the key was checked. nil opens
+// the proxy at the location the request names.
+func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, agentKeyId *server.Id, proxyLocation *sdk.ConnectLocation, internalProbe ...bool) (authClientResult *AuthNetworkClientResult, authClientError error) {
 	// a mint refused in the transaction (409 session_limit_reached, ...) is
 	// the route's answer, not a 500
 	defer recoverSessionRefusal(&authClientResult, &authClientError)
@@ -596,12 +599,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			}
 
 			proxyDeviceState := initialDeviceState.ProxyDeviceState
+			proxyDeviceState.Location = proxyLocation
 			if proxyDeviceState.Location == nil {
-				// try the country code
-				proxyDeviceState.Location = GetConnectLocationForCountryCode(
-					clientSession.Ctx,
-					initialDeviceState.CountryCode,
-				)
+				proxyDeviceState.Location = proxyConfigLocation(clientSession.Ctx, proxyConfig)
 			}
 			if proxyDeviceState.Location == nil {
 				authClientResult = &AuthNetworkClientResult{
