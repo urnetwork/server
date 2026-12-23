@@ -145,11 +145,16 @@ func TestE2eUserFind4(t *testing.T) {
 	runUserFind4(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
 
-// Also in FIND-4: with the store away the searches answer from the phone's copies and say so, and they catch up once it
-// is back; a 3 MiB log changes in its second MiB; a text file turns binary; and rg prints the same with the repo's index
-// off.
-func TestE2eUserFind4StoreAway(t *testing.T) {
-	runUserFind4StoreAway(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+// FIND-4's step 6, and the store away: a phone out of reach of the store answers from its copies and says how old they
+// are, and it catches up once it is back, whether the phone went offline or the device that holds the store.
+func TestE2eUserFind4Away(t *testing.T) {
+	runUserFind4Away(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+}
+
+// Also in FIND-4: a 3 MiB log changes in its second MiB, a text file turns binary, and rg prints the same with the repo's
+// index off.
+func TestE2eUserFind4Unindexed(t *testing.T) {
+	runUserFind4Unindexed(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
 
 type userFind1StockRun struct {

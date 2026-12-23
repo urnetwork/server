@@ -289,6 +289,16 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 		}
 		return
 	}
+	// a request on a connection that was open answers nothing until the store's silence ends it, which is longer than a
+	// tool call may take; from then on the app says the store is away, and each search answers at once
+	if err := waitUserFind(ctx, t, func() error {
+		if phone.core.StoreHolderAway() == nil {
+			return errors.New("the phone still takes its store for reachable")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	shown := phone.ask(ctx, t, call)[0]
 	text, notices := userFindRgText(shown)
 	if text != older {

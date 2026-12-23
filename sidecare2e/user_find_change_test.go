@@ -50,14 +50,36 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.changeFiles(ctx, t)
 		journey.changeGit(ctx, t)
 		journey.changeWorktree(ctx, t)
-		journey.changeWhileAway(ctx, t)
 		journey.erase(ctx, t)
 		journey.finishChanges(ctx, t, closing, "docs", "code")
 		run.Complete()
 	})
 }
 
-func runUserFind4StoreAway(t *testing.T, run *userVariantRun) {
+func runUserFind4Away(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
+		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
+		journey.seed(ctx, t)
+		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
+		journey.changeGit(ctx, t)
+		journey.changeWhileAway(ctx, t)
+		search := []string{"-n", userFindLaunch}
+		journey.docs.searchOn(ctx, t, world.phone, nil, nil, search)
+		older := userFindRipgrep(ctx, t, journey.docs.checkout(ctx, t), journey.docs.url, search...)
+		world.loseStore(ctx, t, journey.docs, func() { journey.docs.searchAway(ctx, t, older, search...) })
+		if run.Variant == userVariantStore {
+			journey.searchWithoutHolder(ctx, t)
+		}
+		journey.finishChanges(ctx, t, closing, "docs", "code")
+		run.Complete()
+	})
+}
+
+func runUserFind4Unindexed(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "FIND-4", nil)
 	requireUserSdkFixture(t)
@@ -66,22 +88,15 @@ func runUserFind4StoreAway(t *testing.T, run *userVariantRun) {
 		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs")}
 		journey.seed(ctx, t)
 		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
-		search := []string{"-n", userFindLaunch}
-		journey.docs.searchOn(ctx, t, world.phone, nil, nil, search)
-		older := userFindRipgrep(ctx, t, journey.docs.checkout(ctx, t), journey.docs.url, search...)
-		world.loseStore(ctx, t, journey.docs, func() { journey.docs.searchAway(ctx, t, older, search...) })
 		journey.changeLargeAndBinary(ctx, t)
-		if run.Variant == userVariantStore {
-			journey.searchWithoutHolder(ctx, t)
-		}
 		journey.searchUnindexed(ctx, t)
 		journey.finishChanges(ctx, t, closing, "docs")
 		run.Complete()
 	})
 }
 
-// The end of each of FIND-4's tests: both agents did all that was asked, a Community network's repos never reached the
-// hosted services, and the close holds.
+// The end of each of FIND-4's three tests, which share its steps so that each ends within a P0 case's five minutes: both
+// agents did all that was asked, a Community network's repos never reached the hosted services, and the close holds.
 func (self *userFind4Journey) finishChanges(ctx context.Context, t testing.TB, closing *caseClose, repos ...string) {
 	t.Helper()
 	self.desk.checkModel(t)
