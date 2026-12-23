@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
 )
 
 // The private SDK fixture maps api, auth, evs, gkm, sockets and dns under s12.localhost
@@ -237,6 +238,19 @@ func userSdkWorldAuthority(t testing.TB) (*x509.Certificate, *ecdsa.PrivateKey) 
 func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, check func(context.Context) (bool, error)) {
 	t.Helper()
 	awaitPassiveVaultWithinT3(t, parent, 30*time.Second, what, check)
+}
+
+// Waits until follower's device reads the vault a member's phone makes by itself once it may decide their requests
+// (RecordApprovals.AskVault), so that what a case signs next stands after it in the network's log.
+func awaitWorldMemberVault(ctx context.Context, t testing.TB, follower *sidecar.SidecarConfigFollower, memberId sidecar.Id) sidecar.Id {
+	t.Helper()
+	vaultId := sidecar.Id{}
+	awaitPassiveVaultT3(t, ctx, "the vault the member's phone makes", func(context.Context) (bool, error) {
+		var ok bool
+		vaultId, ok = sidecar.NewRecordAuthView(follower.Client().State()).Vault(memberId)
+		return ok, nil
+	})
+	return vaultId
 }
 
 // The same wait for work whose own size needs longer.
