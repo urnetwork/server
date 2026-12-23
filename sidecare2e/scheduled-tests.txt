@@ -600,6 +600,7 @@ user stack default sidecare2e TestE2eUserTool4PartialGrant
 user stack default sidecare2e TestE2eUserTool4RotationAnswerLost
 user stack hosted sidecare2e TestE2eUserTeam6
 user stack hosted sidecare2e TestE2eUserTeam6AgentAsks
+user stack hosted sidecare2e TestE2eUserTeam6Terminals tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam7
 user stack hosted sidecare2e TestE2eUserTeam7HostedStrongCaaConfiguration
 user stack hosted sidecare2e TestE2eUserTeam8
