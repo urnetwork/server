@@ -4,9 +4,10 @@
 // with `ur enclave` answered at the desk by the methods ur daemon registers (sidecar/cli/cmd_enclave_*.go, which is a
 // main package), and the desk's own egress acts.
 //
-// Three seams have an interface and no implementation in a release: the provision source with its egress host, the
-// broker's enclave authority, and the report of whether an enclave took untrusted input while offline. This world fills
-// them, so a case over it is no evidence of them.
+// Two seams have an interface and no implementation in a release: the provision source with its egress host, and the
+// report of whether an enclave took untrusted input while offline. This world fills them, and the broker's enclave
+// authority where a case does not install the deployment's own (installDeployment), so a case over it is no evidence of
+// what it fills.
 package sidecare2e
 
 import (

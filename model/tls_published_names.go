@@ -393,7 +393,12 @@ func ListTlsPublishedNamesWithSettings(
 		return nil, nil, ErrTlsPublishedNamesUnavailable
 	}
 	source := *sourcePointer
-	community := GetNetworkLogLocalSettings().CommunityLocal
+	localSettings := GetNetworkLogLocalSettings()
+	if localSettings.Unknown {
+		// a list without Community's names would read as their removal
+		return nil, nil, ErrTlsPublishedNamesUnavailable
+	}
+	community := localSettings.CommunityLocal
 	names := []*TlsPublishedName{}
 	afterNetworkId := server.Id{}
 	inclusive := false

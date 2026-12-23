@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // One MAIL case on Community.
@@ -322,6 +323,10 @@ func waitUserMail1Out(ctx context.Context, t testing.TB, closing *caseClose, sto
 	sending.SenderAddress, sending.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
 	sending.DeliveryTimeout = time.Minute
 
+	if err := closing.Surprises().Expect("the NAS, started again, may hear a service a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
+		sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
+		t.Fatal(err)
+	}
 	store.stopKeeper(ctx, t)
 	if err := home.world.DeliverMail(ctx, delivery, &sending); !offlineMailStartTlsRefused(err) {
 		t.Fatalf("with the NAS off the sender's session ended with %v, not at STARTTLS", err)

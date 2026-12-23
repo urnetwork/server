@@ -34,6 +34,8 @@ const (
 	userImportRoomInstance = "import"
 	// The name this test binary runs under as the image's `ur install` and `ur gateway token`.
 	userImportRoomUrName = "ur-room"
+	// The command it answers as a worker of the container's, before the container's root and the worker's own arguments.
+	userImportRoomWorker = "worker"
 )
 
 // Names the file in which the image's `ur gateway token` notes, for each token it gives, the time and when it ends.
@@ -62,8 +64,12 @@ func init() {
 	os.Exit(0)
 }
 
-// `ur install <harness> --gateway` and `ur gateway token`, as sidecar/cli/cmd_gateway_enclave.go runs them.
+// `ur install <harness> --gateway` and `ur gateway token`, as sidecar/cli/cmd_gateway_enclave.go runs them, and the
+// container's workers.
 func runUserImportRoomUr(ctx context.Context, args []string) error {
+	if 2 < len(args) && args[0] == userImportRoomWorker {
+		return sidecar.ServeEnclaveContainerWorkerForTest(ctx, args[1], args[2:], os.Stdin, os.Stdout)
+	}
 	instance := os.Getenv("UR_INSTANCE")
 	socketPath, err := sidecar.DaemonSocketPath(instance)
 	if err != nil {
@@ -92,11 +98,11 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 	}
 	grant := &sidecar.EnclaveContainerGrant{}
 	switch {
-	case len(args) == 3 && args[0] == "install" && args[2] == "--gateway":
+	case (len(args) == 3 || len(args) == 4 && args[3] == "--default") && args[0] == "install" && args[2] == "--gateway":
 		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{Harness: args[1]}, grant); err != nil {
 			return err
 		}
-		return installUserImportRoomHarness(instance, args[1], grant)
+		return installUserImportRoomHarness(instance, args[1], grant, len(args) == 4)
 	case 2 <= len(args) && args[0] == "gateway" && args[1] == "token":
 		harness, agent := option("--harness"), option("--agent")
 		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{
@@ -129,14 +135,14 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 }
 
 // Writes the harness's entries, its gateway settings among them, into the room's own home.
-func installUserImportRoomHarness(instance string, harness string, grant *sidecar.EnclaveContainerGrant) error {
+func installUserImportRoomHarness(instance string, harness string, grant *sidecar.EnclaveContainerGrant, makeDefault bool) error {
 	state, err := sidecar.SidecarStateDirectory(instance)
 	if err != nil {
 		return err
 	}
 	// no agent, as none was asked for: the tokens then name the grant's own
 	gateway := &mcp.HarnessGateway{
-		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers,
+		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers, Default: makeDefault,
 		StreamIdleTimeoutMillis: sidecar.DefaultGatewaySettings().HarnessStreamIdleTimeout.Milliseconds(),
 	}
 	for _, model := range grant.Models {
@@ -164,6 +170,10 @@ type userImportRoomSystem struct {
 	guest string
 	// The commands of root sessions, under the container's lock.
 	outside []string
+	// See userImportRoomWorldSettings.Workers.
+	workers bool
+	// The commands with a person's private values, under the container's lock (user_import_room_private_test.go).
+	private []*userImportRoomPrivate
 }
 
 var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
@@ -222,7 +232,16 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 			dir = filepath.Join(self.root, name)
 		}
 	}
+	if self.workers && sidecar.EnclaveContainerWorkerArgForTest(argv[1:]) {
+		// the image's read-only ur, whose worker this binary runs over the folder that is the container's root
+		return self.start(command, filepath.Join(self.bin, userImportRoomUrName), append([]string{userImportRoomUrName, userImportRoomWorker, self.root}, argv[1:]...), self.root)
+	}
 	found, err := userImportRoomProgram(argv[0], command.Env)
+	if sidecar.GitContainerWorkerCommandForTest(argv) {
+		// the image's read-only ur, whose worker this test binary is (user_import_repository_test.go)
+		argv = append([]string{userImportRoomUrName}, argv[1:]...)
+		found, err = filepath.Join(self.bin, userImportRoomUrName), nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -377,10 +396,14 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	if err != nil {
 		return nil, err
 	}
-	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest}
+	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest, workers: self.world.settings.Workers}
 	containerSettings := sidecar.DefaultEnclaveContainerSettings()
 	// no user namespace here: the container's root is the runner's own user
 	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1
+	if self.world.settings.Private {
+		// the guest's own count, so the plan has the private commands' user
+		containerSettings.Agents.UidCount = sidecar.DefaultEnclaveContainerSettings().Agents.UidCount
+	}
 	containerSettings.ExecSearchPath = self.path("bin") + ":/usr/local/bin:/usr/bin:/bin"
 	socketSettings := *containerSettings.Socket
 	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
@@ -404,6 +427,8 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 		}
 	}()
 
+	// as the image's build opens the container's socket to its git
+	sidecar.OpenGitContainerPipeForTest()
 	dispatch, cancel := context.WithCancel(ctx)
 	closes = append(closes, cancel)
 	daemon, err := binding.ContainerDispatcher(dispatch)
@@ -458,7 +483,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	}
 	self.container, self.binding = container, binding
 	closes = append(closes, func() {
-		for _, run := range self.system.started() {
+		for _, run := range slices.Concat(self.system.started(), self.system.privateRuns()) {
 			select {
 			case <-run.done:
 			default:

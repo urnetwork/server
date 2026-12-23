@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
@@ -189,6 +190,95 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 			}
 		}
 		store.serversHoldNothing(ctx, t)
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// HOME-7's "the NAS's store moves up". Sam's NAS holds the network's store and a repo with its history, and her laptop
+// uses that store. She starts a compute plan: nothing moves until she runs `ur storage migrate` on the NAS, which hands
+// the store's own log to the hosted service whole. The repo is there with its history, the NAS and a new clone go on in
+// it, and the laptop follows without a word from her and makes a repo of its own in the same network.
+func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Phone = false
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		world.OpenDevices(ctx, t)
+		nas, laptop := world.Nas, world.Laptop
+		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
+		journey.repoId = journey.makeRepo(ctx, t, nas, privacy.Capture.CanaryText("the NAS's repo name"))
+		clone := journey.clone(ctx, t, nas)
+		text := privacy.Capture.CanaryText("the NAS's file") + "\n"
+		clone.commit(ctx, t, "notes.txt", text, "Start the notes")
+		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+
+		// the plan starts, each device hears of it as it starts, and the store stays where it is
+		if err := sidecart3.GrantComputePlan(ctx, world.Network.NetworkId, settings.PlanDuration); err != nil {
+			t.Fatal(err)
+		}
+		for _, native := range []*userVariantNative{nas, laptop} {
+			native.Stop()
+			native.Start(ctx, t)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+		}
+		clone.commit(ctx, t, "notes.txt", text+"and more\n", "Go on at home")
+		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		if tip := world.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api adopted a log to %d that nobody moved", tip)
+		}
+
+		// she moves it
+		awaitPassiveVaultT3(t, ctx, "the NAS to offer its store's move", func(ctx context.Context) (bool, error) {
+			words, err := nas.run(ctx, "storage", "status")
+			return strings.Contains(words, "migrations: 1, the newest pending"), err
+		})
+		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
+			t.Fatalf("ur storage migrate ended with %q\n%s", words, nas.recentLog())
+		}
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		moved := world.HostedTip(ctx, t)
+		if moved == 0 {
+			t.Fatal("api holds no log after the store's move")
+		}
+		if held := userHome7HostedByteCount(ctx, t, world); held == 0 {
+			t.Error("the hosted store holds nothing of the moved store")
+		}
+		if run.Chaos {
+			nas.Stop()
+			nas.Start(ctx, t)
+			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			run.AddFaults(1)
+		}
+		clone.commit(ctx, t, "notes.txt", text+"and more\nand more\n", "Go on in the hosted store")
+		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		fresh := journey.clone(ctx, t, nas)
+		if have, want := fresh.head(ctx, t), clone.head(ctx, t); have != want {
+			t.Errorf("a new clone from the hosted store is at %s, not %s", have, want)
+		}
+		if have, want := fresh.run(ctx, t, "rev-list", "--count", "HEAD"), clone.run(ctx, t, "rev-list", "--count", "HEAD"); have != want {
+			t.Errorf("a new clone from the hosted store holds %s commits, not %s", have, want)
+		}
+
+		// the laptop follows by itself
+		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
+		own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
+		first := own.clone(ctx, t, laptop)
+		first.commit(ctx, t, "list.txt", privacy.Capture.CanaryText("the laptop's file")+"\n", "Start a list")
+		first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		if tip := world.HostedTip(ctx, t); tip <= moved {
+			t.Errorf("the laptop's repo left api's log at %d", tip)
+		}
 		privacy.Check(ctx, t)
 		run.Complete()
 	})
