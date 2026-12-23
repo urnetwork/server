@@ -131,21 +131,25 @@ func TestContractHoleMixedWriterExpiryLeavesEligibleSourceUnknown(t *testing.T) 
 			server.Raise(client.Del(packetCtx, keys...).Err())
 		})
 		priorCreate(prior, priorExpiration, 1)
+		pairExpiry()
+		priorPairTtl := time.Minute
 		server.Redis(packetCtx, func(client server.RedisClient) {
 			for _, key := range keys[:2] {
 				ttl, err := client.PTTL(packetCtx, key).Result()
 				if err != nil || ttl <= 0 || ttl > time.Minute {
 					t.Fatal("prior writer did not publish its sixty-second TTL", ttl, err)
 				}
+				priorPairTtl = min(priorPairTtl, ttl)
 			}
 		})
-		priorPairExpiration := pairExpiry()
 		status, until, err := ReadContractHoleLease(packetCtx, f.destinationId, f.sourceId)
-		// PTTL and PEXPIRETIME expose milliseconds; started+PTTL retains the
-		// Go sample's sub-millisecond fraction. Compare that Redis bound at
-		// its precision while keeping the signed deadline comparison exact.
-		if err != nil || status != ContractHolePositive || !until.Before(priorExpiration) || until.UnixMilli() > priorPairExpiration {
-			t.Fatal("prior publication did not bound the final reader", status, until, priorExpiration, priorPairExpiration, err)
+		// The reader counts the pair's remaining TTL from its own clock, so its
+		// bound is on that clock too: no more TTL than the pair had before the
+		// read, from no later than the read's return. PEXPIRETIME is on Redis's
+		// clock, which can run some milliseconds behind this one.
+		priorPairBound := time.Now().Add(priorPairTtl)
+		if err != nil || status != ContractHolePositive || !until.Before(priorExpiration) || until.After(priorPairBound) {
+			t.Fatal("prior publication did not bound the final reader", status, until, priorExpiration, priorPairBound, err)
 		}
 
 		server.Redis(packetCtx, func(client server.RedisClient) {
