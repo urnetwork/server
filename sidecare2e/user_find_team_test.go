@@ -33,7 +33,7 @@ func runUserFind1Team(t *testing.T, run *userVariantRun) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		sidecar.UseInferReleaseManifestForTest(t, newUserBotFileModel(t, nil).Manifest())
+		useUserFindModel(t)
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.NetworkCount = 0 })
 		defer world.Close()
 		defer space.Close()
