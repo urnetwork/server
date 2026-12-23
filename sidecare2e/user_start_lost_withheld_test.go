@@ -251,6 +251,12 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 2, 2); err != nil {
 			t.Fatal(err)
 		}
+		if err := closing.Surprises().Expect("once Ben's phone holds the removal, the plan has been overdue for the key without the tablet for days by its clock",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventEvsAlarm)+"$", 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		expectUserStartGone(t, closing, "Ana's tablet, which was removed", tablet.Sidecar().Identity().ClientId.String())
+		expectUserStartCutSessions(t, closing, "Ben's phone asks each of acme's devices, and one it was still asking as the case ended logs so")
 		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
 				func(core *sidecar.SidecarSettings) {
@@ -412,7 +418,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		closing.Screens().Says("ana's laptop", "plan at the end", after)
 		closing.Screens().Says("ben's phone", "refused change", sidecar.ErrHeadStop.Error(), string(sidecar.HeadStopUnwitnessed))
 		closing.expect(&caseNetwork{
-			network: team.T3Network, client: ana.Follower().Client(),
+			network: team.T3Network, client: ana.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{
 				ana.Sidecar().Identity().SidecarId: "ana's laptop", ben.Sidecar().Identity().SidecarId: "ben's laptop",
 				anaPhoneId: "ana's phone", benPhoneId: "ben's phone", lostId: "ana's tablet",
@@ -422,7 +428,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 				{deviceName: "ben's phone", byteCount: len(second)}, {deviceName: "ben's phone", byteCount: len(after)},
 			}}},
 			statements: []string{
-				"repo_create(directory) by ana's laptop", "sidecar_admit by ana's laptop", "member_admit by ana's laptop",
+				"sidecar_admit by ana's laptop", "repo_create(directory) by ana's laptop", "member_admit by ana's laptop",
 				"sidecar_admit by ana's laptop", "repo_create by ana's laptop", "repo_grant by ana's laptop", "repo_grant by ana's laptop",
 				"sidecar_admit by ana's laptop", "sidecar_admit by ben's laptop", "sidecar_revoke by ana's laptop",
 			},
