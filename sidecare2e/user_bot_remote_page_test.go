@@ -524,7 +524,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	plantUserBotWords(closing, map[string][]string{
 		"a prompt": {userBot5Prompt, userBot5Steer, userBot5Follow}, "an answer": {"Reviewing the saved note."},
 	})
-	self.finish(ctx, t, "repo_create by phone", "repo_grant by phone", "bridge_address by laptop", "sidecar_admit by laptop", "key_register by browser",
+	self.finish(ctx, t, "repo_create by phone", "repo_grant by phone", "bridge_address by laptop", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
 		"key_register by laptop", "key_register by browser", "repo_create(agents) by laptop", "repo_create(agent) by laptop",
 		"repo_create(agent) by laptop", "sidecar_revoke by laptop")
 }
