@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -448,6 +449,18 @@ func (self *userEnc4Phone) allowsSearch(ctx context.Context, t testing.TB, guest
 	s12SdkResult(ctx, t, "allow the studio's indexer", func(callback sdk.SidecarResultCallback) { search.AcknowledgeIndexer(memberId, true, callback) })
 }
 
+// Prints where the rounds of the devices' indexes and the leases of these stand, which log nothing while they wait.
+func tellUserEnc4Rounds(t testing.TB) {
+	t.Helper()
+	stacks := make([]byte, 64<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(stack, "SearchSync).runRef") || strings.Contains(stack, "subscribeOnceKeyed") {
+			t.Logf("an index's round or lease stands at:\n%s", stack)
+		}
+	}
+}
+
 // Waits until the indexer holds the index of a mailbox it was let into: one asked before that refuses the mailbox, and
 // the phone then asks it for that one no more for ten minutes (RemoteRefusedTimeout). The indexer searches a member's
 // mailbox for her devices alone, so its own searches name none.
@@ -467,6 +480,11 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 		}
 		status, statusErr := guest.GetSearchStatus(&mailbox)
 		t.Logf("the indexer says of the mailbox %+v, %v, and holds its first key: %t", status, statusErr, guest.GkmHeldKey(mailbox, 1) != nil)
+		tellUserEnc4Rounds(t)
+		looked, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		refs, refsErr := guest.EvsClient().Repo(mailbox).ListRefs(looked, &sidecar.EvsListRefsArgs{})
+		t.Logf("the indexer lists the mailbox's refs as %+v, %v", refs, refsErr)
 		if acl, err := guest.ConfigFollower().Client().State().Acl(); err != nil {
 			t.Logf("the indexer's rules: %v", err)
 		} else {
