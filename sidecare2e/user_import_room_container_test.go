@@ -411,7 +411,16 @@ func (self *userImportRoom) prepare(executable string) error {
 		"PATH=" + self.path("bin") + ":/usr/local/bin:/usr/bin:/bin", "TERM=dumb",
 		userImportRoomTimesEnv + "=" + self.path("token-times"),
 	}
-	return os.WriteFile(self.path("bin/ur"), []byte(userImportRoomUr), 0o755)
+	// the image's ur finds the container's socket at its one path, whatever its session's environment names; this one
+	// finds the room's, unless it is given another daemon's
+	route := "if [ -z \"$UR_INSTANCE\" ]; then\n"
+	for _, entry := range self.env {
+		if strings.HasPrefix(entry, "HOME=") || strings.HasPrefix(entry, "XDG_") || strings.HasPrefix(entry, "UR_INSTANCE=") {
+			route += "  export '" + entry + "'\n"
+		}
+	}
+	text := strings.Replace(userImportRoomUr, "#!/bin/sh\n", "#!/bin/sh\n"+route+"fi\n", 1)
+	return os.WriteFile(self.path("bin/ur"), []byte(text), 0o755)
 }
 
 // A file of the container's, outside it.
