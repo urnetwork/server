@@ -665,6 +665,7 @@ user stack default sidecare2e TestE2eUserDue18
 user stack default sidecare2e TestE2eUserDue19
 user stack default sidecare2e TestE2eUserDue20
 user stack default sidecare2e TestE2eUserDue20Commands
+user stack default sidecare2e TestE2eUserDue21Attempts
 user stack default sidecare2e TestE2eUserDue22Moves
 user stack default sidecare2e TestE2eUserDue24Commands
 user stack default sidecare2e TestE2eUserDue26
