@@ -663,9 +663,17 @@ func readNoticePage(ctx context.Context, t testing.TB, world *userToolWorld) {
 	if strings.Contains(tool.Description, "server") || strings.Contains(tool.Description, "cookie") {
 		t.Errorf("web_fetch speaks of a server or of cookies: %s", tool.Description)
 	}
-	world.requirePrivate(t, map[string]string{
-		"the page's host": noticePageHost, "the page's path": noticePagePath, "the page's text": noticePageText, "the page's cookie": noticePageCookie,
-	})
+	private := map[string]string{"the page's host": noticePageHost, "the page's path": noticePagePath, "the page's text": noticePageText}
+	closing := world.closing
+	closing.plant(private)
+	closing.plantUnshown("the page's cookie", noticePageCookie, "a page's cookie is the site's, and the device's fetch keeps none")
+	private["the page's cookie"] = noticePageCookie
+	world.requirePrivate(t, private)
+	closing.registered(userToolLaptop)
+	closing.once("page read", func() []string { return userTool2Reads(world.public, noticePageHost) }, noticePageHost+noticePagePath+" 1", noticePageHost+noticePagePath+" 2")
+	closing.costsNothing(0, sidecar.WebFetchToolName)
+	closing.terminalSays(noticePageText)
+	closing.asksThePerson(t)
 }
 
 // The skill a device's own release installs, which is the published copy from the launch on.
@@ -700,7 +708,7 @@ func TestE2eUserNotice2(t *testing.T) {
 	surfaces := readNoticeSurfaces(t)
 	requireTierSite(t)
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case = "garden-notes", "NOTICE-2"
+	settings.Name, settings.Case, settings.Close = "garden-notes", "NOTICE-2", "NOTICE-2"
 	settings.ConfigureWorld = func(world *WorldSettings) {
 		if !slices.Contains(world.Blocks, WorldBlockMcp) {
 			world.Blocks = append(slices.Clone(world.Blocks), WorldBlockMcp)
