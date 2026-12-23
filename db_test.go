@@ -241,6 +241,62 @@ func TestTempTable(t *testing.T) {
 	})
 }
 
+// The values of a map reach a statement as rows, beside its own arguments, with
+// missing values as NULL.
+func TestJoinRows(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+
+		read := func(values map[Id]joinRowsValue) map[Id]joinRowsValue {
+			rows := map[Id]joinRowsValue{}
+			fromSql, args := JoinRows("source(id uuid -> name text NULL, at timestamp NULL, count int)", 2, values)
+			Db(ctx, func(conn PgConn) {
+				result, err := conn.Query(
+					ctx,
+					`SELECT id, name, at, count + $1::int FROM `+fromSql,
+					append([]any{1}, args...)...,
+				)
+				WithPgResult(result, err, func() {
+					for result.Next() {
+						var id Id
+						var value joinRowsValue
+						Raise(result.Scan(&id, &value.name, &value.at, &value.count))
+						value.count -= 1
+						rows[id] = value
+					}
+				})
+			})
+			return rows
+		}
+
+		name := "a, 'b' {c}"
+		at := NowUtc().Truncate(time.Microsecond)
+		full, empty := NewId(), NewId()
+		rows := read(map[Id]joinRowsValue{
+			full:  {name: &name, at: &at, count: 7},
+			empty: {count: 8},
+		})
+		connect.AssertEqual(t, len(rows), 2)
+		connect.AssertEqual(t, *rows[full].name, name)
+		connect.AssertEqual(t, rows[full].at.Equal(at), true)
+		connect.AssertEqual(t, rows[full].count, 7)
+		connect.AssertEqual(t, rows[empty], joinRowsValue{count: 8})
+
+		connect.AssertEqual(t, len(read(map[Id]joinRowsValue{})), 0)
+	})
+}
+
+// One row of TestJoinRows, with two columns that can be NULL.
+type joinRowsValue struct {
+	name  *string
+	at    *time.Time
+	count int
+}
+
+func (self joinRowsValue) Values() []any {
+	return []any{self.name, self.at, self.count}
+}
+
 type C struct {
 	a Id
 	b Id

@@ -2891,6 +2891,38 @@ func UpdateClientLocationReliabilitiesInTx(tx server.PgTx, ctx context.Context, 
 	updateClientLocationReliabilityCohortInTx(ctx, tx, nil, minTime, maxTime, liveStaleHandlerIds, nil)
 }
 
+// Each folded client and the values of its location reliability row
+// (clientLocationReliability.Values), for server.JoinRows.
+const clientLocationReliabilityRowsSpec = `
+	refreshed(
+		client_id uuid ->
+		network_id uuid,
+		city_location_id uuid NULL,
+		region_location_id uuid NULL,
+		country_location_id uuid NULL,
+		client_address_hash_count int,
+		location_count int,
+		max_net_type_score smallint,
+		max_net_type_score_speed smallint,
+		max_bytes_per_second bigint,
+		min_relative_latency_ms integer,
+		has_speed_test bool,
+		has_latency_test bool,
+		connected bool,
+		ipv4_proven bool,
+		ipv6_proven bool,
+		egress_index smallint NULL,
+		egress_quality bool NULL,
+		egress_evidence_time timestamp NULL,
+		arin_risk bool,
+		arin_non_quality bool,
+		arin_old_risk bool,
+		arin_old_non_quality bool,
+		arin_epoch bigint,
+		arin_old_epoch bigint
+	)
+`
+
 // Nil scope retains the caller-owned atomic publication. A cohort always folds
 // every connection of its selected clients and preserves the current hint fence.
 func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.PgTx, clientIds []server.Id, minTime, maxTime time.Time, liveStaleHandlerIds []server.Id, refresh *clientLocationReliabilityRefresh) {
@@ -2921,7 +2953,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 		healthScope = " AND client_id = ANY($3::uuid[])"
 		observedScope = " WHERE client_id = ANY($1::uuid[])"
 		observedArgs = []any{clientIds}
-		missingScope = " AND network_client_location_reliability.client_id = ANY($1::uuid[])"
+		missingScope = " AND network_client_location_reliability.client_id = ANY($2::uuid[])"
 		missingArgs = []any{clientIds}
 	}
 
@@ -3078,42 +3110,12 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 		reliability.egressEvidenceTime = egressEvidenceTime(healthRun, observedTime)
 	}
 
-	server.CreateTempJoinTableInTx(
-		ctx,
-		tx,
-		`
-			temp_network_client_location_reliability(
-				client_id uuid ->
-				network_id uuid,
-				city_location_id uuid NULL,
-	            region_location_id uuid NULL,
-	            country_location_id uuid NULL,
-	            client_address_hash_count int,
-	            location_count int,
-	            max_net_type_score smallint,
-	            max_net_type_score_speed smallint,
-	            max_bytes_per_second bigint,
-	            min_relative_latency_ms integer,
-			    has_speed_test bool,
-			    has_latency_test bool,
-			    connected bool,
-			    ipv4_proven bool,
-			    ipv6_proven bool,
-			    egress_index smallint NULL,
-			    egress_quality bool NULL,
-			    egress_evidence_time timestamp NULL,
-			    arin_risk bool,
-			    arin_non_quality bool,
-			    arin_old_risk bool,
-			    arin_old_non_quality bool,
-			    arin_epoch bigint,
-			    arin_old_epoch bigint
-	        )
-	    `,
-		clientLocationReliabilities,
-	)
+	// The folded clients travel with each statement: a pass commits page after
+	// page, and a temporary table for each would cost CPU in every open session
+	// (server.JoinRows).
+	refreshedClientIds := slices.Collect(maps.Keys(clientLocationReliabilities))
 
-	probeEligibilityTime := prepareLocationProbeEligibilityForClients(ctx, tx, clientIds, refresh)
+	probeEligibility := prepareLocationProbeEligibilityForClients(ctx, tx, clientLocationReliabilities, clientIds, refresh)
 
 	// A client's row is rewritten only when one of its values changed, or to
 	// refresh update_block_number once it is
@@ -3123,6 +3125,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	// client per pass. The block number only ages out disconnected clients
 	// (RemoveOldClientLocationReliabilities), whose cutoffs allow for the
 	// refresh lag, and it never moves back.
+	refreshedRows, refreshedArgs := server.JoinRows(clientLocationReliabilityRowsSpec, 3, clientLocationReliabilities)
 	upsertTag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -3181,7 +3184,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	        arin_old_non_quality,
 	        arin_epoch,
 	        arin_old_epoch
-	    FROM temp_network_client_location_reliability
+	    FROM `+refreshedRows+`
 	    ORDER BY client_id
 	    ON CONFLICT (client_id) DO UPDATE
 	    SET
@@ -3267,8 +3270,7 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	    		EXCLUDED.arin_old_epoch
 	    	)
 	    `,
-		updateBlockNumber,
-		clientLocationReliabilityRefreshBlocks,
+		append([]any{updateBlockNumber, clientLocationReliabilityRefreshBlocks}, refreshedArgs...)...,
 	))
 	if refresh == nil {
 		recordClientLocationReliabilityPass(clientLocationReliabilities, upsertTag.RowsAffected())
@@ -3294,18 +3296,18 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	    	SELECT
 	    		network_client_location_reliability.client_id
 	    	FROM network_client_location_reliability
-	    	LEFT JOIN temp_network_client_location_reliability ON
-	    		temp_network_client_location_reliability.client_id = network_client_location_reliability.client_id
-		WHERE temp_network_client_location_reliability.client_id IS NULL`+missingScope+`
+	    	LEFT JOIN unnest($1::uuid[]) AS refreshed(client_id) ON
+	    		refreshed.client_id = network_client_location_reliability.client_id
+		WHERE refreshed.client_id IS NULL`+missingScope+`
 	    ) t
 	    WHERE
 	    	network_client_location_reliability.client_id = t.client_id AND
 	    	network_client_location_reliability.connected = true
 	    `,
-		missingArgs...,
+		append([]any{refreshedClientIds}, missingArgs...)...,
 	))
 
-	publishLocationProbeEligibility(ctx, tx, probeEligibilityTime)
+	publishLocationProbeEligibility(ctx, tx, probeEligibility)
 
 	// result, err = tx.Query(
 	// 	ctx,
