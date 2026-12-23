@@ -306,11 +306,6 @@ func TestE2eUserTmpl18(t *testing.T) {
 	t.Skip("TMPL-18 waits on a provider for the install it starts from and the console's preview: " + tmplChecksNoProvider + "; and on a way for a person to edit a program's instructions, which no app or command has. TestE2eUserTmpl18Program holds every step on a repository host of its own, with that edit saved in the program store")
 }
 
-// TMPL-19: templates run where a shell is.
-func TestE2eUserTmpl19(t *testing.T) {
-	t.Skip("TMPL-19 waits on a provider: " + tmplChecksNoProvider + "; on step 2, a person's Run of an installed template (QD-2149), where `ur program run` and the app's Run answer ErrProgramTemplateUnavailable in sidecar.ProgramRun.start; and on the open thread of a repository whose host the policy doesn't define. TestE2eUserTmpl19Community holds step 1 and TestE2eUserTmpl19Enclave the rest, each on a repository host of its own")
-}
-
 // TMPL-16 with the bench's fixtures and the repository host the test's own. The bench runs a repairing and a hiding
 // model on the template tasks, a do-nothing agent and each oracle, and measures Guardrails and its line. Dana's gallery
 // and previews then show only what it measured.
