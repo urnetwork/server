@@ -305,6 +305,12 @@ func TestStoragePlanProChangeUsesTheFirstPassForDeletion(t *testing.T) {
 		if grace := getQuotaOverLimitGraces(ctx)[networkId]; grace == nil || grace.MailRefusal == nil {
 			t.Fatal("Pro migration allowed hosted writes")
 		}
+		// a new file is refused as one that a hosted plan would take, also where pro.yml gives no tier hosted storage
+		func() {
+			defer Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{quotaStorageLimitKey: 0})()
+			connect.AssertEqual(t, *networkStorageRefusal(ctx, networkId, testStoragePlanHostedByteCount),
+				sidecar.QuotaRefusal{LimitKey: quotaStorageLimitKey, Used: testStoragePlanHostedByteCount, Upgrade: true})
+		}()
 		testingAddProSubscriptionBalance(ctx, networkId, start.Add(-time.Minute), start.Add(120*testGraceDay))
 		connect.AssertEqual(t, testingGraceStep(ctx, start.Add(testGraceDay), networkId, deps).started, 0)
 		late := testingGraceStep(ctx, end.Add(-28*testGraceDay), networkId, deps)
