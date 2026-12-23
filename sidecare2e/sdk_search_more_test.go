@@ -295,7 +295,8 @@ func s12SdkSearchMore(ctx context.Context, t testing.TB, network *WorldNetwork, 
 		p := page.progress
 		if p == nil || p.Remote != sdk.SidecarSearchRemoteStateAnswered || p.FallbackReason != "" || p.Waiting != "" ||
 			p.Code != "" || p.RemoteBy == nil || p.RemoteBy.SidecarId == nil || p.RemoteBy.SidecarId.String() != ownerId.String() {
-			t.Fatalf("the public SDK search did not finish with the designated indexer: %+v", p)
+			t.Fatalf("the public SDK search did not finish with the designated indexer: %+v; it was asked %d times and refused %s",
+				p, indexer.calls.Load(), indexer.lastRefusal())
 		}
 		if page.hits == nil || page.hits.Len() != 1 {
 			t.Fatal("the app did not return exactly one hit")
@@ -329,6 +330,7 @@ type s12SdkIndexer struct {
 	ready      chan struct{}
 	once       sync.Once
 	calls      atomic.Int32
+	refused    atomic.Pointer[string]
 	requester  *sidecar.SidecarIdentity
 	repo, ref  sidecar.Id
 	refVersion uint64
@@ -352,6 +354,23 @@ func (self *s12SdkIndexer) Attach(env *sidecar.SidecarEnv) error {
 
 func (self *s12SdkIndexer) answer(_ context.Context, message *sidecar.SubprotocolRequest) ([]byte, error) {
 	self.calls.Add(1)
+	body, err := self.reply(message)
+	if err != nil {
+		refused := err.Error()
+		self.refused.Store(&refused)
+	}
+	return body, err
+}
+
+// What the indexer refused last, for a failure to name: the app only reads that the indexer did not answer.
+func (self *s12SdkIndexer) lastRefusal() string {
+	if refused := self.refused.Load(); refused != nil {
+		return *refused
+	}
+	return "nothing"
+}
+
+func (self *s12SdkIndexer) reply(message *sidecar.SubprotocolRequest) ([]byte, error) {
 	request := &protocol.SearchRequest{}
 	wire := sidecar.DefaultSearchWireSettings()
 	if message.Peer == nil || message.Peer.SidecarId != self.requester.SidecarId ||
@@ -359,7 +378,8 @@ func (self *s12SdkIndexer) answer(_ context.Context, message *sidecar.Subprotoco
 		len(message.Body) != wire.RequestByteCount || proto.Unmarshal(message.Body, request) != nil ||
 		request.GetQuery() != self.query || request.GetPage() != 0 || request.GetSteps() != 1 ||
 		len(request.Repos) != 1 || !bytes.Equal(request.Repos[0].GetRepoId(), self.repo.Bytes()) {
-		return nil, fmt.Errorf("unexpected authenticated member search request")
+		return nil, fmt.Errorf("unexpected authenticated member search request: a body of %d bytes, page %d, steps %d, %d repos, the peer known: %t",
+			len(message.Body), request.GetPage(), request.GetSteps(), len(request.GetRepos()), message.Peer != nil)
 	}
 	reply := &protocol.SearchReply{
 		SearchVersion: request.SearchVersion, SearchId: request.SearchId, Page: request.Page,

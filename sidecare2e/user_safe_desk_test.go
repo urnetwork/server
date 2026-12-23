@@ -520,7 +520,7 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 	}
 	for _, method := range slices.Concat(
 		daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalsMethods(daemon),
-		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
+		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(daemon, running), safeDeskContinueMethods(running),
 		[]*sidecar.DaemonMethod{safeDeskStatusMethod(running), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
 			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
 		more,
@@ -553,9 +553,11 @@ func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 	}}
 }
 
-// The methods ur approve calls, over running's own approver, as ur daemon registers them.
-func safeDeskApproveMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
-	return append(userReviewApprovalMethods(running), sidecar.DaemonApprovalListMethod(running.PendingApprovals))
+// The methods ur approve calls, over running's own approver, as ur daemon registers them: its own requests take the
+// touch of the authenticator daemon holds, and with none they are refused.
+func safeDeskApproveMethods(daemon *sidecar.Daemon, running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return append(userPresenceApprovalMethods(running, func() sidecar.SidecarPresenceCheck { return daemon.PresencePrompt(running) }),
+		sidecar.DaemonApprovalListMethod(running.PendingApprovals))
 }
 
 // The methods the app's Continue and ur harness continue call, over running's own history, as ur daemon registers them

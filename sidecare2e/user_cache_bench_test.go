@@ -37,7 +37,8 @@ const (
 	userCache5BaselineName    = "Fixture model"
 )
 
-// The bench's measured rates decide where Dana's first run goes. Her own first run decides her second.
+// The bench's measured rates price Dana's first run of a program, and the seller her device names for code tasks. What
+// that run used prices her second.
 func TestE2eUserCache5(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := readUserCacheQualification(t, "CACHE-5")
@@ -142,7 +143,7 @@ func TestE2eUserCache5(t *testing.T) {
 			}
 		}
 
-		// her first run has no history: the bench's rate for code makes the seller with the cheaper cached input cheapest
+		// a code task as her release projects it: the bench's rate makes the seller with the cheaper cached input cheapest
 		estimate := &sidecar.InferTaskEstimate{TaskType: string(sidecar.PickerBuild), Strength: userCache5Strength,
 			InputTokens: userCache5TaskInput, OutputTokens: userCache5TaskOutput, Solved: 1}
 		rates := map[string]float64{}
@@ -150,27 +151,31 @@ func TestE2eUserCache5(t *testing.T) {
 			index := slices.IndexFunc(change.BenchCache, func(row sidecar.InferBenchCache) bool { return row.TaskType == estimate.TaskType })
 			rates[model] = sidecar.InferCacheHitRate(change.BenchCache[index].CachedTokens, change.BenchCache[index].InputTokens)
 		}
-		first := dana.place(t, ctx, estimate, rates)
-		if first.TaskPlacement != userPolicyTee {
-			t.Fatalf("Dana's first run is placed on %q, want %s at the bench's rates %v", first.TaskPlacement, userPolicyTee, rates)
-		}
 		userCache5RequirePicker(t, dana, changes, rates)
-
-		// on that seller her run reads nothing from the cache, so her own share says otherwise for the next one
-		usage := dana.run(t, ctx, first.TaskPlacement, 3, true)
-		observed := &sidecar.InferUsage{}
-		for _, call := range usage {
-			observed.InputTokens += call.InputTokens
-			observed.CachedTokens += call.CachedTokens
+		listed = dana.place(t, ctx, nil, rates)
+		if listed.TaskPlacement != userPolicyTee {
+			t.Fatalf("a code task is cheapest on %q, want %s at the bench's rates %v", listed.TaskPlacement, userPolicyTee, rates)
 		}
+
+		// she saves a program and runs it on that seller. The run and its program have no history, so its record says what
+		// it should cost at the bench's rate for code
+		program := dana.save(t, ctx, listed.TaskPlacement)
+		placed, observed := dana.runProgram(t, ctx, program)
+		userCache5RequirePlacement(t, "Dana's first run", placed, sidecar.InferPlacementFromBench, rates[userPolicyTee], &sidecar.InferUsage{
+			InputTokens: userCache5TaskInput, OutputTokens: userCache5TaskOutput})
 		if observed.CachedTokens != 0 || observed.InputTokens == 0 {
 			t.Fatalf("Dana's first run read %d of %d input tokens from a cache its seller had dropped", observed.CachedTokens, observed.InputTokens)
 		}
+
+		// the first run read nothing from the cache, and the second is priced from what the first used
+		placed, _ = dana.runProgram(t, ctx, program)
+		userCache5RequirePlacement(t, "Dana's second run", placed, sidecar.InferPlacementFromProgram, 0, observed)
+		// at that share the other seller is the cheaper one, though a run stays with the seller its person picked
 		next := *estimate
 		next.PreviousRun = observed
 		second := dana.place(t, ctx, &next, map[string]float64{userPolicyTee: 0, userCache5OtherModel: 0})
 		if second.TaskPlacement != userCache5OtherModel {
-			t.Fatalf("Dana's second run is placed on %q, want %s at her first run's share", second.TaskPlacement, userCache5OtherModel)
+			t.Fatalf("a code task is cheapest on %q, want %s at her first run's share", second.TaskPlacement, userCache5OtherModel)
 		}
 		run.finish()
 	})
@@ -182,8 +187,12 @@ type userCache5Device struct {
 	caller *directComputeCaller
 	core   *sidecar.Sidecar
 	host   *sidecar.Harness
+	app    *sdk.Sidecar
 	view   *sdk.SidecarHarness
-	runs   int
+	record *sidecar.SidecarRecord
+	// its member's vault
+	vaultId sidecar.Id
+	runs    int
 }
 
 // Enrolls a network of one device on the world's newest policy.
@@ -199,11 +208,100 @@ func newUserCache5Device(t testing.TB, ctx context.Context, world *directCompute
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	view, err := net6SdkApp(t, ctx, core, userCacheRunHarnessMethods(core)).NewHarness("{}")
+	app := net6SdkApp(t, ctx, core, append(userCacheRunHarnessMethods(core), userCache5ProgramMethods(core)...))
+	view, err := app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &userCache5Device{seller: seller, caller: network.callers[0], core: core, host: harness, view: view}
+	return &userCache5Device{seller: seller, caller: network.callers[0], core: core, host: harness, app: app, view: view, record: network.records[0], vaultId: network.vaultId}
+}
+
+// The program methods ur daemon serves the app, over running's own programs and runs.
+func userCache5ProgramMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.NewDaemonProgramMethods(&sidecar.DaemonProgramArgs{
+		List: func(context.Context, *sidecar.DaemonCall, string) (*sidecar.ProgramList, error) {
+			return running.ProgramList()
+		},
+		Run: func(ctx context.Context, _ *sidecar.DaemonCall, _ string, args *sidecar.ProgramRunArgs) (*sidecar.ProgramRunResult, error) {
+			runs, err := running.ProgramRun()
+			if err != nil {
+				return nil, err
+			}
+			return runs.Start(ctx, args)
+		},
+		HarnessAncestor: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Hello == nil || call.Hello.PeerPid <= 0 || running.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
+	})
+}
+
+// Saves a program of one agent that runs code tasks on model, as Dana confirms it.
+func (self *userCache5Device) save(t testing.TB, ctx context.Context, model string) *userCache9Program {
+	t.Helper()
+	store, err := self.core.ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "shelf-count"
+	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Counts the fixture store's shelves", Entry: name,
+		Agents: []sidecar.ProgramAgent{{Role: "Counter", Spec: sidecar.HarnessAgentSpec{
+			Name: name, Profile: sidecar.HarnessProfileLocal, Model: model, Task: string(sidecar.PickerBuild), Instructions: "Count every shelf of the fixture's store.",
+			// the run's calls are its own turns alone
+			Hedge: sidecar.HarnessHedgeOff, Reviewer: &sidecar.HarnessReviewer{Model: "auto", On: false},
+		}}}, Trusted: true}
+	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
+		t.Fatalf("save the program: %v", err)
+	}
+	userBot4Flush(ctx, t, self.record)
+	return &userCache9Program{id: program.Id, name: name, app: self.app, harness: self.host}
+}
+
+// Runs program from the app on a seller that dropped its cache, and answers the placement the run's record starts with
+// and the usage its call reported.
+func (self *userCache5Device) runProgram(t testing.TB, ctx context.Context, program *userCache9Program) (*sidecar.InferRunPlacement, *sidecar.InferUsage) {
+	t.Helper()
+	self.seller.cache.EvictAll()
+	self.seller.script(t, userCacheText("The shelves are counted."))
+	agent := program.run(ctx, t)
+	runId := agent.Run().Id()
+	agent.Close()
+	userBot4Flush(ctx, t, self.record)
+	entries, err := readUserBot7Session(ctx, self.record.SessionReader(), self.vaultId, runId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range entries {
+		if each.entry.Type() != sidecar.HarnessPiEntryModelChange {
+			continue
+		}
+		placement := &sidecar.InferRunPlacement{}
+		if err := json.Unmarshal(each.entry.Field("placement"), placement); err != nil {
+			t.Fatalf("the run's first model change holds no placement: %v", err)
+		}
+		view, err := self.record.SessionReader().Open(ctx, self.vaultId, runId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(view.Calls) != 1 || view.Calls[0].Body == nil {
+			t.Fatalf("the program's run holds %d calls, want its one turn", len(view.Calls))
+		}
+		call := view.Calls[0].Body
+		return placement, &sidecar.InferUsage{InputTokens: call.GetInputTokens(), CachedTokens: call.GetCacheReadTokens(), OutputTokens: call.GetOutputTokens()}
+	}
+	t.Fatalf("the run's %d entries hold no model change", len(entries))
+	return nil, nil
+}
+
+// Requires a run on Dana's seller to be expected to use tokens, at a share of cached input that came from from.
+func userCache5RequirePlacement(t testing.TB, name string, placed *sidecar.InferRunPlacement, from string, rate float64, tokens *sidecar.InferUsage) {
+	t.Helper()
+	nanoUsd := ((userCacheInputNanoUsd*(1-rate)+userCacheCachedNanoUsd*rate)*float64(tokens.InputTokens) + userCacheOutputNanoUsd*float64(tokens.OutputTokens)) / 1_000_000
+	if placed.Provider != userTeeProvider || placed.From != from || placed.InputTokens != tokens.InputTokens || placed.OutputTokens != tokens.OutputTokens ||
+		1 < math.Abs(float64(placed.CachedPpm)-rate*1_000_000) || 1 < math.Abs(float64(placed.CachedTokens)-rate*float64(tokens.InputTokens)) ||
+		1 < math.Abs(float64(placed.NanoUsd)-nanoUsd) {
+		t.Fatalf("%s is placed at %+v, want %.0f nano-USD for %d input and %d output tokens at a share of %.4f from %q", name, placed, nanoUsd,
+			tokens.InputTokens, tokens.OutputTokens, rate, from)
+	}
 }
 
 // Runs one agent for calls calls on model, the seller's cache dropped before each where evicted, and answers each call's
@@ -255,10 +353,11 @@ func (self *userCache5Device) entry(t testing.TB, ctx context.Context, model str
 	return resolution.Entry
 }
 
-// Prices a code task on the device's list and requires each seller's cost per solved task to use its rate.
+// Prices a code task on the device's list, the release's own where estimate is nil, and requires each seller's cost per
+// solved task to use its rate.
 func (self *userCache5Device) place(t testing.TB, ctx context.Context, estimate *sidecar.InferTaskEstimate, rates map[string]float64) *sidecar.InferModelsListing {
 	t.Helper()
-	listing, err := self.core.InferModels(ctx, &sidecar.InferModelsFilter{Task: estimate.TaskType, All: true, TaskEstimate: estimate}, nil)
+	listing, err := self.core.InferModels(ctx, &sidecar.InferModelsFilter{Task: string(sidecar.PickerBuild), All: true, TaskEstimate: estimate}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,13 +370,21 @@ func (self *userCache5Device) place(t testing.TB, ctx context.Context, estimate 
 		priced += 1
 		want := userCache5Cost(entry.Name, rate)
 		if entry.SolvedTaskNanoUsd == nil || math.Abs(*entry.SolvedTaskNanoUsd-want) > 1 {
-			t.Fatalf("%s costs %v for a solved task at a share of %.4f, want %.0f nano-USD", entry.Name, entry.SolvedTaskNanoUsd, rate, want)
+			t.Fatalf("%s costs %v for a solved task at a share of %.4f, want %.0f nano-USD", entry.Name, userCache5Price(entry), rate, want)
 		}
 	}
 	if priced != len(rates) {
 		t.Fatalf("the device priced %d sellers, want %d", priced, len(rates))
 	}
 	return listing
+}
+
+// The entry's price of a solved task, for a failure.
+func userCache5Price(entry *sidecar.InferModelsEntry) string {
+	if entry.SolvedTaskNanoUsd == nil {
+		return "nothing it can say"
+	}
+	return fmt.Sprintf("%.0f nano-USD", *entry.SolvedTaskNanoUsd)
 }
 
 // A code task's cost in nano-USD at a cached share: input at the two prices, and the output.
