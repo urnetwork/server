@@ -979,8 +979,8 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 
 		// The report: from the address the message reached to abuse@ alone, in RFC 5965's three parts, the last the
 		// message as it came.
-		if taken.Sender != "<"+ana.Addresses[0]+">" || !slices.Equal(taken.Recipients, []string{"<" + abuse + ">"}) {
-			t.Errorf("the report went from %s to %v", taken.Sender, taken.Recipients)
+		if bounces := strings.ToLower(strings.Trim(taken.Sender, "<>")); !taken.Secure || !strings.HasSuffix(bounces, "@b."+ana.Domain) || !slices.Equal(taken.Recipients, []string{"<" + abuse + ">"}) {
+			t.Errorf("the report went from %s to %v, over TLS %t", taken.Sender, taken.Recipients, taken.Secure)
 		}
 		requireUserDecProviderReport(t, taken.Message, original, ana.Addresses[0], abuse)
 
