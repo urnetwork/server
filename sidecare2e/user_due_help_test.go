@@ -5,12 +5,14 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // What one helper may read, and the size of each file it finds, more than it
@@ -46,24 +48,40 @@ func TestE2eUserDue22Helps(t *testing.T) {
 		ask := func(label string, during func()) {
 			t.Helper()
 			before, answer := sellers.counts(), sellers.canary("DUE-22 "+label+" answer")
+			look := parSellerTurn("", 20)
+			look.Deltas, look.ToolCalls = nil, []*computetest.ScriptedToolCall{{Id: "due22-" + label, Name: "read", Arguments: `{"path":"index.txt"}`}}
+			look, looking := parSellerHeld(look)
+			defer looking.Release()
 			turn, held := parSellerHeld(parSellerTurn(answer, 200))
 			defer held.Release()
-			sellers.engy.Script(turn)
+			sellers.engy.Script(look, turn)
 			sellers.prompt(t, agent, "Where is the needle? "+sellers.canary("DUE-22 "+label+" prompt"))
+			// Nothing helps before the laptop was measured, which it is only
+			// while a run is under way.
+			read(func(*sidecar.HarnessHostSample) {})
+			looking.Release()
+			sellers.events.await(ctx, t, "the "+label+" look at the index", agent.Id(), 1, func(event *sidecar.HarnessEvent) bool {
+				var id string
+				return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("toolCallId", &id) && id == "due22-"+label
+			})
 			due22AwaitLowered(ctx, t, "the helper beside the "+label+" call", due22Later, 1)
 			during()
 			held.Release()
 			sellers.answered(ctx, t, agent, answer, parEngyModel)
-			sellers.checkCalls(t, "the "+label+" call", before, 1, 0)
+			sellers.checkCalls(t, "the "+label+" calls", before, 2, 0)
 			if threads := due22Lowered(t); len(threads) != 0 {
 				t.Fatalf("after the %s answer something still ran lowered: %+v", label, threads)
 			}
 		}
 
+		workspace := checkUserBotFileWorkspace(t, sellers.workspace, true)
+		if err := os.WriteFile(filepath.Join(workspace, "index.txt"), []byte("The needle is in the notes.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		// One file for each call: a helper goes on where the last one stopped,
 		// and does not read a file again.
-		for _, name := range []string{"notes-1.txt", "notes-2.txt"} {
-			path := filepath.Join(checkUserBotFileWorkspace(t, sellers.workspace, true), name)
+		for i := range 4 {
+			path := filepath.Join(workspace, fmt.Sprintf("notes-%d.txt", i))
 			if err := os.WriteFile(path, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
