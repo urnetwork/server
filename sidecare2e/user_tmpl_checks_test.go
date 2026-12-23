@@ -31,7 +31,7 @@ const tmplChecksNoProvider = "nothing implements sidecar.ProgramTemplateProvider
 
 // TMPL-8: what the agent is given, and its three attempts.
 func TestE2eUserTmpl8(t *testing.T) {
-	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; on the agent a run starts, with its situation note and the meter's line each turn; and on the open thread of a run that could not run, which an agents' enclave may not write into its sponsor's vault (sidecar.recordRoutesFor), report_problem's included. TestE2eUserTmpl8Attempts holds the instructions, the three attempts and the run and the install stopped by the missing uv")
+	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; and on the agent a run starts, with its situation note, the meter's line each turn and report_problem. TestE2eUserTmpl8Attempts holds the instructions, the three attempts, the run and the install stopped by the missing uv and the open thread that leaves")
 }
 
 const (
@@ -421,6 +421,10 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		world.reports.awaitStopped(ctx, t, reason)
 		if len(world.host.asked()) != 5 || len(world.host.kept()) != 1 {
 			t.Fatal("a run with no uv still asked for a fix or kept a result")
+		}
+		// the enclave may not write in her vault, so her own device files it from the run's result
+		if row := world.thread(ctx, t, "problem", reason); row.State != "open" || row.WaitsOn != "person" || !row.Blocks {
+			t.Fatalf("Dana's threads show the run that couldn't run as %+v", row)
 		}
 		// and an install's first run tells Dana why, changing nothing until uv is there and she installs it again
 		request, gate := world.approve(ctx, t, "ci-gate", repository)
