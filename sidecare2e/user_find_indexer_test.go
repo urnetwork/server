@@ -534,7 +534,8 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 			desktop.Sidecar().Identity().SidecarId: "acme's desktop", phone.app.Core().Identity().SidecarId: userFindSamDevice,
 		},
 		statements: []string{
-			"member_admit by acme's desktop", "sidecar_admit by acme's desktop", "repo_create by acme's desktop",
+			"member_admit by acme's desktop", "sidecar_admit by acme's desktop", "repo_create(directory) by acme's desktop",
+			"repo_create by acme's desktop",
 			"repo_grant by acme's desktop", "repo_grant by acme's desktop", "indexer_set by acme's desktop",
 		},
 	}
@@ -555,6 +556,10 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 
+	// Sam's note is in his vault by now, so the Owner's desktop may file the Team's directory and record
+	if err := team.awaitTeamRepos(ctx, desktop); err != nil {
+		t.Fatal(err)
+	}
 	repo, err := team.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
 	if err != nil {
 		t.Fatalf("make acme's repo: %v", err)

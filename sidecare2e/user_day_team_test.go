@@ -80,7 +80,7 @@ func TestE2eUserDay2(t *testing.T) {
 				t.Fatalf("grant %s the week's project: %v", member.Name, err)
 			}
 		}
-		teamRecordId := createUserDayTeamRepo(ctx, t, team, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+		teamRecordId := team.RecordId()
 		if _, err := team.Grant(ctx, ana, teamRecordId, team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 			t.Fatalf("give the Team's owner an ingester on its record: %v", err)
 		}

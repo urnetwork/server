@@ -67,9 +67,9 @@ func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*W
 	return world, team, gil
 }
 
-// What userTeam8CompanionWorld signs: the Team's directory, then Gil, his device and his Auditor role.
+// What userTeam8CompanionWorld signs: the Team's directory and team record, then Gil, his device and his Auditor role.
 func holdUserTeam8Gil(record *sidecartest.CaseRecord) {
-	for _, kind := range []string{"repo_create(directory)", "member_admit", "sidecar_admit", "member_admit"} {
+	for _, kind := range []string{"repo_create(directory)", "repo_create(team_record)", "member_admit", "sidecar_admit", "member_admit"} {
 		record.Holds(kind, "by ana's device")
 	}
 }

@@ -481,7 +481,7 @@ func TestE2eUserScope14(t *testing.T) {
 			t.Fatal(err)
 		}
 		ana := team.Owner.Devices()[0]
-		teamRecord, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+		teamRecord, err := team.RecordRepo(ana)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -881,7 +881,7 @@ func TestE2eUserScope14(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{deviceName(ana): "Ana's laptop", deviceName(devices[0]): "Cleo's laptop", deviceName(devices[1]): "Cleo's phone"},
 			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
-				"repo_create(directory) by Ana's laptop", "repo_create(team_record) by Ana's laptop", "repo_grant by Ana's laptop",
+				"repo_create(directory) by Ana's laptop", "repo_grant by Ana's laptop",
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "sidecar_admit by Cleo's laptop", "repo_create(vault) by Cleo's laptop",
 			},
 		})

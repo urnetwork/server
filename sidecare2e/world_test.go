@@ -492,6 +492,8 @@ type World struct {
 	reportOutcomes *worldReportOutcomes
 	// what evs tells of its transfers and its batches; nil where nothing records it
 	evsUsage *sidecart3.EvsUsageRecorder
+	// what each device asked of evs (world_evs_requests_test.go)
+	evsRequests *worldEvsRequests
 
 	blocks []*worldBlock
 
@@ -531,6 +533,7 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		lbTransport:    &http.Transport{DisableCompression: true},
 		reportOutcomes: newWorldReportOutcomes(),
 		evsUsage:       settings.EvsUsage,
+		evsRequests:    newWorldEvsRequests(),
 	}
 	t.Cleanup(self.Close)
 	if self.evsUsage == nil && settings.CaseClose != nil {

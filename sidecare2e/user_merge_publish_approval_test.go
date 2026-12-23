@@ -89,7 +89,7 @@ func (self merge8OlderLog) Pending(ctx context.Context) ([]*sidecar.RecordPendin
 // The Team keeps one record, which its members' requests to each other go through.
 func newMerge8Desk(ctx context.Context, t testing.TB, world *mergeTlsWorld, team *WorldTeam, dana *mergeTlsPublisher, cleo *WorldTeamMember, devices []*sidecart3.T3Device) *merge8Desk {
 	t.Helper()
-	recordId := createUserDayTeamRepo(ctx, t, team, dana.device, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+	recordId := team.RecordId()
 	for _, member := range []*WorldTeamMember{team.Owner, cleo} {
 		if _, err := team.Grant(ctx, dana.device, recordId, member.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 			t.Fatalf("let %s write the Team's record: %v", member.Name, err)
@@ -150,11 +150,11 @@ func (self *merge8Desk) expect() {
 		kind, signer string
 		count        int
 	}{
-		// Dana's second device, then the Team's directory
+		// Dana's second device, then the Team's directory and its record
 		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "repo_create(directory)", signer: self.admin.name, count: 1},
+		{kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
 		{kind: "member_admit", signer: self.admin.name, count: 1},
 		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1},
-		{kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
 		{kind: "repo_grant", signer: self.admin.name, count: 2}, {kind: "repo_create(vault)", signer: self.admin.name, count: 1},
 		{kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1}, {kind: "grant_activate", signer: "Cleo's laptop", count: 4},
 	} {

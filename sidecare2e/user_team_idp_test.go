@@ -428,7 +428,7 @@ type userTeam2AuditFile struct {
 // gets an explicit repo grant. Riley gains read through the Auditor role.
 func newUserTeam2AuditFile(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device) *userTeam2AuditFile {
 	t.Helper()
-	repo, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+	repo, err := team.RecordRepo(ana)
 	if err != nil {
 		t.Fatalf("create the Team audit repo: %v", err)
 	}
