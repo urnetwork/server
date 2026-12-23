@@ -101,6 +101,8 @@ func (self *userScope5Enclave) serve(ctx context.Context, t testing.TB, ports ..
 	if err != nil {
 		t.Fatal(err)
 	}
+	// what the image's daemon registers with its filer, without which the enclave's gate reserves no map
+	removeExpose := self.core.RegisterEffectLookup(sidecar.SidecarActionExpose, filer.Lookup)
 	backend := &userScope5Bridge{BridgeFiler: filer, core: self.core}
 	bridges, err := sidecar.NewDaemonBridges(ctx, &sidecar.DaemonBridgesArgs{
 		Backend: func(context.Context, sidecar.Id, *sidecar.Sidecar) (sidecar.DaemonBridgeBackend, error) {
@@ -126,6 +128,7 @@ func (self *userScope5Enclave) serve(ctx context.Context, t testing.TB, ports ..
 		self.room.system.giveRoot(nil)
 		daemon.RemoveSidecar(self.core.Identity().NetworkId)
 		bridges.Close()
+		removeExpose()
 		unbind()
 	}
 }
