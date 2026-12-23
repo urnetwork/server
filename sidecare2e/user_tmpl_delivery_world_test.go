@@ -307,7 +307,7 @@ func (self *tmplDeliveryWorld) connect(ctx context.Context, t testing.TB) {
 	room := self.room.Sidecar()
 	services := &userToolServices{t: t}
 	services.awaitConnection(ctx, room, "work", nil)
-	services.shareSealed(ctx, &userToolDesk{core: core}, room, result.Entry.RepoId)
+	services.shareSealed(ctx, &userToolDesk{userToolStation: &userToolStation{core: core}}, room, result.Entry.RepoId)
 	self.link.connection = result.Entry.RepoId
 }
 
