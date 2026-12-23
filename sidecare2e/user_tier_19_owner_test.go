@@ -87,6 +87,8 @@ func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVarian
 		t.Fatalf("ur compute spend says %q", spend)
 	}
 
+	// credits go on sale once something of his can spend them (Q-BAL-13)
+	computeledger.RegisterComputeSpendableService("tier-19-"+world.Network.NetworkId.String(), computeLedgerStripeBuyer{networkId: sidecar.Id(world.Network.NetworkId)})
 	opened := stripe.RequestCount(userTierCheckoutRoute)
 	bought := world.RunConsentedAct(ctx, t, world.Laptop, "/compute/checkout", map[string]string{"credits": "10"}, "", "compute", "buy", "10")
 	if !strings.Contains(bought, "checkout   https://") {
