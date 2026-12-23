@@ -1612,7 +1612,7 @@ func claimUserTeam6OptedOut(ctx context.Context, t testing.TB, ana *sidecart3.T3
 	claim, err := projection.Append(ctx, &sidecar.RecordAppendArgs{
 		Kind: sidecar.RecordKindClaim, RunId: &agent.runId, Targets: []string{"demo.txt"}, Text: team6Task,
 	})
-	if !errors.Is(err, sidecar.ErrDirectoryRunUnknown) || claim != nil {
+	if !errors.Is(err, sidecar.ErrDirectoryRunsClaimsOff) || claim != nil {
 		t.Fatalf("a claim after the opt-out: %+v, %v", claim, err)
 	}
 	if err := record.Flush(ctx); err != nil {
