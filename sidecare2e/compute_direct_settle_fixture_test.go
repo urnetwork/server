@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -151,7 +151,7 @@ func (self *directComputeWorld) attachSettledCaller(ctx context.Context, caller 
 	return &directSettledCaller{
 		directComputeCaller: &directComputeCaller{
 			device: caller.device, EnrolledDirectInferTest: infer, keeps: &events.directFixtureEvents,
-			policyDevice: caller.policyDevice, egress: caller.egress,
+			policyDevice: caller.policyDevice, egress: caller.egress, network: caller.network,
 		},
 		events: events, route: route, retry: retry,
 	}
@@ -182,28 +182,53 @@ func (self *directSettledCaller) networkId() sidecar.Id {
 	return self.device.Sidecar().Identity().NetworkId
 }
 
-// Budget lines by who a call is for. The broker reads only the default agent and device budgets itself; a member's cap
-// is a policy budget (C§16.4), which reaches the ledger through these lines.
+// A network's own budgets for one day, by who a call is for, none where zero.
 type directBudgetCaps struct {
-	agentNanoUsd  int64
-	deviceNanoUsd int64
-	memberNanoUsd int64
+	agentNanoUsd   int64
+	deviceNanoUsd  int64
+	memberNanoUsd  int64
+	networkNanoUsd int64
 }
 
-// The day's lines binding one call.
-func (self *directBudgetCaps) lines(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
-	lines := []*computemodel.ComputeBudgetLine{}
-	add := func(subjectId *sidecar.Id, budget string, capNanoUsd int64) {
-		if subjectId != nil {
-			lines = append(lines, &computemodel.ComputeBudgetLine{
-				SubjectId: *subjectId, Budget: budget, Period: computemodel.ComputeBudgetPeriodDay, CapNanoUsd: capNanoUsd,
+// The policy document an owner saves to set them, beside the rules a network of the direct world starts with.
+func (self *directBudgetCaps) policy(t testing.TB) string {
+	t.Helper()
+	budgets := []map[string]any{}
+	for _, budget := range []struct {
+		per     string
+		nanoUsd int64
+	}{{per: "agent", nanoUsd: self.agentNanoUsd}, {per: "subject", nanoUsd: self.deviceNanoUsd}, {per: "member", nanoUsd: self.memberNanoUsd}, {per: "network", nanoUsd: self.networkNanoUsd}} {
+		if budget.nanoUsd != 0 {
+			budgets = append(budgets, map[string]any{
+				"subjects": []string{"autogroup:member"}, "per": budget.per,
+				"day_usd": json.Number(fmt.Sprintf("%d.%09d", budget.nanoUsd/1_000_000_000, budget.nanoUsd%1_000_000_000)),
 			})
 		}
 	}
-	add(subjects.AgentId, computemodel.ComputeBudgetAgent, self.agentNanoUsd)
-	add(&subjects.SidecarId, computemodel.ComputeBudgetCeiling, self.deviceNanoUsd)
-	add(subjects.MemberId, "member", self.memberNanoUsd)
-	return lines
+	document, err := json.Marshal(map[string]any{
+		"evidenceDefault": []string{"device"},
+		"compute":         map[string]any{"providers": []string{"*"}, "budgets": budgets},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(document)
+}
+
+// The network's owner saves its budgets on their own device, and the broker reads the saved policy.
+func (self *directComputeWorld) saveBudgets(ctx context.Context, owner *directSettledCaller, caps *directBudgetCaps) {
+	self.t.Helper()
+	pin, err := self.SaveAclPolicy(ctx, owner.network, owner.device, caps.policy(self.t))
+	if err != nil {
+		self.t.Fatalf("save the network's budgets: %v", err)
+	}
+	for _, device := range owner.network.Clients {
+		if _, err := device.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			self.t.Fatal(err)
+		}
+	}
+	self.awaitApiProjection(ctx, owner.device)
+	self.awaitCaller(ctx, owner.device)
 }
 
 // What one subject was charged and still has reserved today, as the projection counts it.

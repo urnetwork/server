@@ -1,8 +1,9 @@
 # The tools the CI gate, mutation, properties and dead-code templates pin (user_tmpl_ci_world_test.go), under the
 # name each is called by. A tool reads the repository it runs in and its own settings file, writes its own report where
 # it writes it, and ends with the code it documents. What only the real tool could work out of the code, such as a test
-# that waits on a timer or a mutant no test sees, a comment on that line says. A worker that runs a suite more than once
-# says which run it is in UR_RUN, and sets UR_COLD for the one with no cache.
+# that waits on a timer, a mutant no test sees or a crash only fuzzing meets, a comment on that line says. A worker that runs a suite more than once
+# says which run it is in UR_RUN, and sets UR_COLD for the one with no cache. UR_TIMER says a machine's timers are on
+# time, so that a test which waits on one passes at once.
 import difflib, glob, importlib.util, json, os, random, re, subprocess, sys, tomllib, types
 from xml.sax.saxutils import quoteattr
 
@@ -120,16 +121,33 @@ def pytest_settings():
     return {}
 
 
+def pytest_marks():
+    # the one mark a suite here uses
+    def skip(reason=""):
+        def mark(test):
+            test.skipped = True
+            return test
+        return mark
+
+    module = types.ModuleType("pytest")
+    module.mark = types.SimpleNamespace(skip=skip)
+    sys.modules["pytest"] = module
+
+
 def pytest(args):
     sys.path.insert(0, os.getcwd())
     sys.dont_write_bytecode = True
     cases, shown = [], []
     hypothesis(shown)
+    pytest_marks()
     for name in sorted(name for pattern in pytest_settings().get("python_files", ["test_*.py"]) for name in glob.glob("tests/" + pattern)):
         spec = importlib.util.spec_from_file_location(os.path.basename(name)[:-3], name)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         for test in [key for key in vars(module) if key.startswith("test_")]:
+            if getattr(getattr(module, test), "skipped", False):
+                cases.append((test, ["skipped"]))
+                continue
             try:
                 getattr(module, test)()
                 cases.append((test, []))
@@ -144,8 +162,9 @@ def pytest(args):
     if not cases:
         print("no tests ran in 0.01s")
         return 5
-    failed = sum(1 for _, marks in cases if marks)
-    print("%d failed, %d passed" % (failed, len(cases) - failed))
+    failed = sum(1 for _, marks in cases if "failure" in marks)
+    skipped = sum(1 for _, marks in cases if "skipped" in marks)
+    print("%d failed, %d passed" % (failed, len(cases) - failed - skipped) + (", %d skipped" % skipped if skipped else ""))
     return 1 if failed else 0
 
 
@@ -173,10 +192,10 @@ def nextest():
     for name, lines in sources(".rs"):
         for number, line in enumerate(lines):
             test = re.match(r"\s*fn (\w+)\(\)", line)
-            if not test or "#[test]" not in lines[number - 1]:
+            if not test or "#[test]" not in lines[number - 1] or option("-E") and "test(=%s)" % test[1] not in option("-E"):
                 continue
             fails = re.search(r"// fails its first (\d+) tr", line)
-            fails = int(fails[1]) if fails else 0
+            fails = int(fails[1]) if fails and os.environ.get("UR_TIMER") != "on time" else 0
             for attempt in range(1, min(fails, retries) + 1):
                 print("   TRY %d FAIL [   0.010s] engine %s" % (attempt, test[1]))
             if fails > retries or fails_now(line):
@@ -290,8 +309,7 @@ def stryker():
 
 
 def go_test():
-    # a line a mutant changed says so, and fails the tests that see it unless it changed nothing; a crash that needs its
-    # moment comes in every third run
+    # a line a mutant changed says so, and fails the tests that see it unless it changed nothing
     code = {(name, number): line for name, lines in sources(".go") if not name.endswith("_test.go") for number, line in enumerate(lines, 1)}
     status = 0
     for name, lines in sources("_test.go"):
@@ -300,8 +318,7 @@ def go_test():
             test = re.match(r"func ((?:Test|Fuzz)\w+)\(", line)
             if test:
                 seen = [code.get((file, int(number)), "") for file, number in re.findall(r"// kills (\S+):(\d+)", line)]
-                crash = any("// crashes %s 1 in 3" % test[1] in other for other in code.values()) and int(os.environ.get("UR_RUN", "1")) % 3 == 1
-                fails = "// fails" in line and "// fails run" not in line or fails_now(line) or crash or any(other.endswith("// mutated") for other in seen)
+                fails = "// fails" in line and "// fails run" not in line or fails_now(line) or any(other.endswith("// mutated") for other in seen)
                 failed = failed or fails
                 print(json.dumps({"Action": "run", "Package": package, "Test": test[1]}))
                 print(json.dumps({"Action": "fail" if fails else "pass", "Package": package, "Test": test[1], "Elapsed": 0.01}))
@@ -310,18 +327,52 @@ def go_test():
     return status
 
 
-def go_fuzz():
-    # its coverage stops growing in the sixth minute; each time it finds the crash it keeps the input, and is started again
-    target, minutes = re.fullmatch(r"\^(\w+)\$", option("-fuzz")), re.fullmatch(r"(\d+)m", option("-fuzztime"))
-    if not target or not minutes:
+def count(name):
+    # how many times a tool was here before, in a tree that is one run's own
+    before = int(open(name).read()) if os.path.exists(name) else 0
+    write(name, str(before + 1))
+    return before
+
+
+def go_fuzz(package):
+    # A line "// crashes FuzzParser 1 in 3, 4 hits" is found that often, a minute apart, and then no more. Coverage grows
+    # until the sixth minute of them all. The time it takes passes on the clock its caller reads (clock).
+    target, seconds = re.fullmatch(r"\^(\w+)\$", option("-fuzz")), re.fullmatch(r"(\d+)s", option("-fuzztime"))
+    if not target or not seconds:
         sys.exit("go test -fuzz has no end without -fuzztime")
-    crash = [re.search(r"// crashes %s 1 in 3, (\d+) hits" % target[1], line) for _, lines in sources(".go") for line in lines]
-    for hit in range(sum(int(found[1]) for found in crash if found)):
-        print("    Failing input written to testdata/fuzz/%s/%016x" % (target[1], hit + 1))
-    for minute in range(int(minutes[1]) + 1):
-        grown = min(minute, 6)
+    crash = [re.search(r"// crashes %s \d in 3, (\d+) hits" % target[1], line) for _, lines in sources(".go") for line in lines]
+    hit, begun = count(".fuzz-runs"), int(open(".fuzz-minutes").read()) if os.path.exists(".fuzz-minutes") else 0
+    found = hit < sum(int(one[1]) for one in crash if one)
+    minutes = 1 if found else int(seconds[1]) // 60
+    for minute in range(minutes + 1):
+        grown = min(begun + minute, 6)
         print("fuzz: elapsed: %dm0s, execs: %d (1353/sec), new interesting: %d (total: %d)" % (minute, minute * 81180, grown, 41 + grown))
-    return 1 if any(crash) else 0
+    write(".fuzz-minutes", str(begun + minutes))
+    write(".clock", str(int(open(".clock").read()) + (60 if found else int(seconds[1]))))
+    if found:
+        name = "%s/testdata/fuzz/%s/%016x" % (package, target[1], hit + 1)
+        write(name, "go test fuzz v1\n[]byte(\"%d\")\n" % hit)
+        print("    Failing input written to testdata/fuzz/%s/%016x" % (target[1], hit + 1))
+    return int(found)
+
+
+def go_replay(package):
+    # the input again, three times: as many of them crash as the line says
+    target = re.fullmatch(r"\^(\w+)\$/\^([0-9a-f]+)\$", option("-run"))
+    if not target or not os.path.exists("%s/testdata/fuzz/%s/%s" % (package, target[1], target[2])):
+        sys.exit("no input to replay")
+    crash = [re.search(r"// crashes %s (\d) in 3" % target[1], line) for _, lines in sources(".go") for line in lines]
+    return int(count(".fuzz-replays") < sum(int(one[1]) for one in crash if one))
+
+
+def clock():
+    # "date" as a tool's own script reads it. A run's clock stands still but for the time its tools say they took.
+    if ARGS != ["+%s"]:
+        os.execv("/bin/date", ["date", *ARGS])
+    if not os.path.exists(".clock"):
+        write(".clock", "1797800400")
+    print(open(".clock").read())
+    return 0
 
 
 def go_fix():
@@ -342,10 +393,33 @@ def go():
     if ARGS[:2] == ["test", "-json"]:
         return go_test()
     if ARGS[:1] == ["test"] and option("-fuzz"):
-        return go_fuzz()
+        return go_fuzz(ARGS[-1])
+    if ARGS[:2] == ["test", "-count=1"] and option("-run"):
+        return go_replay(ARGS[-1])
+    if ARGS == ["mod", "tidy", "-diff"]:
+        return 0
     if ARGS[:2] == ["fix", "-diff"]:
         return go_fix()
     sys.exit("go %s: unknown command" % " ".join(ARGS))
+
+
+def staticcheck():
+    found = 0
+    for name, lines in sources(".go"):
+        for number, line in enumerate(lines, 1):
+            says = re.search(r"// staticcheck: (\w+) (.+)$", line)
+            if says:
+                found = 1
+                print(json.dumps({"code": says[1], "severity": "error", "location": {"file": name, "line": number, "column": 2}, "message": says[2]}))
+    return found
+
+
+def golangci_lint():
+    # unparam alone, which has nothing to say of the code here
+    if "--enable-only=unparam" not in ARGS:
+        sys.exit("golangci-lint: unknown linters")
+    print(json.dumps({"Issues": []}))
+    return 0
 
 
 def deadcode():
@@ -413,4 +487,5 @@ def gradle():
     return 0
 
 
-sys.exit({"uv": uv, "cargo": cargo, "gremlins": gremlins, "go": go, "deadcode": deadcode, "knip": knip, "vitest": vitest, "stryker": stryker, "gradle": gradle}[NAME]())
+sys.exit({"uv": uv, "cargo": cargo, "gremlins": gremlins, "go": go, "deadcode": deadcode, "knip": knip, "vitest": vitest, "stryker": stryker, "gradle": gradle,
+          "staticcheck": staticcheck, "golangci-lint": golangci_lint, "date": clock}[NAME]())

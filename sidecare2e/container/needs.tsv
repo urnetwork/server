@@ -24,7 +24,9 @@ TestE2eSitePageHarnessCarrier	module-test	sidecar/sidecartest/computetest	sideca
 TestE2eUserSite1	release-ur	store5
 TestE2eUserSite1	host-table	store5
 TestE2eSitePageBecomesADevice	host-table	store5
+TestE2eSitePageFiles	host-table	store5
 TestE2eUserSite3	host-table	store5
+TestE2eUserThr8Page	host-table	store5
 TestE2eUserSite3Desktop	host-table	store5
 TestE2eUserSite4	host-table	store5
 TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar
@@ -40,6 +42,7 @@ TestE2eUserWeb2LiveChange	host-table	store5
 TestE2eUserWeb2ChargesEnd	host-table	store5
 TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
+TestE2eUserStart3PreApprovedKeyAdmitsItsDevice	host-table	store5
 TestE2eUserStart5Thief	host-table	store5
 TestE2eUserStart6	release-ur	store5
 TestE2eUserStart6	host-table	store5
@@ -73,6 +76,7 @@ TestE2eUserStore2	host-table	store5
 TestE2eUserStore2Folder	host-table	store5
 TestE2eUserStore4Laptops	host-table	store5
 TestE2eUserStore4Erasure	host-table	store5
+TestE2eFileEraseAtATerminal	host-table	store5
 TestE2eUserSafe3	host-table	store5
 TestE2eUserMaildns18	host-table	store5
 TestE2eUserFl4	host-table	store5
@@ -296,3 +300,5 @@ TestE2eUserTeam5AppAndTerminal	host-table	store5
 TestE2eUserTeam8GilReadsEveryAct	host-table	store5
 TestE2eUserDec5Review	host-table	store5
 TestE2eUserPar11	host-table	store5
+TestE2eUserHome2PairedService	host-table	store5
+TestE2eUserHome2PairedAgent	host-table	store5

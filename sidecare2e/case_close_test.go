@@ -636,17 +636,8 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
-	// listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2)
-	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassHandler, WorldBlockSockets+" response body"); err != nil {
+	if err := expectCaseServiceKeys(capture); err != nil {
 		t.Fatal(err)
-	}
-	for _, each := range [][2]string{
-		{"socket_ticket_lease_key", "redis {sg_"}, {"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"},
-	} {
-		if err := capture.ExpectCredential(each[0], sidecartest.PrivacyClassRedis, each[1]); err != nil {
-			t.Fatal(err)
-		}
 	}
 	// the key a sign-in used, in the answer api keeps for a retry: readKeptAuthKeys holds it to one that admits nobody
 	if err := expectCaseAuthKeys(capture); err != nil {
@@ -1051,6 +1042,7 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			if recoveryKeySha256 != nil {
 				signerName = caseRecoverySigner
 			}
+			of := ""
 			kind := strings.ToLower(strings.TrimPrefix(bridge.SignedType(signed.GetType()).String(), "SIGNED_"))
 			switch bridge.SignedType(signed.GetType()) {
 			case bridge.SignedType_SIGNED_REPO_CREATE:
@@ -1060,6 +1052,13 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				}
 				if repoKind := create.GetKind(); repoKind != protocol.RepoKind_REPO_KIND_GENERAL {
 					kind += "(" + strings.ToLower(strings.TrimPrefix(repoKind.String(), "REPO_KIND_")) + ")"
+					if repoKind == protocol.RepoKind_REPO_KIND_VAULT {
+						// the vault of the signer's member, or of a signer the state no longer admits
+						of = signerId.String()
+						if signer := state.Sidecar(signerId); signer != nil {
+							of = signer.MemberId.String()
+						}
+					}
 				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
@@ -1076,6 +1075,7 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			entries = append(entries, &sidecartest.CaseRecordEntry{
 				Kind: kind,
 				Key:  "by " + signerName,
+				Of:   of,
 				Verify: func(ctx context.Context) error {
 					chain, held := client.ChainAt(entry.GetN())
 					digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
@@ -1113,7 +1113,20 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 	})
 	record.MayHold("repo_create(listeners)", "the first device that may write the network's config files its listeners repo "+
 		"ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), and a short case ends before")
+	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
+		"of ur on a computer reaches it, and a short case ends before")
 	return record
+}
+
+// Lets capture's scan pass each key a service keeps for itself, in the one Redis key its design gives it: a listener's
+// lease key, which its listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2).
+func expectCaseServiceKeys(capture *sidecartest.PrivacyCapture) error {
+	return errors.Join(
+		capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassHandler, WorldBlockSockets+" response body"),
+		capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"),
+		capture.ExpectCredential("K_mxc_day", sidecartest.PrivacyClassRedis, "redis {vhk}mx:"),
+		capture.ExpectCredential("tls_visitor_fleet_daily", sidecartest.PrivacyClassRedis, "redis {vhk}tls:"),
+	)
 }
 
 // The signer a record entry names where a member's recovery key signed it (§7.9's Recovery).
@@ -1574,8 +1587,8 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 			for _, lotNetworkId := range []server.Id{unbooked.NetworkId, server.NewId()} {
 				server.RaisePgResult(tx.Exec(ctx, `
 					INSERT INTO compute_lot (lot_id, network_id, kind, market, market_ref, amount_nano_usd, remaining_nano_usd, create_time)
-					VALUES ($1, $2, $3, $4, 'case-unbooked-' || $2::text, 500, 500, now())
-				`, server.NewId(), lotNetworkId, int16(computemodel.ComputeLotKindPurchase), int16(computemodel.ComputeMarketStripe)))
+					VALUES ($1, $2, $3, $4, $5, 500, 500, now())
+				`, server.NewId(), lotNetworkId, int16(computemodel.ComputeLotKindPurchase), int16(computemodel.ComputeMarketStripe), "case-unbooked-"+lotNetworkId.String()))
 			}
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_account WHERE network_id = $1`, unbooked.NetworkId))
 		})
