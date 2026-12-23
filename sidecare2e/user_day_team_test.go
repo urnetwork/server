@@ -484,8 +484,12 @@ func readUserDayTeamRun(ctx context.Context, t testing.TB, directory *sidecar.Di
 		t.Fatal(err)
 	}
 	item, err := directory.Get(announcementId, &signerId)
-	if err != nil || item == nil || item.SignerSidecarId != signerId || item.Announcement.GetVersion() != version || item.Display != display {
-		t.Fatalf("the reader could not verify the signed announcement at version %d as %s: %v", version, display, err)
+	if err != nil || item == nil {
+		t.Fatalf("the reader found no signed announcement, wanted version %d as %s: %v", version, display, err)
+	}
+	if item.SignerSidecarId != signerId || item.Announcement.GetVersion() != version || item.Display != display {
+		t.Fatalf("the reader verified the announcement of %s at version %d as %s, wanted %s's version %d as %s", item.SignerSidecarId,
+			item.Announcement.GetVersion(), item.Display, signerId, version, display)
 	}
 	return item
 }
