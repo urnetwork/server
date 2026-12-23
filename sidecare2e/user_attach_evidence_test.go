@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance"
 )
@@ -319,6 +320,13 @@ var attach1Codex = &userPar12Harness{binary: "codex", client: "codex-mcp-client"
 // A live run proves one way to reach one release of a harness. At another release Dana's phone shows a stable way that
 // was proven, or the end of the session's turn, and never a preview: that one is off until its own release has run.
 func TestE2eUserAttach1Delivery(t *testing.T) {
+	qualification := userParQualificationFor(t, "ATTACH-1", []string{"default"}, userPar12BeforeSessions)
+	// the line follows what the close finds, and is withheld by any of it
+	t.Cleanup(func() { qualification.report(t) })
+	closing := newCaseClose(t, "ATTACH-1", nil)
+	closing.leaveOut("the case reads the one session that starts its run, and the run's one answer", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the session's own plan pays for its task", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case follows the task on the asking phone to its end; ATTACH-9 reads such a task's signed entries", sidecartest.CaseCheckRecord)
 	claude := userPar12Claude
 	// each harness's hook path is the desk's to open, and claude's mod stays without its run
 	sidecar.OpenAttachedReleaseForTest(t, userPar12Commit,
@@ -326,7 +334,6 @@ func TestE2eUserAttach1Delivery(t *testing.T) {
 		sidecar.AttachedReleasePathForTest{Binary: attach1Codex.binary, Version: attach1Codex.version, Path: "app-server"},
 		sidecar.AttachedReleasePathForTest{Binary: attach1Codex.binary, Version: attach1Codex.version, Path: "queue"})
 	withUserPar12Harnesses(t, "dana-attach-1", &directComputeExtension{}, []*userPar12Harness{claude, attach1Codex}, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "ATTACH-1", []string{"default"}, userPar12BeforeSessions)
 		qualification.at(t, desk.world, userPar12BeforeSessions)
 		every := map[string][]string{"claude": {"channel", "mod", "hook"}, "codex": {"app-server", "queue", "hook"}}
 		for index, row := range []struct {
@@ -378,6 +385,8 @@ func TestE2eUserAttach1Delivery(t *testing.T) {
 				desk.phone.awaitQueued(ctx, t, session, run, 1, userPar12Waits)
 				session.work(ctx, t, run, task, answer)
 				card := desk.phone.await(ctx, t, session, run, "the answer on the phone", userPar12Over)
+				userAttach8Shows(t, desk, closing, "the finished task", answer)
+				closing.Plant(closing.currentCapture(), "a task's answer", answer)
 				if card.State != "finished" || card.Result != answer || !slices.Equal(session.started(), []string{run}) {
 					t.Errorf("the run reads %+v, and the session's record started %v", card, session.started())
 				}
@@ -387,7 +396,7 @@ func TestE2eUserAttach1Delivery(t *testing.T) {
 			}
 			desk.awaitAttach1Paths(ctx, t, what+", closed")
 		}
-		qualification.report(t)
+		closing.finish(ctx, t)
 	})
 }
 

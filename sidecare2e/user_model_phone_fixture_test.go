@@ -43,7 +43,10 @@ func runUserModelPhoneCase(t *testing.T, run func(context.Context, *directComput
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		base, space := newUserSdkWorld(t, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+		base, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.CaseClose = caseCloseRunning.Load()
+			configureComputeLedgerWorld(settings, "")
+		})
 		defer space.Close()
 		ledger := attachComputeLedgerWorld(t, base)
 		defer ledger.Close()

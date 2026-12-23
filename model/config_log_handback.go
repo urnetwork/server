@@ -337,7 +337,7 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 	if handback.request != nil && self.control == nil {
 		// A failed write can leave this process's sequencer checkpoint waiting for the same
 		// run. Read the stored prefix with a fresh verifier and finish on the original core.
-		verifyCore = sidecar.NewConfigSequencer(self.cluster, self.coreSettings(), nil)
+		verifyCore = core.Unread()
 	}
 	var run *sidecar.ConfigAdoptedRun
 	var state *sidecar.ConfigState
@@ -402,6 +402,9 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 	}
 	if run != nil {
 		if err := core.WriteRun(ctx, sidecar.Id(networkId), run); err != nil {
+			if errors.Is(err, sidecar.ErrConfigAdoptDisagrees) || errors.Is(err, sidecar.ErrConfigAdoptNoRun) {
+				return nil, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: handback.base, Err: err}
+			}
 			return nil, configLogCoreError(err)
 		}
 	}

@@ -24,15 +24,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Gives a case its whole bound, and has each device of a Community network take storage format 2: a block set is a
-// versionless file, which is of that format, and a store on a device of the owner's takes none until she turns it on.
-// change, nil for none, makes the case's own changes.
+// Gives a case its whole bound. change, nil for none, makes the case's own changes.
 func adjustBw5Home(caseId string, change func(settings *bwHomeSettings)) func(settings *bwHomeSettings) {
 	return func(settings *bwHomeSettings) {
 		settings.Timeout = caseBound(caseId)
-		if settings.Variant == userVariantStore {
-			settings.AdjustCore = func(name string, core *sidecar.SidecarSettings) { core.Storage.Format2 = true }
-		}
 		if change != nil {
 			change(settings)
 		}

@@ -216,6 +216,8 @@ func (self *userImportRoomWorld) disconnectHost(ctx context.Context, t testing.T
 type userImportWork struct {
 	topic, file, content string
 	message              []string
+	// The harness runs the work up to its commit as one command, where each command of its own costs a payment check.
+	oneCommand bool
 }
 
 func (self *userImportWork) branch() string { return userImportBranches + self.topic }
@@ -242,13 +244,18 @@ func (self *userImportRoom) commits(ctx context.Context, t testing.TB, repositor
 		commit = append(commit, "-m", quote(paragraph))
 	}
 	branch := work.branch()
-	for _, step := range []string{
+	steps := []string{
 		"test -d api || ur git clone " + repository.url + " api",
 		"cd api && ur git switch main",
 		"cd api && ur git switch -c " + branch,
 		"cd api && printf '%s' " + quote(work.content) + " >" + work.file + " && ur git add " + work.file,
 		"cd api && " + strings.Join(commit, " "),
-	} {
+	}
+	if work.oneCommand {
+		// each step in a shell of its own, so that each begins in the workspace
+		steps = []string{"(" + strings.Join(steps, ") && (") + ")"}
+	}
+	for _, step := range steps {
 		if reply, err := self.turn(ctx, &userFlHarnessCall{Op: "shell", Text: step}); err != nil || reply.ExitCode != 0 {
 			t.Fatalf("the import's harness runs %s: %+v, %v\n%s", step, reply, err, self.world.logged(self, "[harness]"))
 		}

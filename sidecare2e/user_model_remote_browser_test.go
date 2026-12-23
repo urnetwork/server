@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,17 +19,18 @@ import (
 const userModelLaterPrompt = "Dana comes back to ask when the fixture observatory reopens."
 
 // MODEL-3 in Dana's browser. The bot tab asks before its first remote call and
-// cannot accept for her. She reads the text on her phone, accepts it once, and
+// cannot accept for her. She reads the whole text there, accepts it once, and
 // the browser's turn goes on. She stops an answer there and a dropped one is
 // asked again, and each answer she got is charged once. She closes the chat, a
 // new version of the text comes out, and the saved run she continues asks for
-// it before its first call.
+// it before its first call. That one she accepts on her phone.
 //
-// The page Worker's host runs here on a native member device, spoken to in the
-// JSON the key origin's frame passes. The WebAssembly build and the tab's own
-// screen are outside this test.
+// The page Worker's hosts run here on a native member device, spoken to in the
+// JSON the key origin's frame passes. The WebAssembly build's own dialog is
+// TestE2eUserSafe2Page's, over a connected service's text.
 func TestE2eUserModel3Browser(t *testing.T) {
 	reportUserCase(t, "MODEL-3", "default")
+	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
 		phone := openUserModelPhone(ctx, t, world, space, "dana-remote-browser")
@@ -42,6 +44,10 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		record, err := running.Record()
 		if err == nil {
 			err = record.BindMemberReplica(browser.device.Follower().Client(), running.EvsClient())
+		}
+		if err == nil {
+			// as the page's record loop does first, so her chat's entries are signed as they are made
+			err = record.PrepareDirectWrites(ctx)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -57,6 +63,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		}
 
 		page := openUserModelPage(ctx, t, running)
+		page.shown = func(line string) { closing.Screens().Showed("browser", userModelChatView, line) }
 		defer page.host.Close()
 		opened := &sidecar.HarnessPageAgentView{}
 		page.ask(ctx, t, opened, sidecar.HarnessPageOpAgent, map[string]any{"name": "dana-web-chat", "model": directFixtureModel})
@@ -64,6 +71,9 @@ func TestE2eUserModel3Browser(t *testing.T) {
 			t.Fatalf("the bot tab's new chat: %+v", opened)
 		}
 		page.chat.agent = opened.Agent
+		runIds := []sidecar.Id{userModelRunId(t, running, opened.Agent)}
+		closing.plant(userModelAsked, userDirectPrompt, userModelLaterPrompt)
+		closing.plant(userModelTold, directFixtureAnswer)
 		prompt := func(text string) {
 			t.Helper()
 			page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": page.chat.agent, "text": text})
@@ -81,7 +91,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 			spent += userModelPhoneCharge
 		}
 
-		// The page gets the text's id and version. No answer of its own accepts it.
+		// The dialog names the text by id and version, and no answer to the dialog accepts it.
 		seen := make(chan string, 1)
 		first := directFixtureTurn()
 		first.OnAccept = func(peer string, body []byte) {
@@ -109,11 +119,27 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		requireUserDirectCalls(t, world, 0)
 		balance(0)
 
-		if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
-			t.Fatalf("accept the text on the phone: %v", err)
+		// The tab shows the whole text, the phone's word for word, and takes her acceptance of exactly that text.
+		texts := openUserModelPageTexts(t, running)
+		defer texts.Close()
+		shown := texts.read(ctx, t, asked.DisclosureId)
+		if shown.Version != view.Version || shown.Summary != view.Summary || !slices.Equal(shown.Exposed, view.Exposed) || !slices.Equal(shown.Private, view.Private) {
+			t.Fatalf("the bot tab shows %+v, and the phone %+v", shown.ComputeDisclosureView, view)
+		}
+		closing.Screens().Showed("browser", "the provider's text", strings.Join(append(append([]string{shown.Summary}, shown.Exposed...), shown.Private...), "\n"))
+		closing.saysFirstText("browser")
+		if reply := texts.accept(ctx, t, shown, strings.Repeat("0", len(shown.Confirmation))); reply.Ok || reply.Code != "changed" {
+			t.Fatalf("the tab accepted a text it did not show: %+v", reply)
+		}
+		requireUserDirectCalls(t, world, 0)
+		if reply := texts.accept(ctx, t, shown, shown.Confirmation); !reply.Ok {
+			t.Fatalf("accept the text at the bot tab: %s", reply.Code)
 		}
 		answered()
 		balance(0)
+		awaitPassiveVaultT3(t, ctx, "the phone to show the text accepted in the browser", func(context.Context) (bool, error) {
+			return phone.disclosure(t).Acknowledged == view.Version, nil
+		})
 		select {
 		case peer := <-seen:
 			if exit := browser.egress.localAddr.Load(); exit == nil || peer != *exit {
@@ -172,6 +198,7 @@ func TestE2eUserModel3Browser(t *testing.T) {
 			t.Fatalf("the bot tab's continued chat: %+v, from %+v", continued, opened)
 		}
 		page.chat.agent = continued.Agent
+		runIds = append(runIds, userModelRunId(t, running, continued.Agent))
 		carried := make(chan bool, 1)
 		later := directFixtureTurn()
 		later.OnAccept = func(_ string, body []byte) {
@@ -200,6 +227,10 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		settleJob(ctx)
 		settleJob(ctx)
 		balance(0)
+		logUserModelGaps(t, world.World, browser.device.Name)
+		requireUserModelRuns(ctx, t, running, runIds...)
+		closing.Screens().Says("browser", userModelChatView, directFixtureAnswer)
+		closing.finish(ctx, t)
 	})
 }
 
@@ -209,6 +240,8 @@ type userModelPage struct {
 	chat     *userModelPhoneChat
 	requests int
 	post     func(message []byte)
+	// takes each event the tab draws, nil for a case that keeps none
+	shown func(line string)
 }
 
 type userModelPageReply struct {
@@ -230,6 +263,9 @@ func openUserModelPage(ctx context.Context, t testing.TB, running *sidecar.Sidec
 			t.Errorf("the page Worker posted %q: %v", message, err)
 			return
 		}
+		if page.shown != nil {
+			page.shown(string(envelope.Event))
+		}
 		select {
 		case page.chat.events <- string(envelope.Event):
 		case <-ctx.Done():
@@ -244,6 +280,68 @@ func openUserModelPage(ctx context.Context, t testing.TB, running *sidecar.Sidec
 		t.Fatal(err)
 	}
 	return page
+}
+
+// The bot tab's reader of the providers' whole texts, through the page Worker's disclosures host.
+type userModelPageTexts struct {
+	*sidecar.DisclosurePageHost
+}
+
+func openUserModelPageTexts(t testing.TB, running *sidecar.Sidecar) *userModelPageTexts {
+	t.Helper()
+	args := running.DisclosurePageHostArgs()
+	args.Authorized = func() error {
+		if !running.Admitted() {
+			return sidecar.ErrEvsUnauthorized
+		}
+		return nil
+	}
+	host, err := sidecar.NewDisclosurePageHost(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &userModelPageTexts{DisclosurePageHost: host}
+}
+
+type userModelPageTextsReply struct {
+	Ok          bool                        `json:"ok"`
+	Code        string                      `json:"code"`
+	Disclosures *sidecar.DisclosurePageList `json:"disclosures"`
+}
+
+func (self *userModelPageTexts) ask(ctx context.Context, t testing.TB, args map[string]any) *userModelPageTextsReply {
+	t.Helper()
+	args["id"] = "page-text"
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, reply := self.HandleJson(ctx, encoded), &userModelPageTextsReply{}
+	if err := json.Unmarshal(answer, reply); err != nil {
+		t.Fatalf("the page Worker answered %s to %s: %v", answer, encoded, err)
+	}
+	return reply
+}
+
+// The text id as the tab shows it.
+func (self *userModelPageTexts) read(ctx context.Context, t testing.TB, id string) *sidecar.DisclosurePageListItem {
+	t.Helper()
+	reply := self.ask(ctx, t, map[string]any{"op": sidecar.DisclosurePageOpList})
+	if !reply.Ok || reply.Disclosures == nil {
+		t.Fatalf("the bot tab lists no texts: %+v", reply)
+	}
+	index := slices.IndexFunc(reply.Disclosures.Items, func(item *sidecar.DisclosurePageListItem) bool { return item.Id == id })
+	if index < 0 {
+		t.Fatalf("the bot tab does not show %s", id)
+	}
+	return reply.Disclosures.Items[index]
+}
+
+// Dana's acceptance of item, naming the text by confirmation.
+func (self *userModelPageTexts) accept(ctx context.Context, t testing.TB, item *sidecar.DisclosurePageListItem, confirmation string) *userModelPageTextsReply {
+	t.Helper()
+	return self.ask(ctx, t, map[string]any{"op": sidecar.DisclosurePageOpAck, "disclosure": item.Id, "locale": item.Locale,
+		"confirmation": confirmation, "confirmed": true})
 }
 
 // See HarnessPagePort.

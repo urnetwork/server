@@ -21,7 +21,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -552,7 +551,7 @@ func TestE2eUserDay3(t *testing.T) {
 			clock: newCaseWorldClock(t, closing), cores: map[string]*sidecar.SidecarSettings{}}
 		settings := defaultBwHomeSettings(userVariantStore, userDay3KeptSite, userDay3BurnedSite, userDay3ThirdSite)
 		settings.LocalPart = "sam"
-		prover := bw9Sends(settings, &atomic.Bool{})
+		prover := bw9Sends(settings)
 		prover.ready.Store(true)
 		sends := settings.AdjustCore
 		settings.AdjustCore = func(name string, core *sidecar.SidecarSettings) {

@@ -100,6 +100,7 @@ full stack - sidecare2e TestE2eSiteVaultHoldsWhatAFillNeeds TestSiteInheritedHea
 full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRecoveryWorldMovesTheHostedLogAlone TestUserVariantWorldKeepsContentWhereTheVariantSays tags=sidecar_testhooks
 
 user stack default sidecare2e TestE2eUserDay4
+user stack default sidecare2e TestE2eUserDay4EveryBlock
 user stack default sidecare2e TestE2eUserDay2
 user stack default sidecare2e TestE2eUserDay3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind2Archive
@@ -874,6 +875,7 @@ user stack default sidecare2e TestE2eUserDec8
 user stack default sidecare2e TestE2eUserDec9
 user stack default sidecare2e TestE2eUserDec10
 user stack default sidecare2e TestE2eUserDec10Island
+user stack default sidecare2e TestE2eUserDec10Browser tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 user stack default sidecare2e TestE2eUserTee6CloudRegions
@@ -1279,8 +1281,8 @@ user stack default sidecare2e TestE2eUserScope9
 user stack default sidecare2e TestE2eUserScope10
 user stack default sidecare2e TestE2eUserScope10Share
 user stack default sidecare2e TestE2eUserScope10Island tags=sidecar_native_s5
-# How strong a harness each model runs in, and what each strength does. HSTR-2's Strings case needs
-# UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it, as TEE-14 does.
+# How strong a harness each model runs in, and what each strength does. HSTR-2's texts are read where they are kept, by
+# sidecar/check's TestHarnessStrengthHasNoFormerName and the localizations' gen/harness-strength.test.mjs.
 user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
 user stack node sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
@@ -1299,6 +1301,7 @@ user stack default sidecare2e TestE2eUserScrub17Coverage
 user stack default sidecare2e TestE2eUserScrub18
 user stack default sidecare2e TestE2eUserScrub18Enclave
 user stack hosted sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw13Members tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw14 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw15 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw16 tags=sidecar_native_s5
