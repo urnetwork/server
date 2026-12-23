@@ -62,7 +62,10 @@ func TestE2eUserThr9(t *testing.T) {
 		review.leave(ctx, t)
 		desk.closing.shows(userToolLaptop, "the ledger's window", review.console.sentWhole(), thr9Draft)
 		// the agent that asked and the one the window was on
-		desk.closes(ctx, t, 2, map[string]string{"a question": thr9Pond, "a waiting question": "the copper beech", "a draft": thr9Draft})
+		desk.closesSigned(ctx, t, map[string]string{"a question": thr9Pond, "a waiting question": "the copper beech", "a draft": thr9Draft}, func() {
+			desk.closing.registered(userToolLaptop, userToolLaptop)
+			desk.keepsBundles()
+		})
 	})
 }
 

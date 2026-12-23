@@ -77,7 +77,10 @@ func TestE2eUserThr8(t *testing.T) {
 		places.dropAll(ctx, t)
 		places.leave(ctx, t)
 		// the agent at work and the line view's
-		desk.closes(ctx, t, 2, map[string]string{"a question": "the plum bunting", "a branch": thr8Lamp, "a pull request's title": "Paint the garden gate"})
+		desk.closesSigned(ctx, t, map[string]string{"a question": "the plum bunting", "a branch": thr8Lamp, "a pull request's title": "Paint the garden gate"}, func() {
+			desk.closing.registered(userToolLaptop, userToolLaptop)
+			desk.keepsBundles()
+		})
 	})
 }
 
