@@ -347,7 +347,8 @@ func TestE2eUserModel10(t *testing.T) {
 	})
 }
 
-// Adds the third model, gives all three a window a Harness prompt fits, and signs the changes into the next policy.
+// Adds the third model, gives all three a window a Harness prompt fits, and signs the changes into the next policy. The
+// models of a seller beside engy are signed as nobody measured them.
 func (self *directComputeWorld) publishUserModel10(t testing.TB, ctx context.Context, changes map[string]func(model *sidecar.ComputePolicyDirectModel)) {
 	t.Helper()
 	self.provider.AddModel(&computetest.FakeInferenceModel{ModelId: userModel10Near, ContextWindow: userModel10Window, MaxOutput: userModel10MaxOut,
@@ -355,29 +356,41 @@ func (self *directComputeWorld) publishUserModel10(t testing.TB, ctx context.Con
 	policy := *self.policy.Policy
 	policy.Version++
 	direct := self.provider.PolicyDirect()
-	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{direct}
-	models := []*protocol.InferCatalogModel{}
-	targets := []*protocol.InferCatalogTarget{}
-	for _, target := range direct.Targets {
-		targets = append(targets, &protocol.InferCatalogTarget{Method: target.Method, Path: target.Path})
-	}
 	for _, model := range direct.Models {
 		change, known := changes[model.Model]
 		if !known {
 			t.Fatalf("the bench says nothing of %s", model.Model)
 		}
 		change(model)
-		price := int64(1_000_000_000)
-		if model.Model == directFixtureOther {
-			price *= 2
+	}
+	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{direct}
+	exposures := []*computeservice.ComputeDirectExposure{{Provider: computeservice.ComputeProviderIdEngy, ModelId: directFixtureOther,
+		WorstCaseNanoUsd: 2 * (userModel10Window + userModel10MaxOut) * 1000}}
+	for _, seller := range self.sellers {
+		line := seller.policyDirect()
+		policy.Direct.Providers = append(policy.Direct.Providers, line)
+		exposures = append(exposures, &computeservice.ComputeDirectExposure{Provider: seller.id, ModelId: line.Models[0].ProviderModelId,
+			WorstCaseNanoUsd: (userModel10Window + userModel10MaxOut) * 1000})
+	}
+	models := []*protocol.InferCatalogModel{}
+	for _, line := range policy.Direct.Providers {
+		targets := []*protocol.InferCatalogTarget{}
+		for _, target := range line.Targets {
+			targets = append(targets, &protocol.InferCatalogTarget{Method: target.Method, Path: target.Path})
 		}
-		models = append(models, &protocol.InferCatalogModel{
-			Provider: direct.Slug, Model: model.Model, ProviderModelId: model.ProviderModelId,
-			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT, Label: string(sidecar.ComputeLabelNone),
-			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: userModel10Window, MaxOutput: userModel10MaxOut,
-			InputNanoUsdPerMillion: price, OutputNanoUsdPerMillion: price, Tools: true, Modalities: []string{"text"},
-			Host: direct.ApiHost, ReceiverHotkey: direct.ReceiverHotkey, Targets: targets,
-		})
+		for _, model := range line.Models {
+			price := int64(1_000_000_000)
+			if model.Model == directFixtureOther {
+				price *= 2
+			}
+			models = append(models, &protocol.InferCatalogModel{
+				Provider: line.Slug, Model: model.Model, ProviderModelId: model.ProviderModelId,
+				Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT, Label: string(sidecar.ComputeLabelNone),
+				Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: userModel10Window, MaxOutput: userModel10MaxOut,
+				InputNanoUsdPerMillion: price, OutputNanoUsdPerMillion: price, Tools: true, Modalities: []string{"text"},
+				Host: line.ApiHost, ReceiverHotkey: line.ReceiverHotkey, Targets: targets,
+			})
+		}
 	}
 	signed, err := self.fakePolicy.Sign(&policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
@@ -392,9 +405,8 @@ func (self *directComputeWorld) publishUserModel10(t testing.TB, ctx context.Con
 	now := self.clock.Now()
 	if err := computeservice.NewComputeCatalogStore(db, self.settings.Broker).Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 2, PublishedTime: now, ExposureTime: now,
-		Answer: &protocol.InferCatalogAnswer{Version: 2, PublishedMs: now.UnixMilli(), Models: models},
-		Exposures: []*computeservice.ComputeDirectExposure{{Provider: computeservice.ComputeProviderIdEngy, ModelId: directFixtureOther,
-			WorstCaseNanoUsd: 2 * (userModel10Window + userModel10MaxOut) * 1000}},
+		Answer:    &protocol.InferCatalogAnswer{Version: 2, PublishedMs: now.UnixMilli(), Models: models},
+		Exposures: exposures,
 	}); err != nil {
 		t.Fatal(fmt.Errorf("publish the models' windows: %w", err))
 	}
