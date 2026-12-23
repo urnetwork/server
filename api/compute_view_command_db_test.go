@@ -23,12 +23,14 @@ import (
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
-// On Community the owner's admin token reads the spend, the charges and a statement, each one command, and its replay
-// gets the first answer again, spending no second use. The token is refused, spending nothing, for a command that names
-// another network, a person who does not own the network, a token short of the all scope, and a network on a plan, whose
-// devices read the views themselves; and for a body its consent would not have shown.
+// On Community, and on a Pro network whose log is on its own devices, the owner's admin token reads the spend, the charges
+// and a statement, each one command, and its replay gets the first answer again, spending no second use. The token is
+// refused, spending nothing, for a command that names another network, a person who does not own the network, a token
+// short of the all scope, and a network on a compute plan, whose devices read the views themselves; and for a body its
+// consent would not have shown.
 func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -52,14 +54,24 @@ func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 		defer operator.SetGlobalEnv(previousEnv)
 		networkId, ownerId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "compute-view-"+networkId.String(), ownerId)
+		defer model.Testing_SetNetworkStoragePlanRules(true)()
 		paidId, paidOwnerId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, paidId, "compute-view-"+paidId.String(), paidOwnerId)
+		localId, localOwnerId := server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, localId, "compute-view-"+localId.String(), localOwnerId)
 		now := server.NowUtc()
 		server.Tx(ctx, func(tx server.PgTx) {
-			model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
-				NetworkId: paidId, Pro: true, StartTime: now.Add(-time.Hour), EndTime: now.Add(time.Hour),
-				StartBalanceByteCount: 1024, BalanceByteCount: 1024,
-			})
+			for _, proId := range []server.Id{paidId, localId} {
+				model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
+					NetworkId: proId, Pro: true, StartTime: now.Add(-time.Hour), EndTime: now.Add(time.Hour),
+					StartBalanceByteCount: 1024, BalanceByteCount: 1024,
+				})
+			}
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, 'view-plan', $4, $5, $6, $4)
+			`, paidId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), now,
+				now.Add(30*24*time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
 		})
 
 		dpopKey, err := sidecar.NewAdminDpopKey(rand.Reader, time.Now)
@@ -110,7 +122,12 @@ func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 			}
 			return []*sidecar.AdminCommand{spend, charges, statement}
 		}
-		for i, command := range commandsOf(networkId) {
+		reads := commandsOf(networkId)
+		for i, command := range append(reads, commandsOf(localId)...) {
+			networkId, ownerId := networkId, ownerId
+			if len(reads) <= i {
+				networkId, ownerId = localId, localOwnerId
+			}
 			if !session.AdminCommandRouteRegistered(command.Method, command.Path) || session.CheckAdminCommandBody(command.Method, command.Path, command.Body) != nil {
 				t.Errorf("no consent shows %s of %s", command.Path, command.Body)
 			}
@@ -137,7 +154,7 @@ func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 			{name: "another network's command", commandOf: paidId, networkId: networkId, memberId: ownerId, scope: oauth.UrcliScopeAll},
 			{name: "a person who owns another network", commandOf: networkId, networkId: networkId, memberId: paidOwnerId, scope: oauth.UrcliScopeAll},
 			{name: "the auth_keys scope", commandOf: networkId, networkId: networkId, memberId: ownerId, scope: oauth.UrcliScopeAuthKeys},
-			{name: "a network on a plan", commandOf: paidId, networkId: paidId, memberId: paidOwnerId, scope: oauth.UrcliScopeAll},
+			{name: "a network on a compute plan", commandOf: paidId, networkId: paidId, memberId: paidOwnerId, scope: oauth.UrcliScopeAll},
 		} {
 			for _, command := range commandsOf(refused.commandOf) {
 				if answer := serve(command, mint(command, refused.networkId, refused.memberId, refused.scope)); answer.Code != http.StatusForbidden ||

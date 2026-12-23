@@ -198,7 +198,8 @@ func checkScrubDestinations(t testing.TB, when string, destinations, want []scru
 // among the places the token went and never offered.
 func TestE2eUserScrub8(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-8", "default", 4)
-	withScrubDesk(t, "SCRUB-8", "dana-stores", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	// what Dana is asked about is sealed as written until she answers, as the owner chose (CO-75)
+	runScrubDesk(t, &scrubDesk{asWritten: true}, &safeDeskArgs{Case: "SCRUB-8", Privacy: scrubCloseWatched, Name: "dana-stores"}, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		gitPath, err := exec.LookPath("git")
 		if err != nil {
 			t.Fatal(err)
@@ -224,7 +225,7 @@ func TestE2eUserScrub8(t *testing.T) {
 		codex.harness.Exit()
 
 		run.pass(t, desk.world, 0)
-		// 1. both transcripts are in the record with the marker, and Dana is asked once
+		// 1. both transcripts are in the record with the token as written, and Dana is asked once
 		list := scrubList(t, desk.desktop)
 		if len(list.Entries) != 1 || len(list.Asks) != 1 || !list.Asks[0].Open() || list.Asks[0].RunId == nil || *list.Asks[0].RunId != claude.runId {
 			t.Fatalf("Dana is asked %d questions about %d values, not one about the token", len(list.Asks), len(list.Entries))
@@ -246,10 +247,11 @@ func TestE2eUserScrub8(t *testing.T) {
 		if shown.Stores.Len() != 0 {
 			t.Errorf("the card names %d of the harnesses' files before Dana decided", shown.Stores.Len())
 		}
-		desk.checkTranscripts(ctx, t, audit, marker, claude, codex)
+		desk.shareList(t)
+		desk.checkTranscripts(ctx, t, nil, scrubPrintedToken, claude, codex)
 
 		run.pass(t, desk.world, 1)
-		// 2. Dana redacts it: the card names the five files with "Redact there too", and none has changed
+		// 2. Dana redacts it: the record's copies are rewritten, and the card names the five files with "Redact there too", and none has changed
 		if err := card.view.Decide(shown.Version, 0, false, false); err != nil {
 			t.Fatalf("redact the token from its card: %v", err)
 		}
@@ -262,6 +264,9 @@ func TestE2eUserScrub8(t *testing.T) {
 		}
 		claude.checkStores(t, "after Dana's redaction", "")
 		codex.checkStores(t, "after Dana's redaction", "")
+
+		desk.awaitRewritten(ctx, t, entry.Id)
+		desk.checkTranscripts(ctx, t, audit, marker, claude, codex)
 
 		run.pass(t, desk.world, 2)
 		// 3. she says yes for Claude Code's three. Codex's two stay, are named, and are asked about again in the terminal,
@@ -425,9 +430,9 @@ func (self *scrubDesk) redactions(ctx context.Context, t testing.TB) string {
 	return string(listed)
 }
 
-// Holds that the record keeps each session's transcript, in one entry for each time it is named, with the marker where
-// its harness's file has the token.
-func (self *scrubDesk) checkTranscripts(ctx context.Context, t testing.TB, audit *scrubAudit, marker string, sessions ...*scrubSession) {
+// Holds that the record keeps each session's transcript, in one entry for each time it is named, with text where its
+// harness's file has the token. An audit then looks for the token itself in all the sessions' entries.
+func (self *scrubDesk) checkTranscripts(ctx context.Context, t testing.TB, audit *scrubAudit, text string, sessions ...*scrubSession) {
 	t.Helper()
 	entries := self.records(ctx, t)
 	want := map[*scrubSession]int{}
@@ -440,13 +445,16 @@ func (self *scrubDesk) checkTranscripts(ctx context.Context, t testing.TB, audit
 			if !bytes.Equal(entry.Header.Header.GetRunId(), session.runId.Bytes()) {
 				continue
 			}
-			audit.add("an attached session's record", entry.Body)
-			if entry.Kind() == sidecar.RecordKindTranscript && bytes.Contains(entry.Body, []byte(marker)) {
+			body := scrubEntryBody(entry)
+			if audit != nil {
+				audit.add("an attached session's record", body)
+			}
+			if entry.Kind() == sidecar.RecordKindTranscript && bytes.Contains(body, []byte(text)) {
 				held++
 			}
 		}
 		if held != count {
-			t.Errorf("the record keeps %d transcripts of the session %s with the marker, not %d", held, session.id, count)
+			t.Errorf("the record keeps %d transcripts of the session %s with %q, not %d", held, session.id, text, count)
 		}
 	}
 }

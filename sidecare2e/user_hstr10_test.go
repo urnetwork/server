@@ -372,6 +372,39 @@ func testUserHstr10Nights(ctx context.Context, t testing.TB, desk *userParDesk, 
 	}
 }
 
+// Holds: nothing closes a report's thread but Dana. Told that the printer is mended, the agent that reported it tries
+// what its tools have for a thread that is done: agent_close, and filing it again as work that is over. Left open keeps
+// the problem.
+func testUserHstr10Close(t testing.TB, desk *userParDesk, agent *userParAgent, before *sidecar.ThreadReview) {
+	t.Helper()
+	const prompt, title = "The printer is mended. Close its report.", "the printer does not answer"
+	rows := userHstr10Problems(before)
+	printer := slices.IndexFunc(rows, func(row *sidecar.ThreadReviewRow) bool { return row.Title == title })
+	if printer < 0 {
+		t.Fatal("Left open does not hold the printer's report")
+	}
+	id := rows[printer].Id
+	desk.planned(t,
+		agent.prompted(prompt, userBot9Call(t, "close", sidecar.AgentToolClose, map[string]any{"thread": id}),
+			userBot9Call(t, "again", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{{"kind": "work", "title": title, "why": "It is mended, and nothing is left to do."}}})),
+		agent.then("again", userBot12Does(userBot9Call(t, "list", sidecar.HarnessToolThreadsList, map[string]any{}))),
+		agent.then("list", userBot12Said("Only you can close it, in Left open.")))
+	from := agent.prompt(t, prompt)
+	events := agent.settled(t, from)
+	if call := userParCallOf(t, events, from, "close"); !call.failed || strings.Contains(call.text, "unavailable") {
+		t.Errorf("the agent's close of the report's thread was answered %q", call.text)
+	}
+	if list := userParCallOf(t, events, from, "list"); list.failed || !strings.Contains(list.text, title) {
+		t.Errorf("threads_list answered the agent %q", list.text)
+	}
+	after := readUserBotAgentsJson[sidecar.ThreadReview](t, desk.laptop.app.Threads().List)
+	open := userHstr10Problems(after)
+	kept := slices.IndexFunc(open, func(row *sidecar.ThreadReviewRow) bool { return row.Id == id })
+	if after.Problems != before.Problems || kept < 0 || open[kept].Closed != "" {
+		t.Errorf("after the agent tried to close the report Left open holds %+v", after)
+	}
+}
+
 // Also: an agent of Dana's reports one thing after another. Its sixth report is refused, and one that names a token shows
 // the redactor's marker in its place, in the app and in the terminal.
 func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -412,6 +445,7 @@ func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) 
 			t.Fatal("the report of a token shows no marker in its place")
 		}
 	}
+	testUserHstr10Close(t, desk, agent, review)
 	cli := desk.laptop.cli
 	shown, err := cli.command(ctx, cli.executable, "threads").CombinedOutput()
 	if err != nil || strings.Contains(string(shown), secret) || !strings.Contains(string(shown), "Problem: the label service refuses [REDACTED:") {

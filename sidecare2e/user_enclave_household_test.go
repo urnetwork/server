@@ -63,6 +63,8 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		week := map[string]any{"calendar": userTool3Label, "start": calendar.days.text(0, 0, 0), "end": calendar.days.text(3, 0, 0)}
 		client := world.registerAgents(ctx, t)
+		// her desk reaches an enclave by its own key, which she registered
+		par15RegisterSsh(t, ctx, desk.core)
 
 		// Her desk admits the enclave, which then reads what her devices read, and may decide nothing for her.
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
@@ -78,6 +80,8 @@ func TestE2eUserEnc3(t *testing.T) {
 		link := calendar.awaitLink(ctx, guest, userTool3Label)
 		world.shareLink(ctx, t, guest, link.RepoId)
 		world.measure(ctx, t, room)
+		// the desk sends its run there over the overlay, as the phone manages the agents
+		world.reach(ctx, t, room, desk.core)
 		phone := world.manage(ctx, t, room, name)
 		think := func(turns ...*computetest.ScriptedTurn) {
 			t.Helper()
@@ -226,6 +230,10 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatalf("continue the run in the enclave: %v\n%s", moved.err, moved.output)
 		}
 		there := runs[1]
+		// the phone opens the enclave again, and so shows the run another device started there
+		if err := phone.view.Manage(phone.harness); err != nil {
+			t.Fatalf("open the enclave again on the phone: %v", err)
+		}
 		phone.read[there] = 0
 		phone.follow(ctx, t)
 		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."))

@@ -186,8 +186,9 @@ func TestE2eUserImp8(t *testing.T) {
 	settings.ConfigureWorld = closing.join
 	// her network allows automatic approvals; she turns them on herself, last
 	settings.Auto = true
-	// the import's driven harness runs as the container's own user, which is not its root
-	settings.Private = true
+	// the import's driven harness runs as the container's own user, which is not its root, in an enclave that booted
+	// measured: the product starts none in another
+	settings.Measured, settings.Private, settings.Timeout = newUserTeeEnclaves(t), true, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		const declined, broadcast, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "The rate limits are in the notes, marigold."
@@ -196,6 +197,8 @@ func TestE2eUserImp8(t *testing.T) {
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
 		room := world.getWithFault(ctx, t, qualification, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		settings.Measured.measure(ctx, t, world, room)
+		world.moveAtBroker(ctx, t, room)
 		// her second agent works in an agents' enclave of her own, whose provider's notice she read at the import
 		checker, build := world.openAgents(ctx, t, laptop, "build1")
 		world.takeCards(t, userImportAction, userImportAction)
@@ -337,10 +340,15 @@ func TestE2eUserImp8(t *testing.T) {
 
 		// the question reaches the import's own agent too, driven headless as its enclave's Harness does: it starts a turn by
 		// itself, between the markers of untrusted data, and what the import answers in its conversation asks nobody
+		world.applyEgress(ctx, t, room)
 		driven := room.drive(ctx, t, computetest.FakePackStack)
+		if name := driven.Agent().Name; string(name) != computetest.FakePackStack {
+			t.Fatalf("the import's own agent is named %q, and the planner asks %q", name, computetest.FakePackStack)
+		}
 		runId := driven.Agent().Run
 		world.awaitImportAgent(ctx, t, laptop, room, computetest.FakePackStack)
-		world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
+		delivered := world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
+		room.noticesChange(t, delivered.Repo)
 		world.requireHistory(ctx, t, runId, userImportDrivenReply)
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Errorf("the import's answer in its own conversation left %d cards", len(pending))
@@ -352,12 +360,19 @@ func TestE2eUserImp8(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("the import's harness did not end")
 		}
-		if kept := room.drivenKept(t); len(kept.Messages) != 1 || kept.Messages[0] == userImportDrivenAsked || !strings.Contains(kept.Messages[0], userImportDrivenAsked) ||
-			!strings.HasPrefix(kept.Messages[0], sidecar.HarnessUntrustedBegin) {
-			t.Errorf("the import's harness was sent %q", kept.Messages)
+		kept := room.drivenKept(t)
+		if len(kept.Messages) != 1 || strings.Count(kept.Messages[0], userImportDrivenAsked) != 1 {
+			t.Fatalf("the import's harness was sent %q", kept.Messages)
+		}
+		before, after, _ := strings.Cut(kept.Messages[0], userImportDrivenAsked)
+		if !strings.Contains(before, sidecar.HarnessUntrustedBegin) || strings.Contains(before, sidecar.HarnessUntrustedEnd) ||
+			!strings.Contains(after, sidecar.HarnessUntrustedEnd) {
+			t.Errorf("the planner's question reached the import's harness outside the markers of untrusted data: %q", kept.Messages[0])
 		}
 		closing.Plant(closing.currentCapture(), "a question to the import", userImportDrivenAsked)
 		closing.Plant(closing.currentCapture(), "the import's answer", userImportDrivenReply)
+		closing.Screens().Showed("phone", "the import's history", world.historyText(ctx, t, runId))
+		closing.Screens().Says("phone", "the import's history", userImportDrivenAsked, userImportDrivenReply)
 		world.finishClose(ctx, t, closing, room, build)
 		qualification.hold()
 	})
@@ -380,6 +395,22 @@ func (self *userImportRoomWorld) awaitImportAgent(ctx context.Context, t testing
 		}
 		return false, nil
 	})
+}
+
+// Tells the room's device that a repo it follows changed, as its push feed does after a gap: this world runs no push
+// service, so no device of it hears of a change by itself, and none begins the reads of what it follows, which a daemon
+// does once it is attached to its network (EvsComponent.Attach). What the device reads then, and does, is its own.
+func (self *userImportRoom) noticesChange(t testing.TB, repo string) {
+	t.Helper()
+	repoId, err := sidecar.ParseId(repo)
+	if err != nil {
+		t.Fatalf("the repo %q a message went to: %v", repo, err)
+	}
+	client := self.room.guest.Sidecar().EvsClient()
+	if err := client.StartSubscriptions(); err != nil {
+		t.Fatalf("the room's device begins to read what it follows: %v", err)
+	}
+	client.ReceiveResync(repoId, 0)
 }
 
 // How many agents Dana's agents repo has, as her desk reads it.

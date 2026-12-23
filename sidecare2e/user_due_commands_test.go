@@ -29,9 +29,11 @@ import (
 // it and runs until the test lets it end, and what brings the workspace there.
 const (
 	dueCommandJob = "#!/bin/sh\ncd \"$(dirname \"$0\")/../work\" || exit 9\n[ -e tree ] || { echo \"no workspace\" >&2; exit 4; }\n" +
-		": > \"started-$1\"\nwhile [ ! -e \"go-$1\" ]; do sleep 0.1; done\necho \"job $1 passed\"\n"
+		"echo ran >> \"started-$1\"\nwhile [ ! -e \"go-$1\" ]; do sleep 0.1; done\necho \"job $1 passed\"\n"
 	dueCommandSetup = "#!/bin/sh\ncd \"$(dirname \"$0\")/../work\" || exit 9\necho ran >> setups\n: > tree\n"
 	dueCommandBring = "bringtree 0123abcd"
+	// the shared close's name for a job that ran
+	dueCommandEffect = "job run"
 )
 
 // One of Dana's enclaves, its scripted machine and the relay to it.
@@ -83,6 +85,30 @@ func (self *dueCommandRoom) finish(t testing.TB, job string) {
 	}
 }
 
+// Each start of a job there, a job that started twice named twice.
+func (self *dueCommandRoom) starts() ([]string, error) {
+	paths, err := filepath.Glob(self.room.path("work/started-*"))
+	if err != nil {
+		return nil, err
+	}
+	starts := []string{}
+	for _, path := range paths {
+		log, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		for range strings.Count(string(log), "ran\n") {
+			starts = append(starts, dueCommandStart(strings.TrimPrefix(filepath.Base(path), "started-"), self))
+		}
+	}
+	return starts, nil
+}
+
+// A job's start as the shared close names it.
+func dueCommandStart(job string, place *dueCommandRoom) string {
+	return job + " on " + place.name
+}
+
 // How often the workspace was brought there.
 func (self *dueCommandRoom) setups(t testing.TB) int {
 	t.Helper()
@@ -100,6 +126,10 @@ type dueCommandWorld struct {
 	t            testing.TB
 	rooms        []*dueCommandRoom
 	localityWait time.Duration
+	closing      *caseClose
+	// what Dana calls her suite, which no server may read
+	suite string
+	jobs  []*dueCommandAgent
 }
 
 // One agent of the laptop's with one job, and what its Harness told.
@@ -112,14 +142,17 @@ type dueCommandAgent struct {
 	waits     []*sidecar.HarnessWaitRecord
 	result    *sidecar.SshExecResult
 	failure   string
-	// What the agent answered so far.
+	// What the agent answered so far, and all that the app showed of it.
 	said    []string
+	events  []*sidecar.HarnessEvent
 	changed chan struct{}
 }
 
-// Runs a case on count enclaves, each with 16 cores.
-func runDueCommandWorld(t *testing.T, name string, count int, run func(ctx context.Context, t testing.TB, world *dueCommandWorld)) {
+// Runs a case on count enclaves, each with 16 cores. It ends with the shared
+// close: each job ran once, where its answer says.
+func runDueCommandWorld(t *testing.T, caseId, name string, count int, run func(ctx context.Context, t testing.TB, world *dueCommandWorld)) {
 	t.Helper()
+	closing := newCaseClose(t, caseId, nil)
 	var rooms []*dueCommandRoom
 	for i := range count {
 		room := &dueCommandRoom{name: fmt.Sprintf("build%d", i+1)}
@@ -131,6 +164,7 @@ func runDueCommandWorld(t *testing.T, name string, count int, run func(ctx conte
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Commands, settings.Measured, settings.Timeout = name, true, newUserTeeEnclaves(t), 8*time.Minute
 	settings.Egress = string(sidecar.EnclaveEgressNone)
+	settings.ConfigureWorld = closing.join
 	settings.Disclosures = []*sidecar.ComputePolicyDisclosure{{Id: par15RoomDisclosure, Version: 1, GraceDays: 14, SinceMs: time.Now().Add(-time.Hour).UnixMilli(),
 		Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en", Summary: "Synthetic text of the enclave's provider.",
 			Exposed: []string{"What the enclave's provider could see."}, Private: []string{"What the enclave's provider can't see."}}}}}
@@ -146,7 +180,9 @@ func runDueCommandWorld(t *testing.T, name string, count int, run func(ctx conte
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		self := &dueCommandWorld{userImportRoomWorld: world, t: t, rooms: rooms,
-			localityWait: sidecar.DefaultHarnessSettings().Hosts.LocalityWait}
+			localityWait: sidecar.DefaultHarnessSettings().Hosts.LocalityWait, closing: closing}
+		world.public.expectImportWindows(closing)
+		self.suite = closing.currentCapture().CanaryText("the suite's name")
 		world.readsNotice(t, userImportRoomProviderText)
 		desk := world.desk.core
 		for index, place := range rooms {
@@ -191,7 +227,37 @@ func runDueCommandWorld(t *testing.T, name string, count int, run func(ctx conte
 		// nothing to run a job with is installed on her laptop
 		t.Setenv("PATH", t.TempDir())
 		run(ctx, t, self)
+		self.finish(ctx, t)
 	})
+}
+
+// Ends the case: what the laptop showed of each job, where each one ran, and
+// the enclaves, which are all still there.
+func (self *dueCommandWorld) finish(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for _, job := range self.jobs {
+		job.stateLock.Lock()
+		shown := dueShownLines(job.events)
+		job.stateLock.Unlock()
+		due26Showed(self.closing, due26Laptop, "job "+job.job, shown, self.suite, "job "+job.job+" passed", "Job "+job.job+" is done.")
+	}
+	places := []*userImportRoom{}
+	for _, place := range self.rooms {
+		places = append(places, place.room)
+	}
+	self.closing.Effects().Read(dueCommandEffect, func(context.Context) ([]string, error) {
+		starts := []string{}
+		for _, place := range self.rooms {
+			here, err := place.starts()
+			if err != nil {
+				return nil, err
+			}
+			starts = append(starts, here...)
+		}
+		return starts, nil
+	})
+	self.expectRoomEnds(self.closing, places...)
+	self.finishClose(ctx, t, self.closing, places...)
 }
 
 // In a chaos run, refuse one read of an enclave that a job may run in. The job
@@ -227,7 +293,8 @@ func (self *dueCommandWorld) send(ctx context.Context, job string, timeoutSecond
 	self.t.Cleanup(agent.Close)
 	sender := &dueCommandAgent{world: self, job: job, agent: agent, changed: make(chan struct{})}
 	self.t.Cleanup(agent.Subscribe(sender.take))
-	ask, id := "Run job "+job+" of the suite.", "send-"+job
+	self.jobs = append(self.jobs, sender)
+	ask, id := "Run job "+job+" of the suite "+self.suite+".", "send-"+job
 	others := []string{}
 	for _, room := range self.rooms[1:] {
 		others = append(others, room.name)
@@ -248,6 +315,7 @@ func (self *dueCommandWorld) send(ctx context.Context, job string, timeoutSecond
 func (self *dueCommandAgent) take(event *sidecar.HarnessEvent) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	self.events = append(self.events, event)
 	if record := event.Wait(); record != nil {
 		self.waits = append(self.waits, record)
 	}
@@ -428,6 +496,7 @@ func (self *dueCommandAgent) awaitResult(ctx context.Context, t testing.TB, plac
 			t.Fatalf("job %s: %v\n%s", self.job, ctx.Err(), self.told())
 		}
 	}
+	self.world.closing.Effects().Did(dueCommandEffect, dueCommandStart(self.job, place))
 	self.awaitSaid(ctx, t, "Job "+self.job+" is done.")
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
@@ -442,7 +511,7 @@ func (self *dueCommandAgent) awaitResult(ctx context.Context, t testing.TB, plac
 func TestE2eUserDue19Commands(t *testing.T) {
 	const ask, declined = "Get the suite a third machine.", "She keeps the two."
 	qualification := readDueCapacityQualification(t, "DUE-19")
-	runDueCommandWorld(t, "dana-due19-shards", 2, func(ctx context.Context, t testing.TB, world *dueCommandWorld) {
+	runDueCommandWorld(t, "DUE-19", "dana-due19-shards", 2, func(ctx context.Context, t testing.TB, world *dueCommandWorld) {
 		build1, build2 := world.rooms[0], world.rooms[1]
 		world.refuseRead(ctx, qualification)
 		first := world.send(ctx, "one", 600)
@@ -483,6 +552,7 @@ func TestE2eUserDue19Commands(t *testing.T) {
 			if !strings.Contains(item.Text, "build3") || !strings.Contains(item.Text, price) || !strings.Contains(item.Text, saving) {
 				t.Errorf("Dana's phone shows neither the cost, %s an hour, nor the saving:\n%s", price, item.Text)
 			}
+			due26Showed(world.closing, due26Phone, due26CardView, item.Text, "build3", price, saving)
 		})
 		if count := len(world.enclaves.rooms.all()); count != made || turn.answer != declined {
 			t.Errorf("declined, the create left %d enclaves of %d, and the run ended with %q", count, made, turn.answer)
@@ -550,7 +620,7 @@ func (self *dueCommandWorld) forecastBuilds(ctx context.Context, name string) in
 // run at the same time, in the forecast and in fact.
 func TestE2eUserDue20Commands(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-20")
-	runDueCommandWorld(t, "dana-due20-builds", 3, func(ctx context.Context, t testing.TB, world *dueCommandWorld) {
+	runDueCommandWorld(t, "DUE-20", "dana-due20-builds", 3, func(ctx context.Context, t testing.TB, world *dueCommandWorld) {
 		build1, others := world.rooms[0], world.rooms[1:]
 		for _, place := range others {
 			place.host.sleep(true)
@@ -611,7 +681,7 @@ func TestE2eUserDue20Commands(t *testing.T) {
 // there first. A short check waits for neither.
 func TestE2eUserDue24Commands(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-24")
-	runDueCommandWorld(t, "dana-due24-builds", 2, func(ctx context.Context, t testing.TB, world *dueCommandWorld) {
+	runDueCommandWorld(t, "DUE-24", "dana-due24-builds", 2, func(ctx context.Context, t testing.TB, world *dueCommandWorld) {
 		build1, build2 := world.rooms[0], world.rooms[1]
 		world.refuseRead(ctx, qualification)
 		build1.setLoad(1)

@@ -57,6 +57,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
@@ -431,16 +432,20 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 		},
 	})
 	if err != nil {
+		// the caller reads only that the log is unavailable, and tries again: why stands here
+		if status := (&model.ConfigLogError{}); errors.As(err, &status) && status.Status == http.StatusServiceUnavailable {
+			glog.Warningf("[config]%s's log was not adopted: %v\n", networkId, status.Unwrap())
+		}
 		return nil, err
 	}
 	model.SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
 	return configPinResult(pin), nil
 }
 
-// POST /network/config/release: an Owner's device, whose store takes a Community network's hosted log over, has api
-// stop it at its tip {n, A_n}, which it answers; from then on api appends nothing until the log is handed back by
-// POST /network/config/adopt (§7.9's downgrade row). The caller is an untagged, lasting client whose sidecar the log
-// admits as an Owner's at that tip.
+// POST /network/config/release: an Owner's device, whose store takes over the hosted log of a network whose plan keeps
+// its store on its own devices, has api stop it at its tip {n, A_n}, which it answers; from then on api appends nothing
+// until the log is handed back by POST /network/config/adopt (§7.9's downgrade row). The caller is an untagged, lasting
+// client whose sidecar the log admits as an Owner's at that tip.
 func NetworkConfigRelease(args *NetworkConfigPinResult, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
 	if args == nil || args.N == 0 || len(args.Chain) != sha256.Size {
 		return nil, fmt.Errorf("%d A release names the log's position and chain digest.", http.StatusBadRequest)

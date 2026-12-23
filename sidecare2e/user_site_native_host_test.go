@@ -580,9 +580,15 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 		record.Holds(signed[0], signed[1])
 	}
 	record.MayHold("repo_create(vault)", "the first device to need the network's vault makes it, in its own time")
-	holdSiteLedger(closing, world.Network)
+	ledger := closing.transferLedger(world.Network)
+	ledger.DrawsAtMost(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name, siteVaultByteCount)
+	ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+world.Network.Name, world.Network.Name, closing.settings.RelayMostByteCount)
 	closing.finish(ctx, t)
 }
+
+// The most SITE-4's three devices may draw of the store's meter: they keep Sam's mail and vault there, and the meter
+// counts each request's head, some 6 KB with its proof and token, over about a thousand requests.
+const siteVaultByteCount = 32 << 20
 
 // The label of each burner the app's mail lists.
 func siteBurners(ctx context.Context, app *sdk.Sidecar) ([]string, error) {

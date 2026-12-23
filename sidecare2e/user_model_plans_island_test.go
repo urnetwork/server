@@ -29,6 +29,9 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 	opened := 0
 	settings := DefaultUserVariantSettings(userVariantIsland)
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	if closing := caseCloseRunning.Load(); closing != nil {
+		settings.Configure = append(settings.Configure, closing.join)
+	}
 	settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		t.Helper()
 		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
@@ -61,6 +64,13 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 		// An island keeps a login's record once Dana turned format 2 on there.
 		turnOnUserIslandFormat2(ctx, t, app, false, false)
 		awaitUserFormat2(ctx, t, name, app.Core())
+	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		sidecarIds := []sidecar.Id{}
+		for _, app := range apps {
+			sidecarIds = append(sidecarIds, app.Core().Identity().SidecarId)
+		}
+		closing.keepsItsOwnStore(home.Network, sidecarIds)
 	}
 	return ctx, cancel, plans, apps, islands
 }

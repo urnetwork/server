@@ -51,6 +51,9 @@ type networkStorageHosting struct {
 	// api holds no log of the network's, and one of its live sidecars enrolled while its store was its own devices'
 	// (networkLocalEnrolledSql), so its log is theirs until an upgrade's first migration brings it (D-EVS-80)
 	localEnrolled bool
+	// a hand-back of the log api holds waits (network_config_handback): the network's own store took it over, or a
+	// payment inside a grace found it, and api appends nothing to it
+	handedBack bool
 }
 
 // The compute tier states in which a network's compute plan keeps the hosted store current: every state but ended.
@@ -105,6 +108,10 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 	if server.SidecarMg1Linked() {
 		localEnrolled = networkLocalEnrolledSql()
 	}
+	handedBack := `false`
+	if server.SidecarMg2Linked() {
+		handedBack = `EXISTS (SELECT 1 FROM network_config_handback WHERE network_id = $1 AND adopted_version IS NULL)`
+	}
 	hosting := &networkStorageHosting{}
 	result, err := query.Query(
 		ctx,
@@ -114,15 +121,16 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1),
 				%s,
 				EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1),
-				CASE WHEN EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) THEN false ELSE %s END
-		`, team, localEnrolled),
+				CASE WHEN EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) THEN false ELSE %s END,
+				%s
+		`, team, localEnrolled, handedBack),
 		networkId,
 		networkStorageHostedTierStates,
 		server.NowUtc(),
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver, &hosting.aclHead, &hosting.localEnrolled))
+			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver, &hosting.aclHead, &hosting.localEnrolled, &hosting.handedBack))
 		}
 	})
 	return hosting
@@ -146,6 +154,29 @@ func networkStorageHostedOf(tier NetworkTier, hosting *networkStorageHosting) bo
 		return tier != NetworkTierFree
 	}
 	return tier == NetworkTierTeam || hosting.computePlan
+}
+
+// networkStorageHostedOf in SQL, of the network the column networkId names, now the statement's argument numbered nowArg.
+func networkStorageHostedSql(networkId string, nowArg int) string {
+	paid := func(tier string) string {
+		return fmt.Sprintf(`EXISTS (
+			SELECT 1
+			FROM transfer_balance paid
+			WHERE paid.network_id = %s AND paid.pro = true%s AND paid.start_time <= $%d AND $%d < paid.end_time
+		)`, networkId, tier, nowArg, nowArg)
+	}
+	if !networkStoragePlanRulesLinked() {
+		return paid(``)
+	}
+	hosted := fmt.Sprintf(`EXISTS (
+		SELECT 1
+		FROM compute_tier plan
+		WHERE plan.network_id = %s AND plan.state = ANY(%s) AND $%d::timestamp IS NOT NULL
+	)`, networkId, networkStorageHostedTierStatesSql(), nowArg)
+	if server.SidecarMg6Linked() {
+		hosted += ` OR ` + paid(` AND paid.tier = 'team'`)
+	}
+	return `(` + hosted + `)`
 }
 
 // Whether a network of tier with hosting has its hosted bytes charged on the compute balance and reserved: hosted, or

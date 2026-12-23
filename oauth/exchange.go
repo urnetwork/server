@@ -303,6 +303,10 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		return nil, fmt.Errorf("%w: not exactly one proof", ErrInvalidDpopProof)
 	}
 	proofKey, err := exchangeProofKey(ctx, clientId)
+	if errors.Is(err, model.ErrClientKeyUnread) {
+		// the device's proof may well be good, and it asks again
+		return nil, fmt.Errorf("%w: %w", ErrExchangeUnavailable, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: the client has no bound key", ErrInvalidDpopProof)
 	}

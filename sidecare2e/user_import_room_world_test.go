@@ -181,8 +181,9 @@ type userImportRoomWorld struct {
 	policies []*computetest.FakePolicyDevice
 	// What each device launches from and each import's folder, where the rooms are the product's.
 	provisions map[*sidecar.Sidecar]*userImportProvision
-	// Whether the broker answers no stop of an enclave now, of the root world alone.
+	// Whether the broker answers no stop of a failed setup's enclave now, and how many went unanswered, of the root world alone.
 	stopsUnanswered atomic.Bool
+	stopsRefused    atomic.Int64
 	// Runs as a removal retires its enclave's cards, once its machine is gone, nil for nothing; of the root world alone.
 	retiring       atomic.Pointer[func()]
 	productFolders map[sidecar.Id]string
@@ -234,7 +235,6 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	}
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
-		awaitUserImportDesk(ctx, t, world.desk)
 		for index, host := range []string{"github.com", "api.github.com", "codeload.github.com"} {
 			world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(120 + index)}), func(ctx context.Context) (net.Conn, error) {
 				return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
@@ -242,7 +242,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		}
 		if self.hostIssuer != nil {
 			for index, host := range self.hostIssuer.Hosts() {
-				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(140 + index)}), func(ctx context.Context) (net.Conn, error) {
+				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(170 + index)}), func(ctx context.Context) (net.Conn, error) {
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}
@@ -814,6 +814,13 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 // send it gets no contract for it. Call it while rooms run, or once noteClient kept their clients.
 func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
 	self.t.Helper()
+	// each person's two devices
+	self.expectRoomEndsOf(closing, 2*(1+len(self.people)), rooms...)
+}
+
+// expectRoomEnds for a network of deviceCount devices that knew the rooms.
+func (self *userImportRoomWorld) expectRoomEndsOf(closing *caseClose, deviceCount int, rooms ...*userImportRoom) {
+	self.t.Helper()
 	ids := []string{}
 	for _, room := range rooms {
 		clientId := room.noteClient()
@@ -822,13 +829,13 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 		}
 		ids = append(ids, clientId.String())
 	}
-	// at most one from each device of each person's
-	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
+	// at most one from each device, behind the header of a log of the services' where the device runs in their process
+	gone, mostCount := "("+strings.Join(ids, "|")+")", deviceCount*len(rooms)
 	for _, end := range [][2]string{
 		{"a device was still opening a session with an enclave that stopped or was removed",
-			`^\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: context canceled$`},
+			`(^|\] )\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: context canceled$`},
 		{"a device still had something to send an enclave that stopped or was removed",
-			`^\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+			`(^|\] )\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 	} {
 		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
 			self.t.Fatal(err)

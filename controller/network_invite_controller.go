@@ -12,7 +12,10 @@ package controller
 //	         owns or a team it is a live member of. The target's sign-in rule
 //	         holds: an SSO-required team refuses every switch, since no
 //	         credential of another network came through the team's IdP (§7.6),
-//	         and its members sign in through the IdP alone
+//	         and its members sign in through the IdP alone. Nor does a sign-in
+//	         that came through a team's IdP buy one for any other network: that
+//	         IdP authenticates its own network alone (§7.6), and could name
+//	         anyone it likes
 //
 // The invitations themselves are model/network_invite_model.go's.
 
@@ -32,6 +35,7 @@ const networkSwitchSessionKind = "network_switch"
 const (
 	networkSwitchCredentialMessage = "A network is switched with a person's own sign-in."
 	networkSwitchSameMessage       = "You are signed in to this network."
+	networkSwitchTeamIdpMessage    = "You signed in through this team's IdP, which opens this team alone. Sign in to the other network with your own account."
 	networkSwitchNoAccessMessage   = "You have no access to that network."
 )
 
@@ -76,6 +80,9 @@ func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession
 	}
 	if args.NetworkId == byJwt.NetworkId {
 		return refuse(networkSwitchSameMessage)
+	}
+	if byJwt.TeamSso {
+		return refuse(networkSwitchTeamIdpMessage)
 	}
 	signed, signIn, err := model.MintNetworkSignIn(clientSession.Ctx, byJwt.UserId, args.NetworkId, networkSwitchSessionKind, false)
 	if errors.Is(err, model.ErrNetworkSsoRequired) {

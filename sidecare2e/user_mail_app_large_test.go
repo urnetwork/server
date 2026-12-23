@@ -37,6 +37,9 @@ const (
 	userMail7LargePushCount = 667
 	// how many drives' writes the evs block is allotted
 	userMail7LargeDriveCount = 100
+	// what a relay may carry for each message where a home store has no direct path: its entry, record and key slot on
+	// the way there, and the same with their proofs on the way back
+	userMail7LargeRelayByteCount = 16 * 1024
 )
 
 // The numbered old message, oldest first from 1.
@@ -121,8 +124,10 @@ func (self *userMail7App) download(first int, last int, got *userMail7Download) 
 		return fmt.Errorf("messages %d to %d were answered %q: %w", first, last, status, err)
 	}
 	for _, line := range lines {
+		// beside the messages asked for the server tells of flags that another app changed (RFC 9051, 7.5.2), here Apple
+		// Mail's \Seen of the newest one
 		fetched := userMail7Fetched.FindStringSubmatch(line)
-		if fetched == nil {
+		if fetched == nil || !strings.Contains(fetched[1], "BODY[]") {
 			continue
 		}
 		uid := userMail7Uid.FindStringSubmatch(fetched[1])
@@ -144,6 +149,8 @@ func runUserMail7LargeMailbox(t *testing.T) {
 	t.Helper()
 	run := newUserVariantRun(t, "MAIL-7", userVariantHosted, userVariantStore)
 	closing := newCaseClose(t, "MAIL-7", nil)
+	// the mailbox itself goes to the store and comes back
+	closing.settings.RelayMostByteCount = userMail7LargeCount * userMail7LargeRelayByteCount
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		home := openUserMail7Home(t, run, closing, privacy)

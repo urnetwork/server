@@ -7,11 +7,13 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -57,7 +59,7 @@ func openUserToolClose(t *testing.T, caseId string) *userToolClose {
 
 // Joins the case once its devices and desk stand. mail says that the network receives mail, whose setup makes the
 // mailbox's two repos before the phone joins.
-func (self *userToolClose) begin(t testing.TB, world *userToolWorld, mail bool) {
+func (self *userToolClose) begin(ctx context.Context, t testing.TB, world *userToolWorld, mail bool) {
 	t.Helper()
 	self.world = world
 	for index, device := range world.network.Devices() {
@@ -74,22 +76,90 @@ func (self *userToolClose) begin(t testing.TB, world *userToolWorld, mail bool) 
 		self.signed("repo_create(mailcfg) by "+userToolLaptop, "repo_create(mailbox) by "+userToolLaptop)
 	}
 	self.signed("sidecar_admit by " + userToolLaptop)
-	state, err := world.network.Owner().Follower().Client().State().Acl()
-	if err != nil {
-		t.Fatalf("read the network's repos: %v", err)
-	}
-	if slices.ContainsFunc(state.RepoIds(), func(repoId sidecar.Id) bool {
-		repo := state.Repo(repoId)
-		return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && repo.GetDeletion() != nil
-	}) {
-		// the phone filed the person's vault a moment before the laptop did, whose own went at once (createUserToolVault)
-		self.signed("repo_create(vault) by "+userToolPhone, "repo_create(vault) by "+userToolLaptop, "repo_delete by "+userToolLaptop)
-	} else {
+	owner := world.network.Owner()
+	config := owner.Follower().Client()
+	later := ""
+	awaitPassiveVaultT3(t, ctx, "the person to have one vault", func(step context.Context) (bool, error) {
+		if err := config.CatchUp(step); err != nil {
+			return false, err
+		}
+		state, err := config.State().Acl()
+		if err != nil {
+			return false, err
+		}
+		standing := 0
+		for _, repoId := range state.RepoIds() {
+			repo := state.Repo(repoId)
+			if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT || !bytes.Equal(repo.GetOwnerMemberId(), owner.MemberId.Bytes()) {
+				continue
+			}
+			if repo.GetDeletion() == nil {
+				standing += 1
+				continue
+			}
+			signerId, err := sidecar.IdFromBytes(repo.GetDeletion().GetSigner())
+			if err != nil {
+				return false, err
+			}
+			later = self.deviceNames[signerId]
+		}
+		return standing == 1, nil
+	})
+	// where both devices filed one, the earlier in the log stands and the other's maker took it away again
+	// (createUserToolVault)
+	switch later {
+	case "":
 		self.signed("repo_create(vault) by " + userToolLaptop)
+	case userToolPhone:
+		self.signed("repo_create(vault) by "+userToolLaptop, "repo_create(vault) by "+userToolPhone, "repo_delete by "+userToolPhone)
+	default:
+		self.signed("repo_create(vault) by "+userToolPhone, "repo_create(vault) by "+userToolLaptop, "repo_delete by "+userToolLaptop)
 	}
 	world.desk.printed = func(text string) { self.shows(userToolLaptop, userToolTerminalShown, text) }
 	world.desk.carded = func(text string) { self.shows(userToolPhone, userToolCardShown, text) }
 	world.desk.decided = self.decided
+}
+
+// Another person of the case may have filed a vault from two devices at once. The later one deletes its own before
+// anything is written there (sidecar/record_vault.go's race row), so one stands, and the record holds the other's two
+// statements. client is that person's, whose device is named already.
+func (self *userToolClose) lostVaults(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id) {
+	t.Helper()
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := client.State().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing := 0
+	for _, repoId := range state.RepoIds() {
+		repo := state.Repo(repoId)
+		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT || !bytes.Equal(repo.GetOwnerMemberId(), memberId.Bytes()) {
+			continue
+		}
+		if repo.GetDeletion() == nil {
+			standing += 1
+			continue
+		}
+		signerId, err := sidecar.IdFromBytes(repo.GetDeletion().GetSigner())
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.signed("repo_create(vault) by "+self.deviceNames[signerId], "repo_delete by "+self.deviceNames[signerId])
+	}
+	if 1 < standing {
+		t.Errorf("a person has %d vaults", standing)
+	}
+}
+
+// The person is a member of a team that others set up (settings.Person): names is the devices of its other members, and
+// statements what its log held before the person's phone joined it. Called before the case's first step.
+func (self *userToolClose) inTeam(names map[sidecar.Id]string, statements ...string) {
+	maps.Copy(self.deviceNames, names)
+	// begin took each computer but the first for one the person let in on a network of their own
+	computerCount := len(self.world.network.Devices())
+	self.statements = slices.Concat(statements, self.statements[computerCount-1:])
 }
 
 // The next statements the case's steps signed, in order, each "<type> by <device>".

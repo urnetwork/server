@@ -40,6 +40,10 @@ const (
 	noticeCohortDays = 100
 	// An arm has this many readers, the fewest the report shows one with.
 	noticeArmSize = 10
+	// What Sam asks his phone's own model, and what it says.
+	noticeLocalPrompt = "When does the causeway by the old ferry dry out?"
+	noticeLocalAnswer = "It dries an hour after four, by this phone's own reckoning."
+	noticeLocalChat   = "the chat on Sam's phone"
 )
 
 // GET /admin/reengagement/results, as a reviewer's browser reads it.
@@ -153,7 +157,7 @@ type noticeLocalHost struct {
 func (self *noticeLocalHost) Generate(handle int64, _ string, listener sdk.SidecarLocalInferenceListener) error {
 	self.calls.Add(1)
 	for _, event := range []*sidecar.InferEvent{
-		{Kind: sidecar.InferEventText, Text: "I ran on this phone."},
+		{Kind: sidecar.InferEventText, Text: noticeLocalAnswer},
 		{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 24, OutputTokens: 8}},
 		{Kind: sidecar.InferEventEnd},
 	} {
@@ -170,6 +174,7 @@ func TestE2eUserNotice3(t *testing.T) {
 	requireUserSdkFixture(t)
 	// The fault restarts the vault host: before the model is downloaded, before it runs, or after.
 	run := qualifyUserReview(t, "NOTICE-3", 3)
+	closing := newCaseClose(t, "NOTICE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute+30*time.Second)
 		defer cancel()
@@ -349,7 +354,7 @@ func TestE2eUserNotice3(t *testing.T) {
 
 		// 3. The relaunch wrote to ten readers and held ten out, half of each on Android, and one more reader is Sam, whose
 		// phone this case holds. Some connected again within 7 days, some within 90, and some later.
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		mirror := newUserModelMirror(ctx, t, world)
@@ -416,9 +421,10 @@ func TestE2eUserNotice3(t *testing.T) {
 		defer phoneDevice.close(t)
 		phone := phoneDevice.app
 		userFindAdmitPhone(ctx, t, network.Owner(), phone)
-		if _, err := createWorldMemberVault(ctx, network); err != nil {
-			t.Fatal(err)
-		}
+		awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.Owner().MemberId)
+		capture, screens := world.T3().Net().Capture(), closing.Screens()
+		closing.Plant(capture, "local prompt", noticeLocalPrompt)
+		closing.Plant(capture, "local answer", noticeLocalAnswer)
 		if err := phone.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -470,8 +476,17 @@ func TestE2eUserNotice3(t *testing.T) {
 		}
 		run.checkpoint(t, world)
 		chat := openUserModelPhoneChat(ctx, t, phone, "sam-local", userLocalModel)
+		shown := chat.view.AddListener(userModelHarnessListener(func(line string) {
+			event := &sidecar.HarnessEvent{}
+			if err := json.Unmarshal([]byte(line), event); err != nil {
+				t.Errorf("the app was given an event that does not decode: %v", err)
+			} else if message := event.Message(); message != nil {
+				screens.Showed("phone", noticeLocalChat, message.Text())
+			}
+		}))
+		defer shown.Close()
 		for range 2 {
-			if err := chat.view.Prompt(chat.agent, "Answer on this phone"); err != nil {
+			if err := chat.view.Prompt(chat.agent, noticeLocalPrompt); err != nil {
 				t.Fatal(err)
 			}
 			if settled := chat.await(ctx, t, sidecar.HarnessEventAgentSettled); settled.StopReason != sidecar.HarnessStopEnded {
@@ -496,6 +511,15 @@ func TestE2eUserNotice3(t *testing.T) {
 		campaign.happened(quiet, model.EventConnectDay, quietAt.AddDate(0, 0, 88))
 		requireRelaunch("after one more connection", campaign.report(apiRoutes, cohortFrom, cohortTo), 1)
 		campaign.brevo.requireNothingStrange(t)
+
+		screens.Says("phone", noticeLocalChat, noticeLocalPrompt, noticeLocalAnswer)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: network.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{network.Owner().Sidecar().Identity().SidecarId: "laptop", phone.Core().Identity().SidecarId: "phone"},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements:  []string{"sidecar_admit by laptop", "repo_create(agents) by phone", "repo_create(agent) by phone"},
+		})
+		closing.finish(ctx, t)
 	})
 	run.finish(t)
 }

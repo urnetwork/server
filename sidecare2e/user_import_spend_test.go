@@ -117,7 +117,9 @@ func (self *userImportMeter) run(ctx context.Context, t testing.TB, at time.Time
 		}
 		return err == nil, err
 	})
-	self.world.bookNetworks(ctx, self.world.desk.core.Identity().NetworkId)
+	// a pass books at most a batch of charges, and the job runs again until none is left
+	for self.world.bookNetworks(ctx, self.world.desk.core.Identity().NetworkId) != 0 {
+	}
 }
 
 // The whole seconds of a window that a pass at the moment at has charged.

@@ -436,7 +436,7 @@ func TestE2eUserInst22Team(t *testing.T) {
 		on.Session(ctx, t, "codex", &inst1Script{Trust: true})
 		on.Session(ctx, t, "codex", userDocScript(privacy, prompt))
 		daemon := func(verb string) {
-			on.Do(ctx, t, 0, "systemctl", "--user", verb, "ur@default.socket", "ur@default.service")
+			on.Do(ctx, t, 0, "systemctl", "--user", verb, "ur@default.service")
 		}
 		daemon("stop")
 		if stopped := on.runSession(ctx, t, "codex", userDocScript(privacy, prompt)); !strings.Contains(stopped.Error, " hook of "+hooks) ||

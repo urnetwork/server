@@ -484,10 +484,21 @@ func (self *site6Sam) awaitStore(ctx context.Context, t testing.TB, tab string) 
 // Sam's yes on the laptop and his word on the page, after which the page shows his mailbox.
 func (self *site6Sam) join(ctx context.Context, t testing.TB, tab string, shown *site6Burner) {
 	t.Helper()
-	approving := self.approving(ctx, t, shown)
-	approving.Answer("yes")
-	if said := approving.Finish(); !strings.Contains(said, "approved") {
-		t.Fatalf("the laptop does not say that it approved the page: %q", said)
+	// a NAS that has just started again is offline to the laptop until its next dial: it says so, and he asks again
+	if err := s5WaitEvery(ctx, time.Second, func() error {
+		approving := self.approving(ctx, t, shown)
+		approving.Answer("yes")
+		said, err := approving.End()
+		switch {
+		case err == nil && strings.Contains(said, "approved"):
+			return nil
+		case err != nil && strings.Contains(said, "EVS_HOLDER_OFFLINE"):
+			return fmt.Errorf("the laptop finds no store yet: %w", err)
+		}
+		t.Fatalf("the laptop does not say that it approved the page: %q, %v", said, err)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	// admitted there, and still nothing until he says that the numbers match
 	self.requireShut(ctx, t, tab)

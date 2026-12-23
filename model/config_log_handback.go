@@ -54,8 +54,9 @@ func recordConfigLogHandbackInTx(ctx context.Context, tx server.PgTx, networkId 
 	`, networkId, server.NewId()))
 }
 
-// Lets a Community network's hosted log go to the store that takes it, at pin, its tip (§7.9's downgrade row): an
-// Owner's device calls it before its store continues the log. The hand-back is recorded there and then, so whenever
+// Lets the hosted log of a network whose store is its own devices', Community's or a Pro one's with no compute plan
+// (QD-1933), go to the store that takes it, at pin, its tip (§7.9's downgrade row): an Owner's device calls it before
+// its store continues the log. The hand-back is recorded there and then, so whenever
 // the network pays again, inside a grace or after hosted copies kept on credits, api appends nothing until the log
 // comes back past pin (Adopt). The same call answers the same pin.
 func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, callerId sidecar.Id) (*bridge.AuthPin, error) {
@@ -99,7 +100,7 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 			if released = stopped(); released {
 				return
 			}
-			if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier != NetworkTierFree {
+			if networkStorageHostedInTx(ctx, tx, networkId) {
 				paid = true
 				return
 			}
@@ -337,7 +338,7 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 	if handback.request != nil && self.control == nil {
 		// A failed write can leave this process's sequencer checkpoint waiting for the same
 		// run. Read the stored prefix with a fresh verifier and finish on the original core.
-		verifyCore = sidecar.NewConfigSequencer(self.cluster, self.coreSettings(), nil)
+		verifyCore = core.Unread()
 	}
 	var run *sidecar.ConfigAdoptedRun
 	var state *sidecar.ConfigState
@@ -402,6 +403,9 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 	}
 	if run != nil {
 		if err := core.WriteRun(ctx, sidecar.Id(networkId), run); err != nil {
+			if errors.Is(err, sidecar.ErrConfigAdoptDisagrees) || errors.Is(err, sidecar.ErrConfigAdoptNoRun) {
+				return nil, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: handback.base, Err: err}
+			}
 			return nil, configLogCoreError(err)
 		}
 	}

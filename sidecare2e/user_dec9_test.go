@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -29,6 +30,11 @@ const (
 	userDec9Attic   = "attic-room"
 	userDec9Indexer = "post-room"
 	userDec9Answer  = "Forty-two."
+
+	// What Ana and her rooms ask: with a login a room has no copy of, in the cellar once it has one, and by the attic.
+	userDec9Refused  = "How many boxes?"
+	userDec9Cellared = "How many boxes are in the cellar?"
+	userDec9ByAttic  = "Which way did this go?"
 
 	// What the owner has a Cathedral room say (CO-143, QD-1769), word for word.
 	userDec9Badge   = "Cathedral: URnetwork and Cathedral can run commands inside"
@@ -259,6 +265,9 @@ func requireUserDec9NoClaim(t testing.TB, surface, shown string) {
 
 // See INTEGRATION.md, DEC-9.
 func TestE2eUserDec9(t *testing.T) {
+	closing := newCaseClose(t, "DEC-9", nil)
+	closing.leaveOutPlanMoney()
+	closing.leaveOut("the case reads the login's record after each choice, with the devices its values are sealed to (userDec9Copies)", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "DEC-9", 3, "default")
 	executable := buildUserGatewayUr(t)
@@ -378,6 +387,8 @@ func TestE2eUserDec9(t *testing.T) {
 				t.Errorf("%s: %v\n%s", screen.name, err, shown)
 			}
 			requireUserDec9NoClaim(t, screen.name, shown)
+			closing.Screens().Showed(laptop.Name, screen.name, shown)
+			closing.Screens().Says(laptop.Name, screen.name, userDec9Badge, text.Summary)
 			cards := []*sidecar.EnclaveSummary{}
 			if json.Unmarshal([]byte(shown), &cards) == nil {
 				for _, card := range cards {
@@ -403,7 +414,7 @@ func TestE2eUserDec9(t *testing.T) {
 			t.Helper()
 			called := len(userPlanCalls(t, chat))
 			for _, device := range devices {
-				if said, err := device.ask(ctx, userPlanChatGptModel, "How many boxes?"); err == nil {
+				if said, err := device.ask(ctx, userPlanChatGptModel, userDec9Refused); err == nil {
 					t.Errorf("%s used the plan %s: %q", device.Name, when, said)
 				}
 			}
@@ -450,8 +461,10 @@ func TestE2eUserDec9(t *testing.T) {
 		requireUserDec9Copies(t, "once the cellar was on", held, laptop, cellar)
 		skip := len(userPlanCalls(t, chat))
 		answer()
-		if said, err := cellar.ask(ctx, userPlanChatGptModel, "How many boxes are in the cellar?"); err != nil || said != userDec9Answer {
+		if said, err := cellar.ask(ctx, userPlanChatGptModel, userDec9Cellared); err != nil || said != userDec9Answer {
 			t.Fatalf("the cellar's call: %q, %v", said, err)
+		} else {
+			showedPlanAnswer(cellar.Name, said, userDec9Answer)
 		}
 		requireUserPlanSources(t, chat, skip, cellar.leaf.device)
 		if grants := plans.companies.browser.Oauth().Grants(); len(grants) != 1 {
@@ -467,7 +480,7 @@ func TestE2eUserDec9(t *testing.T) {
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{sidecar.PlanIdChatGpt: exit}, laptop)
 		skip = len(userPlanCalls(t, chat))
 		answer()
-		if said := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, "Which way did this go?"); strings.TrimSpace(said) != userDec9Answer {
+		if said := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, userDec9ByAttic); strings.TrimSpace(said) != userDec9Answer {
 			t.Fatalf("her laptop's call by the attic: %s", said)
 		}
 		requireUserPlanSources(t, chat, skip, attic.leaf.device)
@@ -478,8 +491,15 @@ func TestE2eUserDec9(t *testing.T) {
 		}
 		qualification.at(t, ctx, plans, 2, laptop)
 
+		if world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
+			t.Error("a plan's call reached the broker")
+		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, ana.vault))
+		closing.plantSaid([]string{userDec9Answer}, userDec9Refused, userDec9Cellared, userDec9ByAttic)
+		// the cellar's one call and the laptop's by the attic
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 2}, sidecar.PlanIdChatGpt)
+		closing.finish(ctx, t)
 		qualification.complete()
-	})
+	}, closing.join)
 }

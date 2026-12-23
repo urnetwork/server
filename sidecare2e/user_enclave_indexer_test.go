@@ -117,6 +117,14 @@ func openUserEnc4Studio(ctx context.Context, t testing.TB, world *World, configu
 	}
 	enroll := func(name string) *userEnc4Member {
 		member, laptop := enrollUserTeam4Member(ctx, t, world, team, self.owner, name, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		// a laptop indexes the mail it takes in, as its daemon does (sidecar/cli's daemon_clients.go)
+		evs, err := laptop.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := laptop.Sidecar().BindSearchWrites(evs); err != nil {
+			t.Fatal(err)
+		}
 		return &userEnc4Member{member: member, laptop: laptop}
 	}
 	self.cleo, self.ben = enroll("cleo"), enroll("ben")
@@ -353,6 +361,21 @@ func (self *userEnc4Phone) moves(provider string) {
 	self.elsewhere = provider
 }
 
+// Cleo turns her mail on in the app as well, which makes the phone an admin of her mailbox. Only an admin ends a grant
+// (QD-1972), and a device that joins once mail is on files its RepoAdmin nowhere else, though DESIGN 15.7 has every
+// consented device file it once seated.
+func (self *userEnc4Phone) administers(ctx context.Context, t testing.TB, mailbox sidecar.Id) {
+	t.Helper()
+	s12SdkResult(ctx, t, "turn Cleo's mail on in her phone's app", self.app.GetMail().EnableNetworkMail)
+	phoneId := self.core.Identity().SidecarId
+	state := self.core.ConfigFollower().Client().State()
+	if !slices.ContainsFunc(state.Repo(mailbox).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+		return bytes.Equal(admin.GetSidecarId(), phoneId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+	}) {
+		t.Fatal("Cleo's phone turned mail on and is no admin of her mailbox")
+	}
+}
+
 // What the app shows before Cleo grants or withdraws. A sheet opened over one of other terms is refused once.
 func (self *userEnc4Phone) plan(t testing.TB, on bool) *sidecar.EnclaveMailboxPlan {
 	t.Helper()
@@ -419,10 +442,18 @@ func (self *userEnc4Phone) reads(ctx context.Context, t testing.TB, letter *user
 // Whose shares of a mailbox the phone reads in the log.
 func (self *userEnc4Phone) readers(repoId sidecar.Id) []sidecar.Id {
 	readers := []sidecar.Id{}
-	for _, share := range self.core.ConfigFollower().Client().State().Repo(repoId).GetShares() {
-		if id, err := sidecar.IdFromBytes(share.GetSubject()); err == nil {
-			readers = append(readers, id)
+	state := self.core.ConfigFollower().Client().State()
+	acl, aclErr := state.Acl()
+	for _, share := range state.Repo(repoId).GetShares() {
+		id, err := sidecar.IdFromBytes(share.GetSubject())
+		if err != nil {
+			continue
 		}
+		// a share's row outlives the incarnation it names, which reads nothing once its admission ended
+		if aclErr == nil && !acl.EvsAccess(sidecar.AclSidecarSubject(id), repoId, sidecar.AclTokenAudienceEvs, time.Now()).Rights.Has(sidecar.AclEvsRead) {
+			continue
+		}
+		readers = append(readers, id)
 	}
 	return readers
 }
@@ -457,6 +488,21 @@ func tellUserEnc4Rounds(t testing.TB) {
 	tellUserEncStacks(t, "SearchSync).runRef", "subscribeOnceKeyed", "RunSearchBackgroundSync")
 }
 
+// Asks for a round of the mailbox's index, as `ur search sync` on the indexer would, which first waits for the one under
+// way.
+func syncUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidecar.Id) error {
+	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
+	if err != nil {
+		return err
+	}
+	for _, method := range sidecar.DaemonSearchSyncMethods() {
+		if _, err := method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Prints what a round of the mailbox's index answers now, as `ur search sync` on the indexer would: none synced and none
 // failed means the indexer follows no index of it.
 func tellUserEnc4Round(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
@@ -484,7 +530,7 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 	}
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
-	rounds, windows, first, last, told := 0, 0, "", "", sync.Once{}
+	windows, first, last, told := 0, "", "", sync.Once{}
 	defer func() {
 		t.Logf("the indexer's index after %d windows: at first %s; at last %s", windows, first, last)
 		if !t.Failed() {
@@ -520,9 +566,9 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 		if synced != nil || err != nil || !slices.Contains(held, mailbox) {
 			return false, nil
 		}
-		// the round that first held it may have been cut before it took the index in, so one more ends after
-		rounds += 1
-		return 1 < rounds, nil
+		// A window may end while another's round still reads, and the cache holds the ref from that round's start. The
+		// next round waits for it, and is then refused inside a non-writer's interval.
+		return true, syncUserEnc4Round(step, guest, mailbox)
 	})
 }
 
@@ -637,6 +683,7 @@ func TestE2eUserEnc4(t *testing.T) {
 			userEncShowed(closing, "Cleo's phone", letter.subject, phone.reads(ctx, t, letter), map[string]string{"letter " + letter.subject: canary})
 		}
 		cleoReads(archived, "marjoram canary")
+		phone.administers(ctx, t, cleo.alias.MailboxRepoId)
 
 		// 1. Ana's app offers the one room for the studio's mail with what it costs, and asks her to read who runs it.
 		app := desk.app.Enclaves()
@@ -687,7 +734,8 @@ func TestE2eUserEnc4(t *testing.T) {
 			}
 			own := world.madeRoom(room, target)
 			made = append(made, own)
-			world.expectRoomEnds(closing, own)
+			// the owner's, Cleo's and Ben's laptops, Ana's computer and her app, and Cleo's phone
+			world.expectRoomEndsOf(closing, 6, own)
 			return target, room
 		}
 		target, room := indexer(1)
