@@ -1119,8 +1119,13 @@ func TestE2eUserProg2(t *testing.T) {
 		moved := prog2SavingsMorning(t, savings, sam.clock.Now())
 		before := time.Date(moved.Year(), moved.Month(), moved.Day()-1, 7, 0, 0, 0, savings)
 		sam.clock.advanceTo(t, before.Add(7*time.Hour))
+		// the morning that waited for his approval all this time passed its pause limit, and starts no more
+		sam.givesUp(ctx, t, digest)
+		if made := len(sam.engine.Calls()); made != calls {
+			t.Fatalf("the changed digest made %d model calls past its pause limit", made-calls)
+		}
 		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
-		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleSkippedLate, moved)
+		sam.comesTo(ctx, t, digest, sidecar.ProgramSchedulePausedTimeout, moved)
 		if night := moved.Sub(before); night != 23*time.Hour && night != 25*time.Hour {
 			t.Fatalf("the clocks moved, and the mornings are %s apart", night)
 		}
