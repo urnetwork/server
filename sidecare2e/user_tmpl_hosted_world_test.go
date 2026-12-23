@@ -121,7 +121,7 @@ func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, reques
 				continue
 			}
 			if notice.Result.Outcome != sidecar.ProgramScheduleCompleted {
-				return false, fmt.Errorf("it ended %s: %w", notice.Result.Outcome, notice.Err)
+				return false, fmt.Errorf("it ended %s: %w%s", notice.Result.Outcome, notice.Err, tmplCauses(notice.Err))
 			}
 			if notice.Result.Template != nil && notice.Result.Template.Install != nil {
 				ended++
@@ -250,7 +250,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
 			if notice.Err != nil && notice.Result.Outcome != "" {
-				return false, fmt.Errorf("%s: %w", tmplChecksRunner, notice.Err)
+				return false, fmt.Errorf("%s: %w%s", tmplChecksRunner, notice.Err, tmplCauses(notice.Err))
 			}
 		}
 		return slices.ContainsFunc(self.pending(t), func(text string) bool { return strings.Contains(text, line) }), nil
