@@ -240,7 +240,8 @@ func (self *userNetTeam) nameDevices(ctx context.Context, t testing.TB, natives 
 func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy string, natives ...*userVariantNative) {
 	t.Helper()
 	// the policy is the Team's own: no service reads what its admin notes in it
-	policy = "// " + self.world.World.T3().Net().Capture().CanaryText("net policy note") + "\n" + policy
+	note := self.world.World.T3().Net().Capture().CanaryText("net policy note")
+	policy = "// " + note + "\n" + policy
 	pin, err := self.team.SaveAclPolicy(ctx, self.desk(), policy)
 	if err != nil {
 		t.Fatalf("save the Team's policy: %v", err)
@@ -249,6 +250,16 @@ func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy st
 	for _, native := range natives {
 		native.AwaitConfig(ctx, t, pin.GetVersion())
 	}
+	// the desk reads back what the Team's log holds, note and all
+	plan, err := self.desk().Sidecar().PlanAclPolicy(ctx, []byte(policy))
+	if err != nil {
+		t.Fatalf("read the Team's policy: %v", err)
+	}
+	stored := string(plan.BaseHead.File(sidecar.ConfigHeadPolicyPath))
+	if stored != policy {
+		t.Errorf("the Team's log holds another policy than its admin saved: %q", stored)
+	}
+	showUserNet(self.closing, "desk", "the Team's policy", stored, note)
 }
 
 // What a network without a policy allows, but for its people's standing reach to each other's devices and their word on a
