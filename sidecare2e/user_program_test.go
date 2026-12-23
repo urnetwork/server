@@ -1146,7 +1146,14 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
-		userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
+		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
+		if _, err := sam.core.ConfigFollower().Client().WaitFor(ctx, revoked); err != nil {
+			t.Fatalf("the desktop did not follow its own removal: %v", err)
+		}
+		// the hint that says so, as the desktop's connection hands it on
+		if verified, err := sam.core.VerifyRevocationClaim(ctx); err != nil || !verified {
+			t.Fatalf("the desktop did not verify its own removal: %v", err)
+		}
 		awaitPassiveVaultT3(t, ctx, "the removed desktop to stop", func(context.Context) (bool, error) {
 			return sam.core.Status().State == sidecar.SidecarStateRevoked, nil
 		})
