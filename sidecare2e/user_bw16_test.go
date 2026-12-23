@@ -97,6 +97,8 @@ type bw16Agent struct {
 func openBw16Agent(ctx context.Context, t testing.TB, phone *bwApp) *bw16Agent {
 	t.Helper()
 	core := phone.app.Core()
+	// an agent needs the phone's own approval gate, with no tap of this world's before it: Dana's addresses are made
+	core.InstallGate(phone.stock)
 	for _, vaultId := range phone.Repos(t, protocol.RepoKind_REPO_KIND_VAULT) {
 		phone.home.await(ctx, t, "the phone's key of Dana's vault", func() error {
 			_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(phone.sidecarId))
