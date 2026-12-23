@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -164,6 +165,10 @@ func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, setting
 	ctx, cancel := world.World.StepContext(t.Context(), settings.Timeout)
 	userVariantCleanup(t, cancel)
 	self.ctx = ctx
+	if settings.Variant == userVariantIsland {
+		// an app alone on its island: what it logs is the one log there is of a device
+		self.hearAppsLog(t)
+	}
 	self.SignUp(ctx, t)
 	if err := worldAgeNetwork(ctx, self.Network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
@@ -668,7 +673,7 @@ func (self *userHome9) searchState(t testing.TB, word string) string {
 	if self.Receiver == nil || self.Receiver.app == nil {
 		return "no receiver is open"
 	}
-	ctx, cancel := context.WithTimeout(self.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(self.ctx, 10*time.Second)
 	defer cancel()
 	stream, err := self.Receiver.Mail(ctx, t).Search(ctx, &sidecar.MailSearchArgs{Text: word})
 	if err != nil {
@@ -676,7 +681,16 @@ func (self *userHome9) searchState(t testing.TB, word string) string {
 	}
 	defer stream.Close()
 	hits, progress, done, err := stream.Next()
-	return fmt.Sprintf("the %s's own search: %d hits, %+v, done %t, %v", self.Receiver.Name, len(hits), progress, done, err)
+	lines := []string{fmt.Sprintf("the %s's own search: %d hits, %+v, done %t, %v", self.Receiver.Name, len(hits), progress, done, err)}
+	// what it has of the index of each repo it left out, and what the repo has
+	core := self.Receiver.app.Core()
+	for _, excluded := range progress.Excluded {
+		status, err := core.GetSearchStatus(&excluded.RepoId)
+		lines = append(lines, fmt.Sprintf("its index of %s is %+v (%v)", excluded.RepoId, status, err))
+		files, err := sidecar.ReadSearchTestEvsIndexFiles(ctx, core.EvsClient().Repo(excluded.RepoId), nil)
+		lines = append(lines, fmt.Sprintf("the repo's index files are %q (%v)", slices.Sorted(maps.Keys(files)), err))
+	}
+	return strings.Join(lines, "; ")
 }
 
 // A message Sam is about to write.
@@ -938,6 +952,13 @@ func (self *userHome9) closes(t testing.TB, devices ...*bwApp) {
 		}
 		return shown, nil
 	})
+	if len(self.answered) == 0 {
+		// a case in which Sam answers nobody: nothing of his reached the shop
+		if taken := self.World.dnssec.sender.Mx().Transactions(); len(taken) != 0 {
+			t.Errorf("the shop took %d messages Sam did not send", len(taken))
+		}
+		return
+	}
 	for _, subject := range self.answered {
 		effects.Did(answered, subject)
 	}
@@ -965,13 +986,15 @@ func (self *userHome9Friend) network9() *caseNetwork {
 			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop", "repo_create(vault) by Rosa's laptop",
 			"repo_create(mailbox) by Rosa's laptop",
 		},
+		// her notes, and her own copies of them
+		draws: map[string]int64{sidecar.QuotaMeterSmtp: 1, sidecar.QuotaMeterEvs: 1},
 	}
 }
 
 // The statements of the device that turned the mail on.
 func (self *userHome9) mailOn(receiver *bwApp) []string {
 	statements := []string{}
-	for _, kind := range []string{"key_register", "repo_create(mailcfg)", "repo_create(vault)", "repo_create(mailbox)"} {
+	for _, kind := range []string{"repo_create(vault)", "key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
 		statements = append(statements, kind+" by "+receiver.Name)
 	}
 	return statements
@@ -986,6 +1009,21 @@ func (self *userHome9) storeLog(holder *bwApp, joined ...*bwApp) []string {
 	return statements
 }
 
+// What Sam's mail drew at the mail edges, at least: every letter the shop's server delivered to him and every message of
+// his the shop took.
+func (self *userHome9) drew() map[string]int64 {
+	draws := map[string]int64{}
+	for _, letter := range self.letters {
+		if letter.id != 0 && self.mta.Mail(letter.id).State == sidecartest.RetryingMtaDelivered {
+			draws[sidecar.QuotaMeterMx] += int64(len(letter.Body))
+		}
+	}
+	for _, transaction := range self.World.dnssec.sender.Mx().Transactions() {
+		draws[sidecar.QuotaMeterSmtp] += int64(len(transaction.Message))
+	}
+	return draws
+}
+
 // Closes the case over the log of the first device, which holds the mail: the devices admitted to it and what they
 // signed there, and Rosa's network beside it where she wrote.
 func (self *userHome9) finish(t testing.TB, admitted []*bwApp, statements []string) {
@@ -997,7 +1035,7 @@ func (self *userHome9) finish(t testing.TB, admitted []*bwApp, statements []stri
 	}
 	networks := []*caseNetwork{{
 		network: self.Network, client: admitted[0].app.Core().ConfigFollower().Client(), community: true, reached: true,
-		deviceNames: names, statements: statements,
+		deviceNames: names, statements: statements, draws: self.drew(),
 	}}
 	if self.rosa != nil {
 		networks = append(networks, self.rosa.network9())
