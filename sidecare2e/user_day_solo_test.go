@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/tlsedgeservice"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -278,34 +279,31 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		for _, finding := range origin.privacy.Scan() {
 			t.Error(life2PrivacyFindingText(finding))
 		}
-		findings := storage.Scan()
-		scannedAt := time.Now()
-		fleetRows := map[string]struct{}{}
-		var fleetMatches int
-		for _, finding := range findings {
-			if release {
-				if key := life2TlsFleetKey(finding, startedAt, scannedAt); key != "" {
-					fleetRows[key] = struct{}{}
-					fleetMatches++
-					continue
-				}
-			}
+		for _, finding := range storage.Scan() {
 			t.Error(life2PrivacyFindingText(finding))
 		}
 		if release {
-			if fleetMatches == 0 {
-				t.Fatal("the privacy scan did not find the TLS edge's documented daily Redis row")
-			}
+			// the shared close lets the TLS edge's daily key stand in its own Redis rows (tls-2), so those are read by name
+			const utcDay = 24 * time.Hour
+			fleetRowCount, scannedAt := 0, time.Now().UTC()
 			server.Redis(ctx, func(redis server.RedisClient) {
-				for key := range fleetRows {
+				for day := startedAt.UTC().Truncate(utcDay); !day.After(scannedAt); day = day.Add(utcDay) {
+					key := tlsedgeservice.TlsVisitorFleetKeyName(day)
 					length, lengthErr := redis.StrLen(ctx, key).Result()
+					if lengthErr == nil && length == 0 {
+						continue
+					}
 					ttl, ttlErr := redis.PTTL(ctx, key).Result()
 					if lengthErr != nil || ttlErr != nil || length != 32 || ttl <= 0 || 25*time.Hour < ttl {
 						t.Fatal("the documented TLS fleet Redis row must hold exactly 32 bytes and expire within 25 hours")
 					}
+					fleetRowCount++
 				}
 			})
-			t.Logf("the scan verified %d raw TLS fleet-key matches in %d documented daily Redis rows", fleetMatches, len(fleetRows))
+			if fleetRowCount == 0 {
+				t.Fatal("the TLS edge's documented daily Redis row is not there")
+			}
+			t.Logf("the TLS edge keeps %d documented daily Redis rows with bounded expiry", fleetRowCount)
 		}
 		objects, keys, rows := stores.Counts()
 		if failures := stores.Errors(); objects == 0 || keys == 0 || rows == 0 || len(failures) != 0 {
