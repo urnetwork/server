@@ -805,6 +805,7 @@ user stack default sidecare2e TestE2eUserImp5
 user stack default sidecare2e TestE2eUserImp5StartsAgain
 user stack default sidecare2e TestE2eUserImp7
 user stack default sidecare2e TestE2eUserImp7Driven
+user stack default sidecare2e TestE2eUserImp8
 user stack default sidecare2e TestE2eUserImp9Repository
 user stack default sidecare2e TestE2eUserImp10
 user stack default sidecare2e TestE2eUserImp11
