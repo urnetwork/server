@@ -123,6 +123,8 @@ func withHimp7Suite(t *testing.T, name string, count int, body func(context.Cont
 		world.paid.watch = self.watch
 		// hundreds of runs are more than the writes a world without taskworker's loops allots evs
 		(&dueStack{world: world.World}).fundWrites(ctx, t)
+		// and build1 reads its paths again after each
+		closing.currentCapture().HoldChunks()
 		body(ctx, t, self, closing)
 	})
 }
@@ -358,6 +360,7 @@ func (self *himp7Suite) report(t testing.TB, program sidecar.Id, ref *sidecar.Pr
 
 // See TestE2eUserHimp7.
 func testHimp7(t *testing.T) {
+	defer watchTmplHeap(t, "harnessAgent")()
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
