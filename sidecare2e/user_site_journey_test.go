@@ -473,6 +473,7 @@ func finishSite1(ctx context.Context, t testing.TB, closing *caseClose, named ma
 		if owner == sam {
 			record.Holds("sidecar_admit", "by first device")
 			record.Holds("sidecar_admit", "by laptop")
+			record.Holds("owner_confirm", "by laptop")
 			record.Holds("sidecar_revoke", "by browser")
 		}
 		record.MayHold("repo_create(vault)", "the first device to need the network's vault makes it, in its own time")
