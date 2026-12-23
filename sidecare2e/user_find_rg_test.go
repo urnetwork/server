@@ -56,6 +56,17 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		away := []string{"-n", "parse_quiet"}
 		world.loseStore(ctx, t, journey.core, func() { journey.core.searchAway(ctx, t, journey.ripgrep(ctx, t, away...), away...) })
 		journey.stopAtLimit(ctx, t)
+		journey.finishSearches(ctx, t, closing)
+		run.Complete()
+	})
+}
+
+func runUserFind3Tools(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, journey := newUserFind3Journey(t, run)
 		journey.searchGrep(ctx, t)
 		journey.searchRegex(ctx, t)
 		journey.refuseFlags(ctx, t)

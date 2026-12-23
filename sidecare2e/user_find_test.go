@@ -128,6 +128,12 @@ func TestE2eUserFind3(t *testing.T) {
 	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
 }
 
+// FIND-3's other ways in: grep, a regex `search`, the terminal and MCP. Also a refused flag, the workspace, a tainted
+// run's file, and the index off.
+func TestE2eUserFind3Tools(t *testing.T) {
+	runUserFind3Tools(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
 // What FIND-3 holds for every flag of DESIGN-COMPUTE §32.4's table, on the laptop and on the phone.
 func TestE2eUserFind3Flags(t *testing.T) {
 	runUserFind3Flags(t, newUserVariantRun(t, "FIND-3", "default"))
