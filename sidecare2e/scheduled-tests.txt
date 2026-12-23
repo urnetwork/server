@@ -799,6 +799,7 @@ user stack default sidecare2e TestE2eUserTmpl12Notes
 user stack default sidecare2e TestE2eUserTmpl13
 user stack default sidecare2e TestE2eUserTmpl13Install
 user stack default sidecare2e TestE2eUserTmpl14
+user stack default sidecare2e TestE2eUserTmpl14Engine
 user stack default sidecare2e TestE2eUserTmpl14Finders
 user stack default sidecare2e TestE2eUserTmpl15
 user stack default sidecare2e TestE2eUserTmpl15Report
