@@ -29,6 +29,9 @@ func TestE2eUserTmpl1(t *testing.T) {
 		}
 		checkTmplInstallGallery(t, "ur program templates --json", world.laptop.run(t, ctx, "program", "templates", "--json"), "")
 		readTmplInstallPlans(ctx, t, variant, world.tmplChecksWorld)
+		if preview := world.preview(t, "guardrails", tmplInstallApi); preview.Tests != nil || preview.Line != nil {
+			t.Fatalf("a template nobody measured shows %+v and offers %+v", preview.Tests, preview.Line)
+		}
 		if fetched := world.own.web.Requests(); len(fetched) != 0 {
 			t.Fatalf("a preview fetched a tool: %+v", fetched)
 		}
@@ -59,7 +62,7 @@ func TestE2eUserTmpl2(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 
 		base := world.files(ctx, t, tmplInstallApi)
-		installed := world.installed(ctx, t, request, "guardrails", tmplInstallApi, 1)
+		installed := world.installed(ctx, t, request, "guardrails", tmplInstallApi, "ur/guardrails/install", 1)
 		pull := world.installPull(t, tmplInstallApi, installed)
 		if installed.Findings != 214 || installed.Parked || pull.Draft || pull.Title != "Install Guardrails 1.0" {
 			t.Fatalf("the first run came to %+v and the pull request %q, a draft %t", installed, pull.Title, pull.Draft)
@@ -90,7 +93,7 @@ func TestE2eUserTmpl2(t *testing.T) {
 			t.Fatalf("a run with a change nobody was shown reached %s: %v and %d pushes", jobs, pulls, len(world.git.Pushes())-pushes)
 		}
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
-		parked := world.installed(ctx, t, request, "guardrails", jobs, 1)
+		parked := world.installed(ctx, t, request, "guardrails", jobs, "ur/guardrails/install", 1)
 		pull = world.installPull(t, jobs, parked)
 		if files, err := world.git.Files(ctx, jobs, pull.HeadCommit); err != nil || !parked.Parked || parked.Draft || files["api/generated.go"] != "package api\n" {
 			t.Fatalf("Dana's yes brought %+v and api/generated.go %q: %v", parked, files["api/generated.go"], err)

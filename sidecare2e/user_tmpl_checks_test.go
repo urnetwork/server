@@ -29,19 +29,9 @@ import (
 // is the test's own (user_tmpl_checks_host_test.go).
 const tmplChecksNoProvider = "nothing implements sidecar.ProgramTemplateProvider, the reader of a repository, the fetching of tools and the checkout in the agents' enclave, so no shipped build installs or runs a template"
 
-// TMPL-7: tools held to the lockfile, and no telemetry.
-func TestE2eUserTmpl7(t *testing.T) {
-	t.Skip("TMPL-7 waits on a provider: " + tmplChecksNoProvider + "; it is what would run cargo install --locked --version and check a signature. TestE2eUserTmpl7Pins holds the rest")
-}
-
 // TMPL-8: what the agent is given, and its three attempts.
 func TestE2eUserTmpl8(t *testing.T) {
 	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; on the agent a run starts, with its situation note and the meter's line each turn; and on the open thread of a run that could not run, which an agents' enclave may not write into its sponsor's vault (sidecar.recordRoutesFor), report_problem's included. TestE2eUserTmpl8Attempts holds the instructions, the three attempts and the run and the install stopped by the missing uv")
-}
-
-// TMPL-10: Guardrails in six repositories.
-func TestE2eUserTmpl10(t *testing.T) {
-	t.Skip("TMPL-10 waits on a provider: " + tmplChecksNoProvider + "; it is also what would push the fix of a scheduled run, whose smaller baseline is its own pull request. TestE2eUserTmpl10Guardrails holds the six installs, their baselines, the notes on a change and a scheduled run in each language")
 }
 
 const (
@@ -714,6 +704,83 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 	}
 }
 
+// Installs Guardrails on one of the six by install and holds what it did there: the previewed files alone, the
+// repository's own tools and settings, each finding recorded once, and notes on what a change adds.
+func guardTmplRepository(ctx context.Context, t testing.TB, world *tmplChecksWorld, row *tmplChecksGuarded, install func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult) *sidecar.ProgramTemplateResult {
+	t.Helper()
+	const baseline = ".ur/guardrails/baseline.json"
+	repository := "acme/" + row.name
+	// the terminal's dry run is the app's plan, and writes nothing
+	plan := world.preview(t, "guardrails", repository)
+	dry := userReviewJson[sidecar.ProgramTemplatePreview](t, world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo="+repository, "--dry-run", "--json"), nil)
+	if dry.PreviewSha256 != plan.PreviewSha256 || len(dry.Files) == 0 || len(tmplChecksPulls(t, world, repository)) != 0 {
+		t.Fatalf("the terminal plans another install of %s than the app, or its dry run wrote something", repository)
+	}
+	result, preview := install(plan), plan
+	tools := []string{}
+	for _, check := range preview.Checks {
+		tools = append(tools, check.Tool)
+	}
+	if !slices.Equal(tools, row.tools) || result.Findings != row.findings {
+		t.Fatalf("Guardrails on %s runs %v and found %d", repository, tools, result.Findings)
+	}
+	files := world.files(ctx, t, repository)
+	written := ""
+	for _, change := range preview.Files {
+		if change.Action != "adopt" && files[change.Path] != change.After {
+			t.Fatalf("%s's %s is not the previewed one", repository, change.Path)
+		}
+		written += change.After
+	}
+	for name, words := range row.installs {
+		for _, word := range words {
+			if !strings.Contains(files[name], word) {
+				t.Fatalf("%s's %s lacks %q:\n%s", repository, name, word, files[name])
+			}
+		}
+	}
+	for name, text := range row.files {
+		if row.installs[name] == nil && files[name] != text {
+			t.Fatalf("the install changed %s's own %s", repository, name)
+		}
+	}
+	for _, check := range preview.Checks {
+		written += strings.Join(check.Command, " ") + "\n"
+	}
+	if groups := regexp.MustCompile(`"ALL"|clippy::(restriction|nursery)|(?m)^(restriction|nursery) =`).FindAllString(written, -1); len(groups) != 0 {
+		t.Fatalf("Guardrails turns on %v whole on %s", groups, repository)
+	}
+	recorded := map[string][]string{}
+	if err := json.Unmarshal([]byte(files[baseline]), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, tool := range row.tools {
+		if _, ok := recorded[tool]; !ok {
+			t.Fatalf("%s's baseline leaves out %s", repository, tool)
+		}
+	}
+	for _, findings := range recorded {
+		count += len(findings)
+	}
+	if count != row.findings {
+		t.Fatalf("%s's baseline records %d findings of %d", repository, count, row.findings)
+	}
+
+	// a change's own findings on its lines, one it records in the baseline instead among them
+	tool := row.tools[len(row.tools)-1]
+	recorded[tool] = append(recorded[tool], "another")
+	change := maps.Clone(row.change)
+	change[baseline] = tmplChecksRequest(t, recorded) + "\n"
+	pull := world.propose(ctx, t, repository, "Something new", change)
+	job := world.pullJobs(ctx, t, pull)["ur-guardrails"]
+	want := append([]string{"failure " + baseline + ":0 Guardrails: The baseline of " + tool + " may only fall"}, row.notes...)
+	if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, want) {
+		t.Fatalf("the change to %s: %s with\n%s\n%s", repository, job.Conclusion, strings.Join(notes, "\n"), job.Log)
+	}
+	return result
+}
+
 // TMPL-10, the part the product can do. Guardrails takes each repository's own tools and configuration, records what it finds there once, and notes
 // only what a change adds, an export nothing uses among it. The record never grows and can't be removed.
 func TestE2eUserTmpl10Guardrails(t *testing.T) {
@@ -731,75 +798,9 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 				qualification.checkpoint(t, world.World)
 			}
 			repository := "acme/" + row.name
-			// the terminal's dry run is the app's plan, and writes nothing
-			plan := world.preview(t, "guardrails", repository)
-			dry := userReviewJson[sidecar.ProgramTemplatePreview](t, world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo="+repository, "--dry-run", "--json"), nil)
-			if dry.PreviewSha256 != plan.PreviewSha256 || len(dry.Files) == 0 || len(tmplChecksPulls(t, world, repository)) != 0 {
-				t.Fatalf("the terminal plans another install of %s than the app, or its dry run wrote something", repository)
-			}
-			result, preview := world.install(ctx, t, "guardrails", repository)
-			programs[repository] = result.Program
-			tools := []string{}
-			for _, check := range preview.Checks {
-				tools = append(tools, check.Tool)
-			}
-			if !slices.Equal(tools, row.tools) || result.Findings != row.findings {
-				t.Fatalf("Guardrails on %s runs %v and found %d", repository, tools, result.Findings)
-			}
-			files := world.files(ctx, t, repository)
-			written := ""
-			for _, change := range preview.Files {
-				if change.Action != "adopt" && files[change.Path] != change.After {
-					t.Fatalf("%s's %s is not the previewed one", repository, change.Path)
-				}
-				written += change.After
-			}
-			for name, words := range row.installs {
-				for _, word := range words {
-					if !strings.Contains(files[name], word) {
-						t.Fatalf("%s's %s lacks %q:\n%s", repository, name, word, files[name])
-					}
-				}
-			}
-			for name, text := range row.files {
-				if row.installs[name] == nil && files[name] != text {
-					t.Fatalf("the install changed %s's own %s", repository, name)
-				}
-			}
-			for _, check := range preview.Checks {
-				written += strings.Join(check.Command, " ") + "\n"
-			}
-			if groups := regexp.MustCompile(`"ALL"|clippy::(restriction|nursery)|(?m)^(restriction|nursery) =`).FindAllString(written, -1); len(groups) != 0 {
-				t.Fatalf("Guardrails turns on %v whole on %s", groups, repository)
-			}
-			recorded := map[string][]string{}
-			if err := json.Unmarshal([]byte(files[baseline]), &recorded); err != nil {
-				t.Fatal(err)
-			}
-			count := 0
-			for _, tool := range row.tools {
-				if _, ok := recorded[tool]; !ok {
-					t.Fatalf("%s's baseline leaves out %s", repository, tool)
-				}
-			}
-			for _, findings := range recorded {
-				count += len(findings)
-			}
-			if count != row.findings {
-				t.Fatalf("%s's baseline records %d findings of %d", repository, count, row.findings)
-			}
-
-			// a change's own findings on its lines, one it records in the baseline instead among them
-			tool := row.tools[len(row.tools)-1]
-			recorded[tool] = append(recorded[tool], "another")
-			change := maps.Clone(row.change)
-			change[baseline] = tmplChecksRequest(t, recorded) + "\n"
-			pull := world.propose(ctx, t, repository, "Something new", change)
-			job := world.pullJobs(ctx, t, pull)["ur-guardrails"]
-			want := append([]string{"failure " + baseline + ":0 Guardrails: The baseline of " + tool + " may only fall"}, row.notes...)
-			if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, want) {
-				t.Fatalf("the change to %s: %s with\n%s\n%s", repository, job.Conclusion, strings.Join(notes, "\n"), job.Log)
-			}
+			programs[repository] = guardTmplRepository(ctx, t, world, row, func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
+				return world.finish(ctx, t, world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: repository}, preview), preview)
+			}).Program
 		}
 
 		// cargo-deny names no line, so what it bans fails the whole job

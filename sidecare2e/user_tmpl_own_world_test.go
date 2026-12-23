@@ -31,7 +31,7 @@ type tmplOwnWorld struct {
 	*tmplChecksWorld
 	// What lies beyond the enclave's way out.
 	web *computetest.FakeWeb
-	// The language whose tools the release pins, and what the tools' host serves for one of them.
+	// The language whose tools the release pins, "" for every one, and what the tools' host serves for one of them.
 	language string
 	artifact func(tool, version string) []byte
 }
@@ -118,7 +118,7 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 		for _, id := range slices.Sorted(maps.Keys(archives)) {
 			tools, seen := []*sidecar.ProgramTemplateTool{}, map[string]bool{}
 			for _, check := range archives[id].checks(t) {
-				if check.Language != self.language || seen[check.Tool+"@"+check.Version] {
+				if self.language != "" && check.Language != self.language || seen[check.Tool+"@"+check.Version] {
 					continue
 				}
 				seen[check.Tool+"@"+check.Version] = true
