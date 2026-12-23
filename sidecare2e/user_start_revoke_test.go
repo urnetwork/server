@@ -76,10 +76,7 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		}
 		ctx, cancel := world.StepContext(t.Context(), stepTimeout)
 		defer cancel()
-		if err := closing.Surprises().Expect("removing the lost phone ends its sessions, and one the laptop was still opening with it logs so",
-			sidecartest.CaseSurpriseError, `^\[tls\].* completeHandshake failed: context canceled$`, 0, 4); err != nil {
-			t.Fatal(err)
-		}
+		expectUserStartCutSessions(t, closing, "removing the lost phone ends its sessions, and one the laptop was still opening with it logs so")
 		network, err := world.AddNetwork(ctx, "dana-lost-phone", 1, nil)
 		if err != nil {
 			world.FailProgress(t, "open Dana's hosted network", err, nil)
@@ -611,6 +608,14 @@ type userRevokeCli struct {
 	dir    string
 	daemon *sidecar.Daemon
 	done   <-chan error
+}
+
+// Lets connect log, for reason, that sessions which were still opening were cut.
+func expectUserStartCutSessions(t testing.TB, closing *caseClose, reason string) {
+	t.Helper()
+	if err := closing.Surprises().Expect(reason, sidecartest.CaseSurpriseError, `\[tls\].* completeHandshake failed: context canceled$`, 0, 4); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Hosts the fixture laptop in the shipped native daemon's control registry.
