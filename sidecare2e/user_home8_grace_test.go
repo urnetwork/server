@@ -254,6 +254,8 @@ type userHome8Network struct {
 	reason string
 	// every warning its owner must have been sent by now, oldest first
 	warnings []*userHome8Warning
+	// it moved home, and evs freed what it had in the hosted store
+	freed bool
 }
 
 type userHome8Warning struct {
@@ -261,6 +263,8 @@ type userHome8Warning struct {
 	reason   string
 	leadDays int
 	end      time.Time
+	// nothing was left to delete when it went out
+	freed bool
 }
 
 // The world with its clock, its worker and its mail.
@@ -456,7 +460,7 @@ func (self *userHome8Journey) requireWarnings(ctx context.Context) {
 					return warning.kind == network.kind && warning.leadDays == days
 				})
 				if !sent && !now.Before(network.end.Add(-lead)) {
-					network.warnings = append(network.warnings, &userHome8Warning{kind: network.kind, reason: network.reason, leadDays: days, end: network.end})
+					network.warnings = append(network.warnings, &userHome8Warning{kind: network.kind, reason: network.reason, leadDays: days, end: network.end, freed: network.freed})
 				}
 			}
 		}
@@ -467,7 +471,8 @@ func (self *userHome8Journey) requireWarnings(ctx context.Context) {
 		for index, want := range network.warnings {
 			mail := mails[index]
 			sent := mail.warning
-			if sent.Kind != want.kind || sent.LeadDays != want.leadDays || !sent.DeletionTime.Equal(want.end) || sent.HostedByteCount < int64(len(network.text)) {
+			if sent.Kind != want.kind || sent.LeadDays != want.leadDays || !sent.DeletionTime.Equal(want.end) ||
+				want.freed != (sent.HostedByteCount == 0) || !want.freed && sent.HostedByteCount < int64(len(network.text)) {
 				t.Fatalf("%s's warning %d is %+v, want %+v", network.Name, index+1, sent, want)
 			}
 			left := fmt.Sprintf("in %d days", want.leadDays)
@@ -835,7 +840,7 @@ func (self *userHome8Mailbox) SendAccountMessageTemplate(recipient string, templ
 	return nil
 }
 
-// The worker's queue with the grace's deletion and evs's shred in it, on the world's clock.
+// The worker's queue with the grace's deletion, evs's shred and its daily reconciler in it, on the world's clock.
 type userHome8Jobs struct {
 	t         testing.TB
 	clock     *caseWorldClock
@@ -877,6 +882,16 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 		_, err := evsservice.RunShred(ctx, &self.host, shred, args)
 		return err
 	})
+	reconcile := &sidecar.TaskRequest{Name: evsservice.EvsReconcileTaskName, OnceKey: evsservice.EvsReconcileTaskName, RunAt: clock.Now()}
+	self.register(reconcile.Name, func(ctx context.Context, args []byte) error {
+		next := *reconcile
+		next.RunAt = clock.Now().Add(24 * time.Hour)
+		if err := self.tasks.Schedule(ctx, &next); err != nil {
+			return err
+		}
+		_, err := evsservice.RunReconcile(ctx, &self.host, &evsservice.EvsReconcileDeps{Deletions: shred.Deletions})
+		return err
+	})
 	deletion := &sidecarrestore.DowngradeGraceDeleteDeps{
 		Blobs: self.host.Blobs, Tasks: self.tasks, Budget: self.host.Budget, Clock: clock,
 		Sequencer: model.NewConfigLogSequencer(first, nil, nil),
@@ -886,8 +901,10 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 	self.register(sidecarrestore.DowngradeGraceDeleteJobName, func(ctx context.Context, args []byte) error {
 		return sidecarrestore.RunDowngradeGraceDeleteJob(ctx, deletion, args)
 	})
-	if err := self.tasks.Schedule(ctx, sidecarrestore.DowngradeGraceDeleteStartRequest(clock.Now())); err != nil {
-		t.Fatal(err)
+	for _, first := range []*sidecar.TaskRequest{reconcile, sidecarrestore.DowngradeGraceDeleteStartRequest(clock.Now())} {
+		if err := self.tasks.Schedule(ctx, first); err != nil {
+			t.Fatal(err)
+		}
 	}
 	model.SetDowngradeGraceDeleteQueue(func(ctx context.Context, _ server.PgTx, _ server.Id, _ *model.NetworkDowngradeGrace) error {
 		return self.tasks.Schedule(ctx, sidecarrestore.DowngradeGraceDeleteStartRequest(clock.Now()))
