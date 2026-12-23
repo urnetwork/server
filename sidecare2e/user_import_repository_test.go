@@ -349,8 +349,15 @@ func (self *userImportRoomWorld) hostPushes(t testing.TB) []*computetest.FakeGit
 func (self *userImportRoomWorld) awaitBranchLeft(ctx context.Context, t testing.TB, branch string, what string) *sidecar.ThreadReviewRow {
 	t.Helper()
 	var found *sidecar.ThreadReviewRow
+	defer func() {
+		if found == nil {
+			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
+		}
+	}()
 	awaitThrLeft(ctx, t, self.phone.app, "the phone to list "+branch+" as "+what, func(review *sidecar.ThreadReview) bool {
 		found = nil
+		// what the desk files leaves it in batches, up to half a minute apart; one it adds to meanwhile goes at the next look
+		self.desk.record.Flush(ctx)
 		for _, group := range review.Groups {
 			for _, row := range group.Rows {
 				if row.Branch == branch && row.What == what {
