@@ -23,10 +23,12 @@ import (
 // and its app can fetch the newer signed report on ordinary reopen.
 func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 	reportUserCase(t, "LIFE-7", "default")
+	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			closing.join(settings)
 			settings.T3 = sidecart3.DefaultT3WorldSettings()
 			settings.T3.Exchange = sidecart3.DefaultExchangeSettings()
 			exchange := settings.T3.Exchange.Exchange
@@ -49,6 +51,11 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 			t.Fatal(err)
 		}
 		laptop := network.Owner()
+		// before the phones, whose apps make one where none stands
+		vault, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
 		installPhone := func(name string) *userSdkPhone {
 			t.Helper()
 			phase, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -71,10 +78,6 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		defer lostApp.close(t)
 		departingApp := installPhone("departing APNs")
 		defer departingApp.close(t)
-		vault, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
 		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatal(err)
@@ -126,7 +129,8 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 			}
 		}
 		const path = "reports/workshop.txt"
-		queuedFile := userLifeWakeWrite(ctx, t, repo, signer, path, "The workshop begins at nine.")
+		const begins = "The workshop begins at nine."
+		queuedFile := userLifeWakeWrite(ctx, t, repo, signer, path, begins)
 		liveWake := userLifeRetirementQueued(ctx, t, survivor, repoId, queuedFile)
 		lostWake := userLifeRetirementQueued(ctx, t, lost, repoId, queuedFile)
 		departingWake := userLifeRetirementQueued(ctx, t, departing, repoId, queuedFile)
@@ -219,6 +223,21 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		}
 		survivor.read(ctx, t, sdkRepoId, signer, path, updated, latest)
 		t.Log("the quiet DNS hint queued no wake, and the survivor verified the newer report after its second EVS wake hit the real FCM cap")
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: config,
+			deviceNames: map[sidecar.Id]string{
+				signer: "laptop", survivor.sidecarId: "surviving phone", lost.sidecarId: "lost phone", departing.sidecarId: "signed-out phone",
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{
+				{deviceName: "laptop", byteCount: len(begins)}, {deviceName: "laptop", byteCount: len(updated)},
+			}}},
+			statements: []string{
+				"repo_create(vault) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
+				"repo_create by laptop", "repo_grant by laptop", "sidecar_revoke by signed-out phone", "sidecar_revoke by signed-out phone",
+			},
+		})
+		lifePlant(world, "surviving phone", "the report", updated)
+		closing.finish(ctx, t)
 	})
 }
 
