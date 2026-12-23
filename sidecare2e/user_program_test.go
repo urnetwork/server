@@ -1008,7 +1008,7 @@ func TestE2eUserProg2(t *testing.T) {
 		sam.requireRead(t, "first-mail")
 		sam.opens(ctx, t, firstDigest)
 		sam.tells(ctx, t, digest)
-		sayUserReview(prog2Desktop, "ur program show", sam.terminal.run(t, ctx, "program", "show", digest.Id.String()), prog2DigestTask, prog2Goal)
+		sayUserReview(prog2Desktop, "ur program show", sam.showsGoal(ctx, t, digest), prog2DigestTask, prog2Goal)
 		sam.comesTo(ctx, t, mailed, sidecar.ProgramScheduleRunning, morning(1))
 		if count := sam.delivered(ctx, t, sam.mailbox.Address, unanswered); count != 0 {
 			t.Fatalf("%d summaries left before Sam answered", count)
