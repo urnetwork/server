@@ -15,7 +15,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -125,6 +124,8 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 			}
 		}
 		flush()
+		// the laptop settles each call as the app does, so a run's own meter holds what the broker charged
+		settlement := devices.laptop.settleOnDevice(t, ctx, devices.directComputeWorld)
 		id := program.Id.String()
 		terms := desk.confirm(t, ctx, "Turn on refined runs for "+id+"?", "y", "program", "refine", id, "on", "--model="+userPay4AgentModel)
 		if !strings.Contains(terms, "Refined runs are on for "+id) {
@@ -174,6 +175,9 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 			if err := agent.WaitForIdle(ctx); err != nil {
 				t.Fatal(err)
 			}
+			if err := settlement.AwaitKept(ctx, 0); err != nil {
+				t.Fatalf("the laptop did not settle release's run after %s: %v", decision, err)
+			}
 			if said := answered.Load(); said != answer {
 				t.Errorf("release's run after %s ended with %q, want %q", decision, said, answer)
 			}
@@ -207,6 +211,7 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 		if spend := listed(plain).RefinementSpend; spend != nil {
 			t.Errorf("the run Dana refused to raise shows a refined run's spend: %+v", spend)
 		}
+		requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 0)
 		run.at(0, func() { devices.restartBroker(ctx) })
 
 		// Dana's yes: the raise is this run's alone, and it refines.
@@ -245,22 +250,15 @@ func TestE2eUserHimp14Budget(t *testing.T) {
 			t.Errorf("a run changed release's setting: %+v", saved.Refinement)
 		}
 
-		// The broker charges what the runs' own meters said, and no raise reached the ledger's caps.
-		kept, _ := devices.laptop.keeps.snapshot()
-		if len(kept) != len(calls) {
-			t.Errorf("the laptop kept %d of its %d paid calls", len(kept), len(calls))
-		}
-		for index, call := range kept {
-			if settled := devices.settleReceipt(ctx, call); settled == nil || settled.State != computeledger.ComputeSettleSettled ||
-				settled.Outcome == nil || settled.Outcome.AmountNanoUsd != userPay4AgentCharge {
-				t.Errorf("the ledger settled paid call %d as %+v", index+1, settled)
-			}
+		// The broker charged what the runs' own meters said, and keeps the one raise Dana approved (DESIGN-COMPUTE §7.5).
+		if kept, _ := devices.laptop.keeps.snapshot(); len(kept) != len(calls) {
+			t.Errorf("the laptop settled %d of its %d paid calls", len(kept), len(calls))
 		}
 		balance, err := devices.client(devices.laptop.device).Balance(ctx)
 		if want := 200*computeLedgerCredit - int64(len(calls))*userPay4AgentCharge; err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != want {
 			t.Errorf("the balance after both runs: %+v, %v, want %d", balance, err, want)
 		}
-		requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 0)
+		requireComputeBudgetRaiseCount(ctx, t, devices.env, devices.networkId, 1)
 		checkUserPayPrivacy(t, devices.World, devices.serviceLog, himp14PlainAnswer, himp14RefinedAnswer, himp14CopyAnswer, himp14Lesson)
 	})
 }

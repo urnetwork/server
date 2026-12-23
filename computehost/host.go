@@ -14,10 +14,11 @@
 //     AclGateCache over it, following {acl_}v on the host's Redis as tlsedge's does, and the RevocationChecker under
 //     the svc- verifier, together the engine's ComputeAuthState;
 //   - Community's broker (D-CACL-9; owner decision 816): the gate cache's source answers a network local, with no
-//     proj/ read, where model's Community switch is on and the network's tier is free (hostLocalStore), and a caller
-//     there counts to the network's owner, network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in
-//     memory over the block's Postgres (hostNetworkOwner). The tier must agree with the cached state before it is
-//     used. For Community the same database snapshot confirms the cached personal owner;
+//     proj/ read, where model's Community switch is on and the network's log is its own devices', on Community or on
+//     Pro with no hosted plan (hostLocalStore), and a caller there counts to the network's owner,
+//     network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in memory over the block's Postgres
+//     (hostNetworkOwner). The plan must agree with the cached state before it is used. For a local network the same
+//     database snapshot confirms the cached personal owner;
 //   - the block's own vault files for the areas that read their credentials there (HostDeps.SecretFile): the
 //     providers' adapters (PROV), K_P's signer (GAMMA) and the mTLS client to searchsigner (SRCH), each by its name
 //     alone, none read until its area asks;
@@ -545,29 +546,16 @@ func NewHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 
 // Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): only while
 // model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a network whose tier is free,
-// a downgrade's grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace).
-// A paid network is never local here: model.NetworkLogLocal's paid rule reads api's sequencer, which this block does
-// not run, and a paid network whose log api has not adopted has no entry 0 at proj/, so its load fails and its callers
-// are answered 503 until the adoption lands. Each load reads the billing tier at the source.
+// a downgrade's grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace),
+// and, as at every other gate (D-TEAM-38; the owner, 2026-12-22), for a Pro network whose store is its own devices' or
+// an upgraded one whose log api has not adopted, neither of which has a projection to load. This block runs no log
+// sequencer, so api's own rows decide, at the source with each load, and no client's word does.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
-	settings := model.GetNetworkLogLocalSettings()
-	if !settings.CommunityLocal && !settings.Unknown {
-		return false, nil
-	}
-	var tier model.NetworkTier
-	if r := server.HandleError(func() {
-		tier = model.ReadNetworkTier(ctx, server.Id(networkId), nil)
-	}); r != nil {
-		return false, errors.New("the network's tier did not read")
-	}
-	if tier == model.NetworkTierFree && settings.Unknown {
-		return false, model.ErrNetworkLogLocalUnknown
-	}
-	return tier == model.NetworkTierFree, nil
+	return model.ReadNetworkLogLocal(ctx, server.Id(networkId))
 }
 
-// Checks the billing tier before the broker uses a cached local marker or hosted projection. For a local store,
-// the tier and the cached personal owner must both hold in the same database snapshot.
+// Checks the network's plan before the broker uses a cached local marker or hosted projection. For a local store,
+// the plan and the cached personal owner must both hold in the same database snapshot.
 func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOwner *sidecar.Id) computeservice.ComputeAuthAnswer {
 	if communityOwner == nil {
 		local, err := hostLocalStore(ctx, networkId)
@@ -582,7 +570,7 @@ func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOw
 	var billing model.ComputeNetworkBilling
 	if r := server.HandleError(func() {
 		billing = model.ReadComputeNetworkBilling(ctx, server.Id(networkId))
-	}); r != nil || !billing.Community {
+	}); r != nil || !billing.LogLocal {
 		return computeservice.ComputeAuthUnknown
 	}
 	if billing.OwnerId == nil || *billing.OwnerId != server.Id(*communityOwner) {
@@ -591,7 +579,7 @@ func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOw
 	return computeservice.ComputeAuthAllowed
 }
 
-// A Community network's owner, its one member, whom its charges count to (D-CACL-9): network.admin_user_id, a
+// A local network's owner, its one member, whom its charges count to (D-CACL-9): network.admin_user_id, a
 // personal network's owner's user, its member as a personal network's credentials name none (session.ByJwt.MemberId).
 // A team's admin_user_id is a synthetic owner of record with no sign-in (D-TEAM-2), and the design names no member a
 // lapsed Team's charges count to on Community, so a team names none here and its callers are refused (fails closed),

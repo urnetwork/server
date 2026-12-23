@@ -257,6 +257,9 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		if _, err := world.InstallApprovalGate(ctx, indexer); err != nil {
 			t.Fatal(err)
 		}
+		// a person's block set is hers: an indexer reads it with a receipt in its own record, which a daemon binds as it
+		// starts to follow the network
+		userDay4Record(ctx, t, indexer, false)
 		mail, err := world.StartMail(ctx, indexer, true, self.mail)
 		if err != nil {
 			t.Fatal(err)

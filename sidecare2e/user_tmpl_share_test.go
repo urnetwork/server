@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,7 +91,7 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		installed := dana.install(ctx, t, "guardrails", "acme/api")
 		program := dana.version(ctx, t, installed.Program).Program
 		instructions := program.Agents[0].Spec.Instructions
-		tmpl18Export(t, dana, program)
+		tmpl18Export(t, dana, program, sidecar.ProgramTemplateReleaseForTest())
 		qualification.checkpoint(t, world)
 
 		// Dana's link: its page says what the program is, to anyone, and its file is Sam's once he signed in
@@ -263,8 +264,8 @@ func tmpl18ExportFile(t testing.TB, terminal *userReviewTerminal, program sideca
 	}
 }
 
-// The file Dana exports names its template, the version and that version's hash.
-func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
+// The file Dana exports names its template, the version and that version's hash as release ships it.
+func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program, release fs.FS) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "guardrails.agentx")
 	tmpl18ExportFile(t, dana.laptop, program.Id, path)
@@ -287,7 +288,7 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
 	if err := json.Unmarshal(members[index].Data, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	_, archives := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
+	_, archives := openTemplateRelease(t, release)
 	shipped := templateReleaseEntry{Id: "guardrails", Version: "1.0", Sha256: archives["guardrails"].digest}
 	if manifest.Kind != sidecar.ProgramKindTemplate || manifest.Template != shipped {
 		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, shipped)

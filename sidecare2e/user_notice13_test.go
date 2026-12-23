@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
@@ -46,7 +48,9 @@ func notice13SecretQueries() []string {
 	return []string{notice13Code, notice13LinkSecret, "sign-in code " + notice13Code, "sign-in/" + notice13LinkSecret, notice13Code[:5]}
 }
 
-// How the store's requests from one device to read one repo's files are counted.
+// How the store's requests from one device for the messages of one mailbox are counted. A search may read the mailbox's
+// table again, whole and whatever it asks (I-19), so only a message counts: here it alone is a file in a folder of its
+// month's folders, m/<month>/<h>/<id>, and the store sees a token for each part of its path.
 type notice13Reads struct {
 	next     http.Handler
 	path     string
@@ -58,13 +62,21 @@ type notice13Reads struct {
 func (self *notice13Reads) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Method == http.MethodPost && request.URL.Path == self.path {
 		if claims := evsConcurrencyBearerClaims(request); claims != nil && claims.SidecarId == self.deviceId {
-			self.count.Add(1)
+			body, err := io.ReadAll(request.Body)
+			request.Body.Close()
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			asked := &protocol.EvsReadRequest{}
+			if err != nil || proto.Unmarshal(body, asked) != nil || slices.ContainsFunc(asked.GetPaths(), func(path *protocol.EvsReadPath) bool {
+				return slices.ContainsFunc(path.GetTokenPaths(), func(tokens *protocol.EvsSourcePath) bool { return len(tokens.GetTokenPath()) == 4 })
+			}) {
+				self.count.Add(1)
+			}
 		}
 	}
 	self.next.ServeHTTP(writer, request)
 }
 
-// Counts device's reads of repoId from now on.
+// Counts device's reads of a message in repoId from now on.
 func countNotice13Reads(t testing.TB, world *World, device *sidecart3.T3Device, repoId sidecar.Id) *notice13Reads {
 	t.Helper()
 	block, api := world.Block(WorldBlockEvs), world.T3().Api()
@@ -296,7 +308,7 @@ type notice13Sight struct {
 }
 
 // A new session of the desk's agent searches for the ordinary words, for each secret and for a plain number. Meanwhile
-// the desk reads nothing of the mailbox from the store.
+// the desk reads no message from the store.
 //
 // The search tool refuses a whole result that shows mail from outside: a hit's document key reads as a token, and
 // QD-2160 excuses the key only on a member's own hit. So the agent sees her mail by its shell's ur search, which shapes
@@ -350,7 +362,7 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 		t.Errorf("%s, a search for %s shows %q", when, notice13Number, numbered.SubjectSnippets)
 	}
 	if read := self.reads.count.Load() - before; read != 0 {
-		t.Errorf("%s, the desk read the mailbox from the store %d times while its agent only searched", when, read)
+		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched", when, read)
 	}
 }
 
@@ -365,6 +377,7 @@ func (self *notice13World) checkPhone(ctx context.Context, t testing.TB, when st
 		if served {
 			request.Scope, request.Remote = sdk.SidecarSearchScopeAll, ""
 		}
+		self.screens.Showed("phone", "search field", query)
 		pages, handle := startUserFindSearch(ctx, search, request)
 		defer handle.Cancel()
 		hits := []*sdk.SidecarSearchHit{}
@@ -466,7 +479,8 @@ func TestE2eUserNotice13(t *testing.T) {
 		home := openNotice11Home(ctx, t, world, space, homeSettings)
 		defer home.phone.close(t)
 		laptop, desk, app := home.laptop, home.team.Owner.Devices()[1], home.phone.app
-		if _, err := world.StartMail(ctx, desk, false, homeSettings.Mail); err != nil {
+		deskMail, err := world.StartMail(ctx, desk, false, homeSettings.Mail)
+		if err != nil {
 			t.Fatalf("start the desk's mail: %v", err)
 		}
 		deskId, laptopId, phoneId := desk.Sidecar().Identity().SidecarId, laptop.Sidecar().Identity().SidecarId, app.Core().Identity().SidecarId
@@ -605,6 +619,23 @@ func TestE2eUserNotice13(t *testing.T) {
 			t.Fatalf("Dana's codes on her phone: %v", ctx.Err())
 		}
 
+		// She opens a message at the desk, which does read it from the store, so no search did
+		page, err := deskMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: 50})
+		if err != nil || len(page.Entries) == 0 {
+			t.Fatalf("the desk lists Dana's inbox as %+v: %v", page, err)
+		}
+		messageId, err := sidecar.IdFromBytes(page.Entries[0].Entry.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := dana.reads.count.Load()
+		if _, err := deskMail.Read(ctx, &sidecar.MailReadArgs{Id: messageId, Month: sidecar.MailYearMonthOf(page.Entries[0].Entry.GetTime())}); err != nil {
+			t.Fatalf("open a message at the desk: %v", err)
+		}
+		if dana.reads.count.Load() == before {
+			t.Error("the desk opened a message and no read of it was counted, so the searches' reads would not be either")
+		}
+
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "sign-in link", notice13LinkSecret)
 		closing.Plant(capture, "message", padding[:51])
@@ -613,6 +644,8 @@ func TestE2eUserNotice13(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: home.team.T3Network, client: laptop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{laptopId: "laptop", deskId: "desk", phoneId: "phone"},
+			// the phone asks the laptop on a stream of theirs
+			draws: map[string]int64{sidecar.QuotaMeterMx: int64(len(padding))}, reached: true,
 			files: []*caseRepoFile{{
 				repo: folder, path: notice13NotePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(notice13NoteText)}},
 			}},

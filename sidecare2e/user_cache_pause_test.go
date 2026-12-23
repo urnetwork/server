@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -55,6 +56,8 @@ const (
 	// How the clock moves over a wait nobody renews. A renewal timed there shows in the clock's own count of them,
 	// whether or not a step this long let it go out before the head's end.
 	cache15Step = 4 * time.Minute
+	// How many of an agent's last events a failure shows.
+	cache15ToldCount = 24
 )
 
 // A build of the agents': a command that prints one line once the case ends it.
@@ -279,6 +282,28 @@ func (self *cache15Model) stall() *computetest.ScriptedStall {
 type cache15Agent struct {
 	sidecar.HarnessAgent
 	stops chan string
+
+	stateLock sync.Mutex
+	// The last events of its jobs, waits and runs, each with its time on the case's clock, for a failure's log.
+	told []string
+}
+
+// Keeps event for a failure's log.
+func (self *cache15Agent) keep(at time.Time, event *sidecar.HarnessEvent) {
+	encoded, err := event.Json()
+	if err != nil {
+		encoded = []byte(err.Error())
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.told = append(self.told[max(0, len(self.told)-cache15ToldCount+1):], fmt.Sprintf("%s %.500s", at.Format(time.TimeOnly), encoded))
+}
+
+// What the agent last told, one event a line.
+func (self *cache15Agent) last() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.told, "\n")
 }
 
 // A run that ended with no error reads as this.
@@ -306,6 +331,7 @@ type cache15Case struct {
 func runUserCache15(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-15")
+	closing := stock.close(t)
 	executable := buildUserGatewayUr(t)
 	container := &cache13Container{directory: makeCache13Workspace(t), home: t.TempDir()}
 	settings := defaultCacheStackSettings()
@@ -338,8 +364,13 @@ func runUserCache15(t *testing.T) {
 		}()
 		callers, records := world.addDana(ctx, "dana-cache-pauses", 2)
 		fixture := newCache15Case(ctx, world, stock, model, executable, callers, records)
+		phone := fixture.onPhone(ctx, callers[1], records[1])
+		for device, view := range map[string]*sdk.SidecarHarness{cache21DeskLaptop: fixture.view, cacheStackPhone: phone.view} {
+			listener := view.AddListener(&cacheStackScreen{device: device})
+			defer listener.Close()
+		}
 		fixture.checkTee(ctx)
-		fixture.onPhone(ctx, callers[1], records[1]).checkApprovals(ctx, callers[0], records[0])
+		phone.checkApprovals(ctx, callers[0], records[0])
 		fixture.checkBuilds(ctx)
 		fixture.checkGaps(ctx)
 		networkId := fixture.dana.device.Sidecar().Identity().NetworkId
@@ -347,10 +378,28 @@ func runUserCache15(t *testing.T) {
 		world.settles.await(world.t, ctx, len(calls))
 		world.book(ctx, networkId, world.callCount())
 		world.heldDirect(ctx, fixture.dana, 0)
-		world.checkDirectLog(map[string]string{"her standing instructions": "Dana's rehearsal handbook", "a prompt": "Note scene", "the running order": "Scene two opens in the north hall"})
+		checkCacheStackMoney(world.t, ctx, world.client(fixture.dana.device), settings, world.usages())
+		// a renewal says nothing of a run, so only the calls that do are in the record, on whichever device made them
+		said := world.callCount()
+		for _, call := range calls {
+			if call.MaxTokens == 1 {
+				said--
+			}
+		}
+		if err := records[0].Flush(ctx); err != nil {
+			world.t.Fatalf("publish the laptop's record: %v", err)
+		}
+		showCacheStackRecord(world.t, ctx, records[1], records[0], said)
+		showCacheStackRecord(world.t, ctx, records[0], records[1], said)
+		needles := map[string]string{"her standing instructions": "Dana's rehearsal handbook", "a prompt": "Note scene", "the running order": "Scene two opens in the north hall"}
+		world.checkDirectLog(needles)
+		plantUserCache(closing, closing.currentCapture(), needles, nil)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "The programme is ready.", "I have thought about it.")
+		closing.Screens().Says(cacheStackPhone, cache21DeskView, "The running order is published.")
+		closing.Screens().Says(cacheStackOther, cacheStackRecorded, needles["a prompt"], needles["the running order"])
 		stock.completed = true
+		closing.finish(ctx, world.t)
 	})
-	stock.report(t)
 }
 
 func newCache15Case(ctx context.Context, world *cacheStackWorld, stock *cacheStackRun, model *cache15Model, executable string,
@@ -483,6 +532,11 @@ func (self *cache15Case) agentOn(ctx context.Context, name string, model string,
 	// one agent's events come one at a time
 	failure := ""
 	agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		switch event.Type {
+		case sidecar.HarnessEventJobStart, sidecar.HarnessEventJobEnd, sidecar.HarnessEventWait, sidecar.HarnessEventDeadline,
+			sidecar.HarnessEventAgentStart, sidecar.HarnessEventAgentEnd, sidecar.HarnessEventAgentSettled, sidecar.HarnessEventAgentExited:
+			opened.keep(self.clock.Now(), event)
+		}
 		if event.Type != sidecar.HarnessEventMessageEnd && event.Type != sidecar.HarnessEventAgentSettled {
 			return
 		}
@@ -652,7 +706,8 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 			self.t.Fatalf("%s stopped with %s", agent.Name(), reason)
 		}
 	case <-ctx.Done():
-		self.t.Fatalf("%s never settled: %v", agent.Name(), ctx.Err())
+		self.t.Fatalf("%s never settled: %v; it is %s on the case's clock, and the agent last told:\n%s", agent.Name(), ctx.Err(),
+			self.clock.Now().Format(time.TimeOnly), agent.last())
 	}
 	if err := agent.WaitForIdle(ctx); err != nil {
 		self.t.Fatal(err)

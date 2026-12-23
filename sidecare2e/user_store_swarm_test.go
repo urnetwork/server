@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -33,6 +34,9 @@ const (
 	userStore5OfflineTime  = time.Minute
 	// a file whose push is stopped half way: past what a commit carries inline
 	userStore5HalfFileByteCount = 1 << 20
+	// The most the relay may carry. The case writes some ten files of userStore5HalfFileByteCount, an agent's each on its
+	// branch and on main, and every device fetches both refs from the NAS: about 400 MiB, past a case's usual bound.
+	userStore5RelayMostByteCount = 1 << 30
 	// what another program leaves of the NAS's disk, under the 1 GiB a store keeps free
 	userStore5DiskLeftByteCount = 512 << 20
 	// how long a device that lost its store may take to find it again and send what waited
@@ -46,7 +50,9 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	closing := newCaseClose(t, "STORE-5", nil)
+	closingSettings := defaultCaseCloseSettings("STORE-5")
+	closingSettings.RelayMostByteCount = userStore5RelayMostByteCount
+	closing := newCaseClose(t, "STORE-5", closingSettings)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
@@ -59,15 +65,20 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 				author: privacy.Capture.CanaryText("commit author"), fileName: "start.txt"}}
 		swarm.open(ctx, t, privacy.Capture.CanaryText("repo name"))
 		swarm.checkpoint(ctx, t, 0)
+		swarm.logSent(t, "the clones")
 		swarm.firstRound(ctx, t)
 		swarm.checkpoint(ctx, t, 1)
+		swarm.logSent(t, "the first round")
 		swarm.disrupt(ctx, t)
 		swarm.checkpoint(ctx, t, 2)
+		swarm.logSent(t, "the lost network, the killed machine and the restart")
 		swarm.readOnPhone(ctx, t)
 		swarm.refuseOtherBranch(ctx, t)
 		swarm.fillNas(ctx, t)
+		swarm.logSent(t, "the full NAS")
 		swarm.removeWhilePushing(ctx, t)
 		mirror := swarm.export(ctx, t)
+		swarm.logSent(t, "the removed agent and the export")
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Errorf("a Community network's repo went to the hosted services: %+v", calls)
 		}
@@ -498,6 +509,7 @@ func (self *userStore5Swarm) disrupt(ctx context.Context, t testing.TB) {
 	}
 
 	// a push made while the NAS restarts waits on the agent's machine
+	self.expectNasRestart(t)
 	waiting := steady[0]
 	self.commit(ctx, t, waiting, 0)
 	restore := self.stopHolder(ctx, t)
@@ -520,6 +532,37 @@ func (self *userStore5Swarm) disrupt(ctx context.Context, t testing.TB) {
 	t.Logf("STORE-5 every branch was on the NAS %s after the first machine had its network again", time.Since(wentOffline.Add(userStore5OfflineTime)).Round(time.Second))
 	self.landTogether(ctx, t, slices.Concat(offline, killed, []*userStore5Agent{waiting}))
 	self.requireOnMain(ctx, t, self.agents)
+}
+
+// Logs what the devices have sent so far, all of them and the NAS alone, for the relay's bound.
+func (self *userStore5Swarm) logSent(t testing.TB, after string) {
+	t.Helper()
+	all := int64(0)
+	sent := self.world.Ingress.sentSoFar()
+	for _, byteCount := range sent {
+		all += byteCount
+	}
+	t.Logf("STORE-5 after %s the devices have sent %d bytes, the NAS %d of them", after, all, sent[self.world.Nas.Name])
+}
+
+// Says that the case restarts the NAS while every device talks to it. The run that ends gives up the handshakes it had
+// open, the next one may be sent the end of a handshake its last run began, and a device may wait its minute for a run
+// that is gone; the two then agree anew.
+func (self *userStore5Swarm) expectNasRestart(t testing.TB) {
+	t.Helper()
+	nas, deviceCount := self.world.Nas.Binding.ClientId.String(), len(self.agents)+2
+	for _, end := range [][2]string{
+		{"the NAS stops with handshakes still open",
+			`\[tls\]` + nas + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: context canceled$`},
+		{"the NAS that has just started refuses the end of a handshake its last run began",
+			`\[tls\]` + nas + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: local error: tls: bad record MAC$`},
+		{"a device waits its minute for the run of the NAS that ended",
+			`\[tls\]` + caseRedisId + ` server c=false ` + nas + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+	} {
+		if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, deviceCount); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Dana's phone opens the newest file of each branch she follows, as that agent's.
@@ -666,10 +709,10 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	awaitFull(true)
 
 	self.commit(ctx, t, agent, userStore5HalfFileByteCount)
-	self.pushBranches(ctx, t, []*userStore5Agent{agent})
 	if err := agent.merge(ctx); err != nil {
 		t.Fatalf("a full store does not read: %v", err)
 	}
+	// main goes first: behind a branch that waits, a device's later push waits too, in the order made (DESIGN 11.11)
 	asked := time.Now()
 	output, err := agent.clone.try(ctx, "push", "origin", "HEAD:"+userStore5MainRef)
 	if err == nil || !strings.Contains(output, "storage full") {
@@ -678,6 +721,7 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	t.Logf("STORE-5 git heard of the full NAS after %s", time.Since(asked).Round(time.Millisecond))
 	screens.Showed(agent.native.Name, "push to a full NAS", output)
 	screens.SaysError(agent.native.Name, "push to a full NAS", "storage full", "ur storage status")
+	agent.clone.run(ctx, t, "push", "origin", agent.tip+":"+agent.gitRef)
 	refs := self.remoteRefs(ctx, t)
 	if refs[userStore5MainRef] != before || refs[agent.gitRef] == agent.tip {
 		t.Errorf("a full NAS took a push: main is at %s and the agent's branch at %s", refs[userStore5MainRef], refs[agent.gitRef])

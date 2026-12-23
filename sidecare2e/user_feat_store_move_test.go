@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/hex"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -309,6 +310,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 
 		// the laptop follows by itself
 		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 		own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
 		own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
 		first := own.clone(ctx, t, laptop)
@@ -319,6 +321,27 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		}
 		privacy.Check(ctx, t)
 		run.Complete()
+	})
+}
+
+// Waits until native reads journey's repo from the store it moved to: a clone there has head, pushed since the move.
+func awaitFeatFollowed(ctx context.Context, t testing.TB, journey *userStore1Journey, native *userVariantNative, head string) {
+	t.Helper()
+	url, last := "ur://"+journey.world.NetworkId().String()+"/id:"+journey.repoId.String(), ""
+	defer func() {
+		if t.Failed() {
+			t.Logf("the %s's last clone: %s\n%s", native.Name, last, native.recentLog())
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+native.Name+" to use the store the network's went to", func(ctx context.Context) (bool, error) {
+		parent := t.TempDir()
+		if output, err := (&userStore1Clone{userStartReturnGit: journey.gitIn(native, parent)}).try(ctx, "clone", "--quiet", url, "notes"); err != nil {
+			last = output
+			return false, nil
+		}
+		tip, err := (&userStore1Clone{userStartReturnGit: journey.gitIn(native, filepath.Join(parent, "notes"))}).try(ctx, "rev-parse", "HEAD")
+		last = tip
+		return strings.TrimSpace(tip) == head, err
 	})
 }
 
@@ -429,6 +452,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 				t.Errorf("a new clone %s holds %s commits, not %s", where, have, want)
 			}
 			laptop.AwaitStorage(ctx, t, mode)
+			awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 			own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
 			own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo "+where))
 			first := own.clone(ctx, t, laptop)

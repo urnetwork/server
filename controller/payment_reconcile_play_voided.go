@@ -16,6 +16,8 @@ package controller
 //
 // decision table (a voided order, with Play's current state of its purchase):
 //
+//	order paid for a Team's period (team_store.go)          -> end what it gave
+//	    and record the order voided, and no store call; ended already, nothing
 //	order already recorded voided                          -> nothing, and no
 //	    store call
 //	purchase bought a supporter window that is open now, and the voided order
@@ -390,6 +392,12 @@ func (self *paymentReconcileRun) reconcilePlayVoidedOrder(packageName string, vo
 	if paymentReconcilePurchaseFault != nil {
 		paymentReconcilePurchaseFault(store, voided.OrderId)
 	}
+	// before the record is asked: a Team's payment credited while its void was
+	// put on file still ends
+	if teamNetworkId := model.LiveTeamStorePaymentNetworkIdInConn(self.connOwner, ctx, store, voided.OrderId, self.now); teamNetworkId != nil {
+		self.reconcilePlayVoidedTeamOrder(*teamNetworkId, voided.OrderId)
+		return true
+	}
 	if model.PlayOrderVoidedInConn(self.connOwner, ctx, voided.OrderId) {
 		return true
 	}
@@ -442,6 +450,22 @@ func (self *paymentReconcileRun) reconcilePlayVoidedOrder(packageName string, vo
 		self.record(store, model.PaymentReconcileActionWouldEnd, &networkId, voided.OrderId, details)
 	}
 	return true
+}
+
+// Ends the Team period a voided order paid for, whose own notice was lost.
+func (self *paymentReconcileRun) reconcilePlayVoidedTeamOrder(networkId server.Id, orderId string) {
+	store := model.SubscriptionMarketGoogle
+	details := map[string]any{"leg": paymentReconcileLegRefunds, "team": true}
+	if self.dryRun {
+		self.record(store, model.PaymentReconcileActionWouldEnd, &networkId, orderId, details)
+		return
+	}
+	ended, err := teamStoreProcess().endInConn(self.connOwner, self.clientSession.Ctx, networkId, store, orderId, "voided")
+	if err != nil {
+		self.record(store, model.PaymentReconcileActionError, &networkId, orderId, map[string]any{"error": err.Error(), "leg": paymentReconcileLegRefunds})
+	} else if ended {
+		self.record(store, model.PaymentReconcileActionEnded, &networkId, orderId, details)
+	}
 }
 
 // The purchase read of a voided order found the leg's budget spent: nothing
