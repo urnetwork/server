@@ -256,7 +256,12 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		}
 		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
-				func(core *sidecar.SidecarSettings) { core.Clock = bensClock })
+				func(core *sidecar.SidecarSettings) {
+					core.Clock = bensClock
+					// it asks every device of acme's, and again soon: only the sdk's apps answer here
+					protocol := core.ProtocolSettings
+					protocol.HeadCheckInterval, protocol.HeadCheckRoundPeerCount, protocol.HeadCheckRoundOtherMemberCount = 10*time.Second, 8, 8
+				})
 			if err != nil {
 				t.Fatalf("open Ben's app: %v", err)
 			}
