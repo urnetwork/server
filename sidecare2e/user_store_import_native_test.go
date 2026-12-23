@@ -33,8 +33,8 @@ const (
 	// the pushes the import is cut into, and the plain file each one brings beside its commits
 	userStore3PushCount      = 5
 	userStore3PhotoByteCount = 1 << 20
-	// How much more a daemon may keep in memory while large files or the whole history pass through it: a quarter of one
-	// file, so a daemon that held one, or its sealed segments, is past it.
+	// How much more a daemon may keep in memory while large files pass through it: a quarter of one file, so a daemon
+	// that held one, or its sealed segments, is past it.
 	userStore3GrowthByteCount = userStore3LargeByteCount / 4
 	userStore3Large           = "large-%d.raw"
 	userStore3Notes           = "notes.txt"
@@ -266,7 +266,7 @@ func (self *userStore3Drops) stopWhileUploading(ctx context.Context, t testing.T
 	cut := ingress.CutAfter(laptop.Name, userStore3LargeByteCount+userStore3LargeByteCount*3/8)
 	importing := self.startImport(ctx, t)
 	self.awaitCut(ctx, t, importing, cut, "the second large file")
-	before.check(t, "it sent a large file and a part of another")
+	before.check(t, "it sent a large file and a part of another", userStore3GrowthByteCount)
 	if _, err := importing.file.WriteString("\x03"); err != nil {
 		t.Fatalf("press Ctrl-C: %v", err)
 	}
@@ -430,7 +430,7 @@ func (self *userStore3Drops) readOnDesktop(ctx context.Context, t testing.TB) *u
 	if head, tip := clone.run(ctx, t, "rev-parse", "HEAD"), self.commits[len(self.commits)-1]; head != tip {
 		t.Fatalf("the desktop cloned %s, want %s", head, tip)
 	}
-	before.check(t, "it cloned the history")
+	before.check(t, "it cloned the history", userStore3HistoryGrowthByteCount())
 	clone.run(ctx, t, "lfs", "install", "--local")
 	before = startUserStore3Memory(t, desktop)
 	fetched, left := fmt.Sprintf(userStore3Large, 0), fmt.Sprintf(userStore3Large, 1)
@@ -446,7 +446,7 @@ func (self *userStore3Drops) readOnDesktop(ctx context.Context, t testing.TB) *u
 	if pointer, err := os.ReadFile(filepath.Join(clone.dir, left)); err != nil || !strings.Contains(string(pointer), "oid sha256:"+self.large[1]) {
 		t.Errorf("the file nobody fetched is not Git LFS's pointer: %d bytes, %v", len(pointer), err)
 	}
-	before.check(t, "it fetched a large file")
+	before.check(t, "it fetched a large file", userStore3GrowthByteCount)
 	return clone
 }
 
@@ -462,7 +462,7 @@ func (self *userStore3Drops) exportOnDesktop(ctx context.Context, t testing.TB, 
 	if strings.Contains(words, "refused:") || !strings.Contains(words, self.commits[len(self.commits)-1]) {
 		t.Errorf("ur evs export does not say it wrote the source's tip: %q", words)
 	}
-	before.check(t, "it exported the history")
+	before.check(t, "it exported the history", userStore3HistoryGrowthByteCount())
 	objects := func(git *userStartReturnGit) []string {
 		oids := strings.Fields(git.run(ctx, t, "rev-list", "--objects", "--no-object-names", "refs/heads/main"))
 		slices.Sort(oids)
@@ -620,7 +620,12 @@ func (self *userStore3Memory) residentPeak(t testing.TB) int64 {
 	return 0
 }
 
-func (self *userStore3Memory) check(t testing.TB, what string) {
+// The same while the whole history is rebuilt, for which the daemon may also keep trees up to its setting.
+func userStore3HistoryGrowthByteCount() int64 {
+	return sidecar.DefaultEvsSettings().TreeCacheByteCount + userStore3GrowthByteCount
+}
+
+func (self *userStore3Memory) check(t testing.TB, what string, mostByteCount int64) {
 	t.Helper()
 	lived, _ := self.lived(t)
 	resident := self.residentPeak(t)
@@ -629,8 +634,8 @@ func (self *userStore3Memory) check(t testing.TB, what string) {
 		return
 	}
 	grown := slices.Max(lived) - self.live
-	if userStore3GrowthByteCount < grown {
-		t.Errorf("the %s's daemon kept %d MiB more in memory while %s, past the %d MiB it may", self.native.Name, grown>>20, what, userStore3GrowthByteCount>>20)
+	if mostByteCount < grown {
+		t.Errorf("the %s's daemon kept %d MiB more in memory while %s, past the %d MiB it may", self.native.Name, grown>>20, what, mostByteCount>>20)
 	}
 	t.Logf("STORE-3 the %s's daemon kept %d MiB, and at most %d MiB more in %d collections, while %s; it had %d MiB from the kernel, and then %d MiB more",
 		self.native.Name, self.live>>20, grown>>20, len(lived), what, self.resident>>20, (resident-self.resident)>>20)
