@@ -7,7 +7,7 @@
 // with a grace in which the client is exempt from the limit. The grace closes
 // only once at least one egress probe has been attempted, so a broken probe
 // system extends it rather than failing providers. One failed probe does not
-// fail a trial either (ProviderIntentSettings.TrialProbeMinimum): a good
+// fail a trial either (ProviderIntentSettings.ProbeMinimum): a good
 // provider fails a single probe often enough, and one the prober reaches late
 // has had no other, so its grace is extended for the next. The first pass
 // qualifies. A turn the probe itself
@@ -19,7 +19,10 @@
 // grace the client qualifies when it is a registered public provider with a
 // passing egress probe in the grace, and passes the 12 hour reliability floor
 // once it has that much history. A qualified client is re-checked every probe
-// refresh.
+// refresh. A re-check that finds a failed probe and too few to fail on, as a
+// trial does, is extended once (ProviderIntentSettings.RecheckExtendTimeout):
+// the client stays qualified for that time, and the extended re-check, which
+// keeps the first one's evidence window, passes only on a passing probe.
 // A client that fails holds a normal client slot when one is free, otherwise it
 // is over the limit and the connection kicks it while enforcement is on.
 //
@@ -100,18 +103,23 @@ func (self ProviderIntentStatus) Failed() bool {
 	return self == ProviderIntentStatusNormal || self == ProviderIntentStatusOverLimit
 }
 
-// How many probes a trial needs before it may fail for want of a pass, and how
-// long a client that failed qualification waits before it may start its next
-// attempt. Every decision of one call reads one instance, which is never
-// changed once made.
+// How many probes a trial or a re-check needs before it may fail for want of a
+// pass, how long a re-check waits for them, and how long a client that failed
+// qualification waits before it may start its next attempt. Every decision of
+// one call reads one instance, which is never changed once made.
 type ProviderIntentSettings struct {
-	// The fewest attempted egress probes on which a trial may fail because none
-	// passed. A trial with fewer is extended (ProviderIntentGraceExtendTimeout)
-	// until it has them, unless a pass could not qualify the client anyway: it
-	// is no public provider, or it is under the reliability floor. One or less
-	// judges a trial on its first probe; a trial without any is always
-	// extended. A re-check of a qualified provider does not read it.
-	TrialProbeMinimum int
+	// The fewest attempted egress probes on which a trial, or a re-check of a
+	// qualified provider, may fail because none passed. With fewer, a trial is
+	// extended (ProviderIntentGraceExtendTimeout) until it has them, and a
+	// re-check is extended once (RecheckExtendTimeout), unless a pass could not
+	// qualify the client anyway: it is no public provider, or it is under the
+	// reliability floor. One or less judges both on their first probe. Without
+	// any probe a trial is always extended, and a re-check passes.
+	ProbeMinimum int
+	// How long a re-check with a failed probe, and fewer than ProbeMinimum,
+	// waits for another. An eligible provider is probed about every
+	// ProviderUrlProbeRenewalSpacing (24 minutes), or sooner. Must be positive.
+	RecheckExtendTimeout time.Duration
 	// The wait from the start of a failed attempt, or of a failed re-check, to
 	// the client's next attempt: one qualification attempt per allowance. A
 	// record is kept at least this long past its last write. Must be positive.
@@ -136,12 +144,14 @@ type ProviderIntentSettings struct {
 	DnsFailureBackoffSpread float64
 }
 
-// Two probes before a trial may fail for want of a pass. The allowance of eight
-// hours, then 24 and 72 hours after DNS-only trials in a row, each spread over
-// its last quarter.
+// Two probes before a trial or a re-check may fail for want of a pass, and half
+// an hour for a re-check to get its second. The allowance of eight hours, then
+// 24 and 72 hours after DNS-only trials in a row, each spread over its last
+// quarter.
 func DefaultProviderIntentSettings() *ProviderIntentSettings {
 	return &ProviderIntentSettings{
-		TrialProbeMinimum:       2,
+		ProbeMinimum:            2,
+		RecheckExtendTimeout:    30 * time.Minute,
 		AttemptAllowance:        8 * time.Hour,
 		DnsFailureBackoffs:      []time.Duration{24 * time.Hour, 72 * time.Hour},
 		DnsFailureBackoffSpread: 0.25,
@@ -237,6 +247,7 @@ func init() {
 		providerIntentEventGraceExtended,
 		providerIntentEventProbeAwaited,
 		providerIntentEventRecheckPassed,
+		providerIntentEventRecheckExtended,
 		providerIntentEventRecheckFailed,
 		providerIntentEventStopped,
 		providerIntentEventHoldExcused,
@@ -267,8 +278,11 @@ const (
 	// waits for the next one
 	providerIntentEventProbeAwaited  = "probe_awaited"
 	providerIntentEventRecheckPassed = "recheck_passed"
-	providerIntentEventRecheckFailed = "recheck_failed"
-	providerIntentEventStopped       = "stopped"
+	// a re-check with fewer failed probes than it may fail on, which waits once
+	// for the next one
+	providerIntentEventRecheckExtended = "recheck_extended"
+	providerIntentEventRecheckFailed   = "recheck_failed"
+	providerIntentEventStopped         = "stopped"
 	// a judgment passed the reliability floor that the score alone would have
 	// failed, because the limit's holds were taken out of its window
 	providerIntentEventHoldExcused = "hold_excused"
@@ -314,13 +328,20 @@ func providerIntentEnforcementMode() string {
 // The qualification state of one client. Times are UTC.
 type ProviderIntentState struct {
 	Status ProviderIntentStatus `json:"status"`
-	// the start of the latest attempt, or the latest re-check failure. A new
-	// attempt is allowed one allowance after it, or after a DNS back-off.
+	// the start of the latest attempt, or the latest re-check that failed (for
+	// an extended one, RecheckTime). A new attempt is allowed one allowance
+	// after it, or after a DNS back-off.
 	AttemptTime time.Time `json:"attempt_time"`
 	// the end of the latest attempt's grace
 	GraceEndTime time.Time `json:"grace_end_time"`
 	// the next time the check task evaluates the state
 	CheckTime time.Time `json:"check_time"`
+	// When a qualified client's re-check found too few probes to fail on and was
+	// extended to CheckTime; zero when no re-check is extended. The extended
+	// re-check judges the window of the first one up to its own time, and is not
+	// extended again. A record written by a release without it reads as none, and
+	// that release drops it on its next write.
+	RecheckTime time.Time `json:"recheck_time,omitzero"`
 	// The spans in which the limit turned the client away, oldest first and
 	// disjoint, kept while a reliability window can reach them. Every state the
 	// client moves to carries them. A record written by a release without them
@@ -429,6 +450,15 @@ func providerIntentLimitHeldBlockCount(holds []ProviderIntentLimitHold, minBlock
 // attempt (ProviderIntentSettings.retryWait).
 func (self *ProviderIntentState) retryTime(settings *ProviderIntentSettings) time.Time {
 	return self.AttemptTime.Add(settings.retryWait(self.DnsFailureCount, self.AttemptTime))
+}
+
+// When the qualified client's re-check at `now` began: at `now`, or, when it is
+// the extension of an earlier one, at that one.
+func (self *ProviderIntentState) recheckStartTime(now time.Time) time.Time {
+	if self.RecheckTime.IsZero() {
+		return now
+	}
+	return self.RecheckTime
 }
 
 // A new attempt is allowed only for a failed client whose wait has passed.
@@ -626,12 +656,12 @@ func (self *providerIntentEvidence) qualifies(now time.Time) bool {
 	return self.PublicProvider && self.ProbePassed && self.reliabilityPasses(now)
 }
 
-// Whether a trial past its grace waits for another probe: a pass would still
-// qualify the client, and the trial has fewer probes than it may fail on.
+// Whether a trial past its grace, or a re-check, waits for another probe: a pass
+// would still qualify the client, and it has fewer probes than it may fail on.
 func (self *providerIntentEvidence) needsAnotherProbe(now time.Time, settings *ProviderIntentSettings) bool {
 	return self.PublicProvider &&
 		!self.ProbePassed &&
-		self.ProbeAttemptCount < settings.TrialProbeMinimum &&
+		self.ProbeAttemptCount < settings.ProbeMinimum &&
 		self.reliabilityPasses(now)
 }
 
@@ -648,8 +678,9 @@ func (self *providerIntentEvidence) dnsFailureOnly() bool {
 }
 
 // The probe evidence window a check needs, and whether it needs evidence at all.
-// A failed client in a run of DNS-only trials is looked at for a pass since its
-// attempt began, which ends the run.
+// An extended re-check keeps the start of the first one's window, so the failed
+// probe it was extended for stays in it. A failed client in a run of DNS-only
+// trials is looked at for a pass since its attempt began, which ends the run.
 func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (since time.Time, needed bool) {
 	if now.Before(state.CheckTime) {
 		return time.Time{}, false
@@ -661,7 +692,7 @@ func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (sin
 		}
 		return state.AttemptTime, true
 	case ProviderIntentStatusQualified:
-		return now.Add(-providerIntentRecheckTimeout), true
+		return state.recheckStartTime(now).Add(-providerIntentRecheckTimeout), true
 	default:
 		if state.Status.Failed() && 0 < state.DnsFailureCount {
 			return state.AttemptTime, true
@@ -736,18 +767,30 @@ func nextProviderIntentCheckState(
 		}
 		return failed, providerIntentEventFailed, true
 	case ProviderIntentStatusQualified:
-		if evidence.requalifies(now) {
+		extended := !state.RecheckTime.IsZero()
+		if evidence.qualifies(now) || !extended && evidence.requalifies(now) {
 			next := *state
+			next.RecheckTime = time.Time{}
 			next.CheckTime = now.Add(providerIntentRecheckTimeout)
 			return &next, providerIntentEventRecheckPassed, false
 		}
+		if !extended && evidence.needsAnotherProbe(now, settings) {
+			// not failed on fewer probes than it may fail on, and only once: the
+			// extended re-check passes on a passing probe alone
+			next := *state
+			next.RecheckTime = now
+			next.CheckTime = now.Add(settings.RecheckExtendTimeout)
+			return &next, providerIntentEventRecheckExtended, false
+		}
 		// leaving qualification counts as an attempt, so the client waits a full
-		// allowance before it can try again
+		// allowance before it can try again. An extension does not lengthen the
+		// wait, also for a client that left in it and came back hours later.
+		attemptTime := state.recheckStartTime(now)
 		return &ProviderIntentState{
 			Status:       ProviderIntentStatusNormal,
-			AttemptTime:  now,
+			AttemptTime:  attemptTime,
 			GraceEndTime: state.GraceEndTime,
-			CheckTime:    now.Add(settings.AttemptAllowance),
+			CheckTime:    attemptTime.Add(settings.AttemptAllowance),
 			LimitHolds:   state.LimitHolds,
 			AppVersion:   state.AppVersion,
 		}, providerIntentEventRecheckFailed, true

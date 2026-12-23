@@ -5,6 +5,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,7 +224,7 @@ func TestProviderIntentGraceEndJudgesPublicProviderAndPassingProbe(t *testing.T)
 // A trial does not fail on one failed probe: while a pass would still qualify
 // the client, its grace is extended until it has the settings' fewest probes.
 // The first pass qualifies at once, and a client that no pass could qualify is
-// not kept waiting for one. A re-check judges on one probe, as before.
+// not kept waiting for one.
 func TestProviderIntentTrialNeedsItsProbeMinimumToFail(t *testing.T) {
 	attemptTime := providerIntentTestStart
 	now := attemptTime.Add(providerIntentGraceTimeout)
@@ -262,7 +263,7 @@ func TestProviderIntentTrialNeedsItsProbeMinimumToFail(t *testing.T) {
 	}
 	for _, c := range cases {
 		settings := DefaultProviderIntentSettings()
-		settings.TrialProbeMinimum = c.probeMinimum
+		settings.ProbeMinimum = c.probeMinimum
 		next, event, decideSlot := nextProviderIntentCheckState(state, c.evidence, now, settings)
 		if event != c.event {
 			t.Fatalf("%s: event = %s, want %s", c.reasonText, event, c.event)
@@ -275,17 +276,125 @@ func TestProviderIntentTrialNeedsItsProbeMinimumToFail(t *testing.T) {
 			connect.AssertEqual(t, next.CheckTime, now.Add(ProviderIntentGraceExtendTimeout))
 		}
 	}
-	connect.AssertEqual(t, DefaultProviderIntentSettings().TrialProbeMinimum, 2)
+	connect.AssertEqual(t, DefaultProviderIntentSettings().ProbeMinimum, 2)
+}
 
-	// a qualified provider's re-check reads no minimum
-	qualified := &ProviderIntentState{
+// A re-check with a failed probe, and fewer than the settings' fewest, does not
+// fail the provider: it is extended once, for the settings' time, while a pass
+// would still keep the client qualified. The extended re-check judges the first
+// one's window up to its own time and passes only on a passing probe, whatever
+// else it finds: a second failed probe, no further probe, or none at all. When
+// it fails, the allowance runs from the first one, as without the extension.
+func TestProviderIntentRecheckIsExtendedOnceForAnotherProbe(t *testing.T) {
+	now := providerIntentTestStart
+	recheckTimeout := 30 * time.Minute
+	holds := providerIntentLimitHoldsTurnedAway(nil, now.Add(-7*time.Hour))
+	state := &ProviderIntentState{
 		Status:       ProviderIntentStatusQualified,
-		AttemptTime:  attemptTime,
-		GraceEndTime: now,
+		AttemptTime:  now.Add(-providerIntentRecheckTimeout - providerIntentGraceTimeout),
+		GraceEndTime: now.Add(-providerIntentRecheckTimeout),
 		CheckTime:    now,
+		LimitHolds:   holds,
+		AppVersion:   "1.0.0",
 	}
-	_, event, _ := providerIntentCheckState(qualified, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, now)
-	connect.AssertEqual(t, event, providerIntentEventRecheckFailed)
+	low := 0.2
+	underFloor := func(probeAttemptCount int, probePassed bool) *providerIntentEvidence {
+		return &providerIntentEvidence{
+			PublicProvider:     true,
+			ProbeAttemptCount:  probeAttemptCount,
+			ProbePassed:        probePassed,
+			ClientCreateTime:   now.Add(-30 * 24 * time.Hour),
+			ReliabilityWeight:  &low,
+			ReliabilityMinimum: 0.7,
+		}
+	}
+	settingsWith := func(probeMinimum int) *ProviderIntentSettings {
+		settings := DefaultProviderIntentSettings()
+		settings.ProbeMinimum = probeMinimum
+		return settings
+	}
+	connect.AssertEqual(t, DefaultProviderIntentSettings().RecheckExtendTimeout, recheckTimeout)
+	// the next probe of a provider comes within the extension
+	connect.AssertEqual(t, ProviderUrlProbeRenewalSpacing < recheckTimeout, true)
+
+	for _, c := range []struct {
+		probeMinimum int
+		evidence     *providerIntentEvidence
+		event        string
+		reasonText   string
+	}{
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventRecheckExtended, "one failed probe"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventRecheckFailed, "two failed probes"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1, ProbePassed: true}, providerIntentEventRecheckPassed, "one passing probe"},
+		{2, &providerIntentEvidence{PublicProvider: true}, providerIntentEventRecheckPassed, "no probe"},
+		{2, &providerIntentEvidence{PublicProvider: false, ProbeAttemptCount: 1}, providerIntentEventRecheckFailed, "no longer a public provider"},
+		{2, underFloor(1, false), providerIntentEventRecheckFailed, "under the reliability floor"},
+		{3, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventRecheckExtended, "two failed probes of three"},
+		{1, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventRecheckFailed, "a minimum of one"},
+	} {
+		next, event, decideSlot := nextProviderIntentCheckState(state, c.evidence, now, settingsWith(c.probeMinimum))
+		if event != c.event {
+			t.Fatalf("%s: event = %s, want %s", c.reasonText, event, c.event)
+		}
+		connect.AssertEqual(t, decideSlot, c.event == providerIntentEventRecheckFailed)
+		connect.AssertEqual(t, next.RecheckTime.IsZero(), c.event != providerIntentEventRecheckExtended)
+	}
+
+	extended, _, _ := providerIntentCheckState(state, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, now)
+	connect.AssertEqual(t, extended.Status, ProviderIntentStatusQualified)
+	connect.AssertEqual(t, extended.AttemptTime, state.AttemptTime)
+	connect.AssertEqual(t, extended.LimitHolds, holds)
+	connect.AssertEqual(t, extended.RecheckTime, now)
+	connect.AssertEqual(t, extended.CheckTime, now.Add(recheckTimeout))
+
+	// the record carries the extension, and a new app version does not end it
+	stored, err := parseProviderIntentRecord(extended.record())
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, stored.RecheckTime.Equal(now), true)
+	connect.AssertEqual(t, strings.Contains(state.record(), "recheck_time"), false)
+	reconnected, started, _ := nextProviderIntentConnectState(extended, "2.0.0", now.Add(time.Minute), DefaultProviderIntentSettings())
+	connect.AssertEqual(t, started, false)
+	connect.AssertEqual(t, reconnected.RecheckTime, now)
+
+	// the extended re-check: its window starts where the first one's did, so the
+	// failed probe does not leave it, however late the check runs
+	_, needed := providerIntentEvidenceSince(extended, extended.CheckTime.Add(-time.Second))
+	connect.AssertEqual(t, needed, false)
+	for _, late := range []time.Duration{0, providerIntentRecheckTimeout} {
+		since, needed := providerIntentEvidenceSince(extended, extended.CheckTime.Add(late))
+		connect.AssertEqual(t, needed, true)
+		connect.AssertEqual(t, since, now.Add(-providerIntentRecheckTimeout))
+	}
+	extendedTime := extended.CheckTime
+	for _, c := range []struct {
+		evidence   *providerIntentEvidence
+		event      string
+		reasonText string
+	}{
+		{&providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: true}, providerIntentEventRecheckPassed, "a passing probe"},
+		{&providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventRecheckFailed, "a second failed probe"},
+		{&providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventRecheckFailed, "no further probe"},
+		{&providerIntentEvidence{PublicProvider: true}, providerIntentEventRecheckFailed, "no probe left in the window"},
+		{&providerIntentEvidence{PublicProvider: false, ProbeAttemptCount: 2, ProbePassed: true}, providerIntentEventRecheckFailed, "no longer a public provider"},
+		{underFloor(2, true), providerIntentEventRecheckFailed, "under the reliability floor"},
+	} {
+		// a minimum the probes do not reach extends no re-check twice
+		next, event, decideSlot := nextProviderIntentCheckState(extended, c.evidence, extendedTime, settingsWith(3))
+		if event != c.event {
+			t.Fatalf("extended, %s: event = %s, want %s", c.reasonText, event, c.event)
+		}
+		connect.AssertEqual(t, next.RecheckTime.IsZero(), true)
+		if c.event == providerIntentEventRecheckPassed {
+			connect.AssertEqual(t, next.Status, ProviderIntentStatusQualified)
+			connect.AssertEqual(t, next.CheckTime, extendedTime.Add(providerIntentRecheckTimeout))
+			connect.AssertEqual(t, decideSlot, false)
+		} else {
+			connect.AssertEqual(t, next.Status, ProviderIntentStatusNormal)
+			connect.AssertEqual(t, next.AttemptTime, now)
+			connect.AssertEqual(t, next.CheckTime, now.Add(DefaultProviderIntentSettings().AttemptAllowance))
+			connect.AssertEqual(t, decideSlot, true)
+		}
+	}
 }
 
 // The 12 hour reliability floor applies only once the client has that much
@@ -366,8 +475,8 @@ func TestProviderIntentRecheckEveryProbeRefresh(t *testing.T) {
 	connect.AssertEqual(t, event, providerIntentEventRecheckPassed)
 
 	for _, evidence := range []*providerIntentEvidence{
-		// probes attempted and none passed
-		{PublicProvider: true, ProbeAttemptCount: 1, ProbePassed: false},
+		// probes attempted, as many as a re-check may fail on, and none passed
+		{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: false},
 		// no longer a registered public provider
 		{PublicProvider: false, ProbeAttemptCount: 1, ProbePassed: true},
 	} {
