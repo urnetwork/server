@@ -37,6 +37,10 @@ import (
 // The barrier each file content a device opens passes, its key <sidecar id>:<git blob id>.
 const userFindOpenedBarrier = "evs.reconstruct.opened"
 
+// The longest a FIND case waits for one thing: longer than two rounds of an index, whose pushes a minute apart land in
+// one, and short enough that the case ends by itself.
+const userFindWaitTimeout = 150 * time.Second
+
 // How many hits one page of an app's search shows.
 const userFindPageSize = 50
 
@@ -156,7 +160,7 @@ type userFindSettings struct {
 }
 
 func DefaultUserFindSettings() *userFindSettings {
-	return &userFindSettings{Timeout: 9 * time.Minute}
+	return &userFindSettings{Timeout: 6 * time.Minute}
 }
 
 // Opens the variant's world with an agent on the laptop and one on the phone.
@@ -231,7 +235,7 @@ func (self *userFindWorld) loseStore(ctx context.Context, t testing.TB, repo *us
 		before := cut()
 		self.Ingress.SetOffline(userVariantPhone, true)
 		check()
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			if cut() == before {
 				return errors.New("no app has asked for anything")
 			}
@@ -249,7 +253,7 @@ func (self *userFindWorld) loseStore(ctx context.Context, t testing.TB, repo *us
 func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *userFindRepo) {
 	t.Helper()
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(repo.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true})
 			return err
 		}); err != nil {
@@ -311,7 +315,7 @@ func answerUserFind(ctx context.Context, t testing.TB, native *userVariantNative
 // network's settings and keys, so its person types the command again.
 func enableUserFindMail(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		words, err := answerUserFind(ctx, t, native, "mail", "enable").End()
 		if err != nil && !strings.Contains(words, "nothing to work on yet") {
 			t.Fatalf("ur mail enable on the %s: %v\n%s", native.Name, err, words)
@@ -325,7 +329,7 @@ func enableUserFindMail(ctx context.Context, t testing.TB, native *userVariantNa
 // Waits until core's device can open repoId.
 func (self *userFindWorld) awaitKey(ctx context.Context, t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id) {
 	t.Helper()
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		_, err := core.EvsClient().Repo(repoId).RefIdOf(ctx, sidecar.RecordStreamRefName(core.Identity().SidecarId))
 		return err
 	}); err != nil {
@@ -711,6 +715,23 @@ func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSe
 	return searched
 }
 
+// Waits until check answers nil, at most userFindWaitTimeout, and logs each new reason it gives, so that a case that
+// runs out of time says what it waited for.
+func waitUserFind(ctx context.Context, t testing.TB, check func() error) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userFindWaitTimeout)
+	defer cancel()
+	said := ""
+	return s5Wait(ctx, func() error {
+		err := check()
+		if err != nil && err.Error() != said {
+			said = err.Error()
+			t.Logf("still waiting: %.600s", said)
+		}
+		return err
+	})
+}
+
 // Waits until the agent's device holds the repo's index through every push it knows of, by the status its app shows.
 func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent *userFindAgent) {
 	t.Helper()
@@ -722,21 +743,15 @@ func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent 
 func (self *userFindRepo) awaitWord(ctx context.Context, t testing.TB, agent *userFindAgent, word string) {
 	t.Helper()
 	agent.ask(ctx, t, userFindRg("--files", "-g", "README*", self.url))
-	// the last answer before the wait's own end cut one off
-	var shown error
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		paths, uncovered, err := self.appSearch(ctx, agent, word)
 		status := agent.app.GetSearch().GetStatus(self.sdkId)
 		if err == nil && status != nil && status.IndexOn && status.Uncovered == 0 && uncovered == 0 && len(paths) != 0 {
 			return nil
 		}
-		err = fmt.Errorf("its index shows %+v, the search %d files and %d changes uncovered: %v", status, len(paths), uncovered, err)
-		if ctx.Err() == nil {
-			shown = err
-		}
-		return err
+		return fmt.Errorf("its index shows %+v, the search %d files and %d changes uncovered: %v", status, len(paths), uncovered, err)
 	}); err != nil {
-		t.Fatalf("wait for the %s's index: %v; before its end: %v", agent.name, err, shown)
+		t.Fatalf("wait for the %s's index: %v", agent.name, err)
 	}
 }
 
