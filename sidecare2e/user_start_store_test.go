@@ -177,7 +177,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		}
 
 		// its name on both devices, and its private name on the laptop
-		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
+		nameUserStart2Laptop(ctx, t, closing, laptop, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
 		requireUserStart2PhoneName(ctx, t, world, laptop, "dana-laptop", echo)
 
