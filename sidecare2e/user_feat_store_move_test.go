@@ -633,6 +633,7 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		world.DesignateNas(ctx, t)
 		world.JoinNative(ctx, t, laptop)
 		joinHome3Phone(ctx, t, world)
+		world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas")
 		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, laptop.Binding.SidecarId, "laptop"))
 		awaitHome3Waiting(ctx, t, app, "phone")
 		store := photosRepo("in the NAS's store")
