@@ -58,7 +58,8 @@ func TestE2eUserTmpl3(t *testing.T) {
 			t.Helper()
 			outcome, reason := world.installEnd(ctx, t, installed.Schedule, run)
 			if outcome != sidecar.ProgramScheduleStopped || !strings.HasPrefix(reason, words) {
-				t.Fatalf("%s ended %s: %s", what, outcome, reason)
+				words, _ := world.reports.words()
+				t.Fatalf("%s ended %s: %s\n%s", what, outcome, reason, words)
 			}
 			result := world.result(ctx, t, installed, run)
 			if result.Words != words || result.Delivery != nil || strings.Contains(tmplChecksRequest(t, result), done) {

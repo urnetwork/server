@@ -337,7 +337,8 @@ func (self *userOffComputer) AwaitStorage(ctx context.Context, t testing.TB, mod
 	return reply
 }
 
-// Waits until the computer reads each repo the network lets it read, as `ur evs ls` shows one. The devices that hold a
+// Waits until the computer reads each repo the network lets it read, as `ur evs ls` shows one, and lists its own ports in
+// the network's listeners repo, which has no such view and is read and written by its slots. The devices that hold a
 // repo's key give it to a new one after its admission, and the daemon keeps each in its keychain as it comes.
 func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -355,9 +356,25 @@ func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
 		var listing struct {
 			Lines []string `json:"lines"`
 		}
-		if err := s5Wait(ctx, func() error {
+		opens := func() error {
 			return self.call(ctx, "evs.ls", map[string]string{"repo_id": repoId.String()}, &listing)
-		}); err != nil {
+		}
+		if acl.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_LISTENERS {
+			opens = func() error {
+				status := &sidecar.DaemonListenersStatusReply{}
+				if err := self.call(ctx, sidecar.DaemonMethodListenersStatus, &sidecar.DaemonListenersStatusParams{}, status); err != nil {
+					return err
+				}
+				if status.LandedMs == 0 {
+					return fmt.Errorf("its list has not landed: %+v", status)
+				}
+				return nil
+			}
+		}
+		step, cancel := userOffStep(ctx)
+		err := s5Wait(step, opens)
+		cancel()
+		if err != nil {
 			t.Fatalf("%s: it does not read the repo %s: %v\n%s", self.Name, repoId, err, self.World.recentCalls(self.Name))
 		}
 		read += 1

@@ -49,7 +49,9 @@ func openUserScopeDesk(ctx context.Context, t testing.TB, world *teeComputeWorld
 	mailbox := worldSmokeMailInbound(t, world.World, smoke, network)
 	desk := &userScopeDesk{world: world, letters: map[string]*userFlMail{}}
 	for name, code := range codes {
-		message := deliverUserFlMail(t, ctx, world.World, mailbox, "Your sign-in code for "+name, "Your verification code is "+code+".")
+		letter := "Your verification code is " + code + "."
+		closing.Plant(closing.currentCapture(), userScopeLetterKind(name), letter)
+		message := deliverUserFlMail(t, ctx, world.World, mailbox, "Your sign-in code for "+name, letter)
 		desk.letters[name] = newUserFlMail(t, message.Read.RepoId, message.Entry.Entry, mcp.McpTrustUntrusted)
 	}
 	desk.place = &userFlPlace{world: world, store: &userPlanHostedStore{world: world.World}, networkId: sidecar.Id(network.NetworkId),
@@ -67,6 +69,9 @@ func openUserScopeDesk(ctx context.Context, t testing.TB, world *teeComputeWorld
 	desk.harness = harness
 	return desk
 }
+
+// What the close calls the text of the letter to a reader, which is the member's devices' alone.
+func userScopeLetterKind(name string) string { return "letter to the " + name }
 
 // An agent of the stock Harness on one model, allowed to read mail alone.
 type userScopeAgent struct {

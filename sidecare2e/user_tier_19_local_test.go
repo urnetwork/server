@@ -52,10 +52,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		prices.publishTierCatalog(ctx)
 		prices.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
 
+		// Sam signs up and takes Pro, and then sets his devices up: every one enrolls on Pro, whose log is his own
+		// devices' from the first on (the owner, 2026-12-22).
 		world.SignUp(ctx, t)
-		world.OpenDevices(ctx, t)
-
-		// Sam's devices are set up, and he takes Pro.
 		networkId, now := world.Network.NetworkId, server.NowUtc()
 		reference := "fixture-pro-" + networkId.String()
 		if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
@@ -68,6 +67,7 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierPro || plan.Hosted || plan.OnCredits {
 			t.Fatalf("Sam's Pro network stores as %+v", plan)
 		}
+		world.OpenDevices(ctx, t)
 
 		// 2. Sam's phone makes a repo and writes to it.
 		const path, text = "set-list.txt", "Open with the slow one, close with the loud one.\n"

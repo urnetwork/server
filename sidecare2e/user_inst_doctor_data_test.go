@@ -56,14 +56,13 @@ func TestE2eUserInst26(t *testing.T) {
 		// the computer whose store it is keeps no mirror of it
 		holds := unmirrored + " on another computer"
 		waits := []string{holds}
-		repoId, shared := address[strings.LastIndex(address, ":")+1:], ""
+		repoId := address[strings.LastIndex(address, ":")+1:]
 		if world.Settings.Variant == userVariantIsland {
 			requireUserDocFails(t, laptop, laptop.DoctorIdle(ctx, t, 0))
 		} else {
 			desktop := island("desktop")
 			desktop.At(ctx, t, 0, []string{"ur", "indexer", "add", "--store"}, userOffAnswer{"[y/N] ", "yes"})
 			desktop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
-			shared = world.Push(ctx, t, desktop, privacy.Canary("a file of the network's store")+"\n")
 			if data := userDocData(laptop.DoctorIdle(ctx, t, 0)); !slices.Equal(data, waits) {
 				t.Errorf("before it joins, ur doctor names the laptop's data %q, want %q", data, waits)
 			}
@@ -132,34 +131,26 @@ func TestE2eUserInst26(t *testing.T) {
 			t.Errorf("ur evs repair says %q", words)
 		}
 		if world.Settings.Variant == userVariantStore {
-			laptop.Mirror(ctx, t, network, shared, unmirrored)
+			laptop.Mirror(ctx, t, network, unmirrored)
 		}
 		laptop.AwaitListed(ctx, t, true)
 	}})
 }
 
 // The command ur doctor names for a network no indexer mirrors is the person's to run. It clears that line alone, once
-// the device keeps the network's repos, and the line comes back with the designation retired.
-func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network string, address string, unmirrored string) {
+// the device keeps whole what a mirror is for, the network's config and the person's vault, and the line comes back with
+// the designation retired.
+func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network string, unmirrored string) {
 	t.Helper()
-	clone := self.Home() + "/shared"
-	self.Do(ctx, t, 0, "git", "clone", "--quiet", address, clone)
-	data, err := self.ReadFile(clone + "/plan.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	userDocShowed(self, "a clone of the network's store", string(data))
-	repoId, err := sidecar.ParseId(address[strings.LastIndex(address, ":")+1:])
-	if err != nil {
-		t.Fatal(err)
-	}
 	others := slices.DeleteFunc(userDocData(self.DoctorIdle(ctx, t, 0)), func(line string) bool { return line == unmirrored })
 	alone := "unmirrored: network " + network + ": no indexer is designated for mirror"
 	self.awaitStatus(ctx, t, "no indexer mirrors its network", func(screen string) bool { return strings.Contains(screen, alone) })
 	named := strings.Fields(unmirrored[strings.Index(unmirrored, "ur indexer add"):])
 	self.At(ctx, t, 0, named, userOffAnswer{"[y/N] ", "yes"})
 	self.awaitStatus(ctx, t, "it mirrors all of its network", func(screen string) bool {
-		return strings.Contains(screen, "coverage:   repo "+repoId.String()+" full") && !strings.Contains(screen, "unmirrored: ")
+		kept := slices.DeleteFunc(strings.Split(screen, "\n"), func(line string) bool { return !strings.HasPrefix(line, "coverage: ") })
+		return len(kept) == 2 && !slices.ContainsFunc(kept, func(line string) bool { return !strings.HasSuffix(line, " full") }) &&
+			!strings.Contains(screen, "unmirrored: ")
 	})
 	if data := userDocData(self.DoctorIdle(ctx, t, 0)); !slices.Equal(data, others) {
 		t.Errorf("with its network mirrored, ur doctor names the data %q, want %q", data, others)

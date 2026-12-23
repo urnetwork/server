@@ -84,10 +84,10 @@ func TestE2eUserTmpl13Install(t *testing.T) {
 		if unbounded := world.enclave.unbounded(); len(unbounded) != 0 {
 			t.Fatalf("%v ran with no end", unbounded)
 		}
-		// nothing takes a check's place for a language the template has no library for
+		// nothing takes the place of a library the deployment holds no verified build of
 		swift := world.addRepository(ctx, "app", map[string]string{"Package.swift": "// swift-tools-version: 6.2\n"}, nil)
 		raw, err := world.desk.app.Programs().Preview(`{"template":"properties","repository":"` + swift + `"}`)
-		if preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err); preview.CanInstall || !slices.Equal(preview.Unsupported, []string{"Swift"}) {
+		if preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err); preview.CanInstall || len(preview.Unsupported) != 0 || !slices.Equal(preview.MissingPins, []string{"PropertyBased@2.1.0"}) {
 			t.Fatalf("the preview for Swift: %+v", preview)
 		}
 	})

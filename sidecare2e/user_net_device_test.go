@@ -442,14 +442,31 @@ func TestE2eUserNet1(t *testing.T) {
 	run.Complete()
 }
 
+// Accounts for another device that still had something to send gone, which no contract is made with any more: at most
+// once a session from each of the other two.
+func expectNet1Unsent(t testing.TB, closing *caseClose, who string, gone *userVariantNative) {
+	t.Helper()
+	if err := closing.Surprises().Expect("there was still something to send "+who, sidecartest.CaseSurpriseError,
+		`\[s\]`+caseRedisId+`->\[\]\.\.\.`+gone.Binding.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 4); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Hosted's and the store's: one network, whose devices share a log.
 func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, run *userVariantRun, server *userVariantNative) {
 	t.Helper()
+	// a device that leaves turns the network's keys, and the first writes under a new key wait for a fold evs has to be
+	// allotted
+	(&dueStack{world: world.World}).fundWrites(ctx, t)
 	laptop, networkId, settings := world.Laptop, sidecar.Id(world.Network.NetworkId), defaultUserNetSettings()
 	page := world.World.T3().Net().Capture().CanaryText("net1 page")
 	served := startNet1Server(ctx, t, page)
-	world.NameDevice(ctx, t, server.Binding.SidecarId, server.Name)
-	world.NameDevice(ctx, t, laptop.Binding.SidecarId, laptop.Name)
+	reader := world.Phone.app.Core().ConfigFollower().Client()
+	hearUserNetLog(ctx, t, closing, reader)
+	for _, native := range []*userVariantNative{server, laptop} {
+		world.NameDevice(ctx, t, native.Binding.SidecarId, native.Name)
+		hearUserNetLog(ctx, t, closing, reader)
+	}
 
 	// 2. Each device's address, before anything is served.
 	var fault *userVariantFaultRun
@@ -549,6 +566,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	}
 
 	// The server sleeps and wakes at the address it had.
+	expectNet1Unsent(t, closing, "the server while it slept", server)
 	server.Stop()
 	if err := served.open(ctx, web, settings.DialTimeout); err == nil {
 		t.Fatal("a server that sleeps answers")
@@ -583,7 +601,9 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 
 	// A device joins, and leaves with its name and its address.
 	tablet := world.AddNative(ctx, t, "tablet")
+	hearUserNetLog(ctx, t, closing, reader)
 	world.NameDevice(ctx, t, tablet.Binding.SidecarId, tablet.Name)
+	hearUserNetLog(ctx, t, closing, reader)
 	block := awaitNet1Address(ctx, t, tablet, "a device that joins", func(shown *net1Address) bool { return shown.Block.IsValid() && len(shown.Addresses) == 0 }).Block
 	joined := net1AddressAt(block, 0x0533)
 	if run.Variant != userVariantHosted {
@@ -593,6 +613,8 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		t.Fatalf("the tablet claims an address: %v %q", err, words)
 	}
 	awaitUserNetListing(ctx, t, laptop, []string{"  name       " + joined.String() + " tablet"})
+	hearUserNetLog(ctx, t, closing, reader)
+	expectNet1Unsent(t, closing, "the tablet that left", tablet)
 	leaving := tablet.Terminal(ctx, t, "logout")
 	leaving.Await("delete its keys for the network?")
 	leaving.Answer("y")

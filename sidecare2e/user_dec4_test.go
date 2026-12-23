@@ -13,11 +13,15 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	netmail "net/mail"
 	"net/netip"
 	"slices"
 	"strings"
@@ -25,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -177,8 +182,9 @@ func readUserDecInboxSettings(t testing.TB, app *sdk.Sidecar, address string) *s
 	return nil
 }
 
-// Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one
-// yet, and a phone without one refuses every outward action (I-8), an Unsubscribe its person tapped too.
+// Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one,
+// and a phone without one refuses every outward action (I-8) but those with a gate of their own call (QD-2025): a send,
+// a personal address and an Unsubscribe. A report of spam has none.
 func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sidecar.ApprovalGate, func()) {
 	t.Helper()
 	follower := core.ConfigFollower()
@@ -205,6 +211,63 @@ func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) 
 		running.Wait()
 		remove()
 	}
+}
+
+// An Unsubscribe its person taps in the app, whose approval sends it (SidecarMail.UnsubscribeOnApproval).
+type userDecUnsubscribe struct {
+	approvals chan string
+	answers   <-chan connect.ApiCallbackResult[*sdk.SidecarResult]
+}
+
+// See sdk.SidecarMailApprovalListener.
+func (self *userDecUnsubscribe) OnMailApproval(approvalId string) {
+	self.approvals <- approvalId
+}
+
+// Taps Unsubscribe on the message id names, as the app does.
+func tapUserDecUnsubscribe(ctx context.Context, app *sdk.Sidecar, id string) *userDecUnsubscribe {
+	callback, answers := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	tap := &userDecUnsubscribe{approvals: make(chan string, 1), answers: answers}
+	app.GetMail().UnsubscribeOnApproval(id, tap, callback)
+	return tap
+}
+
+// The request the tap asked its person to approve. The tap must not end first.
+func (self *userDecUnsubscribe) request(ctx context.Context, t testing.TB, what string) string {
+	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	select {
+	case approvalId := <-self.approvals:
+		return approvalId
+	case answer := <-self.answers:
+		t.Fatalf("%s ended with no request: %+v, %v", what, answer.Result, answer.Error)
+	case <-wait.Done():
+		t.Fatalf("%s asked for no approval: %v", what, wait.Err())
+	}
+	return ""
+}
+
+// What the tap came to, with no request left unread.
+func (self *userDecUnsubscribe) answer(ctx context.Context, t testing.TB, what string) *sdk.SidecarResult {
+	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	select {
+	case answer := <-self.answers:
+		if answer.Error != nil || answer.Result == nil {
+			t.Fatalf("%s was answered %+v, %v", what, answer.Result, answer.Error)
+		}
+		select {
+		case approvalId := <-self.approvals:
+			t.Errorf("%s asked for the approval %s", what, approvalId)
+		default:
+		}
+		return answer.Result
+	case <-wait.Done():
+		t.Fatalf("%s was never answered: %v", what, wait.Err())
+	}
+	return nil
 }
 
 // Every request to one of api's report routes, of abuse or of mail.
@@ -310,8 +373,6 @@ func TestE2eUserDec4(t *testing.T) {
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
-		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
-		defer ungate()
 		(&userHumanWorld{phone: phone, owner: laptop, person: face}).registerPresence(ctx, t)
 		ana := newCasePerson(closing, "ana", nil)
 
@@ -416,42 +477,40 @@ func TestE2eUserDec4(t *testing.T) {
 			{"a destination changed after it was signed", deliver("choir", "The choir's winter dates", moved), "MAIL_UNSUBSCRIBE_SIGNATURE"},
 			{"a destination the list has since changed", firstNews, "MAIL_UNSUBSCRIBE_TARGET"},
 		} {
-			answer, err := phone.app.GetMail().Inbox().Unsubscribe(tap.message.Id)
-			if refused := readUserDecInbox(t, tap.name, answer, err); refused.Ok || refused.Code != tap.code || refused.Unsubscribe != nil {
-				t.Errorf("Unsubscribe on %s answered %s, not %s", tap.name, answer, tap.code)
+			refused := tapUserDecUnsubscribe(ctx, phone.app, tap.message.Id).answer(ctx, t, "Unsubscribe on "+tap.name)
+			if refused.Ok || refused.Code != tap.code || refused.Value != "" {
+				t.Errorf("Unsubscribe on %s answered %+v, not %s", tap.name, refused, tap.code)
 			}
 		}
 		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
 			t.Errorf("a refused Unsubscribe left %d requests for Ana", pending.Len())
 		}
+		// the phone has no gate for anything else: the call that would come back for its approval is refused
 		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		waiting := readUserDecInbox(t, "the signed list's Unsubscribe", answer, err)
-		if !waiting.Ok || waiting.Unsubscribe == nil || waiting.Unsubscribe.State != "pending" || waiting.Unsubscribe.ApprovalId == "" {
-			t.Fatalf("the signed list's Unsubscribe answered %s", answer)
+		if refused := readUserDecInbox(t, "an Unsubscribe that waits for nobody", answer, err); refused.Ok || refused.Code == "" {
+			t.Errorf("an Unsubscribe that waits for nobody answered %s", answer)
 		}
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
+			t.Errorf("an Unsubscribe that waits for nobody left %d requests for Ana", pending.Len())
+		}
+		tapped := tapUserDecUnsubscribe(ctx, phone.app, latestNews.Id)
+		approvalId := tapped.request(ctx, t, "the signed list's Unsubscribe")
 		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
 			t.Fatalf("before Ana approved anything the phone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
 		}
 		enrolledAsks := face.askedCount()
 		card := ana.approve(ctx, t, "phone", phone.app, &casePersonCard{
-			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest"},
+			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest", "Approving sends this request."},
 		})
-		if card.ApprovalId.String() != waiting.Unsubscribe.ApprovalId {
-			t.Errorf("Ana approved %s, not the request %s her tap made", card.ApprovalId, waiting.Unsubscribe.ApprovalId)
+		if card.ApprovalId.String() != approvalId {
+			t.Errorf("Ana approved %s, not the request %s her tap made", card.ApprovalId, approvalId)
 		}
 		if face.askedCount() <= enrolledAsks {
 			t.Error("the Unsubscribe was approved without asking for Ana's face or fingerprint")
 		}
-		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
-			t.Fatalf("the approval alone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
-		}
-		// The gate reads her decision at its next look at the approval log. Then the same tap spends it.
-		if err := gate.Inbox().Poll(ctx); err != nil {
-			t.Fatalf("read Ana's decision on the phone: %v", err)
-		}
-		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		if sent := readUserDecInbox(t, "the approved Unsubscribe", answer, err); !sent.Ok || sent.Unsubscribe == nil || sent.Unsubscribe.State != "sent" || sent.Unsubscribe.Status != http.StatusOK {
-			t.Fatalf("the approved Unsubscribe answered %s", answer)
+		// Her yes sends it, with no second tap.
+		if sent := tapped.answer(ctx, t, "the approved Unsubscribe"); !sent.Ok || sent.Value != sidecar.MailUnsubscribeStateSent {
+			t.Fatalf("the approved Unsubscribe answered %+v", sent)
 		}
 		_, dials, requests := exit.used()
 		if dials != 1 || len(requests) != 1 {
@@ -467,10 +526,9 @@ func TestE2eUserDec4(t *testing.T) {
 				t.Errorf("the list was told more than the fixed value: its %s field", name)
 			}
 		}
-		// one approval sends one request: the same tap again answers what that request was told
-		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		if again := readUserDecInbox(t, "the spent Unsubscribe", answer, err); !again.Ok || again.Unsubscribe == nil || again.Unsubscribe.State != "sent" || again.Unsubscribe.Status != http.StatusOK {
-			t.Errorf("the same tap after the request answered %s", answer)
+		// one approval sends one request: the same tap again says that it went, and asks and sends nothing
+		if again := tapUserDecUnsubscribe(ctx, phone.app, latestNews.Id).answer(ctx, t, "the same tap after the request"); !again.Ok || again.Value != sidecar.MailUnsubscribeStateSent {
+			t.Errorf("the same tap after the request answered %+v", again)
 		}
 		if _, dials, requests := exit.used(); dials != 1 || len(requests) != 1 {
 			t.Errorf("one approval made %d connections and %d requests", dials, len(requests))
@@ -542,14 +600,13 @@ func TestE2eUserDec4(t *testing.T) {
 				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
 			}},
 			draws: map[string]int64{sidecar.QuotaMeterMx: int64(7 * len(newsBody)), sidecar.QuotaMeterEvs: int64(7 * len(newsBody))},
-			// The first device with an entry to write files its member's vault: Ana's phone, with the request her
-			// Unsubscribe waits on. Ben writes none, so he has none.
+			// a member's vault, which the close takes on its own, is in no line
 			statements: []string{
 				"repo_create(directory) by Ana's laptop",
 				"repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
 				"repo_create(mailbox) by Ben's laptop", "sidecar_admit by Ana's laptop",
-				"key_register by Ana's phone", "repo_create(vault) by Ana's phone",
+				"key_register by Ana's phone",
 			},
 		})
 		closing.finish(ctx, t)
@@ -804,6 +861,255 @@ func TestE2eUserDec4SpamReport(t *testing.T) {
 		closing.finish(ctx, t)
 		run.Complete()
 	})
+}
+
+// DEC-4's step 3 with her other switch, reports to the sender's provider, off until she turns it on. A shop writes to Ana
+// through a sending service. With the switch on, a tap asks her first and sends nothing. Her no keeps it that way. Her yes
+// sends the service's abuse@ one report with the whole message from the address it reached, once, however often and on
+// whichever device she taps. Mail that only its own sender's domain signed names no provider, and URnetwork is told of
+// none of it.
+func TestE2eUserDec4ProviderReport(t *testing.T) {
+	requireUserSdkFixture(t)
+	run := newUserVariantRun(t, "DEC-4", "default")
+	closing := newCaseClose(t, "DEC-4", nil)
+	closing.leaveOut("the case counts each report the provider's server took itself", sidecartest.CaseCheckOnce)
+	closing.leaveOut("three short messages in and one out; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads the report whole, and Ana's own card and answer, in the step that made them", sidecartest.CaseCheckRecord)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		mail := newLife2ReportWorld(t, closing.join)
+		ctx, world, ana := mail.ctx, mail.world, mail.networks[1]
+		service := world.dnssec.sender
+		const shopDomain = "shop-by-post.example"
+		shopSettings := sidecartest.DefaultFakeDnsInternetSettings()
+		shopSettings.ResolverNames = append(slices.Clone(shopSettings.ResolverNames), worldDnsDeviceResolver)
+		shops, err := sidecartest.NewFakeDnsInternet(shopSettings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		userVariantCleanup(t, shops.Close)
+		if err := shops.AddDomain(shopDomain, "plainhost", sidecartest.FakeDnsHostZoneSettings{NoConnect: true}); err != nil {
+			t.Fatal(err)
+		}
+		userVariantCleanup(t, func() { world.dnssec.attached.internet.Store(nil) })
+
+		// the phone answers its own request, so it asks for her face or fingerprint
+		face := newUserHumanAuthenticator(t)
+		phone := openUserSdkPhoneWithApp(ctx, t, mail.space, userMailRoot(ana.WorldNetwork), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			phone.presence = face
+			return openUserSdkApp(t, phone)
+		}, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		userVariantCleanup(t, func() { phone.close(t) })
+		userFindAdmitPhone(ctx, t, ana.Owner(), phone.app)
+		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
+		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+		userVariantCleanup(t, ungate)
+		(&userHumanWorld{phone: phone, owner: ana.Owner(), person: face}).registerPresence(ctx, t)
+		person := newCasePerson(closing, "ana", nil)
+		inbox := phone.app.GetMail().Inbox()
+		reports := &userDecReportBodies{}
+		world.T3().Api().SetApiHook(reports.hook)
+		userVariantCleanup(t, func() { world.T3().Api().SetApiHook(nil) })
+
+		source := *mail.settings.Mail.Mail
+		source.SenderAddress, source.SenderHelo = service.Source(worldSenderAligned), service.settings.MtaHost
+		deliver := func(from string, subject string, messageId string, body string) (*sidecar.MailInboxMessage, []byte) {
+			t.Helper()
+			signed, err := service.sign(ctx, worldSenderAligned, service.Address("bounce"),
+				worldMailMessageBytesAt(from, ana.Addresses[0], subject, messageId, body, time.Now()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliverOfflineMailBeforeDataRetries(t, ctx, world, &WorldMailDelivery{
+				Dns: ana.MailDns, From: service.Address("bounce"), To: []string{ana.Addresses[0]}, Message: signed,
+			}, &source)
+			return awaitUserDecMessage(ctx, t, phone.app, "inbox", subject), signed
+		}
+		const body = "Every lamp in the shop is half price until Sunday."
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "reported message", body)
+		// the shop's name is in the DNS while its mail comes in. The platform's own names are not in this internet, and Ana's
+		// computer signs no mail until its key's name answers there, so it is gone again before she reports.
+		world.dnssec.attached.internet.Store(shops)
+		first, original := deliver("lamps@"+shopDomain, "Half price lamps", "lamps-1@"+shopDomain, body)
+		second, _ := deliver("lamps@"+shopDomain, "The last lamps", "lamps-2@"+shopDomain, body)
+		own, _ := deliver(service.Address("offers"), "Send more mail with us", "offers-1@"+service.Domain(), "Our plans start at one coin a month.")
+		world.dnssec.attached.internet.Store(nil)
+		closing.Screens().Reads("phone", "reported message", func(ctx context.Context) (string, error) { return inbox.Read(first.Id) })
+		closing.Screens().Says("phone", "reported message", body)
+
+		report := func(what string, message *sidecar.MailInboxMessage, provider string) *sidecar.MailSpamReportResult {
+			t.Helper()
+			answer, err := inbox.ReportSpam(message.Id, true)
+			decoded := &struct {
+				Ok     bool                          `json:"ok"`
+				Report *sidecar.MailSpamReportResult `json:"report"`
+			}{}
+			if err != nil || json.Unmarshal([]byte(answer), decoded) != nil || !decoded.Ok || decoded.Report == nil {
+				t.Fatalf("%s was answered %q: %v", what, answer, err)
+			}
+			if decoded.Report.Provider != provider || decoded.Report.Network != sidecar.MailSpamReportStateNotCarried {
+				t.Fatalf("%s was answered %+v, want the provider's %s", what, decoded.Report, provider)
+			}
+			return decoded.Report
+		}
+		// what the service's server took, once the prover host has looked at Ana's outgoing mail
+		requireTaken := func(what string, count int) []*sidecartest.MxTransaction {
+			t.Helper()
+			ana.WakeProver()
+			if count != 0 {
+				awaitPassiveVaultWithinT3(t, ctx, mail.settings.Mail.Mail.Timeout, what, func(ctx context.Context) (bool, error) {
+					ana.WakeProver()
+					return count <= len(service.Mx().Transactions()), nil
+				})
+			}
+			taken := service.Mx().Transactions()
+			if len(taken) != count {
+				t.Fatalf("%s: the provider took %d messages, want %d", what, len(taken), count)
+			}
+			if told := reports.all(); len(told) != 0 || userDecAbuseCaseCount(ctx) != 0 {
+				t.Fatalf("%s: URnetwork was told of a message it did not carry: %d requests", what, len(told))
+			}
+			return taken
+		}
+		requireSent := func(what string, count int) {
+			t.Helper()
+			copies := func() (int, error) {
+				page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSent, Limit: 10})
+				if err != nil {
+					return 0, err
+				}
+				return len(page.Entries), nil
+			}
+			if count != 0 {
+				userRecoveryWait(ctx, t, what, func() (bool, error) {
+					held, err := copies()
+					return count <= held, err
+				})
+			}
+			if held, err := copies(); err != nil || held != count {
+				t.Fatalf("%s: Ana's Sent holds %d copies, want %d: %v", what, held, count, err)
+			}
+		}
+
+		// The switch is off at first, and she has read the notice.
+		report("a report with the provider's switch off", second, sidecar.MailSpamReportStateOff)
+		if answer, err := inbox.SetSpamReportSettings(`{"to_provider":true}`); err != nil || !strings.Contains(answer, `"ok":true`) {
+			t.Fatalf("turn reports to providers on: %s, %v", answer, err)
+		}
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
+			t.Errorf("before a report to a provider %d requests wait for Ana", pending.Len())
+		}
+
+		// A tap asks her. The card names who gets it, and until she answers nothing leaves her devices.
+		abuse := service.Address("abuse")
+		card := &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "mail_send", Reads: []string{abuse}}
+		answered := func(what string, waiting *sidecar.MailSpamReportResult, item *sdk.SidecarApprovalItem) {
+			t.Helper()
+			if waiting.ApprovalId == nil || item.ApprovalId.String() != waiting.ApprovalId.String() {
+				t.Fatalf("%s: Ana answered %s, not the request %v her tap made", what, item.ApprovalId, waiting.ApprovalId)
+			}
+			if err := gate.Inbox().Poll(ctx); err != nil {
+				t.Fatalf("%s: read Ana's answer on the phone: %v", what, err)
+			}
+		}
+		waiting := report("the report she declines", second, sidecar.MailSpamReportStatePending)
+		requireSent("before Ana answered", 0)
+		answered("the report she declines", waiting, person.decline(ctx, t, "phone", phone.app, card))
+		report("the declined report again", second, sidecar.MailSpamReportStateRefused)
+		requireSent("after Ana's no", 0)
+
+		waiting = report("the report she approves", first, sidecar.MailSpamReportStatePending)
+		if again := report("the waiting report again", first, sidecar.MailSpamReportStatePending); again.ApprovalId == nil || *again.ApprovalId != *waiting.ApprovalId {
+			t.Errorf("the same tap made a second request: %v and %v", waiting.ApprovalId, again.ApprovalId)
+		}
+		asked := face.askedCount()
+		answered("the report she approves", waiting, person.approve(ctx, t, "phone", phone.app, card))
+		if face.askedCount() <= asked {
+			t.Error("the report was approved without asking for Ana's face or fingerprint")
+		}
+		requireSent("after the yes alone", 0)
+		requireTaken("before the approved tap", 0)
+		life1Cut(t, run, world, WorldBlockEvs)
+		report("the approved report", first, sidecar.MailSpamReportStateReported)
+		taken := requireTaken("the report at the sender's provider", 1)[0]
+
+		// The report: from the address the message reached to abuse@ alone, in RFC 5965's three parts, the last the
+		// message as it came.
+		if bounces := strings.ToLower(strings.Trim(taken.Sender, "<>")); !taken.Secure || !strings.HasSuffix(bounces, "@b."+ana.Domain) || !slices.Equal(taken.Recipients, []string{"<" + abuse + ">"}) {
+			t.Errorf("the report went from %s to %v, over TLS %t", taken.Sender, taken.Recipients, taken.Secure)
+		}
+		requireUserDecProviderReport(t, taken.Message, original, ana.Addresses[0], abuse)
+
+		// Tapped again, on the phone and on her laptop, it is reported already.
+		report("the same report again", first, sidecar.MailSpamReportStateReported)
+		ref, err := sidecar.ParseMailMessageRef(first.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// the laptop's own gate would let a second report go, so nothing but the note on the message stops it there
+		userRecoveryWait(ctx, t, "the report noted on the laptop", func() (bool, error) {
+			page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSpam, Limit: 10})
+			if err != nil {
+				return false, err
+			}
+			return slices.ContainsFunc(page.Entries, func(entry *sidecar.MailViewEntry) bool {
+				return entry.Flags != nil && entry.Flags.HasLabel(sidecar.MailLabelReportedProvider)
+			}), nil
+		})
+		if again, err := ana.ReaderMail.ReportSpam(ctx, ref, &sidecar.MailSpamReportArgs{Confirmed: true}); err != nil || again.Provider != sidecar.MailSpamReportStateReported {
+			t.Errorf("the laptop's report of the same message was answered %+v: %v", again, err)
+		}
+		// a mailing service writing for itself is its own sender, and a spammer's own abuse@ tells it that she reads
+		report("mail its own sender's domain signed", own, sidecar.MailSpamReportStateNoProvider)
+		requireSent("after every report", 1)
+		requireTaken("after every report", 1)
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
+			t.Errorf("after the reports %d requests wait for Ana", pending.Len())
+		}
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
+
+// Requires that message is one RFC 5965 report from an address to a provider's abuse@, whose third part is original byte
+// for byte under the Received field Ana's own receiver wrote, and which carries none of that receiver's verdicts.
+func requireUserDecProviderReport(t testing.TB, message []byte, original []byte, from string, to string) {
+	t.Helper()
+	parsed, err := netmail.ReadMessage(bytes.NewReader(message))
+	if err != nil {
+		t.Fatalf("read the report: %v", err)
+	}
+	mediaType, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/report" || params["report-type"] != "feedback-report" || parsed.Header.Get("To") != to || parsed.Header.Get("From") != from {
+		t.Fatalf("the report is a %s %v from %s to %s: %v", mediaType, params, parsed.Header.Get("From"), parsed.Header.Get("To"), err)
+	}
+	parts := multipart.NewReader(parsed.Body, params["boundary"])
+	kinds, contents := []string{}, []string{}
+	for {
+		part, err := parts.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read the report's parts: %v", err)
+		}
+		content, err := io.ReadAll(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind, _, _ := strings.Cut(part.Header.Get("Content-Type"), ";")
+		kinds, contents = append(kinds, kind), append(contents, string(content))
+	}
+	if !slices.Equal(kinds, []string{"text/plain", "message/feedback-report", "message/rfc822"}) {
+		t.Fatalf("the report's parts are %v", kinds)
+	}
+	if !strings.Contains(contents[1], "Feedback-Type: abuse\r\n") || !strings.Contains(contents[1], "\r\nVersion: 1\r\n") {
+		t.Errorf("the machine's part says %q", contents[1])
+	}
+	received, carried := strings.CutSuffix(contents[2], string(original))
+	if !carried || !strings.HasPrefix(received, "Received: ") || strings.Count(received, "\r\nReceived: ") != 0 || strings.Contains(strings.ToLower(received), "authentication-results:") {
+		t.Errorf("the reported message is not the one that came under one Received field: %d bytes over %d", len(received), len(original))
+	}
 }
 
 func userDecAbuseCaseCount(ctx context.Context) (count int) {

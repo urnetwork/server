@@ -263,12 +263,12 @@ func userDayJsonText(t testing.TB, text string) string {
 	return string(data[1 : len(data)-1])
 }
 
-// How Dana's own devices enroll: named in her network's zone, and asking the broker as an enrolled device does. The first
-// is her laptop, which stands on a link of its own.
+// How Dana's own devices enroll, at the same time: named in her network's zone, and asking the broker as an enrolled
+// device does. The network's device 0 is her laptop, which stands on a link of its own.
 func (self *userDay1Compute) deviceSettings(name string, settings *sidecar.SidecarSettings) {
 	settings.UserRoot = userStoreLabelRoot
 	self.direct.configureDirectDevice(name, settings)
-	if self.laptopLink != nil {
+	if !strings.HasSuffix(name, "-0") {
 		return
 	}
 	link, err := sidecart3.NewT3DeviceLink(nil, "laptop", nil)

@@ -133,6 +133,12 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 			refused.Status != http.StatusForbidden || refused.Code != "config_refused" {
 			t.Errorf("the enclave made a repo of another kind: %v", err)
 		}
+		// nor a second one for the same agent, as two sends at once would file
+		danaId := world.network.MemberId()
+		if _, err := client.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_AGENT, OwnerMemberId: &danaId, LabelMac: acl.Repo(repoId).GetLabelMac()}); !errors.As(err, &refused) ||
+			refused.Status != http.StatusForbidden || refused.Code != "config_refused" {
+			t.Errorf("the enclave made its agent a second repo: %v", err)
+		}
 		again, err := agents.Register(ctx, &sidecar.AgentRegisterArgs{Name: "builder", Harness: "fixture", Model: "fixture", Host: "enclave:build1"})
 		if err != nil || again.Card.AgentRepo != repoId || again.Created {
 			t.Errorf("the agent's next registration: %+v, %v", again, err)

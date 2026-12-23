@@ -23,7 +23,9 @@ import (
 func TestE2eUserDue22Moves(t *testing.T) {
 	const step = "under-way"
 	qualification := readDueCapacityQualification(t, "DUE-22")
+	closing := newDueCaseClose(t, "DUE-22")
 	settings := defaultDueHostWorldSettings("sam-due22-moves")
+	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
 	settings.ContextWindow = 1 << 20
@@ -33,6 +35,7 @@ func TestE2eUserDue22Moves(t *testing.T) {
 	hold := sidecar.DefaultHarnessSettings().Hosts.MoveWait
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		laptop, desktop := world.hosts["laptop"], world.hosts["desktop"]
+		closing.Plant(world.privacy, "DUE-22 plan goal", dueScoutGoal)
 		for _, host := range world.hosts {
 			world.links.join(t, host.device.Sidecar())
 			host.host.set(func(sample *sidecar.HarnessHostSample) {
@@ -102,6 +105,9 @@ func TestE2eUserDue22Moves(t *testing.T) {
 		if asked != 1 {
 			t.Errorf("the desktop's model was asked %d times for the step that left it, want once", asked)
 		}
+		world.checkRecord(ctx, t, laptop.record, desktop, scouts.agent, scouts.calls(desktop), scouts.end.text)
+		app.says(t, closing, scouts.end.text, scouts.id)
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }

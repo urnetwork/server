@@ -71,6 +71,8 @@ type pageIsland struct {
 	privacy *userVariantPrivacy
 	// what Sam asked and heard in the browser
 	asked, said string
+	// the browser's last answer about its chats, for a failure
+	listed string
 }
 
 // Sam's Community network on variant, and ur.io open and signed in on it.
@@ -83,7 +85,8 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	self := &pageIsland{model: model, privacy: newUserVariantPrivacy(t)}
 	settings := DefaultUserVariantSettings(variant)
 	settings.Phone, settings.Laptop = phone, true
-	settings.Configure = append(settings.Configure, closing.join)
+	// a browser reaches her other devices over its own socket alone
+	settings.Configure = append(settings.Configure, admitSitePageOrigin, closing.join)
 	pageSettings := DefaultSitePageSettings()
 	pageSettings.Model, pageSettings.ReplyTimeout = model, pageIslandFilesTimeout
 	self.keep = pageSettings.keepCredentials(settings)
@@ -146,6 +149,7 @@ func (self *pageIsland) sessions(ctx context.Context, t testing.TB, tab string, 
 		View *pageIslandSessions `json:"view"`
 	}{}
 	reply := self.page.Request(ctx, t, tab, "app_sessions", fields)
+	self.listed = string(reply.raw)
 	if reply.Ok {
 		reply.into(t, &view)
 	}
@@ -166,24 +170,23 @@ func (self *pageIsland) chat(ctx context.Context, t testing.TB, tab string, name
 	self.page.AwaitSaid(ctx, t, tab, bot, self.said)
 	self.page.AwaitRest(ctx, t, tab, bot)
 	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
-	self.awaitRun(ctx, t, tab, bot.Run)
+	self.awaitRun(ctx, t, tab, bot.Run, "")
 	return bot.Run
 }
 
-// Waits until tab lists run as a chat that is over.
-func (self *pageIsland) awaitRun(ctx context.Context, t testing.TB, tab string, run string) {
+// Waits until tab lists run as a chat that is over, or with query finds it by those words. A page just opened refuses
+// both while it still reads its island.
+func (self *pageIsland) awaitRun(ctx context.Context, t testing.TB, tab string, run string, query string) {
 	t.Helper()
-	var last *pageIslandSessions
 	if err := self.page.await(ctx, func() bool {
-		last = self.sessions(ctx, t, tab, "")
-		for _, entry := range last.Runs {
+		for _, entry := range self.sessions(ctx, t, tab, query).Runs {
 			if entry.Run == run && !entry.Open {
 				return true
 			}
 		}
 		return false
 	}); err != nil {
-		t.Fatalf("%s does not list the chat %s: %v %+v\n%s", tab, run, err, last, self.page.diagnosis())
+		t.Fatalf("%s does not list the chat %s for %q: %v %s\n%s", tab, run, query, err, self.listed, self.page.diagnosis())
 	}
 }
 
@@ -268,10 +271,8 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		if again := page.AwaitAdmission(ctx, t, "again", "admitted"); again.SidecarId != self.id.String() {
 			t.Errorf("the browser opened again is another device: %+v", again)
 		}
-		self.awaitRun(ctx, t, "again", chat)
-		if found := self.sessions(ctx, t, "again", self.said); !slices.ContainsFunc(found.Runs, func(entry *pageIslandRun) bool { return entry.Run == chat }) {
-			t.Errorf("the words of the kept chat find %+v", found)
-		}
+		self.awaitRun(ctx, t, "again", chat, "")
+		self.awaitRun(ctx, t, "again", chat, self.said)
 		stored := self.sealedFiles(t, "files")
 		if len(stored) == 0 {
 			t.Fatal("the browser holds an island in no file")
@@ -323,6 +324,8 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		closing.Screens().Showed("browser", "the chat found again", self.asked+"\n"+self.said)
 		closing.Screens().Says("browser", "the chat found again", self.said)
 		closing.Effects().Did("chat", chat)
+		// with a limit set the browser first counts what its island holds
+		self.awaitRun(ctx, t, "again", chat, "")
 		listed := []string{}
 		for _, entry := range self.sessions(ctx, t, "again", "").Runs {
 			listed = append(listed, entry.Run)
@@ -432,9 +435,10 @@ func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
 	})
 }
 
-// SITE-3 on Community: Sam's NAS holds the network's store. ur.io shows the store by a number, which is the one the NAS
-// shows for the browser; with her yes on each the browser is a device of hers on that store. Its chat is in the store
-// where her laptop reads it, and nothing of it is with URnetwork. Revoked, it has nothing.
+// SITE-3 on Community: Sam's NAS holds the network's store. Like any device of hers the browser first stands on an island
+// of its own (§11.13.1). ur.io shows the store it found by a number, which is the one the NAS shows for the browser; with
+// her yes on each the browser is a device of hers on that store. Its chat is in the store where her laptop reads it, and
+// nothing of it is with URnetwork. Revoked, it has nothing.
 func TestE2eUserSite3Community(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-3", "node")
 	closing := newCaseClose(t, "SITE-3", nil)
@@ -442,23 +446,19 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self, ctx := openPageIsland(t, closing, userVariantStore, false)
 		page, world := self.page, self.world
 
-		waiting := self.enroll(ctx, t, "first", "waiting")
+		self.enroll(ctx, t, "first", "admitted")
+		var alone *pageIslandStorage
 		if err := page.await(ctx, func() bool {
-			waiting = page.AwaitAdmission(ctx, t, "first", "waiting")
-			return len(waiting.Stores) != 0
+			alone = self.storage(ctx, t, "first")
+			return alone.Join != nil && len(alone.Join.Numbers) != 0
 		}); err != nil {
-			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s", err, waiting, page.diagnosis())
+			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s\n%s", err, alone, page.diagnosis(), world.Nas.recentLogs())
 		}
-		if len(waiting.Stores) != 1 || waiting.Stores[0].Confirmed {
-			t.Fatalf("ur.io shows the stores %+v", waiting.Stores)
+		if alone.Mode != string(sidecar.StorageModeIsland) || !alone.Local || len(alone.Join.Numbers) != 1 || alone.Join.Numbers[0].Confirmed {
+			t.Fatalf("ur.io's storage screen reads %+v with the stores %+v", alone, alone.Join.Numbers)
 		}
-		number := waiting.Stores[0].Number
+		number := alone.Join.Numbers[0].Number
 		self.privacy.Capture.AddSecret("the store's number", []byte(number))
-		for _, operation := range []string{"app_storage", "app_sessions", "app_inboxes"} {
-			if reply := page.Request(ctx, t, "first", operation, nil); reply.Ok {
-				t.Errorf("a browser no device admitted answers %s: %s", operation, reply.raw)
-			}
-		}
 		if reply := page.Request(ctx, t, "first", "app_storage_join", map[string]any{"number": strings.Repeat("0", 60), "decision": "same", "confirmed": true}); reply.Ok {
 			t.Errorf("the browser takes a store by a number it never showed: %s", reply.raw)
 		}
@@ -497,7 +497,7 @@ func TestE2eUserSite3Community(t *testing.T) {
 		}
 		page.Open(ctx, t, "again")
 		page.AwaitAdmission(ctx, t, "again", "admitted")
-		self.awaitRun(ctx, t, "again", chat)
+		self.awaitRun(ctx, t, "again", chat, "")
 		self.sealedFiles(t, "files")
 
 		// what URnetwork saw, and Sam's no to this browser

@@ -20,7 +20,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +55,9 @@ type bwHomeSettings struct {
 	AdjustMail func(name string, settings *sidecar.MailSettings)
 	// Changes to a device's other settings, by its name, as the prover hardware a computer sends mail with.
 	AdjustCore func(name string, settings *sidecar.SidecarSettings)
+	// What a device's app tells its core each time it opens, by the device's name, as an app reports its network and its
+	// screen; nil for an app that tells nothing.
+	Opened func(name string, app *sdk.Sidecar)
 	// The address Dana makes, less its domain.
 	LocalPart string
 	// How long the case has from its world's start to its close.
@@ -195,7 +197,12 @@ func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, host
 	}, sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
 	if closing := caseCloseRunning.Load(); closing != nil {
 		// once the app has closed below
-		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, device.settings.StateDir) })
+		userVariantCleanup(t, func() {
+			closing.readHeldStores("the "+name, device.settings.StateDir)
+			if device.disk != nil {
+				closing.readHeldStores("the "+name+"'s disk", device.disk.folder)
+			}
+		})
 	}
 	userVariantCleanup(t, func() {
 		device.ungate()
@@ -225,6 +232,9 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		t.Fatalf("open the %s's app: %v", self.Name, err)
 	}
 	hearCaseApp(t, app)
+	if self.home.settings.Opened != nil {
+		self.home.settings.Opened(self.Name, app)
+	}
 	return app
 }
 
@@ -284,17 +294,7 @@ func (self *bwApp) presenceCheck(t testing.TB) sidecar.SidecarPresenceCheck {
 	if !ok {
 		t.Fatalf("the %s has no passkey", self.Name)
 	}
-	return func(countersigned []byte) (*bridge.WebAuthnEvidence, error) {
-		answer, err := base64.StdEncoding.DecodeString(person.SignWithPresence(base64.StdEncoding.EncodeToString(countersigned)))
-		if err != nil {
-			return nil, err
-		}
-		evidence := &bridge.WebAuthnEvidence{}
-		if err := proto.Unmarshal(answer, evidence); err != nil {
-			return nil, err
-		}
-		return evidence, nil
-	}
+	return person.presenceCheck()
 }
 
 // Joins another device of Dana's to the store this one holds, once both show one safety number.
@@ -414,6 +414,27 @@ func (self *bwApp) Stop(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Holds the device's mail component where it is about to read the wizard's records, until the answer is called: while a
+// case files months of Dones, the device then reads them once and not after every one, as after a long time away.
+func (self *bwApp) holdMailPass(ctx context.Context, t testing.TB) (release func()) {
+	t.Helper()
+	barriers, site := self.home.World.T3().Net().Barriers(), "mail.block.pass.before@"+self.sidecarId.String()
+	if err := barriers.Arm(site, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() {
+		if err := barriers.Release(site); err != nil {
+			t.Errorf("let the %s look again: %v", self.Name, err)
+		}
+	})
+	self.Mail(ctx, t).LookForTest()
+	if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
+		release()
+		t.Fatalf("the %s does not look at the wizard's records: %v", self.Name, err)
+	}
+	return release
+}
+
 // Opens the app again on the same disk, and waits until it follows Dana's network, and takes her mail where it did.
 func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -426,6 +447,15 @@ func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 		}
 		return nil
 	})
+	if self.home.settings.Variant == userVariantStore {
+		// the device knows the network's store again once it has read its log up to the entry that names the holder
+		self.home.await(ctx, t, "the network's store on the "+self.Name+" that started again", func() error {
+			if mode := self.app.Core().StorageMode(); mode != sidecar.StorageModeNetwork {
+				return fmt.Errorf("its storage is %s", mode)
+			}
+			return nil
+		})
+	}
 	self.home.standApp(ctx, t, self.userSdkPhone)
 	self.takeActs(ctx, t)
 	self.Mail(ctx, t)
@@ -742,6 +772,7 @@ type bwRecord struct {
 
 // One repo the network's log makes.
 type bwRepoCreate struct {
+	RepoId sidecar.Id
 	Kind   protocol.RepoKind
 	Signer sidecar.Id
 }
@@ -777,9 +808,31 @@ func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 		if err != nil {
 			t.Fatal(err)
 		}
-		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer})
+		repoId, err := sidecar.IdFromBytes(create.GetRepoId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		creates = append(creates, &bwRepoCreate{RepoId: repoId, Kind: create.GetKind(), Signer: signer})
 	}
 	return creates
+}
+
+// Waits until this device holds the keys of the vault and the mailbox. A device just admitted answers MAIL_UNAVAILABLE
+// until they reach it, moments later.
+func (self *bwApp) awaitMailKeys(ctx context.Context, t testing.TB) {
+	t.Helper()
+	core := self.app.Core()
+	self.home.await(ctx, t, "the keys of the "+self.Name+"'s mail", func() error {
+		for _, create := range self.repoCreates(t) {
+			switch create.Kind {
+			case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
+				if !core.GkmRepoKeyHeld(create.RepoId) {
+					return fmt.Errorf("it holds no key of the %s", create.Kind)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // Who signed the network's one block set into its log.

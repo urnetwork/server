@@ -312,7 +312,10 @@ func (self *thr8Places) dropAll(ctx context.Context, t testing.TB) {
 	self.sweep(ctx, sidecar.DefaultThreadSettings().FolderInterval+time.Second)
 	self.sweep(ctx, sidecar.DefaultThreadSettings().FolderStable+time.Second)
 	self.want(ctx, t, 0, 0, false)
-	if printed := self.desk.mustRun(ctx, "threads"); !strings.HasPrefix(printed, "Nothing left behind\nDropped (5)\n") {
+	printed := self.desk.mustRun(ctx, "threads")
+	headings := slices.DeleteFunc(strings.Split(strings.TrimSpace(printed), "\n"), func(line string) bool { return strings.HasPrefix(line, " ") })
+	// the one she answered, and the five she dropped
+	if !slices.Equal(headings, []string{"Nothing left behind", "Recently closed (1)", "Dropped (5)"}) {
 		t.Fatalf("ur threads prints\n%s", printed)
 	}
 	self.host.checkOnlyReads("dana")

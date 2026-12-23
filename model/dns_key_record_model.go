@@ -40,6 +40,8 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
 
@@ -124,6 +126,11 @@ func PublishDnsKeyRecord(ctx context.Context, record *DnsKeyRecord) (*sidecar.Dn
 	})
 	if err != nil {
 		return nil, dnsRecordsApiError(err)
+	}
+	// the network's routes name the receivers whose key is published, whom the router wakes on a miss (§15.6's step 5)
+	if _, err := ProjectMailRoutes(ctx, record.NetworkId, root); err != nil {
+		// the pass writes them within its round
+		glog.Warningf("[mail]routes of a receiver's key published just now wait for the pass: %v\n", err)
 	}
 	return answer, nil
 }

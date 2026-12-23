@@ -391,6 +391,8 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 	methods = append(methods, userEncSettingMethods("enclave.egress_plan", "enclave.egress", core.EnclaveEgressChoices)...)
 	methods = append(methods, userEncSettingMethods("enclave.keeper_plan", "enclave.keeper", core.EnclaveKeeperSettings)...)
 	for _, method := range methods {
+		// as in ur's own daemon: a release waits for its person's approval
+		method.Long = method.Long || method.Name == "enclave.release"
 		if err := desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatalf("answer %s at the desk: %v", method.Name, err)
 		}

@@ -158,6 +158,10 @@ func (self *userRedactForms) held(ctx context.Context, t testing.TB, record *sid
 func (self *userRedactForms) checkReplaced(ctx context.Context, t testing.TB, where string, record *sidecar.SidecarRecord, vaultId sidecar.Id,
 	signed map[sidecar.Id][]byte, marker string, files ...string) {
 	t.Helper()
+	source := sidecar.RecordSourceApprover
+	if self.ruled {
+		source = sidecar.RecordSourceObserved
+	}
 	erased, found := map[sidecar.Id]bool{}, 0
 	for _, entry := range userRedactEntries(ctx, t, record.Reader(), vaultId) {
 		if held := self.in(string(entry.Opened)); len(held) != 0 {
@@ -187,7 +191,7 @@ func (self *userRedactForms) checkReplaced(ctx context.Context, t testing.TB, wh
 		if !bytes.Equal(entry.SignedBytes, before) {
 			t.Errorf("a rewritten %s on %s has another header than its writer signed", entry.Kind(), where)
 		}
-		if entry.State != sidecar.RecordEntryRedacted || entry.Redacted == nil || entry.Redacted.Source != sidecar.RecordSourceApprover {
+		if entry.State != sidecar.RecordEntryRedacted || entry.Redacted == nil || entry.Redacted.Source != source {
 			t.Errorf("a %s that held the value reads %s on %s, by %+v", entry.Kind(), entry.State, where, entry.Redacted)
 			continue
 		}
@@ -277,7 +281,16 @@ func (self *userRedactPhone) leave(ctx context.Context, t testing.TB) {
 func (self *userRedactPhone) back(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.app = openUserSdkApp(t, self.userSdkPhone)
+	s12SdkResult(ctx, t, "unlock the phone's app again", func(callback sdk.SidecarResultCallback) { self.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.app, sidecar.SidecarStateOnline, "")
+	awaitPassiveVaultT3(t, ctx, "EVS and the network's policy on the phone's reopened app", func(context.Context) (bool, error) {
+		evs, follower := self.app.Core().EvsClient(), self.app.Core().ConfigFollower()
+		if evs == nil || !evs.Format2Admitted() || follower == nil {
+			return false, nil
+		}
+		engine, _ := follower.StandingPolicy()
+		return engine != nil && engine.State() != nil, nil
+	})
 	self.record = userBot5ApprovalReplica(ctx, t, self.app, self.desk.laptop.device, self.desk.vaultId)
 }
 
@@ -391,8 +404,9 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 
 		// 1. Redact, on the laptop. Every place it can reach reads as the marker while it waits
 		decided := userRedactDecides(t, app, asked.Id, sidecar.RedactionAnswerRedact)
-		if !decided.HistoryRewritePending || !decided.NeverLeft || len(decided.Caveats) != 0 {
-			t.Errorf("the redaction of a token no other computer had says %+v", decided)
+		// two calls had it in their arguments, and what a call was given may have gone anywhere: it is not said to have stayed
+		if !decided.HistoryRewritePending || decided.NeverLeft || len(decided.Caveats) != 0 {
+			t.Errorf("the redaction of a token two calls were given says %+v", decided)
 		}
 		waits := awaitUserRedactProgress(ctx, t, app, laptopName, asked.Id, func(progress *sidecar.RedactionProgress) bool {
 			return userRedactWaits(phoneName, desktopName)(progress) && len(signed) < progress.PlaceCount
@@ -689,7 +703,7 @@ func TestE2eUserScrub5Devices(t *testing.T) {
 // terminals before its console opened. Dana redacts it on her phone: it leaves both consoles and their own scrollback,
 // the desktop's app and the phone draw the run again, and nothing clears a terminal's history. A console that was closed
 // meanwhile never paints it. TestE2eUserScrub12Laptop holds what the terminal says of the places ur cannot reach.
-func TestE2eUserScrub12Devices(t *testing.T) {
+func TestE2eUserScrub12(t *testing.T) {
 	const name = "closing"
 	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}, Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-12", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {

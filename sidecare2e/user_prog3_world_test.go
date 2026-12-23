@@ -136,6 +136,8 @@ func withProg3World(t *testing.T, run *userVariantRun, play func(testing.TB, con
 		// the network's wakes are on, as they are for every network that has phones
 		variant.Configure = append(variant.Configure, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			// Dana names her devices one after another here, and a network saves one settings snapshot a minute
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		})
 		names := []string{prog3PhoneName, prog3LaptopName, prog3BuildName, prog3TabletName}
 		variant.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
@@ -579,6 +581,10 @@ func (self *prog3World) sleepTablet(ctx context.Context, t testing.TB) *userLife
 // on a lock screen, and nothing else was ever sent to it.
 func (self *prog3World) checkWake(ctx context.Context, t testing.TB, tablet *userLifeWakePhone, approvalId sidecar.Id) {
 	t.Helper()
+	// the laptop's record writes what it owes on its next pass, which nothing here has to wait for
+	if _, err := self.writer.ApprovalNotices().Pass(ctx); err != nil {
+		t.Fatalf("tell Dana's devices of the approval: %v", err)
+	}
 	notice := readUserRecordApprovalNotice(ctx, t, self.laptopCore().EvsClient().Repo(self.vault), approvalId)
 	hintId, version := tablet.awaitHint(ctx, t, self.vault, "the hint of the migration's approval for the tablet", func(changed *protocol.EvsHeadChanged) bool {
 		return bytes.Equal(changed.GetPushId(), notice.PushId.Bytes()) && changed.GetVersion() == notice.CommitVersion

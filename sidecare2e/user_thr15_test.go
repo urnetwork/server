@@ -362,8 +362,11 @@ func TestE2eUserThr15(t *testing.T) {
 		var decided struct {
 			Content []*sidecar.HarnessPiBlock `json:"content"`
 		}
-		if !told.Decode("result", &decided) || len(decided.Content) == 0 || !strings.Contains(decided.Content[0].Text(), "Newest") {
-			t.Errorf("the question of a scheduled run was answered %+v", decided)
+		answer := sidecar.HarnessQuestionResolution{}
+		if !told.Decode("result", &decided) || len(decided.Content) != 1 || json.Unmarshal([]byte(decided.Content[0].Text()), &answer) != nil ||
+			answer.Source != sidecar.HarnessQuestionUnattended || len(answer.Answers) != 1 || !slices.Equal(answer.Answers[0].Choices, []int{0}) {
+			raw, _ := json.Marshal(decided)
+			t.Errorf("the question of a scheduled run was answered %s", raw)
 		}
 		ended := heard.await(ctx, t, "the end of "+asks.name, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventAgentEnd && event.Agent == asker.Id().String()

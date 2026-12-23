@@ -232,7 +232,8 @@ func TestE2eUserTmpl4(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		before["api/user.go"] = strings.Replace(before["api/user.go"], line+"\n", line+" //nolint:errcheck // "+reason+"\n", 1)
+		// the comment holds the reason as plain words, without its full stop
+		before["api/user.go"] = strings.Replace(before["api/user.go"], line+"\n", line+" //nolint:errcheck // "+strings.TrimSuffix(reason, ".")+"\n", 1)
 		for name, text := range after {
 			if before[name] != text && name != tmplInstallBaseline {
 				t.Fatalf("after her yes %s is\n%s\nwant\n%s", name, text, before[name])
