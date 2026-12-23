@@ -661,6 +661,7 @@ tables:
     group: MG6
     columns:
       email: api-3
+      invite_id: api-3
       invited_role: api-3
       member_id: api-3
       network_id: api-3
