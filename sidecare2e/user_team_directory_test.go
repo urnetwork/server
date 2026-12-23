@@ -1380,13 +1380,14 @@ func checkUserTeam6Search(ctx context.Context, t testing.TB, app *sdk.Sidecar, r
 		hit.By != "" || hit.Partition != sdk.SidecarSearchPartitionLatest {
 		t.Fatal("Ben's local Find hit did not identify Ana's exact signed file version in the approved repo")
 	}
-	// The member's index can confirm a name or title. A match in body text
-	// may remain a candidate until the app opens that version through EVS.
-	if hit.State != sdk.SidecarSearchHitPossible && hit.State != sdk.SidecarSearchHitConfirmed {
-		t.Fatalf("Ben's exact local Find hit carried state %q", hit.State)
+	// The index alone confirms a name or a title and leaves a match in the body possible. Ben's phone showed this version of
+	// the file before he searched, and a search verifies a hit in what its own device's reads showed (§11.14's confirm row,
+	// owner decision 155).
+	if hit.State != sdk.SidecarSearchHitVerified {
+		t.Fatalf("Ben's exact local Find hit carries state %q, though his phone has read the file", hit.State)
 	}
-	if hit.Snippet != "" {
-		t.Fatal("the indexed hit showed a body snippet before the SDK EVS read")
+	if !strings.Contains(strings.ToLower(hit.Snippet), team6Task) || !strings.Contains(team6Body, strings.Trim(hit.Snippet, "… \n")) {
+		t.Fatalf("Ben's verified Find hit shows %q, which is not from the file", hit.Snippet)
 	}
 	readCtx, cancelRead := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelRead()
