@@ -116,6 +116,12 @@ func TestE2eUserDue25(t *testing.T) {
 	closing := newDueCaseClose(t, "DUE-25")
 	settings := defaultDueHostWorldSettings("dana-due25")
 	settings.Closing = closing
+	settings.Configure = func(_ string, settings *sidecar.SidecarSettings) {
+		// Twice ten hours pass in seconds, and this test looks at no host.
+		// Reports five seconds apart would reach Dana's screens by the thousand.
+		settings.Harness.Hosts.SampleInterval = settings.Harness.Hosts.WriteInterval
+		settings.Harness.Hosts.MaximumAge = 2 * settings.Harness.Hosts.SampleInterval
+	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		private := world.private
 		laptop := world.hosts["laptop"]

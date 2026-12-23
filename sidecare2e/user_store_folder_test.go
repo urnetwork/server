@@ -992,18 +992,20 @@ func (self *userStore2Folder) arrangeFolderClose(ctx context.Context, t testing.
 		laptop.Binding.SidecarId: laptop.Name, desktop.Binding.SidecarId: desktop.Name, core.Identity().SidecarId: "phone",
 	}
 	statements, first := []string{}, userStore1Owner
+	shares := []string{"repo_create by " + laptop.Name, "repo_grant by " + laptop.Name}
 	if world.Nas != nil {
 		first = world.Nas.Name
 		deviceNames[world.Nas.Binding.SidecarId] = first
 		statements = append(statements, "indexer_set by "+first)
 	} else {
 		deviceNames[world.Owner.Sidecar().Identity().SidecarId] = first
+		// the SSH key of serveOverSsh's other machine
+		shares = append(shares, "key_register by "+first)
 	}
+	statements = append(statements, "sidecar_admit by "+first, "sidecar_admit by "+first, "sidecar_admit by "+first)
 	closing.expect(&caseNetwork{
 		network: world.Network, client: core.ConfigFollower().Client(), community: world.Nas != nil, deviceNames: deviceNames, files: files,
-		statements: append(statements, "sidecar_admit by "+first, "sidecar_admit by "+first, "sidecar_admit by "+first,
-			"repo_create by "+laptop.Name, "repo_grant by "+laptop.Name, "repo_create by phone", "repo_grant by phone",
-			"sidecar_revoke by "+desktop.Name),
+		statements: append(append(statements, shares...), "repo_create by phone", "repo_grant by phone", "sidecar_revoke by "+desktop.Name),
 	})
 	closing.Surprises().Expect("a full disk is an error of the desktop's own daemon", sidecartest.CaseSurpriseAlarm, "no space left on device", 0, 64)
 }

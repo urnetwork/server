@@ -122,7 +122,7 @@ func (self *userRecDesk) openLaptop(ctx context.Context, t testing.TB, name stri
 		<-daemon.done
 		self.closing.readHeldStores("the "+name, laptop.dir)
 	})
-	if err := laptop.waitReady(ctx); err != nil {
+	if err := daemon.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", name, err, laptop.recentLog())
 	}
 	self.LoginNative(ctx, t, laptop.userVariantNative)

@@ -116,6 +116,12 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	t.Helper()
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agent(t, "release", due6ModelName("thr-strong"))
+	defer func() {
+		// what the run was asked and did is what tells why it did not go on
+		if t.Failed() {
+			t.Log(run.trace())
+		}
+	}()
 	run.seed(t, "BUILD.md", "The release build takes ten minutes.\n")
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
 	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask", question))})
@@ -923,6 +929,12 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	build := desk.hold.repo(buildRepo)
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agentOf(t, map[string]any{"name": "shop", "model": due6ModelName("thr-strong"), "tools": thr5Tools()})
+	defer func() {
+		// what the run was asked and did is what tells why its leftovers are not the ones awaited
+		if t.Failed() {
+			t.Log(run.trace())
+		}
+	}()
 	runId := run.agent.Run().Id()
 	runHex := hex.EncodeToString(runId[:])
 
@@ -1031,15 +1043,19 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	since := desk.clock.Now()
 	reads := desk.script(t, run.model, &due6Turn{text: "The build passed. The new hours can go out."})
 	reads.stall.Release()
-	desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
+	files := desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
 		{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
-			"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))}).stall.Release()
+			"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))})
+	files.stall.Release()
 	desk.script(t, run.model, &due6Turn{text: "The new hours wait for you in the README."}).stall.Release()
 	finish := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
 	laptop.confirm(t, finish, laptop.preview(t, finish))
 	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 3)
 	if news := reads.news(t); !strings.Contains(news, thr5Built) || !strings.Contains(news, "The job's result came after the run ended") {
 		t.Errorf("the run went on with\n%s", news)
+	}
+	if news := files.news(t); !strings.Contains(news, "changes in app aren't committed") {
+		t.Errorf("the run was asked before its end\n%s", news)
 	}
 	delete(open, job.What)
 	open[unsaved.What] = "Commit the new hours"

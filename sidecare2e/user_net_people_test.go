@@ -186,11 +186,11 @@ func openUserNetVault(ctx context.Context, t testing.TB, name string, phone *use
 // The Owner admits a device of member's on the desk.
 func (self *userNetTeam) admit(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
 	t.Helper()
-	self.admitBy(ctx, t, self.desk().Sidecar(), name, member, binding, capabilities)
+	self.admitBy(ctx, t, self.desk().Sidecar(), nil, name, member, binding, capabilities)
 }
 
-// The person at admitter, a device the Team knows, admits a device of member's.
-func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *sidecar.Sidecar, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
+// The person at admitter, a device the Team knows, admits a device of member's, by check where the device has a passkey.
+func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *sidecar.Sidecar, check sidecar.SidecarPresenceCheck, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
 	t.Helper()
 	approval, err := admitter.OpenAdmission(&sidecar.SidecarAdmissionRequest{
 		SidecarId: binding.SidecarId, MemberId: member.MemberId, IdentityPublicKey: binding.IdentityPublicKey, Capabilities: capabilities,
@@ -198,7 +198,7 @@ func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *si
 	if err != nil {
 		t.Fatalf("open %s's admission: %v", name, err)
 	}
-	if err := admitter.DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := admitter.DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, check); err != nil {
 		t.Fatalf("admit %s: %v", name, err)
 	}
 	self.deviceNames[binding.SidecarId] = name
@@ -211,11 +211,15 @@ func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *si
 func (self *userNetPerson) computer(ctx context.Context, t testing.TB, name string) *userVariantNative {
 	t.Helper()
 	native := self.side.openNative(ctx, t, name)
-	admitter := self.team.desk().Sidecar()
-	if self.Member != self.team.team.Owner {
-		admitter = self.Phone.app.Core()
+	if self.Member == self.team.team.Owner {
+		self.team.admit(ctx, t, name, self.Member, native.Binding, 0)
+	} else {
+		person, ok := self.Phone.presence.(*userHumanAuthenticator)
+		if !ok {
+			t.Fatal("the person's phone has no passkey")
+		}
+		self.team.admitBy(ctx, t, self.Phone.app.Core(), person.presenceCheck(), name, self.Member, native.Binding, 0)
 	}
-	self.team.admitBy(ctx, t, admitter, name, self.Member, native.Binding, 0)
 	native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	return native
 }

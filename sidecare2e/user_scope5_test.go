@@ -289,7 +289,7 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 		computer := world.network.Clients[1]
 		tower := openUserToolDesk(ctx, t, world.World, computer, world.desk.cli.executable)
 		openUserEncCommands(t, tower)
-		room, _ := world.create(ctx, t, name, true)
+		room, _ := world.create(ctx, t, name, false)
 		world.expectRoomEnds(closing, room)
 		userEncShowed(closing, "phone", "the create's card", world.takeCards(t, userImportCreateCard)[0].Text, map[string]string{"enclave's name": name})
 		world.requireHostKey(ctx, t, room)

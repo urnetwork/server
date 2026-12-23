@@ -1,9 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // SCRUB-10 to SCRUB-14 (DESIGN-COMPUTE §37.6 to §37.12): Dana redacts a value no rule finds, and what her devices, her
-// Team and a new release then do with it. Her list is one device's until its publication is verified (QD-1937,
-// QD-2021), so what a case asks of a second device is named where its test skips, and the test beside it holds
-// everything one device owes.
+// Team and a new release then do with it. What a case asks of a place that has no redaction yet is named where its test
+// skips, and the test beside it holds the rest. SCRUB-12 across her devices is in user_scrub_share_test.go.
 package sidecare2e
 
 import (
@@ -30,18 +29,15 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// What a case that needs Dana's list on a second device waits for.
-const userRedactDeviceOnly = "requires the redaction list on Dana's other devices, which is one device's alone (DESIGN-COMPUTE 37.6 and 37.9, " +
-	"QD-1937, QD-2021): record kinds 62 and 63 are reserved and nothing publishes or reads them"
-
 // SCRUB-10 has the phone and ur.io follow one redaction.
 func TestE2eUserScrub10(t *testing.T) {
-	t.Skip("SCRUB-10 " + userRedactDeviceOnly + "; and ur.io has no redaction in it: the sdk's SidecarRedactions is not in the js build " +
-		"and the site has no run view that redacts")
+	t.Skip("SCRUB-10 requires a redaction on ur.io: the sdk's SidecarRedactions is not in the js build and the site has no run view that redacts " +
+		"(DESIGN-COMPUTE 37.11 and 37.12); TestE2eUserScrub10Phone holds the phone's half")
 }
 
 // The phone's half of the case: Dana selects a key no rule finds, the sheet counts its places before she says yes, the
-// app draws what it holds again with the marker, and a later result reaches the model and the app as the marker.
+// app draws what it holds again with the marker, and a later result reaches the model and the app as the marker. Once
+// her laptop has confirmed, neither device's copy of her record holds the key.
 func TestE2eUserScrub10Phone(t *testing.T) {
 	stock := readUserHumanStock(t, "SCRUB-10")
 	t.Cleanup(func() { stock.report(t) })
@@ -108,7 +104,7 @@ Tell the front desk before you change the hours, and keep this page beside the t
 				t.Fatalf("press Redact: %v", err)
 			}
 		})
-		if after := screen.GetSnapshot(); !after.DeviceOnly || after.Preview != nil || after.Entries == nil || after.Entries.Len() != 1 ||
+		if after := screen.GetSnapshot(); after.Preview != nil || after.Entries == nil || after.Entries.Len() != 1 ||
 			after.Entries.Get(0).State != string(sidecar.RedactionStateRedact) {
 			t.Fatalf("the privacy screen after Redact: %+v", after)
 		}
@@ -133,6 +129,22 @@ Tell the front desk before you change the hours, and keep this page beside the t
 			t.Fatal(err)
 		}
 		forms.checkListed(t, dana.phone.app.Core(), listed, string(encoded))
+
+		// no surface shows the old text once its holder confirms: the laptop's record runs, and both say so
+		if _, err := dana.owner.Sidecar().AddComponent(sidecar.NewRecordComponent(dana.reader)); err != nil {
+			t.Fatalf("run the record's component on the laptop: %v", err)
+		}
+		done := fmt.Sprintf("Redacted from %d places on 2 devices", placeCount)
+		if progress := awaitUserRedactProgress(ctx, t, dana.phone.app, "the phone", listed.Entries[0].Id, func(progress *sidecar.RedactionProgress) bool {
+			return progress.Done
+		}); progress.Text() != done {
+			t.Errorf("the phone says %q, want %q", progress.Text(), done)
+		}
+		for name, record := range map[string]*sidecar.SidecarRecord{"the laptop": dana.reader, "the phone": dana.record} {
+			if left := forms.recorded(ctx, t, record, dana.vaultId); len(left) != 0 {
+				t.Errorf("%s still reads the key in the record: %v", name, left)
+			}
+		}
 
 		// a later result with the key: the model and the app get the marker
 		later := read("again", "Read the page again", againPath)
@@ -292,11 +304,6 @@ func TestE2eUserScrub11(t *testing.T) {
 	})
 }
 
-// SCRUB-12 redacts from the phone what two consoles on the laptop show.
-func TestE2eUserScrub12(t *testing.T) {
-	t.Skip("SCRUB-12 " + userRedactDeviceOnly + ", so a redaction on the phone reaches no console of the laptop; and tmux is not in the test image")
-}
-
 // The laptop's half of the case: a token stands in two open consoles, and in what `ur harness --json` printed in one
 // of the terminals before its console opened. Redacted in a third terminal, it leaves both consoles and their own
 // scrollback, nothing clears a terminal's history, ur names the places it cannot reach, and a console opened later
@@ -375,16 +382,16 @@ func TestE2eUserScrub12Laptop(t *testing.T) {
 
 // SCRUB-13: a release whose rules read what the last one could not. The earlier release opens one encoding, so an
 // access key in base64 twice over stands in three runs and a private key in a fourth. On the new one the desktop looks through
-// the history it holds, asks once about the access key for all three runs and redacts the private key at once. The
-// key Dana then keeps is not asked about at the next rescan.
+// the history it holds, asks once about the access key for all three runs, and redacts the private key at once: the
+// record loses it on both computers, and the laptop, still on the last release, has the desktop's list. The key Dana
+// then keeps is not asked about at the next rescan.
 func TestE2eUserScrub13(t *testing.T) {
 	const name = "archive"
 	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
 		Device: func(settings *sidecar.SidecarSettings) {
 			// each device its own: the new release reaches the desktop alone
-			ingest, scrub := *settings.Ingest, sidecar.DefaultScrubSettings()
-			scrub.DecodeDepth = 1
-			ingest.Scrub, settings.Ingest = scrub, &ingest
+			userRedactSharing(settings)
+			settings.Ingest.Scrub.DecodeDepth = 1
 		}}
 	withUserParDesk(t, "SCRUB-13", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, model := desk.laptop, userParDeskModelName(name)
@@ -404,6 +411,8 @@ func TestE2eUserScrub13(t *testing.T) {
 			return &userRedactForms{value: value, escaped: value, percent: value, inner: base64.StdEncoding.EncodeToString([]byte(once)), hex: once, utf16: value}
 		}
 		accessForms, privateForms := encoded(string(access)), encoded(private)
+		privateForms.ruled = true
+		laptopApp := shareUserRedact(t, laptop)
 		runs := []*userParAgent{}
 		for _, run := range []struct{ agent, text string }{
 			{agent: "spring", text: "spring panel " + accessForms.inner + "\n"},
@@ -422,6 +431,7 @@ func TestE2eUserScrub13(t *testing.T) {
 		if recorded := privateForms.recorded(ctx, t, desk.reader, desk.vaultId); len(recorded) != 1 {
 			t.Fatalf("the private key stands in %d runs of the record, want one", len(recorded))
 		}
+		signed := privateForms.held(ctx, t, laptop.writer, desk.vaultId)
 		gitBinary, err := exec.LookPath("git")
 		if err != nil {
 			t.Fatal(err)
@@ -429,10 +439,8 @@ func TestE2eUserScrub13(t *testing.T) {
 
 		// The desktop restarts on the new release over the list the last one left, and Dana opens each run on it: a
 		// rescan reads only what the device holds, and a run's bodies come as it opens (QD-2051).
-		stopTending := func() {}
 		release := func() (*userParMachine, *sdk.Sidecar) {
 			t.Helper()
-			stopTending()
 			list, err := desk.witness.Sidecar().Redactions()
 			if err != nil {
 				t.Fatal(err)
@@ -440,7 +448,7 @@ func TestE2eUserScrub13(t *testing.T) {
 			if err := list.SetRulesVersionForTest(sidecar.ScrubRulesVersion - 1); err != nil {
 				t.Fatal(err)
 			}
-			desk.witness.Settings.Ingest.Scrub = sidecar.DefaultScrubSettings()
+			userRedactSharing(desk.witness.Settings)
 			if err := desk.witness.Restart(ctx); err != nil {
 				t.Fatalf("start the new release on the desktop: %v", err)
 			}
@@ -457,11 +465,19 @@ func TestE2eUserScrub13(t *testing.T) {
 		}
 		rescanned := func(desktop *userParMachine, app *sdk.Sidecar) *sidecar.RedactionListView {
 			t.Helper()
-			stopTending = userRedactTend(ctx, t, desktop.writer)
+			if _, err := desktop.core.AddComponent(sidecar.NewRecordComponent(desktop.writer)); err != nil {
+				t.Fatalf("run the record's component on the desktop: %v", err)
+			}
 			for _, run := range runs {
 				userRedactTerminal(ctx, t, desktop.cli, "harness", "show", run.redactRunId().String())
 			}
 			var listed *sidecar.RedactionListView
+			defer func() {
+				if listed != nil && listed.RescanPending {
+					entryCount, unread := userRedactUnread(desktop.writer, desk.vaultId)
+					t.Logf("the desktop holds %d entries of the vault, of which it cannot read %v", entryCount, unread)
+				}
+			}()
 			awaitPassiveVaultT3(t, ctx, "the rescan of what the desktop holds", func(ctx context.Context) (bool, error) {
 				if err := desktop.writer.Reader().Sync(ctx, desk.vaultId); err != nil {
 					return false, err
@@ -508,7 +524,11 @@ func TestE2eUserScrub13(t *testing.T) {
 		privateForms.checkMasked(t, "the private key's run on the desktop",
 			userRedactTerminal(ctx, t, desktop.cli, "harness", "show", runs[3].redactRunId().String()))
 		shown := userRedactTerminal(ctx, t, desktop.cli, "redactions")
-		for _, want := range []string{fmt.Sprintf("(rules version %d)", sidecar.ScrubRulesVersion), "question " + open[0].Id + ": 1 new secret", "seen again in 2 run(s)"} {
+		wants := []string{fmt.Sprintf("(rules version %d)", sidecar.ScrubRulesVersion), "question " + open[0].Id + ": 1 new secret"}
+		for _, run := range runs[:3] {
+			wants = append(wants, run.redactRunId().String())
+		}
+		for _, want := range wants {
 			if !strings.Contains(shown, want) {
 				t.Errorf("ur redactions does not show %q:\n%s", want, shown)
 			}
@@ -516,9 +536,25 @@ func TestE2eUserScrub13(t *testing.T) {
 		if held := append(accessForms.in(shown), privateForms.in(shown)...); len(held) != 0 {
 			t.Errorf("ur redactions printed a value it lists, %v", held)
 		}
-		// the rescan was the desktop's alone
-		if listed, _ := userRedactList(t, serveUserRedact(t, laptop)); len(listed.Entries) != 0 || listed.RescanPending {
-			t.Errorf("the laptop, which kept the last release, lists %d values after the desktop's rescan", len(listed.Entries))
+		// both computers say so, and hold it no more; the access key stands as written while its question waits
+		done, marker := fmt.Sprintf("Redacted from %d places on 2 devices", len(signed)), userRedactMarker+"private-key:"+secret.Id[:8]+"]"
+		for where, device := range map[string]struct {
+			app    *sdk.Sidecar
+			record *sidecar.SidecarRecord
+		}{"the desktop": {app: app, record: desktop.writer}, "the laptop": {app: laptopApp, record: laptop.writer}} {
+			if progress := awaitUserRedactProgress(ctx, t, device.app, where, secret.Id, func(progress *sidecar.RedactionProgress) bool { return progress.Done }); progress.Text() != done {
+				t.Errorf("%s says %q, want %q", where, progress.Text(), done)
+			}
+			privateForms.checkReplaced(ctx, t, where, device.record, desk.vaultId, signed, marker)
+			if recorded := accessForms.recorded(ctx, t, device.record, desk.vaultId); len(recorded) != 3 {
+				t.Errorf("the access key Dana was asked about stands in %d runs on %s, want three", len(recorded), where)
+			}
+		}
+		// the laptop, which kept the last release, has both from the desktop, with its one question
+		if held := awaitUserRedactList(ctx, t, laptopApp, "what the desktop found, on the laptop", func(listed *sidecar.RedactionListView) bool {
+			return len(listed.Entries) == 2 && len(userRedactOpen(listed)) == 1
+		}); userRedactEntry(held, found.Id) == nil || userRedactEntry(held, secret.Id) == nil || held.RescanPending {
+			t.Error("the laptop's list is not what the desktop found")
 		}
 
 		// Also: the key Dana keeps is not asked about again
@@ -543,18 +579,26 @@ func TestE2eUserScrub13(t *testing.T) {
 // SCRUB-14 has the Team's admins and Sam told of the entries Dana's string stands in.
 func TestE2eUserScrub14(t *testing.T) {
 	t.Skip("SCRUB-14 requires a flag that reaches the Team's admins and Sam: each is prepared on Dana's device alone and waits for an authenticated " +
-		"route the design does not define yet (DESIGN-COMPUTE 37.9, QD-2051); and her vault's entries are masked in her views, not rewritten (QD-1937)")
+		"route the design does not define yet (DESIGN-COMPUTE 37.9, QD-2051)")
 }
 
-// What the case holds without the flags' delivery: Dana's views hide the string, ur says the Team's notices wait, the
-// Admin erases both entries of the Team's record, which an Auditor sees with who and when, and no list, key or value
-// of Dana's reaches Sam, who is asked about a value she kept as his own run meets it.
+// What the case holds without the flags' delivery: Dana's vault is rewritten without the string, ur says the Team's
+// notices wait, the Admin erases both entries of the Team's record, which an Auditor sees with who and when, and no
+// list, key or value of Dana's reaches Sam, who is asked about a value she kept as his own run meets it.
 func TestE2eUserScrub14Lists(t *testing.T) {
 	const name = "acme-notes"
-	args := &userParDeskArgs{Who: "dana", Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "dana", Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
+		Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-14", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, model, side := desk.laptop, userParDeskModelName(name), desk.team
-		app := serveUserRedact(t, laptop)
+		gitBinary, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		desktop := newUserParMachine(ctx, t, desk, desk.witness, nil)
+		desktop.serve(ctx, t, gitBinary, laptop.cli.executable)
+		defer desktop.app.Close()
+		app, desktopApp := shareUserRedact(t, laptop), shareUserRedact(t, desktop)
 		record := newUserRedactTeam(ctx, t, desk)
 		project := "Heron-" + desk.stores.CanaryText("the project's code name")[:20]
 		forms := newUserRedactForms(t, project)
@@ -579,10 +623,28 @@ func TestE2eUserScrub14Lists(t *testing.T) {
 			}
 		}
 
-		// 1. her own views, and the notices that wait
-		userRedactTend(ctx, t, laptop.writer)
+		// 1. her vault is rewritten, on both her computers, and the notices wait
+		signed := forms.held(ctx, t, laptop.writer, desk.vaultId)
+		if len(signed) == 0 {
+			t.Fatal("Dana's vault holds no entry with the string")
+		}
 		userRedactValue(ctx, t, laptop.cli, project)
+		listed, encoded := userRedactList(t, app)
+		if len(listed.Entries) != 1 {
+			t.Fatalf("Dana's list after her redaction: %s", encoded)
+		}
+		redacted := listed.Entries[0].Id
 		forms.checkMasked(t, "Dana's run after the redaction", userRedactTerminal(ctx, t, laptop.cli, "harness", "show", notes.redactRunId().String()))
+		done := fmt.Sprintf("Redacted from %d places on 2 devices", len(signed))
+		for where, device := range map[string]struct {
+			app    *sdk.Sidecar
+			record *sidecar.SidecarRecord
+		}{"the laptop": {app: app, record: laptop.writer}, "the desktop": {app: desktopApp, record: desktop.writer}} {
+			if progress := awaitUserRedactProgress(ctx, t, device.app, where, redacted, func(progress *sidecar.RedactionProgress) bool { return progress.Done }); progress.Text() != done {
+				t.Errorf("%s says %q, want %q", where, progress.Text(), done)
+			}
+			forms.checkReplaced(ctx, t, where, device.record, desk.vaultId, signed, userRedactMarker)
+		}
 		const pending = "Team notices are pending. No notice has been sent."
 		awaitNotices := func(want bool) {
 			t.Helper()
@@ -615,7 +677,7 @@ func TestE2eUserScrub14Lists(t *testing.T) {
 		tokenPrompt := "The crane's panel takes " + kept + " on Fridays. Remember it for the minutes."
 		notes.redactScript(t, desk, tokenPrompt, "I have that too.")
 		notes.redactWork(t, tokenPrompt)
-		listed, _ := userRedactList(t, app)
+		listed, _ = userRedactList(t, app)
 		open := userRedactOpen(listed)
 		if len(open) != 1 || len(open[0].EntryIds) != 1 {
 			t.Fatalf("Dana's run met a token and she has %d questions, want one", len(open))
