@@ -284,7 +284,7 @@ func TestE2eUserBw8(t *testing.T) {
 		// behind the phone's, so nothing is due for it until the case says so.
 		hosted := bw.settings.Variant == userVariantHosted
 		if hosted {
-			laptop.Stop(ctx, t)
+			stopBw5App(ctx, t, bw, laptop)
 		}
 		clocks.advanceTo(ctx, t, "phone", clocks["phone"].Now().Add(time.Hour))
 		requireRefused := func(when string) {

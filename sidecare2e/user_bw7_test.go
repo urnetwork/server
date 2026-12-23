@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -67,9 +68,9 @@ func bw7Block(ctx context.Context, t testing.TB, bw *bwCase, name string) (strin
 }
 
 // Waits until a receiver holds the set of version, which must take it seconds, and holds it to cards.
-func bw7AwaitLoaded(ctx context.Context, t testing.TB, bw *bwCase, name string, mail *sidecar.MailClient, version uint64, cards []string) *sidecar.MailBlockSetForTest {
+func bw7AwaitLoaded(ctx context.Context, t testing.TB, mailboxId sidecar.Id, name string, mail *sidecar.MailClient, version uint64, cards []string) *sidecar.MailBlockSetForTest {
 	t.Helper()
-	set, took := awaitBw5Set(ctx, t, name, mail, bw.Handset.MailboxId(t), version)
+	set, took := awaitBw5Set(ctx, t, name, mail, mailboxId, version)
 	t.Logf("%s held set %d %s after Dana's Done", name, set.Version, took)
 	if bw7LoadTimeout < took {
 		t.Errorf("%s took %s to load a new block set", name, took)
@@ -210,7 +211,7 @@ func TestE2eUserBw7(t *testing.T) {
 			}
 			bw7Introduce(ctx, t, bw, "ada", "eli")
 			ada, version := bw7Block(ctx, t, bw, "ada")
-			bw7AwaitLoaded(ctx, t, bw, "the laptop", laptop.Mail(ctx, t), version, []string{ada})
+			bw7AwaitLoaded(ctx, t, bw.Handset.MailboxId(t), "the laptop", laptop.Mail(ctx, t), version, []string{ada})
 			dial := func() *bwMta {
 				mta, err := openBwMta(ctx, bw.World, bw.Dns, bw.settings.Sender.SourceAddresses[0], bw.settings.Sender)
 				if err != nil {
@@ -219,7 +220,7 @@ func TestE2eUserBw7(t *testing.T) {
 				return mta
 			}
 			bw7TakenUnderOldSet(ctx, t, bw, &bw7Returning{id: laptop.sidecarId, dial: dial}, "eli", func(next uint64) { version = next })
-			bw7AwaitLoaded(ctx, t, bw, "the laptop", laptop.Mail(ctx, t), version, []string{ada, "address:eli@" + bw7Domain})
+			bw7AwaitLoaded(ctx, t, bw.Handset.MailboxId(t), "the laptop", laptop.Mail(ctx, t), version, []string{ada, "address:eli@" + bw7Domain})
 			for _, name := range []string{"ada", "eli"} {
 				if answer := bw7Send(ctx, t, dial(), bw7Message(bw, t, name)); !answer.blocked() {
 					t.Errorf("mail of %s was answered %q", name, answer.Reply)
@@ -248,7 +249,7 @@ func TestE2eUserBw7(t *testing.T) {
 		// 1.
 		ada, version := bw7Block(ctx, t, bw, "ada")
 		for _, indexer := range team.indexers {
-			bw7AwaitLoaded(ctx, t, bw, indexer.Name, indexer.mail, version, []string{ada})
+			bw7AwaitLoaded(ctx, t, bw.Handset.MailboxId(t), indexer.Name, indexer.mail, version, []string{ada})
 		}
 		secret := readBw5Publication(ctx, t, phone.Mail(ctx, t)).Repo
 		if shares, want := team.shares(t, secret), team.indexerIds(); !slices.Equal(shares, want) {
@@ -277,13 +278,13 @@ func TestE2eUserBw7(t *testing.T) {
 		}, "eli", func(next uint64) {
 			version = next
 			for _, indexer := range []*bw6Indexer{departing, enclave} {
-				bw7AwaitLoaded(ctx, t, bw, indexer.Name, indexer.mail, version, []string{ada, eli})
+				bw7AwaitLoaded(ctx, t, bw.Handset.MailboxId(t), indexer.Name, indexer.mail, version, []string{ada, eli})
 			}
 			if set := returning.mail.BlockSetForTest(phone.MailboxId(t)); set == nil || version <= set.Version {
 				t.Errorf("%s holds %+v though it has read nothing since", returning.Name, set)
 			}
 		})
-		bw7AwaitLoaded(ctx, t, bw, returning.Name, returning.mail, version, []string{ada, eli})
+		bw7AwaitLoaded(ctx, t, bw.Handset.MailboxId(t), returning.Name, returning.mail, version, []string{ada, eli})
 		if answer := bw7Send(ctx, t, team.dial(ctx, t, returning), bw7Message(bw, t, "eli")); !answer.blocked() {
 			t.Errorf("%s answered mail of eli %q once it held the new set", returning.Name, answer.Reply)
 		}
@@ -292,8 +293,8 @@ func TestE2eUserBw7(t *testing.T) {
 		// 3. While Dana's devices are off nobody else can write her set again.
 		before := readBw5Publication(ctx, t, phone.Mail(ctx, t))
 		mailboxId := phone.MailboxId(t)
-		phone.Stop(ctx, t)
-		laptop.Stop(ctx, t)
+		stopBw5App(ctx, t, bw, phone)
+		stopBw5App(ctx, t, bw, laptop)
 		team.retire(ctx, t, departing)
 		if set := returning.mail.BlockSetForTest(mailboxId); set == nil || set.Version != before.Version {
 			t.Errorf("%s holds %+v before any device of Dana's has run", returning.Name, set)
@@ -306,7 +307,7 @@ func TestE2eUserBw7(t *testing.T) {
 		if last <= after.Version {
 			t.Errorf("the block after the new key left the set at version %d", last)
 		}
-		newest := bw7AwaitLoaded(ctx, t, bw, enclave.Name, enclave.mail, last, []string{ada, eli, noor})
+		newest := bw7AwaitLoaded(ctx, t, mailboxId, enclave.Name, enclave.mail, last, []string{ada, eli, noor})
 		bw7CheckNothingShared(t, departing.mail.BlockSetForTest(mailboxId), newest, []string{noor})
 		if coverage := phone.app.GetMail().GetReceiverCoverage(); coverage != sdk.SidecarReceiverCoverageIndexer {
 			t.Errorf("with %s gone Dana's phone reads her receivers' coverage as %q", departing.Name, coverage)
@@ -339,6 +340,10 @@ func (self *bw6Team) indexerIds() []sidecar.Id {
 // The Team's admin retires one of its indexers, and the others keep taking its mail.
 func (self *bw6Team) retire(ctx context.Context, t testing.TB, indexer *bw6Indexer) {
 	t.Helper()
+	if err := self.closing.Surprises().Expect("a service still tries to tell a device that has gone as the services stop",
+		sidecartest.CaseSurpriseError, `\[tls\][0-9a-f-]{36} client c=false [0-9a-f-]{36} completeHandshake failed: context canceled$`, 0, 4); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := self.team.RevokeDevice(ctx, self.Owner, indexer.T3Device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED); err != nil {
 		t.Fatalf("retire %s: %v", indexer.Name, err)
 	}
@@ -386,7 +391,7 @@ func bw7AwaitNewKey(ctx context.Context, t testing.TB, team *bw6Team, device *bw
 		}
 	}
 	for _, indexer := range team.indexers {
-		set := bw7AwaitLoaded(ctx, t, team.bwCase, indexer.Name, indexer.mail, after.Version, cards)
+		set := bw7AwaitLoaded(ctx, t, mailboxId, indexer.Name, indexer.mail, after.Version, cards)
 		if departed != nil {
 			bw7CheckNothingShared(t, departed.BlockSetForTest(mailboxId), set, nil)
 		}
@@ -430,14 +435,14 @@ func TestE2eUserBw7Receivers(t *testing.T) {
 		bw7Introduce(ctx, t, bw, "ada", "noor")
 		ada, version := bw7Block(ctx, t, bw, "ada")
 		for _, indexer := range team.indexers {
-			bw7AwaitLoaded(ctx, t, bw, indexer.Name, indexer.mail, version, []string{ada})
+			bw7AwaitLoaded(ctx, t, bw.Handset.MailboxId(t), indexer.Name, indexer.mail, version, []string{ada})
 		}
 		before, mailboxId := readBw5Publication(ctx, t, phone.Mail(ctx, t)), phone.MailboxId(t)
 		unread := map[string]int64{}
 		for _, device := range []*bwApp{phone, laptop} {
 			awaitBw5Message(ctx, t, device, "inbox", "noor"+bw7MessageSuffix)
 			unread[device.Name] = bw7Unread(t, device)
-			device.Stop(ctx, t)
+			stopBw5App(ctx, t, bw, device)
 		}
 
 		team.retire(ctx, t, old)
