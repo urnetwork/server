@@ -94,5 +94,10 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`auth_verify_code\.\{(code|network)_`+caseRedisId+`\}\.[a-z]+|auth_verify_code\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
 	earlier("model/auth_code_domain_limit.go: the codes sent to a mail domain in a window, by half the domain's SHA-256",
 		`\{acdom_[0-9a-f]{32}\}w[0-9]+_[0-9]+`)
+	earlier("ip_ratelimit.go: the calls of an address, by its keyed hash, to the routes of one limit in a window",
+		`\{ratelimit_[a-z_]+_`+caseRedisHash+`\}[a-z_]+_[0-9]+`)
+	earlier("model/network_client_location_model.go: the list of every provider location, which each search begins with", `\{cl\}i`)
+	earlier("oauth/code_replay.go and oauth/refresh_replay.go: the sealed answer of a code's or a refresh token's exchange, for a resend, "+
+		"by a digest", `oauth_(code|refresh)_replay:\{`+caseRedisHash+`\}`)
 	return families
 }
