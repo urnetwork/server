@@ -719,7 +719,8 @@ local pickable = {}
 for _, candidate in ipairs(candidates) do
   if not acme and matches(candidate) then
     matched = true
-    if estimate(candidate) < candidate.max then
+    -- the listener's own report alone, as PickSocketListeners holds: tickets are not streams
+    if candidate.inflight < candidate.max then
       roomy[#roomy + 1] = candidate
       if not shunned(candidate) then
         pickable[#pickable + 1] = candidate
