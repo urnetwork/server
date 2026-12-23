@@ -3114,31 +3114,24 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 
 // Runs the loops that allot evs its writes, as taskworker does in production.
 // Without them the fold that makes room in a repo is never paid for, and the
-// repo takes 255 pushes and then none: half of what 500 helpers make.
+// repo takes 255 pushes and then none: half of what 500 helpers make. One
+// drive's writes pay for less than 500 helpers' folds, so the store has the
+// drives of a small cluster.
 func (self *dueHostWorld) fundWrites(ctx context.Context, t testing.TB) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(ctx)
-	var loops sync.WaitGroup
-	t.Cleanup(func() {
-		cancel()
-		loops.Wait()
-	})
-	host := self.world.T3().Host()
-	for _, clusterId := range host.Blobs.MetadataClusterIds() {
-		loop, err := evsservice.NewBudgetLoop(host, clusterId, dueDrive{}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		loops.Go(func() { loop.Run(ctx) })
-	}
+	const driveCount = 16
+	allotment := evsservice.DefaultBudgetLoopSettings()
+	allotment.Budget.DriveByteCount *= driveCount
+	(&dueStack{world: self.world}).fundWritesOf(ctx, t, allotment)
 }
 
-// DUE-18. Dana gives an agent on build1, her 32-core enclave, 200 test shards,
-// a build and 500 helpers. The host's own load, memory and storage decide what
-// starts, each wait says what it is for, and the fixed counts only cap it.
+// DUE-18, steps 1 to 4. Dana gives an agent on build1, her 32-core enclave, 200
+// test shards and a build. The host's own load, memory and storage decide what
+// starts, each wait says what it is for, and the fixed counts only cap it. Its
+// 500 helpers are in TestE2eUserDue18Helpers.
 func TestE2eUserDue18(t *testing.T) {
 	const gib = int64(1) << 30
-	const cores, shardCount, targetCount, helperCount = 32, 200, 64, 500
+	const cores, shardCount, targetCount = 32, 200, 64
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
 	shell := newDueHostShell(t, "link", "tests", "build", "suite", "tools")
@@ -3161,7 +3154,7 @@ func TestE2eUserDue18(t *testing.T) {
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
+		// build1 reads its paths again after hundreds of pushes, and is answered all of them again
 		world.privacy.HoldChunks()
 		worldStart := time.Now()
 		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
@@ -3212,39 +3205,17 @@ func TestE2eUserDue18(t *testing.T) {
 			all = append(all, shardCommand(i))
 		}
 		const link = "cd link && make link"
-		launches := &dueCapacityTurn{}
-		helpers := make([]string, helperCount)
-		for i := range helpers {
-			helpers[i] = fmt.Sprintf("helper-%03d", i)
-			launches.calls = append(launches.calls, &computetest.ScriptedToolCall{Id: "launch-" + helpers[i], Name: sidecar.HarnessToolAgentLaunch,
-				Arguments: fmt.Sprintf(`{"name":%q,"model":%q,"instructions":"Answer as %s."}`, helpers[i], computetest.ScriptedModelDefaultName, helpers[i])})
-		}
-		waitArgs, err := json.Marshal(map[string]any{"agents": helpers, "mode": "all", "timeout_ms": (30 * time.Minute).Milliseconds()})
-		if err != nil {
-			t.Fatal(err)
-		}
 		measured, measuredWait := dueShellTurn(t, "measure", link, shardCommand(shardCount)), dueJobWaitTurn(t, build1.model, 2)
 		tight, tightWait := dueShellTurn(t, "tight", append([]string{link}, first...)...), dueJobWaitTurn(t, build1.model, 1+len(first))
 		shards, shardsWait := dueShellTurn(t, "shard", all...).split(), dueJobWaitTurn(t, build1.model, shardCount)
 		builds, buildsWait := dueShellTurn(t, "build", "cd app && make build", "cd suite && make check", "cd tools && ./plain"), dueJobWaitTurn(t, build1.model, 3)
-		helpersWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: string(waitArgs)}
 		end := &dueCapacityTurn{text: "Every shard passed."}
-		planned := duePlanTurn(t, "Run the checkout suite", "Every shard passes", "Run every shard, the build and the helpers", 40)
-		starts := launches.split()
+		planned := duePlanTurn(t, "Run the checkout suite", "Every shard passes", "Run every shard and the build", 40)
 		turns := slices.Concat([]*dueCapacityTurn{planned, measured, measuredWait, tight, tightWait}, shards,
-			[]*dueCapacityTurn{shardsWait, builds, buildsWait}, starts, []*dueCapacityTurn{helpersWait, end})
+			[]*dueCapacityTurn{shardsWait, builds, buildsWait, end})
 		prompt := "Run the checkout suite. " + world.private("DUE-18 prompt")
 		scriptDueCapacityTurns(t, build1.model, "due18", prompt, turns)
-		var held []*computetest.ScriptedStall
-		for _, helper := range helpers {
-			stall := computetest.NewScriptedStall(0)
-			held = append(held, stall)
-			if err := build1.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Answer as " + helper + "."},
-				Text: []string{helper + " is done."}, Stall: stall}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		agentId := app.launch(ctx, t, build1, "dana-checkout", prompt, sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait)
+		agentId := app.launch(ctx, t, build1, "dana-checkout", prompt, sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait)
 		agent := build1.agent(t, agentId)
 
 		// A link never measured runs alone until its first sample. The shard is
@@ -3399,15 +3370,103 @@ func TestE2eUserDue18(t *testing.T) {
 		shell.release(t, "tools", 1)
 		buildsWait.await(ctx, t, "the wait for the build")
 		buildsWait.release()
-		starts[0].await(ctx, t, "its 500 helpers")
+		end.await(ctx, t, "its last words")
 		if state, _, _ := shell.state(); state.Peak != cores {
 			t.Fatalf("the build, the test runner and the tool ran %d threads at once, want all %d", state.Peak, cores)
 		}
-		if shown := dueCapacityRequest(t, build1.model.Calls()[slices.Index(turns, starts[0])]); !strings.Contains(shown, "threads 1 1 1 1") {
+		if shown := dueCapacityRequest(t, build1.model.Calls()[slices.Index(turns, end)]); !strings.Contains(shown, "threads 1 1 1 1") {
 			t.Fatalf("the tool that can't share tokens did not get one thread:\n%s", shown)
 		}
 
-		// Step 5: 32 helpers work at once, and the others wait for a free agent.
+		end.release()
+		if err := agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		logTime("the agent idle")
+		calls := slices.DeleteFunc(build1.model.Calls(), func(call *computetest.ScriptedCall) bool { return *call.Request.RunId != agent.Run().Id() })
+		if len(calls) != len(turns) {
+			t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
+		}
+		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every shard passed.")
+		logTime("the record read")
+		checkDue18Shells(ctx, t, laptop, build1, app)
+		if build1.model.Remaining() != 0 {
+			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
+		}
+		logTime("the shells checked")
+		app.says(t, closing, prompt, "Every shard passed.", "There is no shell here.")
+		world.finish(ctx, t)
+		logTime("the world scanned")
+		qualification.completed = true
+	})
+}
+
+// DUE-18, step 5. An agent on build1 launches 500 helpers at once. As many work
+// as build1 has cores, and the others wait for a free agent.
+func TestE2eUserDue18Helpers(t *testing.T) {
+	const gib = int64(1) << 30
+	const cores, helperCount = 32, 500
+	qualification := readDueCapacityQualification(t, "DUE-18")
+	closing := newDueCaseClose(t, "DUE-18")
+	build := defaultDueHostSettings("build1")
+	build.Physical, build.Logical = cores, cores
+	build.Memory, build.Available = 256*gib, 240*gib
+	settings := defaultDueHostWorldSettings("dana-due18")
+	settings.Closing = closing
+	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
+	settings.Timeout = 9 * time.Minute
+	settings.Hosts = append(settings.Hosts, build)
+	settings.ContextWindow = 1 << 20
+	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
+		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
+		world.privacy.HoldChunks()
+		worldStart := time.Now()
+		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
+		world.fundWrites(ctx, t)
+		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
+		desk := laptop.openDesk(ctx, t, "due18")
+		app := newDueHostView(t, "laptop", desk.app)
+		app.registerKey(t)
+		desk.skipReview(ctx, t)
+		world.links.join(t, laptop.device.Sidecar())
+		world.links.join(t, build1.device.Sidecar())
+		app.manage(t, build1)
+
+		launches := &dueCapacityTurn{}
+		helpers := make([]string, helperCount)
+		for i := range helpers {
+			helpers[i] = fmt.Sprintf("helper-%03d", i)
+			launches.calls = append(launches.calls, &computetest.ScriptedToolCall{Id: "launch-" + helpers[i], Name: sidecar.HarnessToolAgentLaunch,
+				Arguments: fmt.Sprintf(`{"name":%q,"model":%q,"instructions":"Answer as %s."}`, helpers[i], computetest.ScriptedModelDefaultName, helpers[i])})
+		}
+		waitArgs, err := json.Marshal(map[string]any{"agents": helpers, "mode": "all", "timeout_ms": (30 * time.Minute).Milliseconds()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		helpersWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: string(waitArgs)}
+		end := &dueCapacityTurn{text: "Every helper answered."}
+		planned := duePlanTurn(t, "Ask the helpers", "Every helper answers", "Launch the helpers", 40)
+		starts := launches.split()
+		turns := slices.Concat([]*dueCapacityTurn{planned}, starts, []*dueCapacityTurn{helpersWait, end})
+		prompt := "Ask 500 helpers at once. " + world.private("DUE-18 helpers prompt")
+		scriptDueCapacityTurns(t, build1.model, "due18-helpers", prompt, turns)
+		var held []*computetest.ScriptedStall
+		for _, helper := range helpers {
+			stall := computetest.NewScriptedStall(0)
+			held = append(held, stall)
+			if err := build1.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Answer as " + helper + "."},
+				Text: []string{helper + " is done."}, Stall: stall}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		agentId := app.launch(ctx, t, build1, "dana-helpers", prompt, sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait)
+		agent := build1.agent(t, agentId)
+		planned.await(ctx, t, "its plan")
+		// The laptop loses its link to build1, whose agent works on regardless.
+		qualification.dropLinks(t, world, build1, func() { app.manage(t, build1) })
+		planned.release()
+
+		// 32 helpers work at once, and the others wait for a free agent.
 		reached := make(chan int, helperCount)
 		for i, stall := range held {
 			go func() {
@@ -3463,14 +3522,12 @@ func TestE2eUserDue18(t *testing.T) {
 		if len(calls) != len(turns) {
 			t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
 		}
-		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every shard passed.")
+		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every helper answered.")
 		logTime("the record read")
-		checkDue18Shells(ctx, t, laptop, build1, app)
 		if build1.model.Remaining() != 0 {
 			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
 		}
-		logTime("the shells checked")
-		app.says(t, closing, prompt, "Every shard passed.", "There is no shell here.")
+		app.says(t, closing, prompt, "Every helper answered.")
 		world.finish(ctx, t)
 		logTime("the world scanned")
 		qualification.completed = true
