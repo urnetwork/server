@@ -422,6 +422,13 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 				invite.role = NetworkMemberRole(role)
 			}
 		})
+		if invite == nil {
+			// spent already, and by this person: the first answer was lost
+			answer = acceptedNetworkInviteInTx(ctx, tx, byJwt.UserId, inviteId)
+			if answer != nil {
+				return
+			}
+		}
 		if invite == nil || subtle.ConstantTimeCompare(invite.tokenSha256, secretSha256[:]) != 1 {
 			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteInvalidMessage}}
 			return
@@ -463,12 +470,14 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 				// the invite stays unspent. Its Team is named, so ur login's page
 				// signs the member's next device in to it (§7.5's invite block)
 				networkId := invite.networkId
+				setMemberInviteInTx(ctx, tx, networkId, byJwt.UserId, inviteId)
 				answer = &AcceptNetworkMemberInviteResult{NetworkId: &networkId, Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
 				return
 			}
 		}
 		server.Raise(err)
 		setInvitedRoleInTx(ctx, tx, invite.networkId, member.MemberId, invite.role)
+		setMemberInviteInTx(ctx, tx, invite.networkId, byJwt.UserId, inviteId)
 		if !seated {
 			addTeamSeatWaitInTx(ctx, tx, invite.networkId, member.MemberId, true, networkInviterInTx(ctx, tx, inviteId), now)
 		}
@@ -505,6 +514,76 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 		return nil, answerErr
 	}
 	return answer, nil
+}
+
+// Keeps the invite the person's membership of networkId was accepted by, or, for one who is in already, was shown last:
+// the invite their next device joins by (SidecarInviteJoinAdmitted).
+func setMemberInviteInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, inviteId server.Id) {
+	if !server.SidecarInviteJoinLinked() {
+		return
+	}
+	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET invite_id = $3 WHERE network_id = $1 AND user_id = $2`,
+		networkId, userId, inviteId))
+}
+
+// The accept's answer again, to the one person who spent the invite and is a member by it still: a page whose first
+// answer was lost goes on, and nothing changes. Nil for anyone else, and once the membership is gone.
+func acceptedNetworkInviteInTx(ctx context.Context, tx server.PgTx, userId server.Id, inviteId server.Id) *AcceptNetworkMemberInviteResult {
+	if !server.SidecarInviteJoinLinked() {
+		return nil
+	}
+	var answer *AcceptNetworkMemberInviteResult
+	invitedRole := "role"
+	if server.SidecarTeamSeatLinked() {
+		invitedRole = "COALESCE(invited_role, role)"
+	}
+	result, err := tx.Query(ctx, `
+		SELECT network_id, member_id, `+invitedRole+`, pending
+		FROM network_member
+		WHERE user_id = $1 AND invite_id = $2
+	`, userId, inviteId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var networkId, memberId server.Id
+			var role string
+			var pending bool
+			server.Raise(result.Scan(&networkId, &memberId, &role, &pending))
+			answer = &AcceptNetworkMemberInviteResult{NetworkId: &networkId, MemberId: &memberId, InvitedRole: NetworkMemberRole(role)}
+			if pending {
+				answer.WaitingForSeat, answer.ApproverRoles = true, TeamSeatApproverRoles()
+			}
+		}
+	})
+	return answer
+}
+
+// Whether clientId's device may join networkId by inviteId: a lasting, untagged client of memberId's own membership, and
+// the invite that member accepted or was shown last. Api holds no join secret to check the join's MAC by (§7.5); this
+// keeps one person's invite, and the role it names, from another's device.
+func SidecarInviteJoinAdmitted(ctx context.Context, networkId server.Id, clientId server.Id, memberId server.Id, inviteId server.Id) bool {
+	if !server.SidecarInviteJoinLinked() {
+		return false
+	}
+	admitted := false
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM network_member
+				INNER JOIN network_client_owner ON
+					network_client_owner.client_id = $2 AND
+					network_client_owner.member_id = network_member.member_id
+				WHERE
+					network_member.network_id = $1 AND
+					network_member.member_id = $3 AND
+					network_member.invite_id = $4 AND
+					NOT network_member.pending AND
+					NOT network_client_owner.ephemeral AND
+					NOT network_client_owner.tagged
+			)
+		`, networkId, clientId, memberId, inviteId).Scan(&admitted))
+	})
+	return admitted
 }
 
 // The user who made the invite, nil for one made before the server kept it.

@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -320,7 +321,11 @@ func TestE2eUserImp3(t *testing.T) {
 				t.Errorf("an import is trusted: %+v", listed)
 			}
 		}
-		world.requirePrivate(t, map[string]string{"the import's source": installed.Fields.Source, "its commit": installed.Fields.Commit, "Dana's message": question, "her line": "tansy"})
+		// the page's front keeps its visitors' daily key in the one Redis key its design gives it (tls-2)
+		if err := world.T3().Net().Capture().ExpectCredential("tls_visitor_fleet_daily", sidecartest.PrivacyClassRedis, "redis {vhk}tls:"); err != nil {
+			t.Fatal(err)
+		}
+		world.requirePrivate(t, map[string]string{"the import's source": installed.Fields.Source, "its commit": installed.Fields.Commit, "Dana's message": question, "her line": "greeter, tansy."})
 		qualification.hold()
 	})
 }

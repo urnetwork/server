@@ -117,10 +117,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if err != nil {
 			t.Fatal(err)
 		}
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, laptop.Follower(), laptop.MemberId)
 		awaitWorldRepoKeys(t, ctx, world, network, repoId, vaultId)
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("verify the repo and run vault on the phone: %v", err)
@@ -418,8 +415,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			deviceNames: map[sidecar.Id]string{laptopCore.Identity().SidecarId: "laptop", phoneCore.Identity().SidecarId: "phone"},
 			files: []*caseRepoFile{{repo: phoneEvs.Repo(repoId), path: userBotFilePath,
 				versions: append(versions, &caseFileWrite{deviceName: "laptop", byteCount: len(finalText)})}},
-			// the phone, the repo and the vault, then each agent's own inbox
-			statements: []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by laptop",
+			// the phone and the repo, then each agent's own inbox
+			statements: []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop",
 				"repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by laptop"},
 		})
 		closing.finish(ctx, t)
@@ -721,6 +718,9 @@ func checkUserBotFileEvents(ctx context.Context, t testing.TB, events <-chan str
 	}
 }
 
+// How long a device that was just admitted waits for the keys of the logs it writes.
+const userBotFileKeyTimeout = time.Minute
+
 // Prepares each real device's owned stream and keeps its independent reader.
 func prepareUserBotFileRecord(ctx context.Context, t testing.TB, core *sidecar.Sidecar) *sidecar.SidecarRecord {
 	t.Helper()
@@ -728,8 +728,18 @@ func prepareUserBotFileRecord(ctx context.Context, t testing.TB, core *sidecar.S
 	if err := record.BindMemberReplica(core.ConfigFollower().Client(), core.EvsClient()); err != nil {
 		t.Fatalf("bind the device's signed Record replica: %v", err)
 	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatalf("prepare the device's Record writer: %v", err)
+	// A device admitted a moment ago gets its vault's key a moment later, and its own loop tries again until then.
+	wait, cancel := context.WithTimeout(ctx, userBotFileKeyTimeout)
+	defer cancel()
+	var refused error
+	if err := s5Wait(wait, func() error {
+		refused = record.PrepareDirectWrites(wait)
+		if errors.Is(refused, sidecar.ErrGkmUnavailable) {
+			return refused
+		}
+		return nil
+	}); err != nil || refused != nil {
+		t.Fatalf("prepare the device's Record writer: %v", errors.Join(err, refused))
 	}
 	return record
 }

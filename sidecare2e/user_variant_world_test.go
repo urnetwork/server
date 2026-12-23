@@ -90,6 +90,13 @@ type userVariantSettings struct {
 	// The folder a `ur` device's own lies in, by the device's name, for a case that fills one device's disk. A device
 	// it does not name has the temp folder.
 	NativeParents map[string]string
+	// The first port of a `ur` device's local services, by the device's name, for a case that reaches one device's while
+	// another's are up: the devices share the container's one loopback, and with it ur's own ports.
+	FirstPorts map[string]int
+	// The `ur` devices whose daemon may not ask the kernel for its clock's state, as a service under systemd's
+	// ProtectClock may not. The container's kernel runs no time daemon and calls its clock unsynchronized, for which a
+	// store a device holds deletes nothing. A daemon that may not ask watches the clock for steps alone.
+	ClockGuarded []string
 }
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
@@ -577,6 +584,7 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
+	native.profile.firstPort, native.profile.clockGuarded = self.Settings.FirstPorts[name], slices.Contains(self.Settings.ClockGuarded, name)
 	if caseCloseRunning.Load() != nil {
 		// what the device's daemon logs is looked through with the rest of the case, and may hold no word of Dana's either
 		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
@@ -1049,10 +1057,22 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		if err := os.WriteFile(path, policy, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pushing := native.Terminal(ctx, t, "acl", "push", path)
-		pushing.Await("[y/N] ")
-		pushing.Answer("yes")
-		words := pushing.Finish()
+		words := ""
+		for {
+			pushing := native.Terminal(ctx, t, "acl", "push", path)
+			pushing.Await("[y/N] ")
+			pushing.Answer("yes")
+			said, err := pushing.End()
+			if err != nil && strings.Contains(said, "Run the ACL preview again") && ctx.Err() == nil {
+				// a statement of another of her devices came between the preview and her yes, and she does as it says
+				continue
+			}
+			if err != nil {
+				t.Fatalf("ur acl push on the %s: %v %q\n%s", native.Name, err, said, native.recentLogs())
+			}
+			words = said
+			break
+		}
 		saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
 		if saved == nil {
 			t.Fatalf("ur acl push on the %s saved no policy: %q", native.Name, words)

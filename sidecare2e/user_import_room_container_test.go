@@ -168,6 +168,8 @@ type userImportRoomSystem struct {
 	*userParContainer
 	// The guest's own directory, outside the container's root, where a root session runs.
 	guest string
+	// What root's sessions find in their environment beside the guest's own (giveRoot).
+	rootEnv []string
 	// The commands of root sessions, under the container's lock.
 	outside []string
 	// See userImportRoomWorldSettings.Workers.
@@ -227,6 +229,11 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 			self.outside = append(self.outside, strings.Join(command.Argv, " "))
+			if self.rootEnv != nil {
+				own := *command
+				own.Env = slices.Concat(command.Env, self.rootEnv)
+				command = &own
+			}
 		}()
 		return self.start(command, command.Argv[0], command.Argv, self.guest)
 	}
@@ -276,6 +283,13 @@ func (self *userImportRoomSystem) start(command *sidecar.EnclaveContainerCommand
 	run := &userParRun{command: strings.Join(argv, " "), process: cmd.Process.Pid, done: make(chan struct{})}
 	self.userParContainer.runs = append(self.userParContainer.runs, run)
 	return &userParProcess{cmd: cmd, run: run}, nil
+}
+
+// Has root's sessions run in an environment of their own beside the guest's, where the image's `ur` finds root's route.
+func (self *userImportRoomSystem) giveRoot(env []string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.rootEnv = env
 }
 
 // The commands root sessions ran in the guest itself.

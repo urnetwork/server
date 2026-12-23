@@ -209,7 +209,9 @@ type caseClose struct {
 	// the push services the case's devices are woken through
 	wakeVendors []*sidecartest.FakeWakeVendor
 	// what each native daemon logged, once it has ended, and how many were started
-	daemonLogs  []*sidecartest.PrivacyItem
+	daemonLogs []*sidecartest.PrivacyItem
+	// what the case's clients held of their logs, by position (hearLog)
+	heardLogs   map[*sidecar.ConfigClient]map[uint64]*sidecar.BridgeConfigEntry
 	daemonCount int
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
@@ -997,20 +999,58 @@ func caseCarriedLines(ctx context.Context, networks []*sidecart3.T3Network) (lin
 	return lines, returnErr
 }
 
+// Keeps what client holds of its network's log. A client lets go of the entries before its previous base as a new one
+// lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between.
+func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
+	if err := client.CatchUp(ctx); err != nil {
+		return err
+	}
+	read := client.BridgeEntries(1, client.Pin().GetVersion())
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.heardLogs == nil {
+		self.heardLogs = map[*sidecar.ConfigClient]map[uint64]*sidecar.BridgeConfigEntry{}
+	}
+	heard := self.heardLogs[client]
+	if heard == nil {
+		heard = map[uint64]*sidecar.BridgeConfigEntry{}
+		self.heardLogs[client] = heard
+	}
+	for _, entry := range read {
+		heard[entry.N] = entry
+	}
+	return nil
+}
+
+// The entries of client's log from the first through tip, as far as none is missing.
+func (self *caseClose) heardEntries(client *sidecar.ConfigClient, tip uint64) []*sidecar.BridgeConfigEntry {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	entries := []*sidecar.BridgeConfigEntry{}
+	for n := uint64(1); n <= tip; n += 1 {
+		entry := self.heardLogs[client][n]
+		if entry == nil {
+			break
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
 // repo's kind where it is not a general one, and its signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
 // client holds, and the signature under the key of a sidecar the verified state admits.
 func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient, signerNames map[sidecar.Id]string) *sidecartest.CaseRecord {
 	record := self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
-		if err := client.CatchUp(ctx); err != nil {
+		if err := self.hearLog(ctx, client); err != nil {
 			return nil, err
 		}
 		state := client.State()
 		tip := client.Pin().GetVersion()
 		entries := []*sidecartest.CaseRecordEntry{}
-		read := client.BridgeEntries(1, tip)
-		if len(read) == 0 || read[0].N != 1 || uint64(len(read)) != tip {
-			return nil, fmt.Errorf("the client keeps %d entries of a log of %d", len(read), tip)
+		read := self.heardEntries(client, tip)
+		if uint64(len(read)) != tip {
+			return nil, fmt.Errorf("the client kept the first %d entries of a log of %d", len(read), tip)
 		}
 		// each member's recovery key as the entries so far bind it: the log's own statement, itself an entry verified here
 		recoveryKeySha256s := map[sidecar.Id][]byte{}

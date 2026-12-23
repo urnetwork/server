@@ -87,6 +87,15 @@ func TestE2eUserMail2Category(t *testing.T) {
 		defer cancel()
 		cut := &userMailCut{run: qualification, world: world, points: 4, blocks: []string{WorldBlockEvs, WorldBlockMxedge, WorldBlockSockets}}
 		home := openUserMailHome(ctx, t, world, space, "sam-shop-category", &userMailHomeSettings{Receives: true})
+		// the laptop indexes what it takes in, as its daemon does (sidecar/cli's daemon_clients.go)
+		laptopEvs, err := home.laptop.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := home.laptop.Sidecar().BindSearchWrites(laptopEvs); err != nil {
+			t.Fatal(err)
+		}
+		home.searches = true
 		runUserMail2Category(ctx, t, closing, cut, home, executable, git)
 		qualification.Complete()
 	})

@@ -277,7 +277,16 @@ func (self *userRedactPhone) leave(ctx context.Context, t testing.TB) {
 func (self *userRedactPhone) back(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.app = openUserSdkApp(t, self.userSdkPhone)
+	s12SdkResult(ctx, t, "unlock the phone's app again", func(callback sdk.SidecarResultCallback) { self.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.app, sidecar.SidecarStateOnline, "")
+	awaitPassiveVaultT3(t, ctx, "EVS and the network's policy on the phone's reopened app", func(context.Context) (bool, error) {
+		evs, follower := self.app.Core().EvsClient(), self.app.Core().ConfigFollower()
+		if evs == nil || !evs.Format2Admitted() || follower == nil {
+			return false, nil
+		}
+		engine, _ := follower.StandingPolicy()
+		return engine != nil && engine.State() != nil, nil
+	})
 	self.record = userBot5ApprovalReplica(ctx, t, self.app, self.desk.laptop.device, self.desk.vaultId)
 }
 

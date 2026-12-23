@@ -56,6 +56,9 @@ type bwHomeSettings struct {
 	AdjustMail func(name string, settings *sidecar.MailSettings)
 	// Changes to a device's other settings, by its name, as the prover hardware a computer sends mail with.
 	AdjustCore func(name string, settings *sidecar.SidecarSettings)
+	// What a device's app tells its core each time it opens, by the device's name, as an app reports its network and its
+	// screen; nil for an app that tells nothing.
+	Opened func(name string, app *sdk.Sidecar)
 	// The address Dana makes, less its domain.
 	LocalPart string
 	// How long the case has from its world's start to its close.
@@ -230,6 +233,9 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		t.Fatalf("open the %s's app: %v", self.Name, err)
 	}
 	hearCaseApp(t, app)
+	if self.home.settings.Opened != nil {
+		self.home.settings.Opened(self.Name, app)
+	}
 	return app
 }
 

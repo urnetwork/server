@@ -327,6 +327,9 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		cut.point(t)
 
 		pairUserMailIslands(ctx, t, phone, nas)
+		userRecoveryWait(ctx, t, "the phone's reading of the mail on the NAS", func() (bool, error) {
+			return userMailInbox(t, func() (string, error) { return inbox.List(`{"folder":"inbox"}`) }).Ok, nil
+		})
 		withholds("paired", notConsented)
 		// Sam is asked for a category, thinks again and cancels: no address is made for it, now or later.
 		canceled := userMailBook(t, func() (string, error) {

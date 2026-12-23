@@ -75,6 +75,7 @@ func runUserRec2(t *testing.T, run *userVariantRun) {
 		t.Fatal(err)
 	}
 	settings := DefaultUserRecDeskSettings()
+	settings.Close = defaultPebbleCaseCloseSettings
 	settings.Configure = func(variant *userVariantSettings) {
 		variant.Blocks = append(variant.Blocks, WorldBlockTlsedge, WorldBlockMxedge)
 		variant.PhoneComponents = append(variant.PhoneComponents, sdk.SidecarComponentMail)
@@ -183,10 +184,17 @@ func (self *userRec2) act(ctx context.Context, t testing.TB) {
 	self.checkPublished(ctx, t, self.publish(ctx, t, session, asked, nil))
 	self.checkSpent(ctx, t, session, held.ApprovalId, "device")
 
-	// the same run may write to a friend, as her rule for mail says
-	friend := &userRec2Draft{From: self.address, To: "friend-" + self.canary("friend")[:24] + "@sender.example", Subject: "The programme is out", Text: "Have a look. " + self.canary("friend mail")}
-	if sent, refusal := self.mail(t, session, friend); refusal != "" || sent.Status != "sent" {
-		t.Errorf("a clean run's mail did not go out on Dana's own rule: %+v %s", sent, refusal)
+	// the first mail to a friend waits for her too, whatever her rules let a device send. Her yes stands for the friend,
+	// so the next one of a clean run goes at once
+	friend := &userRec2Draft{From: self.address, To: "friend-" + self.canary("friend") + "@sender.example", Subject: "The programme is out", Text: "Have a look. " + self.canary("friend mail")}
+	friendId := self.asks(t, session, friend)
+	self.dana.approve(ctx, t, "phone", self.Phone.app, friend.card())
+	self.awaitStatus(ctx, t, session, friendId, "approved")
+	self.sends(ctx, t, session, friend)
+	self.checkSpent(ctx, t, session, friendId, "device")
+	next := &userRec2Draft{From: self.address, To: friend.To, Subject: "The programme's second page", Text: "This one too."}
+	if sent, refusal := self.mail(t, session, next); refusal != "" || sent.Status != "sent" {
+		t.Errorf("a clean run's next mail to a friend Dana approved is %+v %s", sent, refusal)
 	}
 	session.finish(t)
 	session.close(t)
@@ -195,7 +203,7 @@ func (self *userRec2) act(ctx context.Context, t testing.TB) {
 	wake := self.sleepPhone(ctx, t)
 	reader, outside := self.readOutside(ctx, t)
 	before := len(wake.vendor.Submissions())
-	draft := &userRec2Draft{From: self.address, To: "stage-" + self.canary("stranger")[:24] + "@sender.example", Subject: "Confirm the rehearsal time", Text: "Can you confirm seven? " + self.canary("first draft")}
+	draft := &userRec2Draft{From: self.address, To: "stage-" + self.canary("stranger") + "@sender.example", Subject: "Confirm the rehearsal time", Text: "Can you confirm seven? " + self.canary("first draft")}
 	approvedId := self.asks(t, reader, draft)
 	if again := self.asks(t, reader, draft); again != approvedId {
 		t.Errorf("asking again for the same message filed %s beside %s", again, approvedId)
@@ -226,6 +234,11 @@ func (self *userRec2) act(ctx context.Context, t testing.TB) {
 	}
 	self.dana.decline(ctx, t, "phone", self.Phone.app, changed.card())
 	self.awaitStatus(ctx, t, reader, changedId, "denied")
+	// what stands for a friend in a clean run stands for nobody in this one
+	third := &userRec2Draft{From: self.address, To: friend.To, Subject: "The programme's third page", Text: "And the last one."}
+	thirdId := self.asks(t, reader, third)
+	self.dana.decline(ctx, t, "phone", self.Phone.app, third.card())
+	self.awaitStatus(ctx, t, reader, thirdId, "denied")
 	if sent, refusal := self.mail(t, reader, &changed); !strings.Contains(refusal, userRec2Refused) {
 		t.Errorf("the declined message answered %+v and %q", sent, refusal)
 	}
@@ -248,7 +261,7 @@ func (self *userRec2) act(ctx context.Context, t testing.TB) {
 	self.checkSpent(ctx, t, reader, approvedId, "device")
 
 	// Also: two of her devices answer one request at once, one yes and one no.
-	raced := &userRec2Draft{From: self.address, To: "usher-" + self.canary("usher")[:24] + "@sender.example", Subject: "Two more seats", Text: "Can you keep two seats? " + self.canary("raced draft")}
+	raced := &userRec2Draft{From: self.address, To: "usher-" + self.canary("usher") + "@sender.example", Subject: "Two more seats", Text: "Can you keep two seats? " + self.canary("raced draft")}
 	racedId := self.asks(t, reader, raced)
 	racedSent := self.race(ctx, t, reader, raced, racedId)
 
@@ -261,13 +274,13 @@ func (self *userRec2) act(ctx context.Context, t testing.TB) {
 	reader.show(t, self.closing, outside)
 	reader.close(t)
 
-	drafts := map[*userRec2Draft]bool{friend: true, draft: true, &changed: false, raced: racedSent}
+	drafts := map[*userRec2Draft]bool{friend: true, next: true, draft: true, &changed: false, third: false, raced: racedSent}
 	self.closeMail(t, drafts)
-	self.closeApprovals(t, map[string]bool{held.ApprovalId: true, approvedId: true, changedId: false, lapsed.ApprovalId: false, racedId: racedSent})
-	self.closing.Screens().Says("phone", "approval", draft.To, draft.Subject, draft.Text, changed.Text, raced.Text)
+	self.closeApprovals(t, map[string]bool{held.ApprovalId: true, friendId: true, approvedId: true, changedId: false, thirdId: false, lapsed.ApprovalId: false, racedId: racedSent})
+	self.closing.Screens().Says("phone", "approval", friend.To, friend.Text, draft.To, draft.Subject, draft.Text, changed.Text, raced.Text)
 	self.draws[sidecar.QuotaMeterTls] = int64(len(self.pageText))
 	self.expect(t, len(draft.Text)+len(changed.Text)+len(friend.Text)+len(raced.Text)+len(outside),
-		"repo_create(vault) by phone", "key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
+		"key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
 		"grant_activate by "+self.laptop.Name, "sidecar_admit by "+self.admits())
 }
 
@@ -300,21 +313,40 @@ func (self *userRec2) actAlone(ctx context.Context, t testing.TB) {
 	if len(spent) != 1 || spent[0].UsedCount != 1 || !slices.Equal(spent[0].Channels, []string{"harness"}) {
 		t.Fatalf("the page was published on %+v, not on one yes at the harness's prompt", spent)
 	}
+	// a yes the restarted daemon cannot seal into the record yet counts for nothing, and the agent asks again for the same
 	alias := struct {
 		Status  string `json:"status"`
 		Address string `json:"address"`
 	}{}
-	if refusal := self.tool(t, session, "mail_alias_create", map[string]any{"alias": "dana"}, &alias); refusal != "" || !strings.HasPrefix(alias.Address, "dana@") {
-		t.Fatalf("Dana's address: %+v %s", alias, refusal)
+	asking, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s5Wait(asking, func() error {
+		refusal := self.tool(t, session, "mail_alias_create", map[string]any{"alias": "dana"}, &alias)
+		if refusal != "" || !strings.HasPrefix(alias.Address, "dana@") {
+			return fmt.Errorf("the agent's call answers %+v %s", alias, refusal)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Dana's address: %v\n%s", err, self.laptop.recentLogs())
 	}
 	self.address = alias.Address
+	approvals := map[string]bool{}
+	for _, status := range self.statuses(t, session, map[string]any{"state": "spent"}) {
+		if status.UsedCount != 1 || !slices.Equal(status.Channels, []string{"harness"}) {
+			t.Errorf("the agent acted on %+v, not on one yes at the harness's prompt", status)
+		}
+		approvals[status.ApprovalId] = true
+	}
+	if len(approvals) != 2 || !approvals[spent[0].ApprovalId] {
+		t.Errorf("the page and the address were made on %v", approvals)
+	}
 	session.finish(t)
 	session.close(t)
 
 	// 2. A run that has read a page from outside asks to write to somebody new: the prompt's yes is not enough, and the
 	// laptop, which made the request, cannot say yes to it without a presence key.
 	reader, outside := self.readOutside(ctx, t)
-	draft := &userRec2Draft{From: self.address, To: "stage-" + self.canary("stranger")[:24] + "@sender.example", Subject: "Confirm the rehearsal time", Text: "Can you confirm seven? " + self.canary("first draft")}
+	draft := &userRec2Draft{From: self.address, To: "stage-" + self.canary("stranger") + "@sender.example", Subject: "Confirm the rehearsal time", Text: "Can you confirm seven? " + self.canary("first draft")}
 	waitingId := self.asks(t, reader, draft)
 	lapsed := &userRec2Published{}
 	if refusal := self.tool(t, reader, "tls_publish", self.publishArgs(t, userRec2LapsedHost, 20*time.Second), lapsed); refusal != "" || lapsed.Status != userRec2Pending {
@@ -354,7 +386,8 @@ func (self *userRec2) actAlone(ctx context.Context, t testing.TB) {
 	reader.show(t, self.closing, outside)
 	reader.close(t)
 
-	self.closeApprovals(t, map[string]bool{spent[0].ApprovalId: true, waitingId: false, lapsed.ApprovalId: false})
+	approvals[waitingId], approvals[lapsed.ApprovalId] = false, false
+	self.closeApprovals(t, approvals)
 	self.closing.Screens().Says(self.laptop.Name, "approval", draft.To, draft.Subject, draft.Text)
 	self.draws[sidecar.QuotaMeterTls] = int64(len(self.pageText))
 	self.expect(t, 0)
@@ -678,6 +711,9 @@ func (self *userRec2) sleepPhone(ctx context.Context, t testing.TB) *userLifeWak
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// the system lets an app it puts away end its streams, the one to the NAS too, before it closes it
+	self.Phone.app.SetForeground(false)
+	awaitUserSdkState(ctx, t, self.Phone.app, sidecar.SidecarStateOffline, "")
 	wake.sleep(ctx, t)
 	return wake
 }
@@ -693,7 +729,11 @@ func (self *userRec2) checkPush(ctx context.Context, t testing.TB, wake *userLif
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("Dana's phone was not woken: %v\n%s\n%s", err, self.recentCalls(self.laptop.Name), self.laptop.recentLogs())
+		asked := ""
+		if self.Nas != nil {
+			asked = fmt.Sprintf("the NAS asked api to wake a device %d times\n%s\n", len(self.Ingress.Calls(self.Nas.Name, "api", "/sidecar/hint")), self.recentCalls(self.Nas.Name))
+		}
+		t.Fatalf("Dana's phone was not woken: %v\n%s%s\n%s", err, asked, self.recentCalls(self.laptop.Name), self.laptop.recentLogs())
 	}
 	for _, push := range wake.vendor.Submissions() {
 		if push.Token != wake.token || !userRec2PushBody.Match(push.Body) {
@@ -858,7 +898,8 @@ func (self *userRec2) closeApprovals(t testing.TB, used map[string]bool) {
 	effects.Read(kind, func(ctx context.Context) ([]string, error) {
 		ids := []string{}
 		for _, line := range self.export(ctx, t, self.laptop) {
-			if line.Kind == sidecar.RecordKindApprovalUse.String() && line.text("approval_id") != "" {
+			// the phone's own use of one, as it registers its key, is no act of the agent's
+			if line.Kind == sidecar.RecordKindApprovalUse.String() && line.text("approval_id") != "" && plain(line.Writer) == plain(self.laptop.Binding.SidecarId.String()) {
 				ids = append(ids, plain(line.text("approval_id")))
 			}
 		}

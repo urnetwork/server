@@ -449,7 +449,7 @@ func TestE2eUserSite3Community(t *testing.T) {
 			alone = self.storage(ctx, t, "first")
 			return alone.Join != nil && len(alone.Join.Numbers) != 0
 		}); err != nil {
-			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s", err, alone, page.diagnosis())
+			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s\n%s", err, alone, page.diagnosis(), world.Nas.recentLogs())
 		}
 		if alone.Mode != string(sidecar.StorageModeIsland) || !alone.Local || len(alone.Join.Numbers) != 1 || alone.Join.Numbers[0].Confirmed {
 			t.Fatalf("ur.io's storage screen reads %+v with the stores %+v", alone, alone.Join.Numbers)

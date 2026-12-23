@@ -458,8 +458,10 @@ func TestE2eUserBw16(t *testing.T) {
 		if !helper.agent.Run().Tainted() {
 			t.Error("reading an outsider's message did not taint the agent's run")
 		}
-		// a run ends after ten turns that got it nowhere, and every one of these is refused, so she asks in two goes
+		// a run ends after ten turns that got it nowhere, and every one of these is refused, so she asks in two goes,
+		// each with its plan, without which no write is even tried
 		helper.ask(ctx, t, "Could you block them for me yourself?", "I can neither read nor change what you decided about a sender.", []userBotFileStep{
+			userBot1PlanStep("bw16-block-plan", "Block the senders for Dana"),
 			{id: "bw16-records", name: sidecar.HarnessToolEvsList, args: repo(mailbox, "bw"), result: bw16NeverRecords, failed: true},
 			{id: "bw16-record", name: sidecar.HarnessToolEvsRead, args: repo(mailbox, recordPath), result: bw16NeverRecords, failed: true},
 			{id: "bw16-versions", name: sidecar.HarnessToolEvsHistory, args: repo(mailbox, recordPath), result: bw16NeverRecords, failed: true},
@@ -468,6 +470,7 @@ func TestE2eUserBw16(t *testing.T) {
 			{id: "bw16-unblock", name: sidecar.HarnessToolEvsDelete, args: remove, result: bw16NeverRecords, failed: true},
 		})
 		helper.ask(ctx, t, "And the list of blocked senders that my receivers use?", "That is out of my reach too. Your mail has one message about unsubscribing.", []userBotFileStep{
+			userBot1PlanStep("bw16-set-plan", "Change the list her receivers use"),
 			{id: "bw16-set", name: sidecar.HarnessToolEvsRead, args: repo(secretId, bw16BlockFile), result: bw16NeverSecret, failed: true},
 			{id: "bw16-publish", name: sidecar.HarnessToolEvsWrite, args: write(secretId, bw16BlockFile), result: bw16NeverSecret, failed: true},
 			{id: "bw16-key", name: sidecar.HarnessToolEvsList, args: repo(mailbox, "vault"), result: bw16NeverKey, failed: true},

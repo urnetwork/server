@@ -24,6 +24,9 @@ import (
 )
 
 const (
+	// The agents: a Community network connects 20 devices at once (DESIGN 20.8's sidecar_clients, owner decision 786),
+	// and Dana's NAS, laptop and phone are three of them. TestE2eUserStore5's hosted run has twenty.
+	userStore5NasAgentCount = 20 - 3
 	// the machines the agents run on: the first loses its network, the second its power
 	userStore5MachineCount = 3
 	userStore5OfflineTime  = time.Minute
@@ -74,7 +77,7 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	})
 }
 
-// Dana's repo on her NAS and the twenty agents that work in it.
+// Dana's repo on her NAS and the agents that work in it.
 type userStore5Swarm struct {
 	*userStore1Journey
 	closing *caseClose
@@ -169,11 +172,11 @@ func (self *userStore5Notices) await(ctx context.Context, t testing.TB, refId si
 	}
 }
 
-// Twenty more devices of Dana's, the repo her phone makes for all of them, and a clone with a branch of its own on each.
+// The agents, each a device of Dana's more, the repo her phone makes for all of them, and a clone with a branch of its own on each.
 func (self *userStore5Swarm) open(ctx context.Context, t testing.TB, name string) {
 	t.Helper()
 	world, started := self.world, time.Now()
-	for index := range userStore5WorkerCount {
+	for index := range userStore5NasAgentCount {
 		native := world.AddNative(ctx, t, fmt.Sprintf("agent-%02d", index+1))
 		self.agents = append(self.agents, &userStore5Agent{index: index, native: native, id: native.Binding.SidecarId})
 	}
