@@ -57,31 +57,35 @@ func readBw6Pushes(ctx context.Context, t testing.TB, device *bwApp, repoId side
 	return pushes
 }
 
-// The files a push names, as evs sees them: each a path of 16-byte tokens and nothing else. depth is a file's.
-func bw6TokenPaths(t testing.TB, what string, pushes []*protocol.EvsPush, depth int) map[string]int {
+// How many files pushes wrote, as evs sees them: each a path of 16-byte tokens and nothing else. depth is a file's. A
+// push whose changes do not fit in its statement tells their count there, and the token paths that cover them.
+func bw6FileCount(t testing.TB, what string, pushes []*protocol.EvsPush, depth int) int {
 	t.Helper()
-	paths := map[string]int{}
-	for _, push := range pushes {
-		if push.GetChangeCount() != 0 {
-			t.Errorf("a push of %s holds its %d changes elsewhere", what, push.GetChangeCount())
-		}
-		if len(push.GetChanges()) == 0 {
-			// one that names the paths anew, for example, changes no file
-			t.Logf("a push of %s has no change, flags %d", what, push.GetFlags())
-		}
-		for _, change := range push.GetChanges() {
-			tokens := change.GetTokenPath()
-			for _, token := range tokens {
-				if len(token) != 16 {
-					t.Errorf("a push of %s names a path by a token of %d bytes", what, len(token))
-				}
-			}
-			if len(tokens) == depth {
-				paths[string(bytes.Join(tokens, nil))]++
+	paths, elsewhere := map[string]bool{}, 0
+	check := func(tokens [][]byte) {
+		for _, token := range tokens {
+			if len(token) != 16 {
+				t.Errorf("a push of %s names a path by a token of %d bytes", what, len(token))
 			}
 		}
 	}
-	return paths
+	for _, push := range pushes {
+		if push.GetChangeCount() != 0 && len(push.GetChangedPrefixes()) == 0 {
+			t.Errorf("a push of %s holds its %d changes elsewhere and covers them by no path", what, push.GetChangeCount())
+		}
+		elsewhere += int(push.GetChangeCount())
+		for _, prefix := range push.GetChangedPrefixes() {
+			check(prefix.GetToken())
+		}
+		for _, change := range push.GetChanges() {
+			tokens := change.GetTokenPath()
+			check(tokens)
+			if len(tokens) == depth {
+				paths[string(bytes.Join(tokens, nil))] = true
+			}
+		}
+	}
+	return len(paths) + elsewhere
 }
 
 // Dana blocks the senders of every card the wizard has, a batch a Done, and answers the keys in the order of the Dones.
@@ -161,13 +165,13 @@ func TestE2eUserBw6(t *testing.T) {
 			t.Errorf("a Done with no new receiver filed %d statements", version-logVersion)
 		}
 		// bw/<shard>/<name>: eight records, each named by tokens alone, and the block key's and its receipt's family
-		records := bw6TokenPaths(t, "her mailbox", readBw6Pushes(ctx, t, phone, mailboxId, mailboxHead.version), 3)
-		if want := senderCount - 12; len(records) != want && len(records) != want+1 {
-			t.Errorf("the second batch wrote %d files of her mailbox, not %d records and at most one receipt", len(records), want)
+		records := bw6FileCount(t, "her mailbox", readBw6Pushes(ctx, t, phone, mailboxId, mailboxHead.version), 3)
+		if want := senderCount - 12; records != want && records != want+1 {
+			t.Errorf("the second batch wrote %d files of her mailbox, not %d records and at most one receipt", records, want)
 		}
 		sets := readBw6Pushes(ctx, t, phone, last.Repo, secretHead.version)
-		if files := bw6TokenPaths(t, "her block set", sets, 1); len(sets) != 1 || len(files) != 1 {
-			t.Errorf("the second Done made %d pushes of %d files to her block set, not one new version", len(sets), len(files))
+		if files := bw6FileCount(t, "her block set", sets, 1); len(sets) != 1 || files != 1 {
+			t.Errorf("the second Done made %d pushes of %d files to her block set, not one new version", len(sets), files)
 		}
 		for _, name := range bw6StoredNames(ctx, t, phone, mailboxId) {
 			if len(name) < 32 || strings.ContainsAny(name, "@.:/ ") || strings.ToLower(name) != name {
@@ -197,7 +201,7 @@ func TestE2eUserBw6(t *testing.T) {
 		if !slices.Equal(readers, slices.SortedFunc(slices.Values(last.Receivers), sidecar.Id.Cmp)) || !slices.Contains(readers, laptop.sidecarId) {
 			t.Errorf("the block set is sealed to %v, not to its receivers %v", readers, last.Receivers)
 		}
-		for _, secret := range []string{lists[0].Id, lists[1].Name, domainName, "block"} {
+		for _, secret := range []string{lists[0].Id, lists[1].Name, domainName, `"tags"`} {
 			if bytes.Contains(file.Content, []byte(secret)) {
 				t.Errorf("the block set's file holds %q", secret)
 			}
@@ -395,6 +399,9 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	}
 }
 
+// Where a device's mail component is about to read the wizard's records, keyed by the device.
+const bw6PassBarrier = "mail.block.pass.before"
+
 // The set's two bounds: the 65th sender doubles its padding, and a sender past 5,000 is refused on its card, beside
 // the oldest blocks she could give up.
 func TestE2eUserBw6Limits(t *testing.T) {
@@ -438,9 +445,33 @@ func TestE2eUserBw6Limits(t *testing.T) {
 		checkBw5Set(t, "the set of a 65th sender", held("doubled"), append(keys(64), late), nil)
 		bw.Chaos(t)
 
+		// Months of Dones, and each device looks at the wizard's records after every one of them: held meanwhile, both read
+		// the full set once, as after a long time away.
+		barriers, sites := bw.World.T3().Net().Barriers(), []string{}
+		release := func() {
+			for _, site := range sites {
+				if err := barriers.Release(site); err != nil {
+					t.Errorf("let a device look again: %v", err)
+				}
+			}
+			sites = nil
+		}
+		defer release()
+		for _, device := range []*bwApp{phone, laptop} {
+			site := bw6PassBarrier + "@" + device.sidecarId.String()
+			if err := barriers.Arm(site, "", 0); err != nil {
+				t.Fatal(err)
+			}
+			device.Mail(ctx, t).LookForTest()
+			if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
+				t.Fatalf("the %s does not look at the wizard's records: %v", device.Name, err)
+			}
+			sites = append(sites, site)
+		}
 		if err := mail.AddAddressBlocksForTest(ctx, addresses[64:]); err != nil {
 			t.Fatalf("fill the set: %v", err)
 		}
+		release()
 		full := held("at its limit")
 		checkBw5Set(t, "the set of 5,000 senders", full, append(keys(senderMaxCount-1), late), nil)
 

@@ -98,8 +98,9 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 			return sendBw5Mail(ctx, t, studio.world, dns, home.settings.Sender,
 				newBw5Delivery(home.Domains.Get(t, bw7Domain), sender, "", cleo.alias.Address, subject, "What "+sender+" has to say."))
 		}
-		// Waits until the guest holds the set the phone wrote for its incarnation, and none beside.
-		loaded := func(what string, target sidecar.EnclaveLifecycleTarget, guest *sidecar.Sidecar, card string) *sidecar.MailBlockSetForTest {
+		// Waits until the guest holds the set the phone wrote for its incarnation. The members' laptops, which may take the
+		// studio's mail as well, are receivers beside it, and an incarnation that ended is none.
+		loaded := func(what string, target sidecar.EnclaveLifecycleTarget, guest *sidecar.Sidecar, card string, ended ...sidecar.Id) *sidecar.MailBlockSetForTest {
 			t.Helper()
 			var publication *sidecar.MailBlockPublicationForTest
 			home.await(ctx, t, "a block set for "+what, func() error {
@@ -107,7 +108,8 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 				if publication, err = phone.Mail(ctx, t).BlockPublicationForTest(ctx); err != nil {
 					return err
 				}
-				if publication == nil || !slices.Equal(publication.Receivers, []sidecar.Id{target.SidecarId}) {
+				if publication == nil || !slices.Contains(publication.Receivers, target.SidecarId) ||
+					slices.ContainsFunc(ended, func(id sidecar.Id) bool { return slices.Contains(publication.Receivers, id) }) {
 					return fmt.Errorf("it is %+v, not for %s", publication, target.SidecarId)
 				}
 				return nil
@@ -170,7 +172,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 			t.Fatalf("the start gave %+v after %+v", next, target)
 		}
 		guest = replaced.guest.Sidecar()
-		bw7CheckNothingShared(t, kept, loaded("the enclave's next incarnation", next, guest, card), nil)
+		bw7CheckNothingShared(t, kept, loaded("the enclave's next incarnation", next, guest, card, target.SidecarId), nil)
 		if answer := send(guest, blocked, "And again"); !answer.blocked() {
 			t.Errorf("the next incarnation answered mail of %s %q", blocked, answer.Reply)
 		}
