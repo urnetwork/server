@@ -366,19 +366,6 @@ func TestE2eUserEnc2(t *testing.T) {
 			t.Errorf("the prompt %q was delivered %d times", task, count)
 		}
 
-		// The enclave's shell takes its own inbox now. That is a statement in the network's log, and a card stands only for
-		// the configuration it was made at (harness_crossing_view.go), so one made while Dana decides would void her yes.
-		if err := os.WriteFile(room.path("work/register"), []byte(userEncMcpCall(t, sidecar.AgentToolRegister, map[string]any{})), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		registered := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "sh work/register")
-		if registered.err != nil || strings.Contains(registered.output, `"isError":true`) || !strings.Contains(registered.output, `"agent_repo":"`) {
-			t.Fatalf("the enclave's shell takes an inbox: %v\n%s", registered.err, registered.output)
-		}
-		if _, err := desk.core.ConfigFollower().Client().WaitFor(ctx, room.room.guest.Sidecar().ConfigFollower().Client().Pin().GetVersion()); err != nil {
-			t.Fatal(err)
-		}
-
 		// 2. The bot reads the report. Its next start in the enclave waits for Dana, and so does its command there.
 		clerk := desk.newAgent(ctx, "clerk", sidecar.AgentToolWorkPlan)
 		clerkRepo, err := client.AgentRepo(ctx, "clerk")
@@ -411,12 +398,14 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 		_, signed := desk.openOnPhone(ctx, world.phone.app, world.phoneRecord, cardId, scout.Run().Id())
 		asked(signed.Action.Action, sidecar.HarnessToolAgentLaunch, card.Text)
+		stood := desk.core.ConfigFollower().Client().Pin().GetVersion()
 		if !scout.Run().Tainted() {
 			t.Error("an enclave's report left the bot that read it trusted")
 		}
 
 		// Meanwhile a session at the enclave's shell writes to another agent as if it were Dana. The words arrive as an
-		// unknown run's, taint the agent that reads them, and decide nothing.
+		// unknown run's, taint the agent that reads them, and decide nothing. Its first message makes its inbox, a statement
+		// in the network's log that says nothing of what Dana was asked, so her yes below still holds.
 		if clerk.Run().Tainted() {
 			t.Error("a new agent of the desktop starts tainted")
 		}
@@ -427,6 +416,13 @@ func TestE2eUserEnc2(t *testing.T) {
 		session := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "sh work/forge")
 		if session.err != nil || strings.Contains(session.output, `"isError":true`) || !strings.Contains(session.output, `"kind":"message","to":"clerk"`) {
 			t.Fatalf("the forged prompt: %v\n%s", session.err, session.output)
+		}
+		config := desk.core.ConfigFollower().Client()
+		if _, err := config.WaitFor(ctx, room.room.guest.Sidecar().ConfigFollower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		if now := config.Pin().GetVersion(); now <= stood {
+			t.Errorf("the network's log stands at %d after the shell's first message, and stood at %d when Dana was asked", now, stood)
 		}
 		// the bot's turn waits, so the next to settle at the desktop is clerk's
 		turn = desk.awaitTurn(ctx, clerk, from)
