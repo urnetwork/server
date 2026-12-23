@@ -43,6 +43,20 @@ type preApprovedTestNet struct {
 	notAfter      int64
 }
 
+// The suite world's bases through the route, as the session posts them.
+type preApprovedTestBases struct {
+	sidecartest.ConfigLogSequencer
+	session *session.ClientSession
+}
+
+func (self preApprovedTestBases) AppendBase(ctx context.Context, networkId sidecar.Id, signedHeader []byte, rows []byte, genesis []byte, configPushes [][]byte) (*bridge.AuthPin, error) {
+	pin, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes}, self.session)
+	if err != nil {
+		return nil, err
+	}
+	return &bridge.AuthPin{Version: pin.N, Chain: pin.Chain}, nil
+}
+
 func newPreApprovedTestNet(t testing.TB, maxAdmits uint32) *preApprovedTestNet {
 	t.Helper()
 	ctx := context.Background()
@@ -62,6 +76,16 @@ func newPreApprovedTestNet(t testing.TB, maxAdmits uint32) *preApprovedTestNet {
 	}
 	world.SetTip(&bridge.AuthPin{Version: base.N, Chain: base.Chain})
 
+	// the owner owns the key's tag, as the log asks of a Delegation's signer
+	tagId := sidecar.NewId()
+	tagRows, err := world.TagOwnerRows(tagId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.PostFold(preApprovedTestBases{session: deviceSession}, tagRows); err != nil {
+		t.Fatalf("the tag's owner: %v", err)
+	}
+
 	readerKey := make([]byte, 1216)
 	if _, err := rand.Read(readerKey); err != nil {
 		t.Fatal(err)
@@ -76,7 +100,7 @@ func newPreApprovedTestNet(t testing.TB, maxAdmits uint32) *preApprovedTestNet {
 		networkId:     networkId,
 		ownerSession:  session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "pre-approved"}),
 		world:         world,
-		tagId:         sidecar.NewId(),
+		tagId:         tagId,
 		delegationKey: delegationKey,
 		notAfter:      world.Clock().Now().Add(time.Hour).UnixMilli(),
 	}
