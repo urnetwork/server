@@ -5,6 +5,7 @@ package monitor
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,34 +94,44 @@ func TestMigrationsNativeFeeSettlementSchemaFaultsReachSignal(t *testing.T) {
 
 // Project each guard of all fourteen exact FKs, including the two independent
 // hold-to-policy references. The four owner-permitted DDL changes stay physical.
+//
+// Every five keys are a test of their own, with their own database and their own
+// snMainnetMigrationFixtureBudget: on 2026-12-23 the fourteen took 895 s of it at
+// a load of 20, and 1,469 s at a load of 23 to 34.
 func TestMigrationsNativeFeeSettlementForeignKeyCustody(t *testing.T) {
 	var observed []snMainnetMigrationAlertObservation
+	foreignKeys := []struct {
+		child, parent, definition string
+	}{
+		{child: "st_operator_native_fee_owner", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
+		{child: "st_operator_native_fee_policy", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
+		{child: "st_operator_native_fee_settlement", parent: "st_transaction_intent", definition: "FOREIGN KEY (intent_id) REFERENCES st_transaction_intent(intent_id)"},
+		{child: "st_operator_native_fee_settlement", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
+		{child: "st_operator_native_fee_settlement", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
+		{child: "st_operator_native_fee_settlement", parent: "st_operator_native_fee_policy", definition: "FOREIGN KEY (policy_sha256) REFERENCES st_operator_native_fee_policy(policy_sha256)"},
+		{child: "st_operator_native_fee_settlement", parent: "st_operator_gas_reservation", definition: "FOREIGN KEY (intent_id, attempt) REFERENCES st_operator_gas_reservation(intent_id, attempt)"},
+		{child: "st_operator_native_fee_hold", parent: "st_transaction_intent", definition: "FOREIGN KEY (intent_id) REFERENCES st_transaction_intent(intent_id)"},
+		{child: "st_operator_native_fee_hold", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
+		{child: "st_operator_native_fee_hold", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
+		{child: "st_operator_native_fee_hold", parent: "st_operator_native_fee_policy", definition: "FOREIGN KEY (first_policy_sha256) REFERENCES st_operator_native_fee_policy(policy_sha256)"},
+		{child: "st_operator_native_fee_hold", parent: "st_operator_native_fee_policy", definition: "FOREIGN KEY (maximum_policy_sha256) REFERENCES st_operator_native_fee_policy(policy_sha256)"},
+		{child: "st_operator_native_fee_original_chunk", parent: "st_operator_native_fee_original_object", definition: "FOREIGN KEY (original_sha256) REFERENCES st_operator_native_fee_original_object(original_sha256)"},
+		{child: "st_operator_native_fee_original_reference", parent: "st_operator_native_fee_original_object", definition: "FOREIGN KEY (original_sha256) REFERENCES st_operator_native_fee_original_object(original_sha256)"},
+	}
+	for keys := range slices.Chunk(foreignKeys, 5) {
+		t.Run(keys[0].child+"-"+keys[0].parent, func(t *testing.T) {
+			snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
+				ctx, cancel := snMainnetMigrationFixtureContext(t)
+				defer cancel()
+				session := newMigrationPlannedSession(t, ctx)
+				defer session.close(t)
+				for _, foreignKey := range keys {
+					observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, 780, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
+				}
+			})
+		})
+	}
 	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := snMainnetMigrationFixtureContext(t)
-		defer cancel()
-		session := newMigrationPlannedSession(t, ctx)
-		defer session.close(t)
-		productionStates := map[string]bool{}
-		for _, foreignKey := range []struct {
-			child, parent, definition string
-		}{
-			{child: "st_operator_native_fee_owner", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
-			{child: "st_operator_native_fee_policy", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
-			{child: "st_operator_native_fee_settlement", parent: "st_transaction_intent", definition: "FOREIGN KEY (intent_id) REFERENCES st_transaction_intent(intent_id)"},
-			{child: "st_operator_native_fee_settlement", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
-			{child: "st_operator_native_fee_settlement", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
-			{child: "st_operator_native_fee_settlement", parent: "st_operator_native_fee_policy", definition: "FOREIGN KEY (policy_sha256) REFERENCES st_operator_native_fee_policy(policy_sha256)"},
-			{child: "st_operator_native_fee_settlement", parent: "st_operator_gas_reservation", definition: "FOREIGN KEY (intent_id, attempt) REFERENCES st_operator_gas_reservation(intent_id, attempt)"},
-			{child: "st_operator_native_fee_hold", parent: "st_transaction_intent", definition: "FOREIGN KEY (intent_id) REFERENCES st_transaction_intent(intent_id)"},
-			{child: "st_operator_native_fee_hold", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
-			{child: "st_operator_native_fee_hold", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
-			{child: "st_operator_native_fee_hold", parent: "st_operator_native_fee_policy", definition: "FOREIGN KEY (first_policy_sha256) REFERENCES st_operator_native_fee_policy(policy_sha256)"},
-			{child: "st_operator_native_fee_hold", parent: "st_operator_native_fee_policy", definition: "FOREIGN KEY (maximum_policy_sha256) REFERENCES st_operator_native_fee_policy(policy_sha256)"},
-			{child: "st_operator_native_fee_original_chunk", parent: "st_operator_native_fee_original_object", definition: "FOREIGN KEY (original_sha256) REFERENCES st_operator_native_fee_original_object(original_sha256)"},
-			{child: "st_operator_native_fee_original_reference", parent: "st_operator_native_fee_original_object", definition: "FOREIGN KEY (original_sha256) REFERENCES st_operator_native_fee_original_object(original_sha256)"},
-		} {
-			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, productionStates, 780, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
-		}
 		for _, fault := range []struct {
 			name string
 			sql  string

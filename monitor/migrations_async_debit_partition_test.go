@@ -29,7 +29,7 @@ func TestTransferDebitJournalCustodyHoldsInBothLayouts(t *testing.T) {
 			t.Fatalf("the partitioned journal reports drift: %s", drift)
 		}
 		leaf := fmt.Sprintf("transfer_debit_journal_p%s", server.NowUtc().Format("20060102"))
-		requireMigrationMergedFaults(t, ctx, []migrationMergedFault{
+		requireMigrationMergedFaults(t, nil, []migrationMergedFault{
 			{apply: `ALTER TABLE ` + leaf + ` RESET (fillfactor)`, restore: `ALTER TABLE ` + leaf + ` SET (fillfactor = 70)`, artifact: artifact},
 			{apply: `DROP INDEX transfer_debit_journal_shard_create_time`, restore: `CREATE INDEX transfer_debit_journal_shard_create_time ON transfer_debit_journal(shard,create_time)`, artifact: artifact},
 			{apply: `CREATE FUNCTION test_debit_journal_noop() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$; CREATE TRIGGER test_debit_journal_noop BEFORE INSERT ON transfer_debit_journal FOR EACH ROW EXECUTE FUNCTION test_debit_journal_noop()`, restore: `DROP TRIGGER test_debit_journal_noop ON transfer_debit_journal; DROP FUNCTION test_debit_journal_noop()`, artifact: artifact},

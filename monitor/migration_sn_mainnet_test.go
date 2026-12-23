@@ -238,11 +238,7 @@ $sn_mainnet_fault$;`, snMainnetMigrationLiteral("public."+table), snMainnetMigra
 // Only the observed state of one real RI trigger changes. These are projected
 // catalog-read faults, not privileged ALTER TRIGGER operations or host drills.
 // Exact FK definitions distinguish multiple references to the same parent.
-//
-// The session checks every state of every trigger. Production's form, a new
-// session and the state as text in the query, repeats the first check of each
-// state; productionStates holds the states done.
-func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context, session *migrationCheckSession, productionStates map[string]bool, version int, child, parent, definition string) []snMainnetMigrationAlertObservation {
+func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context, session *migrationCheckSession, version int, child, parent, definition string) []snMainnetMigrationAlertObservation {
 	t.Helper()
 	contract := snMainnetMigrationHeadTestContract(t, version)
 	var triggerIds []uint32
@@ -269,29 +265,10 @@ func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context
 	if len(triggerIds) != 4 {
 		t.Fatalf("exact FK %s / %s has %d RI triggers, want four", child, definition, len(triggerIds))
 	}
-	if len(productionStates) == 0 {
-		// The first key: a trigger as it is, disabled, and both once more. A
-		// planned check must read the state anew, so each step is compared.
-		for step, enabled := range []string{"O", "D", "O", "D"} {
-			change := migrationSchemaChange{triggerId: triggerIds[0], triggerState: enabled}
-			result, production := session.check(t, ctx, change), migrationProductionCheck(t, ctx, change)
-			result.requireEqual(t, fmt.Sprintf("step %d, RI trigger %d of %s as %s", step+1, triggerIds[0], child, enabled), production)
-			if drift := production.drift(); (drift != "") != (enabled == "D") {
-				t.Fatalf("step %d, RI trigger %d of %s as %s reports drift %q", step+1, triggerIds[0], child, enabled, drift)
-			}
-			productionStates[enabled] = true
-		}
-	}
 	var observed []snMainnetMigrationAlertObservation
 	for _, triggerId := range triggerIds {
 		for _, enabled := range []string{"D", "R", "A"} {
-			change := migrationSchemaChange{triggerId: triggerId, triggerState: enabled}
-			result := session.check(t, ctx, change)
-			if !productionStates[enabled] {
-				productionStates[enabled] = true
-				result.requireEqual(t, fmt.Sprintf("RI trigger %d of %s as %s", triggerId, child, enabled), migrationProductionCheck(t, ctx, change))
-			}
-			alerts := result.alerts
+			alerts := session.checkTrigger(t, ctx, child, triggerId, enabled).alerts
 			if enabled == "A" {
 				for _, alert := range alerts {
 					if alert.Class == "migration-schema-drift" {
@@ -440,7 +417,6 @@ func TestMigrationsMainnetOriginalForeignKeyCustody(t *testing.T) {
 		defer cancel()
 		session := newMigrationPlannedSession(t, ctx)
 		defer session.close(t)
-		productionStates := map[string]bool{}
 		for _, foreignKey := range []struct {
 			version                   int
 			child, parent, definition string
@@ -454,7 +430,7 @@ func TestMigrationsMainnetOriginalForeignKeyCustody(t *testing.T) {
 			{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
 			{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_policy", definition: "FOREIGN KEY (policy_sha256) REFERENCES st_operator_gas_policy(policy_sha256)"},
 		} {
-			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, productionStates, foreignKey.version, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
+			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, foreignKey.version, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
 		}
 		snMainnetMigrationFaultTx(t, func(ctx context.Context, tx server.PgTx) {
 			contract := snMainnetMigrationTestContract(t, 778)

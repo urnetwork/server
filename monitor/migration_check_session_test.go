@@ -46,6 +46,8 @@ type migrationCheckSession struct {
 	conn     *pgx.Conn
 	settings func(SignalSource) SignalSettings
 	planned  migrationPlannedStatements
+	// The trigger states that production's form has checked beside this session.
+	triggerStates map[string]bool
 }
 
 func newMigrationProductionSession(t testing.TB, ctx context.Context) *migrationCheckSession {
@@ -63,6 +65,7 @@ func newMigrationPlannedSession(t testing.TB, ctx context.Context) *migrationChe
 	t.Helper()
 	session := newMigrationProductionSession(t, ctx)
 	session.planned = migrationPlannedStatements{}
+	session.triggerStates = map[string]bool{}
 	session.settings = func(source SignalSource) SignalSettings {
 		census := DefaultMigrationCensusSettings()
 		// the most that json_build_array takes
@@ -176,6 +179,33 @@ func (self *migrationCheckSession) check(t testing.TB, ctx context.Context, chan
 	return run()
 }
 
+// Checks a foreign key trigger of the child table in one state. Production's
+// form, a new session and the state as text in the query, repeats the first
+// check of each state.
+func (self *migrationCheckSession) checkTrigger(t testing.TB, ctx context.Context, child string, triggerId uint32, state string) migrationCheckResult {
+	t.Helper()
+	if len(self.triggerStates) == 0 {
+		// The session's first trigger: as it is, disabled, and both once more. A
+		// planned check must read the state anew, so each step is compared.
+		for step, enabled := range []string{"O", "D", "O", "D"} {
+			change := migrationSchemaChange{triggerId: triggerId, triggerState: enabled}
+			result, production := self.check(t, ctx, change), migrationProductionCheck(t, ctx, change)
+			result.requireEqual(t, fmt.Sprintf("step %d, RI trigger %d of %s as %s", step+1, triggerId, child, enabled), production)
+			if drift := production.drift(); (drift != "") != (enabled == "D") {
+				t.Fatalf("step %d, RI trigger %d of %s as %s reports drift %q", step+1, triggerId, child, enabled, drift)
+			}
+			self.triggerStates[enabled] = true
+		}
+	}
+	change := migrationSchemaChange{triggerId: triggerId, triggerState: state}
+	result := self.check(t, ctx, change)
+	if !self.triggerStates[state] {
+		self.triggerStates[state] = true
+		result.requireEqual(t, fmt.Sprintf("RI trigger %d of %s as %s", triggerId, child, state), migrationProductionCheck(t, ctx, change))
+	}
+	return result
+}
+
 // Checks the schema at one published version, the last also in production's
 // form, since it is today's schema.
 func (self *migrationCheckSession) checkVersion(t testing.TB, ctx context.Context, version int) (Row, string) {
@@ -198,9 +228,9 @@ const migrationVersionsPerPart = 100
 // own snMainnetMigrationFixtureBudget.
 //
 // The time grows with every migration: one more version to check, and more SQL in
-// each check. On 2026-12-23, at 1080 versions, under race and with a load of
-// about 20 on 12 cores, a version took 3.1 to 3.5 s in a test's first part and
-// 4.1 to 4.6 s in its last long one, so a part took up to 7 of its 30 minutes. New
+// each check. On 2026-12-23, at 1081 versions, under race and with a load of
+// about 20 on 12 cores, a version took 2.8 to 3.5 s in a test's first part and
+// 4.1 to 4.6 s in its last long one, so a part took up to 8 of its 30 minutes. New
 // migrations add parts; when a part nears half of its budget, make the parts
 // smaller.
 func checkMigrationVersions(t *testing.T, first int, check func(t testing.TB, ctx context.Context, version int, row Row, drift string)) {

@@ -50,7 +50,9 @@ func migrationForeignKeyTriggerProjection(query, id, state string) (string, erro
 	return "WITH " + projection + ", " + strings.TrimPrefix(trimmed, "WITH "), nil
 }
 
-func checkMigrationForeignKeyEnabledCatalog(t testing.TB, ctx context.Context, child, parent, artifact string) {
+// The session checks each state of the four triggers; nil checks each in
+// production's form.
+func checkMigrationForeignKeyEnabledCatalog(t testing.TB, ctx context.Context, session *migrationCheckSession, child, parent, artifact string) {
 	t.Helper()
 	var triggers []uint32
 	server.Db(ctx, func(conn server.PgConn) {
@@ -72,17 +74,17 @@ func checkMigrationForeignKeyEnabledCatalog(t testing.TB, ctx context.Context, c
 	}
 	for index, oid := range triggers {
 		for _, enabled := range []string{"D", "R", "A"} {
-			source := &migrationFKTriggerProjectionSource{oid: oid, enabled: enabled}
-			alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
-			if err != nil {
-				t.Fatal(err)
-			}
-			drift := ""
-			for _, alert := range alerts {
-				if alert.Class == "migration-schema-drift" {
-					drift = alert.Markdown()
+			var result migrationCheckResult
+			if session != nil {
+				result = session.checkTrigger(t, ctx, child, oid, enabled)
+			} else {
+				var err error
+				source := &migrationFKTriggerProjectionSource{oid: oid, enabled: enabled}
+				if result.alerts, err = NewMigrationsSignal().Run(ctx, syntheticSettings(source)); err != nil {
+					t.Fatal(err)
 				}
 			}
+			drift := result.drift()
 			if enabled == "A" {
 				if drift != "" {
 					t.Fatalf("always-enabled FK guard %d reports drift: %s", index, drift)
