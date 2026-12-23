@@ -42,6 +42,8 @@ const (
 	userEnc4Sender = "notices@enc4-sender.example"
 	// How long the guests of this case wait before they receive for a team, whose members' devices read a day.
 	userEnc4ReceptionDelay = 45 * time.Second
+	// A window of the indexer's that takes longer than this one of a few letters does says where it stands.
+	userEnc4SlowWindow = 10 * time.Second
 )
 
 // One member of the studio with their own computer and address.
@@ -449,14 +451,16 @@ func (self *userEnc4Phone) allowsSearch(ctx context.Context, t testing.TB, guest
 	s12SdkResult(ctx, t, "allow the studio's indexer", func(callback sdk.SidecarResultCallback) { search.AcknowledgeIndexer(memberId, true, callback) })
 }
 
-// Prints where the rounds of the devices' indexes and the leases of these stand, which log nothing while they wait.
+// Prints where the windows and rounds of the devices' indexes and the leases of these stand, which log nothing while
+// they wait.
 func tellUserEnc4Rounds(t testing.TB) {
 	t.Helper()
 	stacks := make([]byte, 64<<20)
 	stacks = stacks[:runtime.Stack(stacks, true)]
 	for _, stack := range strings.Split(string(stacks), "\n\n") {
-		if strings.Contains(stack, "SearchSync).runRef") || strings.Contains(stack, "subscribeOnceKeyed") {
-			t.Logf("an index's round or lease stands at:\n%s", stack)
+		if strings.Contains(stack, "SearchSync).runRef") || strings.Contains(stack, "subscribeOnceKeyed") ||
+			strings.Contains(stack, "RunSearchBackgroundSync") {
+			t.Logf("an index's window, round or lease stands at:\n%s", stack)
 		}
 	}
 }
@@ -472,7 +476,7 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 	}
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
-	rounds, last := 0, ""
+	rounds, last, told := 0, "", sync.Once{}
 	defer func() {
 		t.Logf("the indexer's index: %s", last)
 		if !t.Failed() {
@@ -495,9 +499,12 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the indexer to hold the index of the mailbox", func(step context.Context) (bool, error) {
 		window, cancel := context.WithTimeout(step, 20*time.Second)
 		defer cancel()
+		began := time.Now()
+		slow := time.AfterFunc(userEnc4SlowWindow, func() { told.Do(func() { tellUserEnc4Rounds(t) }) })
 		synced := guest.RunSearchBackgroundSync(window)
+		slow.Stop()
 		held, err := cache.HeldRepoIds()
-		last = fmt.Sprintf("it holds %d repos, %v, after a sync that ended with %v", len(held), err, synced)
+		last = fmt.Sprintf("it holds %d repos, %v, after a sync that ended with %v in %s", len(held), err, synced, time.Since(began))
 		if synced != nil || err != nil || !slices.Contains(held, mailbox) {
 			return false, nil
 		}
