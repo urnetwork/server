@@ -754,7 +754,7 @@ func TestConnectTestScriptPropagatesDiscoveryFailure(t *testing.T) {
 	}
 }
 
-// Models the mandatory admission commands separately from the four output-filter
+// Models the mandatory admission commands separately from the five output-filter
 // tiers; every synthetic go invocation records its exact directory and arguments.
 // No repository test or service preflight runs.
 func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, string, string) {
@@ -768,6 +768,7 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 		filepath.Join(workspaceRoot, "tests"),
 		filepath.Join(serverDir, "proxy"),
 		filepath.Join(serverDir, "connect", "perfvar"),
+		filepath.Join(serverDir, "geo", "solve"),
 		filepath.Join(serverDir, "fixture"),
 		filepath.Join(serverDir, "grafana"),
 	} {
@@ -1013,7 +1014,7 @@ func requireTestServerRunnerInvocations(t *testing.T, workspaceRoot string, invo
 	}
 }
 
-// Binary-looking test output remains text throughout all four runner tiers, so
+// Binary-looking test output remains text throughout all five runner tiers, so
 // grep cannot close successfully before the test process finishes writing.
 func TestServerTestScriptTreatsBinaryOutputAsText(t *testing.T) {
 	if os.Getenv(testServerRunnerChildMode) == "binary" {
@@ -1066,14 +1067,15 @@ exec "$TEST_SERVER_RUNNER_CAT"`
 		[]byte{0},
 		[]byte("test-runner-binary-suffix\n"),
 	} {
-		if count := bytes.Count(output, signature); count != 4 {
-			t.Fatalf("binary runner signature %q count = %d; want 4", signature, count)
+		if count := bytes.Count(output, signature); count != 5 {
+			t.Fatalf("binary runner signature %q count = %d; want 5", signature, count)
 		}
 	}
 	requireTestServerRunnerInvocations(t, workspaceRoot, append(testServerRunnerAdmissionInvocations(), [][]string{
 		append([]string{"server/proxy", "0", "test", "-timeout", "30m", "-v"}, callerArgs...),
 		append([]string{"server/connect/perfvar", "0", "test", "-timeout", "0", "-p=1", "-parallel=1", "-v"}, callerArgs...),
 		append([]string{"server/connect/perfvar", "0", "test", "-timeout", "30m", "-p=1", "-parallel=1", "-short", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
+		append([]string{"server/geo/solve", "0", "test", "-timeout", "30m", "-v", "-run", "^TestSolveScaleExtrapolatesWithinBudget$"}, callerArgs...),
 		append([]string{"server/fixture", "0", "test", "-timeout", "0", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
 	}...))
 	selection, err := os.ReadFile(filepath.Join(workspaceRoot, "selector-invocation"))
@@ -1343,6 +1345,7 @@ func TestServerTestScriptLeavesNativeFeePublicRootsOutOnlyOffLinuxWithoutGateExp
 				append([]string{"server/proxy", "0", "test", "-timeout", "30m", "-v"}, callerArgs...),
 				append([]string{"server/connect/perfvar", "0", "test", "-timeout", "0", "-p=1", "-parallel=1", "-v"}, callerArgs...),
 				append([]string{"server/connect/perfvar", "0", "test", "-timeout", "30m", "-p=1", "-parallel=1", "-short", "-v", "-race", "-cpuprofile", "profile/cpu", "-memprofile", "profile/memory"}, callerArgs...),
+				append([]string{"server/geo/solve", "0", "test", "-timeout", "30m", "-v", "-run", "^TestSolveScaleExtrapolatesWithinBudget$"}, callerArgs...),
 				packageInvocation("server/fixture", false),
 				packageInvocation("server/model", test.leave),
 				packageInvocation("server/controller", test.leave),
