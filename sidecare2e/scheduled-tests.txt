@@ -623,6 +623,7 @@ user stack hosted sidecare2e TestE2eUserTeam7HostedStrongCaaConfiguration
 user stack hosted sidecare2e TestE2eUserTeam8
 user stack hosted sidecare2e TestE2eUserTeam8GilReadsEveryAct tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam8HostedAuditCursorRoleRevocation
+user stack hosted sidecare2e TestE2eUserTeam8HostedSharedSessionReceipts
 user stack hosted sidecare2e TestE2eUserTeam9
 user stack hosted sidecare2e TestE2eUserTeam9EnclavesEnd
 user stack hosted sidecare2e TestE2eUserTeam9MailEnds
