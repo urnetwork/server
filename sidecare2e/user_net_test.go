@@ -33,8 +33,9 @@ type net3World struct {
 	phone    *userSdkPhone
 	// the record that takes the receipts of who reached a device: the Team's, or the one member's own
 	recordId sidecar.Id
-	// nil on Community
-	team *userNetTeam
+	// nil on Community, whose log the close reads as the phone's reader holds it
+	team   *userNetTeam
+	reader *sidecar.ConfigClient
 }
 
 func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose) *net3World {
@@ -53,21 +54,26 @@ func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, cl
 	world.OpenDevices(ctx, t)
 	world.AllowPhoneApprovals(ctx, t)
 	self.laptop, self.target = world.Laptop, world.AddNative(ctx, t, "ben-laptop")
+	self.reader = world.Phone.app.Core().ConfigFollower().Client()
+	hearUserNetLog(ctx, t, closing, self.reader)
 	world.NameDevice(ctx, t, self.target.Binding.SidecarId, self.target.Name)
+	hearUserNetLog(ctx, t, closing, self.reader)
 	self.approver, self.phone = newCasePerson(closing, "dana", nil), world.Phone
 	self.recordId = openUserNetVault(ctx, t, "dana", world.Phone, world.Network.MemberId())
 	return self
 }
 
 // Puts the network under a policy whose people reach only port open of each other's devices without asking.
-func (self *net3World) openOnly(ctx context.Context, t testing.TB, open int) {
+func (self *net3World) openOnly(ctx context.Context, t testing.TB, closing *caseClose, open int) {
 	t.Helper()
 	reach := []string{fmt.Sprintf(`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"], "ip": ["tcp:%d"] }`, open)}
 	if self.team != nil {
 		self.team.savePolicy(ctx, t, userNetPolicy(t, false, reach), self.laptop, self.target)
 		return
 	}
+	hearUserNetLog(ctx, t, closing, self.reader)
 	version := self.world.savePolicy(ctx, t, []byte(userNetPolicy(t, true, reach)))
+	hearUserNetLog(ctx, t, closing, self.reader)
 	self.laptop.AwaitConfig(ctx, t, version)
 	self.target.AwaitConfig(ctx, t, version)
 }
@@ -99,7 +105,7 @@ func TestE2eUserNet3(t *testing.T) {
 		loopback := func(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 
 		// With a network's first bridge each device's own listing says it stands before anybody asks for anything.
-		case3.openOnly(ctx, t, open)
+		case3.openOnly(ctx, t, closing, open)
 		for _, native := range []*userVariantNative{laptop, target} {
 			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
@@ -327,7 +333,7 @@ func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClo
 		return
 	}
 	closing.expect(&caseNetwork{
-		network: self.world.Network, client: self.phone.app.Core().ConfigFollower().Client(), community: true,
+		network: self.world.Network, client: self.reader, community: true,
 		deviceNames: map[sidecar.Id]string{
 			self.world.Nas.Binding.SidecarId: "nas", self.laptop.Binding.SidecarId: "laptop",
 			self.target.Binding.SidecarId: "ben-laptop", self.phone.app.Core().Identity().SidecarId: "phone",
@@ -553,6 +559,9 @@ func TestE2eUserNet4(t *testing.T) {
 		acme.nameDevices(ctx, t, laptop, build)
 		globex.nameDevices(ctx, t, hals)
 		initech.nameDevices(ctx, t, peters)
+		// a Team shares nothing until its policy says who may grant it: here the policy of a network without one, whose last
+		// word on network:* a Team's starting document leaves out
+		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}), laptop, build)
 		page := newUserNetService(t, "build", "page")
 		served, err := build.run(ctx, "bridge", "expose", fmt.Sprintf(":443=127.0.0.1:%d", page.Port()))
 		if err != nil {

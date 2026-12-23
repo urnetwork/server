@@ -1043,10 +1043,22 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		if err := os.WriteFile(path, policy, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pushing := native.Terminal(ctx, t, "acl", "push", path)
-		pushing.Await("[y/N] ")
-		pushing.Answer("yes")
-		words := pushing.Finish()
+		words := ""
+		for {
+			pushing := native.Terminal(ctx, t, "acl", "push", path)
+			pushing.Await("[y/N] ")
+			pushing.Answer("yes")
+			said, err := pushing.End()
+			if err != nil && strings.Contains(said, "Run the ACL preview again") && ctx.Err() == nil {
+				// a statement of another of her devices came between the preview and her yes, and she does as it says
+				continue
+			}
+			if err != nil {
+				t.Fatalf("ur acl push on the %s: %v %q\n%s", native.Name, err, said, native.recentLogs())
+			}
+			words = said
+			break
+		}
 		saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
 		if saved == nil {
 			t.Fatalf("ur acl push on the %s saved no policy: %q", native.Name, words)
