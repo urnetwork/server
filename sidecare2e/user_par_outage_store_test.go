@@ -40,6 +40,8 @@ type par15Store struct {
 	closing *caseClose
 	repoId  *sdk.Id
 	tablet  *sidecar.Sidecar
+	// the saves the store refused as they were made, before it went off, which the phone's queue still tells of
+	refusedBefore int
 }
 
 // The NAS goes off, and the phone learns it: only the store's holder answers a fresh read. The first read may still go out
@@ -79,7 +81,7 @@ func (self *par15Store) cut(ctx context.Context, t testing.TB, at uint64) {
 	self.run.AddFaults(1)
 }
 
-// Waits until no change of the phone's waits for the NAS, none of them refused or in conflict.
+// Waits until no change of the phone's waits for the NAS, none of them refused since or in conflict.
 func (self *par15Store) delivered(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.world.Phone.app.Core()
@@ -93,7 +95,7 @@ func (self *par15Store) delivered(ctx context.Context, t testing.TB) {
 	awaitPassiveVaultWithinT3(t, ctx, par15StoreRedial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
 		return evs.QueueCount() == 0, nil
 	})
-	if status, err := evs.QueueStatus(); err != nil || status.Conflicts != 0 || status.Refused != 0 {
+	if status, err := evs.QueueStatus(); err != nil || status.Conflicts != 0 || status.Refused != self.refusedBefore {
 		t.Fatalf("the phone's queue ended as %+v, %v", status, err)
 	}
 }

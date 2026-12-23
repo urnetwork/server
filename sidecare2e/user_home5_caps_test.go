@@ -442,7 +442,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		if err != nil || settled.Count != 0 || settled.Refused != 3 || settled.Conflicts != 0 {
 			t.Fatalf("before the NAS goes off the phone's queue is %+v, %v", settled, err)
 		}
-		store := &par15Store{world: world, run: run, repoId: photos}
+		store := &par15Store{world: world, run: run, repoId: photos, refusedBefore: settled.Refused}
 		store.away(ctx, t)
 		waiting := userHome5Content(run.Seed, "waiting")
 		if result := journey.save(ctx, t, photos, "waiting.bin", waiting); !result.Ok || result.Value != "queued" {
