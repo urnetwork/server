@@ -298,6 +298,7 @@ func (self *userHome9) join(t testing.TB, device *bwApp) {
 		t.Fatalf("the %s follows Sam's policy: %v", device.Name, err)
 	}
 	self.AllowPhoneApprovals(self.ctx, t)
+	device.asks = true
 	device.takeActs(self.ctx, t)
 	device.Mail(self.ctx, t)
 }
@@ -927,9 +928,15 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	self.finds(t, phone, first, false)
 	self.answers(t, phone, self.draft("Sam's answer", self.World.dnssec.sender.Address("orders")))
 
-	made := userMailBook(t, func() (string, error) {
+	create := func() (string, error) {
 		return phone.app.GetMail().Book().CreateCategory(`{"site":"https://kettles.example"}`)
-	})
+	}
+	var made *userMailBookAnswer
+	if phone.asks {
+		made = approveUserMailBook(self.ctx, t, self.sam, phone.Name, phone.app, "kettles", create)
+	} else {
+		made = userMailBook(t, create)
+	}
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
