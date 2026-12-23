@@ -276,7 +276,7 @@ func TestE2eUserTmpl13(t *testing.T) {
 // two functions deadcode lists, the deprecated one goes with go fix's rewrite, and the one the linker enters stays,
 // whatever its agent did and Dana answers.
 func TestE2eUserTmpl14(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-14", 2)
+	qualification := qualifyUserReview(t, "TMPL-14", 3)
 	const (
 		web, api = "acme/web", "acme/api"
 		version  = "export const cartVersion = 3\n"
