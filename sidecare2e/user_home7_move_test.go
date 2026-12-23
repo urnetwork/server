@@ -6,7 +6,6 @@ package sidecare2e
 
 import (
 	"context"
-	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -147,18 +146,18 @@ func TestE2eUserHome7Move(t *testing.T) {
 			nas.Start(ctx, t)
 			run.AddFaults(1)
 		}
-		awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, "the NAS to finish the move it was cut off in", func(ctx context.Context) (bool, error) {
-			state, _ := userHome5NasStatus(ctx, t, nas)
-			switch sidecar.SidecarMigrationState(state.Migration) {
-			case sidecar.SidecarMigrationDone:
-				return true, nil
-			case sidecar.SidecarMigrationFailed:
-				return false, fmt.Errorf("the move the NAS was cut off in failed: %+v\n%s", state, cutOff)
-			case sidecar.SidecarMigrationPending, sidecar.SidecarMigrationPaused, sidecar.SidecarMigrationClashed:
-				moveFeatNative(ctx, t, nas)
-			}
-			return false, nil
-		})
+		// the bar still shows the move, and it goes on where it stopped once Sam says so
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		if state, words := userHome5NasStatus(ctx, t, nas); sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationRunning {
+			t.Fatalf("the NAS that went off in its move shows %+v\n%s\nthe wizard ended with %s", state, words, cutOff)
+		}
+		resumed := moveFeatNative(ctx, t, nas)
+		if !strings.Contains(resumed, "The move stopped where a restart left it. Resume it?") || !strings.Contains(resumed, "done: ") {
+			t.Fatalf("the move the NAS was cut off in went on with %q\n%s", resumed, nas.recentLogs())
+		}
+		if state, words := userHome5NasStatus(ctx, t, nas); sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationDone {
+			t.Fatalf("after its move the NAS shows %+v\n%s", state, words)
+		}
 
 		// 4. The hosted store goes on with the NAS's own log.
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
