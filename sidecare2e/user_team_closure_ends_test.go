@@ -6,8 +6,10 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,6 +137,25 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 			}
 			return ended, nil
 		})
+		// each of the three enclaves enrolled by a key api made for it: the answer that made it, and the request that spent it
+		capture := world.T3().Net().Capture()
+		if err := errors.Join(
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if kept, err := caseKeptAuthKeyCount(ctx); err != nil || kept < 3 {
+			t.Fatalf("api keeps the answers of %d auth keys, want one of each enclave's: %v", kept, err)
+		}
+		clients := []string{}
+		for _, device := range team.Owner.Devices() {
+			clients = append(clients, regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String()))
+		}
+		if err := closing.Surprises().Expect("a device of the Team was opening a session with an enclave that ended as the case did", sidecartest.CaseSurpriseError,
+			`^\[tls\](`+strings.Join(clients, "|")+`) client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2*len(clients)); err != nil {
+			t.Fatal(err)
+		}
 		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
