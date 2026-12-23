@@ -398,6 +398,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		closing.Plant(capture, "plan", before)
 		closing.Plant(capture, "plan after a day", second)
 		closing.Plant(capture, "plan at the end", after)
+		closing.Screens().Says("ana's laptop", "plan at the end", after)
 		closing.Screens().Says("ben's phone", "refused change", sidecar.ErrHeadStop.Error(), string(sidecar.HeadStopUnwitnessed))
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: ana.Follower().Client(),

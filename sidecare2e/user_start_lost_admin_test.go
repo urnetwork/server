@@ -186,6 +186,7 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 
 		closing.Plant(capture, "plan", before)
 		closing.Plant(capture, "new plan", after)
+		closing.Screens().Says("ben's phone", "plan", before)
 		closing.Screens().Says("ben's laptop", "removal", "it takes 2 admins", "is suspended", proposed[1])
 		closing.Screens().Says("cleo's laptop", "approval", lostId.String(), "approved at entry")
 		closing.expect(&caseNetwork{
