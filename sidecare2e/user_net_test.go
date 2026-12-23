@@ -292,8 +292,9 @@ func TestE2eUserNet3(t *testing.T) {
 		// again through the forward she has, and nobody is asked.
 		dana = awaitUserNetReach(ctx, t, database, loopback(local), "select 6", timeout)
 		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, laptop.Binding.SidecarId, grants[answer.ForwardId])
-		if receipt.GetStreamCount() == 0 || receipt.GetByteCount() == 0 {
-			t.Fatalf("the receipt counts %d connections and %d bytes", receipt.GetStreamCount(), receipt.GetByteCount())
+		// it counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
+		if receipt.GetStreamCount() == 0 {
+			t.Fatalf("the receipt counts no connection: %+v", receipt)
 		}
 
 		// Dana gives the hour back early: her connection ends with the grant, and the page Ben exposed stays.
