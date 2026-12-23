@@ -47,6 +47,9 @@ const (
 // decision and leaves none.
 const merge15Outsider = "stage.door@playhouse.example"
 
+// What every message says.
+const merge15Text = "Rehearsal starts at seven."
+
 // The programs world with Ben's computer beside it.
 type merge15Desk struct {
 	*programWorld
@@ -89,7 +92,7 @@ func (self *merge15Desk) digest(ctx context.Context, t testing.TB, name string, 
 	digest.recipients = slices.Sorted(slices.Values(recipients))
 	digest.program, digest.version = self.saveFor(ctx, t, digest.model, name, []string{"mail_send"}, "Send today's "+name+" digest.")
 	if len(calls) == 0 {
-		calls = []*computetest.ScriptedToolCall{self.send(t, digest.call(), self.mailbox.Address, digest.subject(), "Rehearsal starts at seven.")}
+		calls = []*computetest.ScriptedToolCall{self.send(t, digest.call(), self.mailbox.Address, digest.subject(), merge15Text)}
 	}
 	self.turns(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: digest.model}, Stall: digest.started, ToolCalls: calls},
@@ -141,7 +144,7 @@ func (self *merge15Desk) checkDisclosed(ctx context.Context, t testing.TB, diges
 		t.Fatalf("the review of %s shows %+v", digest.name, terms)
 	}
 	shown := self.decide(ctx, t, digest.approval, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, "")
-	lines := terms.Lines()
+	lines, said := terms.Lines(), []string{}
 	for _, start := range []string{"Runner ", "Tools: mail_send", "Mail to: " + wanted[0], "Budget "} {
 		index := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, start) })
 		if index < 0 {
@@ -150,7 +153,9 @@ func (self *merge15Desk) checkDisclosed(ctx context.Context, t testing.TB, diges
 		if !strings.Contains(shown.Text, lines[index]) {
 			t.Fatalf("Dana's phone does not show %q:\n%s", lines[index], shown.Text)
 		}
+		said = append(said, lines[index])
 	}
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, said...)
 
 	stored := self.request(ctx, t, digest.approval).Action
 	body, err := terms.Body(nil)
@@ -494,6 +499,7 @@ func (self *merge15Desk) requireWaits(ctx context.Context, t testing.TB, digest 
 	if self.delivered(ctx, t, self.mailbox.Address, digest.subject()) != 0 {
 		t.Fatalf("%s went out", digest.name)
 	}
+	self.settle(digest.subject(), false)
 	return parked
 }
 
@@ -510,13 +516,10 @@ func TestE2eUserMerge15(t *testing.T) {
 	names := []string{covered, "recipient", "runbudget", "monthbudget", "off", "manifest", "revoked", evidence}
 	setup := &userReviewSetup{writers: names, member: "ben"}
 	qualification := qualifyUserReview(t, "MERGE-15", 2)
+	closing := closeUserReviewSends(t, "MERGE-15")
 	withProgramWorldOf(t, setup, func(t testing.TB, ctx context.Context, world *programWorld) {
 		desk := &merge15Desk{programWorld: world, ben: setup.memberDevice}
 		approved, other := world.mailbox.Address, world.sender
-		// only a verified network may mail anyone outside it
-		if err := world.world.VerifyNetwork(ctx, world.mailbox.Network, false, nil); err != nil {
-			t.Fatal(err)
-		}
 		mismatches := []*merge15Mismatch{
 			{name: "recipient", recipients: []string{approved, other}, change: func(digest *merge15Digest) {
 				desk.narrow(ctx, t, digest, func(request *sidecar.ProgramPageScheduleRequest) {
@@ -560,8 +563,8 @@ func TestE2eUserMerge15(t *testing.T) {
 		qualification.checkpoint(t, world.world)
 		outside := fmt.Sprintf("%s, again", covered)
 		inside := desk.digest(ctx, t, covered, []string{approved, merge15Outsider},
-			desk.sendTo(t, "inside", []string{approved, merge15Outsider}, "Digest "+covered, "Rehearsal starts at seven."),
-			desk.send(t, "outside", other, outside, "Rehearsal starts at seven."))
+			desk.sendTo(t, "inside", []string{approved, merge15Outsider}, "Digest "+covered, merge15Text),
+			desk.send(t, "outside", other, outside, merge15Text))
 		digests := []*merge15Digest{inside}
 		defer func() {
 			for _, digest := range digests {
@@ -585,8 +588,11 @@ func TestE2eUserMerge15(t *testing.T) {
 		parked := desk.awaitParked(ctx, t, "outside")
 		desk.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		desk.requirePaused(ctx, t, parked, other)
+		sayUserReview(irevPhone, irevNeedsYou, desk.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, "").Text, other, outside, merge15Text)
 		desk.awaitDelivered(ctx, t, approved, inside.subject())
 		desk.checkBasis(ctx, t, inside)
+		desk.settle(inside.subject(), true)
+		desk.settle(outside, false)
 
 		// 2. Every other signer, member, scope, budget, schedule, manifest and evidence pauses the send, and the DNS
 		// service never takes the standing approval.
@@ -610,6 +616,34 @@ func TestE2eUserMerge15(t *testing.T) {
 			}
 		})
 		desk.checkBasis(ctx, t, inside)
+
+		closing.Effects().Read(irevMessage, func(ctx context.Context) ([]string, error) {
+			subjects, err := world.subjects(ctx)
+			if err != nil {
+				return nil, err
+			}
+			page, err := world.mailbox.Mail.ListAddress(ctx, other, nil)
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range page.Entries {
+				// the sender's own copy of what went out is no second message
+				if subject := entry.Entry.GetSubject(); entry.RepoId == world.mailbox.MailboxId && subject == outside {
+					subjects = append(subjects, subject)
+				}
+			}
+			return subjects, nil
+		})
+		const instructions = "a program's instructions"
+		closing.settings.Privacy.UnshownKindReasons[instructions] = "a schedule's card shows its runner, tools, places and budgets, and the instructions stand in the program's signed definition"
+		for kind, texts := range map[string][]string{
+			"a subject": {outside}, "a message": {merge15Text}, instructions: {inside.program.Agents[0].Spec.Instructions, "Send today's digest to everyone."},
+		} {
+			for _, text := range texts {
+				closing.Plant(closing.currentCapture(), kind, text)
+			}
+		}
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }

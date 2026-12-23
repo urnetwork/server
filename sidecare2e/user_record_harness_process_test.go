@@ -36,6 +36,12 @@ type userRecHook struct {
 	TookMillis int64 `json:"took_millis"`
 }
 
+// What ur's MCP server gives a harness at its handshake, before any call of its own.
+type userRecServer struct {
+	Instructions string   `json:"instructions"`
+	Tools        []string `json:"tools"`
+}
+
 // Opens the session's local transcript and answers what SessionStart names as its source. A new session's is empty, a
 // resumed one goes on where it stood, and a fork starts from its parent's under an id of its own.
 func (self *userFlHarness) openTranscript() (string, error) {
@@ -94,6 +100,25 @@ func (self *userFlHarness) serveRecord(ctx context.Context, call *userFlHarnessC
 			return string(page), map[string]any{"url": address, "code": response.StatusCode, "codeText": http.StatusText(response.StatusCode),
 				"bytes": len(page), "result": string(page)}, err
 		})
+	case "load":
+		// the model loads one of the harness's skills by its name, whose text then stands in its context
+		return self.ownTool(ctx, "Skill", map[string]any{"skill": call.Text}, reply, func() (string, any, error) {
+			text, err := os.ReadFile(filepath.Join(self.skills(), call.Text, "SKILL.md"))
+			reply.Output = string(text)
+			return reply.Output, map[string]any{"success": err == nil, "commandName": call.Text}, err
+		})
+	case "server":
+		// what ur's server told the harness as it connected: its instructions and its tools
+		told := &userRecServer{Instructions: self.relay.InitializeResult().Instructions}
+		for tool, err := range self.relay.Tools(ctx, &mcpclient.ListToolsParams{}) {
+			if err != nil {
+				return err
+			}
+			told.Tools = append(told.Tools, tool.Name)
+		}
+		var err error
+		reply.Result, err = json.Marshal(told)
+		return err
 	case "prompted":
 		return self.prompted(ctx, call, reply)
 	case "hooks":

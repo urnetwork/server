@@ -59,7 +59,7 @@ func TestE2eUserEnc5(t *testing.T) {
 		phoneGoogle.requireKeyKeepsTo(ctx, t, laptopGoogle)
 		laptopAws.requireKeyKeepsTo(ctx, t, phoneAws)
 
-		// the phone lets go of its own AWS machine, which the laptop cannot sign in to
+		// the phone lets go of its own AWS machine; TestE2eUserEnc5SignInHereAws signs a computer in to one
 		phoneAws.delete(ctx, t, phone)
 
 		sam.requireSignInHere(ctx, t, laptop, phoneGoogle, phone, laptopGoogle)

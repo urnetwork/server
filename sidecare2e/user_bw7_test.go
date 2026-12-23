@@ -131,9 +131,21 @@ func bw7CheckFiled(ctx context.Context, t testing.TB, bw *bwCase, delivery *bwDe
 	}
 }
 
+// A receiver as bw7TakenUnderOldSet has mail reach it.
+type bw7Returning struct {
+	id sidecar.Id
+	// Opens a sender's connection to that receiver alone.
+	dial func() *bwMta
+	// Takes it off its network and brings it back. Both nil for the device that holds a Community store, without which
+	// Dana's phone has nowhere to write a block: it is only slow to read the set.
+	leave    func()
+	comeBack func()
+}
+
 // Mail that reaches a receiver as it comes back, before it has read the set that blocks its sender: taken under the
-// old set, never bounced, and filed by Dana's devices. target sends to that receiver alone.
-func bw7TakenUnderOldSet(ctx context.Context, t testing.TB, bw *bwCase, receiverId sidecar.Id, dial func() *bwMta, sender string, meanwhile func(version uint64)) {
+// old set, never bounced, and filed by Dana's devices. meanwhile runs once she has blocked the sender and before the
+// receiver has read of it.
+func bw7TakenUnderOldSet(ctx context.Context, t testing.TB, bw *bwCase, receiver *bw7Returning, sender string, meanwhile func(version uint64)) {
 	t.Helper()
 	unread := map[string]int64{}
 	for _, device := range []*bwApp{bw.Handset, bw.Receiver} {
@@ -141,7 +153,10 @@ func bw7TakenUnderOldSet(ctx context.Context, t testing.TB, bw *bwCase, receiver
 		unread[device.Name] = bw7Unread(t, device)
 	}
 	barriers := bw.World.T3().Net().Barriers()
-	site := bw7LoadBarrier + "@" + receiverId.String()
+	if receiver.leave != nil {
+		receiver.leave()
+	}
+	site := bw7LoadBarrier + "@" + receiver.id.String()
 	if err := barriers.Arm(site, "", 0); err != nil {
 		t.Fatal(err)
 	}
@@ -152,15 +167,18 @@ func bw7TakenUnderOldSet(ctx context.Context, t testing.TB, bw *bwCase, receiver
 		}
 	}()
 	_, version := bw7Block(ctx, t, bw, sender)
+	meanwhile(version)
+	if receiver.comeBack != nil {
+		receiver.comeBack()
+	}
 	if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
 		t.Fatalf("the receiver that comes back never asked for the new set: %v", err)
 	}
 	late := newBw5Delivery(bw.Domains.Get(t, bw7Domain), sender, "", bw.Address, "One more thing", "It came as the receiver did.")
-	if answer := bw7Send(ctx, t, dial(), late); !answer.taken() {
+	if answer := bw7Send(ctx, t, receiver.dial(), late); !answer.taken() {
 		t.Errorf("a receiver with the old set answered %q", answer.Reply)
 	}
 	bw.draws[sidecar.QuotaMeterMx] += int64(len(late.Message.Body))
-	meanwhile(version)
 	released = true
 	if err := barriers.Release(site); err != nil {
 		t.Fatal(err)
@@ -193,7 +211,7 @@ func TestE2eUserBw7(t *testing.T) {
 				}
 				return mta
 			}
-			bw7TakenUnderOldSet(ctx, t, bw, laptop.sidecarId, dial, "eli", func(next uint64) { version = next })
+			bw7TakenUnderOldSet(ctx, t, bw, &bw7Returning{id: laptop.sidecarId, dial: dial}, "eli", func(next uint64) { version = next })
 			bw7AwaitLoaded(ctx, t, bw, "the laptop", laptop.Mail(ctx, t), version, []string{ada, "address:eli@" + bw7Domain})
 			for _, name := range []string{"ada", "eli"} {
 				if answer := bw7Send(ctx, t, dial(), bw7Message(bw, t, name)); !answer.blocked() {
@@ -233,7 +251,19 @@ func TestE2eUserBw7(t *testing.T) {
 
 		// 2.
 		eli := "address:eli@" + bw7Domain
-		bw7TakenUnderOldSet(ctx, t, bw, returning.id, func() *bwMta { return team.dial(ctx, t, returning) }, "eli", func(next uint64) {
+		bw7TakenUnderOldSet(ctx, t, bw, &bw7Returning{
+			id: returning.id, dial: func() *bwMta { return team.awaitDial(ctx, t, returning) },
+			leave: func() {
+				if ended, err := returning.link.Down(); err != nil || ended == 0 {
+					t.Fatalf("%s went offline with %d connections: %v", returning.Name, ended, err)
+				}
+			},
+			comeBack: func() {
+				if _, err := returning.link.Move("wifi"); err != nil {
+					t.Fatal(err)
+				}
+			},
+		}, "eli", func(next uint64) {
 			version = next
 			for _, indexer := range []*bw6Indexer{departing, enclave} {
 				bw7AwaitLoaded(ctx, t, bw, indexer.Name, indexer.mail, version, []string{ada, eli})

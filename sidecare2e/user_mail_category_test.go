@@ -343,6 +343,11 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	})
 
 	makeUserMail2TwoAtOnce(ctx, t, home, sam, phone, shop.Label)
+	// what the library and the shop sent is in Sam's mailbox once each
+	for _, name := range []string{"card", "verify", "order"} {
+		closing.Effects().Did(userMail1ListEffect, name+"@"+world.dnssec.sender.Domain())
+	}
+	closing.Effects().Read(userMail1ListEffect, userMailHeld(home.mail))
 	leaveOutUserMailReads(closing)
 	home.finish(ctx, t, closing)
 }
@@ -367,11 +372,35 @@ func findUserMail2Order(ctx context.Context, t testing.TB, home *userMailHome, p
 	repos := sdk.NewIdList()
 	repos.Add(repoId)
 	var hits []*sdk.SidecarSearchHit
+	defer func() {
+		if len(hits) == 0 {
+			t.Log(userMail2SearchState(ctx, home, phone.Core(), order.Read.RepoId, word))
+		}
+	}()
 	userRecoveryWait(ctx, t, "the order in the phone's search", func() (bool, error) {
 		hits = readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: word, Scope: sdk.SidecarSearchScopeLatest, RepoIds: repos, Remote: sdk.SidecarSearchRemoteOff})
 		return 0 < len(hits), nil
 	})
 	requireUserMailShopOrderHit(t, ctx, phone.Core(), order.Read.RepoId, order, hits)
+}
+
+// What each of Sam's devices holds of his mailbox's index, and what the device that receives finds, for a search that
+// found nothing.
+func userMail2SearchState(ctx context.Context, home *userMailHome, phone *sidecar.Sidecar, repoId sidecar.Id, word string) string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	lines := []string{}
+	for name, core := range map[string]*sidecar.Sidecar{"phone": phone, "receiver": home.laptop.Sidecar()} {
+		status, err := core.GetSearchStatus(&repoId)
+		lines = append(lines, fmt.Sprintf("the %s's index: %+v (%v)", name, status, err))
+	}
+	stream, err := home.mail.Search(ctx, &sidecar.MailSearchArgs{Text: word})
+	if err != nil {
+		return strings.Join(append(lines, fmt.Sprintf("the receiver's search: %v", err)), "\n")
+	}
+	defer stream.Close()
+	page, progress, done, err := stream.Next()
+	return strings.Join(append(lines, fmt.Sprintf("the receiver's search: %d hits, %+v, done %t (%v)", len(page), progress, done, err)), "\n")
 }
 
 // An agent on the laptop reads Sam's mail. The sign-in code is withheld from it, no tool of its opens the vault, and

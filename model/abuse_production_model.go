@@ -292,7 +292,12 @@ type abuseProductionReach struct {
 // Read the tier and hosted custody in one snapshot. The read refreshes no cache and does not reconcile the zone's
 // mail policy. A paid network keeps Pro or Team's reading while its upgrade's migration adopts the local log.
 func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionReach {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
+	settings := GetNetworkLogLocalSettings()
+	if settings.Unknown {
+		// a production never says that URnetwork holds a store it may not hold
+		return &abuseProductionReach{storeErr: ErrNetworkLogLocalUnknown}
+	}
+	if !settings.CommunityLocal {
 		return &abuseProductionReach{tierKnown: true, storeHeld: true}
 	}
 	reach := &abuseProductionReach{}

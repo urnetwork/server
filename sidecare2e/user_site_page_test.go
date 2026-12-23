@@ -61,6 +61,13 @@ type sitePageSettings struct {
 	// authorities that build trusts beyond the exits. Nil opens the page as a release builds it.
 	Model *computetest.ScriptedModel
 	Roots []byte
+	// The release that build stands for, whose policy and featured skills it reads; nil for one that carries neither.
+	Release *sitePageRelease
+	// Whether the key origin's frame can draw, so the person can answer its private input dialog there. A frame that
+	// cannot declines each one.
+	Draws bool
+	// In that build, the room the browser keeps files' names in, in place of its 32 MiB. Zero leaves it.
+	NamesByteCount int64
 	// How long one request may take, a tab's opening among them: it compiles the page's whole build.
 	ReplyTimeout time.Duration
 	// How long a state the page polls for may take, and how often it asks, as MemberProvider does while it waits.
@@ -107,6 +114,15 @@ type sitePageAdmission struct {
 	VaultId       string `json:"vault_id"`
 	RequestedMode string `json:"requested_mode"`
 	Mode          string `json:"mode"`
+	// The stores of its Community network a waiting browser may join.
+	Stores []*sitePageStore `json:"stores"`
+}
+
+// A store another device holds, as the page shows it: the number the person compares, and whether they said it is the
+// same.
+type sitePageStore struct {
+	Number    string `json:"number"`
+	Confirmed bool   `json:"confirmed"`
 }
 
 // What a tab shows once its frame answered.
@@ -152,6 +168,8 @@ type sitePage struct {
 	}
 	// The session ur.io's page signed in with.
 	Session string
+	// The browser's folder: its key origin's private file system in files/, and what the person picks or saves beside it.
+	work string
 
 	stdin io.WriteCloser
 	done  chan struct{}
@@ -232,7 +250,7 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 	}
 	(&siteServer{Rules: inputs, Address: settings.Address, KeyOrigin: keyOrigin}).serve(t)
 
-	self := &sitePage{settings: settings, world: world, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
+	self := &sitePage{settings: settings, world: world, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
 		credentials: map[string]bool{}, calls: map[[2]int]context.CancelFunc{}}
 	host := map[string]any{"page_origin": sitePageOrigin, "key_origin": sitePageKeyOrigin, "address": settings.Address, "work": work,
 		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs")}
@@ -241,7 +259,17 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		if err != nil {
 			t.Fatal(err)
 		}
-		host["test"] = map[string]any{"device": device, "roots": string(settings.Roots)}
+		test := map[string]any{"device": device, "roots": string(settings.Roots), "names": settings.NamesByteCount}
+		if settings.Release != nil {
+			test["release"] = settings.Release
+		}
+		host["test"] = test
+	}
+	if settings.Draws {
+		host["draws"] = true
+	}
+	if files := filepath.Join(inputs, "fileEditor.mjs"); userSitePageHas(files) {
+		host["files"] = files
 	}
 	chosen, err := json.Marshal(host)
 	if err != nil {
@@ -305,6 +333,12 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		t.Fatalf("the browser did not start: %v", ctx.Err())
 	}
 	return self
+}
+
+// Whether the page's inputs hold the file at path, which an older build of them may not.
+func userSitePageHas(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // The page's Go build: the release's, or the one that asks the test for its model.
@@ -443,8 +477,12 @@ func (self *sitePage) diagnosis() string {
 	for _, message := range self.shown[max(0, len(self.shown)-12):] {
 		shown = append(shown, fmt.Sprintf("%.600s", message))
 	}
-	return fmt.Sprintf("refused: %q\nconsole:\n%s\nlast shown:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"), strings.Join(shown, "\n"),
-		self.exit, self.world.recentCalls(self.settings.Name))
+	events := []string{}
+	for _, event := range self.events[max(0, len(self.events)-12):] {
+		events = append(events, fmt.Sprintf("%s %.600s", event.Tab, event.Raw))
+	}
+	return fmt.Sprintf("refused: %q\nconsole:\n%s\nlast events:\n%s\nlast shown:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"),
+		strings.Join(events, "\n"), strings.Join(shown, "\n"), self.exit, self.world.recentCalls(self.settings.Name))
 }
 
 // Sends the browser one request and answers its reply.
@@ -513,6 +551,12 @@ func (self *sitePage) Close(ctx context.Context, t testing.TB, tab string, crash
 		how = "crash"
 	}
 	self.mustAsk(ctx, t, how+" "+tab, map[string]any{"tab": tab, "close": how})
+}
+
+// The key origin's next release is out: a Worker made from here on carries its policy, and one that runs keeps its own.
+func (self *sitePage) Promote(ctx context.Context, t testing.TB, release *sitePageRelease) {
+	t.Helper()
+	self.mustAsk(ctx, t, "the next release", map[string]any{"release": release})
 }
 
 // One operation of the page Worker, as the page's views ask for it.

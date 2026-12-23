@@ -367,7 +367,9 @@ func userToolPlanned(t testing.TB, turns ...*computetest.ScriptedTurn) []*comput
 	t.Helper()
 	first := turns[0]
 	id := "plan-" + first.ToolCalls[0].Id
-	plan := &computetest.ScriptedTurn{Match: first.Match, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, id, first.Match.UserText)}}
+	goal := []rune(first.Match.UserText)
+	goal = goal[:min(len(goal), sidecar.DefaultAgentWorkSettings().TitleCharCount)]
+	plan := &computetest.ScriptedTurn{Match: first.Match, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, id, string(goal))}}
 	first.Match = &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: "Work plan updated."}
 	return append([]*computetest.ScriptedTurn{plan}, turns...)
 }

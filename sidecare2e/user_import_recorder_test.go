@@ -133,7 +133,7 @@ func TestE2eUserImp20(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
-	settings.ConfigureWorld = closing.join
+	settings.ConfigureWorld, settings.RemoteModel = closing.join, true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, plain, stopped = computetest.FakePackStack, "stackpack/stackpack", "build1", "build2"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
@@ -167,6 +167,7 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Screens().Says("phone", "Featured skills", infra)
 
 		// 1. Get and setup, and a conversation in words of its own
+		dana.readsNotice(t, directFixtureDisclosure)
 		dana.public.addSite(computetest.FakePackAddedHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/diff-reader.tgz": {Body: []byte("the diff reader")}})
 		first := dana.head(ctx, t, source)
 		closing.Plant(capture, "import's source", source)
@@ -185,7 +186,7 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Screens().Says("laptop", "ur import show", stack, source, first)
 		talks := func(room *userImportRoom, typed string, answer string) sidecar.Id {
 			t.Helper()
-			room.model.says(answer)
+			room.answers(answer)
 			before := userImportPushes(capture.RequestLog(""), dana.vaultId)
 			runId := dana.says(ctx, t, room, typed)
 			for _, text := range []string{typed, answer} {
@@ -201,7 +202,9 @@ func TestE2eUserImp20(t *testing.T) {
 		}
 		talks(room, "/ship "+capture.CanaryText("command Dana typed"), "Left before the release: "+capture.CanaryText("import's answer"))
 
-		// its running time is charged as any enclave's, by the second and the provider's price
+		// its gateway's call is metered as one that Dana's own enclave makes for an agent of its own, its running time as
+		// any enclave's, by the second and the provider's price
+		own := other.asksModel(ctx, t)
 		meter := newUserImportMeter(t, dana)
 		running, otherRunning := meter.window(ctx, t, room.at()), meter.window(ctx, t, other.at())
 		at := running.RunningFrom.Truncate(time.Second).Add(5 * time.Second)
@@ -209,8 +212,10 @@ func TestE2eUserImp20(t *testing.T) {
 			at = later
 		}
 		meter.run(ctx, t, at)
-		meter.requireBills(ctx, t, &userImportBill{enclaveId: room.at().EnclaveId, name: stack, seconds: userImportSeconds(running, at)},
-			&userImportBill{enclaveId: other.at().EnclaveId, name: plain, seconds: userImportSeconds(otherRunning, at)})
+		meter.requireBills(ctx, t, &userImportBill{enclaveId: room.at().EnclaveId, name: stack, seconds: userImportSeconds(running, at),
+			calls: 1, sidecarId: room.at().SidecarId, agentId: room.billingAgentId()},
+			&userImportBill{enclaveId: other.at().EnclaveId, name: plain, seconds: userImportSeconds(otherRunning, at),
+				calls: 1, sidecarId: other.at().SidecarId, agentId: own})
 
 		// 3. a delisting comes with the signed policy to every device alike, and no device says which skills it has
 		dana.delist(t, sidecar.ProgramFeaturedDelisting{Name: docs, Commits: []string{strings.TrimPrefix(docsPin, docs+"@")}, Code: "security",
@@ -320,6 +325,5 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.finishClose(ctx, t, closing, slices.Collect(maps.Values(rooms))...)
 		reporter.checked = true
 	})
-	endUserImportPart(t, "IMP-20", "programImportRepository, which pushes an import's branch and opens its pull request, has no implementation, so step 1 opens none; "+
-		"and the broker refuses an agents' enclave its model calls (computeservice/engine.go), so no gateway call of an import is there to compare with another enclave's")
+	endUserImportPart(t, "IMP-20", "step 1's pull request, whose repository Dana's desk answers for (sidecar/program_import_repository.go), is not driven here")
 }

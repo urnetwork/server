@@ -58,12 +58,20 @@ func TestComputeProviderBalanceInstallsOnlyForAnAccount(t *testing.T) {
 	if installed(testComputeGroupsLinked, testComputeProviderBalanceArgs(t, engy)) {
 		t.Fatal("an account whose adapter this release does not enable started the check")
 	}
-	if installed(testComputeGroupsLinked, testComputeProviderBalanceArgs(t, "", computeservice.ComputeProviderIdEngy)) {
+	if installed(testComputeGroupsLinked, testComputeProviderBalanceArgs(t, "providers: {}\n", computeservice.ComputeProviderIdEngy)) {
 		t.Fatal("a file with no account started the check")
 	}
 	for _, unlinked := range []string{work.ComputeJobGroupLedger, work.ComputeJobGroupProviders} {
 		if installed(func(group string) bool { return group != unlinked }, testComputeProviderBalanceArgs(t, engy, computeservice.ComputeProviderIdEngy)) {
 			t.Fatalf("a binary without %s installed the check", unlinked)
+		}
+	}
+	// its forecast counts the running enclaves where this binary links their rows, and a rate given to it stands
+	for _, linked := range []bool{false, true} {
+		run := NewComputeProviderBalanceRun(testComputeProviderBalanceArgs(t, engy, computeservice.ComputeProviderIdEngy))
+		installComputeProviderBalanceRun(&work.ComputeJobDeps{}, func(group string) bool { return linked || group != work.ComputeJobGroupEnclaves }, run)
+		if (run.args.Rates != nil) != linked {
+			t.Fatalf("the enclaves' rows linked %v: rates %v", linked, run.args.Rates)
 		}
 	}
 	broken := testComputeProviderBalanceArgs(t, engy, computeservice.ComputeProviderIdEngy)

@@ -125,9 +125,12 @@ func (self *userDocWorld) Admit(ctx context.Context, t testing.TB, on *userOffCo
 	self.statements = append(self.statements, "sidecar_admit by "+userDocFirst)
 }
 
-// Dana's phone keeps a note from before any computer of the case, and still reads it at the end.
+// Dana's phone makes her vault as it opens, so that a computer's request can reach it, and then keeps a note from before
+// any computer of the case, which it still reads at the end.
 func (self *userDocWorld) KeepNote(ctx context.Context, t testing.TB) {
 	t.Helper()
+	awaitWorldMemberVault(ctx, t, self.Phone.app.Core().ConfigFollower(), self.Network.MemberId())
+	self.statements = append(self.statements, "repo_create(vault) by "+userDocPhone)
 	const name = "note.txt"
 	evs, text := self.Phone.app.GetEvs(), self.privacy.Canary("a note on the phone")
 	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
@@ -167,13 +170,7 @@ func (self *userDocWorld) Wrote(t testing.TB, on *userOffComputer, address strin
 // Dana's own record, which the close then holds to the sessions that ran.
 func (self *userDocWorld) Record(ctx context.Context, t testing.TB, on *userOffComputer) *inst1World {
 	t.Helper()
-	signer := userDocFirst
-	if _, made := self.vault(ctx, t); made {
-		// her yes to ur install there made it
-		signer = on.Name
-	}
 	self.record = self.userOffWorld.Record(ctx, t, on)
-	self.statements = append(self.statements, "repo_create(vault) by "+signer)
 	return self.record
 }
 
