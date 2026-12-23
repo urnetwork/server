@@ -79,7 +79,6 @@ func TestX402SellsNoDataPackWithoutADuration(t *testing.T) {
 func TestCardSellsNoDataPackWithoutADuration(t *testing.T) {
 	installSyntheticPro(t)
 	dataPackTestSetDuration(0)
-	cryptoTestHasAuthMethod(t, true)
 	cryptoTestResetLimiters()
 
 	result, err := StripeCreateCheckoutSession(&StripeCreateCheckoutSessionArgs{ItemId: StripeItemData1Tib}, solanaTestPaymentSession(server.NewId()))
@@ -113,7 +112,6 @@ func TestCryptoSellsNoDataPackWithoutADuration(t *testing.T) {
 		model.CryptoAssetZec: newFakeCryptoWallet(model.CryptoAssetZec),
 	})
 	cryptoTestStandardRates(t)
-	cryptoTestHasAuthMethod(t, true)
 	clientSession := solanaTestPaymentSession(server.NewId())
 	quoteOf := func(asset string) *CryptoPaymentQuoteResult {
 		cryptoTestResetLimiters()
