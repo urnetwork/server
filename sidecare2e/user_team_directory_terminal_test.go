@@ -239,10 +239,10 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Approve request %s?", readId), "approve", readId)
 	// her one yes grants once, and her no nothing, as the network's log holds it
-	subject := self.benTerminal.Binding.SidecarId
-	self.closing.Effects().Did(userTeam6ReadEffect, subject.String()+" reader")
+	benId := self.benTerminal.Binding.SidecarId
+	self.closing.Effects().Did(userTeam6ReadEffect, benId.String()+" reader")
 	self.closing.Effects().Read(userTeam6ReadEffect, func(ctx context.Context) ([]string, error) {
-		return self.grants(ctx, watch, subject)
+		return self.grants(ctx, watch, benId)
 	})
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Deny request %s?", writeId), "deny", writeId, "--note="+userTeam6TerminalNote)
 
@@ -264,7 +264,7 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := sidecar.AclSidecarSubject(self.benTerminal.Binding.SidecarId)
+	subject := sidecar.AclSidecarSubject(benId)
 	if rights := acl.EvsAccess(subject, self.repoId, sidecar.AclTokenAudienceEvs, time.Now()).Rights; !rights.Has(sidecar.AclEvsRead) || rights.Has(sidecar.AclEvsWrite) {
 		t.Errorf("Ben holds %v of the repo, want reading alone", rights)
 	}
