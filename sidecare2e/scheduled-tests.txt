@@ -88,6 +88,7 @@ full stack - sidecare2e TestE2eMailShopVerifiesWithBurnerCodeSdk TestE2eLife7Del
 full stack - sidecare2e TestE2eMailOfflineWakeWithoutSocketsReadinessProbe TestE2eNativeCliPublicTlsColdFirstPublish tags=sidecar_testhooks
 full stack - sidecare2e TestE2eTierIndexerPath TestE2eTier12 tags=sidecar_testhooks
 full stack - sidecare2e TestE2eEvsFileModeAcknowledgedWritesAcrossWriterRestart TestE2eEvsFileModeCheckpointAfterReaderRemoval TestE2eEvsFileModeHintLatency tags=sidecar_testhooks
+full stack - sidecare2e TestE2eFileEraseAndItsHolders TestE2eFileEraseAtATerminal tags=sidecar_testhooks
 
 # The release kit: installing, updating and removing ur by every method.
 full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
@@ -229,6 +230,8 @@ user stack hosted sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart3ReapsASilentRunner
 user stack hosted sidecare2e TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole
+user stack hosted sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5ExporterRevoked tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec5TaggedDeposit tags=sidecar_native_s5
@@ -273,6 +276,8 @@ user stack fake-clouds sidecare2e TestE2eUserEnc5
 user stack fake-clouds sidecare2e TestE2eUserEnc5Resume
 user stack fake-clouds sidecare2e TestE2eUserEnc5ConsoleKill
 user stack fake-clouds sidecare2e TestE2eUserEnc5SlowBoot
+user stack fake-clouds sidecare2e TestE2eUserEnc5SlowBootAws
+user stack fake-clouds sidecare2e TestE2eUserEnc5SignInHereAws
 user stack fake-clouds sidecare2e TestE2eUserEnc5Invite
 user stack fake-clouds sidecare2e TestE2eUserEnc5Store
 user stack fake-clouds sidecare2e TestE2eUserEnc5GooglePrice
@@ -281,6 +286,8 @@ user stack fake-clouds sidecare2e TestE2eUserEnc6Refused
 user stack fake-clouds sidecare2e TestE2eUserEnc6Store
 user stack fake-clouds sidecare2e TestE2eUserEnc6Launch
 user stack fake-clouds sidecare2e TestE2eUserEnc6Rules
+user stack fake-clouds sidecare2e TestE2eUserEnc6ImageUpdate
+user stack fake-clouds sidecare2e TestE2eUserEnc6DiskElsewhere
 user stack default sidecare2e TestE2eUserEnc7
 user stack default sidecare2e TestE2eUserEnc7Alone
 user stack fake-provider sidecare2e TestE2eUserEnc1ProviderLifecycle
@@ -978,6 +985,7 @@ user stack default sidecare2e TestE2eUserScope2 TestE2eUserScope2EveryModel
 user stack default sidecare2e TestE2eUserScope3
 user stack default sidecare2e TestE2eUserScope4 TestE2eUserScope4OwnCloud
 user stack default sidecare2e TestE2eUserScope4GoogleSnp
+user stack default sidecare2e TestE2eUserScope4OwnCloudRestart
 user stack default sidecare2e TestE2eUserScope5 TestE2eUserScope5Desktops
 user stack default sidecare2e TestE2eUserHimp11
 user stack default sidecare2e TestE2eUserHimp12
