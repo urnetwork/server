@@ -50,6 +50,8 @@ type tmplChecksWorld struct {
 	writer, answers *sidecar.SidecarRecord
 	gate            *sidecar.ApprovalGate
 	room            *sidecart3.T3Device
+	// The enclave that room is an incarnation of.
+	enclaveId sidecar.Id
 	// Cleo's changes, for the names of their clones.
 	changes int
 	// The installs' pull requests that finish has taken, by repository and number.
@@ -314,6 +316,7 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	}
 	self.room = devices[0]
 	laptop, core, enclaveId := self.network.Owner(), self.room.Sidecar(), sidecar.NewEnclaveId()
+	self.enclaveId = enclaveId
 	identity := core.Identity()
 	pin, err := self.network.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(), MemberId: self.network.MemberId().Bytes(),
