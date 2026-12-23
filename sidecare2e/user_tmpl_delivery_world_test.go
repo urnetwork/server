@@ -85,7 +85,7 @@ func (self *tmplDeliveryLink) serve(t testing.TB, git *computetest.FakeGitHost) 
 	if err := git.ServeIssuer(self.issuer); err != nil {
 		t.Fatal(err)
 	}
-	definition, err := git.ServiceDefinition(&computetest.FakeGitServiceArgs{Issuer: self.issuer, ClientId: tmplDeliveryClient, Ready: true})
+	definition, err := git.ServiceDefinition(&computetest.FakeGitServiceArgs{Issuer: self.issuer, ClientId: tmplDeliveryClient, Ready: true, Workflows: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,8 @@ func (self *tmplDeliveryWorld) result(ctx context.Context, t testing.TB, install
 	if result == nil {
 		t.Fatalf("run %d ended %s with no result: %s", run, outcome, words)
 	}
-	want, shown := tmplChecksRequest(t, result), ""
+	// a page shows a result's words on one line
+	want, shown := strings.ReplaceAll(tmplChecksRequest(t, result), `\n`, " "), ""
 	defer func() {
 		if t.Failed() {
 			t.Logf("run %d came to\n%s\nand the laptop shows\n%s", run, want, shown)
