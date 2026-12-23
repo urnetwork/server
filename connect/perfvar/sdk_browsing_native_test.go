@@ -16,6 +16,7 @@ import (
 
 	clientconnect "github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/server/internal/loopbackexittest"
 )
 
 // Different origin destinations may concurrently reuse a local TCP source port.
@@ -222,8 +223,9 @@ func (self *sdkBrowsingOriginConn) Close() error {
 	return self.closeErr
 }
 
-// Public probe traffic keeps its ordinary dialer. Only named documentation
-// endpoints translate; old-provider refusal is an actual NAT dial error.
+// Only named documentation endpoints translate; every other destination, such
+// as a public one the device probes, is refused. Old-provider refusal is an
+// actual NAT dial error.
 func (self *sdkBrowsingNative) dialProvider(ordinal int, ctx context.Context, network, address string) (net.Conn, error) {
 	if self.scenario.rejectNavigationDial(ordinal, address) {
 		return nil, errors.New("synthetic old-provider new-navigation refusal")
@@ -237,7 +239,7 @@ func (self *sdkBrowsingNative) dialProvider(ordinal int, ctx context.Context, ne
 		return nil, err
 	}
 	if !netip.MustParsePrefix("203.0.113.0/24").Contains(ip) {
-		return (&net.Dialer{}).DialContext(ctx, network, address)
+		return nil, loopbackexittest.Refuse(network, address)
 	}
 	self.stateLock.Lock()
 	destination := ""

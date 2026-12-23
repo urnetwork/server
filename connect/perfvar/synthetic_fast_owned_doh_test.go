@@ -193,6 +193,16 @@ func (self *syntheticFastOwnedDoh) matches(ip net.IP, port int) bool {
 	return ok && self.endpoints[netip.AddrPortFrom(address.Unmap(), uint16(port))]
 }
 
+// Whether a provider dial, "ip:port" as its NAT passes it, is to an endpoint of
+// the default resolver.
+func (self *syntheticFastOwnedDoh) serves(network, address string) bool {
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return false
+	}
+	endpoint, err := syntheticFastOwnedDohEndpoint(address)
+	return err == nil && self.endpoints[endpoint]
+}
+
 // This is the provider's upstream substitution, not its carrier/API fallback.
 func (self *syntheticFastOwnedDoh) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	endpoint, err := syntheticFastOwnedDohEndpoint(address)
