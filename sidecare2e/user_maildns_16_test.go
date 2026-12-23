@@ -88,9 +88,7 @@ func newUserMaildnsLeaving(t testing.TB, closing *caseClose) (leaving *userMaild
 		names: append(userMaildnsDelegated(userMaildnsLabsDomain), "MX "+userMaildnsLabsDomain),
 	}
 	self.acme = world.addTeam(ctx, t, "acme", nil, nil)
-	if closing != nil {
-		self.acme.keepNote(ctx, t, closing, "Ana's laptop")
-	}
+	self.acme.keepNote(ctx, t, closing, "Ana's laptop")
 	self.acme.addDomain(ctx, t, userMaildnsLabsDomain, WorldDnsHostConnect)
 	self.acme.addSite(ctx, t, userMaildnsLabsDomain, self.host)
 	self.ana = self.acme.openApp(ctx, t, self.acme.team.Owner.Root, self.acme.laptop, nil)
@@ -356,9 +354,10 @@ func TestE2eUserMaildns16(t *testing.T) {
 // checks (section 7.6) the domain is dropped. The same answers follow, and the list shrinks to nothing as the records go.
 func TestE2eUserMaildns16Dropped(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "MAILDNS-16", defaultPebbleCaseCloseSettings("MAILDNS-16"))
 	run := newSafeQualification(t, "MAILDNS-16", "hosted", 3)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		leaving, ctx := newUserMaildnsLeaving(t, nil)
+		leaving, ctx := newUserMaildnsLeaving(t, closing)
 		defer leaving.end()
 		acme, ana, host := leaving.acme, leaving.ana, leaving.host
 		const domain = userMaildnsLabsDomain
@@ -383,6 +382,9 @@ func TestE2eUserMaildns16Dropped(t *testing.T) {
 			t.Fatalf("after seven failed days the Team still holds the domain: %+v", held)
 		}
 		leaving.left(ctx, t)
+		listed := ana.view(ctx, t, domain)
+		closing.Screens().Showed("Ana's phone", "mail records", listed.String())
+		closing.Screens().Says("Ana's phone", "mail records", domain, "remove_delegation")
 		run.pass(t, leaving.World, 0)
 
 		leaving.moveMail(ctx, t)
@@ -397,6 +399,15 @@ func TestE2eUserMaildns16Dropped(t *testing.T) {
 		}
 		leaving.toRemove(ctx, t, ana.checkNowAfter(ctx, t, userMaildnsDay, domain), nil)
 		run.pass(t, leaving.World, 2)
+
+		closing.expect(acme.caseNetwork(map[string]sidecar.Id{
+			"Ana's laptop": acme.laptop.Sidecar().Identity().SidecarId, "Ana's phone": ana.sidecarId(), "acme's receiver": leaving.receiver.device.Sidecar().Identity().SidecarId,
+		},
+			"repo_create(directory) by Ana's laptop", "repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
+			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "sidecar_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+			"repo_create(secret) by acme's receiver",
+		).drew(sidecar.QuotaMeterMx, sidecar.QuotaMeterTls))
+		closing.finish(ctx, t)
 		run.report(t)
 	})
 }
