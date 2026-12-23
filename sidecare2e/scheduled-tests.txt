@@ -235,6 +235,7 @@ user stack node sidecare2e TestE2eUserBot5
 user stack node sidecare2e TestE2eUserBot5Terminal
 user stack node sidecare2e TestE2eUserBot5OtherMember
 user stack node sidecare2e TestE2eUserBot5DeskSession
+user stack node sidecare2e TestE2eUserBot5Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail2
 user stack hosted sidecare2e TestE2eUserTeam2
 user stack hosted sidecare2e TestE2eUserTeam3
@@ -571,6 +572,7 @@ user stack default sidecare2e TestE2eUserFile2
 user stack default sidecare2e TestE2eUserFile3
 user stack default sidecare2e TestE2eUserFile4
 user stack default sidecare2e TestE2eUserFile5
+user stack default sidecare2e TestE2eUserFile5PhoneRename
 user stack default sidecare2e TestE2eUserFile5Search
 user stack default sidecare2e TestE2eUserModel10Probe
 user stack default sidecare2e TestE2eUserTool1
@@ -619,6 +621,7 @@ user stack default sidecare2e TestE2eUserTier30
 user stack node sidecare2e TestE2eUserTier18
 user stack default sidecare2e TestE2eUserTier20Page
 user stack default sidecare2e TestE2eUserTier21
+user stack default sidecare2e TestE2eUserTier21Migration tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier21StoreIndexer tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade

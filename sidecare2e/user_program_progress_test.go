@@ -26,6 +26,8 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		entryStall, childStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 		entryTurn := userProgramTurn(entryPrompt, "The inventory is ready for review.")
 		childTurn := userProgramTurn(childPrompt, "The migration output matches the inventory.")
+		// the Harness's own note of the child's time follows what it was asked
+		childTurn.Match = &computetest.ScriptedMatch{AfterUserText: childPrompt}
 		entryTurn.Stall, childTurn.Stall = entryStall, childStall
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
 			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn},
@@ -210,7 +212,7 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		select {
 		case <-childStall.Reached():
 		case <-ctx.Done():
-			t.Fatalf("the review child did not reach its scripted engine barrier: %v", ctx.Err())
+			t.Fatalf("the review child did not reach its scripted engine barrier: %v\n%s", ctx.Err(), dueModelTrail(model))
 		}
 		childWorking := checkStatus(child, sidecar.AgentStateWorking, "working on a turn", entry.Name(), 0)
 		checkUserProg3SdkStatus(t, phone.app.Agents(), entry, sidecar.AgentStateIdle, "idle", "")

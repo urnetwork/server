@@ -209,7 +209,10 @@ func TestE2eUserTmpl17(t *testing.T) {
 		// approved, the update's own pull request asks her on her phone and holds no fix
 		world.allow(ctx, t, card)
 		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails 1.1 in "+tmplInstallApi)
-		requireTmplInstallSays(t, "the update on the phone", shown.Text, tmpl17Rule)
+		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
+		touches := []string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline}
+		slices.Sort(touches)
+		requireTmplInstallSays(t, "the update on the phone", shown.Text, "| 4 files:\n    |   "+strings.Join(touches, "\n    |   ")+"\n")
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		moved := world.installed(ctx, t, filed, "guardrails", tmplInstallApi, "ur/guardrails/update", 2)
 		pull := world.installPull(t, tmplInstallApi, moved)
@@ -224,8 +227,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 			}
 		}
 		slices.Sort(touched)
-		if want := slices.Sorted(slices.Values([]string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline})); !slices.Equal(touched, want) || len(files) != len(main) {
-			t.Fatalf("the update changes %v, want %v", touched, want)
+		if !slices.Equal(touched, touches) || len(files) != len(main) {
+			t.Fatalf("the update changes %v, want %v", touched, touches)
 		}
 		if pull.Title != "Changes checks: Guardrails 1.1" || moved.Findings != 1 || !strings.Contains(files[".golangci.yml"], tmpl17Rule) || !strings.Contains(files[".ur/guardrails/pins.json"], after) || !strings.Contains(files[preview.Baseline], tmpl17Rule) {
 			t.Fatalf("the update opened %q with %d findings and the baseline %s", pull.Title, moved.Findings, files[preview.Baseline])

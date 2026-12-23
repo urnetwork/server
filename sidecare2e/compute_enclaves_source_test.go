@@ -86,23 +86,38 @@ type enclaveSourceApprover struct {
 
 	stateLock sync.Mutex
 	approved  []sidecar.SidecarActionKind
-	err       error
+	// How the last pass failed, nil once one went well.
+	err error
+	// Closed and replaced by each pass that went well.
+	well chan struct{}
 }
+
+// How long the phone may go without a pass that goes well.
+const enclaveSourceApproverWait = 30 * time.Second
 
 // Approves each request the phone can, until close.
 func newEnclaveSourceApprover(ctx context.Context, sponsor *enclaveSponsor) *enclaveSourceApprover {
 	ctx, cancel := context.WithCancel(ctx)
-	self := &enclaveSourceApprover{sponsor: sponsor, cancel: cancel, done: make(chan struct{})}
+	self := &enclaveSourceApprover{sponsor: sponsor, cancel: cancel, done: make(chan struct{}), well: make(chan struct{})}
 	go func() {
 		defer close(self.done)
 		tick := time.NewTicker(200 * time.Millisecond)
 		defer tick.Stop()
 		for {
-			if err := self.pass(ctx); err != nil && ctx.Err() == nil {
-				self.stateLock.Lock()
-				self.err = err
-				self.stateLock.Unlock()
+			// a pass goes again as a daemon's own record loop does: evs takes no entry while a revocation has the key turn
+			err := self.pass(ctx)
+			if ctx.Err() != nil {
 				return
+			}
+			self.stateLock.Lock()
+			self.err = err
+			if err == nil {
+				close(self.well)
+				self.well = make(chan struct{})
+			}
+			self.stateLock.Unlock()
+			if err != nil {
+				sponsor.world.t.Logf("the phone's pass goes again: %v", err)
 			}
 			select {
 			case <-tick.C:
@@ -146,10 +161,28 @@ func (self *enclaveSourceApprover) pass(ctx context.Context) error {
 func (self *enclaveSourceApprover) require(t testing.TB, kinds ...sidecar.SidecarActionKind) {
 	t.Helper()
 	self.stateLock.Lock()
+	well := self.well
+	self.stateLock.Unlock()
+	late := time.NewTimer(enclaveSourceApproverWait)
+	defer late.Stop()
+	select {
+	case <-well:
+	case <-self.done:
+	case <-late.C:
+		t.Fatalf("the phone's passes keep failing: %v", self.failure())
+	}
+	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.err != nil || !slices.Equal(self.approved, kinds) {
+	if !slices.Equal(self.approved, kinds) {
 		t.Fatalf("the phone approved kinds %v, not %v: %v", self.approved, kinds, self.err)
 	}
+}
+
+// How the last pass failed, nil for one that went well.
+func (self *enclaveSourceApprover) failure() error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.err
 }
 
 // Ends the phone's person, and waits for them.
@@ -391,7 +424,7 @@ func TestComputeEnclaveShippedCutOff(t *testing.T) {
 		// leaves launches spec and closes the laptop once the broker served the given one of its two provision requests
 		leaves := func(spec sidecar.EnclaveLaunchSpec, incarnation uint64, last int, step int) sidecar.EnclaveLifecycleTarget {
 			t.Helper()
-			launchCtx, leave := context.WithCancel(ctx)
+			launchCtx, leave := context.WithTimeout(ctx, enclaveWorldLaunchWait)
 			defer leave()
 			provisions := 0
 			lose := func(request *http.Request, serve func()) bool {
@@ -409,8 +442,8 @@ func TestComputeEnclaveShippedCutOff(t *testing.T) {
 			world.lose.Store(&lose)
 			defer world.lose.Store(nil)
 			review, err := laptop.launch(launchCtx, spec)
-			if err == nil || review == nil || review.Incarnation != incarnation {
-				t.Fatalf("the launch of incarnation %d its laptop left: %+v, %v", incarnation, review, err)
+			if err == nil || review == nil || review.Incarnation != incarnation || launchCtx.Err() != context.Canceled {
+				t.Fatalf("the launch of incarnation %d its laptop left: %+v, %v (%v; the phone: %v)", incarnation, review, err, launchCtx.Err(), person.failure())
 			}
 			saved := laptop.saved(ctx, review.EnclaveId, incarnation)
 			if saved == nil || saved.Step != step || saved.SidecarId == nil {

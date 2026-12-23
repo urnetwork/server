@@ -52,13 +52,14 @@ func TestE2eUserHome7Move(t *testing.T) {
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
 		write("Start the notes")
-		// a device hears of a new plan as it starts
-		restart := func() {
+		// a device hears of a new plan as it starts: its status names where the plan keeps the store from now on, and the
+		// NAS goes on serving it until the move
+		restart := func(mode sidecar.StorageMode) {
 			t.Helper()
 			for _, native := range []*userVariantNative{nas, laptop} {
 				native.Stop()
 				native.Start(ctx, t)
-				native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+				native.AwaitStorage(ctx, t, mode)
 			}
 		}
 		status := func(ctx context.Context) string {
@@ -87,7 +88,7 @@ func TestE2eUserHome7Move(t *testing.T) {
 		store := openUserHome8Store(t, world.World)
 		buyer := &userHome8Network{WorldNetwork: &WorldNetwork{T3Network: world.Network}}
 		store.subscribe(ctx, buyer)
-		restart()
+		restart(sidecar.StorageModeNetwork)
 		if words := status(ctx); strings.Contains(words, "the newest") {
 			t.Fatalf("on Pro the NAS offers a move:\n%s", words)
 		}
@@ -97,7 +98,7 @@ func TestE2eUserHome7Move(t *testing.T) {
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		restart()
+		restart(sidecar.StorageModeHosted)
 		awaitOffer := func(when string) {
 			t.Helper()
 			awaitPassiveVaultT3(t, ctx, "the NAS to offer its store's move "+when, func(ctx context.Context) (bool, error) {
@@ -174,7 +175,11 @@ func TestE2eUserHome7Move(t *testing.T) {
 				t.Fatalf("the %s's clone from the hosted store holds %s commits, not %s", native.Name, have, want)
 			}
 		}
+		// with the NAS off, so from the hosted store and no other
+		nas.Stop()
 		opens(laptop)
+		nas.Start(ctx, t)
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		desktop := world.openNative(ctx, t, "desktop")
 		stranger := &userStore1Clone{journey: journey, native: desktop, userStartReturnGit: journey.gitIn(desktop, t.TempDir())}
 		if printed, err := stranger.try(ctx, "clone", "--quiet", "ur://"+world.NetworkId().String()+"/id:"+journey.repoId.String(), "notes"); err == nil {

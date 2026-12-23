@@ -20,7 +20,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -295,17 +294,7 @@ func (self *bwApp) presenceCheck(t testing.TB) sidecar.SidecarPresenceCheck {
 	if !ok {
 		t.Fatalf("the %s has no passkey", self.Name)
 	}
-	return func(countersigned []byte) (*bridge.WebAuthnEvidence, error) {
-		answer, err := base64.StdEncoding.DecodeString(person.SignWithPresence(base64.StdEncoding.EncodeToString(countersigned)))
-		if err != nil {
-			return nil, err
-		}
-		evidence := &bridge.WebAuthnEvidence{}
-		if err := proto.Unmarshal(answer, evidence); err != nil {
-			return nil, err
-		}
-		return evidence, nil
-	}
+	return person.presenceCheck()
 }
 
 // Joins another device of Dana's to the store this one holds, once both show one safety number.
