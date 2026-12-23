@@ -83,7 +83,7 @@ func TestE2eUserTee9(t *testing.T) {
 				t.Fatalf("prepare %s's record: %v", device.Name, err)
 			}
 		}
-		dana.cli.registerUserCache9(t, slices.Concat(sidecar.ProgramDaemonMethods(dana.cli.daemon), sidecar.ProgramScheduleDaemonMethods(dana.cli.daemon), sidecar.DaemonComputeMethods(nil))...)
+		dana.cli.registerUserCache9(t, slices.Concat(sidecar.ProgramDaemonMethods(dana.cli.daemon), sidecar.ProgramScheduleDaemonMethods(dana.cli.daemon))...)
 		plantUserTee("program's description", "Grades the fixture harbour answers")
 		program := saveUserCache9Program(ctx, t, dana.running, dana.writer, dana.app, dana.cli, "morning-digest", userTeeModel)
 
