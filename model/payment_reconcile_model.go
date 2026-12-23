@@ -1987,6 +1987,86 @@ func HasPreLedgerAppleRenewalInTx(
 	return
 }
 
+// How long after a purchase the handler that predates the ledger can have credited
+// it: the App Store sends a refused notification again 1, 12, 24, 48 and 72 hours
+// after the attempt before.
+const preLedgerAppleCreditDelay = 7 * 24 * time.Hour
+
+// HasCutPreLedgerAppleRenewalInTx reports whether the network holds a window that
+// the notification handler from before the ledger credited for the purchase and that
+// was ended early: HasPreLedgerAppleRenewalInTx knows such a window by its end, which
+// is gone. The window started when the purchase was handled, so soon after it. That
+// handler wrote ends in whole seconds, and an end that cuts a window writes the time
+// it ran, with its fraction; a window of another purchase that ran to its own end is
+// not this one. endTime is the ledger path's end, as above.
+func HasCutPreLedgerAppleRenewalInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	purchaseTime time.Time,
+	endTime time.Time,
+) (cut bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT EXISTS (
+			SELECT 1
+			FROM subscription_renewal renewal
+			WHERE renewal.network_id = $1
+			  AND renewal.subscription_type = $2
+			  AND renewal.market = $3
+			  AND $4 <= renewal.start_time
+			  AND renewal.start_time < $5
+			  AND renewal.end_time <= $6
+			  AND renewal.end_time <> date_trunc('second', renewal.end_time)
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM apple_subscription_transaction ledger
+				WHERE ledger.transaction_id = renewal.transaction_id
+			  )
+		)
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		SubscriptionMarketApple,
+		purchaseTime.UTC(),
+		purchaseTime.Add(preLedgerAppleCreditDelay).UTC(),
+		endTime.Add(-1*time.Second).UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&cut))
+		}
+	})
+	return
+}
+
+// EndPreLedgerAppleEntitlementInTx ends the network's open window that the handler
+// from before the ledger credited for the transaction, as
+// EndReconciledEntitlementForTransactionsInTx ends a window that names it. That
+// window names the app transaction and is known by its end alone
+// (GetOpenAppleTransactionWindowsInTx). The same rules hold: OptNoRetry, and the
+// caller refreshes the pro cache of each returned network after the commit.
+func EndPreLedgerAppleEntitlementInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	transactionId string,
+	endTime time.Time,
+	now time.Time,
+) []server.Id {
+	transactionIds := []string{}
+	for _, window := range GetOpenAppleTransactionWindowsInTx(tx, ctx, []server.Id{networkId}, transactionId, endTime, now) {
+		if window.TransactionId != transactionId {
+			transactionIds = append(transactionIds, window.TransactionId)
+		}
+	}
+	if len(transactionIds) == 0 {
+		return nil
+	}
+	return endReconciledEntitlementInTx(tx, ctx, &networkId, SubscriptionMarketApple, transactionIds, "", now)
+}
+
 // AppleLedgerKeptAtInTx reports whether the apple_subscription_transaction ledger
 // was kept at the time: it has a row that is at least as old. A transaction bought
 // then has a ledger row when it was credited, wherever that was. One bought before

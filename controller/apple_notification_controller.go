@@ -213,6 +213,10 @@ func ProcessAppleNotification(
 	// window; a payload without one is still acknowledged, as before, and holds
 	// nothing.
 	var graceTransaction *validatedAppleTransaction
+	// A revocation's claims with the transaction's paid window: the window of a credit
+	// from before the ledger is known by its end alone. A payload without one ends the
+	// window that names the transaction.
+	var revokedTransaction *validatedAppleTransaction
 	if notification.TransactionInfo != nil {
 		transaction, err = validateAppleTransactionBound(ctx, notification, allowedProductIds, actionable || reversal)
 		if err != nil {
@@ -227,6 +231,12 @@ func ProcessAppleNotification(
 				graceTransaction = nil
 			}
 		}
+		if revocation && !transaction.familyShared {
+			if revokedTransaction, err = validateAppleTransactionBound(ctx, notification, allowedProductIds, true); err != nil {
+				glog.Infof("[sub]apple revocation of transaction %s names no paid window: %v\n", transaction.transactionId, err)
+				revokedTransaction = nil
+			}
+		}
 	} else if actionable || revocation || reversal || notification.NotificationType == "EXPIRED" {
 		return false, errors.New("missing verified transaction claims")
 	}
@@ -235,6 +245,9 @@ func ProcessAppleNotification(
 	graceHeld := false
 	var restored *model.ReconcileSubscriptionRenewal
 	family := transaction != nil && transaction.familyShared
+	// the purchase's account was deleted: a refund or revocation ends its window as any
+	// other, and nothing else is done for it
+	accountGone := false
 	var familyEndedNetworkIds []server.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		processed = false
@@ -243,9 +256,11 @@ func ProcessAppleNotification(
 		graceHeld = false
 		restored = nil
 		familyEndedNetworkIds = nil
+		accountGone = false
 
 		if transaction != nil {
-			if !appleNetworkExistsInTx(tx, ctx, transaction.networkId) {
+			accountGone = !appleNetworkExistsInTx(tx, ctx, transaction.networkId)
+			if accountGone && (!revocation || family) {
 				returnErr = errAppleAccountNetworkMissing
 				return
 			}
@@ -316,6 +331,22 @@ func ProcessAppleNotification(
 				[]string{transaction.transactionId},
 				server.NowUtc(),
 			)
+			// and the window of a credit from before the ledger, which does not
+			// name the transaction
+			if revokedTransaction != nil {
+				for _, networkId := range model.EndPreLedgerAppleEntitlementInTx(
+					tx,
+					ctx,
+					transaction.networkId,
+					transaction.transactionId,
+					revokedTransaction.expiresTime.Add(SubscriptionGracePeriod),
+					server.NowUtc(),
+				) {
+					if !slices.Contains(revokedNetworkIds, networkId) {
+						revokedNetworkIds = append(revokedNetworkIds, networkId)
+					}
+				}
+			}
 			// a period that is over has nothing left to end, but the days given
 			// back for it can still wait
 			model.RevokeAppleOverlapInTx(tx, ctx, transaction.transactionId, server.NowUtc())
@@ -367,7 +398,7 @@ func ProcessAppleNotification(
 	if actionable && errors.Is(returnErr, errAppleAccountNetworkMissing) {
 		appleRecordUnownedTransaction(ctx, notification, "destination_deleted", &transaction.networkId)
 	}
-	if returnErr == nil && transaction != nil && !family {
+	if returnErr == nil && transaction != nil && !family && !accountGone {
 		// a family member is no customer of the onboarding funnel: no trial
 		// outcome and no refund of its own
 		appleRecordOnboardingOutcome(ctx, notification.NotificationType, transaction, processed, revokedNetworkIds)
@@ -562,28 +593,16 @@ func appleCreditSubscriptionTransactionInTx(
 		// credit would add another Pro balance for it
 		return false
 	}
-	transactionTag := server.RaisePgResult(tx.Exec(
-		ctx,
-		`
-			INSERT INTO apple_subscription_transaction (
-				transaction_id,
-				notification_uuid,
-				network_id,
-				product_id,
-				price_milliunits,
-				currency
-			)
-			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))
-			ON CONFLICT DO NOTHING
-		`,
-		transaction.transactionId,
-		notificationId,
-		transaction.networkId,
-		transaction.productId,
-		transaction.priceMilliunits,
-		transaction.currency,
-	))
-	if transactionTag.RowsAffected() == 0 {
+	if appleWindowCutInTx(tx, ctx, transaction) {
+		// it credited this paid window and something ended it early. While the
+		// purchase stands, with no refund on record, what was paid for is given
+		// back, and it is no second sale
+		if model.AppleRefundStandsInTx(tx, ctx, transaction.transactionId) {
+			return false
+		}
+		return appleGiveBackWindowRestInTx(tx, ctx, notificationId, transaction, server.NowUtc())
+	}
+	if !appleAddLedgerTransactionInTx(tx, ctx, notificationId, transaction) {
 		return false
 	}
 
@@ -634,6 +653,86 @@ func appleCreditSubscriptionTransactionInTx(
 		return appleSalesNotice(transaction)
 	})
 	return true
+}
+
+// Adds the transaction to the apple_subscription_transaction ledger; false when it
+// is there already.
+func appleAddLedgerTransactionInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	notificationId server.Id,
+	transaction *validatedAppleTransaction,
+) bool {
+	transactionTag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO apple_subscription_transaction (
+				transaction_id,
+				notification_uuid,
+				network_id,
+				product_id,
+				price_milliunits,
+				currency
+			)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))
+			ON CONFLICT DO NOTHING
+		`,
+		transaction.transactionId,
+		notificationId,
+		transaction.networkId,
+		transaction.productId,
+		transaction.priceMilliunits,
+		transaction.currency,
+	))
+	return transactionTag.RowsAffected() == 1
+}
+
+// appleWindowCutInTx reports whether the handler from before the ledger credited the
+// transaction's window and something ended it early
+// (model.HasCutPreLedgerAppleRenewalInTx).
+func appleWindowCutInTx(tx server.PgTx, ctx context.Context, transaction *validatedAppleTransaction) bool {
+	return model.HasCutPreLedgerAppleRenewalInTx(
+		tx,
+		ctx,
+		transaction.networkId,
+		transaction.purchaseTime,
+		transaction.expiresTime.Add(SubscriptionGracePeriod),
+	)
+}
+
+// appleGiveBackWindowRestInTx gives the network what is left of a window that was
+// ended early (appleWindowCutInTx), once: the ledger row, which the first credit had
+// none of, holds back every later report. The first credit recorded the sale, so this
+// one records no revenue and posts no sales notice. false when
+// it gave nothing: the window's own end has passed, or the ledger has the transaction.
+// The caller has established that it is neither refunded nor upgraded, and refreshes
+// the pro cache after the commit when true.
+func appleGiveBackWindowRestInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	notificationId server.Id,
+	transaction *validatedAppleTransaction,
+	now time.Time,
+) bool {
+	purchase := appleTransactionPurchase(transaction)
+	if !now.Before(purchase.EndTime) || !appleAddLedgerTransactionInTx(tx, ctx, notificationId, transaction) {
+		return false
+	}
+	model.OpenAppleTransactionRestInTx(tx, ctx, purchase, transaction.networkId, now)
+	glog.Infof("[sub]apple transaction %s: its window ended early, and the rest of it was given back\n", transaction.transactionId)
+	return true
+}
+
+func appleTransactionPurchase(transaction *validatedAppleTransaction) *model.AppleTransactionPurchase {
+	return &model.AppleTransactionPurchase{
+		TransactionId:   transaction.transactionId,
+		ProductId:       transaction.productId,
+		PriceMilliunits: transaction.priceMilliunits,
+		Currency:        transaction.currency,
+		Paid:            0 < transaction.priceMilliunits && !transaction.sandbox(),
+		PaidEndTime:     transaction.expiresTime,
+		EndTime:         transaction.expiresTime.Add(SubscriptionGracePeriod),
+	}
 }
 
 // The end of the billing grace period the renewal info names; ok false when it
