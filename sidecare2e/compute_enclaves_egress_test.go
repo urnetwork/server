@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // The egress side of one room's daemon, as sidecar/cli/cmd_enclave_daemon.go composes it.
@@ -96,9 +97,11 @@ func (self *enclaveSourceApprover) answered() int {
 	return len(self.approved)
 }
 
-// Dana moves her room off the internet, straight to the provider's own network, and off it again. Then a command runs in
-// it while it has no internet: her device will no longer open the provider's network to it, and opens URnetwork's only
-// with a warning she signs; and back to none, which her phone approves anew. Her device asks the room itself, and its daemon applies each mode and nothing before it.
+// Dana moves her room off the internet, straight to the provider's own network, and off it again. She opens the
+// provider's network once more, stops the room and starts it: the new machine is back at none, as her phone approved it
+// before. Then a command runs in it while it has no internet: her device will no longer open the provider's network to
+// it, and opens URnetwork's only with a warning she signs; and back to none, which her phone approves anew. Her device
+// asks the room itself, and its daemon applies each mode and nothing before it.
 func TestComputeEnclaveShippedEgress(t *testing.T) {
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
@@ -124,7 +127,8 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 		par15RegisterSsh(t, ctx, core)
 		laptop.installRoomDial()
 		laptop.acknowledge(ctx)
-		target := laptop.mustLaunch(ctx, laptop.newSpec("orchid-egress"))
+		spec := laptop.newSpec("orchid-egress")
+		target := laptop.mustLaunch(ctx, spec)
 		laptop.openShipped()
 		room := <-rooms
 
@@ -197,6 +201,21 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 		change(sidecar.EnclaveEgressDirect, sidecar.EnclaveEgressNone, "", false)
 		applied(sidecar.EnclaveEgressNone, false, false)
 
+		// a direct ends with the machine its approval named: the start is signed at auto, and the statement still says none
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct uses the provider's address", true)
+		applied(sidecar.EnclaveEgressDirect, false, true)
+		laptop.change(ctx, target, false)
+		laptop.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+		started := laptop.mustLaunch(ctx, sidecar.EnclaveLaunchSpec{Name: spec.Name, StartId: target.EnclaveId})
+		if started.EnclaveId != target.EnclaveId || started.Incarnation != 2 || started.SidecarId == target.SidecarId {
+			t.Fatalf("the start gave %+v after %+v", started, target)
+		}
+		target, room = started, <-rooms
+		if review, err := choices.Plan(ctx, target.EnclaveId, string(sidecar.EnclaveEgressDirect)); err != nil || review.Current != sidecar.EnclaveEgressNone {
+			t.Fatalf("the started room's review: %+v, %v", review, err)
+		}
+		applied(sidecar.EnclaveEgressNone, false, false)
+
 		// a command begins in the room, as its container and its SSH server tell its daemon
 		room.input.Mark()
 		if _, err := choices.Plan(ctx, target.EnclaveId, string(sidecar.EnclaveEgressDirect)); !errors.Is(err, sidecar.ErrEnclaveEgressRefused) ||
@@ -209,6 +228,7 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 		change(sidecar.EnclaveEgressAuto, sidecar.EnclaveEgressNone, "", true)
 		applied(sidecar.EnclaveEgressNone, false, false)
 		person.require(t, sidecar.SidecarActionEnclaveCreate, sidecar.SidecarActionEgressChange, sidecar.SidecarActionEnclaveEgressDirect,
+			sidecar.SidecarActionEnclaveEgressDirect, sidecar.SidecarActionEnclaveCreate,
 			sidecar.SidecarActionEgressChange, sidecar.SidecarActionEgressChange)
 		laptop.change(ctx, target, true)
 	})
