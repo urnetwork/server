@@ -273,7 +273,11 @@ func TestE2eUserEnc2(t *testing.T) {
 		// The suite is past that limit and still runs. It ends, and its report reaches Dana on both devices.
 		phone.requireWorking(t, phone.awaitTurn(ctx, t, builder), "suite", working)
 		if count := ran("suite"); count != 1 {
-			t.Fatalf("the enclave ran the suite %d times", count)
+			commands := []string{}
+			for _, run := range room.system.started() {
+				commands = append(commands, run.command)
+			}
+			t.Errorf("the enclave ran the suite %d times among %q", count, commands)
 		}
 		report := "The suite is done. " + userEncSuiteReport
 		// it answers in the thread of the prompt, which sends the report to her
