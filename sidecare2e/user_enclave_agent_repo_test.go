@@ -90,16 +90,20 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 		if message := arrived[0].Message.Message; message.Body != question || message.From.Name != "planner" || message.Thread != sent.Message.Thread {
 			t.Fatalf("the enclave's agent got %+v", message)
 		}
+		// each text is recorded as the device that opened it read it
+		userEncShowed(closing, "the enclave", "its agent's inbox", arrived[0].Message.Message.Body, map[string]string{"question to the enclave's agent": question})
 		replied, err := agents.Send(ctx, &sidecar.AgentSendArgs{From: "builder", To: "planner", Thread: sent.Message.Thread, ThreadRepoId: repoId, Body: answer,
 			RunId: sidecar.NewId(), ToolCallId: "answer", Tainted: true})
 		if err != nil || replied.RepoId != repoId {
 			t.Fatalf("answer from the enclave: %+v, %v", replied, err)
 		}
-		if back := awaitImportMessages(ctx, t, desk, "planner", 1)[0].Message.Message; back.Body != answer || back.From.SidecarId != enclaveId {
+		back := awaitImportMessages(ctx, t, desk, "planner", 1)[0].Message.Message
+		if back.Body != answer || back.From.SidecarId != enclaveId {
 			t.Fatalf("the desk's agent got %+v", back)
 		}
+		userEncShowed(closing, "laptop", "its agent's inbox", back.Body, map[string]string{"answer of the enclave's agent": answer})
 
-		// Dana writes to it from her phone, and her laptop shows the thread. What she says lands in its own inbox too
+		// Dana writes to it from her phone, which shows the thread. What she says lands in its own inbox too
 		awaitWorldRepoKeys(t, ctx, world.World, world.network, repoId)
 		opened := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
 			return world.phone.app.Agents().Send(fmt.Sprintf(`{"to":"builder","subject":"Parser","body":%q}`, typed))
@@ -110,10 +114,13 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 		if message := awaitImportMessages(ctx, t, agents, "builder", 1)[0].Message.Message; message.Body != typed || !message.From.Person || message.Thread.String() != opened.Thread {
 			t.Fatalf("the enclave's agent got %+v from Dana", message)
 		}
-		userEncShowed(closing, "laptop", "ur agents inbox", world.desk.mustRun(ctx, "agents", "inbox", "--thread="+opened.Thread, "--json"),
-			map[string]string{"message Dana typed": typed})
-		closing.Plant(closing.currentCapture(), "question to the enclave's agent", question)
-		closing.Plant(closing.currentCapture(), "answer of the enclave's agent", answer)
+		shown := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
+			return world.phone.app.Agents().Inbox(fmt.Sprintf(`{"thread":%q}`, opened.Thread))
+		})
+		if len(shown.Threads) != 1 || len(shown.Threads[0].Messages) != 1 {
+			t.Fatalf("the phone shows of Dana's thread: %+v", shown)
+		}
+		userEncShowed(closing, "phone", "the thread with the enclave's agent", shown.Threads[0].Messages[0].Body, map[string]string{"message Dana typed": typed})
 
 		// the enclave makes no other repo, and its agent keeps the one it has
 		client := core.EvsClient()

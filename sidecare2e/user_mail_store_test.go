@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"runtime/pprof"
 	"strings"
@@ -195,7 +196,7 @@ func (self *userMailStore) wrapKeeper(t testing.TB) {
 	self.home.laptop, self.home.mail = sidecart3.NewT3AppDevice(self.Network, userVariantNas, self.core, core), mail
 }
 
-// How often Sam previews his policy again while the NAS opens its store as the network's.
+// How often Sam saves his policy again while the NAS opens its store as the network's.
 const userMailReopenInterval = 20 * time.Millisecond
 
 // Saves Sam's policy on the NAS: what a Community network's first one allows, and that his devices take and send mail.
@@ -207,21 +208,26 @@ func (self *userMailStore) saveMailPolicy(ctx context.Context, t testing.TB, cor
 		t.Fatal("the starting policy has another shape")
 	}
 	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(mailGrants, ", ")+",", 1))
-	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+	save := func(ctx context.Context) (*bridge.AuthPin, error) {
 		plan, err := core.PlanAclPolicy(ctx, policy)
-		// the NAS, just made the network's store, closes its island's service and opens the network's over the same files
-		for errors.Is(err, sidecar.ErrStorageServiceClosed) {
-			select {
-			case <-ctx.Done():
-				return nil, fmt.Errorf("preview: %w", errors.Join(err, ctx.Err()))
-			case <-time.After(userMailReopenInterval):
-			}
-			plan, err = core.PlanAclPolicy(ctx, policy)
-		}
 		if err != nil {
 			return nil, fmt.Errorf("preview: %w", err)
 		}
 		return core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	}
+	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		pin, err := save(ctx)
+		// the NAS, just made the network's store, closes its island's service and opens the network's over the same
+		// files: what it asked meanwhile is cut off, and Sam saves again
+		for errors.Is(err, sidecar.ErrStorageServiceClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+			select {
+			case <-ctx.Done():
+				return nil, errors.Join(err, ctx.Err())
+			case <-time.After(userMailReopenInterval):
+			}
+			pin, err = save(ctx)
+		}
+		return pin, err
 	})
 	if err != nil {
 		t.Fatalf("save Sam's policy: %v", err)

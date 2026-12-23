@@ -51,7 +51,7 @@ var tmplCiInventory = []string{
 	"Go@1.27.5", "Vitest@5.1.2", "pytest@9.2.0", "cargo-nextest@0.9.152", "Gradle@9.9.3",
 	"Gremlins@0.8.0", "StrykerJS@10.1.1", "Cosmic Ray@8.9.0", "cargo-mutants@27.1.0", "PIT@1.30.2",
 	"rapid@1.3.0", "fast-check@4.11.0", "Hypothesis@6.170.35", "proptest@1.12.0", "Kotest@6.2.7",
-	"deadcode@0.53.0", "go fix@1.27.5", "knip@6.54.0", "vulture@2.16", "cargo-shear@1.14.1",
+	"deadcode@0.53.0", "go fix@1.27.5", "knip@6.54.0", "vulture@2.16", "cargo-shear@1.14.1", "Clippy@1.100.1", "cargo-semver-checks@0.52.0",
 	"go fuzz@1.27.5", "Atheris@3.1.0", "staticcheck@2026.2.2", "unparam@2.15.0", "go mod tidy@1.27.5",
 }
 

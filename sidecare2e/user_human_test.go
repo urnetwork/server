@@ -630,9 +630,13 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		run("second", []*userHumanStep{
 			{host: userHumanRegistryHost, standIn: asked, value: password, filled: byHand, answer: answer(userHumanRegistryHost, password, userHumanUse{save: true}, typed, "")},
 		})
-		if now := dana.secretRepoCount(t); now != repos+1 {
-			t.Fatalf("Dana has %d secret repos of her own after saving one value, want %d", now, repos+1)
-		}
+		// the value's own, and the one her devices share her redactions' key by: her first redaction asks for it, and the
+		// record's next pass makes it (§37.6). Until that one can be read, the saved values are refused as not all known.
+		userRecoveryWait(t.Context(), t, "one secret repo for the saved value and one for the redactions' key", func() (bool, error) {
+			now := dana.secretRepoCount(t)
+			_, err := dana.phone.app.Redactions().SavedSecrets()
+			return now == repos+2 && err == nil, fmt.Errorf("Dana has %d secret repos of her own, want %d, and her saved values: %v", now, repos+2, err)
+		})
 		kept := dana.savedSecrets(t)
 		if len(kept) != 1 || kept[0].Name != "registry" || kept[0].Kind != "password" || kept[0].LastUsedAtMs != 0 ||
 			kept[0].Destination.Origin != "https://"+userHumanRegistryHost+":443" {

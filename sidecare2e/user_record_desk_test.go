@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,9 +23,11 @@ import (
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -39,6 +42,14 @@ type userRecDesk struct {
 	privacy *userVariantPrivacy
 	laptop  *inst7Laptop
 	exports int
+	// the bodies open read, by their entry's id
+	opened map[string]map[string]any
+	// a further device the case let in, by its id, for the close
+	others map[sidecar.Id]string
+	// the least each meter beside evs drew on her network, by its name
+	draws map[string]int64
+	// the repos the case made beside her vault, which on Community no service may hold
+	repoIds []sidecar.Id
 }
 
 // What a case asks of the desk beyond its variant.
@@ -47,6 +58,8 @@ type userRecDeskSettings struct {
 	Timeout time.Duration
 	// Further changes to the world before it opens, nil for none.
 	Configure func(settings *userVariantSettings)
+	// What the case adds to the world once it stands, before Dana signs up, nil for nothing.
+	Opened func(t testing.TB, desk *userRecDesk)
 }
 
 func DefaultUserRecDeskSettings() *userRecDeskSettings {
@@ -65,7 +78,11 @@ func runUserRecDesk(t *testing.T, run *userVariantRun, settings *userRecDeskSett
 		if settings.Configure != nil {
 			settings.Configure(variant)
 		}
-		desk := &userRecDesk{userVariantWorld: newUserVariantBase(t, variant), closing: closing, privacy: privacy}
+		desk := &userRecDesk{userVariantWorld: newUserVariantBase(t, variant), closing: closing, privacy: privacy,
+			others: map[sidecar.Id]string{}, draws: map[string]int64{}, opened: map[string]map[string]any{}}
+		if settings.Opened != nil {
+			settings.Opened(t, desk)
+		}
 		defer installSite1DeviceGrant(t)()
 		ctx, cancel := desk.World.StepContext(t.Context(), settings.Timeout)
 		defer cancel()
@@ -114,7 +131,16 @@ func (self *userRecDesk) deviceNames() map[sidecar.Id]string {
 	if self.Phone != nil {
 		names[self.Phone.app.Core().Identity().SidecarId] = "phone"
 	}
+	maps.Copy(names, self.others)
 	return names
+}
+
+// The device that lets Dana's others in, by its name in the network's log.
+func (self *userRecDesk) admits() string {
+	if self.Nas != nil {
+		return self.Nas.Name
+	}
+	return "first device"
 }
 
 // Tells the close what the network's log has to hold beside the admissions of the variant, and that evs moved the bytes
@@ -122,6 +148,9 @@ func (self *userRecDesk) deviceNames() map[sidecar.Id]string {
 func (self *userRecDesk) expect(t testing.TB, byteCount int, statements ...string) {
 	t.Helper()
 	ledger := self.closing.transferLedger(self.Network)
+	for meter, byteCount := range self.draws {
+		ledger.DrawsAtLeast(meter+" "+self.Network.Name, self.Network.Name, byteCount)
+	}
 	if self.Phone == nil {
 		self.closing.leaveOut("the island's log is on the laptop's `ur` alone, which verified it, and the store variant reads one from a second device",
 			sidecartest.CaseCheckRecord)
@@ -131,15 +160,17 @@ func (self *userRecDesk) expect(t testing.TB, byteCount int, statements ...strin
 	}
 	if self.Nas == nil {
 		ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+self.Network.Name, self.Network.Name, int64(byteCount))
+	} else {
+		self.closing.keepsItsOwnStore(self.Network, slices.Collect(maps.Keys(self.deviceNames())), self.repoIds...)
+		ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+self.Network.Name, self.Network.Name)
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+self.Network.Name, self.Network.Name, self.closing.settings.RelayMostByteCount)
 	}
 	record := self.closing.authorityRecord("Dana's network", self.Phone.app.Core().ConfigFollower().Client(), self.deviceNames())
 	if self.Nas != nil {
 		record.Holds("indexer_set", "by "+self.Nas.Name)
-		record.Holds("sidecar_admit", "by "+self.Nas.Name)
-		record.Holds("sidecar_admit", "by "+self.Nas.Name)
-	} else {
-		record.Holds("sidecar_admit", "by first device")
-		record.Holds("sidecar_admit", "by first device")
+	}
+	for range 2 {
+		record.Holds("sidecar_admit", "by "+self.admits())
 	}
 	for _, statement := range statements {
 		kind, by, _ := strings.Cut(statement, " ")
@@ -147,7 +178,8 @@ func (self *userRecDesk) expect(t testing.TB, byteCount int, statements ...strin
 	}
 }
 
-// One entry of Dana's record, as `ur record export` writes it.
+// One entry of Dana's record, as `ur record export` writes it. A transcript's and a tool call's fields are there once
+// open read them.
 type userRecLine struct {
 	Entry   string               `json:"entry"`
 	Writer  string               `json:"writer"`
@@ -170,6 +202,9 @@ func (self *userRecLine) text(name string) string {
 // A field of bytes, which the export writes as hex.
 func (self *userRecLine) bytes(t testing.TB, name string) []byte {
 	t.Helper()
+	if self.Fields == nil && self.kept() && self.State == string(sidecar.RecordEntryLive) {
+		t.Fatalf("the case reads the %s of a %s it did not open", name, self.Kind)
+	}
 	data, err := hex.DecodeString(self.text(name))
 	if err != nil {
 		t.Fatalf("the %s of a %s is not hex: %v", name, self.Kind, err)
@@ -189,15 +224,78 @@ func (self *userRecLine) texts(name string) []string {
 	return texts
 }
 
-// Dana's whole record with its bodies, exported to a file on the laptop by her yes at its terminal, in the log's order.
+// Whether the entry is of a kind whose body stays in the vault where it names a file (DESIGN-COMPUTE §39.9). The export
+// refuses to write one that does, so no case asks it for any.
+func (self *userRecLine) kept() bool {
+	return self.Kind == sidecar.RecordKindTranscript.String() || self.Kind == sidecar.RecordKindToolCall.String()
+}
+
+// Dana's whole record on the laptop, in the log's order: each entry's header, and by her yes at its terminal the body of
+// each kind that can name no file.
 func (self *userRecDesk) export(ctx context.Context, t testing.TB, laptop *inst7Laptop) []*userRecLine {
 	t.Helper()
+	lines, err := self.tryExport(ctx, t, laptop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+// export, an error while the laptop's daemon has just started and the record's keys are not there yet: what an export
+// says of itself in the record has to land before its first line.
+func (self *userRecDesk) tryExport(ctx context.Context, t testing.TB, laptop *inst7Laptop) ([]*userRecLine, error) {
+	t.Helper()
+	const early = "an entry waits unsealed in the spool"
 	self.exports += 1
-	path := filepath.Join(laptop.profile.dir, fmt.Sprintf("record-%d.jsonl", self.exports))
-	terminal := laptop.Terminal(ctx, t, "record", "export", "--log=vault", "--bodies", "--out="+path)
+	path := func(name string) string {
+		return filepath.Join(laptop.profile.dir, fmt.Sprintf("record-%d-%s.jsonl", self.exports, name))
+	}
+	headers := path("headers")
+	if output, err := laptop.run(ctx, "record", "export", "--log=vault", "--out="+headers); err != nil {
+		if strings.Contains(output, early) {
+			return nil, err
+		}
+		t.Fatalf("ur record export: %v\n%s\n%s", err, output, self.recentCalls(laptop.Name))
+	}
+	kinds := []string{}
+	for _, kind := range sidecar.RecordKinds() {
+		switch kind {
+		case sidecar.RecordKindTranscript, sidecar.RecordKindToolCall, sidecar.RecordKindSessionEntry, sidecar.RecordKindSessionBlob,
+			sidecar.RecordKindCopy, sidecar.RecordKindDisclosure:
+		default:
+			if !kind.Derived() {
+				kinds = append(kinds, kind.String())
+			}
+		}
+	}
+	bodies := path("bodies")
+	terminal := laptop.Terminal(ctx, t, "record", "export", "--log=vault", "--bodies", "--kind="+strings.Join(kinds, ","), "--out="+bodies)
 	terminal.Await(inst7YesOrNo)
 	terminal.Answer("y")
-	terminal.Finish()
+	if words, err := terminal.End(); err != nil {
+		if strings.Contains(words, early) {
+			return nil, fmt.Errorf("%w: %s", err, words)
+		}
+		t.Fatalf("ur record export --bodies: %v\n%s\n%s", err, words, self.recentCalls(laptop.Name))
+	}
+	// the later export has every entry of the earlier one
+	whole := map[string]*userRecLine{}
+	for _, line := range readUserRecLines(t, bodies) {
+		whole[line.Entry] = line
+	}
+	lines := readUserRecLines(t, headers)
+	for index, line := range lines {
+		if held := whole[line.Entry]; held != nil {
+			lines[index] = held
+		} else if kind, _ := sidecar.RecordKindNamed(line.Kind); slices.Contains(kinds, kind.String()) {
+			t.Fatalf("the export with bodies has no %s %s", line.Kind, line.Entry)
+		}
+	}
+	return lines, nil
+}
+
+func readUserRecLines(t testing.TB, path string) []*userRecLine {
+	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +314,57 @@ func (self *userRecDesk) export(ctx context.Context, t testing.TB, laptop *inst7
 		t.Fatal(err)
 	}
 	return lines
+}
+
+// Reads the transcripts and tool calls among lines on the laptop, through ur's own server and each by its entry.
+func (self *userRecDesk) open(ctx context.Context, t testing.TB, lines []*userRecLine) {
+	t.Helper()
+	var session *mcpclient.ClientSession
+	for _, line := range lines {
+		if !line.kept() || line.State != string(sidecar.RecordEntryLive) || line.Fields != nil {
+			continue
+		}
+		fields, held := self.opened[line.Entry]
+		if !held {
+			if session == nil {
+				client := mcpclient.NewClient(&mcpclient.Implementation{Name: "dana-reader", Version: "1"}, nil)
+				var err error
+				if session, err = client.Connect(ctx, &mcpclient.CommandTransport{Command: self.laptop.command(ctx, "mcp")}, nil); err != nil {
+					t.Fatalf("open the laptop's ur mcp: %v\n%s", err, self.recentCalls(self.laptop.Name))
+				}
+				defer session.Close()
+			}
+			var page struct {
+				Rows []struct {
+					EntryId  string         `json:"entry_id"`
+					Body     map[string]any `json:"body"`
+					Withheld string         `json:"withheld"`
+				} `json:"rows"`
+			}
+			readUserRecordMcp(ctx, t, session, "record_query", map[string]any{"log": "vault", "entry": line.Entry, "untrusted": "include"}, &page)
+			if len(page.Rows) != 1 || page.Rows[0].EntryId != line.Entry || page.Rows[0].Body == nil {
+				t.Fatalf("the laptop reads the %s %s as %+v", line.Kind, line.Entry, page.Rows)
+			}
+			fields = page.Rows[0].Body
+			for name, value := range fields {
+				if text, ok := value.(string); ok {
+					fields[name] = userRecUnfenced(text)
+				}
+			}
+			self.opened[line.Entry] = fields
+		}
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line.Fields = fields
+		line.raw += string(body)
+	}
+}
+
+// A text as the record has it, without the marks ur's server puts around what another wrote.
+func userRecUnfenced(text string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(text, mcp.McpUntrustedBegin+"\n"), "\n"+mcp.McpUntrustedEnd)
 }
 
 // What one harness session left in Dana's record.
@@ -304,7 +453,10 @@ func (self *userRecDesk) awaitRun(ctx context.Context, t testing.TB, laptop *ins
 	defer cancel()
 	var found *userRecRun
 	if err := s5Wait(ctx, func() error {
-		lines := self.export(ctx, t, laptop)
+		lines, err := self.tryExport(ctx, t, laptop)
+		if err != nil {
+			return err
+		}
 		if found = userRecRunOf(lines, sessionId); found == nil {
 			return fmt.Errorf("the record's %d entries name no session %s", len(lines), sessionId)
 		}

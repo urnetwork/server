@@ -16,6 +16,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -166,7 +167,8 @@ func (self *tmplHostedWorld) evalsResult(ctx context.Context, t testing.TB, inst
 // but the cost, so one pull request proposes to remove it, with the report, for her to merge.
 func TestE2eUserTmpl15(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-15", 3)
-	withTmplHostedWorld(t, "dana-evals-run", map[string]map[string]string{"web": tmpl15Files()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	closing := closeTmpl(t, "TMPL-15", nil)
+	withTmplHostedClose(t, closing, "dana-evals-run", map[string]map[string]string{"web": tmpl15Files()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		world.mergeParts(ctx, t, 0, 36)
 		preview := world.preview(t, "evals", tmpl15Repository)
 		installed := world.installs(ctx, t, preview)
@@ -260,8 +262,12 @@ func TestE2eUserTmpl15(t *testing.T) {
 				t.Fatalf("the program pushed %s", push.Ref)
 			}
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "rule": "Write clean code.", "rewording": "Keep the code clean.", "task": tmpl15PartOf(7).title(), "verdict": "costs more for nothing"})
 		qualification.checkpoint(t, world.World)
+		closing.Effects().Did(tmplDelivery, tmpl15Repository+": Eval suite: 1 change to a rule")
+		world.unshown("the source", "a rule", "a rewording", "a task")
+		// for each rule a rewording, and two calls of each of its 324 agents
+		world.closes(ctx, t, 2*(1+2*324), slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"the source": tmplChecksCanary, "the repository": tmpl15Repository,
+			"a rule": "Write clean code.", "a rewording": "Keep the code clean.", "a task": tmpl15PartOf(7).title()})
 		qualification.finish(t)
 	})
 }
@@ -271,9 +277,10 @@ func TestE2eUserTmpl15(t *testing.T) {
 // runs nothing, and once Dana edits the rule the next one measures it again, planned from the spread of the first.
 func TestE2eUserTmpl15Weeks(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-15 weeks", 2)
+	closing := closeTmpl(t, "TMPL-15", nil)
 	files := tmpl15Files()
 	files[".ur/evals/plan"] = "rule " + tmpl15Tests + "\n"
-	withTmplHostedWorld(t, "dana-evals-weeks", map[string]map[string]string{"web": files}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedClose(t, closing, "dana-evals-weeks", map[string]map[string]string{"web": files}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		world.mergeParts(ctx, t, 0, 4)
 		// its test needs nothing of it, and the other's test fails with it, until main drops that one
 		world.mergePart(ctx, t, 50, "Say what the shop's cart is for", map[string]string{"shop/words.go": "package shop\n", "shop/words_test.go": "package shop\n\nimport \"testing\"\n\nfunc TestWords(t *testing.T) {\n\ttotal()\n}\n"})
@@ -324,8 +331,70 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 		if pulls := world.pulls(t, tmpl15Repository, "ur/evals/rules-"); len(pulls) != 0 {
 			t.Fatalf("no verdict proposes %+v", pulls)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "rule": "before you end any change", "task": tmpl15PartOf(7).title(), "verdict": "too few tasks to tell"})
 		qualification.checkpoint(t, world.World)
+		closing.Effects().Refused(tmplDelivery, tmpl15Repository+": Eval suite: 1 change to a rule")
+		world.unshown("the source", "a rule", "a task")
+		// twice a rewording, and two calls of each of 72 agents
+		world.closes(ctx, t, 2*(1+2*72), tmplApproved, map[string]string{"the source": tmplChecksCanary, "the repository": tmpl15Repository, "a rule": "before you end any change", "a task": tmpl15PartOf(7).title()})
+		qualification.finish(t)
+	})
+}
+
+// TMPL-15's step 1, on a model Dana pays for. Eight tasks cost more than one run's $20, so build1 asks her once, on her
+// phone, with the plan, the price and the smallest effect it could detect. Her no measures nothing and calls no model.
+// The next week she raises it, and the runs go on by themselves.
+func TestE2eUserTmpl15Raise(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-15 raise", 2)
+	closing := newCaseClose(t, "TMPL-15", nil)
+	closing.leaveOut("the seller is the test's own script, whose charges the case holds to the run's budget, and the broker sees Dana's raise alone", sidecartest.CaseCheckMoney)
+	files := tmpl15Files()
+	files[".ur/evals/plan"] = "rule " + tmpl15Tests + "\n"
+	withTmplPaidWorld(t, closing, "dana-evals-raise", map[string]map[string]string{"web": files}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+		world.mergeParts(ctx, t, 0, 8)
+		installed := world.installs(ctx, t, world.preview(t, "evals", tmpl15Repository))
+		qualification.checkpoint(t, world.World)
+
+		const plan = "Measure " + tmpl15Tests + ": 8 tasks, 3 arms and 3 runs of each, 72 runs in all, about $"
+		calls := len(world.model.Calls())
+		asked := func(decision string) {
+			t.Helper()
+			world.evalsMonday(ctx, t)
+			shown := world.parked(ctx, t, plan)
+			for _, says := range []string{"'s budget to $", " a run, from $20.00", "Smallest detectable effect: "} {
+				if !strings.Contains(shown.Text, says) {
+					t.Fatalf("the phone asks without %q:\n%s", says, shown.Text)
+				}
+			}
+			if len(world.model.Calls()) != calls {
+				t.Fatal("an agent ran before Dana's answer")
+			}
+			world.paid.follow()
+			world.answer(ctx, t, shown, decision)
+		}
+		asked(sdk.SidecarDecisionDeny)
+		refused := world.evalsResult(ctx, t, installed, 2)
+		if refused.Words != "Eval suite: you didn't raise its budget; nothing was measured" || len(refused.Reports) != 0 || refused.Changes != nil || len(world.model.Calls()) != calls {
+			t.Fatalf("her no came to %+v, with %d calls of a model", refused, len(world.model.Calls())-calls)
+		}
+
+		// one more of three runs passes in every other task, whatever the wording
+		alone, ruled := slices.Repeat([]int{1}, 8), slices.Repeat([]int{2, 1}, 4)
+		world.scriptRule(t, tmpl15Tests, tmpl15TestsRule, tmpl15TestsReworded, []tmpl15Arm{{passes: alone, input: tmpl15InputTokens},
+			{rule: tmpl15TestsRule, passes: ruled, input: tmpl15InputTokens}, {rule: tmpl15TestsReworded + "\n", passes: ruled, input: tmpl15InputTokens}})
+		asked(sdk.SidecarDecisionApprove)
+		result := world.evalsResult(ctx, t, installed, 3)
+		if result.Words != "Eval suite: "+tmpl15Tests+" no detectable difference: too few tasks to tell" || len(result.Reports) != 1 || result.Reports[0].Model != tmplPaidModelPick || world.model.Remaining() != 0 {
+			t.Fatalf("her yes came to %+v, with %d turns left", result, world.model.Remaining())
+		}
+		// she was asked once a week, and nothing more waits for her
+		if waiting := world.pending(t); slices.ContainsFunc(waiting, func(text string) bool { return strings.Contains(text, plan) }) {
+			t.Fatalf("the phone still asks %q", waiting)
+		}
+		qualification.checkpoint(t, world.World)
+		closing.Effects().Refused(tmplDelivery, tmpl15Repository+": Eval suite: 1 change to a rule")
+		world.unshown("the source", "a task")
+		asks := progApproval(tmplChecksRunner)
+		world.closes(ctx, t, 1+2*72, slices.Concat(tmplApproved, asks[:2], asks), map[string]string{"the source": tmplChecksCanary, "the repository": tmpl15Repository, "a task": tmpl15PartOf(7).title(), "the plan": plan})
 		qualification.finish(t)
 	})
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -272,13 +271,27 @@ func (self *userTierStore) reportFrom(device *userTierDevice, transaction *compu
 	network, api := device.person.network, self.space.GetApi()
 	previous := api.GetByJwt()
 	defer api.SetByJwt(previous)
-	clientId := server.Id(device.core.Identity().ClientId)
-	client := model.GetNetworkClient(t.Context(), clientId)
-	if client == nil || client.NetworkId != network.NetworkId {
-		t.Fatalf("%s's client is %+v", device.name, client)
+	// the app's own client, which its sidecar's client may be a child of
+	boundId := server.Id(device.core.Identity().ClientId)
+	var clientId server.Id
+	var deviceId *server.Id
+	server.Db(t.Context(), func(conn server.PgConn) {
+		result, err := conn.Query(t.Context(), `
+			SELECT app.client_id, app.device_id FROM network_client bound
+			INNER JOIN network_client app ON app.client_id = coalesce(bound.source_client_id, bound.client_id)
+			WHERE bound.client_id = $1 AND app.network_id = $2 AND app.active
+		`, boundId, network.NetworkId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&clientId, &deviceId))
+			}
+		})
+	})
+	if deviceId == nil {
+		t.Fatalf("%s's client %s has no device in its network", device.name, boundId)
 	}
 	owner := session.NewByJwt(network.NetworkId, network.OwnerUserId, network.Name, false, false)
-	api.SetByJwt(owner.Client(client.DeviceId, clientId).Testing_Sign())
+	api.SetByJwt(owner.Client(*deviceId, clientId).Testing_Sign())
 	report, err := self.report(device, transaction)
 	if err != nil || report.Status != controller.VerifyPurchaseStatusAlreadyCredited || report.Finalize != sdk.SidecarComputeFinalizeFinish {
 		t.Fatalf("%s's own report was answered %+v, %v", device.name, report, err)

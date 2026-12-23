@@ -252,7 +252,10 @@ func TestE2eUserBw1(t *testing.T) {
 
 		// 1. Nothing asks her to clean up: no approval, no badge, no record. Mail tools counts the first dozen.
 		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-			t.Errorf("the phone asks for %d answers before she opened anything", pending.Len())
+			for index := range pending.Len() {
+				ask := pending.Get(index)
+				t.Errorf("before she opened anything the phone asks her about %s %s: %q", ask.Kind, ask.Action, ask.Text)
+			}
 		}
 		badges, err := phone.app.Badges()
 		shown := map[string]json.RawMessage{}

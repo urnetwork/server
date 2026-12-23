@@ -43,6 +43,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -179,6 +180,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
 	}
 	requireLoopbackOnly(t, "the variant world")
+	// api's one long poll of the process, which a phone reads its hints by while its tunnel is down
+	userVariantCleanup(t, controller.Testing_CloseSidecarSyncLongPoll)
 
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {

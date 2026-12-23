@@ -251,6 +251,9 @@ func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevic
 		if err != nil {
 			t.Fatal(err)
 		}
+		if observed.HarnessVersion != userModel10Harness {
+			t.Fatalf("the run's record names the release %q, want %q", observed.HarnessVersion, userModel10Harness)
+		}
 		return observed
 	}
 	t.Fatalf("%s's vault holds none of its pushes", device.Name)
@@ -283,6 +286,8 @@ func TestE2eUserModel10Probe(t *testing.T) {
 				model.HarnessStrength, model.Measured, model.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-01"
 			},
 		})
+		// a run's record names the release that made it, which a test build has none of
+		plans.adjust = func(_ string, settings *sidecar.SidecarSettings) { settings.AppVersion = userModel10Harness }
 		plans.route = func(args *sidecar.EnrolledDirectInferTestArgs) {
 			half, err := sidecar.NewInferReceiptHalfForTest(userModel10Keeper, nil)
 			if err != nil {
