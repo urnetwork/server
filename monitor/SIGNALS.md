@@ -14133,6 +14133,57 @@ reliability scores (§2.15, §2.15a) or the IP database (§2.9d). Re-run the
 reliability pass only after its input recovers. VERIFY: the ratio above 0.8
 for two reads.
 
+### 2.9g Residential share of provider egress — the class a locked proxy draws from
+Probe: `residential-share`
+
+WHAT: the share of fresh provider egress addresses that are classified
+residential, against its usual value. A proxy locked to residential
+exits draws from these addresses alone, and an unlocked customer gets one about
+as often as their share. §2.9f watches the size of the pool and
+`urnetwork_proxy_unique_exit_residential_usable_keys` what a locked draw could
+take now; neither says that the mix changed.
+
+The taskworker's unique-exit sweep counts the distinct addresses the egress
+probes saw in the last 24 hours, every 10 minutes and on any one replica:
+`urnetwork_proxy_unique_exit_supply_class_keys{country,region,class}`.
+`residential` is an address whose class a probe confirmed within a day and
+whose provider has neither ARIN flag; `other` is every other one, those with no
+known class included. A replica keeps the values it set last, so the query
+takes only replicas whose snapshot was younger than 25 minutes. It reads now
+and the same hour of the last seven days, in totals by class:
+
+```promql
+label_replace(sum by (class) (max by (country,region,class) (urnetwork_proxy_unique_exit_supply_class_keys{env="main",job="taskworker"} offset 1d and on (host,block,instance) (timestamp(urnetwork_proxy_unique_exit_supply_class_snapshot_timestamp_seconds{env="main",job="taskworker"} offset 1d) - urnetwork_proxy_unique_exit_supply_class_snapshot_timestamp_seconds{env="main",job="taskworker"} offset 1d < 1500))),"monitor_day","1","","")
+```
+
+Healthy: the share holds close to the median of the same hour on the days
+before, also while the number of addresses rises or falls.
+
+- LOW (`provider-residential-share-low`, WARN, two runs 30 minutes apart): the
+  share is under 0.75 of the median of the earlier days, at least three of
+  them with 1,000 addresses.
+- UNOBSERVABLE (`provider-residential-share-unobservable`, WARN, two runs): no
+  replica has a fresh count of at least 1,000 addresses, fewer than three
+  earlier days have one, or a sample cannot be read. A missing residential
+  series beside a counted `other` one is a measured zero, because the gauge has
+  none while no address is residential.
+
+False-positive qualifiers: a large group of providers of another class that
+joins lowers the share with nothing broken; an ARIN database release or a
+slower prober moves the class without any provider leaving. False-negative
+qualifiers: a slow decline takes the median with it, and one country can lose
+its residential supply while the total holds.
+
+ACTION: compare both counts with their usual values, which the alert carries.
+Residential down and other up by about as much: the classification moved
+(§2.9d, §2.19f). Residential down alone: providers left or their class aged
+out. Other up alone: providers joined, which is a question of supply and not a
+fault. VERIFY: the share above 0.75 of its usual value for two runs, or its new
+level explained.
+
+Implementation convention: SIGNALS.md §2.9g (`residential-share`) maps to
+`signal_residential_share.go` and `signal_residential_share_test.go`.
+
 ### 2.10 Payment-completion retention fan-out — retired
 
 Retired 2026-11-13 with its `retention-fanout` class. USDC provider payouts

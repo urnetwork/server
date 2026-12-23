@@ -99,6 +99,7 @@ func NewSignals() []Signal {
 		NewProviderPickerSignal(),
 		NewProviderSelectionSignal(),
 		NewArindbCanarySignal(),
+		NewResidentialShareSignal(),
 		NewPgBouncerStallsSignal(),
 		NewPgBouncerPoolStarvationSignal(),
 		NewContractStageLatencySignal(),
