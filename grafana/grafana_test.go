@@ -1014,6 +1014,8 @@ func TestProxyDashboardCoversBoundedServiceTrafficAndCapacity(t *testing.T) {
 		"urnetwork_proxy_connect_stage_seconds",
 		"urnetwork_proxy_connect_slow_stage_seconds_total",
 		"urnetwork_proxy_connect_slow_setups_total",
+		"urnetwork_proxy_payer_requests_total",
+		"urnetwork_proxy_failing_payers",
 		"urnetwork_proxy_sessions_total",
 		"urnetwork_proxy_session_duration_seconds",
 		"urnetwork_proxy_sessions_active",
