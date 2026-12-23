@@ -151,7 +151,7 @@ func TestE2eUserHome7Move(t *testing.T) {
 		if state, words := userHome5NasStatus(ctx, t, nas); sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationRunning {
 			t.Fatalf("the NAS that went off in its move shows %+v\n%s\nthe wizard ended with %s", state, words, cutOff)
 		}
-		resumed := moveFeatNative(ctx, t, nas)
+		resumed := moveFeatNativeWhole(ctx, t, nas)
 		if !strings.Contains(resumed, "The move stopped where a restart left it. Resume it?") || !strings.Contains(resumed, "done: ") {
 			t.Fatalf("the move the NAS was cut off in went on with %q\n%s", resumed, nas.recentLogs())
 		}

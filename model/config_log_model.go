@@ -84,6 +84,14 @@ type ConfigLogSettings struct {
 	// again, one object over. 1,024: each needs the store to fail both a write
 	// and the read after it. Non-positive remembers none.
 	UnsettledWriteCount int
+	// How long after an entry's create is judged against the network's hand-back the store may still take it: the
+	// create carries that deadline, which the store holds (x-ur-deadline-ms). 5 s, under the store's own request
+	// timeout. Non-positive sends none, so ReleaseSettleTimeout must then cover the store's.
+	AppendPutTimeout time.Duration
+	// How long after api's log is stopped for another store its end is taken as final: AppendPutTimeout and what the
+	// clocks of api's processes and the store may differ by. 6 s, inside a device's 15 s for one request. Non-positive
+	// waits for nothing, for a log no other process appends to.
+	ReleaseSettleTimeout time.Duration
 	// The clock entries' time_ms comes from. nil is real time.
 	Clock sidecar.Clock
 	// Whether a network is on the team tier, which a directory RepoCreate needs at api alone (§8.8). nil is
@@ -132,10 +140,12 @@ type ConfigLogSettings struct {
 
 func DefaultConfigLogSettings() *ConfigLogSettings {
 	return &ConfigLogSettings{
-		AppendAttemptCount:  64,
-		ReadPageCount:       1024,
-		NetworkCount:        10000,
-		UnsettledWriteCount: 1024,
+		AppendAttemptCount:   64,
+		ReadPageCount:        1024,
+		NetworkCount:         10000,
+		UnsettledWriteCount:  1024,
+		AppendPutTimeout:     5 * time.Second,
+		ReleaseSettleTimeout: 6 * time.Second,
 	}
 }
 
@@ -729,6 +739,21 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 				return fixture.Answered(ctx, networkId, pin, state, base)
 			}
 			return nil
+		},
+		// the hand-back is read again right before each create is sent: one recorded since the append began stops it
+		Admit: func(ctx context.Context, networkId sidecar.Id) (context.Context, error) {
+			ctx = configLogPutContext(ctx, self.settings.AppendPutTimeout)
+			if err := configLogHandbackAppendCheck(ctx, server.Id(networkId)); err != nil {
+				var refused *ConfigLogError
+				if errors.As(err, &refused) {
+					return nil, &sidecar.ConfigSequencerError{Status: refused.Status, Code: refused.Code, Err: refused.Err}
+				}
+				return nil, err
+			}
+			if fixture.Admit != nil {
+				return fixture.Admit(ctx, networkId)
+			}
+			return ctx, nil
 		},
 		Moved:    fixture.Moved,
 		HideRead: fixture.HideRead,

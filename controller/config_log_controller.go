@@ -445,7 +445,8 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 // POST /network/config/release: an Owner's device, whose store takes over the hosted log of a network whose plan keeps
 // its store on its own devices, has api stop it at its tip {n, A_n}, which it answers; from then on api appends nothing
 // until the log is handed back by POST /network/config/adopt (§7.9's downgrade row). The caller is an untagged, lasting
-// client whose sidecar the log admits as an Owner's at that tip.
+// client whose sidecar the log admits as an Owner's at that tip. A log an entry landed in as it stopped answers 409
+// config_tip_moved with that tip, and stays stopped there for the next call.
 func NetworkConfigRelease(args *NetworkConfigPinResult, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
 	if args == nil || args.N == 0 || len(args.Chain) != sha256.Size {
 		return nil, fmt.Errorf("%d A release names the log's position and chain digest.", http.StatusBadRequest)

@@ -176,7 +176,7 @@ func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored in
 		words, err := laptop.run(ctx, "storage", "status")
 		return strings.Contains(words, "the newest pending"), err
 	})
-	if words := moveFeatNative(ctx, t, laptop); !strings.Contains(words, "done: ") {
+	if words := moveFeatNativeWhole(ctx, t, laptop); !strings.Contains(words, "done: ") {
 		t.Fatalf("ur storage migrate ended with %q\n%s", words, laptop.recentLog())
 	}
 	laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
