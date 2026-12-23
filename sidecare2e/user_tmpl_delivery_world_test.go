@@ -138,6 +138,8 @@ func (self *tmplDeliveryLink) checker(checker *tmplChecksChecker) sidecar.Progra
 type tmplDeliveryChecker struct {
 	*tmplChecksChecker
 	link *tmplDeliveryLink
+	// The member's own copy, once this run fetched main into it.
+	objects string
 }
 
 // The member's own copy of a repository, with everything main has.
@@ -176,10 +178,14 @@ func (self *tmplDeliveryChecker) TemplateObject(ctx context.Context, checkout si
 	if self.closed || checkout != self.target {
 		return "", nil, sidecar.ErrProgramStandingNotCovered
 	}
-	dir, err := self.link.repository(ctx, self.host.person, checkout.Scope.Repository)
-	if err != nil {
-		return "", nil, err
+	if self.objects == "" {
+		dir, err := self.link.repository(ctx, self.host.person, checkout.Scope.Repository)
+		if err != nil {
+			return "", nil, err
+		}
+		self.objects = dir
 	}
+	dir := self.objects
 	kind, err := tmplDeliveryGit(ctx, dir, nil, "cat-file", "-t", oid)
 	if err != nil {
 		return "", nil, err

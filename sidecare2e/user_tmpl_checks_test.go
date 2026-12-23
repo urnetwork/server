@@ -39,11 +39,6 @@ func TestE2eUserTmpl8(t *testing.T) {
 	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; on the agent a run starts, with its situation note and the meter's line each turn; and on the open thread of a run that could not run, which an agents' enclave may not write into its sponsor's vault (sidecar.recordRoutesFor), report_problem's included. TestE2eUserTmpl8Attempts holds the instructions, the three attempts and the run and the install stopped by the missing uv")
 }
 
-// TMPL-9: checks people act on.
-func TestE2eUserTmpl9(t *testing.T) {
-	t.Skip("TMPL-9 waits on a provider: " + tmplChecksNoProvider + "; and on a scheduled run's delivery: the \"Changes checks:\" pull request a pause proposes, and a closed one counted as not acted on. TestE2eUserTmpl9Marks holds the marks, the pause and the resume")
-}
-
 // TMPL-10: Guardrails in six repositories.
 func TestE2eUserTmpl10(t *testing.T) {
 	t.Skip("TMPL-10 waits on a provider: " + tmplChecksNoProvider + "; it is also what would push the fix of a scheduled run, whose smaller baseline is its own pull request. TestE2eUserTmpl10Guardrails holds the six installs, their baselines, the notes on a change and a scheduled run in each language")
