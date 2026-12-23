@@ -130,6 +130,7 @@ func runUserMail6(t *testing.T) {
 		home.addEvent(ctx, t, invitation)
 		home.takeBack(ctx, t)
 		home.reportSpam(ctx, t)
+		home.tidyGroup(ctx, t)
 
 		// a send reads its network's standing first, which reports nothing
 		taken := slices.DeleteFunc(reports.all(), func(route string) bool { return route == "GET /abuse/status" })
@@ -434,24 +435,43 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 	if err != nil || json.Unmarshal([]byte(answer), made) != nil || !made.Ok || made.Address == "" || made.Label == "" {
 		t.Fatalf("make a category on the phone: %s: %v", answer, err)
 	}
-	mta, err := openBwMta(ctx, self.World, self.Dns, self.settings.Sender.SourceAddresses[1], self.settings.Sender)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mta.Close()
-	self.await(ctx, t, "the laptop to take the category's mail", func() error {
-		replies, err := mta.Begin(self.newsletter(t).Bounce, made.Address)
-		if err == nil && !replies[0].Is(250) {
-			err = errors.New("RCPT was answered " + replies[0].String())
-		}
-		return errors.Join(err, mta.Abandon())
-	})
+	self.awaitTaken(ctx, t, made.Address)
 	const newest = "The harbor's reading list"
 	self.sendNewsletter(ctx, t, made.Address, newest)
 	message := self.message(ctx, t, self.Handset, "all", newest)
 	if message.BurnerLabel != made.Label || message.Spam {
 		t.Errorf("the category's mail stands at %q as spam %t", message.BurnerLabel, message.Spam)
 	}
+	self.askNothing(t, func() {
+		if refused := self.tapUnsubscribe(t, message); refused.Ok || refused.Code != "MAIL_UNSUBSCRIBE_SCOPE" {
+			t.Errorf("Unsubscribe on a category's mail answered %+v (%s %s)", refused.Unsubscribe, refused.Code, refused.Message)
+		}
+		if refused := self.tapReport(t, self.Receiver, self.message(ctx, t, self.Receiver, "all", newest), true); refused.Ok || refused.Code != "MAIL_REPORT_SCOPE" {
+			t.Errorf("Report spam on a category's mail was answered %+v", refused)
+		}
+	})
+}
+
+// Waits until the laptop takes mail for a new address, which nothing is sent to yet.
+func (self *userMail6Home) awaitTaken(ctx context.Context, t testing.TB, address string) {
+	t.Helper()
+	mta, err := openBwMta(ctx, self.World, self.Dns, self.settings.Sender.SourceAddresses[1], self.settings.Sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mta.Close()
+	self.await(ctx, t, "the laptop to take mail for "+address, func() error {
+		replies, err := mta.Begin(self.newsletter(t).Bounce, address)
+		if err == nil && !replies[0].Is(250) {
+			err = errors.New("RCPT was answered " + replies[0].String())
+		}
+		return errors.Join(err, mta.Abandon())
+	})
+}
+
+// Runs taps that leave no request to a list's server and nothing for Sam to answer.
+func (self *userMail6Home) askNothing(t testing.TB, taps func()) {
+	t.Helper()
 	// what the phone asks Sam. The addresses he made stand there still: his tap for those is this world's
 	// (bwOwnActs), which files no decision
 	asked := func() []string {
@@ -467,17 +487,12 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 		return items
 	}
 	before, waiting := len(self.Leaving.taken()), asked()
-	if refused := self.tapUnsubscribe(t, message); refused.Ok || refused.Code != "MAIL_UNSUBSCRIBE_SCOPE" {
-		t.Errorf("Unsubscribe on a category's mail answered %+v (%s %s)", refused.Unsubscribe, refused.Code, refused.Message)
-	}
-	if refused := self.tapReport(t, self.Receiver, self.message(ctx, t, self.Receiver, "all", newest), true); refused.Ok || refused.Code != "MAIL_REPORT_SCOPE" {
-		t.Errorf("Report spam on a category's mail was answered %+v", refused)
-	}
+	taps()
 	if after := asked(); !slices.Equal(after, waiting) {
-		t.Errorf("the refused taps left the phone asking Sam %v, not %v", after, waiting)
+		t.Errorf("the taps left the phone asking Sam %v, not %v", after, waiting)
 	}
 	if after := len(self.Leaving.taken()); after != before {
-		t.Errorf("the refused tap sent %d requests", after-before)
+		t.Errorf("the taps sent %d requests", after-before)
 	}
 }
 
@@ -708,6 +723,67 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 	})
 	if after := len(self.World.dnssec.sender.Mx().Transactions()); after != taken {
 		t.Errorf("the reports Sam did not approve mailed a provider %d times", after-taken)
+	}
+}
+
+// The tools run on a group's mail too. The same newsletter at the household's address takes Sam's verdict both ways and
+// a report. Unsubscribe is his own addresses' alone (DESIGN 15.9.2, gate 6): one reader of a group does not leave a list
+// for the others.
+func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
+	t.Helper()
+	memberId := self.Network.MemberId()
+	request, err := json.Marshal(map[string]any{"local_part": "household", "display_name": "Household", "member_ids": []string{memberId.String()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := &userMail5Answer{}
+	answer, err := self.Receiver.app.GetMail().Book().CreateGroup(string(request))
+	if err != nil || json.Unmarshal([]byte(answer), made) != nil || !made.Ok || made.RepoId == (sidecar.Id{}) || !slices.Equal(made.Added, []sidecar.Id{memberId}) {
+		t.Fatalf("make a group on the laptop: %s: %v", answer, err)
+	}
+	self.statements = append(self.statements, "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop")
+	_, domain, _ := strings.Cut(self.Address, "@")
+	address := "household@" + domain
+	self.awaitTaken(ctx, t, address)
+	const newest = "The household's reading list"
+	self.sendNewsletter(ctx, t, address, newest)
+
+	// the switch for reports to providers is as the last report left it
+	if answer, err := self.Receiver.app.GetMail().Inbox().SetSpamReportSettings(`{"to_provider":false}`); err != nil || !strings.Contains(answer, `"ok":true`) {
+		t.Fatalf("turn reports to providers off: %s, %v", answer, err)
+	}
+	shows := func(folder string, spam bool, verdict string) *sidecar.MailInboxMessage {
+		t.Helper()
+		var shown *sidecar.MailInboxMessage
+		for _, device := range []*bwApp{self.Receiver, self.Handset} {
+			shown = self.message(ctx, t, device, folder, newest)
+			if shown.RepoId != made.RepoId || shown.AddressKind != "group" || shown.Address != address || shown.Spam != spam || shown.Verdict != verdict {
+				t.Errorf("the %s shows the group's message as %s at %s, in %s as spam %t with the verdict %q",
+					device.Name, shown.AddressKind, shown.Address, shown.RepoId, shown.Spam, shown.Verdict)
+			}
+		}
+		return shown
+	}
+	message := shows("inbox", false, "")
+	self.askNothing(t, func() {
+		if refused := self.tapUnsubscribe(t, message); refused.Ok || refused.Code != "MAIL_UNSUBSCRIBE_SCOPE" {
+			t.Errorf("Unsubscribe on a group's mail answered %+v (%s %s)", refused.Unsubscribe, refused.Code, refused.Message)
+		}
+		if reported := self.tapReport(t, self.Receiver, message, true); reported.Report == nil ||
+			reported.Report.Network != sidecar.MailSpamReportStateNotCarried || reported.Report.Provider != sidecar.MailSpamReportStateOff {
+			t.Errorf("Report spam on a group's mail was answered %s %+v", reported.Code, reported.Report)
+		}
+	})
+	for _, verdict := range []string{sidecar.MailInboxVerdictSpam, sidecar.MailInboxVerdictNotSpam} {
+		answer, err := self.Handset.app.GetMail().Inbox().Flag(`{"ids":["` + message.Id + `"],"verdict":"` + verdict + `"}`)
+		if err != nil || !strings.Contains(answer, `"taught":1`) {
+			t.Fatalf("the verdict %s on a group's mail was answered %s: %v", verdict, answer, err)
+		}
+		if verdict == sidecar.MailInboxVerdictSpam {
+			shows("spam", true, verdict)
+		} else {
+			shows("inbox", false, verdict)
+		}
 	}
 }
 
