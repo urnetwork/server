@@ -447,7 +447,10 @@ func TestE2eUserImp9Repository(t *testing.T) {
 			t.Fatalf("the host was pushed to before Dana decided: %+v", pushes[0])
 		}
 
-		// 3. her one yes on the phone opens the draft, from her desk
+		// 3. the import stops before she comes to the card, as it does with nothing to do: her one yes on the phone still
+		// opens the draft, from her desk, and starts nothing
+		world.expectRoomEnds(closing, room)
+		world.mustPress(t, computetest.FakePackStack, "stop")
 		pull := world.opensPull(ctx, t, card, limits)
 		tip := repository.tip(limits.branch())
 		if !pull.Draft || !pull.Open || pull.Author != world.settings.Name || pull.Title != limits.message[0] || !strings.Contains(pull.Body, limits.message[1]) ||
@@ -463,6 +466,15 @@ func TestE2eUserImp9Repository(t *testing.T) {
 		}
 		opened := world.awaitBranchLeft(ctx, t, limits.branch(), "pull request")
 		closing.Screens().Showed("phone", "the pull request in Left open", opened.Title)
+
+		// and the import's own page lists it, the import still stopped
+		shown := world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack)
+		for _, line := range []string{computetest.FakePackStack + "  stopped  ", fmt.Sprintf("\n%s  open  pull request #%d  %s\n", limits.branch(), pull.Number, opened.Fetch)} {
+			if !strings.Contains(shown, line) {
+				t.Errorf("ur import show lacks %q:\n%s", line, shown)
+			}
+		}
+		closing.Screens().Showed("laptop", "ur import show", shown)
 	})
 }
 
@@ -506,6 +518,13 @@ func TestE2eUserImp9Undecided(t *testing.T) {
 			t.Fatalf("Get the branch shows %q, and the import was told:\n%s", left.Fetch, said)
 		}
 		closing.Screens().Showed("phone", "Get the branch", left.Fetch)
+		shown := world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack)
+		for _, branch := range []string{sorting.branch() + "  open  git fetch ", paging.branch() + "  open  " + left.Fetch} {
+			if !strings.Contains(shown, "\n"+branch) {
+				t.Errorf("ur import show lacks %q:\n%s", branch, shown)
+			}
+		}
+		closing.Screens().Showed("laptop", "ur import show", shown)
 		repository.git(strings.Fields(left.Fetch)[1:]...)
 		if got := repository.git("show", "FETCH_HEAD:"+paging.file); got != strings.TrimSpace(paging.content) {
 			t.Errorf("Dana's clone got %q", got)
