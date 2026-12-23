@@ -445,6 +445,11 @@ func (self *userOffComputer) awaitIdleLock(ctx context.Context, t testing.TB) {
 			return errors.Join(errors.New("the keychain is open"), self.Elapse(0))
 		}) == nil
 	}
+	// a daemon counts from the moment it sees her last command end, which must not fall within the minutes that pass at once
+	if locks(2 * time.Second) {
+		t.Error("the laptop locked itself while Cleo was at it")
+		return
+	}
 	for range 9 {
 		if err := self.Elapse(time.Minute); err != nil {
 			t.Fatal(err)
@@ -768,8 +773,17 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 		t.Errorf("the draft was delivered %+v times: %v", history, err)
 	}
 	on.git(ctx, t, 0, "fetch", "--quiet", "origin")
+	if read := on.git(ctx, t, 0, "show", "origin/main:"+userStart6SharedPath); read != userStart6Shared {
+		t.Errorf("the updated laptop's git reads the shared notes as %q, want %q", read, userStart6Shared)
+	}
+	// what the others wrote meanwhile is on a ref of files, which no branch of git's shows: ur writes it out for git to read
+	exported, awayRef := on.notes+"-"+userStart6AwayRef+".git", sidecar.EvsGitRefOfName([]byte(userStart6AwayRef))
+	report := on.Do(ctx, t, 0, "ur", "evs", "export", self.repo.RepoId().String(), exported, "--ref="+userStart6AwayRef)
+	if !strings.Contains(report, awayRef+" at ") || strings.Contains(report, " refused:") {
+		t.Fatalf("the laptop did not write out what came while it was closed:\n%s", report)
+	}
 	for path, content := range self.away {
-		if read := on.git(ctx, t, 0, "show", "refs/remotes/origin/"+userStart6AwayRef+":"+path); read != content {
+		if read := on.Do(ctx, t, 0, "git", "--git-dir="+exported, "show", awayRef+":"+path); read != content {
 			t.Errorf("the laptop reads %s as %q, want %q", path, read, content)
 		}
 	}
