@@ -77,6 +77,8 @@ func (self *tmplPaidModel) attach(t testing.TB, world *tmplChecksWorld) {
 func (self *tmplPaidModel) configure(settings *sidecar.SidecarSettings) {
 	if self != nil {
 		self.ledger.configureDevice("", settings)
+		// a run waits by its schedule's clock, which is weeks past the one her requests are dated by
+		settings.Mcp.ApprovalRequestTimeout = tmplChecksRunnerLife
 	}
 }
 
