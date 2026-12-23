@@ -698,6 +698,9 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			}
 		}
 		switch entry.Kind() {
+		case sidecar.RecordKindSessionEntry:
+			// ur keeps its own sessions this way, and one that nobody asked anything has no other entry
+			add(&run.Harness, sidecar.HarnessRunHarnessName)
 		case sidecar.RecordKindContext:
 			body := &protocol.ContextBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
