@@ -513,6 +513,14 @@ func TestE2eUserWeb2LiveChange(t *testing.T) {
 			}
 		}
 		serves("at first")
+		// the app lists what it last heard of the name, so a publish anew is one whose end is another
+		publishedAnew := func(last *sidecar.TlsSignInEndpoint) *sidecar.TlsSignInEndpoint {
+			t.Helper()
+			return world.shown(ctx, t, site.host, func(endpoint *sidecar.TlsSignInEndpoint) bool {
+				return endpoint.Published && endpoint.ExpiresMs != 0 && (last == nil || endpoint.ExpiresMs != last.ExpiresMs)
+			})
+		}
+		first := publishedAnew(nil)
 
 		// asked, and then the rules change
 		stale := world.asks(ctx, t, site.host, world.audience, "ask")
@@ -568,7 +576,7 @@ func TestE2eUserWeb2LiveChange(t *testing.T) {
 		site = world.publishAt(ctx, t, service, address, userWeb2Host, sidecar.TlsPublishAudienceMembers)
 		page = member.page(ctx, t, site)
 		serves("under her rules again")
-		before := world.shown(ctx, t, site.host, func(endpoint *sidecar.TlsSignInEndpoint) bool { return endpoint.Published && endpoint.ExpiresMs != 0 })
+		before := publishedAnew(first)
 		if hosted {
 			// a paying network's rules may publish a name themselves, beside the publish she approved
 			saves(strings.Replace(policy, `{ "grants": [`, `{ "grants": [ `+mergeTlsRule(site.host, sidecar.TlsPublishAudienceMembers)+`,`, 1))
@@ -596,8 +604,8 @@ func TestE2eUserWeb2LiveChange(t *testing.T) {
 		if fresh == stale {
 			t.Fatal("the yes to an ended publish changes the one after it")
 		}
-		published := world.shown(ctx, t, site.host, func(endpoint *sidecar.TlsSignInEndpoint) bool { return endpoint.Published && endpoint.ExpiresMs != 0 })
-		if published.ExpiresMs == before.ExpiresMs || published.Audience != sidecar.TlsPublishAudienceMembers || published.VisitorPays != "off" {
+		published := publishedAnew(before)
+		if published.Audience != sidecar.TlsPublishAudienceMembers || published.VisitorPays != "off" {
 			t.Fatalf("the site published again is shown as %+v", published)
 		}
 		listenId := world.listenId(ctx, t, site.host)
@@ -806,6 +814,8 @@ func (self *userWeb2World) ends(ctx context.Context, t testing.TB, site *userWeb
 	}
 	lost := self.Ingress.AddFault(userVariantFault{Method: http.MethodPost, PathPrefix: "/oauth/endpoint-charges-end"})
 	answer := self.settles(ctx, t, site.host, self.audience, "off")
+	// her yes was spent, whatever ur.io answers
+	self.closing.published(self.Laptop.Name)
 	if paying != nil {
 		if err := barriers.Release(bind); err != nil {
 			t.Fatal(err)

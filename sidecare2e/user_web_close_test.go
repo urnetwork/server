@@ -71,8 +71,12 @@ func (self *userWebClose) finish(ctx context.Context, t testing.TB, world *userW
 	dana := &caseNetwork{
 		network: world.Network, client: phone.ConfigFollower().Client(), community: world.run.Variant == userVariantStore, reached: true,
 		deviceNames: map[sidecar.Id]string{phone.Identity().SidecarId: "phone", world.Laptop.Binding.SidecarId: world.Laptop.Name},
-		// her record's streams are on evs, on hosted, and the least the edge carried for her is what the visitors have by now
-		draws: map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterTls: self.carriedFor(world, world.Network)},
+		// the least the edge carried for her is what the visitors have by now
+		draws: map[string]int64{sidecar.QuotaMeterTls: self.carriedFor(world, world.Network)},
+	}
+	if world.run.Variant == userVariantHosted {
+		// her record's streams are on evs
+		dana.draws[sidecar.QuotaMeterEvs] = 1
 	}
 	maps.Copy(dana.deviceNames, self.deviceNames)
 	first := userStore1Owner
