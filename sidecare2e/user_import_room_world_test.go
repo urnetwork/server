@@ -83,6 +83,9 @@ type userImportRoomWorldSettings struct {
 	// The signed policy says what a room's image holds for imports and the catalog lists its machine, so a device with a
 	// release's own launch source offers imports too, as the phone's app then does.
 	Shipped bool
+	// The world also signs its networks' names and certificates and serves their shared programs' pages, so an import that
+	// Dana got can be shared (user_import_shared_test.go). It needs a process of its own.
+	Shares bool
 	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
 	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
 	// Adjusts the broker's enclave settings before it starts.
@@ -128,6 +131,8 @@ type userImportRoomWorld struct {
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
+	// What signs the world's names and certificates, nil but in one that shares.
+	certs *dnsCertsStack
 	// The release's ur, which each room's container has too.
 	executable  string
 	markers     string
@@ -184,6 +189,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Presence = settings.Presence
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
+		if settings.Shares {
+			configureUserImportShares(t, world)
+		}
 		if settings.ConfigureWorld != nil {
 			settings.ConfigureWorld(world)
 		}
@@ -254,6 +262,10 @@ func logToolFailures(t testing.TB) {
 
 func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
 	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+	if self.settings.Shares {
+		device.UserRoot = userStoreLabelRoot
+		device.Tls.CertsResource = self.certs.World.T3().Api().ServiceOrigin("certs")
+	}
 	if self.settings.Product {
 		device.Enclave.Client.Provision = self.provision
 	}
@@ -311,6 +323,9 @@ func (self *userImportRoomWorld) awaitPhoneHarnesses(ctx context.Context, t test
 // The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
 func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB, world *computeLedgerWorld, _ *userPublicNet) {
 	t.Helper()
+	if self.settings.Shares {
+		self.certs = startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world.World)
+	}
 	if interval := self.settings.ChargeInterval; 0 < interval {
 		// the meter looks back over half an hour of slots, all in one pass
 		world.settings.EnclaveInterval, world.settings.OpReleaseAfter = interval, 30*time.Minute

@@ -1,26 +1,21 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The parts of IMP-1, IMP-3, IMP-4 and IMP-5 from Dana's yes on: the approval, the setup's phases, the export, and an
-// import that stops and wakes. They run over the rooms of user_import_room_world_test.go, which stand in for the
-// product's own, so none of them qualifies its case. IMP-1 itself is in user_import_phone_test.go, IMP-4 and
-// IMP-5 in user_import_product_test.go.
+// The parts of IMP-1, IMP-4 and IMP-5 from Dana's yes on: the approval, the setup's phases, and an import that stops
+// and wakes. They run over the rooms of user_import_room_world_test.go, which stand in for the
+// product's own, so none of them qualifies its case. IMP-1 itself is in user_import_phone_test.go, IMP-3 in
+// user_import_shared_test.go, IMP-4 and IMP-5 in user_import_product_test.go.
 // The reviews before a Get are in user_import_test.go.
 package sidecare2e
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -34,15 +29,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-const userImportProviderMissing = "Missing in the product: the import provider (sidecar/program_import_provider.go's programImportProvisionSource), " +
-	"which only sidecar/program_import_rooms_testhooks.go implements"
-
-// IMP-3: sharing an import shares a reference, which the receiver checks by its digest.
-func TestE2eUserImp3(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4, Sam's own Get over stand-in rooms and that nothing trusts it; " +
-		"TestE2eUserImp3Share holds step 1's page, with the summary Dana types there, and Sam's sign-in, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared")
-}
 
 // Gets a featured skill from Dana's laptop: nothing is made while her phone is asked or once she declines, one card
 // carries every value and one tap approves it, the notices are read once, and the hosted side learns a room's shape,
@@ -334,106 +320,6 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		if _, err := onCodex.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: "Go on."}); err == nil || onCodex.model.count() != asked {
 			t.Fatalf("the import took a turn on Codex with another hook trusted: %v", err)
 		}
-	})
-}
-
-// Exports Dana's import: agentx.json alone, the reference and never the pack's files, which Sam's terminal reviews to
-// the same values and gets for himself, untrusted.
-func TestE2eUserImp3Export(t *testing.T) {
-	settings := defaultUserImportRoomWorldSettings()
-	settings.Name, settings.Packs, settings.Timeout = "dana-export", []string{computetest.FakePackSkills}, 8*time.Minute
-	settings.Product = true
-	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		const question = "What does the greeting skill say, saffron?"
-		pack := world.pack(t, computetest.FakePackSkills)
-		for _, method := range sidecar.ProgramExportDaemonMethods(world.desk.daemon) {
-			if err := world.desk.daemon.RegisterMethod(method); err != nil {
-				t.Fatal(err)
-			}
-		}
-		room := world.get(ctx, t, pack.Name, pack.Repo, "--harness", "claude", "--env", "FIXTURE_MODE=quiet", "--idle", "45", "--budget", "5")
-		world.says(ctx, t, room, question)
-		row := userImportListed(t, world.desk.app, pack.Name)
-		if row == nil || row.Trusted || row.Kind != sidecar.ProgramKindImport {
-			t.Fatalf("Dana's import is listed as %+v", row)
-		}
-
-		// 4
-		file := filepath.Join(world.desk.cli.home, pack.Name+".agentx")
-		exported := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Write this export to " + file + "?", reply: "y"}}, "program", "export", row.Id.String(), "-o", file)
-		if exported.err != nil {
-			t.Fatalf("ur program export: %v\n%s", exported.err, exported.output)
-		}
-		packed, err := os.Open(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer packed.Close()
-		unzipped, err := gzip.NewReader(packed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reader, members := tar.NewReader(unzipped), map[string]string{}
-		for {
-			header, err := reader.Next()
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			data, err := io.ReadAll(reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			members[header.Name] = string(data)
-		}
-		manifest := members["agentx.json"]
-		if len(members) != 1 || !strings.Contains(manifest, `"import"`) {
-			t.Fatalf("the export holds %q", slices.Sorted(maps.Keys(members)))
-		}
-		installed := world.installed(t, pack.Name).Reference
-		for name, value := range map[string]string{"the pack's text": string(pack.Files["skills/greet/SKILL.md"].Data), "Dana's message": question,
-			"her enclave": installed.Enclave, "her snapshot": installed.Snapshot} {
-			if encoded, err := json.Marshal(value); err != nil || strings.Contains(manifest, value) || strings.Contains(manifest, strings.Trim(string(encoded), `"`)) {
-				t.Errorf("the export holds %s (%v)", name, err)
-			}
-		}
-
-		// 1, by the file: Sam's review has Dana's values, and what he gets is his own and never trusted
-		sam := world.addPerson(ctx, t, "sam-export")
-		defer sam.phone.close(t)
-		answer, err := sam.desk.app.Programs().ReviewImport(file)
-		if err != nil {
-			t.Fatalf("Sam's review: %v", err)
-		}
-		if reviewed := readUserImportReview(t, answer).Reference; reviewed.Name != installed.Name || !reflect.DeepEqual(reviewed.Fields.On, installed.Fields.On) ||
-			reviewed.Fields.Source != installed.Fields.Source || reviewed.Fields.Commit != installed.Fields.Commit || !slices.Equal(reviewed.Fields.TreeSha256, installed.Fields.TreeSha256) ||
-			!slices.Equal(reviewed.Fields.Formats, installed.Fields.Formats) || reviewed.Fields.IdleStop != 45 || reviewed.Fields.BudgetMonth != installed.Fields.BudgetMonth {
-			t.Fatalf("Sam's review has %+v, Dana's import %+v", reviewed, installed)
-		}
-		sam.importsNext(pack.Name)
-		read := userFlAnswer{question: "type ", until: "for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment}
-		got := sam.desk.cli.converse(ctx, []userFlAnswer{read, read, {question: "Import " + pack.Name + " into its own enclave?", reply: "y"}}, "program", "import", file)
-		if got.err != nil {
-			t.Fatalf("Sam's ur program import: %v\n%s", got.err, got.output)
-		}
-		sam.takeCards(t, userImportAction)
-		theirs := userImportListed(t, sam.desk.app, pack.Name)
-		if theirs == nil || theirs.Trusted || theirs.Id == row.Id || sam.installed(t, pack.Name).Reference.Enclave == installed.Enclave {
-			t.Fatalf("Sam's import is listed as %+v", theirs)
-		}
-		// an import stays untrusted: nothing offers its trust, and the act itself is refused
-		if review, err := sam.desk.app.Programs().ReviewTrust(theirs.Id.String()); err == nil {
-			t.Errorf("Sam is offered his import's trust: %s", review)
-		}
-		if err := sam.desk.app.Programs().Trust(theirs.Id.String()); err == nil {
-			t.Error("Sam trusted his import")
-		}
-		if again := userImportListed(t, sam.desk.app, pack.Name); again == nil || again.Trusted {
-			t.Errorf("after a refused trust Sam's import is listed as %+v", again)
-		}
-		world.requirePrivate(t, map[string]string{"the import's source": installed.Fields.Source, "its commit": installed.Fields.Commit, "Dana's message": question})
 	})
 }
 
