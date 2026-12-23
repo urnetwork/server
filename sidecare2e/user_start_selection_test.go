@@ -565,11 +565,12 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 			}
 			personalDraws[sidecar.QuotaMeterMx] = int64(len(personalSide.message))
 		}
+		// the mail edge's streams reach a mail receiver in each network
 		closing.expect(&caseNetwork{
-			network: personal.T3Network, client: personal.Owner().Follower().Client(),
+			network: personal.T3Network, client: personal.Owner().Follower().Client(), reached: true,
 			deviceNames: personalNames, files: personalFiles, draws: personalDraws, statements: personalStatements,
 		}, &caseNetwork{
-			network: work.T3Network, client: workConfig,
+			network: work.T3Network, client: workConfig, reached: true,
 			deviceNames: map[sidecar.Id]string{
 				workSigner: "Ana's laptop", workReaderCore.Identity().SidecarId: "Cleo's work device", workBinding.SidecarId: "Cleo's laptop",
 			},
