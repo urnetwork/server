@@ -90,6 +90,10 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	self.world = newUserVariantWorld(t, settings)
 	ctx, cancel := self.world.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)
+	// no exit is dialed, so the page needs no authority but the one its browser trusts
+	if pageSettings.Roots, err = os.ReadFile(self.world.Ingress.RootPath); err != nil {
+		t.Fatal(err)
+	}
 	self.page = newSitePage(ctx, t, self.world, pageSettings)
 	if hello := self.page.Open(ctx, t, "first"); !hello.MemberDevice || !hello.Persisted {
 		t.Fatalf("ur.io opens as %+v", hello)
