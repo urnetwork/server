@@ -28,6 +28,7 @@ import (
 const (
 	// words no rule finds, so only Dana's redaction masks them
 	userScrub15Phrase  = "orchard lantern"
+	userScrub15Beside  = "hangs by the shelf's door."
 	userScrub15Shelf   = "The orchard lantern hangs by the shelf's door."
 	userScrub15Program = "shelf-note"
 )
@@ -250,7 +251,15 @@ func runUserScrub15Program(ctx context.Context, t testing.TB, core *sidecar.Side
 // as it names an export, from the disclosure the share left, and the program's next export holds the words no more.
 func TestE2eUserScrub15Program(t *testing.T) {
 	run := newUserVariantRun(t, "SCRUB-15", "default")
-	ran := false
+	requireUserSdkFixture(t)
+	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			run.ranInChild()
+		}
+		return
+	}
+	closing := closeTmpl(t, "SCRUB-15", defaultPebbleCaseCloseSettings("SCRUB-15"))
+	closing.leaveOut("the case finds the share's one disclosure in the vault, and what is disclosed twice would be named twice", sidecartest.CaseCheckOnce)
 	var engine *computetest.ScriptedModel
 	models := func(t testing.TB) {
 		t.Helper()
@@ -263,7 +272,10 @@ func TestE2eUserScrub15Program(t *testing.T) {
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	}
 	withProgramShareWorldOn(t, models, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
-		ran = true
+		// the edge and the certs worker each carry their own key at the dns API
+		if err := closing.currentCapture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+			t.Fatal(err)
+		}
 		core, writer, vaultId := shares.desktops[0].device.Sidecar(), shares.desk.writer, shares.desk.vault
 		harness := userProgramHarness(t, core, engine)
 		program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: userScrub15Program, Description: "Says where things hang", Entry: userScrub15Program, Trusted: true,
@@ -329,15 +341,24 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Error("the redaction's result holds the words themselves")
 		}
 		outageUserScrub15(ctx, t, world, writer, vaultId, run)
-		checkUserScrub15Archive(ctx, t, core, program.Id)
+		session := checkUserScrub15Archive(ctx, t, core, program.Id)
 		if remaining := engine.Remaining(); remaining != 0 {
 			t.Errorf("%d scripted turns were not asked for", remaining)
 		}
+
+		names := map[sidecar.Id]string{core.Identity().SidecarId: tmplLaptop, shares.desk.app.Core().Identity().SidecarId: tmplPhone}
+		tmplRecord(closing, "Dana's vault", vaultId, names, tmplApproved, writer, shares.desk.answers)
+		const words = "the words Dana redacted"
+		closing.settings.Privacy.UnshownKindReasons[words] = "she types them, and every screen after shows their marker"
+		closing.Plant(closing.currentCapture(), words, userScrub15Phrase)
+		closing.Plant(closing.currentCapture(), "the words beside them", userScrub15Beside)
+		closing.Screens().Showed(tmplLaptop, "the redaction's result", raw)
+		closing.Screens().Says(tmplLaptop, "the redaction's result", disclosed[0].String())
+		closing.Screens().Showed(tmplLaptop, "the exported session", session)
+		closing.Screens().Says(tmplLaptop, "the exported session", userScrub15Beside)
+		closing.finish(ctx, t)
 		run.Complete()
-	})
-	if !ran && !t.Failed() {
-		run.ranInChild()
-	}
+	}, closing.join)
 }
 
 // The case ran in a process of its own, which passed: its own report fails unless it completed, with a fault under chaos
@@ -383,8 +404,9 @@ func shareUserScrub15(ctx context.Context, t testing.TB, core *sidecar.Sidecar, 
 	}
 }
 
-// The program's export with its history, after the redaction: a session, and none of the redacted words in any file.
-func checkUserScrub15Archive(ctx context.Context, t testing.TB, core *sidecar.Sidecar, program sidecar.Id) {
+// The program's export with its history, after the redaction: a session, which it answers, and none of the redacted words
+// in any file.
+func checkUserScrub15Archive(ctx context.Context, t testing.TB, core *sidecar.Sidecar, program sidecar.Id) string {
 	t.Helper()
 	exports, err := core.ProgramExport()
 	if err != nil {
@@ -406,12 +428,13 @@ func checkUserScrub15Archive(ctx context.Context, t testing.TB, core *sidecar.Si
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessions := 0
+	sessions, session := 0, ""
 	for _, member := range members {
 		checkUserScrub15Absent(t, member.Header.Name, userScrub15Phrase, member.Data)
 		if strings.HasPrefix(member.Header.Name, "sessions/") {
 			sessions++
-			if !strings.Contains(string(member.Data), "hangs by the shelf") {
+			session = string(member.Data)
+			if !strings.Contains(session, userScrub15Beside) {
 				t.Errorf("%s lost the words beside the redacted ones", member.Header.Name)
 			}
 		}
@@ -419,4 +442,5 @@ func checkUserScrub15Archive(ctx context.Context, t testing.TB, core *sidecar.Si
 	if sessions != 1 {
 		t.Errorf("the export carries %d sessions, want the one run's", sessions)
 	}
+	return session
 }

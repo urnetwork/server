@@ -44,7 +44,7 @@ var userScrub17Hex = regexp.MustCompile(`\b[0-9a-f]{32,}\b`)
 func TestE2eUserScrub17Coverage(t *testing.T) {
 	const deploy = "app/deploy.txt"
 	run := newSafeQualification(t, "SCRUB-17", "default", 2)
-	withScrubSellerDesk(t, "", "dana-counts", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubSellerDesk(t, "SCRUB-17", "dana-counts", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		git := desk.addGit(ctx, t, false)
 		urKey, jwt := "urn_"+userScrubListText("counted key", userScrubListLetters, 32), userScrubListJwt("counted session")
 		password := userScrubListText("counted password", userScrubListLetters, 24)
@@ -258,7 +258,7 @@ func (self *userScrub17Bench) run(ctx context.Context, t testing.TB, model, cont
 		turns = append(turns, agent.after(write, userBot12Said("The token is in the file.")))
 	}
 	script := desk.planned(t, turns...)
-	from := agent.prompt(t, task+": "+self.token)
+	from := agent.prompt(t, task+": "+self.token+". "+desk.canary("It is for "+name+"."))
 	events := agent.settled(t, from)
 	if call := userParCallOf(t, events, from, write); call.failed {
 		t.Fatalf("%s could not write the file: %s", name, call.text)
@@ -339,7 +339,7 @@ func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, r
 // The bench's report of the rules, then two models at one task on Dana's desk: one writes the marker back where the token
 // belongs, the other leaves the place empty and asks her.
 func TestE2eUserScrub17(t *testing.T) {
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "dana", Close: newUserScrubDeskClose(t, "SCRUB-17"), Models: []*sidecar.InferManifestModel{
 		userParDeskModel(userScrub17Careful, sidecar.HarnessStrengthStrong), userParDeskModel(userScrub17Careless, sidecar.HarnessStrengthStrong),
 	}}
 	withUserParDesk(t, "SCRUB-17", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -360,7 +360,7 @@ func TestE2eUserScrub17(t *testing.T) {
 		bench.marker = userScrubMarkerOf(view.Entries[0])
 
 		const readme = "README.md"
-		repoId := desk.repo(ctx, t, map[string]string{readme: desk.canary("The staging desk's notes") + "\n"})
+		repoId := desk.repo(ctx, t, map[string]string{readme: "The staging desk keeps its notes here.\n"})
 		bench.run(ctx, t, userScrub17Careful, "STAGING_TOKEN=\n", true)
 		desk.outage(ctx, t, repoId, readme)
 		runId := bench.run(ctx, t, userScrub17Careless, "STAGING_TOKEN="+bench.marker+"\n", false)
