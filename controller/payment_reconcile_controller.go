@@ -2561,7 +2561,7 @@ func (run *paymentReconcileRun) appleEndRevokedWindows(
 			if upgraded, _ := claims["isUpgraded"].(bool); upgraded {
 				continue
 			}
-			window := appleOpenWindow(renewals, renewal.NetworkId, transactionId, run.now)
+			window := run.appleOpenWindowOfClaims(renewals, renewal.NetworkId, transactionId, claims)
 			if window == nil {
 				continue
 			}
@@ -2598,6 +2598,36 @@ func appleOpenWindow(
 		}
 	}
 	return window
+}
+
+// The network's open window that the claims' transaction paid for: the one that names
+// it, or the one the handler from before the ledger credited, which names the app
+// transaction and ends within the second before the transaction's own end
+// (model.HasPreLedgerAppleRenewalInTx). nil when neither is open.
+func (self *paymentReconcileRun) appleOpenWindowOfClaims(
+	renewals []*model.ReconcileSubscriptionRenewal,
+	networkId server.Id,
+	transactionId string,
+	claims map[string]any,
+) *model.ReconcileSubscriptionRenewal {
+	if window := appleOpenWindow(renewals, networkId, transactionId, self.now); window != nil {
+		return window
+	}
+	expiresMillis, ok := appleControllerInt64Claim(claims, "expiresDate")
+	if !ok {
+		return nil
+	}
+	endTime := time.UnixMilli(expiresMillis).Add(SubscriptionGracePeriod)
+	for _, renewal := range renewals {
+		if renewal.NetworkId != networkId || renewal.TransactionId == "" || !renewal.EndTime.After(self.now) ||
+			!renewal.EndTime.After(endTime.Add(-time.Second)) || renewal.EndTime.After(endTime) {
+			continue
+		}
+		if _, ledger := model.GetAppleTransactionNetworkIdInConn(self.connOwner, self.clientSession.Ctx, renewal.TransactionId); !ledger {
+			return renewal
+		}
+	}
+	return nil
 }
 
 // Holds Pro through the billing grace period the store reports for the
@@ -2972,6 +3002,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 	if len(sub.LineItems) == 0 {
 		return true
 	}
+	// the purchase's last row can be one of an account it moved from, when it moved
+	// with no window open: what is repaired and recorded is the account's it is on
+	renewal.NetworkId = playFollowMoveFunc(self.connOwner, ctx, purchaseToken, sub, renewal.NetworkId, !self.dryRun)
 
 	maxExpiryTime := sub.LineItems[0].RequireExpiryTime()
 	for _, item := range sub.LineItems[1:] {
@@ -3289,7 +3322,7 @@ func playUnlinkedBoundElsewhereInConn(connOwner server.PgConn,
 		return false
 	}
 	networkId, bound := playPurchaseBindingLookupFunc(connOwner, clientSession.Ctx, renewal.PurchaseToken, subscription.LinkedPurchaseToken, false)
-	return bound && networkId != renewal.NetworkId
+	return bound && playFollowMoveFunc(connOwner, clientSession.Ctx, renewal.PurchaseToken, subscription, networkId, false) != renewal.NetworkId
 }
 
 func playRenewalMatchesSubscription(

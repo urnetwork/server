@@ -178,6 +178,9 @@ func playHandleVoidedOrderInConn(connOwner server.PgConn,
 		details["data_plan"] = true
 		outcome.dataPlan = true
 	}
+	if !dataPlan {
+		networkIds = model.PlayPurchaseHolderNetworkIdsInConn(connOwner, ctx, purchaseToken, networkIds)
+	}
 	if len(networkIds) == 0 {
 		// never credited here: the record keeps the gate from crediting the
 		// voided order's window later. Not refund_unmatched, which names a

@@ -327,7 +327,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 	}
 	transactionId, _ := appleControllerStringClaim(claims, "transactionId")
 	if refund {
-		return self.reconcileAppleHistoryRefund(claims, transactionId, seenRefundIds)
+		return self.reconcileAppleHistoryRefund(creds, claims, transactionId, seenRefundIds)
 	}
 	if transactionId == "" || seenTransactionIds[transactionId] {
 		return true
@@ -446,6 +446,7 @@ func (self *paymentReconcileRun) reconcileAppleHistoryNotification(
 // notification names (the file header), once per transaction in a pass. false
 // when the budget ran out before the transaction's current state was read.
 func (self *paymentReconcileRun) reconcileAppleHistoryRefund(
+	creds *appleServerApiCredentials,
 	claims map[string]any,
 	transactionId string,
 	seenRefundIds map[string]bool,
@@ -464,13 +465,24 @@ func (self *paymentReconcileRun) reconcileAppleHistoryRefund(
 	return self.isolatePurchase(store, nil, transactionId, func() bool {
 		networkId, credited := model.GetAppleTransactionNetworkIdInConn(self.connOwner, ctx, transactionId)
 		if !credited {
-			// nothing was credited for it here, and the credit path leaves a
-			// revoked transaction alone
-			seenRefundIds[transactionId] = true
-			return true
+			// a credit from before the ledger is on the network the purchase
+			// names. Without a window there nothing was credited for it here,
+			// and the credit path leaves a revoked transaction alone
+			transaction, err := validateAppleTransactionBoundInConn(
+				self.connOwner,
+				ctx,
+				AppleNotificationDecodedPayload{SignedDate: self.now.UnixMilli(), TransactionInfo: claims},
+				creds.ProductIds,
+				true,
+			)
+			if err != nil {
+				seenRefundIds[transactionId] = true
+				return true
+			}
+			networkId = transaction.networkId
 		}
 		renewals := model.GetOpenReconcileSubscriptionRenewalsForNetworkInConn(self.connOwner, ctx, store, networkId, self.now)
-		window := appleOpenWindow(renewals, networkId, transactionId, self.now)
+		window := self.appleOpenWindowOfClaims(renewals, networkId, transactionId, claims)
 		if window == nil {
 			// ended already: by the webhook's REFUND, the renewal leg, an
 			// earlier pass, or its own end

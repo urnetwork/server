@@ -258,7 +258,7 @@ func paidOverlap(rows []proRenewalRow, market SubscriptionMarket, transactionId 
 				w.startTime = previousEndTime
 			}
 			playEndTimes[w.row.purchaseToken] = w.paidEndTime
-			if w.paidEndTime.Sub(w.startTime) < PlayShortestPaidPeriod {
+			if w.paidEndTime.Sub(w.startTime) < PlayShortestPaidPeriod && !w.row.playPaidRest() {
 				continue
 			}
 		}

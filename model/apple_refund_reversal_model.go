@@ -57,9 +57,52 @@ func AppleRefundEndedEntitlementInTx(tx server.PgTx, ctx context.Context, transa
 	return
 }
 
+// AppleRefundStandsInTx reports whether a refund of the App Store transaction is on
+// record that no later reversal took back: the REFUND notification, whether or not it
+// found a window to end, or the reconcile's end of a transaction the store reported
+// revoked. Dry runs count for nothing.
+func AppleRefundStandsInTx(tx server.PgTx, ctx context.Context, transactionId string) (stands bool) {
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT action, details FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = ANY($2::varchar[])
+		  AND evidence = $3
+		  AND NOT dry_run
+		ORDER BY event_time
+		`,
+		SubscriptionMarketApple,
+		[]string{PaymentReconcileActionRevoked, PaymentReconcileActionEnded, PaymentReconcileActionRefundReversed},
+		transactionId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var action string
+			var details *string
+			server.Raise(result.Scan(&action, &details))
+			if action == PaymentReconcileActionRefundReversed {
+				stands = false
+			} else if details != nil {
+				if refund, _ := appleRefundEvent(action, *details); refund {
+					stands = true
+				}
+			}
+		}
+	})
+	return
+}
+
 // Whether one payment reconciliation event of an App Store transaction records
 // that a refund ended its window.
 func appleRefundEndedEvent(action string, details string) bool {
+	refund, ended := appleRefundEvent(action, details)
+	return refund && ended
+}
+
+// Whether one payment reconciliation event of an App Store transaction records a
+// refund, and whether that refund ended the transaction's window.
+func appleRefundEvent(action string, details string) (refund bool, ended bool) {
 	var parsed struct {
 		NotificationType string `json:"notification_type"`
 		Ended            bool   `json:"ended"`
@@ -69,15 +112,16 @@ func appleRefundEndedEvent(action string, details string) bool {
 		Revoked bool `json:"revoked"`
 	}
 	if json.Unmarshal([]byte(details), &parsed) != nil {
-		return false
+		return false, false
 	}
 	switch action {
 	case PaymentReconcileActionRevoked:
-		return parsed.NotificationType == "REFUND" && parsed.Ended
+		return parsed.NotificationType == "REFUND", parsed.Ended
 	case PaymentReconcileActionEnded:
-		return (parsed.Status != nil && *parsed.Status == appleStoreStatusRevoked) || parsed.Revoked
+		revoked := (parsed.Status != nil && *parsed.Status == appleStoreStatusRevoked) || parsed.Revoked
+		return revoked, revoked
 	default:
-		return false
+		return false, false
 	}
 }
 

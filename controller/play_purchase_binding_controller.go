@@ -26,11 +26,12 @@ package controller
 //     the data plans alike;
 //   - a Play Store "Resubscribe" binds only to the network the expired
 //     subscription's account identifiers name;
-//   - a binding is never moved: a token bound to another network, one whose
+//   - a binding is never changed: a token bound to another network, one whose
 //     linkedPurchaseToken is, a re-subscription naming another network, and a
 //     token another network holds a credit of (the verify endpoint once
 //     credited unlinked tokens to the first network that reported them, with
-//     no binding) answer wrong_network, persist nothing, and are recorded once
+//     no binding) answer wrong_network, unless the account they are bound to is
+//     gone (play_purchase_move_controller.go), persist nothing, and are recorded once
 //     per token for support (credit_unfulfillable, bound_to_another_network),
 //     which the monitor drops once the token's own network is credited.
 //
@@ -557,16 +558,22 @@ func playResolveNetworkIdInConn(connOwner server.PgConn,
 	if !ok {
 		return nil, false
 	}
-	if linkedNetworkId != nil {
-		return linkedNetworkId, true
+	if linkedNetworkId == nil {
+		if networkId, bound := playPurchaseBindingLookupFunc(connOwner, clientSession.Ctx, purchaseToken, sub.LinkedPurchaseToken, inherit); bound {
+			linkedNetworkId = &networkId
+		} else {
+			outOfAppNetworkIdFunc := playOutOfAppAccountNetworkIdInConn
+			if inherit {
+				outOfAppNetworkIdFunc = playOutOfAppNetworkIdFunc
+			}
+			linkedNetworkId, ok = outOfAppNetworkIdFunc(connOwner, clientSession, sub, purchaseToken)
+			if !ok || linkedNetworkId == nil {
+				return nil, ok
+			}
+		}
 	}
-	if networkId, bound := playPurchaseBindingLookupFunc(connOwner, clientSession.Ctx, purchaseToken, sub.LinkedPurchaseToken, inherit); bound {
-		return &networkId, true
-	}
-	if inherit {
-		return playOutOfAppNetworkIdFunc(connOwner, clientSession, sub, purchaseToken)
-	}
-	return playOutOfAppAccountNetworkIdInConn(connOwner, clientSession, sub, purchaseToken)
+	networkId := playFollowMoveFunc(connOwner, clientSession.Ctx, purchaseToken, sub, *linkedNetworkId, inherit)
+	return &networkId, true
 }
 
 // playOutOfAppAccountNetworkIdInConn is the network a Play Store

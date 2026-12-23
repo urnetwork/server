@@ -1031,7 +1031,9 @@ type overlappingBalanceQuerier interface {
 // A credit for the expiry, from any balance of the purchase token that covers it.
 // A grace period's hold (HasPlayGraceHoldInTx) covers an expiry without having
 // credited it: the charge that recovers the subscription can land an expiry
-// inside the hold's window, and it is owed its credit.
+// inside the hold's window, and it is owed its credit. The window a purchase moved
+// with (RehomePlayPurchaseEntitlementInTx) records no revenue either, but its paid
+// end says that its period was credited.
 func getOverlappingTransferBalance(conn overlappingBalanceQuerier, ctx context.Context, purchaseToken string, expiryTime time.Time) (balanceId server.Id, returnErr error) {
 	result, err := conn.Query(
 		ctx,
@@ -1053,7 +1055,8 @@ func getOverlappingTransferBalance(conn overlappingBalanceQuerier, ctx context.C
                                 renewal.purchase_token = balance.purchase_token AND
                                 renewal.start_time = balance.start_time AND
                                 renewal.end_time = balance.end_time AND
-                                renewal.net_revenue_nano_cents = 0
+                                renewal.net_revenue_nano_cents = 0 AND
+                                renewal.paid_end_time IS NULL
                         )
                     )
                 ORDER BY balance.end_time DESC

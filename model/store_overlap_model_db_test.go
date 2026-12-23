@@ -91,6 +91,7 @@ func TestStoreOverlapIsGivenBack(t *testing.T) {
 			"the same store's period":             {[]window{{SubscriptionMarketApple, -20, 10, 1, paid}}, month, 0, 0},
 			"a Google Play month":                 {[]window{{SubscriptionMarketGoogle, -20, 10, 1, paid}}, month, 10, 30},
 			"a Google Play trial":                 {[]window{{SubscriptionMarketGoogle, -4, 10, 1, paid}}, month, 0, 0},
+			"the rest of an App Store period":     {[]window{{SubscriptionMarketApple, -10, 20, 1, 0}}, window{SubscriptionMarketGoogle, 0, 30, 1, paid}, 20, 30},
 			"a yearly plan beside its last weeks": {[]window{{SubscriptionMarketMonero, -345, 20, 30, paid}}, window{SubscriptionMarketApple, 0, 365, 1, paid}, 20, 365},
 		} {
 			networkId := giftTestNetwork(t, ctx, "synthetic-overlap-"+server.NewId().String())

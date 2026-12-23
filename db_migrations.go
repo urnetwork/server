@@ -12556,6 +12556,13 @@ var migrations = []any{
 	// under a five-second lock bound. The running release never reads them.
 	// Apply before deploying the api and the taskworker that write them.
 	newSqlMigration(gammaSecondPurchaseSchemaSql),
+
+	// The Google Play purchases moved from an account that is gone to the account
+	// their owner restores them from (play_purchase_move_schema.go): one new table,
+	// and the deletion records of accounts that only a Play renewal still names. A
+	// running release reads neither. Apply before deploying the api and the
+	// taskworker that read the table.
+	newSqlMigration(playPurchaseMoveSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

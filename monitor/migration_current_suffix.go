@@ -1293,6 +1293,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{transferBalanceGrantProgressMigrationContract()},
 		// what a Gamma purchase waits for, versioned by its position
 		[]snMainnetMigrationContract{gammaSecondPurchaseMigrationContract()},
+		// the Google Play purchases moved from accounts that are gone, versioned
+		// by its position
+		[]snMainnetMigrationContract{playPurchaseMoveMigrationContract()},
 	))
 })
 

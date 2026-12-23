@@ -95,6 +95,22 @@ func paidProCoverEnd(rows []proRenewalRow, given *ProPeriodGivenBack, now time.T
 	return end
 }
 
+// paidProCoverRow is whether the row is paid Pro cover, the Pro that a gift year queues
+// behind and that keeps a waiting term waiting: somebody paid for its days, and no end
+// inverted it. An end sets end_time to the moment it ended, so a window ended early
+// covers nothing after it. Its end counts with the grace, in which a subscription
+// still retries a payment.
+func paidProCoverRow(row proRenewalRow) bool {
+	return row.paidFor() && row.startTime.Before(row.endTime)
+}
+
+// paidProCoverRuns is whether paid Pro cover runs at `at`.
+func paidProCoverRuns(rows []proRenewalRow, at time.Time) bool {
+	return slices.ContainsFunc(rows, func(row proRenewalRow) bool {
+		return paidProCoverRow(row) && !at.Before(row.startTime) && at.Before(row.endTime)
+	})
+}
+
 // OtherSubscriptionRunsInTx is whether a subscription of `market`, other than the
 // one whose credit is `transactionId`, covers the network at `now`. A window
 // counts to its paid end, a trial's included, and a billing hold to its end.

@@ -50,6 +50,7 @@ func pingerGenesisRedisKey(clientId server.Id) string {
 // A recorded lookup, as stored.
 type recordedPingerGenesis struct {
 	RecordTime        time.Time  `json:"record_time"`
+	NetworkId         *server.Id `json:"network_id,omitempty"`
 	CityLocationId    server.Id  `json:"city_location_id"`
 	RegionLocationId  server.Id  `json:"region_location_id"`
 	CountryLocationId server.Id  `json:"country_location_id"`
@@ -69,6 +70,7 @@ func RecordPingerGenesis(ctx context.Context, clientId server.Id, now time.Time,
 	}
 	recordJson, err := json.Marshal(&recordedPingerGenesis{
 		RecordTime:        now.UTC(),
+		NetworkId:         location.NetworkId,
 		CityLocationId:    location.CityLocationId,
 		RegionLocationId:  location.RegionLocationId,
 		CountryLocationId: location.CountryLocationId,
@@ -114,6 +116,7 @@ func GetRecordedPingerGeneses(ctx context.Context, clientIds []server.Id) map[se
 			}
 			locations[clientIds[i]] = &ConnectionGenesisLocation{
 				ClientId:          clientIds[i],
+				NetworkId:         recorded.NetworkId,
 				CityLocationId:    recorded.CityLocationId,
 				RegionLocationId:  recorded.RegionLocationId,
 				CountryLocationId: recorded.CountryLocationId,

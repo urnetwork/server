@@ -121,16 +121,23 @@ type VerifyPlayPurchaseArgs struct {
 // decision table (store state -> status):
 //
 //	token unknown / malformed (400, 404, 410)                    -> invalid
-//	linked account (obfuscated/external id) != session network   -> wrong_network
+//	linked account (obfuscated/external id) != session network   -> wrong_network,
+//	                                                                or the move rules
+//	                                                                when that account
+//	                                                                is gone
+//	                                                                (play_purchase_move_controller.go):
+//	                                                                credited /
+//	                                                                already_credited /
+//	                                                                pending
 //	no account identifiers                                       -> the unlinked
 //	                                                                binding rules:
 //	                                                                bound to the
 //	                                                                session network
 //	                                                                (credited /
 //	                                                                already_credited),
-//	                                                                or wrong_network
-//	                                                                when it belongs
-//	                                                                to another
+//	                                                                or as a linked
+//	                                                                one when it is
+//	                                                                bound to another
 //	SUBSCRIPTION_STATE_PENDING / PAUSED / ON_HOLD / GRACE        -> pending (retry)
 //	SUBSCRIPTION_STATE_ACTIVE, credit landed                     -> credited
 //	SUBSCRIPTION_STATE_ACTIVE, balance already overlaps expiry   -> already_credited
@@ -172,21 +179,24 @@ func VerifyPlayPurchase(
 	}
 
 	// the wrong-account case: the token's linked network (set by the app via
-	// setObfuscatedAccountId at purchase-flow launch) must match the session
-	// network where present. The linked network still gets its credit through
-	// the webhook/reconciler paths; this session just isn't it.
+	// setObfuscatedAccountId at purchase-flow launch), or the network the purchase
+	// moved to from there, must match the session network where present. The purchase
+	// of another network moves here when that account is gone; otherwise that network
+	// still gets its credit through the webhook/reconciler paths, and this session
+	// just isn't it.
 	linkedNetworkId, ok := playLinkedNetworkId(clientSession, sub)
 	if !ok {
 		// linkage present but unparseable: not a purchase launched by this app
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
-	if linkedNetworkId != nil && *linkedNetworkId != clientSession.ByJwt.NetworkId {
-		glog.Infof(
-			"[sub]verify play purchase: token is linked to network %s, session is %s\n",
-			*linkedNetworkId,
-			clientSession.ByJwt.NetworkId,
-		)
-		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
+	if linkedNetworkId != nil &&
+		playFollowMoveFunc(nil, clientSession.Ctx, purchaseToken, sub, *linkedNetworkId, true) != clientSession.ByJwt.NetworkId {
+		return verifyPlayPurchaseOfAnotherNetwork(clientSession, &playMovePurchase{
+			packageName:   packageName,
+			purchaseToken: purchaseToken,
+			sub:           sub,
+			networkId:     *linkedNetworkId,
+		})
 	}
 
 	switch sub.SubscriptionState {
@@ -232,10 +242,29 @@ func VerifyPlayPurchase(
 	if linkedNetworkId == nil {
 		// no account identifiers: bought outside the app's billing flow (the
 		// Play Store's own pages, a Play promo code). Bound, once, to the
-		// network whose signed-in app reports it, and credited there; a token
-		// that belongs to another network is never moved
-		// (play_purchase_binding_controller.go).
-		return verifyPlayUnlinkedPurchase(clientSession, packageName, purchaseToken, sub)
+		// network whose signed-in app reports it, and credited there
+		// (play_purchase_binding_controller.go). One that is bound already is its
+		// network's, or moves when that account is gone.
+		purchase, ok := playBoundPurchase(clientSession, packageName, purchaseToken, sub)
+		if !ok {
+			return NewVerifyStorePurchaseInvalid(), nil
+		}
+		if purchase == nil {
+			return verifyPlayUnlinkedPurchase(clientSession, packageName, purchaseToken, sub)
+		}
+		boundNetworkId := purchase.networkId
+		ownerNetworkId := playFollowMoveFunc(nil, clientSession.Ctx, purchaseToken, sub, boundNetworkId, true)
+		if ownerNetworkId != clientSession.ByJwt.NetworkId {
+			result, err := verifyPlayPurchaseOfAnotherNetwork(clientSession, purchase)
+			if err == nil && result.Status == VerifyPurchaseStatusWrongNetwork {
+				playRecordBoundToAnotherNetwork(clientSession.Ctx, purchaseToken, sub, clientSession.ByJwt.NetworkId, ownerNetworkId)
+			}
+			return result, err
+		}
+		if boundNetworkId == clientSession.ByJwt.NetworkId {
+			return verifyPlayUnlinkedPurchase(clientSession, packageName, purchaseToken, sub)
+		}
+		// it moved here before: credited as any purchase of this network's
 	}
 
 	// the credit path: re-fetches the subscription, takes the purchase-token
@@ -371,10 +400,17 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           unless the move
 //	                                                           rules move the
 //	                                                           subscription of a
-//	                                                           deleted account
+//	                                                           deleted account,
+//	                                                           or of a guest
+//	                                                           nobody can reach,
 //	                                                           here (credited /
 //	                                                           already_credited;
 //	                                                           apple_subscription_move_controller.go)
+//	appAccountToken == session network, and the subscription
+//	moved from it to another account                        -> the same rules:
+//	                                                           wrong_network
+//	                                                           while that account
+//	                                                           can be reached
 //	refunded or revoked (a revocationDate)                  -> invalid
 //	upgraded (isUpgraded: it went on as another transaction) -> invalid
 //	ledger insert landed                                    -> credited
@@ -421,7 +457,7 @@ func VerifyAppleTransactionClaims(
 
 	if transaction.networkId != clientSession.ByJwt.NetworkId {
 		// another account's purchase stays its own (wrong_network), unless
-		// that account is deleted and the subscription moves here
+		// that account is gone and the subscription moves here
 		return verifyAppleTransactionForAnotherNetwork(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
 	}
 	if transaction.revoked {
@@ -436,6 +472,12 @@ func VerifyAppleTransactionClaims(
 		// to credit (the credit gate refuses this one as well)
 		glog.Infof("[sub]verify apple transaction %s: upgraded\n", transaction.transactionId)
 		return NewVerifyStorePurchaseInvalid(), nil
+	}
+	if appleSubscriptionMovedAway(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId) {
+		// a guest that is opened again after a restore moved its subscription:
+		// the token still names it, and the account that holds the
+		// subscription now keeps it while it can be reached
+		return verifyAppleTransactionForAnotherNetwork(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
 	}
 
 	credited := false
