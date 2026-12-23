@@ -26,6 +26,10 @@ var computeT3LedgerIndexes = []string{
 	"compute_reserve_storage",
 	// the plans bought where another store billed one (DESIGN-COMPUTE §48.6)
 	"compute_other_plan_due", "compute_other_plan_ref",
+	// pay as you go's blocks by period, and one meter a Stripe subscription (DESIGN-COMPUTE §48.7)
+	"compute_paygo_usage_period", "compute_paygo_sub",
+	// a network's x402 top-ups by time
+	"compute_op_x402_topup",
 }
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,
@@ -42,6 +46,10 @@ var computeT3LedgerColumns = map[string][2]string{
 	"compute_charge_overrun":           {"compute_charge", "overrun_nano_usd"},
 	"compute_charge_day_cache_write":   {"compute_charge_day", "cache_write_tokens"},
 	"compute_charge_total_cache_write": {"compute_charge_total", "cache_write_tokens"},
+	// the three words of the storage grace (DESIGN-SECOND-PASS.md §48.17)
+	"compute_account_storage_warned_lead_days": {"compute_account", "storage_warned_lead_days"},
+	"compute_account_storage_warned_time":      {"compute_account", "storage_warned_time"},
+	"compute_account_storage_deleted_time":     {"compute_account", "storage_deleted_time"},
 }
 
 // Every table, index and partition is made; a second lot with one (market, market_ref) is refused; the day and total
