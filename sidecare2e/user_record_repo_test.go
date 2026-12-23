@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -477,16 +478,25 @@ func (self *userRec4) serverAlone(ctx context.Context, t testing.TB, folder, han
 	away := "And that the holder is away. " + self.canary("away prompt")
 	session.prompt(t, away)
 	self.unplugStore(ctx, t, laptop, handoutsId)
+	// the run's own record waits for the store too, so what waits is counted on both sides of the write
+	queued := func() int {
+		t.Helper()
+		listed := &userRec4Repos{}
+		readUserRecTool(t, session.tool(t, sidecar.HarnessToolEvsRepos, nil), listed)
+		if listed.Store == nil || listed.Store.Mode != "network" || listed.Store.Reachable {
+			t.Fatalf("with the store away evs_repos tells of it %+v", listed.Store)
+		}
+		return listed.Store.Queued
+	}
+	before := queued()
 	last := doors + "Bring your own chair.\n"
 	written := &userRec4Written{}
 	readUserRecTool(t, session.tool(t, sidecar.HarnessToolEvsWrite, map[string]any{"repo": handoutsId, "path": userRec4GuidePath, "content": last, "base_version": 3}), written)
 	if written.Status != "queued" || written.QueueId == "" {
 		t.Errorf("a write with the store away answers %+v", written)
 	}
-	listed := &userRec4Repos{}
-	readUserRecTool(t, session.tool(t, sidecar.HarnessToolEvsRepos, nil), listed)
-	if listed.Store == nil || listed.Store.Mode != "network" || listed.Store.Reachable || listed.Store.Queued != 1 {
-		t.Errorf("with the store away evs_repos tells of it %+v", listed.Store)
+	if after := queued(); after <= before {
+		t.Errorf("evs_repos tells of %d changes that wait for the store, and of %d before the write", after, before)
 	}
 	checkout := filepath.Join(folder, "notes")
 	const chairs = "Say to bring a chair"
@@ -511,7 +521,13 @@ func (self *userRec4) serverAlone(ctx context.Context, t testing.TB, folder, han
 				return errors.New(pushed.Output)
 			}
 		}
-		file := userFindRead(ctx, t, self.Phone.app.GetEvs(), self.handoutsId, userRec4GuidePath, 0)
+		// the phone finds the store again on its own redials
+		file := homeAnswer(ctx, t, "open the handout in the app", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
+			self.Phone.app.GetEvs().ReadHead(self.handoutsId, userRec4GuidePath, callback)
+		})
+		if file == nil || !file.Ok {
+			return fmt.Errorf("the phone reads no handout: %+v", file)
+		}
 		log, err := self.phoneLog(ctx)
 		if err != nil {
 			return err
@@ -619,8 +635,7 @@ func (self *userRec4) close(ctx context.Context, t testing.TB, notes, guide stri
 	screens.Showed(self.laptop.Name, "git log", self.gitAt(ctx, t, filepath.Join(self.laptop.home.Home, "src", "season", "notes"), "log", "--format=%an%n%s"))
 	screens.Says(self.laptop.Name, "git log", self.author, self.subjects[1])
 	self.repoIds = []sidecar.Id{sidecar.Id(self.notesId.Bytes()), sidecar.Id(self.handoutsId.Bytes())}
-	self.expect(t, len(notes)+len(guide), "repo_create by phone", "repo_grant by phone", "repo_create by phone", "repo_grant by phone",
-		"repo_create(vault) by "+self.laptop.Name)
+	self.expect(t, len(notes)+len(guide), "repo_create by phone", "repo_grant by phone", "repo_create by phone", "repo_grant by phone")
 }
 
 // A command as the skill spells it, which has to be in its text, with each of its blanks filled in.

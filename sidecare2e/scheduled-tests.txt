@@ -211,6 +211,7 @@ user stack hosted sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec1HostedModelCalls
+user stack hosted sidecare2e TestE2eUserRec1HostedRecorded
 user stack hosted sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
