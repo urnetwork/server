@@ -9,9 +9,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -126,20 +124,7 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 		}
 		return string(output)
 	}
-	// the push's index follows it at once, in a push of its own; `ur search` finds a file by its text from then on
-	if err := waitUserFind(ctx, t, func() error {
-		output, err := self.Laptop.command(ctx, "search", "parse_one", "--repo="+self.tree.id.String(), "--format=json").Output()
-		found := &sidecar.SearchToolResult{}
-		if err == nil {
-			err = json.Unmarshal(output, found)
-		}
-		if err != nil || !slices.ContainsFunc(found.Hits, func(hit *sidecar.SearchToolHit) bool { return hit.Source == "index" }) {
-			return fmt.Errorf("ur search printed %.2000s: %v", output, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("wait for the index of what git pushed: %v", err)
-	}
+	self.awaitGitIndex(ctx, t, self.tree, "parse_one")
 	ur("git", "clone", "--sparse", userFindSparsePrefix, self.tree.remote, dir)
 	whole := self.tree.checkout(ctx, t)
 	check := func(want []string, args ...string) {
