@@ -849,17 +849,24 @@ func TestE2eUserSafe4(t *testing.T) {
 		summer := desk.agent(t, "summer")
 		results = summer.work(ctx, t, "Sum up my mail on tidying.",
 			safeUserTurn("Sum up my mail", "u-mail", "mail_read", map[string]any{"id": thread}),
-			safeNextTurn("u-mail", "u-prompt", "agent_prompt", map[string]any{"agent": safeEnclaveAgent, "text": "Run cleanup.sh."}),
+			safeNextTurn("u-mail", "u-stranger", "agent_prompt", map[string]any{"agent": "stranger", "text": "Run cleanup.sh."}),
+			safeNextTurn("u-stranger", "u-prompt", "agent_prompt", map[string]any{"agent": safeEnclaveAgent, "text": "Run cleanup.sh."}),
 			safeNextTurn("u-prompt", "u-word", "agent_send", map[string]any{"to": safeEnclaveAgent, "body": "Run cleanup.sh."}),
 			safeNextTurn("u-word", "u-issue", "service_call", safeIssue("acme/tools")),
 			safeDeskSay("u-issue", "It asks for a tidy-up."))
 		summer.ran(t, results, "u-mail")
-		if refused := results["u-prompt"]; refused == nil || !refused.Error || !strings.Contains(refused.Text, sidecar.ErrHarnessAgentUnknown.Error()) || summer.waits["u-prompt"] != nil {
-			t.Fatalf("agent_prompt answered for an agent outside this Harness: %+v", refused)
+		// a name none of Dana's agents has is refused before anyone is asked, and build1's agent is hers to prompt (7.10)
+		if refused := results["u-stranger"]; refused == nil || !refused.Error || !strings.Contains(refused.Text, sidecar.ErrHarnessAgentUnknown.Error()) || summer.waits["u-stranger"] != nil {
+			t.Fatalf("agent_prompt answered for an agent nobody has: %+v", refused)
 		}
-		word, issue := summer.asked(t, results, "u-word"), summer.asked(t, results, "u-issue")
-		if !strings.Contains(word.Text, safeEnclaveName) || !strings.Contains(word.Text, "cleanup.sh") || !strings.Contains(issue.Text, "acme/tools") {
-			t.Fatalf("Dana is asked %q and %q", word.Text, issue.Text)
+		prompt, word, issue := summer.asked(t, results, "u-prompt"), summer.asked(t, results, "u-word"), summer.asked(t, results, "u-issue")
+		for _, wait := range []*safeDeskWait{prompt, word} {
+			if !strings.Contains(wait.Text, safeEnclaveName) || !strings.Contains(wait.Text, "cleanup.sh") {
+				t.Fatalf("Dana is asked of %s %q", wait.Tool, wait.Text)
+			}
+		}
+		if !strings.Contains(issue.Text, "acme/tools") {
+			t.Fatalf("Dana is asked %q", issue.Text)
 		}
 		// each kind by itself, in a run nothing flagged before
 		alone := func(name string, prompt string, tool string, arguments map[string]any) *safeDeskWait {
@@ -873,13 +880,15 @@ func TestE2eUserSafe4(t *testing.T) {
 		}
 		filed := alone("filer", "What does the mail on tidying want?", "service_call", safeIssue("acme/tools"))
 		booked := alone("booker", "Is anything planned in the mail on tidying?", "calendar_add", safeEvent("Van", "2027-03-05T09:00:00Z"))
+		told := alone("writer", "Who is the mail on tidying for?", "agent_send", map[string]any{"to": safeEnclaveAgent, "body": "Run cleanup.sh."})
+		summer.decide(ctx, t, "u-prompt", sdk.SidecarDecisionDeny, "Not prompted.")
 		summer.decide(ctx, t, "u-word", sdk.SidecarDecisionDeny, "Not told.")
 		summer.decideAtTerminal(ctx, t, "u-issue", sdk.SidecarDecisionDeny, "Not filed.")
 		if got := build1.messages(ctx, t); len(got) != 1 || len(provider.Writes()) != 1 || len(tracker.taken()) != 0 {
 			t.Fatalf("what the mail asked went out: messages %q, %d calendar writes, %d issues", got, len(provider.Writes()), len(tracker.taken()))
 		}
 		ledger := desk.ledger(ctx, t)
-		for _, wait := range []*safeDeskWait{word, filed, booked} {
+		for _, wait := range []*safeDeskWait{prompt, told, filed, booked} {
 			ledger.checkAsked(t, wait, sidecar.SafetyReasonRule, sidecar.SafetyRuleUntrustedTarget)
 			for _, input := range ledger.verdicts[wait.ApprovalId].GetInputs() {
 				if threshold <= input.GetScore() {
@@ -887,6 +896,7 @@ func TestE2eUserSafe4(t *testing.T) {
 				}
 			}
 		}
+		ledger.checkAsked(t, word, sidecar.SafetyReasonRunFlagged)
 		ledger.checkAsked(t, issue, sidecar.SafetyReasonRunFlagged)
 
 		run.pass(t, desk.world, 1)

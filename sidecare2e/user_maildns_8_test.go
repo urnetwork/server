@@ -131,7 +131,7 @@ func TestE2eUserMaildns8(t *testing.T) {
 		onLaptop("hidden")
 
 		if run.Chaos {
-			// api restarts, and both devices go on with what the database holds
+			// the dns edge restarts, and serves the same record once it has read the zone again
 			if err := world.Restart(WorldBlockDnsedge); err != nil {
 				t.Fatal(err)
 			}

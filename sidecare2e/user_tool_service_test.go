@@ -13,6 +13,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -239,6 +240,7 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		}
 		services.show(shown)
 
+		answerUserTool4AtDesk(ctx, t, world, services)
 		agent := useUserTool4AtDesk(ctx, t, world, services)
 		rotateUserTool4OnTwo(ctx, t, world, services, agent, slate)
 		replaceUserTool4Lost(ctx, t, world, services, browser, tablet, views)
@@ -266,8 +268,10 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		})
 		closing.registered(userToolPhone)
 		closing.sealed(userToolPhone, userToolPhone, userToolLaptop, userToolLaptop, userToolLaptop)
-		closing.registered(userToolLaptop, "tablet")
-		closing.signed("sidecar_revoke by "+userToolPhone, "repo_delete by "+userToolLaptop, "repo_delete by "+userToolPhone, "repo_delete by "+userToolLaptop)
+		closing.registered(userToolLaptop, userToolLaptop, "tablet")
+		closing.signed("sidecar_revoke by "+userToolPhone, "repo_delete by "+userToolLaptop, "repo_delete by "+userToolPhone,
+			// Outlook was connected on the phone, so the laptop makes itself an admin of its repo before it deletes it
+			"repo_admin by "+userToolLaptop, "repo_delete by "+userToolLaptop)
 		closing.connections(phone.app, "google-studio", "microsoft")
 		for _, label := range []string{"google", "outlook", userTool4Studio} {
 			closing.disconnected(label)
@@ -302,9 +306,10 @@ func openUserToolTablet(ctx context.Context, t testing.TB, world *userToolWorld)
 	return openUserSdkPhone(ctx, t, space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
 }
 
-// The agent's request on the phone, answered by a sign-in there. A first
-// sign-in whose redirect names another issuer connects nothing. It answers the
-// codes no device may redeem.
+// The agent's request on the phone, answered by a sign-in there. Before it,
+// one whose redirect names another issuer, one whose redirect brings another
+// state and one whose ID token carries another nonce each connect nothing. It
+// answers the codes no device may redeem.
 func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices, phone *userToolStation, browser *userToolBrowser) map[string]bool {
 	t.Helper()
 	const ask = "Which colour did I note for the shutters?"
@@ -334,14 +339,40 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 	}
 
 	const request = `{"service":"google","features":["notes"]}`
+	refused := map[string]bool{}
 	mixed := services.browser(&computetest.FakeOauthConsent{User: "dana", Iss: services.employer.Issuer()})
-	if ended := services.connectInApp(ctx, phone.app, mixed, request, "connect:google"); ended.Connection != nil || ended.Refusal == nil ||
-		ended.Refusal.Code != sidecar.DaemonConnectionCodeRedirect {
-		t.Fatalf("a redirect that named another issuer ended as %+v", ended)
+	forged := services.browser(&computetest.FakeOauthConsent{User: "dana"})
+	forged.state = "another-sign-in"
+	// a code of someone else's sign-in, whose tokens the phone only drops (DESIGN-COMPUTE 25.5)
+	if err := services.google.AddUser(&computetest.FakeOauthUserArgs{Name: "mallory"}); err != nil {
+		t.Fatal(err)
 	}
-	refused := map[string]bool{mixed.redirects[0].Code: true}
-	if presented := services.google.Presentations(); len(presented) != 0 {
-		t.Fatalf("a mixed-up code was redeemed: %d presentations", len(presented))
+	injected := services.browser(&computetest.FakeOauthConsent{User: "mallory", IdTokenClaims: map[string]any{"nonce": "another-sign-in"}})
+	disclosure := "connect:google"
+	for _, attempt := range []struct {
+		what     string
+		browser  *userToolBrowser
+		redeemed int
+	}{
+		{what: "a redirect that names another issuer", browser: mixed},
+		{what: "a redirect with another state", browser: forged},
+		// its nonce shows only once the code is redeemed
+		{what: "an ID token with another nonce", browser: injected, redeemed: 1},
+	} {
+		ended := services.connectInApp(ctx, phone.app, attempt.browser, request, disclosure)
+		disclosure = ""
+		if ended.Connection != nil || ended.Refusal == nil || ended.Refusal.Code != sidecar.DaemonConnectionCodeRedirect {
+			t.Fatalf("%s ended as %s", attempt.what, ended)
+		}
+		if presented := services.google.Presentations(); len(presented) != attempt.redeemed {
+			t.Fatalf("%s: %d codes and tokens were presented, want %d", attempt.what, len(presented), attempt.redeemed)
+		}
+		if views, err := phone.core.ConnectionViews(ctx); err != nil || len(views) != 0 {
+			t.Fatalf("%s left %d connections: %v", attempt.what, len(views), err)
+		}
+		if attempt.redeemed == 0 {
+			refused[attempt.browser.redirects[0].Code] = true
+		}
 	}
 	ended := services.connectInApp(ctx, phone.app, browser, request, "")
 	if ended.Refusal != nil || ended.Connection == nil || ended.Connection.Label != "google" || ended.Connection.Account != "dana@oauth.example" {
@@ -366,6 +397,50 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 		t.Fatalf("the phone's agent answered %q", turn.answer)
 	}
 	return refused
+}
+
+// An agent at the desk asks for a service that Dana has connected by then: she answers its card in the desk's app, by the
+// connection's label, and only once.
+func answerUserTool4AtDesk(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) {
+	t.Helper()
+	const ask = "Look for the supplier's note in my mail account."
+	desk := world.desk
+	agent := desk.newAgent(ctx, "planner", sidecar.ServiceToolConnectionRequest)
+	desk.script(
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: ask}, ToolCalls: []*computetest.ScriptedToolCall{
+			userToolScriptedCall(t, "ask-microsoft", sidecar.ServiceToolConnectionRequest, map[string]any{
+				"service": "microsoft", "features": []string{"notes"}, "reason": "The supplier wrote to that account.",
+			}),
+		}},
+		userTool4Answered("ask-microsoft", "connected", "I can read it now."),
+	)
+	from := desk.send(ctx, agent, ask)
+	next := from
+	card := &sidecar.ConnectionRequestCard{}
+	request := desk.events.await(ctx, t, "the request card in the desk's app", &next, func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventUiRequest
+	}).UiRequest()
+	if request == nil || request.Method != sidecar.HarnessUiConnect || json.Unmarshal(request.Connect, card) != nil || card.Service != "microsoft" {
+		t.Fatalf("the desk's app showed another card: %+v", request)
+	}
+	connections := desk.app.Connections()
+	// a connection of another service is none the agent asked for, and the card goes on waiting
+	if err := connections.Answer(card.RequestId, `{"answer":"connected","label":"google"}`); err == nil || !strings.Contains(err.Error(), sidecar.DaemonConnectionCodeInvalid) {
+		t.Fatalf("the card took another service's connection: %v", err)
+	}
+	if err := connections.Answer(card.RequestId, `{"answer":"connected","label":"outlook"}`); err != nil {
+		t.Fatalf("answer the agent's card in the desk's app: %v", err)
+	}
+	turn := desk.awaitTurn(ctx, agent, from)
+	answered := &sidecar.ConnectionRequestResult{}
+	if err := json.Unmarshal(turn.call(t, "ask-microsoft").details, answered); err != nil || answered.Status != sidecar.ConnectionRequestConnected ||
+		answered.Connection != "outlook" || turn.answer != "I can read it now." {
+		t.Fatalf("the agent was told %+v and answered %q: %v", answered, turn.answer, err)
+	}
+	if err := connections.Answer(card.RequestId, `{"answer":"declined"}`); !errors.Is(err, sidecar.ErrConnectionRequestNotFound) {
+		t.Fatalf("the card was answered twice: %v", err)
+	}
+	services.show(desk.events.shown())
 }
 
 // An agent at the desk uses every service: a clean run's write goes, and once

@@ -176,7 +176,7 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, closing 
 	rig.link.set(true, 0)
 	running.release(t)
 	checkUserPar11Turns(t, &userPar11FirstTask, running.finished(ctx, t, agentId))
-	running.pace(t, agentId)
+	running.checkPace(t, agentId)
 	reading := readUserPar11Run(ctx, t, rig, runId)
 	reading.checkPrefix(t, &userPar11FirstTask)
 	// the plan and each turn before the one that stalled
@@ -207,9 +207,7 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, closing 
 		t.Fatal(err)
 	}
 	checkUserPar11Turns(t, &userPar11SecondTask, running.finished(ctx, t, secondAgentId))
-	if longest := running.pace(t, secondAgentId); userPar11StoreDelay/2 <= longest {
-		t.Errorf("the task stood still for %v while each answer of the store took %v", longest, userPar11StoreDelay)
-	}
+	running.checkPace(t, secondAgentId)
 	early := readUserPar11Run(ctx, t, rig, secondRunId)
 	early.checkPrefix(t, &userPar11SecondTask)
 	if _, slowed := rig.link.set(false, 0); slowed == 0 {

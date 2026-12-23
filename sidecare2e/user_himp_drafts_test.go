@@ -123,6 +123,8 @@ func withHimp7Suite(t *testing.T, name string, count int, body func(context.Cont
 		world.paid.watch = self.watch
 		// hundreds of runs are more than the writes a world without taskworker's loops allots evs
 		(&dueStack{world: world.World}).fundWrites(ctx, t)
+		// and build1 reads its paths again after each
+		closing.currentCapture().HoldChunks()
 		body(ctx, t, self, closing)
 	})
 }
@@ -358,6 +360,7 @@ func (self *himp7Suite) report(t testing.TB, program sidecar.Id, ref *sidecar.Pr
 
 // See TestE2eUserHimp7.
 func testHimp7(t *testing.T) {
+	defer watchTmplHeap(t, "")()
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
@@ -406,15 +409,19 @@ func testHimp7(t *testing.T) {
 		}
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
-		// the ordinary arms: the rule helps against none
-		if result.Words != "Eval suite: "+himp7File+" helps: +17 points, 95% interval +17 to +17, more than its rewording's spread of 1" || len(result.Reports) != 1 || len(result.Notes) != 0 {
+		if result.Changes == nil || len(result.Reports) != 1 {
 			t.Fatalf("Monday came to %+v", result)
+		}
+		// the ordinary arms: the rule helps against none
+		if result.Words != "Eval suite: "+himp7File+" helps: +17 points, 95% interval +17 to +17, more than its rewording's spread of 1; pull request "+result.Changes.Pull+" is ready for review" ||
+			len(result.Notes) != 0 {
+			t.Errorf("Monday came to %+v", result)
 		}
 
 		// Step 2. the drafting model read the rule's runs of 9 tasks, and both drafts ran on the other 27 alone
 		drawn := world.checkSessions(t, count)
 		if left := world.model.Remaining(); left != 0 || world.agents != 9*count+6*(count-len(drawn)) {
-			t.Fatalf("%d of the turns of %d agents were never asked for", left, world.agents)
+			t.Errorf("%d of the turns of %d agents were never asked for", left, world.agents)
 		}
 		world.checkRooms(t)
 		world.checkTainted(ctx, t, installed.Program)
@@ -515,11 +522,10 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 		if preview.RunNanoUsd != himp7RunCap {
 			t.Fatalf("a run without drafts may cost %d", preview.RunNanoUsd)
 		}
-		const none = "Eval suite: " + himp7File + " no detectable difference: too few tasks to tell"
-		measured := func(run, sessions int) {
+		measured := func(run, sessions int, words string) {
 			t.Helper()
 			result := world.evalsResult(ctx, t, installed, run)
-			if left := world.model.Remaining(); result.Words != none || len(result.Reports) != 1 || result.Changes != nil || len(result.Notes) != 0 || left != 0 {
+			if left := world.model.Remaining(); result.Words != "Eval suite: "+himp7File+" no detectable difference: "+words || len(result.Reports) != 1 || result.Changes != nil || len(result.Notes) != 0 || left != 0 {
 				t.Fatalf("run %d came to %+v, with %d turns left", run, result, left)
 			}
 			if len(world.sessions) != sessions {
@@ -531,7 +537,7 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 		}
 		world.arms(t, himp7Written, count)
 		world.evalsMonday(ctx, t)
-		measured(2, 0)
+		measured(2, 0, "too few tasks to tell")
 		qualification.checkpoint(t, world.World)
 
 		// on, for a rule she just edited, which is due again
@@ -542,7 +548,9 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 		world.arms(t, edited, count)
 		world.drafts(t, "Keep the rule as it is.", "keep the rule as it is")
 		world.raise(ctx, t, count, " a run, from $10.00", "$8.99 of it is up to two drafts")
-		measured(3, 2)
+		// the first week's runs gave the spread, 0.178 over the 8 tasks' differences of 1/3 and 0: 2.8 of it over the root of
+		// their 4 modules is what 80 weeks in 100 would show
+		measured(3, 2, "it may help or hurt by up to 25 points")
 		if drawn := himp7Drawn(world.sessions[0], count); len(drawn) != 2 {
 			t.Errorf("the drafting model read the runs of %v, a quarter of 8 tasks", drawn)
 		}

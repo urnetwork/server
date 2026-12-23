@@ -21,7 +21,9 @@ const userParPauseLimit = time.Hour
 // Cleo, both until an hour after the first of them, and the rest of the work goes on.
 func TestE2eUserPar1Scheduled(t *testing.T) {
 	const model = "nightly"
-	args := &userParDeskArgs{Who: "cleo", Roomy: true, Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	closing := newUserParCaseClose(t, "PAR-1", "the case reads the schedule's recorded outcome, and TestE2eUserPar1 a run's signed record",
+		"each step reads what waits on Cleo on her phone and what came of it in the app")
+	args := &userParDeskArgs{Close: closing, Who: "cleo", Roomy: true, Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-1", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const setupPath, rulesPath, serversPath = "docs/setup.md", "AGENTS.md", ".mcp.json"
 		pathTexts := map[string]string{setupPath: desk.canary("Setup: install the tools") + "\n",
@@ -98,6 +100,7 @@ func TestE2eUserPar1Scheduled(t *testing.T) {
 			t.Fatal("the expiry started a turn of the model")
 		}
 		checkFiles()
+		desk.showedRun(t, "laptop", night)
 	})
 }
 

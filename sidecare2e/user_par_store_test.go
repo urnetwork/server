@@ -482,9 +482,9 @@ func (self *userPar11Laptop) finished(ctx context.Context, t testing.TB, agentId
 }
 
 // The agent's longest pause between two of its events, each of a second or more
-// shown. A running prompt samples its hosts on a timer, which is no sign that it
-// goes on.
-func (self *userPar11Laptop) pace(t testing.TB, agentId string) (longest time.Duration) {
+// shown, and how long such pauses held its model requests in all. A running
+// prompt samples its hosts on a timer, which is no sign that it goes on.
+func (self *userPar11Laptop) pace(t testing.TB, agentId string) (longest, held time.Duration) {
 	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -505,12 +505,30 @@ func (self *userPar11Laptop) pace(t testing.TB, agentId string) (longest time.Du
 		pause := at.Sub(last)
 		if time.Second <= pause {
 			pauses = append(pauses, fmt.Sprintf("%v at %v from %s to %s", pause, last.Sub(first), before, what))
+			if event.Type == sidecar.HarnessEventMessageStart {
+				held += pause
+			}
 		}
 		longest = max(longest, pause)
 		last, before = at, what
 	}
-	t.Logf("%s took %v, its longest pause %v: %q", agentId, last.Sub(first), longest, pauses)
-	return longest
+	t.Logf("%s took %v, its longest pause %v, its requests held %v: %q", agentId, last.Sub(first), longest, held, pauses)
+	return longest, held
+}
+
+// No turn of the agent's task waited for a store that is away or slow. The one
+// time a run gives such a store is ConfigReadWaitTimeout, for a fresh read of the
+// person's settings, once and never once a turn; at its end it gives it
+// RunSyncTimeout and MemoryKeepTimeout.
+func (self *userPar11Laptop) checkPace(t testing.TB, agentId string) {
+	t.Helper()
+	longest, held := self.pace(t, agentId)
+	if limit := sidecar.DefaultModelsKeySettings().ConfigReadWaitTimeout + time.Second; limit < held {
+		t.Errorf("the task's model requests were held %v with its store away or slow, more than one read of the settings may take", held)
+	}
+	if userPar11StoreDelay/2 <= longest {
+		t.Errorf("the task stood still for %v with its store away or slow", longest)
+	}
 }
 
 // Lets the stalled answer go on.

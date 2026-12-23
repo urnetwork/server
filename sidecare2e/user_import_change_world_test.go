@@ -1,8 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// What IMP-11 to IMP-14 add to the world of user_import_room_world_test.go: a setup that reaches the hosts its review
-// allowed, the source an update compares with, a room's next incarnation and the end of its snapshot; and beside the
-// rooms, upstream's next commits and the featured list of each test release.
+// What IMP-11 to IMP-14 add to the world of user_import_room_world_test.go: a running import's way to the internet,
+// upstream's next commits, the featured list of each test release, its daily scan and the policy that pulls a skill; and
+// for the cases over that world's own rooms, a setup that reaches the hosts its review allowed, the source an update
+// compares with, a room's next incarnation and the end of its snapshot.
 package sidecare2e
 
 import (
@@ -113,9 +114,9 @@ func (self *userImportRoomGuest) openProxy(ctx context.Context, network *sidecar
 }
 
 // An import's way to the internet while it runs, which an enclave has beside sidecar's tools: a proxy that opens TLS and
-// keeps what passes, over the exits of the room's own device. It takes the mode the enclave's sponsor holds for it, and
-// with none a connection meets nobody. An enclave's own daemon opens its default egress as a tun (cli/enclave_egress_tun.go),
-// which no room of this world runs, so what this proxy lets out is no evidence of that.
+// keeps what passes, over the exits of the room's own device. A connection goes out only while the daemon's egress plan has
+// the machine's default route open (installUserImportEgress). The route is the fixture's: the tun behind the shipped one
+// (cli/enclave_egress_tun.go) needs a machine of its own.
 type userImportRoomWay struct {
 	room    *userImportRoom
 	proxy   *sidecartest.InterceptingProxy
@@ -169,7 +170,7 @@ func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room
 			if err != nil {
 				return
 			}
-			if mode, err := self.egressOf(ctx, room); err != nil || mode == string(sidecar.EnclaveEgressNone) {
+			if !room.routed() {
 				conn.Close()
 				continue
 			}
@@ -382,6 +383,14 @@ func (self *userImportRoomWorld) personOf(device *sidecart3.T3Device) *userImpor
 	return self
 }
 
+// Waits for the first status the desk's app reads of its daemon. Until then a real app has no network to show anything of.
+func awaitUserImportDesk(ctx context.Context, t testing.TB, desk *userToolDesk) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the desk's app to be online with its daemon", func(context.Context) (bool, error) {
+		return desk.app.GetState() == string(sidecar.SidecarStateOnline), nil
+	})
+}
+
 // Adds a person with a network, a desk, a phone and credits of their own, whose imports run at the same provider. Close
 // the phone before the world ends.
 func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, name string) *userImportRoomWorld {
@@ -411,6 +420,7 @@ func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, na
 		self.public.awaitPolicy(ctx, core)
 	}
 	tool.desk = openUserToolDesk(ctx, t, self.World, computer, self.executable)
+	awaitUserImportDesk(ctx, t, tool.desk)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -732,6 +742,19 @@ func (self *userImportRoom) keepPack(request *sidecar.ProgramImportSetup) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.pack = request
+}
+
+// Fails unless Dana's vault holds nothing of the import whose enclave room was, once its machine is gone.
+func (self *userImportRoomWorld) requireErased(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	awaitUserImportGone(ctx, t, room)
+	archives, err := self.productArchives(ctx, room.at().EnclaveId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archives) != 0 {
+		t.Fatalf("the vault still holds %q of the enclave that ended", slices.Sorted(maps.Keys(archives)))
+	}
 }
 
 // Every file under the room's folders whose bytes hold one of values, for what must not enter a container.

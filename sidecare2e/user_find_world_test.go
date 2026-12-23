@@ -109,6 +109,8 @@ type userFindAgent struct {
 	agent  sidecar.HarnessAgent
 	// the prompts Dana sent it
 	promptCount int
+	// the scripted turns that a session a lost store ended never came to
+	abandoned int
 }
 
 // One tool call of a prompt.
@@ -241,7 +243,7 @@ func (self *userFindWorld) loseStore(ctx context.Context, t testing.TB, repo *us
 	self.run.AddFaults(1)
 }
 
-// Waits until both apps reach the store again.
+// Waits until both apps reach the store again, and starts anew the agent of one whose session ended meanwhile.
 func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *userFindRepo) {
 	t.Helper()
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
@@ -250,6 +252,10 @@ func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *
 			return err
 		}); err != nil {
 			t.Fatalf("the %s's app does not reach the store again: %v", agent.name, err)
+		}
+		if self.run.Variant != userVariantStore && !agent.open() {
+			t.Logf("the session of the %s's agent ended while its store was away", agent.name)
+			agent.agent = agent.openAgent("dana-find-"+agent.name, userFindTools()...)
 		}
 	}
 }
@@ -260,16 +266,29 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 	t.Helper()
 	call := userFindRg(append(slices.Clone(search), self.url)...)
 	call.mayFail = true
-	shown := self.world.phone.ask(ctx, t, call)[0]
-	text, notices := userFindRgText(shown)
+	phone := self.world.phone
 	if self.world.run.Variant != userVariantStore {
 		// Only Community answers from a device's own copies (DESIGN §11.11, owner decision 816). Hosted must say it
-		// could not search rather than print the older lines as the head's, or nothing.
-		if !shown.failed && !strings.HasSuffix(text, "exit 2\n") || strings.Contains(text, userFindNoMatch) || strings.Contains(text, self.url+"/") {
-			t.Fatalf("the offline phone's rg over %s answered %q", self.url, shown.text)
+		// could not search rather than print the older lines as the head's, or nothing. The agent's session may end
+		// there first, and a search of the next repo then has nobody to ask.
+		if !phone.open() {
+			return
+		}
+		shown, stopped := phone.askCut(ctx, t, call)
+		if shown == nil && !stopped {
+			t.Fatalf("the offline phone's turn over %s showed no search", self.url)
+		}
+		if shown != nil {
+			showUserFind(phone.device, "its agent's work", shown.text)
+			text, _ := userFindRgText(shown)
+			if !shown.failed && !strings.HasSuffix(text, "exit 2\n") || strings.Contains(text, userFindNoMatch) || strings.Contains(text, self.url+"/") {
+				t.Fatalf("the offline phone's rg over %s answered %q", self.url, shown.text)
+			}
 		}
 		return
 	}
+	shown := phone.ask(ctx, t, call)[0]
+	text, notices := userFindRgText(shown)
 	if text != older {
 		t.Fatalf("the offline phone's rg printed %q, wanted its last head's %q", text, older)
 	}
@@ -329,9 +348,9 @@ func (self *userFindWorld) awaitKey(ctx context.Context, t testing.TB, core *sid
 	}
 }
 
-// Sends the agent one prompt whose script is calls, and answers each call as the app showed it. Reads that follow one
-// another go out together, as a model batches them.
-func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*userFindCall) []*userToolCall {
+// Sends the agent one prompt whose script is calls, and answers where its turn's events begin and each call's id. Reads
+// that follow one another go out together, as a model batches them.
+func (self *userFindAgent) request(ctx context.Context, t testing.TB, calls ...*userFindCall) (int, []string) {
 	t.Helper()
 	self.promptCount += 1
 	id := fmt.Sprintf("%s-%03d", self.name, self.promptCount)
@@ -348,9 +367,11 @@ func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*user
 	if slices.ContainsFunc(calls, func(call *userFindCall) bool { return call.writes }) {
 		add([]*computetest.ScriptedToolCall{userParPlan(t, id+"-plan", "Keep Dana's docs up to date, request "+id)})
 	}
+	ids := []string{}
 	reads := []*computetest.ScriptedToolCall{}
 	for index, call := range calls {
-		scripted := userToolScriptedCall(t, fmt.Sprintf("%s-%d", id, index), call.name, call.args)
+		ids = append(ids, fmt.Sprintf("%s-%d", id, index))
+		scripted := userToolScriptedCall(t, ids[index], call.name, call.args)
 		if !call.writes {
 			reads = append(reads, scripted)
 			continue
@@ -362,10 +383,84 @@ func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*user
 	add(reads)
 	turns = append(turns, &computetest.ScriptedTurn{Match: match, Text: []string{"Request " + id + " is done."}})
 	self.script(turns...)
-	turn := self.prompt(ctx, self.agent, prompt)
+	return self.send(ctx, self.agent, prompt), ids
+}
+
+// Has the agent run call while a store that URnetwork hosts is out of its device's reach. An agent's session ends there at
+// the first renewal of its claim that fails (DESIGN-COMPUTE §34.10), whether the call had answered or not: it answers
+// the call as the app showed it, nil for one it did not, and whether the session was stopped.
+func (self *userFindAgent) askCut(ctx context.Context, t testing.TB, call *userFindCall) (*userToolCall, bool) {
+	t.Helper()
+	from, ids := self.request(ctx, t, call)
+	ctx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
+	defer cancel()
+	shown := (*userToolCall)(nil)
+	for {
+		event := self.events.await(ctx, t, "the turn of "+self.agent.Name()+" away from its store to settle", &from, nil)
+		switch event.Type {
+		case sidecar.HarnessEventToolExecutionEnd:
+			id, failed := "", false
+			var result struct{ Content []*sidecar.HarnessPiBlock }
+			if !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) || !event.Decode("result", &result) || id != ids[0] {
+				t.Fatalf("the app showed the result of %q, which it was not asked for", id)
+			}
+			shown = &userToolCall{name: call.name, failed: failed}
+			for _, block := range result.Content {
+				if block != nil && block.Type() == sidecar.HarnessPiBlockText {
+					shown.text += block.Text()
+				}
+			}
+		case sidecar.HarnessEventAgentSettled:
+			stop, detail := "", ""
+			event.Decode("stopReason", &stop)
+			event.Decode("errorMessage", &detail)
+			switch stop {
+			case sidecar.HarnessStopEnded:
+				return shown, false
+			case sidecar.HarnessStopAborted:
+				self.abandoned = self.model.Remaining()
+				return shown, true
+			}
+			t.Fatalf("the turn of %s away from its store ended with %q (%s)", self.agent.Name(), stop, detail)
+		}
+	}
+}
+
+// Holds the agent's model to its script, but for the turns that a stopped session never came to.
+func (self *userFindAgent) checkModel(t testing.TB) {
+	t.Helper()
+	if self.abandoned == 0 {
+		self.model.check(t)
+		return
+	}
+	if remaining := self.model.Remaining(); remaining != self.abandoned {
+		t.Fatalf("%d scripted turns were never asked for, %d of them of a stopped session", remaining, self.abandoned)
+	}
+	for index, call := range self.model.Calls() {
+		if call.Err != nil && !errors.Is(call.Err, context.Canceled) {
+			t.Fatalf("model call %d failed: %v", index+1, call.Err)
+		}
+	}
+	self.model.stateLock.Lock()
+	defer self.model.stateLock.Unlock()
+	if len(self.model.untainted) != 0 {
+		t.Fatalf("the model read %v", self.model.untainted)
+	}
+}
+
+// Whether the agent's session still stands.
+func (self *userFindAgent) open() bool {
+	return slices.ContainsFunc(self.harness.Agents(), func(agent sidecar.HarnessAgent) bool { return agent.Id() == self.agent.Id() })
+}
+
+// Has the agent run calls in one prompt, and answers each call as the app showed it.
+func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*userFindCall) []*userToolCall {
+	t.Helper()
+	from, ids := self.request(ctx, t, calls...)
+	turn := self.awaitTurn(ctx, self.agent, from)
 	shown := []*userToolCall{}
 	for index, call := range calls {
-		result := turn.call(t, fmt.Sprintf("%s-%d", id, index))
+		result := turn.call(t, ids[index])
 		if result.failed && !call.mayFail {
 			t.Fatalf("%s on the %s failed: %s", call.name, self.name, result.text)
 		}
@@ -512,10 +607,38 @@ func (self *userFindRepo) write(ctx context.Context, t testing.TB, path string, 
 	written, err := self.world.desk.core.EvsClient().Repo(self.id).Write(ctx, &sidecar.EvsWriteArgs{
 		Path: path, Content: strings.NewReader(content), Size: int64(len(content)),
 	})
-	if err != nil || written.Queued != nil {
+	if err != nil {
 		t.Fatalf("write %s from the laptop: %v", path, err)
 	}
+	if queued := written.Queued; queued != nil {
+		written.PathVersion = self.landed(ctx, t, queued.QueueId)
+	}
 	self.took(userFindDeskName, path, content, written.PathVersion)
+}
+
+// Waits until the laptop's change that was queued is in the store, and answers its path's version. In a Community
+// network a change queues behind whatever that device still has on its way there, so that none overtakes an earlier one
+// (DESIGN §11.11).
+func (self *userFindRepo) landed(ctx context.Context, t testing.TB, queueId sidecar.Id) uint64 {
+	t.Helper()
+	version := uint64(0)
+	if err := waitUserFind(ctx, t, func() error {
+		entry, ok, err := self.world.desk.core.EvsClient().QueueEntry(queueId)
+		if err != nil || !ok {
+			return fmt.Errorf("the queue knows of %s: %t %v", queueId, ok, err)
+		}
+		if entry.State == sidecar.EvsQueueWaiting {
+			return fmt.Errorf("%s of %q waits behind %d", queueId, entry.Paths, entry.Count)
+		}
+		if entry.State != sidecar.EvsQueueCommitted || len(entry.PathVersions) != 1 {
+			t.Fatalf("the queued change of %q ended %s %s", entry.Paths, entry.State, entry.Code)
+		}
+		version = entry.PathVersions[0]
+		return nil
+	}); err != nil {
+		t.Fatalf("a change the laptop queued did not land: %v", err)
+	}
+	return version
 }
 
 // Takes a version that device wrote of path.
@@ -537,19 +660,38 @@ func (self *userFindRepo) deleteCall(path string) *userFindCall {
 	}}
 }
 
-// Takes what an evs_write of path to content answered.
-func (self *userFindRepo) wrote(t testing.TB, call *userToolCall, path string, content string) {
+// What an evs_write or evs_delete answers: its version, or the change it queued.
+type userFindWritten struct {
+	Data struct {
+		Status  string
+		Version uint64
+		QueueId sidecar.Id `json:"queue_id"`
+	}
+}
+
+// Whether the store's device had not taken the change yet when the tool answered.
+func (self *userFindWritten) queued() bool { return self.Data.Status == "queued" }
+
+func readUserFindWritten(t testing.TB, call *userToolCall) *userFindWritten {
 	t.Helper()
-	var written struct {
-		Data struct {
-			Status  string
-			Version uint64
-		}
+	written := &userFindWritten{}
+	if err := json.Unmarshal([]byte(call.text), written); err != nil {
+		t.Fatalf("a change answered %q: %v", call.text, err)
 	}
-	if err := json.Unmarshal([]byte(call.text), &written); err != nil || written.Data.Status != "written" || written.Data.Version == 0 {
-		t.Fatalf("evs_write of %s answered %q: %v", path, call.text, err)
+	return written
+}
+
+// Takes what an evs_write of path to content answered.
+func (self *userFindRepo) wrote(ctx context.Context, t testing.TB, call *userToolCall, path string, content string) {
+	t.Helper()
+	written := readUserFindWritten(t, call)
+	version := written.Data.Version
+	if written.queued() && self.world.Settings.Variant == userVariantStore {
+		version = self.landed(ctx, t, written.Data.QueueId)
+	} else if written.Data.Status != "written" || version == 0 {
+		t.Fatalf("evs_write of %s answered %q", path, call.text)
 	}
-	self.took(userFindDeskName, path, content, written.Data.Version)
+	self.took(userFindDeskName, path, content, version)
 }
 
 func (self *userFindRepo) removed(path string) {
@@ -661,7 +803,8 @@ func (self *userFindRepo) missed(ctx context.Context, agent *userFindAgent, text
 }
 
 // Runs the same rg calls on an agent's device and holds each to ripgrep over the repo's head. writes run first, in the
-// same prompt; it answers their results and the notices of the searches.
+// same prompt; it answers their results and the notices of the searches. A write that says it is queued is not in the
+// repo yet, and the searches are asked again once it is.
 func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *userFindAgent, writes []*userFindCall, landed func([]*userToolCall),
 	searches ...[]string) []string {
 	t.Helper()
@@ -672,6 +815,19 @@ func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *use
 	shown := agent.ask(ctx, t, calls...)
 	if landed != nil {
 		landed(shown[:len(writes)])
+	}
+	queued := false
+	for index, call := range writes {
+		if call.name != sidecar.HarnessToolEvsWrite && call.name != sidecar.HarnessToolEvsDelete {
+			continue
+		}
+		if written := readUserFindWritten(t, shown[index]); written.queued() {
+			queued = true
+			self.landed(ctx, t, written.Data.QueueId)
+		}
+	}
+	if queued {
+		shown = append(shown[:len(writes):len(writes)], agent.ask(ctx, t, calls[len(writes):]...)...)
 	}
 	dir := self.checkout(ctx, t)
 	kept := []string{}

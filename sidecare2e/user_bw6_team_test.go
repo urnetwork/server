@@ -428,7 +428,11 @@ func (self *bw6Team) checkBlockStatements(ctx context.Context, t testing.TB, wan
 // beside what her first device does, so the log's own order of them stands, once it has each as often as the case did.
 func (self *bw6Team) close(ctx context.Context, t testing.TB) {
 	t.Helper()
-	logged := self.logStatements(ctx, t)
+	// an app makes a vault or a listeners repo on its own time, which the close takes one of wherever it stands
+	logged := slices.DeleteFunc(self.logStatements(ctx, t), func(statement string) bool {
+		kind, _, _ := strings.Cut(statement, " by ")
+		return slices.Contains([]string{"repo_create(vault)", "repo_create(listeners)"}, kind) && !slices.Contains(self.statements, statement)
+	})
 	self.statements = append(self.statements, bw6BlockStatements(t, logged)...)
 	if slices.Equal(slices.Sorted(slices.Values(logged)), slices.Sorted(slices.Values(self.statements))) {
 		self.statements = logged

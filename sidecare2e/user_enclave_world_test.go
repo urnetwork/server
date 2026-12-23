@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -423,6 +424,7 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 		// no harness of this desk runs in a process of its own, so none of its processes is a run's
 		desk.daemon.SshRunMethod(sidecar.DefaultSidecarSettings().Ingest, func(context.Context, *sidecar.Sidecar, int) (*sidecar.Id, error) { return nil, nil }),
 	}
+	methods = append(methods, safeDeskContinueMethods(core)...)
 	methods = append(methods, userEncSettingMethods("enclave.egress_plan", "enclave.egress", core.EnclaveEgressChoices)...)
 	methods = append(methods, userEncSettingMethods("enclave.keeper_plan", "enclave.keeper", core.EnclaveKeeperSettings)...)
 	for _, method := range methods {
@@ -972,6 +974,31 @@ type userEncShell struct {
 	TimedOut bool   `json:"timed_out"`
 	Stdout   string `json:"stdout"`
 	Stderr   string `json:"stderr"`
+}
+
+// The user ids under which the commands that hold text entered a room's container, in their order. The room runs them
+// as the test's own user, so a program there cannot tell.
+func userEncUsers(room *userImportRoom, text string) []string {
+	users := []string{}
+	for _, run := range room.system.started() {
+		// the shell reads a command for faults (-n) before it runs one
+		if strings.Contains(run.command, text) && !strings.HasPrefix(run.command, "/bin/bash -n ") {
+			users = append(users, run.user)
+		}
+	}
+	return users
+}
+
+// Prints the goroutines whose stacks hold one of texts, for a wait whose parts log nothing.
+func tellUserEncStacks(t testing.TB, texts ...string) {
+	t.Helper()
+	stacks := make([]byte, 64<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(stack, text) }) {
+			t.Logf("what is waited for stands at:\n%s", stack)
+		}
+	}
 }
 
 func readUserEncShell(t testing.TB, turn *userToolTurn, id string) *userEncShell {

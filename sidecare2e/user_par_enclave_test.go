@@ -64,6 +64,8 @@ var _ sidecar.EnclaveContainerFirewall = (*userParContainer)(nil)
 // One command as the container ran it.
 type userParRun struct {
 	command string
+	// the user id it entered the container as, "" for one that entered none
+	user    string
 	process int
 	// closed once it and all it started are gone
 	done chan struct{}

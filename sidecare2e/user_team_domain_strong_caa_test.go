@@ -40,11 +40,17 @@ const (
 // does not claim issuer coverage.
 func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 	qualification := qualifyUserTeam(t, "TEAM-7", 1, "")
+	closing := newCaseClose(t, "TEAM-7", defaultPebbleCaseCloseSettings("TEAM-7"))
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: every name and record of the case is public"
+	closing.leaveOut("the case moves no metered file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a domain is api's own row, which no signed log records", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case reads api's own answer to the console; TestE2eUserTeam7 reads what the devices show", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultDnsCertsSettings()
 		settings.NetworkCount = 1
 		worldSettings := DefaultWorldSettings()
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
+		worldSettings.CaseClose = closing
 		stack := newDnsCertsStackForWorld(t, settings, worldSettings)
 		world := stack.World
 		defer world.Close()
@@ -285,6 +291,18 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 		t.Logf("team7-caa final default %s probe and two authorities; activated=1 refused=1 signed canary removed; map committed", probe.ProbeWindow)
 		qualification.checkpoint(t, world)
 		checkUserTeamDomainEveryEdge(t, ctx, stack, team, team7CaaGood)
+
+		const mapped = "host the edges serve"
+		closing.Effects().Did(mapped, team7CaaGood)
+		closing.Effects().Refused(mapped, team7CaaAlias)
+		closing.Effects().Read(mapped, func(ctx context.Context) ([]string, error) {
+			hosts := []string{}
+			for _, row := range model.DnsCustomHostActiveRows(ctx) {
+				hosts = append(hosts, row.Host)
+			}
+			return hosts, nil
+		})
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }

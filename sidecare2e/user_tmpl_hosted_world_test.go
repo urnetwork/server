@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,13 +44,13 @@ func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[
 }
 
 // The same in a world that joins closing, the case's shared close, which body ends in closes. Nil is none.
-func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld), options ...func(t testing.TB, world *tmplChecksWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		runTmplHosted(ctx, t, world, name, repositories, artifact, body)
-	}, func(t testing.TB, world *tmplChecksWorld) {
+	}, append(options, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
-	})
+	})...)
 }
 
 // Connects the git host in an open world, releases the tools and runs body.
@@ -270,24 +271,48 @@ func (self *tmplHostedWorld) closes(ctx context.Context, t testing.TB, calls int
 // What each request that waits on Dana's phone says.
 func (self *tmplHostedWorld) pending(t testing.TB) []string {
 	t.Helper()
+	texts, ok := self.pendingNow()
+	if !ok {
+		t.Fatal("the phone could not read what waits")
+	}
+	return texts
+}
+
+// The same for a wait that asks again: false where the app could not read them this time (GetPending's nil), as beside a
+// runner that writes to the same vault many times a second.
+func (self *tmplHostedWorld) pendingNow() ([]string, bool) {
 	items := self.phone.app.GetApprovals().GetPending()
 	if items == nil {
-		t.Fatal("the phone could not read what waits")
+		return nil, false
 	}
 	texts := []string{}
 	for index := range items.Len() {
 		texts = append(texts, items.Get(index).Action+": "+items.Get(index).Text)
 	}
-	return texts
+	return texts, true
 }
 
 // The request with line that build1's first run leaves on the phone, after its checks.
 func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line string) *sdk.SidecarApprovalItem {
 	t.Helper()
 	defer self.explains(ctx, t)
-	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run to ask "+line, func(step context.Context) (bool, error) {
+	unread := 0
+	defer func() {
+		if unread != 0 {
+			t.Logf("the phone could not read what waits %d times before %q", unread, line)
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the first run to ask "+line, func(step context.Context) (bool, error) {
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
+		}
+		// her phone lists what waits once it read what the runs wrote, and hundreds of runs write more than its own look
+		// has the time for
+		if err := self.answers.Reader().Sync(step, self.vault); err != nil {
+			if churnLoadTransient(err) == "" {
+				return false, err
+			}
+			return false, nil
 		}
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
@@ -296,7 +321,11 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 				return false, fmt.Errorf("%s: %w%s", tmplChecksRunner, notice.Err, tmplCauses(notice.Err))
 			}
 		}
-		return slices.ContainsFunc(self.pending(t), func(text string) bool { return strings.Contains(text, line) }), nil
+		texts, ok := self.pendingNow()
+		if !ok {
+			unread++
+		}
+		return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, line) }), nil
 	})
 	shown := self.waiting(ctx, t, line)
 	self.shows(tmplPhone, "the card of "+shown.ApprovalId.String(), shown.Text, line)

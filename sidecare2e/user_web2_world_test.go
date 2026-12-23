@@ -60,7 +60,7 @@ func runUserWeb2(t *testing.T, journey func(ctx context.Context, t testing.TB, w
 	settings := defaultUserWeb1Settings()
 	settings.VisitorsPay = true
 	runUserWebWorld(t, newUserVariantRun(t, "WEB-2", userVariantHosted, userVariantStore), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
-		world.privacy.Capture.Forbid("what Dana's app says to a visitor it knows", []byte(mergeTlsSecret))
+		world.closing.Plant(world.privacy.Capture, "what Dana's app says to a visitor it knows", mergeTlsSecret)
 		self := &userWeb2World{userWeb1World: world, audience: sidecar.TlsPublishAudienceAccounts, networkNames: map[server.Id]string{}}
 		if world.run.Variant != userVariantHosted {
 			self.audience = sidecar.TlsPublishAudienceMembers
@@ -235,6 +235,8 @@ func (self *userWeb2World) setRoutes(ctx context.Context, t testing.TB, host str
 // Asks for the switch, which waits for a yes, and answers the request it waits on.
 func (self *userWeb2World) asks(ctx context.Context, t testing.TB, host, audience, visitorsPay string) string {
 	t.Helper()
+	// she changes a name the app lists
+	self.shown(ctx, t, host, func(endpoint *sidecar.TlsSignInEndpoint) bool { return endpoint.Published })
 	answer := self.setSignIn(ctx, t, host, audience, visitorsPay)
 	if answer.Ok || answer.Code != "approval_pending" || answer.ApprovalId == "" {
 		t.Fatalf("a change of who enters %s waits for nobody's yes: %+v", host, answer)
@@ -262,6 +264,9 @@ func (self *userWeb2World) settles(ctx context.Context, t testing.TB, host, audi
 	}); err != nil {
 		t.Fatalf("%v\n%s", err, self.Laptop.recentLogs())
 	}
+	if answer.Ok {
+		self.closing.published(self.Laptop.Name)
+	}
 	return answer
 }
 
@@ -285,6 +290,7 @@ func (self *userWeb2World) account(ctx context.Context, t testing.TB, name strin
 			t.Fatal(err)
 		}
 		network = added.T3Network
+		self.closing.visitors = append(self.closing.visitors, added)
 		self.networkNames[network.NetworkId] = userWeb2NetworkName(ctx, network.NetworkId)
 	}
 	return self.issuing.account(ctx, t, name, network.OwnerUserId, network.NetworkId)
@@ -483,6 +489,9 @@ func (self *userWeb2Page) reads(ctx context.Context, t testing.TB, path, route, 
 	if answer.Status != http.StatusOK || string(answer.Body) != mergeTlsSecret {
 		t.Fatalf("%s asks for %s at %s: status %d to %q\n%s", self.visitor.name, path, self.site.host, answer.Status, answer.Location, self.visitor.world.Laptop.recentLogs())
 	}
+	const view = "what Dana's app says"
+	self.visitor.world.closing.Screens().Showed(self.visitor.name, view, string(answer.Body))
+	self.visitor.world.closing.Screens().Says(self.visitor.name, view, mergeTlsSecret)
 	request := self.site.service.only(t, "for "+self.visitor.name)
 	self.site.knows(t, request, self.visitor, route, charge)
 	return request
@@ -614,6 +623,7 @@ func (self *userWeb2World) settle(ctx context.Context, t testing.TB, payers ...*
 		if metered != carriedByteCount {
 			return fmt.Errorf("the edge carried %d bytes, and Dana and her visitors pay for %d", carriedByteCount, metered)
 		}
+		self.closing.paid = paid
 		return nil
 	}); err != nil {
 		t.Fatal(err)

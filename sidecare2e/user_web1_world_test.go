@@ -100,6 +100,8 @@ type userWeb1World struct {
 	*userVariantWorld
 	settings *userWeb1Settings
 	run      *userVariantRun
+	// what the case says of itself for the shared close (user_web_close_test.go)
+	closing *userWebClose
 	// what no server may hold of Dana's app
 	privacy *userVariantPrivacy
 	stack   *dnsCertsStack
@@ -133,17 +135,19 @@ func runUserWeb1(t *testing.T, journey func(ctx context.Context, t testing.TB, w
 // runUserWeb1 for a run of another WEB case and settings of its own.
 func runUserWebWorld(t *testing.T, run *userVariantRun, settings *userWeb1Settings, journey func(ctx context.Context, t testing.TB, world *userWeb1World)) {
 	t.Helper()
+	closing := newUserWebClose(t, run)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, ctx := newUserWeb1World(t, run, settings)
+		world, ctx := newUserWeb1World(t, run, settings, closing)
 		journey(ctx, t, world)
 		world.privacy.Check(ctx, t)
+		closing.finish(ctx, t, world)
 		run.Complete()
 	})
 }
 
 // Opens the variant's world up to Dana's saved policy, her vault and her certificate standing: her laptop can ask for a
 // publish and her phone can answer. The context is the case's own.
-func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Settings) (*userWeb1World, context.Context) {
+func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Settings, closing *userWebClose) (*userWeb1World, context.Context) {
 	t.Helper()
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -158,7 +162,8 @@ func newUserWeb1World(t testing.TB, run *userVariantRun, settings *userWeb1Setti
 		t.Fatal(err)
 	}
 	self := &userWeb1World{
-		settings: settings, run: run, privacy: newUserVariantPrivacy(t), edge: newUserWeb1EdgeTap(), dana: newCasePerson(nil, "dana", nil), issuer: issuer,
+		settings: settings, run: run, closing: closing, privacy: newUserVariantPrivacy(t), edge: newUserWeb1EdgeTap(),
+		dana: newCasePerson(closing.caseClose, "dana", nil), issuer: issuer,
 	}
 
 	variant := DefaultUserVariantSettings(run.Variant)
@@ -313,12 +318,7 @@ func (self *userWeb1World) trustIssuer(ctx context.Context, t testing.TB, native
 func (self *userWeb1World) openVault(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.Phone.app.Core()
-	memberId := self.Network.MemberId()
-	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	self.vaultId = vault.RepoId()
+	self.vaultId = awaitWorldMemberVault(ctx, t, core.ConfigFollower(), self.Network.MemberId())
 	if err := s5Wait(ctx, func() error {
 		_, err := core.EvsClient().Repo(self.vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(core.Identity().SidecarId))
 		return err
@@ -389,6 +389,7 @@ func (self *userWeb1World) approves(ctx context.Context, t testing.TB, host, aud
 	self.dana.approve(ctx, t, "phone", self.Phone.app, &casePersonCard{
 		Kind: sdk.SidecarApprovalKindRequest, Action: "publish", Reads: []string{"host: " + host, userWeb1Audience(t, audience)},
 	})
+	self.closing.Screens().Says("phone", "approval", "host: "+host, userWeb1Audience(t, audience))
 }
 
 // Publishes host's target from the device for audience: the command waits, nothing listens, Dana approves on her phone,
@@ -438,6 +439,7 @@ func (self *userWeb1World) publish(ctx context.Context, t testing.TB, native *us
 	if file := userWeb1CertificateLine.FindStringSubmatch(site.words); file != nil {
 		site.clientCertificateFile = file[1]
 	}
+	self.closing.published(native.Name)
 	return site
 }
 
@@ -512,6 +514,7 @@ func (self *userWeb1World) unpublish(ctx context.Context, t testing.TB, site *us
 	if output, err := site.native.run(ctx, arguments...); err != nil || !strings.Contains(output, "unpublished  "+site.host+"; its grant is revoked") {
 		t.Fatalf("end the publish of %s on the %s: %s (%v)", site.host, site.native.Name, output, err)
 	}
+	self.closing.withdrew(site.native.Name)
 }
 
 // What one end of a connection sent and received, in order: the visitor's side of the edge or the listener's.
@@ -833,6 +836,7 @@ func (self *userWeb1Browser) opens(ctx context.Context, t testing.TB, site *user
 		t.Fatalf("%s opened %s at %s and got status %d with %d bytes, not the app's %d\n%s",
 			self.name, path, site.host, answer.Status, len(answer.Body), len(app.content(path)), self.world.Laptop.recentLogs())
 	}
+	self.world.closing.showedPage(self.name, app, answer.Body)
 }
 
 // Opens a site anybody may.
@@ -841,6 +845,7 @@ func (self *userWeb1Browser) opensPublic(ctx context.Context, t testing.TB, site
 	if page := self.publicPage(ctx, t, site, path); !bytes.Equal(page, app.content(path)) {
 		t.Fatalf("%s opened %s at %s and got %d bytes, not the app's %d", self.name, path, site.host, len(page), len(app.content(path)))
 	}
+	self.world.closing.showedPage(self.name, app, app.content(path))
 }
 
 // The page a site anybody may open answers, past the notice a Community network's visitor meets first and once.

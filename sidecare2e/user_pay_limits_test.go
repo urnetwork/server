@@ -122,14 +122,20 @@ func TestE2eUserPay6Sends(t *testing.T) {
 
 // Asks for a public publish of host for lasting from Sam's laptop as `ur bridge public-tls` asks it, has him approve it
 // on his phone, the network's second device, and spends the approval, which files the grant. Answers why the grant did
-// not activate, nil once it has.
+// not activate, nil once it has. The laptop's own server is to end the visitors' TLS.
 func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwork, grants *sidecar.AclGrantFiler, host string, lasting time.Duration) error {
+	t.Helper()
+	return publishUserPay6HostAs(ctx, t, network, grants, host, lasting, protocol.AclAppMode_ACL_APP_MODE_RAW)
+}
+
+// publishUserPay6Host in an app mode of the caller's.
+func publishUserPay6HostAs(ctx context.Context, t testing.TB, network *WorldNetwork, grants *sidecar.AclGrantFiler, host string, lasting time.Duration, appMode protocol.AclAppMode) error {
 	t.Helper()
 	running := network.Owner().Sidecar()
 	now := time.Now()
 	stored, err := grants.Action(ctx, &protocol.CanonicalAction{
 		Kind: uint32(sidecar.SidecarActionPublish), Version: 1, Host: host, Port: 443,
-		Audience: uint32(protocol.AclAudience_ACL_AUDIENCE_PUBLIC), AppMode: uint32(protocol.AclAppMode_ACL_APP_MODE_RAW),
+		Audience: uint32(protocol.AclAudience_ACL_AUDIENCE_PUBLIC), AppMode: uint32(appMode),
 	}, &sidecar.AclGrantRequest{
 		Subject: running.Identity().SidecarId, GrantDst: []string{"dns:" + host, "sock:tls/443/" + host},
 		GrantAllow: []string{"publish", "listen"}, ExpiresMs: now.Add(lasting).UnixMilli(),

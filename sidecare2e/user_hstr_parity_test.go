@@ -198,6 +198,8 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 		{line: "ur ls [path]", tier: read, first: []*hstr17Step{week}, hstr17Step: &hstr17Step{command: "ls notes", name: "ls", args: map[string]any{"path": "notes"}}},
 		{line: "ur open <path or words>", tier: read, first: []*hstr17Step{week},
 			hstr17Step: &hstr17Step{command: "open notes/week.md", name: "find", args: map[string]any{"pattern": "notes/week.md", "limit": 5}}},
+		{line: "ur open <path or words>", tier: read, first: []*hstr17Step{week},
+			hstr17Step: &hstr17Step{command: "open notes week.md", name: "find", args: map[string]any{"query": "notes week.md", "limit": 5}}},
 		{line: "ur search <words>", tier: read,
 			hstr17Step: &hstr17Step{command: "search '" + hstr17Quay + "' --repos '[\"{repo}\"]'", name: "search", args: map[string]any{"query": hstr17Quay, "repos": []string{"{repo}"}}}},
 		{line: "ur evs read <path>", tier: read,

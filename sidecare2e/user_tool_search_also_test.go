@@ -34,6 +34,7 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -82,6 +83,8 @@ func TestE2eUserTool1ChainSourcesDisagree(t *testing.T) {
 		}
 		search.closes(ctx, world, map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site})
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmBaseDisagree, "Base's two providers name different hashes for one final block")
+		world.closing.causes(sidecartest.CaseSurpriseError, "Base's two providers name different hashes for one final block",
+			"search_base_disagree: Base's sources disagree", 1, 1)
 		world.closing.terminalSays(userTool1Excerpt, sidecar.WebSearchCodeCapacity)
 		qualification.finish(t)
 	})
@@ -217,6 +220,9 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatalf("the payment's review came to %+v, %v", flags, err)
 		}
 		search.closes(ctx, world, map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site})
+		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the changed client pays itself with what the signer authorized")
+		world.closing.causes(sidecartest.CaseSurpriseError, "the changed client pays itself with what the signer authorized",
+			`a web search sanctions record \(out_of_band\) was kept for review`, 1, 1)
 		world.closing.terminalSays(userTool1Excerpt)
 		qualification.finish(t)
 	})

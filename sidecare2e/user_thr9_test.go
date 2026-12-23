@@ -21,7 +21,7 @@ import (
 
 const (
 	thr9Bell = "door-bell"
-	// the scan alone found it, so a session on the laptop can finish it
+	// the scan alone found it
 	thr9BellRow = thr9Bell + ": 1 commit not pushed"
 	thr9Labels  = "shelf-labels"
 	thr9Map     = "old-map"
@@ -37,7 +37,7 @@ const (
 )
 
 // An age as a row begins with it.
-var thr9Age = regexp.MustCompile(`^(• )?([0-9]+h)?([0-9]+m)?[0-9]+s · `)
+var thr9Age = regexp.MustCompile(`^(• )?[0-9]+[mhd] · `)
 
 type thr9Review struct {
 	*thrDesk
@@ -255,6 +255,15 @@ func (self *thr9Review) look(ctx context.Context, t testing.TB) {
 			return !slices.ContainsFunc(sheet.preview, func(line string) bool { return !screen.holds(line) })
 		})
 		self.escape(ctx, t)
+	}
+	// the branch Sam's own agent wrote down goes to the session open in its folder too
+	row, _ := thrBranchRow(t, thrLeftOf(t, self.desk.app), self.app, thr9Labels)
+	if row == nil {
+		t.Fatalf("the branch %s is missing\n%s", thr9Labels, thrLeftText(thrLeftOf(t, self.desk.app)))
+	}
+	if sheet := thrFinishSheet(t, self.desk.app, &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}); sheet.Blocked != "" ||
+		sheet.Plan == nil || len(sheet.Plan.Items) != 1 || sheet.Plan.Items[0].Branch != thr9Labels || sheet.Plan.Items[0].Practice != sidecar.ThreadFinishPull {
+		t.Fatalf("Finish on the branch of Sam's own agent shows %+v", sheet)
 	}
 	if after := thrLeftOf(t, self.desk.app); after.Cursor != before {
 		t.Fatalf("looking changed the review\n%s", thrLeftText(after))
