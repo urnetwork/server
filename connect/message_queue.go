@@ -140,6 +140,10 @@ type messageQueue struct {
 	// a send route's last slot, of capacity 1, which writers that found the
 	// route full wait to send on; nil for other queues. Set at construction.
 	tailMessages chan []byte
+
+	// Nil in production. Runs under the lock in trySend, between its admit and
+	// its look at the queue's room, where a receiver can take from head.
+	afterTrySendAdmitForTest func()
 }
 
 // A negative bound is 0.
@@ -380,22 +384,33 @@ func (self *messageQueue) trySend(message []byte) messageQueueSendResult {
 			return messageQueueFull
 		}
 	}
-	// room the receivers left goes to the senders already waiting
-	self.admitWithLock()
-	if 0 < len(self.waiters) || self.bound <= self.lenWithLock() {
-		if self.tailMessages != nil && len(self.waiters) == 0 {
-			// the route's last slot. A writer waits on the tail only while it
-			// is full, so an empty tail has none ahead of this one.
-			select {
-			case self.tailMessages <- message:
-				return messageQueueSent
-			default:
-			}
+	for {
+		// room the receivers left goes to the senders already waiting
+		self.admitWithLock()
+		if afterAdmit := self.afterTrySendAdmitForTest; afterAdmit != nil {
+			afterAdmit()
 		}
-		return messageQueueFull
+		if self.bound <= self.lenWithLock() {
+			break
+		}
+		// A receiver takes from head without the lock, so this room can be
+		// newer than the admit, which then left older messages waiting: admit
+		// again, so they enter ahead of this one.
+		if len(self.waiters) == 0 && len(self.tailMessages) == 0 {
+			self.pushWithLock(message)
+			return messageQueueSent
+		}
 	}
-	self.pushWithLock(message)
-	return messageQueueSent
+	if self.tailMessages != nil && len(self.waiters) == 0 {
+		// the route's last slot. A writer waits on the tail only while it
+		// is full, so an empty tail has none ahead of this one.
+		select {
+		case self.tailMessages <- message:
+			return messageQueueSent
+		default:
+		}
+	}
+	return messageQueueFull
 }
 
 // Follows a send on the tail: moves it into the queue while it has room.
