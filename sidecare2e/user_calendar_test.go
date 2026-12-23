@@ -164,6 +164,7 @@ func userCalendarMcpOf(ctx context.Context, t testing.TB, device *sidecart3.T3De
 	} else {
 		mcp.NewDaemonMcpCatalog(server, nil).Install(server)
 	}
+	mcp.NewDaemonMcpResources(ctx, server).Install()
 	serverConn, clientConn := net.Pipe()
 	served := make(chan error, 1)
 	go func() {
