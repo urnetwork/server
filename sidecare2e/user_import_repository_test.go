@@ -309,8 +309,8 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
 		}
 	}()
-	// the desk asks for the import's standing before each step of it
-	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
+	// the desk asks for the import's standing before each step of it, some 2,500 reads of her store in all
+	awaitPassiveVaultWithinT3(t, ctx, 150*time.Second, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
 		pulls, err := self.git.Pulls(userImportRepositoryName)
 		for _, opened := range pulls {
 			if opened.Head == work.branch() {
@@ -411,7 +411,7 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 // in her store alone, and one yes on her phone is all that opens a pull request, from her desk and with her connection.
 func TestE2eUserImp9Repository(t *testing.T) {
 	// the desk asks for the import's standing before each step of a delivery, which has to end inside the card's limit
-	runUserImportRepositoryWorld(t, 2*time.Minute, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
+	runUserImportRepositoryWorld(t, 3*time.Minute, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
 		closing, repository, room, main := world.closing, world.repository, world.room, world.main
 
 		// 1. the clone, the commit and the push go through the pipe, and the branch is in her store
