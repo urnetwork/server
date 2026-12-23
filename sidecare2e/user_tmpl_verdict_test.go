@@ -29,7 +29,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 		// what an attempt that changed nothing hears
 		idle = "fix between one and twenty findings"
 	)
-	defer watchTmplHeap(t)()
+	defer watchTmplHeap(t, "")()
 	qualification := qualifyUserReview(t, "TMPL-3", 3)
 	closing := closeTmpl(t, "TMPL-3", nil)
 	files := tmplInstallGo(0)

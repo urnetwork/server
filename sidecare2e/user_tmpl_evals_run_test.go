@@ -167,6 +167,7 @@ func (self *tmplHostedWorld) evalsResult(ctx context.Context, t testing.TB, inst
 // AGENTS.md on them, three arms and three runs of each: the test command helps, and "write clean code" moves nothing
 // but the cost, so one pull request proposes to remove it, with the report, for her to merge.
 func TestE2eUserTmpl15(t *testing.T) {
+	defer watchTmplHeap(t, "harnessAgent")()
 	qualification := qualifyUserReview(t, "TMPL-15", 3)
 	closing := closeTmpl(t, "TMPL-15", nil)
 	withTmplHostedClose(t, closing, "dana-evals-run", map[string]map[string]string{"web": tmpl15Files()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
