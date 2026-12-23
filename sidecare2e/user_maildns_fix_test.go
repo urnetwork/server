@@ -858,6 +858,8 @@ func (self *maildnsFixNetwork) openPhone(ctx context.Context, t testing.TB, face
 		if err := worldNameHostedStore(ctx, self.network.NetworkId, true); err != nil {
 			t.Fatal(err)
 		}
+		// api may have read where the network stores for its laptop a moment ago, and would tell the phone the same
+		model.Testing_ExpireNetworkStorageHosting(self.network.NetworkId)
 	}
 	phone := openUserSdkPhoneWithApp(ctx, t, self.fix.space, strings.TrimPrefix(self.root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		if face != nil {
