@@ -410,7 +410,13 @@ func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana
 // Runs one case whose phone opens over core settings adjust changed, as its clock.
 func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWorld(t, false, adjust, run)
+	runUserHumanWorld(t, false, adjust, func(*sidecar.SidecarSettings) {}, run)
+}
+
+// Runs one case whose laptop and phone both open over core settings adjust changed.
+func runUserHumanDevices(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
+	runUserHumanWorld(t, false, adjust, adjust, run)
 }
 
 // Holds an open session's claim past the outage a chaos run adds. A claim is renewed at the store every 30 s, and one
@@ -430,10 +436,10 @@ func holdUserHumanClaims(settings *sidecar.SidecarSettings) {
 // Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
 func runUserHumanProvider(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWorld(t, true, func(*sidecar.SidecarSettings) {}, run)
+	runUserHumanWorld(t, true, func(*sidecar.SidecarSettings) {}, func(*sidecar.SidecarSettings) {}, run)
 }
 
-func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+func runUserHumanWorld(t *testing.T, provider bool, adjust, laptop func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -456,7 +462,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 			dana.openCompute(ctx, t)
 		}
 		captureUserRecordEvs(t, world, dana.privacy, sidecartest.NewPrivacyCapture())
-		dana.network = userStoreNetwork(ctx, t, world, 1, holdUserHumanClaims)
+		dana.network = userStoreNetwork(ctx, t, world, 1, holdUserHumanClaims, laptop)
 		dana.owner = dana.network.Owner()
 		root := dana.phoneRoot()
 		dana.phone = openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
