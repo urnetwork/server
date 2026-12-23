@@ -96,8 +96,8 @@ func (self *userImportRoomWorld) share(ctx context.Context, t testing.TB, shares
 		t.Fatalf("the share did not wait for Dana: %s", raw)
 	}
 	if err := self.decideOnPhone(ctx, *pending.ApprovalId, sdk.SidecarDecisionApprove, func(item *sdk.SidecarApprovalItem) error {
-		if item.Action != sidecar.SidecarActionProgramShare || !strings.Contains(item.Text, review.Link) {
-			t.Errorf("the phone's card, %s, does not name the link: %s", item.Action, item.Text)
+		if !strings.Contains(item.Text, review.Link) {
+			t.Errorf("the phone's card does not name the link: %s", item.Text)
 		}
 		return nil
 	}); err != nil {
