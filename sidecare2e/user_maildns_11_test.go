@@ -143,7 +143,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 		quiet := func(when string) {
 			t.Helper()
 			if err := maildnsFixAllSet(fix.screen(ctx, t, "phone", phone.app)); err != nil {
-				t.Errorf("Sam's records %s: %v", when, err)
+				t.Errorf("Sam's records %s: %v; the checks' connections:\n%s", when, err, dials.last())
 			}
 		}
 
@@ -369,21 +369,52 @@ type maildns11Dials struct {
 
 	stateLock sync.Mutex
 	counts    map[string]int
+	// what each connection met, oldest first
+	trail []string
 }
 
 func (self *maildns11Dials) open(ctx context.Context, network string, address string) (net.Conn, error) {
 	conn, err := self.dial(ctx, network, address)
+	_, port, _ := net.SplitHostPort(address)
 	if err != nil {
+		self.note(port, "was not opened: %v", err)
 		return nil, err
 	}
-	_, port, _ := net.SplitHostPort(address)
+	self.note(port, "opened")
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.counts == nil {
 		self.counts = map[string]int{}
 	}
 	self.counts[port]++
-	return conn, nil
+	return &maildns11Conn{Conn: conn, dials: self, port: port}, nil
+}
+
+func (self *maildns11Dials) note(port string, format string, args ...any) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.trail = append(self.trail, time.Now().UTC().Format("15:04:05.000")+" "+port+" "+fmt.Sprintf(format, args...))
+}
+
+// The last of what the check's connections met. The check itself keeps one word for every way a policy's fetch can end.
+func (self *maildns11Dials) last() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.trail[max(0, len(self.trail)-24):], "\n")
+}
+
+// A connection of the check, which notes how each read of it went.
+type maildns11Conn struct {
+	net.Conn
+	dials *maildns11Dials
+	port  string
+}
+
+func (self *maildns11Conn) Read(b []byte) (int, error) {
+	n, err := self.Conn.Read(b)
+	// a TLS record's type and an alert's own two bytes are its first
+	self.dials.note(self.port, "read %d bytes, first % x: %v", n, b[:min(n, 7)], err)
+	return n, err
 }
 
 func (self *maildns11Dials) count(port string) int {

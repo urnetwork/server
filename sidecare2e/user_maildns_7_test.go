@@ -36,6 +36,7 @@ func TestE2eUserMaildns7(t *testing.T) {
 	run := newUserVariantRun(t, "MAILDNS-7", "hosted", "store")
 	closing := newCaseClose(t, "MAILDNS-7", nil)
 	requireUserSdkFixture(t)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything of their own: every record the case breaks and repairs is public"
 	closing.leaveOut("the case counts each zone's writes and events in the step that makes them", sidecartest.CaseCheckOnce)
 	closing.leaveOut("a repair moves no money", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the platform repairs its own records, which no device signs", sidecartest.CaseCheckRecord)
