@@ -473,8 +473,20 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	defer phone.close(t)
 	config, _ := admitUserTeam1Phone(ctx, t, team, sam, invite, received, phone, nil)
 	// acme's policy names its owner, so its config holds the address the notice shows
-	if _, err := team.SaveAclPolicy(ctx, desktop, fmt.Sprintf(`{"groups": {"group:farm": [%q]}, "grants": []}`, team.Owner.Email)); err != nil {
+	policy := fmt.Appendf(nil, `{"groups": {"group:farm": [%q]}, "grants": []}`, team.Owner.Email)
+	subjects := &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{team.Owner.Email: team.Owner.MemberId}}
+	pin, err := saveWorldBase(ctx, team.world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		plan, err := desktop.Sidecar().PlanAclPolicyWithSubjects(ctx, policy, subjects)
+		if err != nil {
+			return nil, err
+		}
+		return desktop.Sidecar().SaveAclPolicyWithSubjects(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed, subjects)
+	})
+	if err != nil {
 		t.Fatalf("save acme's policy: %v", err)
+	}
+	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
 	}
 
 	repo, err := team.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
@@ -664,13 +676,13 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		} else {
 			showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 		}
+		// as many words as a search may have
+		look(sdk.SidecarSearchScopeAll, userFindWord+strings.Repeat(" "+userFindWord, 15))
 		select {
 		case event := <-alarms:
 			t.Fatalf("an honest answer raised %+v", event)
 		default:
 		}
-		// as long as a search may be: 16 terms, within 512 bytes
-		look(sdk.SidecarSearchScopeAll, userFindWord+strings.Repeat(` "the orchard gate sticks"`, 15))
 		indexer.checkSizes(t)
 
 		named := func(alarm sidecar.SidecarSearchAlarm) {
