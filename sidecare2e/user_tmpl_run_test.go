@@ -135,6 +135,11 @@ func TestE2eUserTmpl19(t *testing.T) {
 			}
 			return strings.Contains(words, ": "+sidecar.ProgramScheduleCompleted+" due "), step.Err()
 		})
+		if record, err := guest.Record(); err != nil {
+			t.Fatal(err)
+		} else if err := record.Flush(ctx); err != nil {
+			t.Fatalf("send how %s's first run ended: %v", name, err)
+		}
 		host.merge(delivered[0])
 		if devices := host.runDevices(); len(devices) != 0 {
 			t.Fatalf("the install opened %d runs", len(devices))
