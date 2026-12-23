@@ -827,7 +827,9 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 		ctx, world, ana := mail.ctx, mail.world, mail.networks[1]
 		service := world.dnssec.sender
 		const shopDomain = "shop-by-post.example"
-		shops, err := sidecartest.NewFakeDnsInternet(sidecartest.DefaultFakeDnsInternetSettings())
+		shopSettings := sidecartest.DefaultFakeDnsInternetSettings()
+		shopSettings.ResolverNames = append(slices.Clone(shopSettings.ResolverNames), worldDnsDeviceResolver)
+		shops, err := sidecartest.NewFakeDnsInternet(shopSettings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -899,7 +901,7 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 			t.Helper()
 			ana.WakeProver()
 			if count != 0 {
-				userRecoveryWait(ctx, t, what, func() (bool, error) {
+				awaitPassiveVaultWithinT3(t, ctx, mail.settings.Mail.Mail.Timeout, what, func(ctx context.Context) (bool, error) {
 					ana.WakeProver()
 					return count <= len(service.Mx().Transactions()), nil
 				})
@@ -913,11 +915,23 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 			}
 			return taken
 		}
-		requireQueued := func(what string, count int) {
+		requireSent := func(what string, count int) {
 			t.Helper()
-			page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSent, Limit: 10})
-			if err != nil || len(page.Entries) != count {
-				t.Fatalf("%s: Ana's Sent holds %+v, want %d copies: %v", what, page, count, err)
+			copies := func() (int, error) {
+				page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSent, Limit: 10})
+				if err != nil {
+					return 0, err
+				}
+				return len(page.Entries), nil
+			}
+			if count != 0 {
+				userRecoveryWait(ctx, t, what, func() (bool, error) {
+					held, err := copies()
+					return count <= held, err
+				})
+			}
+			if held, err := copies(); err != nil || held != count {
+				t.Fatalf("%s: Ana's Sent holds %d copies, want %d: %v", what, held, count, err)
 			}
 		}
 
@@ -943,10 +957,10 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 			}
 		}
 		waiting := report("the report she declines", second, sidecar.MailSpamReportStatePending)
-		requireQueued("before Ana answered", 0)
+		requireSent("before Ana answered", 0)
 		answered("the report she declines", waiting, person.decline(ctx, t, "phone", phone.app, card))
 		report("the declined report again", second, sidecar.MailSpamReportStateRefused)
-		requireQueued("after Ana's no", 0)
+		requireSent("after Ana's no", 0)
 
 		waiting = report("the report she approves", first, sidecar.MailSpamReportStatePending)
 		if again := report("the waiting report again", first, sidecar.MailSpamReportStatePending); again.ApprovalId == nil || *again.ApprovalId != *waiting.ApprovalId {
@@ -957,7 +971,7 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 		if face.askedCount() <= asked {
 			t.Error("the report was approved without asking for Ana's face or fingerprint")
 		}
-		requireQueued("after the yes alone", 0)
+		requireSent("after the yes alone", 0)
 		requireTaken("before the approved tap", 0)
 		life1Cut(t, run, world, WorldBlockEvs)
 		report("the approved report", first, sidecar.MailSpamReportStateReported)
@@ -976,13 +990,22 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// the laptop's own gate would let a second report go, so nothing but the note on the message stops it there
 		userRecoveryWait(ctx, t, "the report noted on the laptop", func() (bool, error) {
-			again, err := ana.ReaderMail.ReportSpam(ctx, ref, &sidecar.MailSpamReportArgs{Confirmed: true})
-			return err == nil && again.Provider == sidecar.MailSpamReportStateReported, err
+			page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSpam, Limit: 10})
+			if err != nil {
+				return false, err
+			}
+			return slices.ContainsFunc(page.Entries, func(entry *sidecar.MailViewEntry) bool {
+				return entry.Flags != nil && entry.Flags.HasLabel(sidecar.MailLabelReportedProvider)
+			}), nil
 		})
+		if again, err := ana.ReaderMail.ReportSpam(ctx, ref, &sidecar.MailSpamReportArgs{Confirmed: true}); err != nil || again.Provider != sidecar.MailSpamReportStateReported {
+			t.Errorf("the laptop's report of the same message was answered %+v: %v", again, err)
+		}
 		// a mailing service writing for itself is its own sender, and a spammer's own abuse@ tells it that she reads
 		report("mail its own sender's domain signed", own, sidecar.MailSpamReportStateNoProvider)
-		requireQueued("after every report", 1)
+		requireSent("after every report", 1)
 		requireTaken("after every report", 1)
 		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
 			t.Errorf("after the reports %d requests wait for Ana", pending.Len())
