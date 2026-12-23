@@ -171,8 +171,9 @@ func (self *userScrub15World) awaitListed(ctx context.Context, t testing.TB, ent
 	return shown
 }
 
-// Has the desk seal the redaction key to the laptop, which was enrolled after the key was made and asks for it: the desk's
-// keeper looks for what her other devices ask by itself every few minutes, and here at each turn until the laptop holds it.
+// Has the desk seal the redaction key to the laptop, which was enrolled after the key was made and asks for it once its
+// daemon read the key's record: the desk's keeper looks for what her other devices ask by itself every few minutes, and
+// here every second until the laptop holds it.
 func sealUserScrub15Key(ctx context.Context, t testing.TB, desk *sidecar.Sidecar, laptop sidecar.Id) {
 	t.Helper()
 	keeper, err := desk.DeviceSealKeeper()
@@ -189,6 +190,11 @@ func sealUserScrub15Key(ctx context.Context, t testing.TB, desk *sidecar.Sidecar
 		}
 		if 1 < len(repoIds) {
 			return false, fmt.Errorf("Dana's network has %d secret repos, want the one of her redaction key", len(repoIds))
+		}
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case <-time.After(time.Second):
 		}
 		if _, err := keeper.SyncRepo(ctx, repoIds[0]); err != nil {
 			if churnLoadTransient(err) != "" {
