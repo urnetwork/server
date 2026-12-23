@@ -173,6 +173,8 @@ type WorldTeamMember struct {
 	Role bridge.MemberRole
 	// "Bearer <jwt>" for the team, naming the member, as POST /auth/network-switch mints one
 	Root string
+	// The join found every paid seat taken and waits, reaching nothing, until one is bought or freed (§20.9).
+	WaitingForSeat bool
 
 	stateLock sync.Mutex
 	devices   []*sidecart3.T3Device
@@ -203,6 +205,8 @@ type WorldTeamInvite struct {
 	Link string
 	// The device that made the fragment, which admits the invitee's first device.
 	Inviter *sidecart3.T3Device
+	// Every paid seat is taken, so the person will wait for one more (§20.9).
+	SeatsFull bool
 
 	invite *sidecar.MemberInvite
 }
@@ -516,6 +520,8 @@ func (self *WorldTeam) Invite(ctx context.Context, inviter *WorldTeamMember, dev
 		Link:     link,
 		Inviter:  device,
 		invite:   invite,
+
+		SeatsFull: result.SeatsFull,
 	}, nil
 }
 
@@ -544,6 +550,8 @@ func (self *WorldTeam) Accept(ctx context.Context, person *WorldPerson, invite *
 		MemberId:    sidecar.Id(*result.MemberId),
 		Role:        invite.Role,
 		Root:        worldTeamCredential(self.NetworkId, self.networkName, person.UserId, *result.MemberId),
+
+		WaitingForSeat: result.WaitingForSeat,
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
