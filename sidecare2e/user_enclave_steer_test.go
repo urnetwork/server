@@ -356,6 +356,19 @@ func TestE2eUserEnc2(t *testing.T) {
 			t.Errorf("the prompt %q was delivered %d times", task, count)
 		}
 
+		// The enclave's shell takes its own inbox now. That is a statement in the network's log, and a card stands only for
+		// the configuration it was made at (harness_crossing_view.go), so one made while Dana decides would void her yes.
+		if err := os.WriteFile(room.path("work/register"), []byte(userEncMcpCall(t, sidecar.AgentToolRegister, map[string]any{})), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		registered := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "sh work/register")
+		if registered.err != nil || !strings.Contains(registered.output, "You are registered as ") {
+			t.Fatalf("the enclave's shell takes an inbox: %v\n%s", registered.err, registered.output)
+		}
+		if _, err := desk.core.ConfigFollower().Client().WaitFor(ctx, room.room.guest.Sidecar().ConfigFollower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+
 		// 2. The bot reads the report. Its next start in the enclave waits for Dana, and so does its command there.
 		clerk := desk.newAgent(ctx, "clerk", sidecar.AgentToolWorkPlan)
 		clerkRepo, err := client.AgentRepo(ctx, "clerk")

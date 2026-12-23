@@ -442,10 +442,18 @@ func (self *userEnc4Phone) reads(ctx context.Context, t testing.TB, letter *user
 // Whose shares of a mailbox the phone reads in the log.
 func (self *userEnc4Phone) readers(repoId sidecar.Id) []sidecar.Id {
 	readers := []sidecar.Id{}
-	for _, share := range self.core.ConfigFollower().Client().State().Repo(repoId).GetShares() {
-		if id, err := sidecar.IdFromBytes(share.GetSubject()); err == nil {
-			readers = append(readers, id)
+	state := self.core.ConfigFollower().Client().State()
+	acl, aclErr := state.Acl()
+	for _, share := range state.Repo(repoId).GetShares() {
+		id, err := sidecar.IdFromBytes(share.GetSubject())
+		if err != nil {
+			continue
 		}
+		// a share's row outlives the incarnation it names, which reads nothing once its admission ended
+		if aclErr == nil && !acl.EvsAccess(sidecar.AclSidecarSubject(id), repoId, sidecar.AclTokenAudienceEvs, time.Now()).Rights.Has(sidecar.AclEvsRead) {
+			continue
+		}
+		readers = append(readers, id)
 	}
 	return readers
 }
@@ -480,6 +488,21 @@ func tellUserEnc4Rounds(t testing.TB) {
 	tellUserEncStacks(t, "SearchSync).runRef", "subscribeOnceKeyed", "RunSearchBackgroundSync")
 }
 
+// Asks for a round of the mailbox's index, as `ur search sync` on the indexer would, which first waits for the one under
+// way.
+func syncUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidecar.Id) error {
+	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
+	if err != nil {
+		return err
+	}
+	for _, method := range sidecar.DaemonSearchSyncMethods() {
+		if _, err := method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Prints what a round of the mailbox's index answers now, as `ur search sync` on the indexer would: none synced and none
 // failed means the indexer follows no index of it.
 func tellUserEnc4Round(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
@@ -507,7 +530,7 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 	}
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
-	rounds, windows, first, last, told := 0, 0, "", "", sync.Once{}
+	windows, first, last, told := 0, "", "", sync.Once{}
 	defer func() {
 		t.Logf("the indexer's index after %d windows: at first %s; at last %s", windows, first, last)
 		if !t.Failed() {
@@ -543,9 +566,9 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 		if synced != nil || err != nil || !slices.Contains(held, mailbox) {
 			return false, nil
 		}
-		// the round that first held it may have been cut before it took the index in, so one more ends after
-		rounds += 1
-		return 1 < rounds, nil
+		// A window may end while another's round still reads, and the cache holds the ref from that round's start. The
+		// next round waits for it, and is then refused inside a non-writer's interval.
+		return true, syncUserEnc4Round(step, guest, mailbox)
 	})
 }
 
