@@ -10,12 +10,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"syscall/js"
 
 	"github.com/urnetwork/sidecar"
 )
 
 func init() {
+	// A case of the names a browser keeps gives it less room than §39.18's 32 MiB, which 600,000 paths would fill.
+	registerPageComponent(&pageComponentRegistration{name: "test names", configure: func(settings *sidecar.SidecarSettings) error {
+		if settings.Evs.NamesCacheByteCount != 32*1024*1024 || settings.Evs.NamesCacheWhere != "in this browser" {
+			return fmt.Errorf("the page keeps %d bytes of names %q", settings.Evs.NamesCacheByteCount, settings.Evs.NamesCacheWhere)
+		}
+		if names := js.Global().Get("sidecarPageTest").Get("names"); names.Type() == js.TypeNumber && 0 < names.Int() {
+			settings.Evs.NamesCacheByteCount = int64(names.Int())
+		}
+		return nil
+	}})
 	registerPageComponent(&pageComponentRegistration{name: "test model", start: func(network *pageNetwork) (pageComponent, error) {
 		if err := network.local.SetInferLocalEngine(&testPageModel{host: js.Global().Get("sidecarPageTest")}); err != nil {
 			return nil, err
