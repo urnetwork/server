@@ -407,6 +407,8 @@ func GrantTeamX402MonthInTx(
 	if _, err := AddTeamPrepaidGrantInTx(ctx, tx, networkId, startTime, endTime, netRevenue); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	// the seats it bought let in who waits for one
+	SettleTeamSeatsInTx(ctx, tx, networkId, now)
 	return startTime, endTime, nil
 }
 
@@ -467,5 +469,7 @@ func GrantTeamX402SeatInTx(
 	}); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	// the seats it bought let in who waits for one
+	SettleTeamSeatsInTx(ctx, tx, networkId, now)
 	return startTime, endTime, nil
 }

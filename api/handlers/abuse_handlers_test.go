@@ -40,13 +40,14 @@ import (
 
 const testAbuseRouteRoot = "root.example"
 
-// One call of the four routes on handlers, from remoteAddr with authorization.
+// One call of the customer routes on handlers, from remoteAddr with authorization.
 func testAbuseRouteCall(t testing.TB, handlers *AbuseHandlers, method string, path string, authorization string, remoteAddr string, body string) *testAbuseRouteAnswer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	apiRouter := router.NewRouter(ctx, []*router.Route{
 		router.NewRoute("POST", "/abuse/report", handlers.Report),
+		router.NewRoute("POST", "/abuse/mail-report", handlers.MailReport),
 		router.NewRoute("GET", "/abuse/cases", handlers.Cases),
 		router.NewRoute("POST", "/abuse/appeal", handlers.Appeal),
 		router.NewRoute("GET", "/abuse/status", handlers.Status),

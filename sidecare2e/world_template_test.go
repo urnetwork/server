@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -247,6 +249,8 @@ type templateHost struct {
 	offers     map[sidecar.Id]int
 	deliveries []*templateDelivery
 	checks     []templateCheckRun
+	// the enclave runs its schedules, and so does each install once its approval stands
+	hostsRuns bool
 	// each checkout it opened, by the device that asked for it
 	openings []templateOpening
 	// each scheduled run whose private result it keeps
@@ -306,6 +310,9 @@ func (self *templateHost) offer(owner sidecar.ProgramTemplateOwner, repository, 
 	return offer, nil
 }
 
+// How long a device waits for the enclave's first run, which proves its approval against the vault step by step.
+const templateFirstRunWait = 2 * time.Minute
+
 // One device's side of the host, over the provision source that launches its enclaves, or none.
 type templateProvider struct {
 	sidecar.EnclaveProvisionSource
@@ -342,6 +349,12 @@ func (self *templateProvider) TemplateInstalled(ctx context.Context, owner sidec
 
 // See sidecar.ProgramTemplateProvider.
 func (self *templateProvider) OpenTemplateInstall(ctx context.Context, checkout sidecar.ProgramTemplateCheckout) (sidecar.ProgramTemplateInstaller, error) {
+	self.host.stateLock.Lock()
+	waits := self.host.hostsRuns && self.device != checkout.Scope.RunnerId
+	self.host.stateLock.Unlock()
+	if waits {
+		return &templateInstallView{templateInstaller: templateInstaller{templateGuest: templateGuest{host: self.host, checkout: checkout}}}, ctx.Err()
+	}
 	self.opened(checkout.Scope)
 	return &templateInstaller{templateGuest: templateGuest{host: self.host, checkout: checkout}}, ctx.Err()
 }
@@ -407,6 +420,36 @@ func (self *templateInstaller) Receipt(ctx context.Context) (*sidecar.ProgramTem
 		}
 	}
 	return nil, ctx.Err()
+}
+
+// The run an approved entry's install has, by the product's own rule for it (DESIGN-COMPUTE §41.29).
+func templateFirstRun(entry sidecar.Id) sidecar.Id {
+	digest := sha256.Sum256(append([]byte("ur template install\x00"), entry[:]...))
+	return sidecar.Id(digest[:len(sidecar.Id{})])
+}
+
+// An install as a device that is not its enclave sees it: it waits for that one's delivery and has no checkout.
+type templateInstallView struct {
+	templateInstaller
+}
+
+// See sidecar.ProgramTemplateInstaller. An install the enclave gave up leaves no delivery, and fails the case here.
+func (self *templateInstallView) Receipt(ctx context.Context) (*sidecar.ProgramTemplateResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, templateFirstRunWait)
+	defer cancel()
+	for {
+		self.host.stateLock.Lock()
+		changed := self.host.changed
+		self.host.stateLock.Unlock()
+		if receipt, err := self.templateInstaller.Receipt(ctx); err != nil || receipt != nil {
+			return receipt, err
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the enclave delivered no install on %s: %w", self.checkout.Scope.Repository, ctx.Err())
+		}
+	}
 }
 
 // See sidecar.ProgramTemplateInstaller.
