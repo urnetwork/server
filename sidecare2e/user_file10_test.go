@@ -125,6 +125,9 @@ func TestE2eUserFile10(t *testing.T) {
 		closing.Plant(closing.currentCapture(), "a prompt", userFile10History[3].asked)
 		closing.Plant(closing.currentCapture(), "a file's name", userFile10History[15].path)
 
+		// what Dana's agents say and do here is more than the 255 pushes a repo takes where no loop funds its fold
+		(&dueStack{world: reach.World}).fundWrites(ctx, t)
+
 		harbour := reach.addRepo(ctx, t, "harbour")
 		seedUserFile10(ctx, t, reach, harbour)
 
