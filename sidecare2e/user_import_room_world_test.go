@@ -234,6 +234,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	}
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
+		awaitUserImportDesk(ctx, t, world.desk)
 		for index, host := range []string{"github.com", "api.github.com", "codeload.github.com"} {
 			world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(120 + index)}), func(ctx context.Context) (net.Conn, error) {
 				return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))

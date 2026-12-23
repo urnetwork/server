@@ -383,6 +383,14 @@ func (self *userImportRoomWorld) personOf(device *sidecart3.T3Device) *userImpor
 	return self
 }
 
+// Waits for the first status the desk's app reads of its daemon. Until then a real app has no network to show anything of.
+func awaitUserImportDesk(ctx context.Context, t testing.TB, desk *userToolDesk) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the desk's app to be online with its daemon", func(context.Context) (bool, error) {
+		return desk.app.GetState() == string(sidecar.SidecarStateOnline), nil
+	})
+}
+
 // Adds a person with a network, a desk, a phone and credits of their own, whose imports run at the same provider. Close
 // the phone before the world ends.
 func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, name string) *userImportRoomWorld {
@@ -412,6 +420,7 @@ func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, na
 		self.public.awaitPolicy(ctx, core)
 	}
 	tool.desk = openUserToolDesk(ctx, t, self.World, computer, self.executable)
+	awaitUserImportDesk(ctx, t, tool.desk)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
