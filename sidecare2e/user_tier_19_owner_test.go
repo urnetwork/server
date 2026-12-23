@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -22,22 +24,24 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The processor's own page, which nothing here opens.
+const tier19CheckoutUrl = "https://checkout.stripe.com/c/pay/"
+
 // The processor Sam buys from, and the keys the ledger hashes his codes with, for the life of the case.
 func installTier19Money(t testing.TB) *computetest.FakeStripe {
 	t.Helper()
+	settings := computetest.DefaultFakeStoresSettings()
+	// ur opens no page of another host
+	settings.Stripe.CheckoutUrlBase = tier19CheckoutUrl
 	markets, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{
-		Settings: computetest.DefaultFakeStoresSettings(), Seed: t.Name(), Clock: sidecar.RealClock{},
+		Settings: settings, Seed: t.Name(), Clock: sidecar.RealClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { markets.Close() })
 	stripe := markets.Stripe
-	restore, err := controller.Testing_UseLoopbackStripeOrigin(stripe.Url())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(restore)
+	routeTier19Stripe(t, stripe)
 	key := func(name string) string {
 		return base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%-32.32s", name)))
 	}
@@ -48,6 +52,45 @@ func installTier19Money(t testing.TB) *computetest.FakeStripe {
 	t.Cleanup(server.Vault.PushSimpleResource(controller.ComputeLedgerSecretsResourceName,
 		fmt.Appendf(nil, "payer_hash_key: %s\npromo_hash_key: %s\n", key("payer"), key("promo"))))
 	return stripe
+}
+
+// Sends what this process asks of the processor's own address to stripe, for the life of the case, and everything else
+// where it went before.
+func routeTier19Stripe(t testing.TB, stripe *computetest.FakeStripe) {
+	t.Helper()
+	api, err := url.Parse(controller.DefaultComputeStripeSettings().ApiUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, err := url.Parse(stripe.Url())
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := &http.Transport{DisableKeepAlives: true}
+	previous := http.DefaultTransport
+	protocols := &http.Protocols{}
+	protocols.SetHTTP1(true)
+	transport := &http.Transport{Protocols: protocols}
+	route := &tier19StripeRoute{processor: &computeStripeRoute{api: api, fake: fake, local: local}, other: previous}
+	transport.RegisterProtocol("https", route)
+	transport.RegisterProtocol("http", route)
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = previous
+		local.CloseIdleConnections()
+	})
+}
+
+type tier19StripeRoute struct {
+	processor *computeStripeRoute
+	other     http.RoundTripper
+}
+
+func (self *tier19StripeRoute) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.URL.Scheme == self.processor.api.Scheme && request.URL.Host == self.processor.api.Host {
+		return self.processor.RoundTrip(request)
+	}
+	return self.other.RoundTrip(request)
 }
 
 // Sam redeems a code, reads what it did, and buys credits on his laptop, each with one yes of his in his browser. The
@@ -91,7 +134,7 @@ func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVarian
 	computeledger.RegisterComputeSpendableService("tier-19-"+world.Network.NetworkId.String(), computeLedgerStripeBuyer{networkId: sidecar.Id(world.Network.NetworkId)})
 	opened := stripe.RequestCount(userTierCheckoutRoute)
 	bought := world.RunConsentedAct(ctx, t, world.Laptop, "/compute/checkout", map[string]string{"credits": "10"}, "", "compute", "buy", "10")
-	if !strings.Contains(bought, "checkout   https://") {
+	if !strings.Contains(bought, "checkout   "+tier19CheckoutUrl) {
 		t.Fatalf("ur compute buy 10 says %q", bought)
 	}
 	if count := stripe.RequestCount(userTierCheckoutRoute) - opened; count != 1 {
