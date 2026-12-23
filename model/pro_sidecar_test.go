@@ -297,6 +297,30 @@ func TestProSidecarEnforceSwitchReadsTheFile(t *testing.T) {
 	connect.AssertEqual(t, false, parseProSidecarYml("enforce_sidecar_limits: [true]").EnforceSidecarLimits)
 }
 
+// No store sells a Team until pro.yml names its products, and the shipped file names none (§20.9, owner decision 922).
+func TestTeamStoreProductsAreOffUntilNamed(t *testing.T) {
+	connect.AssertEqual(t, len(Pro().Team.StoreProductIds()), 0)
+	for _, yml := range []string{"", "team: {}", "team: {store_products: {month: 3, year: [a]}}", "team: {store_products: [a]}", `team: {store_products: {month: "", year: ""}}`} {
+		team := &parseProSidecarYml(yml).Team
+		connect.AssertEqual(t, len(team.StoreProductIds()), 0)
+		_, _, ok := team.StoreProduct("")
+		connect.AssertEqual(t, ok, false)
+	}
+
+	team := &parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10}, store_products: {month: team.month, year: team.year}}").Team
+	connect.AssertEqual(t, team.StoreProductIds(), []string{"team.month", "team.year"})
+	for productId, want := range map[string]struct {
+		months   int
+		priceUsd float64
+		ok       bool
+	}{"team.month": {1, 10, true}, "team.year": {12, 80, true}, "supporter_monthly": {}, "": {}} {
+		months, priceUsd, ok := team.StoreProduct(productId)
+		if months != want.months || priceUsd != want.priceUsd || ok != want.ok {
+			t.Errorf("the product %q reads %d months at %v (%t), want %+v", productId, months, priceUsd, ok, want)
+		}
+	}
+}
+
 func TestProSidecarLimitForms(t *testing.T) {
 	c := parseProSidecarYml(`
 free:

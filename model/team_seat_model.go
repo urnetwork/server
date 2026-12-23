@@ -151,7 +151,7 @@ func GetTeamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, network
 		SELECT DISTINCT market
 		FROM subscription_renewal
 		WHERE network_id = $1 AND subscription_type = $2 AND market = ANY($3::varchar[]) AND start_time <= $4 AND $4 < end_time
-	`, networkId, SubscriptionTypeTeam, []string{SubscriptionMarketStripe, SubscriptionMarketApple, SubscriptionMarketGoogle}, now)
+	`, networkId, SubscriptionTypeTeam, append(teamStoreMarkets(), SubscriptionMarketStripe), now)
 	server.WithPgResult(rows, err, func() {
 		for rows.Next() {
 			var market string
@@ -312,6 +312,9 @@ type TeamSeatSubscription struct {
 	SeatCount      int64
 	RenewSeatCount int64
 	PeriodEndTime  time.Time
+	// It sells further seats alone: a store bills the included ones, or did.
+	SeatsOnly bool
+	EndTime   *time.Time
 }
 
 // What Stripe says of a subscription's further seats: its quantity now, and the seats a paid invoice names, if one does.
@@ -324,6 +327,10 @@ type TeamSeatReading struct {
 	// Seats an invoice of the period billed, or 0 for a reading with no invoice.
 	PaidSeatCount int64
 	PeriodEndTime time.Time
+	// The subscription sells further seats alone.
+	SeatsOnly bool
+	// Stripe holds it paid, or its period's invoice not due yet.
+	Current bool
 }
 
 // The network's row for the subscription, or nil.
@@ -332,14 +339,15 @@ func GetTeamSeatSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId 
 		return nil
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT item_id, seat_count, renew_seat_count, period_end_time
+		SELECT item_id, seat_count, renew_seat_count, period_end_time, seats_only, end_time
 		FROM team_seat_subscription
 		WHERE network_id = $1 AND subscription_id = $2
 	`, networkId, subscriptionId)
 	server.WithPgResult(rows, err, func() {
 		if rows.Next() {
 			subscription = &TeamSeatSubscription{NetworkId: networkId, SubscriptionId: subscriptionId}
-			server.Raise(rows.Scan(&subscription.ItemId, &subscription.SeatCount, &subscription.RenewSeatCount, &subscription.PeriodEndTime))
+			server.Raise(rows.Scan(&subscription.ItemId, &subscription.SeatCount, &subscription.RenewSeatCount, &subscription.PeriodEndTime,
+				&subscription.SeatsOnly, &subscription.EndTime))
 			subscription.PeriodEndTime = subscription.PeriodEndTime.UTC()
 		}
 	})
@@ -347,7 +355,8 @@ func GetTeamSeatSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId 
 }
 
 // Records Stripe's reading: a later period starts with the quantity that renewed into it, and within one the paid
-// seats only grow, since a removed seat stays paid to the period's end. A reading of an earlier period changes nothing.
+// seats only grow, since a removed seat stays paid to the period's end. A reading of an earlier period changes nothing,
+// and neither does one of a subscription that ended.
 // It ends the pending order whose quantity Stripe holds; seats a pending removal takes away never come back meanwhile.
 // The caller settles the waits after (SettleTeamSeatsInTx).
 func RecordTeamSeatReadingInTx(ctx context.Context, tx server.PgTx, reading *TeamSeatReading, now time.Time) {
@@ -368,8 +377,8 @@ func RecordTeamSeatReadingInTx(ctx context.Context, tx server.PgTx, reading *Tea
 		itemId = &reading.ItemId
 	}
 	server.RaisePgResult(tx.Exec(ctx, `
-		INSERT INTO team_seat_subscription (network_id, subscription_id, item_id, seat_count, renew_seat_count, period_end_time, update_time)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO team_seat_subscription (network_id, subscription_id, item_id, seat_count, renew_seat_count, period_end_time, update_time, seats_only)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (network_id, subscription_id) DO UPDATE SET
 			item_id = COALESCE(EXCLUDED.item_id, team_seat_subscription.item_id),
 			seat_count = CASE
@@ -379,8 +388,140 @@ func RecordTeamSeatReadingInTx(ctx context.Context, tx server.PgTx, reading *Tea
 			renew_seat_count = EXCLUDED.renew_seat_count,
 			period_end_time = EXCLUDED.period_end_time,
 			update_time = EXCLUDED.update_time
-		WHERE team_seat_subscription.period_end_time <= EXCLUDED.period_end_time
-	`, reading.NetworkId, reading.SubscriptionId, itemId, paid, quantity, reading.PeriodEndTime.UTC(), now.UTC()))
+		WHERE team_seat_subscription.period_end_time <= EXCLUDED.period_end_time AND team_seat_subscription.end_time IS NULL
+	`, reading.NetworkId, reading.SubscriptionId, itemId, paid, quantity, reading.PeriodEndTime.UTC(), now.UTC(), reading.SeatsOnly))
+}
+
+// The Stripe subscription that sells the network's further seats.
+type TeamSeatContract struct {
+	SubscriptionId string
+	// It sells further seats alone.
+	SeatsOnly bool
+}
+
+// Where the network's further seats are bought, or, with removeSeatCount past zero, where that many renew and can be
+// removed: the Team's own subscription first, then the one that sells the most seats alone. nil for a Team with none:
+// one that a store alone bills buys its first further seat by a checkout.
+func GetTeamSeatContractWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, removeSeatCount int64) *TeamSeatContract {
+	if !server.SidecarTeamSeatLinked() {
+		return nil
+	}
+	contracts := []*TeamSeatContract{}
+	if live := GetLiveTeamSubscriptionWithQuery(ctx, query, networkId); live != nil {
+		contracts = append(contracts, &TeamSeatContract{SubscriptionId: live.SubscriptionId})
+	}
+	renews := map[string]int64{}
+	rows, err := query.Query(ctx, `
+		SELECT subscription_id, seats_only, renew_seat_count
+		FROM team_seat_subscription
+		WHERE network_id = $1 AND end_time IS NULL
+		ORDER BY renew_seat_count DESC, subscription_id
+	`, networkId)
+	server.WithPgResult(rows, err, func() {
+		for rows.Next() {
+			contract := &TeamSeatContract{}
+			var renewSeatCount int64
+			server.Raise(rows.Scan(&contract.SubscriptionId, &contract.SeatsOnly, &renewSeatCount))
+			renews[contract.SubscriptionId] = renewSeatCount
+			if contract.SeatsOnly {
+				contracts = append(contracts, contract)
+			}
+		}
+	})
+	for _, contract := range contracts {
+		if 0 < removeSeatCount && removeSeatCount <= renews[contract.SubscriptionId] {
+			return contract
+		}
+	}
+	if len(contracts) == 0 {
+		return nil
+	}
+	return contracts[0]
+}
+
+// GetTeamSeatContractWithQuery on a session of its own.
+func GetTeamSeatContract(ctx context.Context, networkId server.Id, removeSeatCount int64) (contract *TeamSeatContract) {
+	server.Db(ctx, func(conn server.PgConn) {
+		contract = GetTeamSeatContractWithQuery(ctx, conn, networkId, removeSeatCount)
+	})
+	return
+}
+
+// Keeps the network a Team for the period its seats alone are paid, a grace past the end as the base's periods have
+// (§20.9: Stripe's seats keep the Team where the store's subscription lapses). Each further seat costs what the
+// included ones do together, so a period that no market's base covers as it is paid for carries the Team's data, and
+// one a base covers carries none, since the base's own grant does. Once a period of the subscription.
+func KeepTeamOnSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, startTime time.Time, endTime time.Time, netRevenue NanoCents, now time.Time) (kept bool) {
+	token := fmt.Sprintf("%s%d", teamSeatsGrantTokenPrefix(subscriptionId), endTime.Unix())
+	if 0 < len(teamBalanceIdsInTx(ctx, tx, `SELECT balance_id FROM transfer_balance WHERE network_id = $1 AND purchase_token = $2`, networkId, token)) {
+		return false
+	}
+	grace, _ := grantGrace(GrantKindTeam)
+	endTime = endTime.UTC().Add(grace)
+	if !now.Before(endTime) {
+		return false
+	}
+	var grant *TeamGrant
+	var err error
+	if 0 < GetTeamSeatsWithQuery(ctx, tx, networkId, now).IncludedCount {
+		grant, err = AddTeamKeepGrantInTx(ctx, tx, networkId, startTime, endTime)
+	} else {
+		grant, err = AddTeamPrepaidGrantInTx(ctx, tx, networkId, startTime, endTime, netRevenue)
+	}
+	server.Raise(err)
+	setTeamGrantTokenInTx(ctx, tx, grant.GrantBalanceId, token)
+	return true
+}
+
+// The start of the purchase token of every grant the subscription's seats keep the Team by.
+func teamSeatsGrantTokenPrefix(subscriptionId string) string {
+	return "team/seats/" + subscriptionId + "/"
+}
+
+// Keeps the network a Team, with no data, a grace at a time while a period of the seats' subscription has begun and its
+// invoice, which Stripe finalizes up to 72 h later, is not paid yet. held is false while a grant of its seats stands
+// for half a grace more, and where they never kept the Team.
+func holdTeamOnSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, now time.Time) (held bool) {
+	grace, _ := grantGrace(GrantKindTeam)
+	var endTime *time.Time
+	scanTeamSeatRow(ctx, tx, `
+		SELECT MAX(end_time) FROM transfer_balance WHERE network_id = $1 AND starts_with(purchase_token, $2)
+	`, []any{networkId, teamSeatsGrantTokenPrefix(subscriptionId)}, &endTime)
+	if endTime == nil || now.Add(grace/2).Before(*endTime) {
+		return false
+	}
+	grant, err := AddTeamKeepGrantInTx(ctx, tx, networkId, now, now.Add(grace))
+	server.Raise(err)
+	setTeamGrantTokenInTx(ctx, tx, grant.GrantBalanceId, teamSeatsGrantTokenPrefix(subscriptionId)+"due")
+	return true
+}
+
+// The live subscriptions that sell further seats alone, a page after the last one read, for the hourly reconciler.
+func ListLiveTeamSeatsOnlyInConn(connOwner server.PgConn, ctx context.Context, after *TeamSeatSubscription, limit int) []*TeamSeatSubscription {
+	subscriptions := []*TeamSeatSubscription{}
+	if !server.SidecarTeamSeatLinked() {
+		return subscriptions
+	}
+	if after == nil {
+		after = &TeamSeatSubscription{}
+	}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, `
+			SELECT network_id, subscription_id, seat_count, renew_seat_count, period_end_time
+			FROM team_seat_subscription
+			WHERE seats_only AND end_time IS NULL AND ($1::uuid, $2::varchar) < (network_id, subscription_id)
+			ORDER BY network_id, subscription_id
+			LIMIT $3
+		`, after.NetworkId, after.SubscriptionId, limit)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				subscription := &TeamSeatSubscription{SeatsOnly: true}
+				server.Raise(rows.Scan(&subscription.NetworkId, &subscription.SubscriptionId, &subscription.SeatCount, &subscription.RenewSeatCount, &subscription.PeriodEndTime))
+				subscriptions = append(subscriptions, subscription)
+			}
+		})
+	})
+	return subscriptions
 }
 
 // Begins an order that removes seats: it takes them out of what renews before Stripe is asked to, so no join takes a
@@ -424,15 +565,16 @@ func BeginTeamSeatRemoval(ctx context.Context, networkId server.Id, subscription
 }
 
 // Ends the subscription's further seats: none renews, and those paid stay to the period's end, as the base's grant
-// does (EndTeamSubscriptionInTx).
-func endTeamSeatSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, now time.Time) {
+// does (EndTeamSubscriptionInTx). ended is false where it holds none, or they ended already.
+func endTeamSeatSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, now time.Time) (ended bool) {
 	if !server.SidecarTeamSeatLinked() {
-		return
+		return false
 	}
-	server.RaisePgResult(tx.Exec(ctx, `
-		UPDATE team_seat_subscription SET renew_seat_count = 0, update_time = $3
-		WHERE network_id = $1 AND subscription_id = $2 AND 0 < renew_seat_count
+	tag := server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE team_seat_subscription SET renew_seat_count = 0, end_time = $3, update_time = $3
+		WHERE network_id = $1 AND subscription_id = $2 AND end_time IS NULL
 	`, networkId, subscriptionId, now.UTC()))
+	return 0 < tag.RowsAffected()
 }
 
 // ----- orders -----
@@ -575,9 +717,9 @@ func BeginTeamSeatOrder(ctx context.Context, networkId server.Id, orderId server
 		case order.State != TeamSeatOrderQuoted:
 			return
 		}
-		live := GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId)
+		contract := GetTeamSeatContractWithQuery(ctx, tx, networkId, 0)
 		held := GetTeamSeatSubscriptionInTx(ctx, tx, networkId, order.SubscriptionId)
-		current := live != nil && live.SubscriptionId == order.SubscriptionId && held != nil &&
+		current := contract != nil && contract.SubscriptionId == order.SubscriptionId && held != nil &&
 			held.RenewSeatCount == order.FromSeatCount && held.SeatCount == order.PaidSeatCount &&
 			held.PeriodEndTime.Equal(order.PeriodEndTime) && now.Before(order.PeriodEndTime) &&
 			now.Before(order.CreateTime.Add(quoteTimeout))
@@ -664,10 +806,14 @@ func ReconcileTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, read
 	if !server.SidecarTeamSeatLinked() {
 		return false
 	}
+	held := false
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-		busy = false
+		busy, held = false, false
 		if !lockTeamSeatsInTx(ctx, tx, reading.NetworkId) {
 			return
+		}
+		if reading.SeatsOnly && reading.Current && now.Before(reading.PeriodEndTime) {
+			held = holdTeamOnSeatsInTx(ctx, tx, reading.NetworkId, reading.SubscriptionId, now)
 		}
 		order := getPendingTeamSeatOrderWithQuery(ctx, tx, reading.NetworkId)
 		if order != nil && (order.SubscriptionId != reading.SubscriptionId || order.ToSeatCount != reading.Quantity) {
@@ -680,6 +826,9 @@ func ReconcileTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, read
 		RecordTeamSeatReadingInTx(ctx, tx, reading, now)
 		SettleTeamSeatsInTx(ctx, tx, reading.NetworkId, now)
 	}, server.TxReadCommitted)
+	if held {
+		UpdateProNetworkInConn(connOwner, ctx, reading.NetworkId)
+	}
 	return
 }
 

@@ -2586,7 +2586,9 @@ func sidecarTeamSeatMigrations() []any {
 	return []any{
 		// The further seats Stripe bills a Team, a row a subscription that ever sold one. seat_count is paid to
 		// period_end_time and renew_seat_count is what renews then, so a removed seat stays paid until the period
-		// ends (§20.9) and Stripe's cycle invoice raises neither. item_id is Stripe's id of the seats' item
+		// ends (§20.9) and Stripe's cycle invoice raises neither. item_id is Stripe's id of the seats' item.
+		// seats_only is a subscription that sells further seats alone, for a Team whose included seats a store bills;
+		// one that bills the base too is a team_subscription's. end_time is when the subscription ended
 		newSqlMigration(`
 			CREATE TABLE team_seat_subscription (
 				network_id uuid NOT NULL,
@@ -2595,6 +2597,8 @@ func sidecarTeamSeatMigrations() []any {
 				seat_count bigint NOT NULL CHECK (0 <= seat_count),
 				renew_seat_count bigint NOT NULL CHECK (0 <= renew_seat_count AND renew_seat_count <= seat_count),
 				period_end_time timestamp NOT NULL,
+				seats_only bool NOT NULL DEFAULT false,
+				end_time timestamp NULL,
 				update_time timestamp NOT NULL,
 
 				PRIMARY KEY (network_id, subscription_id)

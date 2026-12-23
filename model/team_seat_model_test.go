@@ -7,6 +7,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -405,5 +406,98 @@ func TestTeamSeatsOfOtherMarkets(t *testing.T) {
 		renew(SubscriptionTypeTeam, SubscriptionMarketGoogle, self.now.Add(time.Hour))
 		connect.AssertEqual(t, len(SettleTeamSeats(self.ctx, self.teamNetworkId, self.now)), 1)
 		connect.AssertEqual(t, *self.seats(), TeamSeats{Bounded: true, IncludedCount: 6, UsedCount: 6})
+	})
+}
+
+// A subscription that sells further seats alone stands beside the base's: a seat is bought on the base's while that is
+// live and removed where that many renew. Each paid period of it keeps the Team once, with data only where no base is
+// paid, and a period begun keeps it a day at a time until its invoice is paid, never one Stripe holds unpaid.
+func TestTeamSeatsSoldAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTeamSeatFixture(t)
+		const aloneId = "sub_synthetic_alone"
+		alone := func(quantity int64, periodEndTime time.Time, current bool) *TeamSeatReading {
+			return &TeamSeatReading{
+				NetworkId: self.teamNetworkId, SubscriptionId: aloneId, ItemId: "si_alone", Quantity: quantity,
+				PeriodEndTime: periodEndTime, SeatsOnly: true, Current: current,
+			}
+		}
+		reconcile := func(reading *TeamSeatReading) {
+			t.Helper()
+			connect.AssertEqual(t, ReconcileTeamSeatsInConn(nil, self.ctx, reading, time.Minute, self.now), false)
+		}
+		contract := func(removeSeatCount int64) string {
+			if held := GetTeamSeatContract(self.ctx, self.teamNetworkId, removeSeatCount); held != nil {
+				return held.SubscriptionId
+			}
+			return ""
+		}
+		keep := func(start time.Time, end time.Time) (kept bool) {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				kept = KeepTeamOnSeatsInTx(self.ctx, tx, self.teamNetworkId, aloneId, start, end, 100, self.now)
+			})
+			return
+		}
+		// the grants its seats kept the Team by: the data and the end of each
+		type grant struct {
+			data    bool
+			endTime time.Time
+		}
+		grants := func() (held []grant) {
+			server.Db(self.ctx, func(conn server.PgConn) {
+				rows, err := conn.Query(self.ctx, `
+					SELECT 0 < start_balance_byte_count, end_time FROM transfer_balance
+					WHERE network_id = $1 AND starts_with(purchase_token, $2) ORDER BY end_time
+				`, self.teamNetworkId, teamSeatsGrantTokenPrefix(aloneId))
+				server.WithPgResult(rows, err, func() {
+					for rows.Next() {
+						var one grant
+						server.Raise(rows.Scan(&one.data, &one.endTime))
+						held = append(held, one)
+					}
+				})
+			})
+			return
+		}
+
+		reconcile(self.reading(1))
+		end := self.periodEndTime
+		reconcile(alone(3, end, true))
+		// no payment of it kept the Team yet, so a reading alone does not
+		connect.AssertEqual(t, len(grants()), 0)
+		connect.AssertEqual(t, self.seats().FurtherCount, int64(4))
+		connect.AssertEqual(t, []string{contract(0), contract(1), contract(3), contract(4)},
+			[]string{self.subscriptionId, self.subscriptionId, aloneId, self.subscriptionId})
+		connect.AssertEqual(t, []bool{keep(self.now, end), keep(self.now, end)}, []bool{true, false})
+		connect.AssertEqual(t, grants(), []grant{{false, end.Add(ProGrantGrace)}})
+
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			ended, _ := EndTeamSubscriptionInTx(self.ctx, tx, self.teamNetworkId, self.subscriptionId, self.now)
+			connect.AssertEqual(t, ended, true)
+		})
+		connect.AssertEqual(t, contract(0), aloneId)
+
+		// the next period begins, its invoice still to come
+		next := end.AddDate(0, 1, 0)
+		self.now = end.Add(time.Hour)
+		reconcile(alone(3, next, true))
+		connect.AssertEqual(t, len(grants()), 1)
+		self.now = end.Add(13 * time.Hour)
+		reconcile(alone(3, next, false))
+		connect.AssertEqual(t, len(grants()), 1)
+		for range 2 {
+			reconcile(alone(3, next, true))
+		}
+		connect.AssertEqual(t, grants()[1:], []grant{{false, self.now.Add(ProGrantGrace)}})
+		connect.AssertEqual(t, keep(end, next), true)
+		connect.AssertEqual(t, grants()[2:], []grant{{true, next.Add(ProGrantGrace)}})
+
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			EndTeamSubscriptionInTx(self.ctx, tx, self.teamNetworkId, aloneId, self.now)
+		})
+		connect.AssertEqual(t, contract(0), "")
+		// a late reading does not bring it back
+		reconcile(alone(5, next, true))
+		connect.AssertEqual(t, self.seats().FurtherRenewCount, int64(0))
 	})
 }

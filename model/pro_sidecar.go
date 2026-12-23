@@ -307,6 +307,11 @@ type ProTeamConfig struct {
 	// The team_credit balance that transfer overage draws, last.
 	CreditLine ByteCount
 	Sidecar    ProSidecarLimits
+	// The product ids of the included seats' subscription in the App Store and Google Play, the same in
+	// both, by the month and by the year (§20.9, owner decision 922). Empty until the owner makes the
+	// products: no store then sells a Team.
+	StoreProductMonthId string
+	StoreProductYearId  string
 
 	// Read through the accessors, because zero here is a withheld overage and never $0.
 	overageTransferTibUsd     float64
@@ -381,6 +386,7 @@ type proTeamYaml struct {
 	CreditLine        any                `yaml:"credit_line"`
 	OverageUsd        proTeamOverageYaml `yaml:"overage_usd"`
 	Sidecar           map[string]any     `yaml:"sidecar"`
+	StoreProducts     any                `yaml:"store_products"`
 }
 
 // Everything this file reads from pro.yml, decoded apart from proConfigYaml, whose fields
@@ -514,6 +520,60 @@ func parseProTeamPriceUsd(name string, yamlValue any) float64 {
 	return usd
 }
 
+// One of team:'s store products. An absent one reads empty with no complaint, since no store sells a Team until its
+// products are made.
+func parseProTeamStoreProduct(name string, storeProducts any) string {
+	if storeProducts == nil {
+		return ""
+	}
+	products, ok := storeProducts.(map[string]any)
+	yamlValue := products[name]
+	if ok && yamlValue == nil {
+		return ""
+	}
+	productId, ok := yamlValue.(string)
+	if !ok || productId == "" {
+		glog.Errorf("[pro]pro.yml team.store_products.%s is unusable (%v). It reads as no product.\n", name, yamlValue)
+		return ""
+	}
+	return productId
+}
+
+// The products of a Team's included seats that the stores sell, none until they are made.
+func (self *ProTeamConfig) StoreProductIds() []string {
+	productIds := []string{}
+	for _, productId := range []string{self.StoreProductMonthId, self.StoreProductYearId} {
+		if productId != "" {
+			productIds = append(productIds, productId)
+		}
+	}
+	return productIds
+}
+
+// The months a store product of a Team's included seats buys and its price in USD, or false for any other product.
+func (self *ProTeamConfig) StoreProduct(productId string) (months int, priceUsd float64, ok bool) {
+	switch {
+	case productId == "":
+		return 0, 0, false
+	case productId == self.StoreProductMonthId:
+		return 1, self.PriceBaseUsd, true
+	case productId == self.StoreProductYearId:
+		return 12, self.PriceBaseYearUsd, true
+	}
+	return 0, 0, false
+}
+
+// Sets the store products of a Team's included seats, and a year's price, for a test, returning the restore. Same
+// caveats as Testing_SetEnforceConcurrentClients.
+func Testing_SetTeamStoreProducts(monthId string, yearId string, yearUsd float64) func() {
+	team := &Pro().Team
+	previousMonthId, previousYearId, previousYearUsd := team.StoreProductMonthId, team.StoreProductYearId, team.PriceBaseYearUsd
+	team.StoreProductMonthId, team.StoreProductYearId, team.PriceBaseYearUsd = monthId, yearId, yearUsd
+	return func() {
+		team.StoreProductMonthId, team.StoreProductYearId, team.PriceBaseYearUsd = previousMonthId, previousYearId, previousYearUsd
+	}
+}
+
 // Fills c's sidecar fields from pro.yml's content. Nothing here panics on what the file
 // holds: see this file's header.
 func parseProSidecarConfig(proYml []byte, c *ProConfig) {
@@ -551,6 +611,8 @@ func parseProSidecarConfig(proYml []byte, c *ProConfig) {
 		StorageOverageMax:         parseProTeamAmount("storage_overage_max", proSidecarKindBytes, y.Team.StorageOverageMax),
 		CreditLine:                parseProTeamAmount("credit_line", proSidecarKindBytes, y.Team.CreditLine),
 		Sidecar:                   parseTier("team.sidecar", y.Team.Sidecar),
+		StoreProductMonthId:       parseProTeamStoreProduct("month", y.Team.StoreProducts),
+		StoreProductYearId:        parseProTeamStoreProduct("year", y.Team.StoreProducts),
 		overageTransferTibUsd:     parseProTeamPriceUsd("overage_usd.transfer_tib", y.Team.OverageUsd.TransferTib),
 		overageStorageGibMonthUsd: parseProTeamPriceUsd("overage_usd.storage_gib_month", y.Team.OverageUsd.StorageGibMonth),
 	}

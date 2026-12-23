@@ -490,10 +490,13 @@ func unpaidTeamPeriodBalanceIdsInTx(ctx context.Context, tx server.PgTx, network
 			FROM subscription_renewal
 			WHERE
 				network_id = $1 AND
-				subscription_type = $2
+				subscription_type = $2 AND
+				-- a store's periods are paid apart (team_store_model.go)
+				NOT (market = ANY($3::varchar[]))
 		`,
 		networkId,
 		SubscriptionTypeTeam,
+		teamStoreMarkets(),
 	).Scan(&paidEndTime))
 	if paidEndTime == nil {
 		return nil
@@ -508,7 +511,9 @@ func unpaidTeamPeriodBalanceIdsInTx(ctx context.Context, tx server.PgTx, network
 				network_id = $1 AND
 				(grant_kind IS NOT DISTINCT FROM $2 OR grant_kind IS NOT DISTINCT FROM $3) AND
 				$4 <= start_time AND
-				$5 < end_time
+				$5 < end_time AND
+				-- a named payment bought it (setTeamGrantTokenInTx)
+				purchase_token IS NULL
 			ORDER BY balance_id
 		`,
 		networkId,
@@ -537,7 +542,11 @@ func EndTeamSubscriptionInTx(
 	}
 	now = now.UTC()
 	subscription := GetTeamSubscriptionInTx(ctx, tx, networkId, subscriptionId)
-	if subscription == nil || subscription.EndTime != nil {
+	if subscription == nil {
+		// one that sells further seats alone (team_seat_model.go): what it paid stands to its period's end
+		return endTeamSeatSubscriptionInTx(ctx, tx, networkId, subscriptionId, now), nil
+	}
+	if subscription.EndTime != nil {
 		return false, nil
 	}
 	// one key set for the transaction's one ownership probe

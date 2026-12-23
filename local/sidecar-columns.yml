@@ -786,11 +786,13 @@ tables:
   team_seat_subscription:
     group: MG6
     columns:
+      end_time: api-13
       item_id: api-13
       network_id: api-13
       period_end_time: api-13
       renew_seat_count: api-13
       seat_count: api-13
+      seats_only: api-13
       subscription_id: api-13
       update_time: api-13
   team_seat_order:
