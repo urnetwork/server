@@ -45,7 +45,7 @@ const testTeamGraceEndReasonPaymentFailed = "payment_failed"
 
 // The fields of a grace warning, sorted: the kind, the lead, the hosted count, the deletion day and the tier it fell
 // from, and no repo's name, which api cannot read.
-var testTeamGraceWarningFields = []string{"deletion_time", "from_tier", "hosted_byte_count", "kind", "lead_days"}
+var testTeamGraceWarningFields = []string{"deletion_time", "from_tier", "hosted_byte_count", "kind", "lead_days", "payment_failed"}
 
 // The settings and pro.yml numbers every Team grace test reads: fresh grace snapshots, the rules before entry 23,
 // Team's numbers, the escrow order on so a Team's period writes its grant and its line, and a network name search in
@@ -124,7 +124,7 @@ func testingTeamGraceWarningAddresses(t testing.TB, ctx context.Context, network
 }
 
 // Holds that the lead's warning to each address is in the outbox under its key, for the network, saying a Team's
-// lapse, the lead, the hosted count and the deletion day, and nothing else.
+// lapse, its failed payment, the lead, the hosted count and the deletion day, and nothing else.
 func requireTeamGraceWarnings(
 	t testing.TB,
 	ctx context.Context,
@@ -157,6 +157,7 @@ func requireTeamGraceWarnings(
 		connect.AssertEqual(t, warning.LeadDays, leadDays)
 		connect.AssertEqual(t, warning.HostedByteCount, testTeamGraceHostedByteCount)
 		connect.AssertEqual(t, warning.FromTier, string(NetworkTierTeam))
+		connect.AssertEqual(t, warning.PaymentFailed, true)
 		if !warning.DeletionTime.Equal(endTime) {
 			t.Fatalf("the %d-day warning to %s names the deletion at %s, want %s", leadDays, address, warning.DeletionTime, endTime)
 		}
