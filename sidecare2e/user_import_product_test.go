@@ -462,6 +462,7 @@ func TestE2eUserImp5StartsAgain(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-5")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Product, settings.Timeout = "dana-imp5-again", true, 14*time.Minute
+	settings.Computer = func(device *sidecar.SidecarSettings) { device.Program.ImportKeeper.CheckInterval = 10 * time.Second }
 	settings.Packs = []string{computetest.FakePackSkills, computetest.FakePackDocs, computetest.FakePackStack}
 	// a release's own limits on Community, but fewer starts a day than its ten
 	const running, starts = 2, 2
@@ -572,6 +573,60 @@ func TestE2eUserImp5StartsAgain(t *testing.T) {
 		world.expectRoomEnds(closing, anew)
 		requireUserImportSkills(t, anew, docsPlaced)
 		world.talks(ctx, t, closing, anew)
+
+		// 7. what a change left when her computer went away in the middle of it, that computer's next look ends, asking her
+		// for nothing. An update was signed, and the enclave it replaced had not been cleared yet
+		const settles = 2 * time.Minute
+		phaseOf := func(enclave string) string { return string(world.roomRecord(t, enclave)["phase"]) }
+		old := world.roomRecord(t, page.Reference.Enclave)
+		if phase := string(old["phase"]); phase != `"erased"` {
+			t.Fatalf("the replaced enclave's record reads %s", phase)
+		}
+		old["phase"] = json.RawMessage(`"ready"`)
+		world.keepRoomRecord(t, page.Reference.Enclave, old)
+		awaitUserImport(ctx, t, "the replaced enclave to be cleared", settles, func() bool { return phaseOf(page.Reference.Enclave) == `"erased"` })
+		// every import was signed and no receipt written
+		receipts := world.importStore(t, "program-import")
+		entries, err := receipts.List("")
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("her computer holds the receipts %v, %v", entries, err)
+		}
+		for _, entry := range entries {
+			if err := receipts.Remove(entry.Name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		names := []string{skills.Name, docs.Name, stack.Name}
+		awaitUserImport(ctx, t, "the imports' receipts to be written", settles, func() bool {
+			return !slices.ContainsFunc(names, func(name string) bool { return world.installed(t, name).Phase == "unavailable" })
+		})
+		if after := world.installed(t, docs.Name); after.Phase != "ready" || after.Reference.Snapshot != again.Reference.Snapshot {
+			t.Fatalf("with its receipt back the import's page reads %s, %+v", after.Phase, after.Reference)
+		}
+		// a removal she approved had ended the enclave, and neither its snapshot nor its record
+		kept := world.roomRecord(t, installed.Reference.Enclave)
+		away := func() { world.importStore(t, "program-import-rooms").Remove(installed.Reference.Enclave) }
+		world.retiring.Store(&away)
+		programs := world.desk.app.Programs()
+		raw, err := programs.ReviewPackRemoval(skills.Name)
+		review := decodeUserImport[sidecar.ProgramImportRemoval](t, "the page's removal", raw, err)
+		if err := programs.Remove(fmt.Sprintf(`{"input":%q,"reviewed":%q}`, skills.Name, review.Digest)); err == nil {
+			t.Fatal("a removal that lost its import's record on the way ended")
+		}
+		world.retiring.Store(nil)
+		world.requireRemovalCard(t, closing, skills.Name)
+		if archives, err := world.productArchives(ctx, installed.Reference.Enclave); err != nil || len(archives) != 2 || world.installed(t, skills.Name).Phase != "unavailable" {
+			t.Fatalf("the removal cut off left %d archives, %v, and the page %s", len(archives), err, world.installed(t, skills.Name).Phase)
+		}
+		world.keepRoomRecord(t, installed.Reference.Enclave, kept)
+		awaitUserImport(ctx, t, "the approved removal to be finished", settles, func() bool {
+			row := userImportListed(t, world.desk.app, skills.Name)
+			return row != nil && row.Removed
+		})
+		if archives, err := world.productArchives(ctx, installed.Reference.Enclave); err != nil || len(archives) != 0 || phaseOf(installed.Reference.Enclave) != `"erased"` {
+			t.Fatalf("the finished removal left %d archives, %v, and its enclave's record %s", len(archives), err, phaseOf(installed.Reference.Enclave))
+		}
+		world.takeCards(t)
 
 		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, onStack, anew)
 		world.finishClose(ctx, t, closing, first, onDocs, onStack, second, refused, anew)
