@@ -1035,15 +1035,15 @@ func TestE2eUserFile4(t *testing.T) {
 		// 2. Another session, a week later, at her terminal.
 		review := desk.newAgent(ctx, "budget-review", sidecar.AgentToolWorkPlan, "find", sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite)
 		console := openUserPar12Console(ctx, t, review.Name(), desk.cli.withKeys().command(ctx, desk.cli.executable, "harness", "--agent="+review.Name()))
-		console.awaitPrompt(ctx, t, "")
-		console.press(t, "/open my Q3 budget notes"+userPar12Enter)
-		card := console.awaitPainted(ctx, t, "the card of her budget notes", open6Holds(called))
+		card := console.card(ctx, t, "my Q3 budget notes", called)
 		closing.Screens().Showed("laptop", "the card /open shows", card)
 		closing.Screens().Says("laptop", "the card /open shows", called)
 		if at := strings.Index(card, path.Base(userFile4Path)); at < 0 || strings.Contains(card[:at], path.Base(userFile4Archive)) {
 			t.Errorf("/open my Q3 budget notes shows another file first:\n%q", card)
 		}
 		console.press(t, userPar12Escape)
+		// the window's frame from before the card lies under it, its prompt too, until the window paints again
+		console.awaitPainted(ctx, t, "the window again", func(frame string) bool { return !strings.Contains(frame, open6Ask) })
 		console.awaitPrompt(ctx, t, "")
 		console.leave(ctx, t)
 
@@ -1417,11 +1417,22 @@ func checkUserFile5Deleted(ctx context.Context, t testing.TB, reach *userFileRea
 		t.Fatalf("delete %s: %v", url, err)
 	}
 	calendar.advanceTo(deleted.AddDate(0, 0, 3))
-	card := userFile5Card(t, reach, "laptop", app, mention)
-	if want := "Deleted on " + userFileDay(deleted); card.Why != want || card.ReadOnly == "" || card.Preview != userFile5Text || card.Version == 0 {
-		t.Errorf("a tap on the deleted file shows %+v, want %q", card, want)
+	var card *sidecar.FileCard
+	for _, shown := range []struct {
+		device, want string
+		app          *sdk.Sidecar
+	}{
+		// the case's calendar is the laptop's, so on the phone the file went a moment ago
+		{device: "phone", app: reach.phone.app, want: "Deleted today"},
+		{device: "laptop", app: app, want: "Deleted on " + userFileDay(deleted)},
+	} {
+		card = userFile5Card(t, reach, shown.device, shown.app, mention)
+		// a preview is the file's lines, without the end of the last
+		if card.Why != shown.want || card.ReadOnly == "" || card.Preview != strings.TrimSpace(userFile5Text) || card.Version == 0 {
+			t.Errorf("a tap on the deleted file shows %+v on the %s, want %q", card, shown.device, shown.want)
+		}
+		reach.closing.Screens().Says(shown.device, "a mention's card", shown.want)
 	}
-	reach.closing.Screens().Says("laptop", "a mention's card", "Deleted on "+userFileDay(deleted))
 	last := strings.Builder{}
 	if _, err := notes.repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFile5Deleted, Version: card.Version}, &last); err != nil || last.String() != userFile5Text {
 		t.Errorf("the last version of the deleted file reads %q: %v", last.String(), err)

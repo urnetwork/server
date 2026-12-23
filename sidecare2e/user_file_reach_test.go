@@ -56,6 +56,10 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	for check, reason := range args.leftOut {
 		closing.leaveOut(reason, check)
 	}
+	if err := closing.Surprises().Expect("a device ends a session it turns out not to need, one that was still opening logs so", sidecartest.CaseSurpriseError,
+		`\] \[tls\]`+caseRedisId+` client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2); err != nil {
+		t.Fatal(err)
+	}
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.ConfigureWorld, settings.DeskMethods = args.name, closing.join, userFileReachMethods
 	if args.configure != nil {
