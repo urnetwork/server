@@ -205,7 +205,8 @@ func TestE2eUserImp14(t *testing.T) {
 	closing := newCaseClose(t, "IMP-14", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectImportWindows(closing)
+		// it launches three rooms and more, each of which reads and fetches through windows of its own
+		world.public.expectImportWindowsOf(closing, 2*userImportWindowCount)
 		const stack, skills = computetest.FakePackStack, computetest.FakePackSkills
 		const asked, asked2 = "What is left before the release, nasturtium?", "Greet the team, periwinkle."
 		repository := world.publishRepository(ctx, t)
@@ -362,7 +363,8 @@ func TestE2eUserImp12(t *testing.T) {
 	closing := newCaseClose(t, "IMP-12", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectImportWindows(closing)
+		// it launches three rooms and more, each of which reads and fetches through windows of its own
+		world.public.expectImportWindowsOf(closing, 2*userImportWindowCount)
 		const stack, docs = computetest.FakePackStack, computetest.FakePackDocs
 		const keepsHost, asked = "host:" + computetest.FakePackAddedHost, "What does this diff change, foxglove?"
 		const relicensed = "The licence changed: MIT to other: Fixture Source-Available License 1.0."
@@ -863,7 +865,8 @@ func TestE2eUserImp11(t *testing.T) {
 	closing := newCaseClose(t, "IMP-11", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectImportWindows(closing)
+		// it launches three rooms and more, each of which reads and fetches through windows of its own
+		world.public.expectImportWindowsOf(closing, 2*userImportWindowCount)
 		const reader, quiet, bound, source = computetest.FakePackReader, "quietpack", "boundpack", "readerpack/readerpack"
 		const site, page, letter, note = "docs.example.com", "The guide to the lake path, speedwell.", "The keys are under the third pot, tamarisk.", "Rate limits: 100 a minute, saffron.\n"
 		const reaches = "Runs in its own enclave, with your network's internet, like your other enclaves. In this version it can read your repos and history through sidecar. " +

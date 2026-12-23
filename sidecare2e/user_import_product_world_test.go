@@ -381,7 +381,9 @@ type userImportProductRoom struct {
 	// Whether a socket of ur's stood in the container's root as a setup command began, and what named a token in its
 	// environment.
 	exposed []string
-	start   *sidecar.ProgramImportDriverStart
+	// The last setup's container, which keeps what its commands wrote.
+	setup *userImportRoomSystem
+	start *sidecar.ProgramImportDriverStart
 	// What the daemon's egress plan set of the machine, nil before it did.
 	edge *par15RoomEdge
 	// Whether one of the person's devices has the session open.
@@ -519,11 +521,26 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 	}
 	hosted, err := core.HostProgramImportRoom(ctx, sidecar.ProgramImportRoomArgs{
 		Settings: sidecar.DefaultProgramImportRoomSettings(), EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
-		Refused:   func(op string, err error) { self.world.t.Logf("%s refused %s: %v", self.room.id, op, err) },
+		Refused: func(op string, err error) {
+			self.product.stateLock.Lock()
+			setup := self.product.setup
+			self.product.stateLock.Unlock()
+			said := ""
+			if setup != nil {
+				said = setup.rootSaid.String()
+			}
+			dials := self.world.public.siteDials()
+			self.world.t.Logf("%s refused %s: %v\nits setup wrote: %s\nthe last sites its network's exits dialed: %+v", self.room.id, op, err, said, dials[max(0, len(dials)-3):])
+		},
 		LayerPath: self.root, ScratchPath: filepath.Join(self.product.base, "scratch"), ResolverAddress: sidecar.DefaultEnclaveContainerSettings().SetupResolverAddress,
 		StartSetup: func(ctx context.Context) (sidecar.ProgramImportRoomContainer, error) {
 			system := &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: self.root, room: self}
 			system.setup = true
+			func() {
+				self.product.stateLock.Lock()
+				defer self.product.stateLock.Unlock()
+				self.product.setup = system
+			}()
 			settings := sidecar.DefaultEnclaveContainerSettings()
 			self.fitContainer(settings)
 			container, err := sidecar.NewEnclaveContainer(&sidecar.EnclaveContainerArgs{
