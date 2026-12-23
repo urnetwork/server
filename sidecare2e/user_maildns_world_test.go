@@ -112,7 +112,7 @@ func runMaildnsSet(t *testing.T, caseId string, settings *maildnsSetSettings, se
 	closing.leaveOut("the platform writes its own records, which no device signs", sidecartest.CaseCheckRecord)
 	closing.leaveOut("the case holds the app and ur to the states api answers, at each step", sidecartest.CaseCheckScreen)
 	if !settings.Certs {
-		closing.leaveOut("no mail is on and nobody writes anything of their own: every record of the case is public", sidecartest.CaseCheckPrivacy)
+		closing.settings.Privacy.NoCanaryReason = "no mail is on and nobody writes anything of their own: every record of the case is public"
 	}
 	if expect != nil {
 		if err := expect(closing); err != nil {
