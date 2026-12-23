@@ -587,7 +587,11 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			refusedReason = proxyDialReasonPlanCheck
 			if errors.Is(err, errCallerNotAuthorized) {
 				refusedReason = proxyDialReasonNotInPlan
-				glog.Infof("[socks]refused %s: socks is not included in the plan\n", proxyId)
+				// a refused client signs in again and again, so as on the
+				// https proxy only the admission outcome counts each refusal
+				if glog.V(1) {
+					glog.Infof("[socks]refused %s: socks is not included in the plan\n", proxyId)
+				}
 			}
 			return false
 		}
@@ -675,7 +679,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			return nil, newProxyDialError(proxyTunDialReason(err), err)
+			return nil, newProxyDialError(proxyTunDialReason(err, connectStages.connecting()), err)
 		}
 		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("socks", conn)
@@ -689,9 +693,12 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 	socksProxy := proxy.NewSocksProxy(socksSettings)
 	socksProxy.ConnectDialWithRequest = connectDial
 	socksProxy.ValidUser = validUser
-	// each CONNECT's and each UDP flow's one outcome (admission_outcome.go)
+	// each CONNECT's and each UDP flow's one outcome (admission_outcome.go),
+	// and its payer's part of the failed dials (dial_payer_metrics.go)
 	socksProxy.ReportDialOutcome = func(r proxy.SocksRequest, network string, outcome proxy.DialOutcome) {
-		recordProxyDialOutcome("socks", outcome)
+		admissionOutcome := recordProxyDialOutcome("socks", outcome)
+		proxyId := model.RequireEncodedProxyId(r.AuthContext.Payload["username"])
+		self.proxyDeviceManager.recordDialPayer("socks", proxyId, admissionOutcome)
 	}
 	return socksProxy
 }
@@ -912,7 +919,7 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			return nil, newProxyDialError(proxyTunDialReason(err), connectDialRefusal(err))
+			return nil, newProxyDialError(proxyTunDialReason(err, connectStages.connecting()), connectDialRefusal(err))
 		}
 		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("http", conn)
@@ -932,9 +939,13 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 	httpProxy.GetTlsConfigForClient = self.transportTls.GetTlsConfigForClient
 	httpProxy.ConnectDialContextWithRequest = connectDial
 	// each CONNECT's and each forwarded request's one outcome
-	// (admission_outcome.go)
+	// (admission_outcome.go), and its payer's part of the failed dials
+	// (dial_payer_metrics.go)
 	httpProxy.ReportDialOutcome = func(r *http.Request, outcome proxy.DialOutcome) {
-		recordProxyDialOutcome("http", outcome)
+		admissionOutcome := recordProxyDialOutcome("http", outcome)
+		if proxyId, err := authProxyId(r); err == nil {
+			self.proxyDeviceManager.recordDialPayer("http", proxyId, admissionOutcome)
+		}
 	}
 	return httpProxy
 }

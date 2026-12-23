@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -165,10 +166,56 @@ func TestHttpConnectClientGoneIsNotADialFailure(t *testing.T) {
 	}
 }
 
+// Runs one SOCKS CONNECT through a warm device whose dial is dialTun and whose
+// window holds an exit, on the real clock unless the caller is in a bubble. It
+// must not be answered success.
+func failSocksAdmissionTestConnect(t *testing.T, settings *ProxySettings, dialTun func(ctx context.Context) (net.Conn, error)) {
+	t.Helper()
+	manager := newHttpConnectTestManager(t)
+	proxyId := server.NewId()
+	seedHttpConnectTestLock(manager, proxyId, true)
+	window := newLazyOpenTestWindow()
+	window.addExit()
+	devices := newLazyOpenTestDevices(t, manager, window)
+	manager.proxyDeviceBuilder = func(proxyId server.Id) (*ProxyDevice, error) {
+		device, err := devices.build(proxyId)
+		if err != nil {
+			return nil, err
+		}
+		device.dialForTest = func(ctx context.Context, network string, addr string) (net.Conn, error) {
+			return dialTun(ctx)
+		}
+		return device, nil
+	}
+	core := (&socks5Server{ctx: manager.ctx, settings: settings, proxyDeviceManager: manager}).newSocksProxy()
+	client, stop := serveSocksAdmissionTest(manager.ctx, core)
+	if rep := socksAdmissionTestConnect(t, client, proxyId); rep == 0 {
+		t.Error("a failed dial was answered success")
+	}
+	client.Close()
+	stop()
+}
+
+// A real tunnel whose packets nobody answers, with its own dial limit.
+func unansweredAdmissionTestTun(t *testing.T, dialTimeout time.Duration) *connect.Tun {
+	t.Helper()
+	settings := proxyDeviceTunSettings(DefaultProxyDeviceSettings())
+	settings.DialTimeout = dialTimeout
+	tun, err := connect.CreateTunWithResolver(context.Background(), settings, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tun.Close() })
+	return tun
+}
+
 // One request's outcome and reason, by how it was refused, failed or dialed:
 // a SOCKS sign-in refused for its proxy or its caller, a dial through a
 // device whose window is known to hold no exit on each protocol, a CONNECT
-// whose credential names no proxy, and an admitted CONNECT.
+// whose credential names no proxy, and an admitted CONNECT. A SOCKS dial that
+// gets no answer is a timeout whether the proxy's budget or the tunnel's own
+// limit ends it: the tunnel's end used to count as dial_failed. Its reason says
+// whether the name lookup or the connect was waiting.
 func TestProxyAdmissionOutcomesCarryTheirReason(t *testing.T) {
 	configureHttpBudgetTest(t)
 	cases := []struct {
@@ -223,6 +270,35 @@ func TestProxyAdmissionOutcomesCarryTheirReason(t *testing.T) {
 				}
 				client.Close()
 				stop()
+			})
+		}},
+		{"socks dial, no answer to the lookup within the tunnel's limit", "socks", "timeout", proxyDialReasonLookup, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				failSocksAdmissionTestConnect(t, DefaultProxySettings(), func(ctx context.Context) (net.Conn, error) {
+					time.Sleep(20 * time.Second)
+					return nil, os.ErrDeadlineExceeded
+				})
+			})
+		}},
+		{"socks dial, no answer to the connect within the tunnel's limit", "socks", "timeout", proxyDialReasonConnect, func(t *testing.T) {
+			tun := unansweredAdmissionTestTun(t, 100*time.Millisecond)
+			failSocksAdmissionTestConnect(t, DefaultProxySettings(), func(ctx context.Context) (net.Conn, error) {
+				return tun.DialContext(ctx, "tcp", "192.0.2.1:443")
+			})
+		}},
+		{"socks dial, no answer to the connect within the proxy's budget", "socks", "timeout", proxyDialReasonConnect, func(t *testing.T) {
+			tun := unansweredAdmissionTestTun(t, 30*time.Second)
+			settings := DefaultProxySettings()
+			settings.ProxyConnectBudget = 100 * time.Millisecond
+			failSocksAdmissionTestConnect(t, settings, func(ctx context.Context) (net.Conn, error) {
+				return tun.DialContext(ctx, "tcp", "192.0.2.1:443")
+			})
+		}},
+		{"socks dial, failed at once", "socks", "dial_failed", proxyDialReasonLookup, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				failSocksAdmissionTestConnect(t, DefaultProxySettings(), func(ctx context.Context) (net.Conn, error) {
+					return nil, errors.New("synthetic dial failure")
+				})
 			})
 		}},
 		{"http CONNECT, unroutable device", "http", "refused", proxyDialReasonDeviceUnroutable, func(t *testing.T) {
@@ -291,7 +367,7 @@ func TestProxyDialReasonsAreBounded(t *testing.T) {
 		proxyDialReasonNotInPlan, proxyDialReasonPlanCheck, proxyDialReasonDeviceOpen,
 		proxyDialReasonUnusedReopen, proxyDialReasonPinnedExitOffline,
 		proxyDialReasonDeviceUnroutable, proxyDialReasonNoRoute, proxyDialReasonExitUnconfirmed,
-		proxyDialReasonDialReset, proxyDialReasonNoSuchHost, proxyDialReasonDialError,
+		proxyDialReasonDialReset, proxyDialReasonNoSuchHost, proxyDialReasonLookup, proxyDialReasonConnect,
 		proxyDialReasonOther,
 	} {
 		bounded[reason] = true
@@ -302,7 +378,7 @@ func TestProxyDialReasonsAreBounded(t *testing.T) {
 		&proxyDeviceUnusedReopenRefusal{unusedCount: 2, retryAfter: 30 * time.Second},
 		errProxyPinnedExitOffline,
 	} {
-		for _, reason := range []string{proxyCallerCheckReason(err), proxyDeviceOpenReason(err), proxyTunDialReason(err), proxyDialReason(err)} {
+		for _, reason := range []string{proxyCallerCheckReason(err), proxyDeviceOpenReason(err), proxyTunDialReason(err, false), proxyTunDialReason(err, true), proxyDialReason(err)} {
 			if !bounded[reason] {
 				t.Errorf("%v: reason %q is not a bounded value", err, reason)
 			}
@@ -310,6 +386,10 @@ func TestProxyDialReasonsAreBounded(t *testing.T) {
 	}
 	if got := proxyDialReason(fmt.Errorf("wrapped: %w", newProxyDialError(proxyDialReasonNoRoute, context.Canceled))); got != proxyDialReasonNoRoute {
 		t.Errorf("a wrapped dial error's reason = %q, want %q", got, proxyDialReasonNoRoute)
+	}
+	// a check that ran out of its time is no unanswered dial
+	if got := proxyAdmissionOutcome(proxylib.DialEndFailed, proxyDialReasonCallerCheck, os.ErrDeadlineExceeded); got != "dial_failed" {
+		t.Errorf("a caller check's timeout is the outcome %q, want dial_failed", got)
 	}
 	if !errors.Is(newProxyDialError(proxyDialReasonNoRoute, context.Canceled), context.Canceled) {
 		t.Error("a dial error hides its cause")
