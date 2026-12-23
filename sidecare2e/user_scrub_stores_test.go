@@ -198,7 +198,7 @@ func checkScrubDestinations(t testing.TB, when string, destinations, want []scru
 // among the places the token went and never offered.
 func TestE2eUserScrub8(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-8", "default", 4)
-	withScrubDesk(t, "dana-stores", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubDesk(t, "SCRUB-8", "dana-stores", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		gitPath, err := exec.LookPath("git")
 		if err != nil {
 			t.Fatal(err)
@@ -254,7 +254,9 @@ func TestE2eUserScrub8(t *testing.T) {
 			t.Fatalf("redact the token from its card: %v", err)
 		}
 		shown = card.check(t, "after Dana's redaction", claude.rows(sidecar.RedactionStoreOffered, ""), codex.rows(sidecar.RedactionStoreOffered, ""))
-		checkScrubRow(t, "the run's card after the redaction", shown.Entries, sidecar.RedactionStateRedact, caveats)
+		if shown.Questions != 0 || shown.Entries.Len() != 0 {
+			t.Errorf("the run's card still asks %d questions about %d values", shown.Questions, shown.Entries.Len())
+		}
 		if unsearched := shown.StoresUnsearched.Len(); unsearched != 0 {
 			t.Errorf("%d harnesses' files are not searched", unsearched)
 		}
@@ -291,15 +293,18 @@ func TestE2eUserScrub8(t *testing.T) {
 			store(sidecar.RedactionStoreTranscript, ".claude/projects/app/claude-goes-on.jsonl", scrubClaudeRemote+"%s",
 				"claude-goes-on", fmt.Sprintf(scrubClaudeTurns, "claude-goes-on", repo, false, scrubPrintedToken)))
 		later.hook(t, "Stop", map[string]any{})
-		shown = card.view.GetSnapshot()
-		if err := card.view.SearchStores(shown.Version, 0); err != nil {
+		// in Settings, Privacy, where the token's row looks through the files again
+		settings := &scrubStoresScreen{view: desk.desktop.OpenPrivacyViewController()}
+		defer settings.view.Close()
+		shown = startScrubPrivacy(ctx, t, settings.view)
+		if err := settings.view.SearchStores(shown.Version, 0); err != nil {
 			t.Fatalf("look through the harnesses' files again: %v", err)
 		}
 		redacted := claude.rows(sidecar.RedactionStoreRedacted, "")
-		card.check(t, "with a session open", redacted, codex.rows(sidecar.RedactionStoreOffered, ""), later.rows(sidecar.RedactionStoreOffered, ""))
+		settings.check(t, "with a session open", redacted, codex.rows(sidecar.RedactionStoreOffered, ""), later.rows(sidecar.RedactionStoreOffered, ""))
 		later.checkStores(t, "before Dana's yes for the open session", "")
-		card.redact(t, later.stores[0].path, false)
-		card.check(t, "after Dana's yes for the open session", redacted, codex.rows(sidecar.RedactionStoreOffered, ""),
+		settings.redact(t, later.stores[0].path, false)
+		settings.check(t, "after Dana's yes for the open session", redacted, codex.rows(sidecar.RedactionStoreOffered, ""),
 			later.rows(sidecar.RedactionStoreWaiting, sidecar.RedactionStoreReasonOpen))
 		later.checkStores(t, "while its session is open", "")
 		listed := desk.redactions(ctx, t)
@@ -348,10 +353,11 @@ func TestE2eUserScrub8(t *testing.T) {
 				t.Errorf("ur redactions does not say %s:\n%s", words, listed)
 			}
 		}
-		if err := card.view.SearchStores(card.view.GetSnapshot().Version, 0); err != nil {
+		if err := settings.view.SearchStores(settings.view.GetSnapshot().Version, 0); err != nil {
 			t.Fatalf("look through the harnesses' files at the end: %v", err)
 		}
-		shown = card.check(t, "at the end", redacted, codex.rows(sidecar.RedactionStoreOffered, ""), later.rows(sidecar.RedactionStoreRedacted, ""))
+		shown = settings.check(t, "at the end", redacted, codex.rows(sidecar.RedactionStoreOffered, ""), later.rows(sidecar.RedactionStoreRedacted, ""))
+		checkScrubRow(t, "Settings, Privacy, Redacted", shown.Entries, sidecar.RedactionStateRedact, list.Entries[0].Caveats())
 		if shown.StoresUnsearched.Len() != 1 || !shown.StoresUnsearched.Contains("Copilot CLI") {
 			t.Errorf("%d harnesses are named as not searched, not Copilot CLI alone", shown.StoresUnsearched.Len())
 		}

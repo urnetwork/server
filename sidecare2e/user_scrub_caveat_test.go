@@ -120,7 +120,7 @@ func checkScrubRow(t testing.TB, name string, rows *sdk.SidecarPrivacyRowList, s
 	expected := []sdk.SidecarPrivacyCaveat{}
 	for _, caveat := range want {
 		sent := caveat.Sent
-		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Rotate: true})
+		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Possible: caveat.Possible, Rotate: true})
 	}
 	if row.Kind != scrubTokenRule || row.State != string(state) || !slices.Equal(shown, expected) {
 		t.Errorf("%s shows a %s, %s, that went to %+v, not to %+v", name, row.Kind, row.State, shown, expected)
@@ -173,7 +173,7 @@ func (self *scrubGit) pushFromClaude(ctx context.Context, t testing.TB, desk *sc
 // settings all name the four places it left to and never her laptop's model; a string that model alone read never left.
 func TestE2eUserScrub7(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-7", "default", 3)
-	withScrubSellerDesk(t, "dana-caveat", true, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubSellerDesk(t, "SCRUB-7", "dana-caveat", true, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		started := time.Now()
 		git := desk.addGit(ctx, t, false)
 		privacy := watchSafePrivacy(t, desk.world, git.token, scrubLocalPhrase, scrubSoldPhrase)
