@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -455,13 +454,22 @@ func (self *userEnc4Phone) allowsSearch(ctx context.Context, t testing.TB, guest
 // they wait.
 func tellUserEnc4Rounds(t testing.TB) {
 	t.Helper()
-	stacks := make([]byte, 64<<20)
-	stacks = stacks[:runtime.Stack(stacks, true)]
-	for _, stack := range strings.Split(string(stacks), "\n\n") {
-		if strings.Contains(stack, "SearchSync).runRef") || strings.Contains(stack, "subscribeOnceKeyed") ||
-			strings.Contains(stack, "RunSearchBackgroundSync") {
-			t.Logf("an index's window, round or lease stands at:\n%s", stack)
-		}
+	tellUserEncStacks(t, "SearchSync).runRef", "subscribeOnceKeyed", "RunSearchBackgroundSync")
+}
+
+// Prints what a round of the mailbox's index answers now, as `ur search sync` on the indexer would: none synced and none
+// failed means the indexer follows no index of it.
+func tellUserEnc4Round(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
+	t.Helper()
+	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	for _, method := range sidecar.DaemonSearchSyncMethods() {
+		reply, err := method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params})
+		answer, _ := json.Marshal(reply)
+		t.Logf("a round of the mailbox's index answers %s, %v", answer, err)
 	}
 }
 
@@ -476,9 +484,9 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 	}
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
-	rounds, last, told := 0, "", sync.Once{}
+	rounds, windows, first, last, told := 0, 0, "", "", sync.Once{}
 	defer func() {
-		t.Logf("the indexer's index: %s", last)
+		t.Logf("the indexer's index after %d windows: at first %s; at last %s", windows, first, last)
 		if !t.Failed() {
 			return
 		}
@@ -487,6 +495,7 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 		tellUserEnc4Rounds(t)
 		looked, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
+		tellUserEnc4Round(looked, t, guest, mailbox)
 		refs, refsErr := guest.EvsClient().Repo(mailbox).ListRefs(looked, &sidecar.EvsListRefsArgs{})
 		t.Logf("the indexer lists the mailbox's refs as %+v, %v", refs, refsErr)
 		if acl, err := guest.ConfigFollower().Client().State().Acl(); err != nil {
@@ -505,6 +514,9 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 		slow.Stop()
 		held, err := cache.HeldRepoIds()
 		last = fmt.Sprintf("it holds %d repos, %v, after a sync that ended with %v in %s", len(held), err, synced, time.Since(began))
+		if windows += 1; windows == 1 {
+			first = last
+		}
 		if synced != nil || err != nil || !slices.Contains(held, mailbox) {
 			return false, nil
 		}
