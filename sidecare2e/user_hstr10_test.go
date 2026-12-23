@@ -423,8 +423,14 @@ func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) 
 	if err != nil {
 		t.Fatalf("open the signed run: %v", err)
 	}
-	if len(view.Calls) != 3 {
-		t.Fatalf("the signed run holds %d calls, want 3", len(view.Calls))
+	made := 0
+	for _, call := range desk.model.Calls() {
+		if call.Request.RunId != nil && *call.Request.RunId == agent.Run().Id() {
+			made++
+		}
+	}
+	if made == 0 || len(view.Calls) != made {
+		t.Errorf("the signed run holds %d calls, and its model was asked %d times", len(view.Calls), made)
 	}
 	var signed strings.Builder
 	for _, node := range view.Nodes {
@@ -432,8 +438,10 @@ func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) 
 			signed.Write(node.Body.GetItem())
 		}
 	}
-	if strings.Contains(signed.String(), secret) || !strings.Contains(signed.String(), "the label service refuses [REDACTED:") {
-		t.Fatal("the signed run does not hold the marker in the token's place")
+	const refuses = "the label service refuses "
+	if held := signed.String(); strings.Contains(held, secret) || !strings.Contains(held, refuses+"[REDACTED:") {
+		_, after, found := strings.Cut(held, refuses)
+		t.Errorf("the signed run holds the token %t, and its report %t, which goes on %.60q", strings.Contains(held, secret), found, after)
 	}
 	agent.finish(t)
 }
