@@ -585,6 +585,26 @@ type DeriveLocationsRun struct {
 	LightBoundSuspectExtenders int                     `json:"light_bound_suspect_extenders"`
 	LightBoundFlagged          int                     `json:"light_bound_flagged"`
 	LightBoundFalsified        []DeriveLightBoundCount `json:"light_bound_falsified,omitempty"`
+
+	// The country check (taskworker/work derive_location_country_check.go;
+	// counted only): the providers with a listed country and a ping, those it
+	// could judge and those that agree; of the ones that disagree, those their
+	// pings place in another country (moved) and those they only rule the
+	// listed one out for (dropped), and of both the confirmed; the extenders
+	// tried and proven; whether the run was held; and the disagreements by
+	// listed and measured country. Absent from a record written before the
+	// check, which reads them as none.
+	CountryCheckTested           int                  `json:"country_check_tested"`
+	CountryCheckMeasured         int                  `json:"country_check_measured"`
+	CountryCheckAgreed           int                  `json:"country_check_agreed"`
+	CountryCheckMoved            int                  `json:"country_check_moved"`
+	CountryCheckDropped          int                  `json:"country_check_dropped"`
+	CountryCheckMovedConfirmed   int                  `json:"country_check_moved_confirmed"`
+	CountryCheckDroppedConfirmed int                  `json:"country_check_dropped_confirmed"`
+	CountryCheckExtenders        int                  `json:"country_check_extenders"`
+	CountryCheckProvenExtenders  int                  `json:"country_check_proven_extenders"`
+	CountryCheckHeld             bool                 `json:"country_check_held"`
+	CountryCheckDisagreements    []DeriveCountryCount `json:"country_check_disagreements,omitempty"`
 }
 
 // The providers one derivation flagged as listed in a country light speed
@@ -660,6 +680,111 @@ func GetDeriveLightBoundFlags(ctx context.Context) (runTime time.Time, flags []*
 			return
 		}
 		runTime, flags, ok = stored.RunTime, stored.Flags, true
+	})
+	return
+}
+
+// The providers whose pings disagree with the country they are listed in, by
+// that country and the one the pings place them in, both lower case:
+// DeriveCountryNoneLabel for the measured country when the pings only rule
+// the listed one out, DeriveLightBoundOtherLabel for both past the bound on
+// how many pairs a run names.
+type DeriveCountryCount struct {
+	Listed   string `json:"listed"`
+	Measured string `json:"measured"`
+	Count    int    `json:"count"`
+}
+
+// The measured country of a disagreement that places the provider nowhere.
+const DeriveCountryNoneLabel = "none"
+
+// A provider whose pings disagreed with the country it is listed in when the
+// last derivation ran, and for how long. Counted only: nothing reads it to
+// list, move or drop a provider. The countries are lower case.
+type DeriveCountryVerdict struct {
+	ClientId server.Id `json:"client_id"`
+	Listed   string    `json:"listed"`
+	// "" when the pings only rule the listed country out
+	Measured string `json:"measured,omitempty"`
+	// the first run in a row that found the same, and the runs since, it
+	// included
+	FirstTime time.Time `json:"first_time"`
+	Runs      int       `json:"runs"`
+	Confirmed bool      `json:"confirmed"`
+}
+
+// The last derivation's country verdicts, kept whole under one key, which
+// each run replaces. The next run reads them to tell a lasting disagreement
+// from a new one.
+const DeriveCountryVerdictsRedisKey = "derive_locations.country_verdicts"
+
+// The country verdicts of one run as they are stored.
+type deriveCountryVerdicts struct {
+	RunTime  time.Time               `json:"run_time"`
+	Verdicts []*DeriveCountryVerdict `json:"verdicts"`
+}
+
+// Replaces the stored country verdicts with a run's (none included), kept as
+// long as the run history (deriveLocationsRunsTtl).
+func SetDeriveCountryVerdicts(ctx context.Context, runTime time.Time, verdicts []*DeriveCountryVerdict) {
+	if verdicts == nil {
+		verdicts = []*DeriveCountryVerdict{}
+	}
+	verdictsJson, err := json.Marshal(&deriveCountryVerdicts{
+		RunTime:  runTime.UTC(),
+		Verdicts: verdicts,
+	})
+	if err != nil {
+		panic(err)
+	}
+	server.Redis(ctx, func(client server.RedisClient) {
+		server.Raise(client.Set(ctx, DeriveCountryVerdictsRedisKey, verdictsJson, deriveLocationsRunsTtl).Err())
+	})
+}
+
+// The country verdicts of the last run that stored any, and its time; ok is
+// false when none are stored or they cannot be read, which starts every
+// verdict over.
+func GetDeriveCountryVerdicts(ctx context.Context) (runTime time.Time, verdicts []*DeriveCountryVerdict, ok bool) {
+	server.Redis(ctx, func(client server.RedisClient) {
+		value, err := client.Get(ctx, DeriveCountryVerdictsRedisKey).Result()
+		if err != nil {
+			return
+		}
+		stored := &deriveCountryVerdicts{}
+		if json.Unmarshal([]byte(value), stored) != nil {
+			return
+		}
+		runTime, verdicts, ok = stored.RunTime, stored.Verdicts, true
+	})
+	return
+}
+
+// The networks of provider clients and of extenders, for the nodes that have
+// one. The country check takes no evidence from a node about its own network.
+func GetDeriveNodeNetworkIds(ctx context.Context, clientIds []server.Id, extenderIds []server.Id) (
+	clientIdNetworkIds map[server.Id]server.Id,
+	extenderIdNetworkIds map[server.Id]server.Id,
+) {
+	clientIdNetworkIds = map[server.Id]server.Id{}
+	extenderIdNetworkIds = map[server.Id]server.Id{}
+	server.Db(ctx, func(conn server.PgConn) {
+		read := func(sql string, ids []server.Id, idNetworkIds map[server.Id]server.Id) {
+			if len(ids) == 0 {
+				return
+			}
+			result, err := conn.Query(ctx, sql, ids)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var id server.Id
+					var networkId server.Id
+					server.Raise(result.Scan(&id, &networkId))
+					idNetworkIds[id] = networkId
+				}
+			})
+		}
+		read(`SELECT client_id, network_id FROM network_client WHERE client_id = ANY($1)`, clientIds, clientIdNetworkIds)
+		read(`SELECT extender_id, network_id FROM network_extender WHERE extender_id = ANY($1)`, extenderIds, extenderIdNetworkIds)
 	})
 	return
 }

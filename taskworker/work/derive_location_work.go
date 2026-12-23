@@ -126,6 +126,9 @@ type DeriveLocationsSettings struct {
 	LightBoundSuspectMinProviders int
 	LightBoundSuspectShare        float64
 	LightBoundMaxLabelPairs       int
+
+	// the country check, counted only (derive_location_country_check.go)
+	CountryCheck *DeriveCountryCheckSettings
 }
 
 // The defaults: sixteen cursors, the pingers' designed samples (D26), and the
@@ -160,6 +163,7 @@ func DefaultDeriveLocationsSettings() *DeriveLocationsSettings {
 		LightBoundSuspectShare:        0.2,
 		// a bounded label set on the gauge
 		LightBoundMaxLabelPairs: 20,
+		CountryCheck:            DefaultDeriveCountryCheckSettings(),
 	}
 }
 
@@ -430,6 +434,48 @@ func deriveLocations(
 	}
 	logLightBound()
 
+	// The country check: counts only, nothing moved or dropped
+	// (derive_location_country_check.go). A failure to run it costs one run's
+	// counts, never the derivation.
+	countryCheck := &deriveCountryCheck{}
+	countryVerdicts := []*model.DeriveCountryVerdict{}
+	countryCheckHeld := false
+	server.HandleError(func() {
+		networkIds := map[string]server.Id{}
+		clientIds, extenderIds := []server.Id{}, []server.Id{}
+		for _, key := range inputs.nodeKeys {
+			switch key.nodeKind {
+			case model.DerivedLocationNodeKindProvider:
+				clientIds = append(clientIds, key.id)
+			case model.DerivedLocationNodeKindExtender:
+				extenderIds = append(extenderIds, key.id)
+			}
+		}
+		clientIdNetworkIds, extenderIdNetworkIds := model.GetDeriveNodeNetworkIds(ctx, clientIds, extenderIds)
+		for clientId, networkId := range clientIdNetworkIds {
+			networkIds[deriveNodeId(model.DerivedLocationNodeKindProvider, clientId)] = networkId
+		}
+		for extenderId, networkId := range extenderIdNetworkIds {
+			networkIds[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)] = networkId
+		}
+		cells := deriveCountryCells(places.Cities(), jobSettings.CountryCheck.CellDegrees)
+		check := checkCountries(inputs.terms, inputs.nodeKeys, geneses, networkIds, cells, jobSettings.CountryCheck)
+		previousRunTime, previousVerdicts, _ := model.GetDeriveCountryVerdicts(ctx)
+		countryVerdicts, countryCheckHeld = continueCountryVerdicts(check, previousRunTime, previousVerdicts, now, jobSettings.CountryCheck)
+		countryCheck = check
+		model.SetDeriveCountryVerdicts(ctx, now, countryVerdicts)
+		glog.Infof(
+			"[derive]country check, counted only: %d providers tested, %d measured, %d agree, %d disagree, held %t; %d of %d extenders proven\n",
+			check.tested,
+			check.measured,
+			check.agreed,
+			len(countryVerdicts),
+			countryCheckHeld,
+			check.provenExtenders,
+			check.extenders,
+		)
+	})
+
 	sweeps := 0
 	for _, roundSweeps := range plan.result.Sweeps {
 		sweeps += roundSweeps
@@ -680,6 +726,24 @@ func deriveLocations(
 		LightBoundSuspectExtenders: len(lightBound.suspectExtenders),
 		LightBoundFlagged:          len(lightBound.flags),
 		LightBoundFalsified:        lightBound.counts,
+
+		CountryCheckTested:          countryCheck.tested,
+		CountryCheckMeasured:        countryCheck.measured,
+		CountryCheckAgreed:          countryCheck.agreed,
+		CountryCheckExtenders:       countryCheck.extenders,
+		CountryCheckProvenExtenders: countryCheck.provenExtenders,
+		CountryCheckHeld:            countryCheckHeld,
+		CountryCheckDisagreements:   countCountryVerdicts(countryVerdicts, jobSettings.CountryCheck.MaxLabelPairs),
+	}
+	for _, verdict := range countryVerdicts {
+		count, confirmedCount := &run.CountryCheckMoved, &run.CountryCheckMovedConfirmed
+		if verdict.Measured == "" {
+			count, confirmedCount = &run.CountryCheckDropped, &run.CountryCheckDroppedConfirmed
+		}
+		*count += 1
+		if verdict.Confirmed {
+			*confirmedCount += 1
+		}
 	}
 	server.HandleError(func() {
 		model.AddDeriveLocationsRun(ctx, run)
