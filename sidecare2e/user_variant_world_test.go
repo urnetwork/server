@@ -1054,11 +1054,18 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 	core := self.Phone.app.Core()
 	// api takes one base a minute, and the phone's genesis may have been this minute's
 	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
-		plan, err := core.PlanAclPolicy(ctx, policy)
-		if err != nil {
-			return nil, fmt.Errorf("preview: %w", err)
+		for {
+			plan, err := core.PlanAclPolicy(ctx, policy)
+			if err != nil {
+				return nil, fmt.Errorf("preview: %w", err)
+			}
+			pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
+				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
+				continue
+			}
+			return pin, err
 		}
-		return core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
 	})
 	if err != nil {
 		t.Fatalf("save Dana's policy: %v", err)
