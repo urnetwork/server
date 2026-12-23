@@ -276,12 +276,14 @@ func TestADemotedAdminsPreApprovedDeviceFilesNoAdmission(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newCreatorRoleTeam(t)
 		bearer, _ := newTeamEnrollAuthKey(t, self.creatorSession, &CreateAuthKeyArgs{Tags: []string{teamEnrollTagHex}, PreApproved: true, Ephemeral: true})
-		result, err := self.enroll(t, bearer, nil)
+		args := teamEnrollArgs(t, bearer)
+		result, err := EnrollNetworkClient(self.ctx, args, "192.0.2.9:1")
 		if err != nil {
 			t.Fatal(err)
 		}
 		record := testSidecarBindingRecord(t, self.networkId, server.NewId(), testSidecarKey(t), 1)
-		record.ClientId = result.ClientId
+		// the client binds the key it enrolled with, and no other
+		record.ClientId, record.ClientPublicKey = result.ClientId, args.ClientPublicKey
 		if outcome, _ := BindSidecarIdentity(self.ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
 			t.Fatalf("the binding: %v", outcome)
 		}

@@ -239,7 +239,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"NetworkEnrollmentFacts": {count: 1, class: adminUserIdOwner, why: "the account's onboarding"},
 	},
 	"model/pro_tier_model.go": {
-		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of a personal Community network's compute; a team's synthetic owner of record is never a payer"},
+		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of the compute of a personal network whose log is its own devices'; a team's synthetic owner of record is never a payer"},
 	},
 	"model/prober_identity_model.go": {
 		"createProberNetwork":   {count: 1, class: adminUserIdOwner, why: "an internal prober network"},

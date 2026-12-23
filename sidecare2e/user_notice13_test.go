@@ -619,7 +619,6 @@ func TestE2eUserNotice13(t *testing.T) {
 			statements: []string{
 				"sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
 				"sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop", "indexer_set by laptop",
-				"repo_create(vault) by phone",
 			},
 		})
 		closing.finish(ctx, t)

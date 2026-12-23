@@ -18,6 +18,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
 	"net/mail"
@@ -461,7 +462,10 @@ func TestE2eUserMail4(t *testing.T) {
 		checkUserMail4VerifiedEnvelope(t, resumedVerifier, sidecar.MailOutboxMessageId(initial.SendId, senderDomain), daneDomain, sidecar.SmtpModeBdat, 1)
 		firstWire := checkUserMail4Transaction(ctx, t, world, dane.Transactions(), 1, first.To, first.Subject, alias.Address, senderDomain,
 			sidecar.MailOutboxMessageId(initial.SendId, senderDomain), sidecar.SmtpModeBdat)
-		firstBody, err := io.ReadAll(firstWire.Body)
+		if encoding := firstWire.Header.Get("Content-Transfer-Encoding"); encoding != "quoted-printable" {
+			t.Fatalf("the first MX copy's text is encoded as %q", encoding)
+		}
+		firstBody, err := io.ReadAll(quotedprintable.NewReader(firstWire.Body))
 		if err != nil || strings.TrimSpace(string(firstBody)) != first.Text {
 			t.Fatalf("the first MX copy did not carry the approved text: %v", err)
 		}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -27,6 +28,8 @@ const (
 	userGplanRoom = "dana-room"
 	// Gemini 4 Carbon as a program names it on her plan.
 	userGplanProgramModel = "google-gemini-4-carbon"
+	userGplanProgramAbout = "A synthetic night run"
+	userGplanProgramTask  = "Write the night's digest."
 )
 
 // GPLAN-6 refuses everyone but Dana's own devices on her laptop. An empty picker on Cleo's phone would prove nothing here,
@@ -58,10 +61,22 @@ func TestE2eUserGplan10(t *testing.T) {
 	t.Skip("GPLAN-10 " + userGplanLinkMissing + ". Its releases also require the codec that reads one")
 }
 
+// The shared close (README.md) of a case in which the plan takes no run, made before its world and its folders. record says
+// where the case reads what was decided.
+func closeUserGplan(t *testing.T, name, record string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, name, nil)
+	closing.leaveOut("no model is called, which the case asks the engine or the broker itself", sidecartest.CaseCheckMoney)
+	closing.leaveOut(record, sidecartest.CaseCheckRecord)
+	return closing
+}
+
 // GPLAN-7 as far as this build goes. Google's Leaves from takes the computer or the enclave Antigravity runs in and
 // nothing else, whatever leaves for every other model, and the team's rule on exits refuses the computer by its reason.
 func TestE2eUserGplan7Egress(t *testing.T) {
 	reportUserCase(t, "GPLAN-7", "default")
+	closing := closeUserGplan(t, "GPLAN-7", "each of Ana's rules is read by what Dana's phone then says of it")
+	closing.leaveOut("a choice is one setting, which the case reads on both devices after each change", sidecartest.CaseCheckOnce)
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
@@ -80,6 +95,7 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 		}
 		limit(sidecar.AclComputeModelEgressAny)
 		terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
+		hearCaseApp(t, app)
 		models := sdk.NewSidecarModelsForTest(t, phone.Sidecar())
 
 		// Her enclave, set on the phone, is what her laptop reads.
@@ -98,11 +114,14 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 			}
 			if err := models.SetSettings(string(change)); err == nil || !strings.Contains(err.Error(), why) {
 				t.Errorf("the phone took %s for Google, or refused it without saying why: %v", choice, err)
+			} else {
+				sayUserReview(irevPhone, "the refused choice "+string(choice), err.Error(), why)
 			}
 			transcript, err := terminal.planConverse(t, ctx, nil, "models", "set", "--egress="+string(choice), "--provider="+sidecar.PlanIdGoogle)
 			if err == nil || !strings.Contains(transcript, why) {
 				t.Errorf("the terminal took %s for Google, or refused it without saying why: %v\n%s", choice, err, transcript)
 			}
+			sayUserReview(irevDesktop, "ur models set --egress="+string(choice), transcript, why)
 		}
 		requireUserModel9(t, ctx, chosen, laptop, phone)
 
@@ -110,9 +129,7 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 		setUserModel9OnPhone(t, models, userModel9Default, "auto:ca")
 		chosen[userModel9Default] = "auto:ca"
 		awaitUserModel9(t, ctx, chosen, laptop, phone)
-		if shown := terminal.planRun(t, ctx, "models", "settings"); !strings.Contains(shown, "egress google: "+string(room)) {
-			t.Errorf("the terminal does not show where Google's calls leave from:\n%s", shown)
-		}
+		sayUserReview(irevDesktop, "ur models settings", terminal.planRun(t, ctx, "models", "settings"), "egress google: "+string(room))
 
 		// The team held to its exits refuses the computer and says so. Without that rule Dana picks the laptop again.
 		awaitUserGplanDevice(t, ctx, app, "")
@@ -123,7 +140,11 @@ func TestE2eUserGplan7Egress(t *testing.T) {
 		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdGoogle, string(room), sidecar.ModelEgressDevice)
 		chosen[sidecar.PlanIdGoogle] = sidecar.ModelEgressDevice
 		awaitUserModel9(t, ctx, chosen, laptop, phone)
-	})
+
+		requireUserDirectCalls(t, world, 0)
+		closing.Plant(closing.currentCapture(), "where Google's calls leave from", string(room))
+		closing.finish(ctx, t)
+	}, closing.join)
 }
 
 // Waits until the phone offers this device as a way out, refused by refusedBy or not at all. A refusal says why.
@@ -137,9 +158,16 @@ func awaitUserGplanDevice(t testing.TB, ctx context.Context, app *sdk.Sidecar, r
 		if err := json.Unmarshal([]byte(raw), &offered); err != nil {
 			return false, err
 		}
-		return slices.ContainsFunc(offered.Choices, func(choice sidecar.ModelEgressChoice) bool {
+		index := slices.IndexFunc(offered.Choices, func(choice sidecar.ModelEgressChoice) bool {
 			return choice.Egress == sidecar.ModelEgressDevice && choice.RefusedBy == refusedBy && (choice.Refusal == "") == (refusedBy == "")
-		}), fmt.Errorf("want it refused by %q: %s", refusedBy, raw)
+		})
+		if index < 0 {
+			return false, fmt.Errorf("want it refused by %q: %s", refusedBy, raw)
+		}
+		if choice := offered.Choices[index]; refusedBy != "" {
+			sayUserReview(irevPhone, "the refusal of this device as a way out", string(choice.Egress)+": "+choice.Refusal, choice.Refusal)
+		}
+		return true, nil
 	})
 }
 
@@ -148,6 +176,7 @@ func awaitUserGplanDevice(t testing.TB, ctx context.Context, app *sdk.Sidecar, r
 // and a run that finds no machine on the plan stops, with no other model asked.
 func TestE2eUserGplan8Program(t *testing.T) {
 	reportUserCase(t, "GPLAN-8", "default")
+	closing := closeUserGplan(t, "GPLAN-8", "the schedule's one approval is read on the phone in the step that signs it")
 	policy, notice := newImp23Policy(t, sidecar.RealClock{}), readUserGplanDisclosure(t)
 	withProgramWorld(t, func(t testing.TB, ctx context.Context, world *programWorld) {
 		const name = "night-digest"
@@ -157,9 +186,9 @@ func TestE2eUserGplan8Program(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "A synthetic night run", Entry: name, Trusted: true,
+		program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: userGplanProgramAbout, Entry: name, Trusted: true,
 			Agents: []sidecar.ProgramAgent{{Role: "Writer", Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: userGplanProgramModel,
-				Instructions: "Write the night's digest.", Tools: []string{"read"}, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}}}
+				Instructions: userGplanProgramTask, Tools: []string{"read"}, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}}}
 		put := &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}
 		if _, err := store.Put(ctx, put); !errors.Is(err, sidecar.ErrProgramPlanChoice) {
 			t.Fatalf("a save that picks no plan's model for the agent: %v", err)
@@ -214,6 +243,7 @@ func TestE2eUserGplan8Program(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ur program import: %v\n%s", err, transcript)
 		}
+		sayUserReview(irevDesktop, "ur program import", transcript, name, userGplanProgramModel, irevWorker)
 		imported := tmpl18Imported(t, transcript)
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -228,6 +258,25 @@ func TestE2eUserGplan8Program(t *testing.T) {
 
 		installUserGplanPolicy(ctx, t, policy, notice, world.core, world.app.Core())
 		runUserGplanSchedule(ctx, t, world, program, notice)
+
+		// Her own program and the one import she finished are all her vault holds.
+		const saved, task = "a program in the vault", "a program's instructions"
+		for _, id := range []sidecar.Id{program.Id, imported} {
+			closing.Effects().Did(saved, id.String())
+		}
+		closing.Effects().Read(saved, func(ctx context.Context) ([]string, error) {
+			versions, err := store.List(ctx)
+			ids := []string{}
+			for _, version := range versions {
+				ids = append(ids, version.Program.Id.String())
+			}
+			return ids, err
+		})
+		closing.settings.Privacy.UnshownKindReasons[task] = "a program's page shows its description and each agent's model, and the instructions stand in its signed definition"
+		for kind, text := range map[string]string{"a program's name": name, "a program's description": userGplanProgramAbout, task: userGplanProgramTask} {
+			closing.Plant(closing.currentCapture(), kind, text)
+		}
+		closing.finish(ctx, t)
 	})
 }
 
@@ -256,20 +305,22 @@ func installUserGplanPolicy(ctx context.Context, t testing.TB, policy *imp23Poli
 // Schedules program at the terminal, approves it on the phone and waits for its one run, which has no machine on the plan.
 func runUserGplanSchedule(ctx context.Context, t testing.TB, world *programWorld, program *sidecar.Program, notice *sidecar.ComputePolicyDisclosure) {
 	t.Helper()
-	requireCard := func(where, shown string, more ...string) {
+	requireCard := func(device, shown string, more ...string) {
 		t.Helper()
-		for _, words := range append(more, sidecar.ProgramPlanScheduleWarning, "model "+userGplanProgramModel,
-			fmt.Sprintf("acknowledging disclosure %s version %d", sidecar.GooglePlanSession, notice.Version)) {
+		says := append(more, sidecar.ProgramPlanScheduleWarning, "model "+userGplanProgramModel,
+			fmt.Sprintf("acknowledging disclosure %s version %d", sidecar.GooglePlanSession, notice.Version))
+		for _, words := range says {
 			if !strings.Contains(shown, words) {
-				t.Errorf("the card %s does not say %q:\n%s", where, words, shown)
+				t.Errorf("the card on the %s does not say %q:\n%s", device, words, shown)
 			}
 		}
+		sayUserReview(device, "the schedule's card", shown, says...)
 	}
 	due := world.calendar.Now().UTC().Add(150 * time.Second).Truncate(time.Minute)
 	window, cancel := context.WithTimeout(ctx, programWorldStepLimit)
 	defer cancel()
 	transcript, err := world.terminal.terminal.planConverse(t, window, []userPlanStep{
-		{prompt: "Submit this schedule for approval on your devices?", answer: "y", act: func(shown string) { requireCard("at the terminal", shown) }},
+		{prompt: "Submit this schedule for approval on your devices?", answer: "y", act: func(shown string) { requireCard(irevDesktop, shown) }},
 		{prompt: " on your devices.\n", act: func(shown string) {
 			filed := tmpl18Filed.FindStringSubmatch(shown)
 			if filed == nil {
@@ -279,7 +330,7 @@ func runUserGplanSchedule(ctx context.Context, t testing.TB, world *programWorld
 			if err != nil {
 				t.Fatal(err)
 			}
-			requireCard("on the phone", world.decide(ctx, t, approvalId, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove).Text,
+			requireCard(irevPhone, world.decide(ctx, t, approvalId, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove).Text,
 				notice.English().Summary)
 		}},
 	}, "program", "schedule", program.Id.String(), "once "+due.Format("2006-01-02 15:04"), "--zone=UTC", "--run-nano-usd=1000000", "--month-nano-usd=10000000")
@@ -291,22 +342,30 @@ func runUserGplanSchedule(ctx context.Context, t testing.TB, world *programWorld
 	}
 	page := func() *sidecar.ProgramPage {
 		t.Helper()
-		return userReviewJson[sidecar.ProgramPage](t, world.terminal.run(t, ctx, "program", "show", program.Id.String(), "--json"), nil)
+		shown := world.terminal.run(t, ctx, "program", "show", program.Id.String(), "--json")
+		sayUserReview(irevDesktop, irevProgram, shown, program.Name, program.Description)
+		return userReviewJson[sidecar.ProgramPage](t, shown, nil)
 	}
 	filed := page()
 	if filed.Schedule == nil || filed.Schedule.ScheduleId == nil {
 		t.Fatalf("ur program show has no schedule: %+v", filed)
 	}
-	awaitPassiveVaultWithinT3(t, ctx, programWorldStepLimit, "the end of the run that has no machine on the plan", func(ctx context.Context) (bool, error) {
-		ended, err := world.ended(ctx, *filed.Schedule.ScheduleId)
-		if err == nil && ended != "" && ended != sidecar.ProgramScheduleStopped {
-			err = fmt.Errorf("the run ended %q", ended)
-		}
-		return ended != "", err
-	})
+	// nothing to look for before the run is due, and each look reads the vault
+	select {
+	case <-world.calendar.After(due.Sub(world.calendar.Now())):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	world.outcome(ctx, t, *filed.Schedule.ScheduleId, sidecar.ProgramScheduleStopped)
 	if shown := page(); shown.Schedule == nil || shown.Schedule.LastOutcome != sidecar.ProgramScheduleStopped {
 		t.Fatalf("ur program show has another end: %+v", shown.Schedule)
 	}
+	const stopped = "last run stopped before its end"
+	listed := world.terminal.run(t, ctx, "program", "ls", "--scheduled")
+	if !strings.Contains(listed, program.Name) || !strings.Contains(listed, stopped) {
+		t.Fatalf("the list does not tell Dana that the night's run stopped:\n%s", listed)
+	}
+	sayUserReview(irevDesktop, "ur program ls", listed, program.Name, stopped)
 	if calls := world.model.Calls(); len(calls) != 0 {
 		t.Fatalf("%d calls went to another model in the plan's place", len(calls))
 	}
@@ -317,11 +376,13 @@ func runUserGplanSchedule(ctx context.Context, t testing.TB, world *programWorld
 // its grace is over.
 func TestE2eUserGplan9Disclosure(t *testing.T) {
 	reportUserCase(t, "GPLAN-9", "default")
+	closing := closeUserGplan(t, "GPLAN-9", "an acknowledgment is signed by its push to Dana's vault, whose writer the case reads after each")
+	closing.leaveOut("an acknowledgment is one key of Dana's vault, which the case reads after each", sidecartest.CaseCheckOnce)
 	requireUserSdkFixture(t)
 	first, second := readSafetySettingsDisclosureFixture(t), readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		runUserGplan9(ctx, t, world, executable, first, second)
+		runUserGplan9(ctx, t, world, closing, executable, first, second)
 	})
 }
 
@@ -336,7 +397,7 @@ func userGplanNotice(t testing.TB, disclosures []*sidecar.ComputePolicyDisclosur
 }
 
 // The reachable part of GPLAN-9. first and second are the authored disclosures, each a copy of its own.
-func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld, executable string, first, second []*sidecar.ComputePolicyDisclosure) {
+func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld, closing *caseClose, executable string, first, second []*sidecar.ComputePolicyDisclosure) {
 	t.Helper()
 	const (
 		prompt = `type "I understand" to acknowledge it, or anything else for Not now: `
@@ -371,6 +432,8 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 
 	laptopApp := net6SdkApp(t, ctx, laptop, sidecar.DaemonComputeDisclosureMethods(nil))
 	phoneApp := net6SdkApp(t, ctx, phone, sidecar.DaemonComputeDisclosureMethods(nil))
+	hearCaseApp(t, laptopApp)
+	hearCaseApp(t, phoneApp)
 	phoneApp.SetDisclosureLocale("de-DE")
 	// What one app shows, which is the signed text word for word, and whether the text is accepted.
 	requireView := func(app *sdk.Sidecar, text *sidecar.ComputePolicyDisclosureText, version, acknowledged uint32, covered bool) *sidecar.ComputeDisclosureView {
@@ -383,6 +446,11 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 			view.Label != sidecar.ComputeLabelNone || view.Scope != sidecar.ComputeDisclosureScopePerson || view.Network != nil {
 			t.Fatalf("the app's notice, want version %d with %d accepted and covered %t: %+v", version, acknowledged, covered, view)
 		}
+		device := irevDesktop
+		if app == phoneApp {
+			device = irevPhone
+		}
+		sayUserReview(device, fmt.Sprintf("the text of version %d", version), view.TerminalText(), text.Summary)
 		return view
 	}
 	// What connecting and each run check first, on both devices.
@@ -415,6 +483,27 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 		}
 	}
 
+	// Which version Dana's own vault says was accepted, and whose act it was. No service may hold what the file says.
+	const settingsFile = "Dana's settings file"
+	closing.settings.Privacy.UnshownKindReasons[settingsFile] = "a device shows what the file says, never its bytes"
+	requireKept := func(version uint32, writer *sidecar.Sidecar) {
+		t.Helper()
+		config, err := laptop.MemberHarnessConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := config.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var kept uint32
+		if raw, held := read.Key("compute", "disclosures", sidecar.GooglePlanSession); !held || json.Unmarshal(raw, &kept) != nil || kept != version ||
+			read.VaultId != vault || read.WriterSidecarId != writer.Identity().SidecarId {
+			t.Fatalf("Dana's vault does not hold the acknowledgment of version %d by its device: %+v", version, read)
+		}
+		closing.Plant(closing.currentCapture(), settingsFile, string(read.Bytes()))
+	}
+
 	// Connecting at the terminal shows the whole text before it asks anything about a machine. Not now ends it there.
 	whole := strings.TrimSpace(requireView(laptopApp, english, 1, 0, false).TerminalText())
 	requireView(phoneApp, german, 1, 0, false)
@@ -429,6 +518,7 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	if err == nil || !strings.Contains(transcript, "not acknowledged: nothing was recorded") || strings.Contains(transcript, userGplanQuestion) {
 		t.Fatalf("Not now did not end the connection: %v\n%s", err, transcript)
 	}
+	sayUserReview(irevDesktop, "connecting, then Not now", transcript, "not acknowledged: nothing was recorded")
 
 	// A caller with no person at a terminal can neither connect nor accept.
 	for _, args := range [][]string{{"plan", "connect", sidecar.PlanIdGoogle}, {"disclosures", "ack", sidecar.GooglePlanSession}} {
@@ -450,19 +540,7 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	})
 	requireView(laptopApp, english, 1, 1, true)
 	requireHolds("once accepted")
-	config, err := laptop.MemberHarnessConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := config.Read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kept uint32
-	if raw, held := read.Key("compute", "disclosures", sidecar.GooglePlanSession); !held || json.Unmarshal(raw, &kept) != nil || kept != 1 ||
-		read.VaultId != vault || read.WriterSidecarId != phone.Identity().SidecarId {
-		t.Fatalf("Dana's vault does not hold the phone's acknowledgment: %+v", read)
-	}
+	requireKept(1, phone)
 
 	// A fact changes. The old acknowledgment holds through the day of grace, then the plan asks again.
 	changed := userGplanNotice(t, second)
@@ -492,6 +570,7 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	requireView(laptopApp, changedEnglish, 2, 2, true)
 	requireView(phoneApp, german, 2, 2, true)
 	requireHolds("once accepted again")
+	requireKept(2, laptop)
 
 	// With the text accepted, connecting ends at the release gate: the terminal and the phone say so, and neither lists a
 	// plan. Once the owner opens the gate, this case goes on from here.
@@ -502,7 +581,9 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	if err == nil || !strings.Contains(transcript, sidecar.ErrPlanSigninDark.Error()) {
 		t.Fatalf("the terminal connected a plan this build holds back: %v\n%s", err, transcript)
 	}
+	sayUserReview(irevDesktop, "connecting once the text is accepted", transcript, sidecar.ErrPlanSigninDark.Error())
 	phonePlans := net6SdkApp(t, ctx, phone, userPlanMethods(ctx))
+	hearCaseApp(t, phonePlans)
 	if err := phonePlans.Plans().Connect(sidecar.PlanIdGoogle, laptop.Identity().SidecarId.String()); err == nil || !strings.Contains(err.Error(), sidecar.ErrPlanSigninDark.Error()) {
 		t.Fatalf("the phone connected a plan this build holds back: %v", err)
 	}
@@ -511,4 +592,5 @@ func runUserGplan9(ctx context.Context, t testing.TB, world *directComputeWorld,
 	}
 	installed.checkUntouched(t)
 	requireUserDirectCalls(t, world, 0)
+	closing.finish(ctx, t)
 }

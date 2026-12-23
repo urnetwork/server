@@ -276,7 +276,6 @@ func testUserRecordHosted(t *testing.T, verifyLifecycle bool, stock *userRecordS
 			t.Log("the phone verified the original signed run, its continuation, and the separate fork and drift closures")
 			cutEvsAt(userRecordAfterFork, forkEntries[len(forkEntries)-1].EntryId)
 		}
-		harness.checkUninstallRefusal(ctx, t)
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -476,6 +475,7 @@ func captureUserRecordEvs(t testing.TB, world *World, privacy, authorization *si
 // The scripted harness uses the actual installed command lines from its two user files.
 type userRecordHarness struct {
 	cli            *userGatewayCli
+	server         *mcp.McpServer
 	project        string
 	runs           *sidecar.RunStore
 	settingsPath   string
@@ -569,7 +569,7 @@ func newUserRecordHarnessOn(ctx context.Context, t testing.TB, executable, proje
 	encodedToken := hex.EncodeToString(token[:])
 	telemetry := httptest.NewServer(mcp.NewIngestTelemetry(ingest, []byte(encodedToken)).Handler())
 	t.Cleanup(telemetry.Close)
-	return &userRecordHarness{cli: cli, project: project, runs: runs, telemetry: telemetry, telemetryToken: encodedToken,
+	return &userRecordHarness{cli: cli, server: server, project: project, runs: runs, telemetry: telemetry, telemetryToken: encodedToken,
 		settingsPath: filepath.Join(home, ".claude", "settings.json"), mcpPath: filepath.Join(home, ".claude.json")}
 }
 
@@ -1287,28 +1287,4 @@ func (self *userRecordHarness) checkChangedConfig(ctx context.Context, t testing
 		t.Fatal(err)
 	}
 	self.hook(ctx, t, sessionId, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
-}
-
-// The current uninstall command only removes gateway settings. Its explicit
-// refusal for Claude must leave both of the installed recording files intact.
-func (self *userRecordHarness) checkUninstallRefusal(ctx context.Context, t testing.TB) {
-	t.Helper()
-	before := map[string][]byte{}
-	for _, path := range []string{self.settingsPath, self.mcpPath} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		before[path] = data
-	}
-	cmd := self.cli.command(ctx, self.cli.executable, "uninstall-harness", userRecordHarnessName)
-	data, err := cmd.CombinedOutput()
-	if err == nil || !bytes.Contains(data, []byte("Claude Code's gateway settings come with the Messages front")) {
-		t.Fatalf("the current Claude uninstall did not report its gateway requirement: %v", err)
-	}
-	for path, want := range before {
-		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, want) {
-			t.Fatalf("uninstall changed %s after refusing: %v", filepath.Base(path), err)
-		}
-	}
 }

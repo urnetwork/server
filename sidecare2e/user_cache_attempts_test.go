@@ -380,6 +380,7 @@ func (self *cache13Screen) OnEvent(line string) {
 	if json.Unmarshal([]byte(line), event) != nil {
 		return
 	}
+	caseCloseRunning.Load().Screens().Showed(cache21DeskLaptop, cache21DeskView, line)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -454,6 +455,9 @@ type cache13Case struct {
 	harness   *sidecar.Harness
 	view      *sdk.SidecarHarness
 	screen    *cache13Screen
+	// her laptop's record, and her other device's
+	record  *sidecar.SidecarRecord
+	witness *sidecar.SidecarRecord
 	// the calls charged so far
 	booked int
 }
@@ -461,6 +465,7 @@ type cache13Case struct {
 func runUserCache13(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-13")
+	closing := stock.close(t)
 	executable := buildUserGatewayUr(t)
 	base := &directFixtureClock{}
 	clock := newCacheStackClock(base)
@@ -487,10 +492,10 @@ func runUserCache13(t *testing.T) {
 		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "stage", cache13MiddleP95) })
 		writeCacheStanding(world.t, fixture.view, cache13LongTokens)
 		fixture.step(ctx, func(ctx context.Context) { fixture.checkSlowInstance(ctx, "foyer", cache13WaitMax) })
-		fixture.checkNothingLeft(ctx)
+		fixture.checkNothingLeft(ctx, closing)
 		stock.completed = true
+		closing.finish(ctx, world.t)
 	})
-	stock.report(t)
 }
 
 // The provider keeps prefixes on each instance, and the signed policy measured the model's attempts and first tokens.
@@ -523,9 +528,11 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheStackClock, executable string, workspace string) *cache13Case {
 	t := world.t
 	t.Helper()
-	caller := world.addTeeCallers(ctx, "dana-fan-out", 1)[0]
-	record, _ := world.bindRecords([]*directComputeCaller{caller})
-	if err := errors.Join(record.PrepareDirectWrites(ctx), caller.InstallOnDevice()); err != nil {
+	callers := world.addTeeCallers(ctx, "dana-fan-out", 2)
+	caller := callers[0]
+	record, _ := world.bindRecords(callers)
+	witness, err := callers[1].device.Sidecar().Record()
+	if err := errors.Join(err, record.PrepareDirectWrites(ctx), caller.InstallOnDevice()); err != nil {
 		t.Fatal(err)
 	}
 	running := caller.device.Sidecar()
@@ -535,7 +542,7 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	}
 	// one count of both, so a wait on the app also hears of a request the case has no answer for
 	changed := sidecar.NewMonitorValue(0)
-	fixture := &cache13Case{t: t, world: world, clock: clock, workspace: workspace, caller: caller, harness: harness,
+	fixture := &cache13Case{t: t, world: world, clock: clock, workspace: workspace, caller: caller, harness: harness, record: record, witness: witness,
 		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: changed},
 		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: changed}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
@@ -854,18 +861,27 @@ func (self *cache13Case) inputWorth(ctx context.Context, call *computetest.FakeT
 	return float64(input) * 1000 / float64(self.world.teeSettings.InputMicroUsdPerMillion)
 }
 
-// Every call is charged once, nothing stays held, no checkout is left, and neither the broker's log nor what crossed it
-// holds a word of the case.
-func (self *cache13Case) checkNothingLeft(ctx context.Context) {
+// Every call is charged once at the listed prices, nothing stays held, no checkout is left, Dana's other device reads
+// every call, and neither the broker's log nor what crossed it holds a word of the case.
+func (self *cache13Case) checkNothingLeft(ctx context.Context, closing *caseClose) {
 	t, world := self.t, self.world
 	t.Helper()
 	calls := world.chutes.Calls()
 	self.book(ctx)
 	world.heldDirect(ctx, self.caller, 0)
+	prices := &cacheStackSettings{
+		InputPrice: world.teeSettings.InputMicroUsdPerMillion, ReadPrice: world.teeSettings.CachedInputMicroUsdPerMillion,
+		OutputPrice: world.teeSettings.OutputMicroUsdPerMillion, FundingNanoUsd: world.teeSettings.FundingNanoUsd,
+	}
+	checkCacheStackMoney(t, ctx, world.client(self.caller.device), prices, cacheTeeUsages(t, world))
+	showCacheStackRecord(t, ctx, self.record, self.witness, len(calls))
 	if left, err := filepath.Glob("/tmp/ur-attempt-*"); err != nil || len(left) != 0 {
 		t.Errorf("the attempts left %v, %v", left, err)
 	}
 	private := map[string]string{"the handbook": "Dana's rehearsal handbook", "an attempt": cache13Orders[1], "a child's task": "Count the chairs in"}
+	plantUserCache(closing, closing.currentCapture(), private, nil)
+	closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "The running order names the north hall at 19:30.", "Both halls are counted.")
+	closing.Screens().Says(cacheStackOther, cacheStackRecorded, private["an attempt"], private["a child's task"])
 	for name, text := range private {
 		world.serviceLog.Forbid(name, []byte(text))
 		for _, call := range calls {

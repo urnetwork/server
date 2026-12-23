@@ -79,6 +79,8 @@ func TestSidecarMg2QuotaColumns(t *testing.T) {
 			"network_quota_state.spent_time":             "timestamp without time zone:YES",
 			"network_quota_state.grace_kind":             "character varying:YES",
 			"network_quota_state.grace_end_time":         "timestamp without time zone:YES",
+			"network_quota_state.grace_reason":           "character varying:YES",
+			"network_quota_state.grace_change_time":      "timestamp without time zone:YES",
 			"network_quota_state.grace_warned_lead_days": "integer:YES",
 			"network_quota_state.grace_warned_time":      "timestamp without time zone:YES",
 			"network_service_usage.network_id":           "uuid:NO",
