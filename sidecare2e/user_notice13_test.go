@@ -501,6 +501,8 @@ func TestE2eUserNotice13(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		awaitNoticeRepoKey(ctx, t, "desk", desk.Sidecar(), folder.RepoId())
+		awaitNoticeRepoKey(ctx, t, "phone", app.Core(), folder.RepoId())
 		var opened bytes.Buffer
 		if _, err := deskEvs.Repo(folder.RepoId()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: notice13NotePath, Fresh: true}, &opened); err != nil || opened.String() != notice13NoteText {
 			t.Fatalf("the desk opens the folder's file as %q: %v", opened.String(), err)
