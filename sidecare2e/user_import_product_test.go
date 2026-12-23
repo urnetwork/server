@@ -234,6 +234,9 @@ func TestE2eUserImp4(t *testing.T) {
 		again := world.installed(t, linked)
 		world.requireSnapshot(ctx, t, again)
 		retried := world.roomNamed(t, again.Reference.Enclave)
+		world.expectRoomEnds(closing, retried)
+		// her plan runs five at once, and this case makes six
+		world.mustPress(t, linked, "stop")
 
 		// 6. a featured skill's signed steps alone, each at its version with no script of its own
 		steps := world.publishSteps(t, registry)
@@ -280,7 +283,7 @@ func TestE2eUserImp4(t *testing.T) {
 		world.talks(ctx, t, closing, onCodex)
 		changeUserImportFile(ctx, t, onCodex, "home/.codex/config.toml", hash, strings.Repeat("0", len(hash)))
 
-		world.expectRoomEnds(closing, hooked, retried, featured, off, onCodex)
+		world.expectRoomEnds(closing, hooked, featured, off, onCodex)
 		world.finishClose(ctx, t, closing, room, hooked, ended, retried, featured, off, onCodex)
 		qualification.hold()
 	})
