@@ -1117,13 +1117,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				Key:  "by " + signerName,
 				Of:   of,
 				Verify: func(ctx context.Context) error {
-					chain, held := client.ChainAt(entry.GetN())
-					digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
-					if err != nil {
+					if err := caseOnVerifiedChain(client, read[entry.GetN()-1:]); err != nil {
 						return err
-					}
-					if !held || !bytes.Equal(chain, digest[:]) {
-						return fmt.Errorf("entry %d is not on the chain the client verified", entry.GetN())
 					}
 					purpose, err := caseStatementPurpose(signed)
 					if err != nil {
@@ -1156,6 +1151,43 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
 	return record
+}
+
+// Holds the first of entries, a log's from there to its tip in order, to the chain client verified. The client lets go
+// of the chain before its log's previous base, as it does of the entries (hearLog): such an entry is on it where the one
+// after it names its digest and is on the chain itself, up to one the client still holds.
+func caseOnVerifiedChain(client *sidecar.ConfigClient, entries []*sidecar.BridgeConfigEntry) error {
+	first := entries[0].N
+	for i, each := range entries {
+		entry := &bridge.AuthEntry{}
+		if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
+			return fmt.Errorf("entry %d: %w", each.N, err)
+		}
+		digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
+		if err != nil {
+			return err
+		}
+		if entry.GetN() != first+uint64(i) {
+			return fmt.Errorf("entry %d stands where entry %d does", entry.GetN(), first+uint64(i))
+		}
+		if chain, held := client.ChainAt(entry.GetN()); held {
+			if !bytes.Equal(chain, digest[:]) {
+				return fmt.Errorf("entry %d is not on the chain the client verified, by entry %d", first, entry.GetN())
+			}
+			return nil
+		}
+		if i+1 == len(entries) {
+			break
+		}
+		next := &bridge.AuthEntry{}
+		if err := proto.Unmarshal(entries[i+1].EntryBytes, next); err != nil {
+			return fmt.Errorf("entry %d: %w", entries[i+1].N, err)
+		}
+		if !bytes.Equal(next.GetPrevChain(), digest[:]) {
+			return fmt.Errorf("entry %d does not lead to the chain the client verified: entry %d follows another", first, next.GetN())
+		}
+	}
+	return fmt.Errorf("entry %d is not on a chain the client verified", first)
 }
 
 // Lets capture's scan pass each key a service keeps for itself, in the one Redis key its design gives it: a listener's
