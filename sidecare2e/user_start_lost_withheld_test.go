@@ -227,8 +227,11 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		repoId := created.RepoId()
-		if _, err := team.Grant(ctx, ana, repoId, benMember.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
-			t.Fatal(err)
+		// a new repo is its laptop's alone: Ana's tablet reads it once her member may, and Ben writes it
+		for _, memberId := range []sidecar.Id{team.Owner.MemberId, benMember.MemberId} {
+			if _, err := team.Grant(ctx, ana, repoId, memberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+				t.Fatal(err)
+			}
 		}
 		sdkRepo, err := sdk.ParseId(repoId.String())
 		if err != nil {
@@ -425,7 +428,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			}}},
 			statements: []string{
 				"repo_create(directory) by ana's laptop", "sidecar_admit by ana's laptop", "member_admit by ana's laptop",
-				"sidecar_admit by ana's laptop", "repo_create by ana's laptop", "repo_grant by ana's laptop",
+				"sidecar_admit by ana's laptop", "repo_create by ana's laptop", "repo_grant by ana's laptop", "repo_grant by ana's laptop",
 				"sidecar_admit by ana's laptop", "sidecar_admit by ben's laptop", "sidecar_revoke by ana's laptop",
 			},
 		})
