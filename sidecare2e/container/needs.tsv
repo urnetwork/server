@@ -10,6 +10,7 @@
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
+TestE2eUserStore3Page	host-table	store5
 TestE2eUserStore5	host-table	store5
 TestE2eUserUpd1	release-ur	store5
 TestE2eUserUpd1	host-table	store5
