@@ -59,7 +59,7 @@ func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, cl
 	world.NameDevice(ctx, t, self.target.Binding.SidecarId, self.target.Name)
 	hearUserNetLog(ctx, t, closing, self.reader)
 	self.approver, self.phone = newCasePerson(closing, "dana", nil), world.Phone
-	self.recordId = openUserNetVault(ctx, t, "dana", world.Phone, world.Network.MemberId())
+	self.recordId = awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 	return self
 }
 
@@ -291,6 +291,11 @@ func TestE2eUserNet3(t *testing.T) {
 		// apart by no grant (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: her client connects
 		// again through the forward she has, and nobody is asked.
 		dana = awaitUserNetReach(ctx, t, database, loopback(local), "select 6", timeout)
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s\n%s", userNetSignals(target), target.recentLogs())
+			}
+		}()
 		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, laptop.Binding.SidecarId, grants[answer.ForwardId])
 		// it counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
 		if receipt.GetStreamCount() == 0 {
@@ -341,7 +346,7 @@ func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClo
 			self.target.Binding.SidecarId: "ben-laptop", self.phone.app.Core().Identity().SidecarId: "phone",
 		},
 		statements: append([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
-			"sidecar_admit by nas", "repo_create(vault) by phone"}, asks...),
+			"sidecar_admit by nas"}, asks...),
 	})
 	closing.finish(ctx, t)
 }
