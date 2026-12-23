@@ -359,6 +359,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 			closing.Plant(capture, "a note", strings.TrimSpace(note.content))
 			if note.acknowledged() {
 				closing.Screens().Showed("tablet", note.path, note.content)
+				closing.Screens().Says("tablet", note.path, strings.TrimSpace(note.content))
 				files = append(files, &caseRepoFile{repo: repo, path: note.path, versions: []*caseFileWrite{{"laptop", len(note.content)}}})
 			}
 		}
