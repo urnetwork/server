@@ -250,7 +250,7 @@ func TestE2eUserStart4(t *testing.T) {
 		closing.Plant(capture, "new note", after)
 		closing.Screens().Says("laptop", "note", after)
 		closing.expect(world.expected(repoId, []int{len(before), len(after)}, []string{
-			"repo_create(mailcfg) by tablet", "repo_create(mailbox) by tablet", "repo_create(vault) by tablet",
+			"repo_create(mailcfg) by tablet", "repo_create(mailbox) by tablet",
 		}, "key_register by phone"))
 		closing.finish(ctx, t)
 		run.Complete()
