@@ -33,6 +33,8 @@ const (
 	userHome10Cellar   = "cellar"
 	userHome10Path     = "plan.txt"
 	userHome10Guest    = "guest.txt"
+	// The laptop's port the guest may reach by address.
+	userHome10Port = 8443
 )
 
 // What a policy lets the guest do beside Sam's own devices, which keep everything.
@@ -41,6 +43,8 @@ type userHome10Grants struct {
 	Reads []sidecar.Id
 	// a port of the devices it may reach by address, which its VPN component enforces
 	Reach []sidecar.Id
+	// Sam's own devices that keep islands of their own: a rule for them holds reach alone, or it gives them nothing
+	Paired []sidecar.Id
 }
 
 // Sam's policy, with the tests he writes in it: what the guest may do, and what it may not.
@@ -55,6 +59,9 @@ func userHome10Document(t testing.TB, own []sidecar.Id, guestId sidecar.Id, gran
 		{"src": sams, "dst": {"*"}, "allow": {"dial", "listen", "route", "read", "write", "admin", "deposit", "send"}},
 		{"src": sams, "dst": {"evs:*"}, "allow": {"write", "admin"}},
 	}
+	for _, id := range grants.Paired {
+		rows = append(rows, map[string][]string{"src": {"sidecar:" + id.String()}, "dst": {"*"}, "allow": {"dial"}})
+	}
 	accept, deny := []string{}, []string{"sock:" + userHome10Cellar + "#listen"}
 	for _, name := range []string{userHome10Workshop, userHome10Garden} {
 		if slices.Contains(grants.Dials, name) {
@@ -68,7 +75,7 @@ func userHome10Document(t testing.TB, own []sidecar.Id, guestId sidecar.Id, gran
 		rows = append(rows, map[string][]string{"src": {guest}, "dst": {"evs:" + repoId.String()}, "allow": {"read"}})
 	}
 	for _, id := range grants.Reach {
-		rows = append(rows, map[string][]string{"src": {guest}, "dst": {"sidecar:" + id.String()}, "allow": {"dial"}, "ip": {"tcp:8443"}})
+		rows = append(rows, map[string][]string{"src": {guest}, "dst": {"sidecar:" + id.String()}, "allow": {"dial"}, "ip": {fmt.Sprintf("tcp:%d", userHome10Port)}})
 	}
 	guestTest := map[string]any{"src": guest, "deny": deny}
 	if 0 < len(accept) {
@@ -184,6 +191,10 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		guest := world.AddPhone(ctx, t)
 		guest.app.SetForwardingDevice(guest.device)
 		settings.PhoneDevice = nil
+		userRecoveryWait(ctx, t, "the guest's phone to delegate to its VPN component", func() (bool, error) {
+			core := guest.app.Core()
+			return core.ConfigFollower().Client().State().ForwardingDelegation(core.Identity().SidecarId) != nil, nil
+		})
 		tablet := world.AddPhone(ctx, t)
 		sam, nasId, laptopId := world.Phone, world.Nas.Binding.SidecarId, world.Laptop.Binding.SidecarId
 		samId, guestId, tabletId := sam.app.Core().Identity().SidecarId, guest.app.Core().Identity().SidecarId, tablet.app.Core().Identity().SidecarId
@@ -198,6 +209,10 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 			if output, err := each.native.run(ctx, "socket", "listen", name, each.echo.Address); err != nil {
 				t.Fatalf("ur socket listen on the %s: %v\n%s", each.native.Name, err, output)
 			}
+		}
+		// the laptop's port that the guest may reach by address, which gives the laptop one
+		if output, err := world.Laptop.run(ctx, "bridge", "expose", fmt.Sprintf(":%d=%s", userHome10Port, garden.Address)); err != nil {
+			t.Fatalf("ur bridge expose on the laptop: %v\n%s", err, output)
 		}
 		first, second := privacy.Canary("Sam's plan"), privacy.Capture.CanaryText("Sam's next plan")
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
@@ -220,6 +235,10 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 					t.Fatalf("a phone follows Sam's policy: %v", err)
 				}
 			}
+			// what the close reads of the log at the end, past the bases a client lets go of
+			if err := closing.hearLog(ctx, sam.app.Core().ConfigFollower().Client()); err != nil {
+				t.Fatalf("Sam's phone reads its log: %v", err)
+			}
 			return version
 		}
 
@@ -235,8 +254,8 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 			visitUserHome(ctx, t, guest, userHome10Garden, "guest: after a lost look-up").Close()
 			run.AddFaults(fault.Stop())
 		}
-		guestWorkshop := visitUserHome(ctx, t, guest, userHome10Workshop, "guest: hello")
-		guestGarden := visitUserHome(ctx, t, guest, userHome10Garden, "guest: hello")
+		guestWorkshop := visitUserHome(ctx, t, guest, userHome10Workshop, "guest: hello to the workshop")
+		guestGarden := visitUserHome(ctx, t, guest, userHome10Garden, "guest: hello to the garden")
 		tabletWorkshop := visitUserHome(ctx, t, tablet, userHome10Workshop, "tablet: hello")
 		file := userFindRead(ctx, t, guest.app.GetEvs(), repoId, userHome10Path, 0)
 		if string(file.Data) != first {
@@ -253,10 +272,19 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 
 		// a modified client ignores its own copy of the policy: the holder still judges each request
 		evs := guest.app.Core().CurrentStore().Evs()
-		refs, push := evs.Url+"/evs/v1/repos/"+repoId.String()+"/refs", evs.Url+"/evs/v1/repos/"+repoId.String()+"/push"
+		repoUrl := evs.Url + "/evs/v1/repos/" + sidecar.EvsKeyId(coreRepoId)
+		refs, push := repoUrl+"/refs", repoUrl+"/push"
 		requireUserHome10Raw(ctx, t, "a reader's list", evs.Transport, refs, http.MethodGet, http.StatusOK)
 		requireUserHome10Raw(ctx, t, "a reader's push", evs.Transport, push, http.MethodPost, http.StatusForbidden)
-		// and no device of Sam's takes it for a service it may not be, though the server lists it
+		// and no device of Sam's takes it for a service it may not be, though the server lists it. Its own app would not
+		// even ask
+		if refused, err := guest.app.GetSockets().Listen(userHome10Cellar, 0); err == nil {
+			refused.Close()
+			t.Error("the guest's app offers a service its own copy of the policy refuses")
+		} else if !errors.Is(err, sidecar.ErrSocketDenied) {
+			t.Errorf("the guest's app offers no service: %v", err)
+		}
+		guest.app.Core().IgnoreOwnPolicyForTest(t, true)
 		impostor, err := guest.app.GetSockets().Listen(userHome10Cellar, 0)
 		if err != nil {
 			t.Fatalf("the modified client could not list its service: %v", err)
@@ -275,6 +303,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		if err := impostor.Close(); err != nil {
 			t.Errorf("close the guest's service: %v", err)
 		}
+		guest.app.Core().IgnoreOwnPolicyForTest(t, false)
 
 		// narrowed again while connected: the NAS cuts its stream and refuses the next, the laptop's stays as it was
 		narrow = &userHome10Grants{Dials: []string{userHome10Garden}, Reach: []sidecar.Id{laptopId}}
@@ -289,7 +318,10 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 			closing.Screens().Showed("guest phone", "refused dial", err.Error())
 			closing.Screens().Says("guest phone", "refused dial", sidecar.ErrSocketDenied.Error())
 		}
+		// a modified client asks anyway, and the NAS refuses it
+		guest.app.Core().IgnoreOwnPolicyForTest(t, true)
 		pinned, err := guest.app.Core().DialPinned(ctx, userHome10Workshop, nasId, nil)
+		guest.app.Core().IgnoreOwnPolicyForTest(t, false)
 		if pinned != nil {
 			stream = pinned
 		} else {
@@ -361,7 +393,7 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		}
 		privacy.Check(ctx, t)
 
-		visits := []string{"guest: hello", "guest: hello", "guest: still here", "tablet: hello", "tablet: still here"}
+		visits := []string{"guest: hello to the workshop", "guest: hello to the garden", "guest: still here", "tablet: hello", "tablet: still here"}
 		if run.Chaos {
 			visits = append(visits, "guest: after a lost look-up")
 		}
@@ -374,8 +406,11 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)},
 			}}},
 			statements: []string{
-				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-				"key_register by phone", "repo_create by phone", "sidecar_revoke by phone",
+				// Sam's laptop and his phone, which he lets answer its own requests by his face
+				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
+				// the guest's phone, which delegates to its VPN component (18.6), and the tablet
+				"sidecar_admit by nas", "delegation by guest phone", "sidecar_admit by nas",
+				"bridge_address by laptop", "bridge_map by laptop", "repo_create by phone", "sidecar_revoke by phone",
 			},
 		})
 		closing.finish(ctx, t)
@@ -451,13 +486,17 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 
 		island := pairUserHome(ctx, t, laptop, guest)
 		pairUserHome(ctx, t, laptop, tablet)
+		document := func(grants *userHome10Grants) []byte {
+			grants.Paired = []sidecar.Id{tabletId}
+			return userHome10Document(t, []sidecar.Id{laptopId}, guestId, grants)
+		}
 		save := func(grants *userHome10Grants) {
-			laptop.AwaitConfig(ctx, t, world.savePolicy(ctx, t, userHome10Document(t, []sidecar.Id{laptopId, tabletId}, guestId, grants)))
+			laptop.AwaitConfig(ctx, t, world.savePolicy(ctx, t, document(grants)))
 		}
 
 		// what the laptop tells the guest it may reach follows the laptop's policy
 		narrow := &userHome10Grants{Dials: []string{userHome10Workshop, userHome10Garden}}
-		tested := requireUserHome10Tests(ctx, t, laptop, userHome10Document(t, []sidecar.Id{laptopId, tabletId}, guestId, narrow))
+		tested := requireUserHome10Tests(ctx, t, laptop, document(narrow))
 		closing.Screens().Showed("laptop", "policy tests", tested)
 		closing.Screens().Says("laptop", "policy tests", "2 tests, ", "checks passed")
 		save(narrow)
@@ -469,16 +508,17 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 		}
 		paths := awaitUserHome10Reach(ctx, t, guest, laptopId, userHome10Workshop, userHome10Garden)
 		tabletPaths := awaitUserHome10Reach(ctx, t, tablet, laptopId, userHome10Workshop, userHome10Garden)
-		guestWorkshop := visitUserHome10Island(ctx, t, guest, laptopId, userHome10Workshop, paths, "guest: hello")
-		guestGarden := visitUserHome10Island(ctx, t, guest, laptopId, userHome10Garden, paths, "guest: hello")
+		guestWorkshop := visitUserHome10Island(ctx, t, guest, laptopId, userHome10Workshop, paths, "guest: hello to the workshop")
+		guestGarden := visitUserHome10Island(ctx, t, guest, laptopId, userHome10Garden, paths, "guest: hello to the garden")
 		tabletWorkshop := visitUserHome10Island(ctx, t, tablet, laptopId, userHome10Workshop, tabletPaths, "tablet: hello")
 
 		// a pairing is for reach alone: the laptop's store refuses a modified client each of its routes
 		transport := userHome10IslandTransport(t, guest.app.Core(), island)
+		repoKey := sidecar.EvsKeyId(sidecar.Id(repoId.Bytes()))
 		for _, request := range []struct{ what, method, path string }{
-			{what: "a paired phone's list of files", method: http.MethodGet, path: "/evs/v1/repos/" + repoId.String() + "/refs"},
-			{what: "a paired phone's push", method: http.MethodPost, path: "/evs/v1/repos/" + repoId.String() + "/push"},
-			{what: "a paired phone's ask for keys", method: http.MethodGet, path: "/gkm/v1/groups/" + repoId.String()},
+			{what: "a paired phone's list of files", method: http.MethodGet, path: "/evs/v1/repos/" + repoKey + "/refs"},
+			{what: "a paired phone's push", method: http.MethodPost, path: "/evs/v1/repos/" + repoKey + "/push"},
+			{what: "a paired phone's ask for keys", method: http.MethodGet, path: "/gkm/v1/groups/" + repoKey},
 			{what: "a paired phone's read of the policy's log", method: http.MethodGet, path: "/network/config/projection"},
 		} {
 			requireUserHome10Raw(ctx, t, request.what, transport, sidecar.StorageServiceUrl+request.path, request.method, http.StatusForbidden)
@@ -529,7 +569,7 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 		}
 		privacy.Check(ctx, t)
 
-		visits := []string{"guest: hello", "guest: hello", "guest: still here", "tablet: hello", "tablet: still here"}
+		visits := []string{"guest: hello to the workshop", "guest: hello to the garden", "guest: still here", "tablet: hello", "tablet: still here"}
 		userHome10Visits(closing, visits, workshop, garden)
 		notes := guest.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes()))
 		closing.Screens().Reads("guest phone", "note", func(ctx context.Context) (string, error) {

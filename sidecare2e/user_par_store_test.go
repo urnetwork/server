@@ -242,6 +242,7 @@ func runUserPar11Laptop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the laptop's app: %v", err)
 	}
+	hearCaseApp(t, app)
 	defer app.Close()
 	startCtx, stop := context.WithTimeout(ctx, 60*time.Second)
 	defer stop()

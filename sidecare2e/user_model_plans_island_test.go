@@ -4,8 +4,6 @@ package sidecare2e
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -38,8 +36,6 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 				plans.configure("", settings)
 				plans.watchApp(names[opened], phone.settings.StateDir, settings)
 				opened++
-				// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
-				settings.Storage.Format2 = true
 			})
 		if err != nil {
 			t.Fatalf("open the SDK app: %v", err)
@@ -62,17 +58,9 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 			t.Fatalf("%s keeps its content on %s", name, mode)
 		}
 		apps, islands = append(apps, app), append(islands, plans.installCore(t, ctx, name, app.Core(), nil))
-	}
-	// An island a moment old does not know yet that it takes format 2.
-	for _, island := range islands {
-		userRecoveryWait(ctx, t, island.Name+" to stand on its own store", func() (bool, error) {
-			client := island.Sidecar().EvsClient()
-			if client == nil {
-				return false, errors.New("it has no store client yet")
-			}
-			admitted, known := client.Format2Gate()
-			return admitted, fmt.Errorf("it takes format 2: %t, known: %t", admitted, known)
-		})
+		// An island keeps a login's record once Dana turned format 2 on there.
+		turnOnUserIslandFormat2(ctx, t, app, false, false)
+		awaitUserFormat2(ctx, t, name, app.Core())
 	}
 	return ctx, cancel, plans, apps, islands
 }
@@ -120,20 +108,19 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatalf("the phone's island used the laptop's login: %v", err)
 		}
 
-		// Reading the disclosure at the laptop was Dana's first change there, which made her vault on that island alone.
+		// Each island's app made Dana's vault there by itself (SITE-6), and neither island reads the other's.
 		vaults := []sidecar.Id{}
 		for _, island := range islands {
-			config, err := island.Sidecar().MemberHarnessConfig()
-			if err != nil {
-				t.Fatal(err)
+			core := island.Sidecar()
+			memberId, ok := sidecar.NewRecordAuthView(core.ConfigFollower().Client().State()).Member(core.Identity().SidecarId)
+			if !ok {
+				t.Fatalf("%s has no member on its own island", island.Name)
 			}
-			read, err := config.Read(ctx)
-			if err != nil {
-				t.Fatalf("%s reads Dana's config: %v", island.Name, err)
-			}
-			vaults = append(vaults, read.VaultId)
+			vault := makeUserPlanVault(ctx, t, core, memberId)
+			awaitUserPlanVault(ctx, t, island.Name, core, vault)
+			vaults = append(vaults, vault)
 		}
-		if vaults[0] == (sidecar.Id{}) || vaults[1] != (sidecar.Id{}) {
+		if vaults[0] == vaults[1] {
 			t.Fatalf("Dana's vaults on the laptop's island and the phone's: %v", vaults)
 		}
 

@@ -14,6 +14,11 @@ func ComputeEnclaveMonthOffMigrationVersion() int {
 	return computeEnclaveMigrationVersion("compute_enclave_month_off")
 }
 
+// The version carrying what an incarnation's charges name.
+func ComputeEnclaveChargeMigrationVersion() int {
+	return computeEnclaveMigrationVersion("compute_enclave_charge")
+}
+
 // The version of the enclave's pending step named id, 0 where this binary links none.
 func computeEnclaveMigrationVersion(id string) int {
 	if SidecarMgC3Linked() {

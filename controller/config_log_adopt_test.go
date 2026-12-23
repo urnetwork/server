@@ -4,9 +4,9 @@ package controller
 
 // §7.9's Community answers through the controller (storage-log-adopt-server; owner decision 816; D-EVS-80): on a free
 // network the log's POSTs and its read answer 409 local_store, the read served again in a grace; an upgraded network
-// whose sidecar enrolled while it was Community takes no base 1 and appends nothing until POST /network/config/adopt
-// takes its local log, from its owner's untagged device, which the run admits; after it the routes are api's, and a
-// second adoption is refused.
+// whose sidecar enrolled while it was Community takes no base 1 and appends nothing, and no adoption either while its
+// store is its own devices', Pro's; on a compute plan POST /network/config/adopt takes its local log, from its owner's
+// untagged device, which the run admits; after it the routes are api's, and a second adoption is refused.
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -98,6 +99,16 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			Pro:                   true,
 		})
 		model.UpdateProNetwork(ctx, networkId)
+		_, err = NetworkConfigAdopt(adopt, clientSession)
+		requireLocalStore("the adoption of a Pro network whose store is its own devices'", err)
+		// a compute plan hosts its store
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, 'adopt-plan', $4, $5, $6, $4)
+			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), now,
+				now.Add(30*24*time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
+		})
 		_, err = NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
 		requireLocalStore("an upgraded network's base 1 before its adoption", err)
 

@@ -210,6 +210,9 @@ func (self *ComputePlayStore) refund(ctx context.Context, orderId string) error 
 	return nil
 }
 
+// An obfuscated account id the app never set, which no later read makes a network's.
+var errComputePlayAccountId = errors.New("compute play: an obfuscated account id that names no network")
+
 // The network an obfuscated account id names, a subscription payment id or a plain network id; nil where it names
 // none; an error where it names one that is not an id.
 func computePlayNamedNetworkId(ctx context.Context, obfuscatedAccountId string) (*server.Id, error) {
@@ -218,15 +221,19 @@ func computePlayNamedNetworkId(ctx context.Context, obfuscatedAccountId string) 
 	}
 	named, err := server.ParseId(obfuscatedAccountId)
 	if err != nil {
-		return nil, errors.New("compute play: an obfuscated account id that names no network")
+		return nil, errComputePlayAccountId
 	}
 	var networkId server.Id
-	var lookupErr error
+	var lookupErr, returnErr error
 	server.HandleError(func() {
 		networkId, lookupErr = model.SubscriptionGetNetworkIdForPaymentIdInConn(nil, ctx, named)
 	}, func(err error) {
-		lookupErr = err
+		returnErr = err
 	})
+	if returnErr != nil {
+		// the database did not say
+		return nil, returnErr
+	}
 	if lookupErr != nil {
 		// the obfuscated account id is a plain network id
 		networkId = named
@@ -404,8 +411,11 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 		return &computePlayOutcome{status: VerifyPurchaseStatusPending}, nil
 	}
 	networkId, err := self.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, reporter)
-	if err != nil {
+	if errors.Is(err, errComputePlayAccountId) {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	if networkId == nil {
 		return nil, errors.New("compute play: a subscription no account id or binding names")

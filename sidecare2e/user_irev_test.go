@@ -819,16 +819,32 @@ func TestE2eUserIrev7(t *testing.T) {
 	qualification.finish(t)
 }
 
-// IREV-10 whole. The runs of its pull-request template need parts the product
-// does not have, and the design keeps a template from sending a digest.
+// IREV-10's two programs that work on a schedule. The one that sends is a
+// scheduled prompt program with an approved recipient, since a template's
+// approval reaches its repositories and no mail (DESIGN-COMPUTE §29.10). Its
+// delivery is reviewed, and still is once Dana turned the default for
+// unattended runs off. The one that opens pull requests is a shipped
+// template, whose own switch turns its reviewer off and nothing else's.
+// TestE2eUserIrev10Template holds what a failed review does there.
 func TestE2eUserIrev10(t *testing.T) {
-	t.Skip("not run: TestE2eUserIrev10Switches holds the setups and their approvals, the saved program on its schedule, the launched and attended agents, the chat, Dana's switches and an agent's tries at them. " +
-		"The case also asks for a template whose step sends a digest, which DESIGN-COMPUTE 29.10 rules out: a template's approval reaches its repositories and no mail, calendar or other service. " +
-		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
-		"and a reviewer in an installed template's own scheduled run, which keeps its result and delivers nothing")
+	requireUserSdkFixture(t)
+	qualification := qualifyUserReview(t, "IREV-10", 3)
+	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		mail.host(ctx, t, func(desk *userReviewDesk) {
+			desk.deliver(ctx, t, &userReviewRelease{name: "digest", count: 1, attempts: []userReviewAttempt{{version: 3}}})
+			desk.terminal.confirm(t, ctx, "Turn off independent review for unattended runs?", "y", "harness", "reviewer", "none", "--default")
+			if err := desk.writer.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			desk.deliver(ctx, t, &userReviewRelease{name: "digest-after", count: 1, attempts: []userReviewAttempt{{version: 4}}})
+			qualification.checkpoint(t, mail.world)
+		})
+	})
+	runUserReviewTemplate(t, qualification)
+	qualification.finish(t)
 }
 
-// IREV-10 but for its templates' own runs. The reviewer is on for every
+// IREV-10 but for its scheduled work (TestE2eUserIrev10). The reviewer is on for every
 // program and every unattended run, each setup saying so, and off for an
 // attended agent until its switch. Only Dana's own switches move it, and
 // each one moves only what it names.

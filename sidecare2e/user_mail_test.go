@@ -396,12 +396,6 @@ func TestE2eUserMail5(t *testing.T) {
 	runUserMail5(t)
 }
 
-// What MAIL-5 asks of admin@ beyond its being nobody's to take: DESIGN.md §15.8 gives a Team's to an autogroup:admin group
-// repo and a person's own network's to its owner's mailbox, and postmaster@ and abuse@ with it.
-func TestE2eUserMail5Admin(t *testing.T) {
-	t.Skip("no network has an admin@ inbox yet: nothing calls MailConfig.CreateAddress for an admin record or creates a repo whose inbox is admin, so admin@, postmaster@ and abuse@ are refused as unknown on every network")
-}
-
 // MAIL-6: mail that tidies itself, on every variant. The journey is runUserMail6, which needs the devices' own apps in a
 // Linux build with tags=sidecar_testhooks,sidecar_native_s5.
 func TestE2eUserMail6(t *testing.T) {
@@ -409,10 +403,9 @@ func TestE2eUserMail6(t *testing.T) {
 }
 
 // What MAIL-6 asks beyond the rule: the model Sam picks for spam, on its device or in an enclave, with each verdict
-// naming it and how sure it was, and a report of a spam message with its switch and its opt-in for the sender's
-// provider. DESIGN.md keeps both decided ahead of their code.
-func TestE2eUserMail6ModelAndReport(t *testing.T) {
-	t.Skip("no spam model or report can be chosen yet: the sdk's inbox names no model for a verdict (sidecar_mail_inbox.go, B20), nothing hands a message to a model for one, and api takes no report of a member's mail")
+// naming it and how sure it was. DESIGN.md §15.9 keeps it decided ahead of its code.
+func TestE2eUserMail6Model(t *testing.T) {
+	t.Skip("no model can be chosen for spam yet: the sdk's inbox names no model for a verdict (sidecar_mail_inbox.go, B20), and nothing hands a message to a model for one")
 }
 
 // MAIL-7: an ordinary mail client beside the phone, on every variant. The journey is runUserMail7, which needs the stock

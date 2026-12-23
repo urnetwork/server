@@ -407,6 +407,8 @@ func GrantTeamX402MonthInTx(
 	if _, err := AddTeamPrepaidGrantInTx(ctx, tx, networkId, startTime, endTime, netRevenue); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	// the seats it bought let in who waits for one
+	SettleTeamSeatsInTx(ctx, tx, networkId, now)
 	return startTime, endTime, nil
 }
 
@@ -430,30 +432,7 @@ func GrantTeamX402SeatInTx(
 	if !getTeamPlanInTx(ctx, tx, networkId, now).Live {
 		return time.Time{}, time.Time{}, ErrTeamX402NotLive
 	}
-	// at the database's microsecond, so the probe below compares what it stores
-	startTime = now.UTC().Truncate(time.Microsecond)
-	// the renewal's key holds no transaction: two seats bought in the same
-	// microsecond take neighboring ones, so neither overwrites the other
-	for {
-		var taken bool
-		server.Raise(tx.QueryRow(
-			ctx,
-			`
-				SELECT EXISTS (
-					SELECT 1 FROM subscription_renewal
-					WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4
-				)
-			`,
-			networkId,
-			SubscriptionTypeTeamSeat,
-			SubscriptionMarketX402,
-			startTime,
-		).Scan(&taken))
-		if !taken {
-			break
-		}
-		startTime = startTime.Add(time.Microsecond)
-	}
+	startTime = TeamSeatRenewalStartInTx(ctx, tx, networkId, SubscriptionMarketX402, now)
 	endTime = startTime.Add(TeamX402PeriodDuration)
 	paidEndTime := endTime
 	if err := AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
@@ -467,5 +446,7 @@ func GrantTeamX402SeatInTx(
 	}); err != nil {
 		return time.Time{}, time.Time{}, err
 	}
+	// the seats it bought let in who waits for one
+	SettleTeamSeatsInTx(ctx, tx, networkId, now)
 	return startTime, endTime, nil
 }

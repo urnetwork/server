@@ -74,7 +74,8 @@ func (self *userReviewSetup) models() []*sidecar.InferManifestModel {
 	return append(models, judge)
 }
 
-// Dana's network with her computers: her own, verified as a person's is, or the Team she owns.
+// Dana's network with her computers: her own or the Team she owns, verified before anything reads its standing, since only
+// a verified network mails anyone outside it.
 func (self *userReviewSetup) network(ctx context.Context, t testing.TB, world *World, computerCount int, device func(string, *sidecar.SidecarSettings)) *WorldNetwork {
 	t.Helper()
 	const name = "dana-release"
@@ -94,6 +95,9 @@ func (self *userReviewSetup) network(ctx context.Context, t testing.TB, world *W
 	team, err := world.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatalf("make Dana's Team: %v", err)
+	}
+	if err := world.VerifyNetwork(ctx, team.WorldNetwork, false, nil); err != nil {
+		t.Fatal(err)
 	}
 	self.team = team
 	return team.WorldNetwork

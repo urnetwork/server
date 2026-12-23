@@ -8,8 +8,8 @@ package controller
 //	taskworker   compute_provider_prices' build, prune and publication (NewComputeProviderPricesRun)
 //	compute      GET /v1/catalog's filter and each TEE call's admission (computehost.HostDeps.Policy)
 //
-// A process follows only while sidecar.yml's compute gate is enabled, read before each pass: with the gate closed, as
-// it is in every env until the owner opens it, nothing is fetched and no policy is answered. Until a pass confirms the
+// A process follows only while sidecar.yml's compute gate is enabled, read before each pass and each answer: with the
+// gate closed, as it is in every env until the owner opens it, nothing is fetched and no policy is answered. Until a pass confirms the
 // policy the price list names no private model, and compute_provider_prices leaves the published catalog as it stands.
 //
 // No process here installs a TEE provider's production gate (ComputePolicyArgs.TeeEligibility): each waits for its own
@@ -131,8 +131,8 @@ type ComputeProviderPricesArgs struct {
 // compute_provider_prices' run in this process (DESIGN-COMPUTE §14.5), for work.InstallComputeProviderPrices: the
 // providers this deployment enables, judged by the policy and gates installed here (InstallComputePolicy), read at each
 // run. The registry is given no credentials file: a catalog is read without a provider's key, and the keys stay the
-// compute block's alone. A run before the policy is confirmed fails and waits, so a taskworker that restarts while the
-// serving path is away takes no model out of the published catalog. args may be nil.
+// compute block's alone. A run before the policy is confirmed, or during which it stops being, fails and waits, so a
+// taskworker that restarts while the serving path is away takes no model out of the published catalog. args may be nil.
 func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeProviderPricesRun, error) {
 	if args == nil {
 		args = &ComputeProviderPricesArgs{}
@@ -174,6 +174,7 @@ func NewComputeProviderPricesRun(args *ComputeProviderPricesArgs) (work.ComputeP
 		Registry:         registry,
 		Db:               db,
 		Policy:           InstalledComputePolicy,
+		CurrentPolicy:    installedComputePolicyCurrent,
 		TeeEligibility:   installedComputeTeeEligibility,
 		Metrics:          metrics,
 		Clock:            args.Clock,

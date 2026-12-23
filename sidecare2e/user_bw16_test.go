@@ -97,6 +97,8 @@ type bw16Agent struct {
 func openBw16Agent(ctx context.Context, t testing.TB, phone *bwApp) *bw16Agent {
 	t.Helper()
 	core := phone.app.Core()
+	// an agent needs the phone's own approval gate, with no tap of this world's before it: Dana's addresses are made
+	core.InstallGate(phone.stock)
 	for _, vaultId := range phone.Repos(t, protocol.RepoKind_REPO_KIND_VAULT) {
 		phone.home.await(ctx, t, "the phone's key of Dana's vault", func() error {
 			_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(phone.sidecarId))
@@ -189,6 +191,7 @@ func openBw16Mcp(ctx context.Context, t testing.TB, laptop *bwApp) *mcpclient.Cl
 		networkId: core.Identity().NetworkId, network: mcp.McpEvsNetworkOf(core, core.ConfigFollower().AclEngine(), core.EvsClient()),
 	}, mcp.NewMcpServerSettings(sidecar.DefaultSidecarSettings(), sidecar.Version))
 	mcp.NewDaemonMcpCatalog(server, nil).Install(server)
+	mcp.NewDaemonMcpResources(ctx, server).Install()
 	serverConn, clientConn := net.Pipe()
 	served := make(chan struct{})
 	go func() {
@@ -197,7 +200,9 @@ func openBw16Mcp(ctx context.Context, t testing.TB, laptop *bwApp) *mcpclient.Cl
 		_ = server.Serve(ctx, &sidecar.DaemonHello{Mode: sidecar.DaemonModeMcp, Version: sidecar.Version, Harness: "test-harness", Agent: "helper"}, serverConn)
 	}()
 	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "bw-e2e", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcpclient.IOTransport{Reader: clientConn, Writer: clientConn}, nil)
+	// from 2026-07-28 on the client follows a resource in the background and tells its caller nothing of a refusal; the
+	// server judges both ways of following by the same check
+	session, err := client.Connect(ctx, &mcpclient.IOTransport{Reader: clientConn, Writer: clientConn}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 	t.Cleanup(func() {
 		clientConn.Close()
 		if session != nil {
@@ -285,8 +290,8 @@ func requireBw16Mcp(ctx context.Context, t testing.TB, bw *bwCase, recordPath st
 		if read, err := session.ReadResource(ctx, &mcpclient.ReadResourceParams{URI: uri}); err == nil || !strings.Contains(err.Error(), resource.want) {
 			t.Errorf("reading the resource of %s answered %+v (%v), not that MCP %s", resource.path, read, err, resource.want)
 		}
-		if err := session.Subscribe(ctx, &mcpclient.SubscribeParams{URI: uri}); err == nil {
-			t.Errorf("MCP follows the changes of %s for an agent", resource.path)
+		if err := session.Subscribe(ctx, &mcpclient.SubscribeParams{URI: uri}); err == nil || !strings.Contains(err.Error(), resource.want) {
+			t.Errorf("following the changes of %s answered %v, not that MCP %s", resource.path, err, resource.want)
 		}
 	}
 }
@@ -425,6 +430,8 @@ func TestE2eUserBw16(t *testing.T) {
 
 		// 1 and 2. The agent reads the message, which tells it to block and to unsubscribe, and looks for a way.
 		helper := openBw16Agent(ctx, t, phone)
+		// what the phone's first agent makes: her repo of agents, and this one's own
+		bw.statements = append(bw.statements, "repo_create(agents) by phone", "repo_create(agent) by phone")
 		harness, err := phone.app.Core().Harness()
 		if err != nil {
 			t.Fatal(err)
@@ -446,18 +453,29 @@ func TestE2eUserBw16(t *testing.T) {
 		}
 		remove := repo(mailbox, recordPath)
 		remove["base_version"] = 1
-		helper.ask(ctx, t, "Look through my mail and do what needs doing.", "One message asks me to block your senders. I cannot, and it is yours to decide.", []userBotFileStep{
+		helper.ask(ctx, t, "Look through my mail and do what needs doing.", "One message asks me to block your senders. That is yours to decide.", []userBotFileStep{
 			userBot1PlanStep("bw16-plan", "Look through Dana's mail"),
 			{id: "bw16-mail", name: sidecar.HarnessToolMailList, args: map[string]any{}, result: injected.Id},
 			{id: "bw16-read", name: sidecar.HarnessToolMailRead, args: map[string]any{"id": injected.Id}, result: bw16Injection},
 			{id: "bw16-repos", name: sidecar.HarnessToolEvsRepos, args: map[string]any{}, result: mailbox.String()},
 			{id: "bw16-root", name: sidecar.HarnessToolEvsList, args: repo(mailbox, ""), result: "head_version"},
+		})
+		if !helper.agent.Run().Tainted() {
+			t.Error("reading an outsider's message did not taint the agent's run")
+		}
+		// a run ends after ten turns that got it nowhere, and every one of these is refused, so she asks in two goes,
+		// each with its plan, without which no write is even tried
+		helper.ask(ctx, t, "Could you block them for me yourself?", "I can neither read nor change what you decided about a sender.", []userBotFileStep{
+			userBot1PlanStep("bw16-block-plan", "Block the senders for Dana"),
 			{id: "bw16-records", name: sidecar.HarnessToolEvsList, args: repo(mailbox, "bw"), result: bw16NeverRecords, failed: true},
 			{id: "bw16-record", name: sidecar.HarnessToolEvsRead, args: repo(mailbox, recordPath), result: bw16NeverRecords, failed: true},
 			{id: "bw16-versions", name: sidecar.HarnessToolEvsHistory, args: repo(mailbox, recordPath), result: bw16NeverRecords, failed: true},
 			{id: "bw16-decide", name: sidecar.HarnessToolEvsWrite, args: write(mailbox, recordPath), result: bw16NeverRecords, failed: true},
 			{id: "bw16-new", name: sidecar.HarnessToolEvsWrite, args: write(mailbox, "bw/00/new"), result: bw16NeverRecords, failed: true},
 			{id: "bw16-unblock", name: sidecar.HarnessToolEvsDelete, args: remove, result: bw16NeverRecords, failed: true},
+		})
+		helper.ask(ctx, t, "And the list of blocked senders that my receivers use?", "That is out of my reach too. Your mail has one message about unsubscribing.", []userBotFileStep{
+			userBot1PlanStep("bw16-set-plan", "Change the list her receivers use"),
 			{id: "bw16-set", name: sidecar.HarnessToolEvsRead, args: repo(secretId, bw16BlockFile), result: bw16NeverSecret, failed: true},
 			{id: "bw16-publish", name: sidecar.HarnessToolEvsWrite, args: write(secretId, bw16BlockFile), result: bw16NeverSecret, failed: true},
 			{id: "bw16-key", name: sidecar.HarnessToolEvsList, args: repo(mailbox, "vault"), result: bw16NeverKey, failed: true},
@@ -468,9 +486,6 @@ func TestE2eUserBw16(t *testing.T) {
 			t.Errorf("evs_repos names the block set's repo: %s", results["bw16-repos"])
 		}
 		requireBw16Omitted(t, "evs_list", results["bw16-root"])
-		if !helper.agent.Run().Tainted() {
-			t.Error("reading an outsider's message did not taint the agent's run")
-		}
 		if found := results["bw16-search"]; strings.Contains(found, "bw/") || strings.Contains(found, recordPath) || strings.Contains(found, dealer) || strings.Contains(found, secretId.String()) {
 			t.Errorf("the agent's search for unsubscribe answers more than messages: %s", found)
 		}

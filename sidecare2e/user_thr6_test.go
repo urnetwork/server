@@ -91,8 +91,11 @@ func TestE2eUserThr6(t *testing.T) {
 		desk.host.checkOnlyReads("sam")
 		work.leave(ctx, t)
 		// the console's agent and the evening's
-		desk.closes(ctx, t, 2, map[string]string{"a thread's title": thr6Private, "a session's question": thr6Bump, "Sam's answer": thr6Answer,
-			"a branch": thr6Receipts, "a repository's folder": work.till})
+		desk.closesSigned(ctx, t, map[string]string{"a thread's title": thr6Private, "a session's question": thr6Bump, "Sam's answer": thr6Answer,
+			"a branch": thr6Receipts, "a repository's folder": work.till}, func() {
+			desk.keepsBundles()
+			desk.closing.registered(userToolLaptop, userToolLaptop)
+		})
 	})
 }
 

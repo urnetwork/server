@@ -41,7 +41,14 @@ func TestE2eUserDec14(t *testing.T) {
 		}
 	}
 	// the seller says one machine is idle and every other full. It answers first too, so it wins the pairs it is in.
-	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, FirstTokenP95: time.Millisecond, FirstTokenWaits: true}, func(ctx context.Context, world *userTeeWorld) {
+	var closing *caseClose
+	const marker = "the operator's staging-only name"
+	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, FirstTokenP95: time.Millisecond, FirstTokenWaits: true, Close: func(made *caseClose) {
+		closing = made
+		leaveUserTeeChecks(closing, userTeeRecorded)
+		closing.settings.Privacy.UnshownKindReasons[marker] = "no output may show it, and each refusal is held to naming its line alone"
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The first takes it.", "A third machine takes it.", "Under the new policy.")
+	}}, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-dec-14-dana")
 		gateway := dana.openGateway(ctx)
 		defer gateway.close()
@@ -76,10 +83,12 @@ func TestE2eUserDec14(t *testing.T) {
 
 		// 2. and 3. The policy the next sitting would sign, held to the operator's registry and to its readers.
 		operator := newUserDec14Operator(world)
+		closing.Plant(closing.currentCapture(), marker, operator.marker)
 		operator.checkMarker()
 		signed := operator.checkTransport()
 		world.publishSigned(signed)
 		dana.fetchPolicy(ctx)
+		plantUserTee("answer", "Under the new policy.")
 		world.script("Under the new policy.")
 		agent := dana.newAgent("after-the-sitting", userTeeModel, sidecar.HarnessHedgeOff)
 		requireUserTeeServedBy(world.t, agent.prompt(ctx, "Run this errand."), agent.requirePair().First.InstanceId)
@@ -142,6 +151,7 @@ func checkUserDec14Refusals(ctx context.Context, world *userTeeWorld, dana *user
 	}
 
 	agent := dana.newAgent("moved", userTeeModel, sidecar.HarnessHedgeOff)
+	plantUserTee("answer", "The first takes it.")
 	world.script("The first takes it.")
 	requireUserTeeServedBy(t, agent.prompt(ctx, "Run this errand."), agent.requirePair().First.InstanceId)
 	pair := agent.requirePair()
@@ -149,6 +159,7 @@ func checkUserDec14Refusals(ctx context.Context, world *userTeeWorld, dana *user
 		service.Instance(target.InstanceId).SetCapacity(-1)
 	}
 	base := len(service.Refusals())
+	plantUserTee("answer", "A third machine takes it.")
 	world.script("A third machine takes it.")
 	turn := agent.prompt(ctx, "And one more.")
 	if got, want := refused(base), []string{pair.First.InstanceId, pair.Second.InstanceId}; !slices.Equal(got, want) {
@@ -159,6 +170,12 @@ func checkUserDec14Refusals(ctx context.Context, world *userTeeWorld, dana *user
 		t.Fatalf("two refusals moved the run from %+v to %+v", pair, moved)
 	}
 	requireUserTeeServedBy(t, turn, moved.First.InstanceId)
+
+	// Dana's other device reads the run's two answers in her record, and no call for a refusal.
+	calls := dana.modelCalls(ctx)
+	if len(calls) != 2 || calls[0].runId != agent.runId || calls[1].runId != agent.runId {
+		t.Fatalf("the record holds %d calls, wanted the run's two: %s", len(calls), dana.recordState())
+	}
 
 	// Every machine full: each call asks as many as it may, no one twice, and then says there is no room.
 	for _, machine := range machines {

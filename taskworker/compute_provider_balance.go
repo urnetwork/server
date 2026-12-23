@@ -1,5 +1,5 @@
 // compute_provider_balance in taskworker (DESIGN-COMPUTE §10.4, §14.5; GAMMA-M12-10): the hourly read of each account
-// compute_gamma.yml lists, through that provider's own adapter, against its forecast.
+// compute_gamma.yml lists, through that provider's own adapter, against its forecast, the enclaves running at it included.
 //
 //	installed   where this binary links the charges and the providers' ledger, and the file lists an account this worker
 //	            reads whose adapter this release enables in this env; so a deployment that pays no provider, or enables
@@ -12,7 +12,8 @@
 //	            the adapters may name. No K_P: its signer is on the computeservice hosts alone (§10.5), which read the
 //	            accounts that need it (computeservice.ComputeHostBalanceProviders)
 //
-// It reads balances. It can sign, submit and top up nothing.
+// It reads balances, and takes a provider that left a gamma payment uncredited for 48 hours out of the catalog (§10.9).
+// It can sign, submit and top up nothing.
 package taskworker
 
 import (
@@ -66,6 +67,9 @@ type ComputeProviderBalanceArgs struct {
 	Config func() (*computeservice.GammaTreasuryConfig, error)
 	// The adapters' credentials file. nil: compute-providers.yml from this worker's vault, and no other.
 	SecretFile func(name string) ([]byte, error)
+	// What the running enclaves cost at each provider, for its forecast. nil: the enclaves' rows, where this binary links
+	// them, else nothing.
+	Rates computeservice.ComputeTreasuryEnclaveRates
 	// The newest verified compute policy. nil: the one InstallComputePolicySource gives, else the one this process
 	// follows.
 	Policy func() *sidecar.ComputePolicy
@@ -85,6 +89,8 @@ type ComputeProviderBalanceRun struct {
 	stateLock sync.Mutex
 	// the gauges, made once so an older occurrence delivered late changes nothing (NewComputeProviderBalanceGauges)
 	deliver func(context.Context, computeservice.ComputeProviderBalanceObservation) error
+	// set with deliver
+	alarms sidecar.MetricsCounter
 }
 
 func NewComputeProviderBalanceRun(args *ComputeProviderBalanceArgs) *ComputeProviderBalanceRun {
@@ -188,6 +194,7 @@ func (self *ComputeProviderBalanceRun) gauges(env operator.Env) (func(context.Co
 			return nil, err
 		}
 		self.deliver = computeservice.NewComputeProviderBalanceGauges(metrics)
+		self.alarms = metrics.Counter("urnetwork_compute_alarms_total", "compute faults that alarm, by kind", "kind")
 	}
 	return self.deliver, nil
 }
@@ -207,14 +214,21 @@ func (self *ComputeProviderBalanceRun) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	alarm := func(kind string, format string, args ...any) {
+		self.alarms.Add(1, kind)
+		glog.Errorf("[computejobs]"+format+"\n", args...)
+	}
 	return computeservice.ComputeProviderBalanceJob{
-		Env: env, Config: config, Providers: providers, Elsewhere: computeservice.ComputeHostBalanceProviders(config),
-		Deliver: deliver, Treasury: self.args.Treasury, Settings: self.args.Settings, Clock: self.args.Clock,
+		Env: env, Config: config, Rates: self.args.Rates, Providers: providers, Elsewhere: computeservice.ComputeHostBalanceProviders(config),
+		Deliver: deliver, Treasury: self.args.Treasury, Settings: self.args.Settings, Clock: self.args.Clock, Alarm: alarm,
 	}.Run(ctx)
 }
 
 // Only a worker whose binary links the charges and the providers' ledger, with an account to read, checks balances.
 func installComputeProviderBalanceRun(deps *work.ComputeJobDeps, linked func(string) bool, run *ComputeProviderBalanceRun) {
+	if run.args.Rates == nil && linked(work.ComputeJobGroupEnclaves) {
+		run.args.Rates = computeservice.EnclaveProviderRates{}
+	}
 	if linked(work.ComputeJobGroupLedger) && linked(work.ComputeJobGroupProviders) && run.Due() {
 		deps.ProviderBalanceRun = run.Run
 	}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
@@ -55,6 +56,10 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	for check, reason := range args.leftOut {
 		closing.leaveOut(reason, check)
 	}
+	if err := closing.Surprises().Expect("a device ends a session it turns out not to need, one that was still opening logs so", sidecartest.CaseSurpriseError,
+		`\] \[tls\]`+caseRedisId+` client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2); err != nil {
+		t.Fatal(err)
+	}
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.ConfigureWorld, settings.DeskMethods = args.name, closing.join, userFileReachMethods
 	if args.configure != nil {
@@ -62,6 +67,8 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		reach := &userFileReach{userToolWorld: world, closing: closing, writer: openUserFileWriter(ctx, t, world.desk.device)}
+		// a turn that wrote a page leaves a memory, which a later prompt of like words begins with; a tainted run leaves none
+		world.desk.model.own = []string{"memory"}
 		run(ctx, t, reach)
 		world.readLastRun(ctx, t, qualification)
 		closing.finish(ctx, t)
@@ -140,6 +147,14 @@ func userFileRemote(t testing.TB, core *sidecar.Sidecar, client *sidecar.EvsClie
 	return remote.Url
 }
 
+// What the phone calls a file of the repo, by the label its app has read.
+func (self *userFileReach) phoneUrl(ctx context.Context, t testing.TB, repo *userFileRepo, path string) string {
+	t.Helper()
+	core := self.phone.app.Core()
+	awaitUserFilePhoneLabel(ctx, t, core)
+	return userFileRemote(t, core, core.EvsClient(), repo.id) + "/" + path
+}
+
 // Waits for the label a phone's app reads from api at its first client generation: from then on it names each repo by it,
 // and by the network's id before.
 func awaitUserFilePhoneLabel(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
@@ -178,7 +193,7 @@ func (self *userFileReach) watchFolder(ctx context.Context, t testing.TB, name s
 	for path, text := range files {
 		writeUserFile(t, filepath.Join(folder, path), text)
 	}
-	if err := self.desk.core.WatchFileFolder(folder, self.desk.cli.home, nil); err != nil {
+	if err := self.desk.core.WatchFilePaths(folder, self.desk.cli.home, watchUserFileFolder); err != nil {
 		t.Fatalf("watch %s: %v", name, err)
 	}
 	t.Cleanup(func() { self.desk.core.UnwatchFileFolder(folder) })
@@ -286,6 +301,45 @@ func userFileLinks(nodes []*sidecar.SessionReadNode) []*protocol.FileLink {
 	return links
 }
 
+// The links of the files that calls of a run touched, by the call: the record's own entry of each call holds them
+// (§39.8), and this is how the phone reads it.
+func (self *userFileReach) awaitCallLinks(ctx context.Context, t testing.TB, runId sidecar.Id, callIds ...string) map[string][]*protocol.FileLink {
+	t.Helper()
+	links := map[string][]*protocol.FileLink{}
+	awaitPassiveVaultT3(t, ctx, "the phone to read what the run's calls touched", func(step context.Context) (bool, error) {
+		reader := self.phoneRecord.Reader()
+		if err := reader.Sync(step, self.vaultId); err != nil {
+			if churnLoadTransient(err) != "" {
+				return false, nil
+			}
+			return false, err
+		}
+		clear(links)
+		rows, _ := reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindToolCall)
+		for _, callId := range callIds {
+			actionId, err := sidecar.RecordToolActionId(runId, callId)
+			if err != nil {
+				return false, err
+			}
+			for _, row := range rows {
+				if row.State != sidecar.RecordEntryLive || !bytes.Equal(row.Header.Header.GetActionId(), actionId[:]) {
+					continue
+				}
+				body := &protocol.ToolCallBody{}
+				if err := proto.Unmarshal(row.Body, body); err != nil {
+					return false, err
+				}
+				if links[callId] != nil {
+					t.Fatalf("the record holds the call %s twice", callId)
+				}
+				links[callId] = append([]*protocol.FileLink{}, body.GetLinks()...)
+			}
+		}
+		return len(links) == len(callIds), nil
+	})
+	return links
+}
+
 // How many zero bytes data ends with.
 func userFileZeroTail(data []byte) int {
 	return len(data) - len(bytes.TrimRight(data, "\x00"))
@@ -301,7 +355,7 @@ func (self *userFileReach) useModels(t testing.TB, models []*sidecar.InferManife
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.desk.model = &userToolModel{ScriptedModel: model, runs: self.desk.model.runs}
+	self.desk.model = &userToolModel{ScriptedModel: model, runs: self.desk.model.runs, own: self.desk.model.own}
 	if err := self.desk.core.SetInferLocalEngine(self.desk.model); err != nil {
 		t.Fatal(err)
 	}
