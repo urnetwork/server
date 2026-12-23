@@ -222,6 +222,15 @@ func s12SdkSearchMore(ctx context.Context, t testing.TB, network *WorldNetwork, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An indexer names the version it searched with that version's chain (§11.14's coverage row). The app follows the
+	// ref's index itself, so a chain its own replay does not hold is a fork, and it leaves that indexer.
+	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard); err != nil {
+		t.Fatalf("the indexer's own read of the file: %v", err)
+	}
+	refPin, held, err := writer.Pins().Pin(repoId, ref)
+	if err != nil || !held || refPin.Version < wrote.Version {
+		t.Fatalf("the indexer's pin of the ref after its write at %d: %+v, held %t, %v", wrote.Version, refPin, held, err)
+	}
 	config := owner.Follower().Client()
 	configRepo := sidecar.Id(config.State().Genesis().GetConfigRepoId())
 	if err := ownerSidecar.DesignateIndexer(ctx, protocol.IndexerScope_INDEXER_SCOPE_NETWORK,
@@ -263,7 +272,7 @@ func s12SdkSearchMore(ctx context.Context, t testing.TB, network *WorldNetwork, 
 	}
 	indexer := &s12SdkIndexer{
 		ready: make(chan struct{}), requester: app.Core().Identity(), repo: repoId,
-		query: query, ref: ref, refVersion: wrote.Version,
+		query: query, ref: ref, refVersion: refPin.Version, refChain: refPin.Chain[:],
 		hit: &protocol.SearchHit{
 			RepoId: repoId.Bytes(), RefId: ref.Bytes(), DocKey: docKey[:], Locator: path,
 			Version: wrote.PathVersion, TimeMs: readInfo.Time.UnixMilli(), Signer: ownerId.Bytes(), State: uint32(sidecar.SearchVerified),
@@ -334,6 +343,7 @@ type s12SdkIndexer struct {
 	requester  *sidecar.SidecarIdentity
 	repo, ref  sidecar.Id
 	refVersion uint64
+	refChain   []byte
 	query      string
 	hit        *protocol.SearchHit
 }
@@ -385,7 +395,7 @@ func (self *s12SdkIndexer) reply(message *sidecar.SubprotocolRequest) ([]byte, e
 		SearchVersion: request.SearchVersion, SearchId: request.SearchId, Page: request.Page,
 		Status: uint32(protocol.SearchStatus_SEARCH_OK), Complete: true, Phase: 1,
 		Coverage: []*protocol.SearchCoverage{{
-			RepoId: self.repo.Bytes(), RefId: self.ref.Bytes(), RefVersion: self.refVersion, Served: uint32(protocol.SearchServed_SERVED_TEXT),
+			RepoId: self.repo.Bytes(), RefId: self.ref.Bytes(), RefVersion: self.refVersion, Chain: self.refChain, Served: uint32(protocol.SearchServed_SERVED_TEXT),
 		}},
 		Hits: []*protocol.SearchHit{self.hit},
 	}
