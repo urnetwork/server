@@ -108,8 +108,8 @@ func plantUserCache(closing *caseClose, capture *sidecartest.PrivacyCapture, nee
 }
 
 // Reads the model calls signed in vaultId on the person's other device, whose record witness is: count of them, each of
-// which rebuilds there, exact and verified, to the request writer's device signed.
-func requireUserCacheRecord(t testing.TB, ctx context.Context, vaultId sidecar.Id, writer *sidecar.SidecarRecord, witness *sidecar.SidecarRecord, count int) {
+// which rebuilds there, exact and verified, to the request writer's device signed. Returns the text of each request.
+func requireUserCacheRecord(t testing.TB, ctx context.Context, vaultId sidecar.Id, writer *sidecar.SidecarRecord, witness *sidecar.SidecarRecord, count int) []string {
 	t.Helper()
 	if err := writer.Flush(ctx); err != nil {
 		t.Fatalf("publish the record: %v", err)
@@ -132,6 +132,7 @@ func requireUserCacheRecord(t testing.TB, ctx context.Context, vaultId sidecar.I
 	open := func(ctx context.Context, runId sidecar.Id) (*sidecar.SessionRunView, error) {
 		return witness.SessionReader().Open(ctx, vaultId, runId)
 	}
+	texts := []string{}
 	for runId, calls := range made {
 		run, err := open(ctx, runId)
 		if err != nil || len(run.Calls) != calls {
@@ -145,7 +146,10 @@ func requireUserCacheRecord(t testing.TB, ctx context.Context, vaultId sidecar.I
 			case rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil:
 				t.Errorf("call %d of run %s to %s rebuilds as %s, exact %t: %s %s", index+1, runId, call.Body.GetModel(), rebuilt.Check,
 					rebuilt.Exact, rebuilt.Fault, rebuilt.Why)
+			default:
+				texts = append(texts, cache11RequestText(rebuilt.Request))
 			}
 		}
 	}
+	return texts
 }
