@@ -563,7 +563,8 @@ func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.
 		if self.holder == nil {
 			t.Fatalf("git took a push with no evs to land in:\n%s", output)
 		}
-		if words, err := clone.native.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "waiting for "+self.holder.Name) {
+		// it names the store's device by its id, as nobody has named it here
+		if words, err := clone.native.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "1 change waiting for "+self.holder.Binding.SidecarId.String()) {
 			t.Fatalf("git took a push with the store away, and the device does not say that it waits: %v\n%s\n%s", err, words, output)
 		}
 	}
