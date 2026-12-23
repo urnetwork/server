@@ -471,6 +471,10 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 
 		fleetKeyNames := map[string]struct{}{}
 		fleetKeyMatches := 0
+		// the sockets service keeps the NAS listener's lease key in its lease, and nowhere else (D-SOCK-23)
+		if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+			t.Fatal(err)
+		}
 		findings := capture.Scan()
 		mxScannedAt := time.Now()
 		for _, finding := range findings {
@@ -479,7 +483,7 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 				fleetKeyMatches++
 				continue
 			}
-			t.Error(userDayPrivacyFindingText(finding))
+			t.Error(life2PrivacyFindingText(finding))
 		}
 		objects, keys, rows := stores.Counts()
 		readErrors := len(stores.Errors())
