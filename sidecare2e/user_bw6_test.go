@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -262,6 +263,19 @@ func bw6StoredNames(ctx context.Context, t testing.TB, device *bwApp, mailboxId 
 	return names
 }
 
+// What a device's verified policy says of the audit block and of who reads repo by it, for a failure that turns on it.
+func bw6AuditOf(device *sidecart3.T3Device, repo sidecar.Id) string {
+	state := device.Follower().VerifiedState()
+	acl, err := state.Acl()
+	if err != nil {
+		return fmt.Sprintf("%s has no policy (%v)", device.Name, err)
+	}
+	block := acl.Rows().GetAudit()
+	return fmt.Sprintf("at %d %s holds the audit block %v with an opt-in of %d bytes, which lets %v read", state.Pin().GetVersion(), device.Name,
+		&protocol.AclAudit{ReaderAtoms: block.GetReaderAtoms(), RepoKinds: block.GetRepoKinds(), RepoIds: block.GetRepoIds()},
+		len(block.GetAuditOptIn()), acl.AuditReaders(repo, time.Now()))
+}
+
 // A device's evs client, with its component on the device's Sidecar. One with gkm's keys lists it as it makes the client.
 func bw6EvsOf(t testing.TB, device *sidecart3.T3Device) *sidecar.EvsClient {
 	t.Helper()
@@ -342,7 +356,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	var read *sidecar.MailBlockFileForTest
 	team.await(ctx, t, "the audit reader to read the block set's file", func() error {
 		if !worldEvsAccess(audit, last.Repo).Rights.Has(sidecar.AclEvsRead) {
-			return errors.New("the policy gives it no read")
+			return fmt.Errorf("the policy gives it no read: %s; %s", bw6AuditOf(audit, last.Repo), bw6AuditOf(team.Owner, last.Repo))
 		}
 		var err error
 		if read, err = sidecar.ReadMailBlockFileForTest(ctx, audit.Sidecar(), last.Repo); err == nil && read == nil {
