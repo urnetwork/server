@@ -31,8 +31,6 @@ const (
 	par15StoreSilence = 90 * time.Second
 	// past the 30 seconds between a device's dials of a holder that was away, and the dial after them
 	par15StoreRedial = 90 * time.Second
-	// past the case's end
-	par15StoreClaim = time.Hour
 )
 
 // Dana's phone, the NAS that holds her network's store, and the tablet that reads what landed.
@@ -170,20 +168,6 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false
-		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
-			t.Helper()
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
-				// a release's claim on a run ends at the first renewal the store's holder does not answer (QD-2094), within half
-				// a minute, so what R-HARN-13 has a run do meanwhile shows only while a longer one lasts
-				settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = par15StoreClaim, par15StoreClaim
-				settings.Harness.SessionClaimRenewAfter = par15StoreClaim / 2
-			})
-			if err != nil {
-				t.Fatalf("open the app: %v", err)
-			}
-			hearCaseApp(t, app)
-			return app
-		}
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
