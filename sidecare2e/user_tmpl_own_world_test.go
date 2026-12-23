@@ -31,25 +31,34 @@ type tmplOwnWorld struct {
 	*tmplChecksWorld
 	// What lies beyond the enclave's way out.
 	web *computetest.FakeWeb
+	// The language whose tools the release pins, and what the tools' host serves for one of them.
+	language string
+	artifact func(tool, version string) []byte
 }
 
 // Runs body with no provider of the test's own on any device.
 func withTmplOwnWorld(t *testing.T, name string, body func(context.Context, testing.TB, *tmplOwnWorld)) {
 	t.Helper()
 	runTmplChecksWorld(t, name, nil, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		web, err := computetest.NewFakeWeb(nil, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(web.Close)
-		web.AddSite(&computetest.FakeWebSite{Name: tmplOwnTools, Answers: [][]netip.Addr{{netip.MustParseAddr("203.0.113.70")}}, Pages: map[string]*computetest.FakeWebPage{}})
-		if err := sidecar.InstallWebFetchOutsideForTest(world.room.Sidecar(), web.RootCAs(), func(context.Context) (sidecar.FetchSession, error) {
-			return &userHumanWebSession{web: web}, nil
-		}); err != nil {
-			t.Fatalf("put the tools' host outside the enclave: %v", err)
-		}
-		body(ctx, t, &tmplOwnWorld{tmplChecksWorld: world, web: web})
+		body(ctx, t, newTmplOwnWorld(t, world, name))
 	})
+}
+
+// Puts the tools' host outside build1.
+func newTmplOwnWorld(t testing.TB, world *tmplChecksWorld, name string) *tmplOwnWorld {
+	t.Helper()
+	web, err := computetest.NewFakeWeb(nil, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(web.Close)
+	web.AddSite(&computetest.FakeWebSite{Name: tmplOwnTools, Answers: [][]netip.Addr{{netip.MustParseAddr("203.0.113.70")}}, Pages: map[string]*computetest.FakeWebPage{}})
+	if err := sidecar.InstallWebFetchOutsideForTest(world.room.Sidecar(), web.RootCAs(), func(context.Context) (sidecar.FetchSession, error) {
+		return &userHumanWebSession{web: web}, nil
+	}); err != nil {
+		t.Fatalf("put the tools' host outside the enclave: %v", err)
+	}
+	return &tmplOwnWorld{tmplChecksWorld: world, web: web, language: "Go", artifact: tmplChecksArtifact}
 }
 
 // Makes a repository of Dana's with these files on main, which her devices read. Her enclave may not open it yet.
@@ -97,11 +106,11 @@ func (self *tmplOwnWorld) admit(ctx context.Context, t testing.TB, repository si
 	}
 }
 
-// The shipped release with every Go tool pinned at the tools' host, which serves it. One program answers for the checks
-// that name its command at its version, as a linter's own rules do.
+// The shipped release with every tool of the world's language pinned at the tools' host, which serves it. One program
+// answers for the checks that name its command at its version, as a linter's own rules do. A CI runner has them too.
 func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateArchive)) fs.FS {
 	t.Helper()
-	return newTemplateRelease(t, func(archives map[string]*templateArchive) {
+	release := newTemplateRelease(t, func(archives map[string]*templateArchive) {
 		if edit != nil {
 			edit(archives)
 		}
@@ -109,14 +118,15 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 		for _, id := range slices.Sorted(maps.Keys(archives)) {
 			tools, seen := []*sidecar.ProgramTemplateTool{}, map[string]bool{}
 			for _, check := range archives[id].checks(t) {
-				if check.Language != "Go" || seen[check.Tool+"@"+check.Version] {
+				if check.Language != self.language || seen[check.Tool+"@"+check.Version] {
 					continue
 				}
 				seen[check.Tool+"@"+check.Version] = true
+				self.host.release(check.Tool + "@" + check.Version)
 				key := check.Command[0] + "-" + check.Version
 				artifact := served[key]
 				if artifact == nil {
-					body := tmplChecksArtifact(check.Tool, check.Version)
+					body := self.artifact(check.Tool, check.Version)
 					if !self.web.SetPage(tmplOwnTools, "/"+key, &computetest.FakeWebPage{ContentType: "application/octet-stream", Body: body}) {
 						t.Fatal("the tools' host took no artifact")
 					}
@@ -133,6 +143,8 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 			}
 		}
 	})
+	self.host.equip(self.host.ci)
+	return release
 }
 
 // value as the release's packer writes it, its names in order.
@@ -211,4 +223,3 @@ func tmplEdits(t testing.TB, device *userReviewTerminal, program sidecar.Id, wor
 	}
 	return result
 }
-

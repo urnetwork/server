@@ -103,6 +103,9 @@ type tmplChecksHost struct {
 	// Reads of one commit, by repository and commit.
 	trees    map[string]map[string]string
 	receipts map[sidecar.Id]*sidecar.ProgramTemplateResult
+	// Closed and replaced whenever a receipt is kept, and the runs of the schedules that were installs.
+	received chan struct{}
+	installs map[sidecar.Id]bool
 	parked   []*sidecar.ProgramTemplateDelivery
 	commands []*tmplChecksCommand
 	runs     []*tmplChecksRun
@@ -132,7 +135,7 @@ func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *compu
 	t.Helper()
 	self := &tmplChecksHost{t: t, git: git, person: person, dir: t.TempDir(), model: tmplChecksModel,
 		pins: map[string]sidecar.ProgramSha256{}, registry: map[string][]byte{}, missing: map[string]bool{}, leaves: map[string]map[string]string{}, fixers: map[[2]string]tmplChecksFix{}, trees: map[string]map[string]string{},
-		receipts: map[sidecar.Id]*sidecar.ProgramTemplateResult{}, wake: make(chan struct{})}
+		receipts: map[sidecar.Id]*sidecar.ProgramTemplateResult{}, received: make(chan struct{}), installs: map[sidecar.Id]bool{}, wake: make(chan struct{})}
 	return self
 }
 
@@ -297,7 +300,8 @@ func (self *tmplChecksHost) equip(dir string) {
 type tmplChecksProvider struct {
 	// The device launches no enclave here.
 	sidecar.EnclaveProvisionSource
-	host *tmplChecksHost
+	host   *tmplChecksHost
+	device sidecar.Id
 }
 
 func (self *tmplChecksProvider) TemplateOffer(ctx context.Context, owner sidecar.ProgramTemplateOwner, repository, task string) (*sidecar.ProgramTemplateOffer, error) {
@@ -316,11 +320,18 @@ func (self *tmplChecksProvider) TemplateInstalled(ctx context.Context, owner sid
 	return nil, sidecar.ErrProgramTemplateUnavailable
 }
 
+// The enclave does an install once its approval stands. Every other device waits for that one's end.
 func (self *tmplChecksProvider) OpenTemplateInstall(ctx context.Context, checkout sidecar.ProgramTemplateCheckout) (sidecar.ProgramTemplateInstaller, error) {
+	if self.device != checkout.Scope.RunnerId {
+		return &tmplChecksInstallView{tmplChecksInstaller: &tmplChecksInstaller{tmplChecksGuest: &tmplChecksGuest{host: self.host, target: checkout, phase: "install"}}}, ctx.Err()
+	}
 	guest, err := self.host.open(ctx, checkout, "install")
 	if err != nil {
 		return nil, err
 	}
+	self.host.stateLock.Lock()
+	defer self.host.stateLock.Unlock()
+	self.host.installs[templateFirstRun(checkout.InstallEntryId)] = true
 	return &tmplChecksInstaller{tmplChecksGuest: guest}, nil
 }
 
@@ -530,6 +541,37 @@ func (self *tmplChecksInstaller) Receipt(ctx context.Context) (*sidecar.ProgramT
 	return nil, ctx.Err()
 }
 
+// See tmplChecksProvider.OpenTemplateInstall. It has no checkout.
+type tmplChecksInstallView struct {
+	*tmplChecksInstaller
+}
+
+// See sidecar.ProgramTemplateInstaller. An install the enclave gave up leaves no receipt, and fails the case here.
+func (self *tmplChecksInstallView) Receipt(ctx context.Context) (*sidecar.ProgramTemplateResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, tmplChecksRunWait)
+	defer cancel()
+	for {
+		self.host.stateLock.Lock()
+		received := self.host.received
+		self.host.stateLock.Unlock()
+		if receipt, err := self.tmplChecksInstaller.Receipt(ctx); err != nil || receipt != nil {
+			return receipt, err
+		}
+		select {
+		case <-received:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s left no receipt of the install on %s: %w", tmplChecksRunner, self.target.Scope.Repository, ctx.Err())
+		}
+	}
+}
+
+// Whether a schedule's run was an install.
+func (self *tmplChecksHost) installed(run sidecar.Id) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.installs[run]
+}
+
 func (self *tmplChecksInstaller) Prepare(ctx context.Context, files map[string]string) error {
 	self.planned = maps.Clone(files)
 	return ctx.Err()
@@ -566,6 +608,8 @@ func (self *tmplChecksInstaller) Commit(ctx context.Context, target sidecar.Prog
 	}
 	result := delivery.Result
 	self.host.receipts[target.InstallEntryId] = &result
+	close(self.host.received)
+	self.host.received = make(chan struct{})
 	return nil
 }
 
