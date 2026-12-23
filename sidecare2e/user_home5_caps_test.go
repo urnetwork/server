@@ -430,6 +430,11 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 				closing.Screens().Showed("phone", used.name, string(file.Data))
 			}
 		}
+		// the three saves the full store refused as Sam made them are kept as refused: nothing joins them from here on
+		before, err := app.Core().EvsClient().QueueStatus()
+		if err != nil || before.Count != 0 || before.Refused != 3 || before.Conflicts != 0 {
+			t.Fatalf("before the NAS goes off the phone's queue is %+v, %v", before, err)
+		}
 		store := &par15Store{world: world, run: run, repoId: photos}
 		store.away(ctx, t)
 		waiting := userHome5Content(run.Seed, "waiting")
@@ -476,8 +481,8 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 			}
 			return nil
 		})
-		if queue, err := app.Core().EvsClient().QueueStatus(); err != nil || queue.Count != 1 || queue.Refused != 0 || queue.Conflicts != 0 {
-			t.Fatalf("the photo that waits for room is %+v, %v", queue, err)
+		if queue, err := app.Core().EvsClient().QueueStatus(); err != nil || queue.Count != 1 || queue.Refused != before.Refused || queue.Conflicts != 0 {
+			t.Fatalf("the photo that waits for room is %+v, %v, and the queue was %+v", queue, err, before)
 		}
 		if run.Chaos {
 			// the NAS goes off once more while the photo waits
