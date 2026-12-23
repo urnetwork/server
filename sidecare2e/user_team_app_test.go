@@ -133,7 +133,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 			t.Fatalf("%s's Team screen: %v", device, err)
 		}
 		closing.Screens().Showed(device, "seats", shown)
-		closing.Screens().Says(device, "seats", fmt.Sprintf(`"seats":{"paid":%d,"used":%d}`, userPay6IncludedSeats, userPay6IncludedSeats))
+		closing.Screens().Says(device, "seats", fmt.Sprintf(`"seats":{"paid":%d,"renews":%d,"used":%d,`, userPay6IncludedSeats, userPay6IncludedSeats, userPay6IncludedSeats))
 	}
 	billUserTeam1Seats(ctx, t, world, storeClock, team, userPay6IncludedSeats, userPay6MonthlyCents)
 
