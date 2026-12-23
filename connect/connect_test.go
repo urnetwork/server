@@ -731,6 +731,9 @@ func testConnect(
 
 	receiveA := make(chan *Message, 16384)
 	receiveB := make(chan *Message, 16384)
+	hasApplicationMessages := func(message *Message) bool {
+		return 0 < len(message.messages)
+	}
 
 	decodeSimpleMessages := func(frames []*protocol.Frame) []SimpleMessage {
 		messages := make([]SimpleMessage, 0, len(frames))
@@ -1213,22 +1216,21 @@ func testConnect(
 				// messagesToB := []*Message{}
 				nackBCount := 0
 				for i := 0; i < burstSize; {
-					select {
-					case message := <-receiveB:
-						// messagesToB = append(messagesToB, message)
-
-						// check in order
-						for _, message := range message.messages {
-							if 0 < message.messageCount {
-								connect.AssertEqual(t, uint32(burstSize), message.messageCount)
-								connect.AssertEqual(t, uint32(i), message.messageIndex)
-								i += 1
-							} else {
-								nackBCount += 1
-							}
-						}
-					case <-time.After(progressTimeout):
+					message, ok := receiveTestConnectApplication(receiveB, progressTimeout, hasApplicationMessages)
+					if !ok {
 						failProgress("A->B receive")
+					}
+					// messagesToB = append(messagesToB, message)
+
+					// check in order
+					for _, message := range message.messages {
+						if 0 < message.messageCount {
+							connect.AssertEqual(t, uint32(burstSize), message.messageCount)
+							connect.AssertEqual(t, uint32(i), message.messageIndex)
+							i += 1
+						} else {
+							nackBCount += 1
+						}
 					}
 				}
 				endTime := time.Now().Add(1 * time.Second)
@@ -1401,22 +1403,21 @@ func testConnect(
 				// messagesToA := []*Message{}
 				nackACount := 0
 				for i := 0; i < burstSize; {
-					select {
-					case message := <-receiveA:
-						// messagesToB = append(messagesToB, message)
-
-						// check in order
-						for _, message := range message.messages {
-							if 0 < message.messageCount {
-								connect.AssertEqual(t, uint32(burstSize), message.messageCount)
-								connect.AssertEqual(t, uint32(i), message.messageIndex)
-								i += 1
-							} else {
-								nackACount += 1
-							}
-						}
-					case <-time.After(progressTimeout):
+					message, ok := receiveTestConnectApplication(receiveA, progressTimeout, hasApplicationMessages)
+					if !ok {
 						failProgress("B->A receive")
+					}
+					// messagesToB = append(messagesToB, message)
+
+					// check in order
+					for _, message := range message.messages {
+						if 0 < message.messageCount {
+							connect.AssertEqual(t, uint32(burstSize), message.messageCount)
+							connect.AssertEqual(t, uint32(i), message.messageIndex)
+							i += 1
+						} else {
+							nackACount += 1
+						}
 					}
 				}
 				endTime = time.Now().Add(1 * time.Second)
@@ -1465,23 +1466,27 @@ func testConnect(
 				// 	}
 				// }
 
+				// every live sequence, whatever its companion and stream class
+				// and encryption session
 				readQueues := func() testConnectQueuesSnapshot {
-					var snapshot testConnectQueuesSnapshot
-					snapshot.resendA.itemCount, snapshot.resendA.byteCount, snapshot.sequenceIdA, snapshot.resendA.messageTypes = clientA.ResendQueueSizeAndMessageTypes(connect.Id(clientIdB), connect.MultiHopId{}, false, false)
-					snapshot.resendB.itemCount, snapshot.resendB.byteCount, snapshot.sequenceIdB, snapshot.resendB.messageTypes = clientB.ResendQueueSizeAndMessageTypes(connect.Id(clientIdA), connect.MultiHopId{}, false, false)
-					snapshot.receiveA.itemCount, snapshot.receiveA.byteCount, snapshot.receiveA.messageTypes = clientA.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(connect.Id(clientIdB)), snapshot.sequenceIdB)
-					snapshot.receiveB.itemCount, snapshot.receiveB.byteCount, snapshot.receiveB.messageTypes = clientB.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(connect.Id(clientIdA)), snapshot.sequenceIdA)
-					return snapshot
+					return testConnectQueuesSnapshot{
+						resendA:  newTestConnectQueueSnapshot(clientA.ResendQueues(connect.Id(clientIdB))),
+						resendB:  newTestConnectQueueSnapshot(clientB.ResendQueues(connect.Id(clientIdA))),
+						receiveA: newTestConnectQueueSnapshot(clientA.ReceiveQueues(connect.Id(clientIdB))),
+						receiveB: newTestConnectQueueSnapshot(clientB.ReceiveQueues(connect.Id(clientIdA))),
+					}
 				}
-				var queues testConnectQueuesSnapshot
+				queues := readQueues()
+				// B's last message was acknowledged just now, so its sequence is
+				// live on both sides. A lookup that finds none would pass as empty.
+				connect.AssertNotEqual(t, queues.resendB.sequenceCount, 0)
+				connect.AssertNotEqual(t, queues.receiveA.sequenceCount, 0)
 				if config.enableEncryption || config.forceStream {
 					var err error
-					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, readQueues)
+					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, config.forceStream, readQueues)
 					if err != nil {
 						t.Fatalf("control messages did not settle: %v", err)
 					}
-				} else {
-					queues = readQueues()
 				}
 
 				connect.AssertEqual(t, queues.resendA.messageTypes, nil)

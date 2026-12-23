@@ -16,30 +16,43 @@ import (
 	"github.com/urnetwork/connect/protocol"
 )
 
-// Counts, bytes and frame types belong to one queue observation, not to a
-// promise that asynchronous protocol producers have stopped.
+// One side's live sequences with its peer, together. Counts, bytes and frame
+// types belong to one queue observation, not to a promise that asynchronous
+// protocol producers have stopped.
 type testConnectQueueSnapshot struct {
-	itemCount    int
-	byteCount    ByteCount
-	messageTypes []protocol.MessageType
+	sequenceCount int
+	itemCount     int
+	byteCount     ByteCount
+	messageTypes  []protocol.MessageType
 }
 
-// The receive observations use the sequence ids from the corresponding send
-// observations; keep the complete sample together through validation.
+func newTestConnectQueueSnapshot(queues []connect.SequenceQueueStats) testConnectQueueSnapshot {
+	snapshot := testConnectQueueSnapshot{sequenceCount: len(queues)}
+	for _, queue := range queues {
+		snapshot.itemCount += queue.ItemCount
+		snapshot.byteCount += queue.ByteCount
+		snapshot.messageTypes = append(snapshot.messageTypes, queue.MessageTypes...)
+	}
+	return snapshot
+}
+
+// Keep the complete sample together through validation.
 type testConnectQueuesSnapshot struct {
-	sequenceIdA connect.Id
-	sequenceIdB connect.Id
-	resendA     testConnectQueueSnapshot
-	resendB     testConnectQueueSnapshot
-	receiveA    testConnectQueueSnapshot
-	receiveB    testConnectQueueSnapshot
+	resendA  testConnectQueueSnapshot
+	resendB  testConnectQueueSnapshot
+	receiveA testConnectQueueSnapshot
+	receiveB testConnectQueueSnapshot
 }
 
-// Wait for encryption controls to drain, preserving unexpected application
-// items for the caller's strict count, byte and frame-type assertions.
+// Wait for the two controls that the clients send by themselves to drain,
+// preserving every other type for the caller's strict count, byte and
+// frame-type assertions. An encrypted session renews its identity proof after
+// it is established. A forced stream sends WebRTC offers and ICE candidates
+// while it sets up its direct path; without one a signal is unexpected.
 func waitForTestConnectControlDrain(
 	ctx context.Context,
 	timeout time.Duration,
+	forceStream bool,
 	readSnapshot func() testConnectQueuesSnapshot,
 ) (testConnectQueuesSnapshot, error) {
 	var snapshot testConnectQueuesSnapshot
@@ -48,15 +61,20 @@ func waitForTestConnectControlDrain(
 		count := 0
 		for _, queue := range []testConnectQueueSnapshot{snapshot.resendA, snapshot.resendB, snapshot.receiveA, snapshot.receiveB} {
 			for _, messageType := range queue.messageTypes {
-				if messageType == protocol.MessageType_TransferEncryptedControl {
+				switch messageType {
+				case protocol.MessageType_TransferEncryptedControl:
 					count++
+				case protocol.MessageType_TransferExchangeSignals:
+					if forceStream {
+						count++
+					}
 				}
 			}
 		}
 		return count == 0, fmt.Sprintf(
-			"pending controls=%d sequence_a=%s resend_a=%v receive_b=%v sequence_b=%s resend_b=%v receive_a=%v",
-			count, snapshot.sequenceIdA, snapshot.resendA.messageTypes, snapshot.receiveB.messageTypes,
-			snapshot.sequenceIdB, snapshot.resendB.messageTypes, snapshot.receiveA.messageTypes,
+			"pending controls=%d sequences_a=%d resend_a=%v receive_b=%v sequences_b=%d resend_b=%v receive_a=%v",
+			count, snapshot.resendA.sequenceCount, snapshot.resendA.messageTypes, snapshot.receiveB.messageTypes,
+			snapshot.resendB.sequenceCount, snapshot.resendB.messageTypes, snapshot.receiveA.messageTypes,
 		)
 	})
 	// Identity-proof resends continue after establishment. Validate the sample
@@ -101,7 +119,7 @@ func TestingWaitForConnectCondition(
 func TestConnectFixtureControlDrainKeepsSuccessfulSnapshot(t *testing.T) {
 	for queueIndex := range 4 {
 		reads := 0
-		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, func() testConnectQueuesSnapshot {
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, false, func() testConnectQueuesSnapshot {
 			reads++
 			var next testConnectQueuesSnapshot
 			if 1 < reads {
@@ -122,13 +140,32 @@ func TestConnectFixtureControlDrainKeepsSuccessfulSnapshot(t *testing.T) {
 	}
 }
 
+// The next delivery that carries application messages, or false once `timeout`
+// has passed without one. Contract and encryption controls are delivered too,
+// and keep arriving in a direction whose application messages have stalled, so
+// they do not renew the wait.
+func receiveTestConnectApplication[T any](receive <-chan T, timeout time.Duration, isApplication func(T) bool) (T, bool) {
+	timeoutC := time.After(timeout)
+	for {
+		select {
+		case message := <-receive:
+			if isApplication(message) {
+				return message, true
+			}
+		case <-timeoutC:
+			var none T
+			return none, false
+		}
+	}
+}
+
 // Every send and receive queue participates in the gate. Virtual time advances
 // through explicit queued-control states, then observes the final drained set.
 func TestConnectFixtureControlDrainWaitsForEveryQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reads := 0
 		startTime := time.Now()
-		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, func() testConnectQueuesSnapshot {
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, false, func() testConnectQueuesSnapshot {
 			var next testConnectQueuesSnapshot
 			if reads < 4 {
 				queues := []*testConnectQueueSnapshot{&next.resendA, &next.resendB, &next.receiveA, &next.receiveB}
@@ -153,15 +190,25 @@ func TestConnectFixtureControlDrainWaitsForEveryQueue(t *testing.T) {
 // Settling controls must not erase residual application data or inconsistent
 // queue accounting that the caller still needs to reject.
 func TestConnectFixtureControlDrainPreservesUnexpectedData(t *testing.T) {
-	want := testConnectQueueSnapshot{
-		itemCount: 2, byteCount: 128, messageTypes: []protocol.MessageType{protocol.MessageType_TestSimpleMessage},
-	}
-	snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, func() testConnectQueuesSnapshot {
-		return testConnectQueuesSnapshot{resendA: want}
-	})
-	if err != nil || snapshot.resendA.itemCount != want.itemCount || snapshot.resendA.byteCount != want.byteCount ||
-		len(snapshot.resendA.messageTypes) != 1 || snapshot.resendA.messageTypes[0] != want.messageTypes[0] {
-		t.Fatalf("control gate hid unexpected application data: snapshot=%+v err=%v", snapshot.resendA, err)
+	for _, unexpected := range []struct {
+		messageType protocol.MessageType
+		forceStream bool
+	}{
+		{messageType: protocol.MessageType_TestSimpleMessage},
+		{messageType: protocol.MessageType_TestSimpleMessage, forceStream: true},
+		// no stream, so nothing that sets up a direct path
+		{messageType: protocol.MessageType_TransferExchangeSignals},
+	} {
+		want := testConnectQueueSnapshot{
+			itemCount: 2, byteCount: 128, messageTypes: []protocol.MessageType{unexpected.messageType},
+		}
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, unexpected.forceStream, func() testConnectQueuesSnapshot {
+			return testConnectQueuesSnapshot{resendA: want}
+		})
+		if err != nil || snapshot.resendA.itemCount != want.itemCount || snapshot.resendA.byteCount != want.byteCount ||
+			len(snapshot.resendA.messageTypes) != 1 || snapshot.resendA.messageTypes[0] != want.messageTypes[0] {
+			t.Fatalf("control gate hid unexpected %s: snapshot=%+v err=%v", unexpected.messageType, snapshot.resendA, err)
+		}
 	}
 }
 
@@ -170,7 +217,7 @@ func TestConnectFixtureControlDrainPreservesUnexpectedData(t *testing.T) {
 func TestConnectFixtureControlDrainDeadlinePreservesPendingSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		startTime := time.Now()
-		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, func() testConnectQueuesSnapshot {
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, false, func() testConnectQueuesSnapshot {
 			return testConnectQueuesSnapshot{receiveB: testConnectQueueSnapshot{
 				itemCount: 1, byteCount: 64, messageTypes: []protocol.MessageType{protocol.MessageType_TransferEncryptedControl},
 			}}
@@ -181,6 +228,49 @@ func TestConnectFixtureControlDrainDeadlinePreservesPendingSnapshot(t *testing.T
 		}
 		if snapshot.receiveB.itemCount != 1 || snapshot.receiveB.byteCount != 64 || len(snapshot.receiveB.messageTypes) != 1 {
 			t.Fatalf("deadline lost the pending observation: %+v", snapshot.receiveB)
+		}
+	})
+}
+
+// A stalled encrypted direction still delivers a control every few seconds. Each
+// one used to renew the receive wait, which then outlasted the stall.
+func TestConnectFixtureReceiveWaitEndsBehindControls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const application, control = 1, 0
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		receive := make(chan int)
+		go func() {
+			for i := 1; i <= 40; i++ {
+				message := control
+				// 56 s after the start, within the first wait
+				if i == 4 {
+					message = application
+				}
+				select {
+				case <-time.After(14 * time.Second):
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case receive <- message:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		isApplication := func(message int) bool {
+			return message == application
+		}
+
+		startTime := time.Now()
+		if message, ok := receiveTestConnectApplication(receive, time.Minute, isApplication); !ok || message != application || time.Since(startTime) != 56*time.Second {
+			t.Fatalf("the application message behind three controls: message=%d ok=%t elapsed=%s", message, ok, time.Since(startTime))
+		}
+		// the next wait is a whole one, and ends although controls keep arriving
+		startTime = time.Now()
+		if message, ok := receiveTestConnectApplication(receive, time.Minute, isApplication); ok || time.Since(startTime) != time.Minute {
+			t.Fatalf("a minute of controls only: message=%d ok=%t elapsed=%s", message, ok, time.Since(startTime))
 		}
 	})
 }
