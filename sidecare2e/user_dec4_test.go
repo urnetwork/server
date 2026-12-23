@@ -959,7 +959,20 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 			if count != 0 {
 				awaitPassiveVaultWithinT3(t, ctx, mail.settings.Mail.Mail.Timeout, what, func(ctx context.Context) (bool, error) {
 					ana.WakeProver()
-					return count <= len(service.Mx().Transactions()), nil
+					if count <= len(service.Mx().Transactions()) {
+						return true, nil
+					}
+					// a report her host cannot send ends the wait with its outcome
+					sends, err := ana.ReaderMail.ListSends(ctx, &sidecar.MailSendListArgs{Open: true})
+					if err != nil {
+						return false, ctx.Err()
+					}
+					for _, send := range sends.Sends {
+						if send.State == sidecar.MailSendStateAttention {
+							return false, fmt.Errorf("the report did not go: %s", mailDescribeOutcomes(&sidecar.SmtpSendResult{Domains: send.Domains}))
+						}
+					}
+					return false, nil
 				})
 			}
 			taken := service.Mx().Transactions()
@@ -1039,6 +1052,24 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 			t.Errorf("the report went from %s to %v, over TLS %t", taken.Sender, taken.Recipients, taken.Secure)
 		}
 		requireUserDecProviderReport(t, taken.Message, original, ana.Addresses[0], abuse)
+		// her phone's list of sends has it among her mail, and what became of it (NOTICE-12's list)
+		userRecoveryWait(ctx, t, "the report's outcome in the phone's list of sends", func() (bool, error) {
+			answer, err := inbox.Sends(`{}`)
+			listed := &struct {
+				Ok    bool `json:"ok"`
+				Sends []*struct {
+					SendId string `json:"send_id"`
+					State  string `json:"state"`
+				} `json:"sends"`
+			}{}
+			if err != nil {
+				return false, err
+			}
+			if err := json.Unmarshal([]byte(answer), listed); err != nil {
+				return false, err
+			}
+			return listed.Ok && len(listed.Sends) == 1 && listed.Sends[0].SendId != "" && listed.Sends[0].State == sidecar.MailSendStateSent, nil
+		})
 
 		// Tapped again, on the phone and on her laptop, it is reported already.
 		report("the same report again", first, sidecar.MailSpamReportStateReported)
