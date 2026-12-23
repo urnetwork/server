@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -69,7 +68,7 @@ func userOffOffered(t testing.TB, on *userOffComputer, screen string) []string {
 }
 
 // Keeps the store in a folder of the person's by the command ur offered, and has ur check the copy: it is whole, with
-// every object, the network's config repo and the person's own repo. Answers the copy's folder.
+// every object, the network's config repo, the person's own repo and their vault. Answers the copy's folder.
 func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered []string, repoId sidecar.Id) string {
 	t.Helper()
 	at := slices.Index(offered, "<dir>")
@@ -83,14 +82,6 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 		t.Fatalf("%s: ur does not say what it exported and where:\n%s", self.Name, said)
 	}
 	self.Showed("ur storage export", said, "exported ")
-	terminal := self.Open(ctx, t, "ur", "storage", "import", folder)
-	self.Expect(ctx, t, terminal, userOffNoQuestion)
-	self.Type(t, terminal, "yes")
-	self.Expect(ctx, t, terminal, "checked whole: "+exported[2]+", network "+self.World.NetworkId().String()+", 2 repos, "+exported[1]+" objects")
-	// it is a copy of the store in use, which stays as it is
-	if result, err := terminal.Wait(ctx); err != nil || result.Exit == 0 || !strings.Contains(result.Stdout, "the export checked whole, but bringing it back over the store this device uses") {
-		t.Fatalf("%s: ur does not turn down a copy of the store in use: %v\n%+v", self.Name, err, result)
-	}
 	kinds := map[sidecar.Id]protocol.RepoKind{}
 	for name, file := range userOffFiles(t, self, exported[2], nil) {
 		key, isRepo := strings.CutPrefix(name, exported[2]+"/"+sidecar.EvsRepoObjectKeyPrefix)
@@ -115,9 +106,24 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 		}
 		kinds[id] = repo.GetKind()
 	}
-	configs := slices.DeleteFunc(slices.Collect(maps.Values(kinds)), func(kind protocol.RepoKind) bool { return kind != protocol.RepoKind_REPO_KIND_CONFIG })
-	if kinds[repoId] != protocol.RepoKind_REPO_KIND_GENERAL || len(configs) != 1 || len(kinds) != 2 {
-		t.Fatalf("%s: the export holds the repos %v, not the network's config repo and %s", self.Name, kinds, repoId)
+	others := map[protocol.RepoKind]int{}
+	for id, kind := range kinds {
+		if id != repoId {
+			others[kind] += 1
+		}
+	}
+	// Sam's vault is there from the first of his requests or runs on
+	vaults := others[protocol.RepoKind_REPO_KIND_VAULT]
+	if kinds[repoId] != protocol.RepoKind_REPO_KIND_GENERAL || others[protocol.RepoKind_REPO_KIND_CONFIG] != 1 || 1 < vaults || len(kinds) != 2+vaults {
+		t.Fatalf("%s: the export holds the repos %v, not the network's config repo, %s and at most Sam's vault", self.Name, kinds, repoId)
+	}
+	terminal := self.Open(ctx, t, "ur", "storage", "import", folder)
+	self.Expect(ctx, t, terminal, userOffNoQuestion)
+	self.Type(t, terminal, "yes")
+	self.Expect(ctx, t, terminal, "checked whole: "+exported[2]+", network "+self.World.NetworkId().String()+fmt.Sprintf(", %d repos, %s objects", len(kinds), exported[1]))
+	// it is a copy of the store in use, which stays as it is
+	if result, err := terminal.Wait(ctx); err != nil || result.Exit == 0 || !strings.Contains(result.Stdout, "the export checked whole, but bringing it back over the store this device uses") {
+		t.Fatalf("%s: ur does not turn down a copy of the store in use: %v\n%+v", self.Name, err, result)
 	}
 	return exported[2]
 }

@@ -20,7 +20,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +55,9 @@ type bwHomeSettings struct {
 	AdjustMail func(name string, settings *sidecar.MailSettings)
 	// Changes to a device's other settings, by its name, as the prover hardware a computer sends mail with.
 	AdjustCore func(name string, settings *sidecar.SidecarSettings)
+	// What a device's app tells its core each time it opens, by the device's name, as an app reports its network and its
+	// screen; nil for an app that tells nothing.
+	Opened func(name string, app *sdk.Sidecar)
 	// The address Dana makes, less its domain.
 	LocalPart string
 	// How long the case has from its world's start to its close.
@@ -230,6 +232,9 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		t.Fatalf("open the %s's app: %v", self.Name, err)
 	}
 	hearCaseApp(t, app)
+	if self.home.settings.Opened != nil {
+		self.home.settings.Opened(self.Name, app)
+	}
 	return app
 }
 
@@ -289,17 +294,7 @@ func (self *bwApp) presenceCheck(t testing.TB) sidecar.SidecarPresenceCheck {
 	if !ok {
 		t.Fatalf("the %s has no passkey", self.Name)
 	}
-	return func(countersigned []byte) (*bridge.WebAuthnEvidence, error) {
-		answer, err := base64.StdEncoding.DecodeString(person.SignWithPresence(base64.StdEncoding.EncodeToString(countersigned)))
-		if err != nil {
-			return nil, err
-		}
-		evidence := &bridge.WebAuthnEvidence{}
-		if err := proto.Unmarshal(answer, evidence); err != nil {
-			return nil, err
-		}
-		return evidence, nil
-	}
+	return person.presenceCheck()
 }
 
 // Joins another device of Dana's to the store this one holds, once both show one safety number.
@@ -419,6 +414,27 @@ func (self *bwApp) Stop(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Holds the device's mail component where it is about to read the wizard's records, until the answer is called: while a
+// case files months of Dones, the device then reads them once and not after every one, as after a long time away.
+func (self *bwApp) holdMailPass(ctx context.Context, t testing.TB) (release func()) {
+	t.Helper()
+	barriers, site := self.home.World.T3().Net().Barriers(), "mail.block.pass.before@"+self.sidecarId.String()
+	if err := barriers.Arm(site, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() {
+		if err := barriers.Release(site); err != nil {
+			t.Errorf("let the %s look again: %v", self.Name, err)
+		}
+	})
+	self.Mail(ctx, t).LookForTest()
+	if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
+		release()
+		t.Fatalf("the %s does not look at the wizard's records: %v", self.Name, err)
+	}
+	return release
+}
+
 // Opens the app again on the same disk, and waits until it follows Dana's network, and takes her mail where it did.
 func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -431,6 +447,15 @@ func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 		}
 		return nil
 	})
+	if self.home.settings.Variant == userVariantStore {
+		// the device knows the network's store again once it has read its log up to the entry that names the holder
+		self.home.await(ctx, t, "the network's store on the "+self.Name+" that started again", func() error {
+			if mode := self.app.Core().StorageMode(); mode != sidecar.StorageModeNetwork {
+				return fmt.Errorf("its storage is %s", mode)
+			}
+			return nil
+		})
+	}
 	self.home.standApp(ctx, t, self.userSdkPhone)
 	self.takeActs(ctx, t)
 	self.Mail(ctx, t)
@@ -755,14 +780,15 @@ type bwRepoCreate struct {
 // The repos the network's log makes, in its order.
 func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
-	return bwRepoCreates(t, self.app.Core().ConfigFollower().Client())
+	client := self.app.Core().ConfigFollower().Client()
+	return bwRepoCreates(t, client.BridgeEntries(1, client.Pin().GetVersion()))
 }
 
-// The repos the log client follows makes, in its order.
-func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
+// The repos that the entries of a network's log make, in their order.
+func bwRepoCreates(t testing.TB, entries []*sidecar.BridgeConfigEntry) []*bwRepoCreate {
 	t.Helper()
 	creates := []*bwRepoCreate{}
-	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
+	for _, read := range entries {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the network's log: %v", read.N, err)

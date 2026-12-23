@@ -289,7 +289,10 @@ func (self *userBot5Device) OnEvent(eventJson string) {
 		return
 	}
 	if event.Enclave != self.harness || !userBot5CarriedEvent(event) {
-		self.broken = errors.New("the link carried " + string(event.Type) + " from " + event.Enclave)
+		self.broken = fmt.Errorf("the link carried %s from %s", event.Type, event.Enclave)
+		if dialog := event.UiRequest(); dialog != nil {
+			self.broken = fmt.Errorf("%w: %s %q, one of %q", self.broken, dialog.Method, dialog.Title, dialog.Options)
+		}
 		return
 	}
 	// the desktop's own event, as its daemon reads it

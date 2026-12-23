@@ -8,9 +8,12 @@ package sidecare2e
 import (
 	"context"
 	"crypto/x509"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
@@ -23,6 +26,8 @@ const (
 	tmplPaidModelPick = userTeeProvider + "-" + tmplPaidModelName + "-off"
 	// $1 a million tokens, read or written.
 	tmplPaidNanoUsdPerToken = 1000
+	// More than the phone takes to sign what she decided.
+	tmplPaidClockLead = time.Minute
 )
 
 // The paid model of a world, whose methods do nothing on a nil one.
@@ -30,10 +35,20 @@ type tmplPaidModel struct {
 	ledger  *computeLedgerWorld
 	seller  *parTeeModels
 	catalog *protocol.InferCatalogAnswer
+	// The seller's models, each with its price in nano-dollars a token, read or written.
+	prices map[string]uint64
+	// Sees each call before the seller answers it, and an error of it ends the call. Nil sees none.
+	watch func(call *sidecar.InferCall) error
 }
 
 // Runs body as withTmplHostedClose does, where Dana's agents work with the paid model she picked.
 func withTmplPaidWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+	t.Helper()
+	withTmplSellerWorld(t, closing, name, repositories, map[string]uint64{tmplPaidModelName: tmplPaidNanoUsdPerToken}, body)
+}
+
+// The same where the seller has the models of prices. Dana's agents work with the one named tmplPaidModelName.
+func withTmplSellerWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, prices map[string]uint64, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		ledger := world.paid.ledger
@@ -47,7 +62,7 @@ func withTmplPaidWorld(t *testing.T, closing *caseClose, name string, repositori
 		runTmplHosted(ctx, t, world, name, repositories, nil, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
-		world.paid = &tmplPaidModel{seller: &parTeeModels{clock: sidecar.RealClock{}, model: world.model}}
+		world.paid = &tmplPaidModel{prices: prices, seller: &parTeeModels{clock: sidecar.RealClock{}, model: world.model}}
 	})
 }
 
@@ -77,7 +92,7 @@ func (self *tmplPaidModel) configure(settings *sidecar.SidecarSettings) {
 	}
 }
 
-// Lists the model in a policy before it is signed.
+// Lists the models in a policy before it is signed.
 func (self *tmplPaidModel) define(t testing.TB, policy *sidecar.ComputePolicy) {
 	t.Helper()
 	if self == nil {
@@ -88,20 +103,28 @@ func (self *tmplPaidModel) define(t testing.TB, policy *sidecar.ComputePolicy) {
 		t.Fatal("the fixture policy lost its TEE seller")
 	}
 	if self.catalog == nil {
-		self.catalog = &protocol.InferCatalogAnswer{Version: 1, PublishedMs: time.Now().UnixMilli(), Models: []*protocol.InferCatalogModel{{
-			Provider: provider.Id, Model: tmplPaidModelName, ProviderModelId: sidecar.NewId().String(), Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE,
-			Label: string(provider.Label), ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp, Efforts: []string{"off"}, DefaultEffort: "off",
-			ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
-			InputNanoUsdPerMillion: tmplPaidNanoUsdPerToken * 1_000_000, OutputNanoUsdPerMillion: tmplPaidNanoUsdPerToken * 1_000_000,
-		}}}
+		self.catalog = &protocol.InferCatalogAnswer{Version: 1, PublishedMs: time.Now().UnixMilli()}
+		for _, name := range slices.Sorted(maps.Keys(self.prices)) {
+			perMillion := int64(self.prices[name]) * 1_000_000
+			self.catalog.Models = append(self.catalog.Models, &protocol.InferCatalogModel{
+				Provider: provider.Id, Model: name, ProviderModelId: sidecar.NewId().String(), Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE,
+				Label: string(provider.Label), ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp, Efforts: []string{"off"}, DefaultEffort: "off",
+				ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"}, InputNanoUsdPerMillion: perMillion, OutputNanoUsdPerMillion: perMillion,
+			})
+		}
 	}
-	provider.Models = []*sidecar.ComputePolicyModel{{Model: tmplPaidModelName, Family: "synthetic-paid", ProviderModelId: self.catalog.Models[0].ProviderModelId}}
+	provider.Models = nil
+	for _, model := range self.catalog.Models {
+		provider.Models = append(provider.Models, &sidecar.ComputePolicyModel{Model: model.Model, Family: "synthetic-" + model.Model, ProviderModelId: model.ProviderModelId})
+	}
 }
 
-// Moves the broker's clock on to the time her devices sign at.
-func (self *tmplPaidModel) follow() {
-	if behind := time.Since(self.ledger.clock.Now()); 0 < behind {
-		self.ledger.clock.Advance(behind)
+// Readies the broker for a raise that a person is about to approve and runner to present: it knows runner, and its clock,
+// which stands still, is past the time her phone signs at, for it takes no decision from its future.
+func (self *tmplPaidModel) follow(ctx context.Context, runner *sidecart3.T3Device) {
+	self.ledger.awaitApiProjection(ctx, runner)
+	if ahead := time.Now().UTC().Add(tmplPaidClockLead).Truncate(time.Millisecond); self.ledger.clock.Now().Before(ahead) {
+		self.ledger.clock.AdvanceTo(ahead)
 	}
 }
 
@@ -128,10 +151,16 @@ func (self *tmplPaidModel) install(t testing.TB, core *sidecar.Sidecar, policy *
 
 // See sidecar.InferRemotePath. The seller answers as parTeeModels does, and each call costs its tokens' price.
 func (self *tmplPaidModel) Infer(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	if self.watch != nil {
+		if err := self.watch(call); err != nil {
+			return err
+		}
+	}
+	price := self.prices[call.Entry.Model]
 	return self.seller.Infer(ctx, call, func(event *sidecar.InferEvent) {
 		if event.Usage != nil {
 			charged, usage := *event, *event.Usage
-			usage.ChargeNanoUsd = uint64(usage.InputTokens+usage.OutputTokens) * tmplPaidNanoUsdPerToken
+			usage.ChargeNanoUsd = uint64(usage.InputTokens+usage.OutputTokens) * price
 			charged.Usage = &usage
 			event = &charged
 		}

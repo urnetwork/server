@@ -221,7 +221,9 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		if err := s5Wait(stepped, func() error {
 			ended := submitUserStart5RecoveryInput(stepped, t, capture, fresh.app, words)
 			if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
-				return fmt.Errorf("it stands at %q (%s)", ended.Phase, ended.Code)
+				waits, err := fresh.app.Core().Recovery()
+				return fmt.Errorf("it stands at %q (%s), the device's log is %+v, the recovery %+v, %v",
+					ended.Phase, ended.Code, fresh.app.Core().ConfigFollower().Status(), waits, err)
 			}
 			return nil
 		}); err != nil {
@@ -351,7 +353,9 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		if err := s5Wait(stepped, func() error {
 			ended := submitUserStart5RecoveryInput(stepped, t, capture, fresh.app, words)
 			if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
-				return fmt.Errorf("it stands at %q (%s)", ended.Phase, ended.Code)
+				waits, err := fresh.app.Core().Recovery()
+				return fmt.Errorf("it stands at %q (%s), the device's log is %+v, the recovery %+v, %v",
+					ended.Phase, ended.Code, fresh.app.Core().ConfigFollower().Status(), waits, err)
 			}
 			return nil
 		}); err != nil {

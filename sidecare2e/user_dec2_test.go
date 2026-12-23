@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -392,7 +393,8 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		if answer := store.write(ctx, t, laptop, userDecNotePath, third, 2); answer != "written" {
 			t.Errorf("a change on the laptop answered %q", answer)
 		}
-		store.awaitRead(ctx, t, laptop, userDecNotePath, third)
+		// an agent wrote it, so an agent reads it as data
+		store.awaitRead(ctx, t, laptop, userDecNotePath, mcp.McpUntrustedBegin+"\n"+third+"\n"+mcp.McpUntrustedEnd)
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		qualification.finish(t)

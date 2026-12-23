@@ -22,7 +22,7 @@ import (
 
 // Opens Sam's NAS, laptop and phone, runs PAR-11 on them and checks that no
 // service of the network's own holds any of it.
-func runUserPar11Home(t *testing.T, qualification *userParQualification) {
+func runUserPar11Home(t *testing.T, closing *parWaitCase) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -77,12 +77,12 @@ func runUserPar11Home(t *testing.T, qualification *userParQualification) {
 				t.Errorf("api holds a log to %d, and the hosted store took %d requests of a network its NAS keeps", tip, len(held))
 			}
 		}
-		qualification.outage = func(t testing.TB) {
+		closing.qualification.outage = func(t testing.TB) {
 			home.Nas.Stop()
 			home.Nas.Start(ctx, t)
 			home.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
-		runUserPar11(ctx, t, rig, qualification)
+		runUserPar11(ctx, t, rig, closing)
 	})
 }
 

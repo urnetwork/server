@@ -240,7 +240,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		}, closing.join)
+		}, admitSitePageOrigin, closing.join) // only the page's own socket reaches the NAS
 		keep := pageSettings.keepCredentials(settings)
 		sam.keepBeacons(settings, pageSettings.Name)
 		sam.world = newUserVariantBase(t, settings)
@@ -269,6 +269,10 @@ func TestE2eUserSite6Community(t *testing.T) {
 		sam.before = before
 
 		// with the NAS away the page finds no store, and so no mail
+		if err := closing.Surprises().Expect("the NAS, started again, may hear a service a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
+			sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
+			t.Fatal(err)
+		}
 		nas.stopKeeper(ctx, t)
 		if run.Chaos {
 			run.AddFaults(1)
@@ -384,7 +388,10 @@ func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMail
 	phone := world.NewPhone(ctx, t)
 	enrollUserSdkPhone(ctx, t, phone)
 	nas.joinPhone(ctx, t, phone)
-	world.AllowPhoneApprovals(ctx, t)
+	// his tap on the phone, which holds a gate as the shipped app does, is his yes to an address he makes there
+	if _, err := world.World.InstallDeviceGate(ctx, sidecart3.NewT3AppDevice(world.Network, userVariantPhone, nil, phone.app.Core()), sidecar.SidecarActionAliasCreate); err != nil {
+		t.Fatal(err)
+	}
 
 	world.Laptop = world.openNative(ctx, t, userVariantLaptop)
 	self.joinLaptop(ctx, t, nas)
@@ -419,7 +426,7 @@ func (self *site6Sam) joinLaptop(ctx context.Context, t testing.TB, nas *userMai
 	nas.sidecarIds = append(nas.sidecarIds, sidecarId)
 }
 
-// Sam makes the site's address on his phone, whose face is his yes, and the NAS takes mail at it.
+// Sam makes the site's address on his phone, and the NAS takes mail at it.
 func (self *site6Sam) makeAddressOnPhone(ctx context.Context, t testing.TB) {
 	t.Helper()
 	made := bwAnswer(ctx, t, "make the site's address", func(callback connect.ApiCallback[*sdk.SidecarBurner]) {
@@ -757,10 +764,18 @@ func (self *site6Sam) requireGrant(ctx context.Context, t testing.TB, shown stri
 	if err != nil || shares != 1 {
 		t.Fatalf("%d shares open the mailbox to the page: %v", shares, err)
 	}
+	// an ephemeral device's ceiling (D-ACL-19): the config, which every admitted device reads, and what its member's own
+	// repos let any device of theirs drop there. The share adds the mailbox's read, and nothing adds a write
 	for _, repoId := range acl.RepoIds() {
 		want := sidecar.AclEvsRights(0)
-		if repoId == self.mailbox {
+		switch acl.Repo(repoId).GetKind() {
+		case protocol.RepoKind_REPO_KIND_CONFIG:
 			want = sidecar.AclEvsRead
+		case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
+			want = sidecar.AclEvsDeposit
+		}
+		if repoId == self.mailbox {
+			want |= sidecar.AclEvsRead
 		}
 		if access := acl.EvsAccess(sidecar.AclSidecarSubject(burner), repoId, sidecar.AclTokenAudienceEvs, time.Now()); access.Rights != want {
 			t.Errorf("the page holds %b on %s of kind %s, want %b", access.Rights, repoId, acl.Repo(repoId).GetKind(), want)

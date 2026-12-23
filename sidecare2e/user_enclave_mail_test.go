@@ -419,8 +419,9 @@ func designateUserMailIndexer(ctx context.Context, t testing.TB, world *World, t
 	return &bridge.AuthPin{Version: pin.N, Chain: pin.Chain}
 }
 
-// Checks the indexer's actual issuer-granted EVS scopes with the config repo
-// as a positive control even when both mailbox reads are refused.
+// Checks the EVS scopes the issuer grants the indexer, with the config repo as a positive control even where both
+// mailbox reads are refused. A tag:mail device puts mail into every mailbox (§8.5), and may read one only while its
+// member shares it.
 func checkUserEnc4Scopes(ctx context.Context, t testing.TB, world *World, team *WorldTeam, indexer *sidecart3.T3Device,
 	cleoRepoId, benRepoId sidecar.Id, wantCleo bool) {
 	t.Helper()
@@ -434,12 +435,12 @@ func checkUserEnc4Scopes(ctx context.Context, t testing.TB, world *World, team *
 	}
 	configRead := controlPlaneRepoScope(configRepoId, "r")
 	cleoRead, benRead := controlPlaneRepoScope(cleoRepoId, "r"), controlPlaneRepoScope(benRepoId, "r")
-	cleoReceipt, benReceipt := controlPlaneRepoScope(cleoRepoId, "deposit"), controlPlaneRepoScope(benRepoId, "deposit")
+	cleoDeposit, benDeposit := controlPlaneRepoScope(cleoRepoId, "deposit"), controlPlaneRepoScope(benRepoId, "deposit")
 	cleoWrite := controlPlaneRepoScope(cleoRepoId, "rw")
-	granted, err := controlPlaneGrantedScopes(ctx, world, indexer, WorldBlockEvs, []string{configRead, cleoRead, benRead, cleoWrite, cleoReceipt, benReceipt})
-	if err != nil || !granted[configRead] || granted[cleoRead] != wantCleo || granted[cleoReceipt] != wantCleo ||
-		granted[benRead] || granted[benReceipt] || granted[cleoWrite] {
-		t.Fatalf("the hosted exchange opened the wrong mailbox scope for the tagged fixture: %v", err)
+	granted, err := controlPlaneGrantedScopes(ctx, world, indexer, WorldBlockEvs, []string{configRead, cleoRead, benRead, cleoWrite, cleoDeposit, benDeposit})
+	if err != nil || !granted[configRead] || granted[cleoRead] != wantCleo || granted[benRead] || granted[cleoWrite] ||
+		!granted[cleoDeposit] || !granted[benDeposit] {
+		t.Fatalf("the hosted exchange gave the tagged fixture, which may read Cleo's mailbox %t, the scopes %v: %v", wantCleo, granted, err)
 	}
 	cleoRights := worldEvsAccess(indexer, cleoRepoId).Rights
 	benRights := worldEvsAccess(indexer, benRepoId).Rights

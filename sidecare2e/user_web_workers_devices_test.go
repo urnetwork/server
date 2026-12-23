@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,12 +25,14 @@ import (
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -60,6 +63,9 @@ type userWeb4DevicesSettings struct {
 	// How long connect may take to know every connected device again after Redis lost it: a resident looks for its own
 	// record every 75 s, a quarter of ExchangeResidentTtl, and its device then connects again.
 	ResidentTimeout time.Duration
+	// How long the network's own store may stay out of the phone's reach then: a session the store's holder began before
+	// the phone's key was listed again ends after a minute, and connect begins the next one or two minutes later.
+	StoreTimeout time.Duration
 }
 
 func defaultUserWeb4DevicesSettings() *userWeb4DevicesSettings {
@@ -74,6 +80,7 @@ func defaultUserWeb4DevicesSettings() *userWeb4DevicesSettings {
 		RequestTimeout:  30 * time.Second,
 		RedisPause:      3 * time.Second,
 		ResidentTimeout: 100 * time.Second,
+		StoreTimeout:    4 * time.Minute,
 	}
 }
 
@@ -109,6 +116,8 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 			workers: map[string]int{}, received: map[string][]string{},
 		}
 		defer journey.close()
+		// Dana's app makes her vault, for the requests it decides, before the workers are let in
+		awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 		heavy, light := world.AddPhone(ctx, t), world.AddPhone(ctx, t)
 		drained, killed := world.AddNative(ctx, t, userWeb4Drained), world.AddNative(ctx, t, userWeb4Killed)
 		strangerWorld, stranger := openUserVariantStranger(ctx, t, world, userWeb4Stranger)
@@ -182,6 +191,7 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 			heavy.app.Core().Identity().ClientId, light.app.Core().Identity().ClientId)
 		first.ping(t)
 		second.ping(t)
+		journey.awaitStore(ctx, t)
 		journey.dialsBySdk(ctx, t)
 		first.finish(t)
 		second.finish(t)
@@ -190,6 +200,7 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 		journey.requireOneEach(t)
 
 		privacy.Check(ctx, t)
+		journey.checkAgentReads(t)
 		journey.arrangeClose(t)
 		closing.finish(ctx, t)
 		run.Complete()
@@ -212,6 +223,10 @@ type userWeb4Journey struct {
 	reports string
 	// where the laptop's forward to the queue listens
 	forward string
+	// the agent's session with the laptop's `ur mcp`, once it made its first call
+	agent *mcpclient.ClientSession
+	// every result it was given
+	agentReads []*sidecartest.PrivacyItem
 
 	// how many jobs the laptop has given out
 	jobCount int
@@ -592,6 +607,39 @@ func (self *userWeb4Journey) awaitDevicesKnown(ctx context.Context, t testing.TB
 	t.Logf("connect knows every device again %v after the listeners were back", time.Since(started).Round(time.Second))
 }
 
+// Where the network keeps its own store, waits until Dana's phone reads the network's log from it again, as it does
+// beside every act of hers, and accounts for the sessions that had to be begun twice.
+func (self *userWeb4Journey) awaitStore(ctx context.Context, t testing.TB) {
+	t.Helper()
+	lossCount := 1
+	if self.run.Chaos {
+		lossCount += 1
+	}
+	// Dana's six devices and her store, each toward each other one, for each loss. Each end of a session says so, by the
+	// phase it had come to: the handshake, or the proof of who the other is
+	if err := self.closing.Surprises().Expect(
+		"a session one of Dana's devices began after Redis was lost and before the other's key was listed again ends unproved after a minute",
+		sidecartest.CaseSurpriseError, `^E([0-9]{4} \S+ +[0-9]+ transfer_encrypt\.go:[0-9]+\])? ?\[tls\][0-9a-f-]{36} (client|server) c=false [0-9a-f-]{36} `+
+			`(completeHandshake failed: tls handshake timeout after 1m0s|identity proof timeout after 1m0s; epoch left unauthenticated)$`,
+		0, 2*7*6*lossCount); err != nil {
+		t.Fatal(err)
+	}
+	if self.world.Nas == nil {
+		return
+	}
+	started := time.Now()
+	waitCtx, cancel := context.WithTimeout(ctx, self.settings.StoreTimeout)
+	defer cancel()
+	if err := s5Wait(waitCtx, func() error {
+		readCtx, cancel := context.WithTimeout(waitCtx, self.settings.RequestTimeout)
+		defer cancel()
+		return self.world.Phone.app.Core().ConfigFollower().Client().CatchUp(readCtx)
+	}); err != nil {
+		t.Fatalf("the phone reads nothing from the network's store after Redis was lost: %v\n%s", err, self.world.Nas.recentLog())
+	}
+	t.Logf("the phone reads the network's store again %v after connect knew every device", time.Since(started).Round(time.Second))
+}
+
 // Dana's phone gives two jobs out through the sdk.
 func (self *userWeb4Journey) dialsBySdk(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -655,11 +703,57 @@ type userWeb4AgentSocket struct {
 	LocalPort  int    `json:"local_port"`
 }
 
+// Dana's agent on her own laptop reads the names her devices listen on and the one it asked for, which no server may, so
+// what it read is no part of the capture of the servers. It is searched for the same values: it read each of the three
+// names, and neither the payroll nobody serves, nor a key or token, nor any other value nobody may see.
+func (self *userWeb4Journey) checkAgentReads(t testing.TB) {
+	t.Helper()
+	mayRead := map[string]bool{"queue's name": false, "payroll's name": false, "agent's name": false}
+	for _, finding := range self.world.World.T3().Net().Capture().FindIn(self.agentReads) {
+		if _, may := mayRead[finding.Needle]; !may {
+			t.Errorf("the agent on Dana's laptop was given %s in %s at %d as %s", finding.Needle, finding.Source, finding.Offset, finding.Form)
+			continue
+		}
+		mayRead[finding.Needle] = true
+	}
+	for kind, read := range mayRead {
+		if !read {
+			t.Errorf("none of the agent's %d results holds the %s", len(self.agentReads), kind)
+		}
+	}
+}
+
+// One call of Dana's agent on the laptop, its result kept for checkAgentReads. The agent keeps one
+// session with the laptop's `ur mcp`, as an agent does: a request belongs to the session that filed it, and the same call
+// in another files its own.
 func (self *userWeb4Journey) callAgent(ctx context.Context, t testing.TB, tool string, arguments map[string]any, output any) {
 	t.Helper()
-	refusal, err := callUserStart2Mcp(ctx, self.world.World.T3().Net().Capture(), self.world.Laptop, tool, arguments, output)
-	if err != nil || refusal != nil {
-		t.Fatalf("the agent's %s: %v %+v\n%s", tool, err, refusal, self.world.Laptop.recentLog())
+	if self.agent == nil {
+		session, closeSession := openUserBot3LaptopMcp(ctx, t, self.world.Laptop.s5NativeUr)
+		self.agent = session
+		self.closes = append(self.closes, closeSession)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	result, err := self.agent.CallTool(callCtx, &mcpclient.CallToolParams{Name: tool, Arguments: arguments})
+	if err != nil || result.IsError {
+		t.Fatalf("the agent's %s: %v %+v\n%s", tool, err, result, self.world.Laptop.recentLog())
+	}
+	content, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.agentReads = append(self.agentReads,
+		&sidecartest.PrivacyItem{Class: sidecartest.PrivacyClassMcp, Name: "MCP result of " + tool, Body: content})
+	var envelope struct {
+		Truncated bool            `json:"truncated"`
+		Data      json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(content, &envelope); err != nil || envelope.Truncated || len(envelope.Data) == 0 {
+		t.Fatalf("the agent's %s gave no whole result: %v %s", tool, err, content)
+	}
+	if err := json.Unmarshal(envelope.Data, output); err != nil {
+		t.Fatalf("the agent's %s: %v %s", tool, err, envelope.Data)
 	}
 }
 
@@ -721,6 +815,9 @@ func (self *userWeb4Journey) agentListens(ctx context.Context, t testing.TB) {
 	if err := s5Wait(ctx, func() error {
 		*listening = userWeb4AgentSocket{}
 		self.callAgent(ctx, t, "socket_listen", arguments, listening)
+		if listening.ApprovalId != "" && listening.ApprovalId != pending.ApprovalId {
+			t.Fatalf("the agent's same listen asked Dana again: %+v after %+v", listening, pending)
+		}
 		if listening.Status != "listening" || !listening.Serving {
 			return fmt.Errorf("it answers %+v", listening)
 		}
@@ -854,11 +951,14 @@ func (self *userWeb4Journey) arrangeClose(t testing.TB) {
 	} else {
 		record.Holds("indexer_set", "by nas")
 	}
-	// the laptop, the phone and four workers
-	for range 6 {
+	// the laptop and the phone, the vault the agent's request goes to, which the app that decides it makes, the four
+	// workers, and the listen Dana allowed
+	for range 2 {
 		record.Holds("sidecar_admit", "by "+signer)
 	}
-	// the vault the agent's request goes to, which the app that decides it makes, and the listen Dana allowed
 	record.Holds("repo_create(vault)", "by phone")
+	for range 4 {
+		record.Holds("sidecar_admit", "by "+signer)
+	}
 	record.Holds("grant_activate", "by laptop")
 }

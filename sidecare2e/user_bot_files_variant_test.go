@@ -270,16 +270,12 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		defer cancel()
 		onStore := run.Variant == userVariantStore
 		desk := world.Phone
-		if onStore {
-			desk = world.AddPhone(ctx, t)
-		}
 		phoneCore := world.Phone.app.Core()
 		memberId := world.Network.MemberId()
-		vault, err := phoneCore.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-		})
-		if err != nil {
-			t.Fatalf("make Dana's vault: %v", err)
+		// before another app of hers opens, which would make one of its own beside it
+		vaultId := awaitWorldMemberVault(ctx, t, phoneCore.ConfigFollower(), memberId)
+		if onStore {
+			desk = world.AddPhone(ctx, t)
 		}
 		sdkRepoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			world.Phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
@@ -291,10 +287,10 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 			world.Grant(ctx, t, sdkRepoId, memberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		}
 		repoId := sidecar.Id(sdkRepoId.Bytes())
-		journey := &userBot1VariantJourney{world: world, run: run, vaultId: vault.RepoId(), repoId: repoId, git: git,
+		journey := &userBot1VariantJourney{world: world, run: run, vaultId: vaultId, repoId: repoId, git: git,
 			remote: "ur://" + world.NetworkId().String() + "/id:" + repoId.String(), host: newUserBot1Host(t),
 			closing: closing, devices: map[sidecar.Id]string{phoneCore.Identity().SidecarId: "phone"}}
-		statements := []string{"repo_create(vault) by phone", "repo_create by phone"}
+		statements := []string{"repo_create by phone"}
 		if onStore {
 			journey.devices[world.Nas.Binding.SidecarId], journey.devices[world.Laptop.Binding.SidecarId] = "nas", "laptop"
 			journey.devices[desk.app.Core().Identity().SidecarId] = "desk"

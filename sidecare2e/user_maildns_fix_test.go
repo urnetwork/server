@@ -242,6 +242,18 @@ func (self *maildnsFix) begin(ctx context.Context, t testing.TB, networkIds ...s
 	}
 }
 
+// A laptop that only sends provides Service only while it dials smtpedge, so it refuses the contract of what smtpedge
+// sends it at another time: to end what it still held of the laptop as the block stops, and to a laptop started again,
+// for the process before it. The laptop says so in three lines, and nothing it asked for is lost: the case's own sends
+// all reach the shop. times is how often the case has one or the other.
+func (self *maildnsFix) refusesContracts(t testing.TB, times int) {
+	t.Helper()
+	if err := self.closing.Surprises().Expect("a laptop that only sends refuses the contract of what smtpedge sends it while it dials nothing",
+		sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 3*times); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // One network of a case, with a laptop that sends its mail.
 type maildnsFixNetwork struct {
 	fix     *maildnsFix
@@ -838,18 +850,23 @@ func maildnsFixActions(section *sdk.SidecarMailDomain) int {
 // The phone of the network's owner, signed in, admitted by the laptop, with its mail open.
 func (self *maildnsFixNetwork) openPhone(ctx context.Context, t testing.TB, face sdk.SidecarPresenceSigner) *userSdkPhone {
 	t.Helper()
+	components := []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 	if self.fix.run.Variant == "store" {
+		// a store on the network's own receiver is reached through its sockets, as the app reaches it
+		components = append(components, sdk.SidecarComponentSockets)
 		// enrolled as the laptop was, before the network moves to its own store
 		if err := worldNameHostedStore(ctx, self.network.NetworkId, true); err != nil {
 			t.Fatal(err)
 		}
+		// api may have read where the network stores for its laptop a moment ago, and would tell the phone the same
+		model.Testing_ExpireNetworkStorageHosting(self.network.NetworkId)
 	}
 	phone := openUserSdkPhoneWithApp(ctx, t, self.fix.space, strings.TrimPrefix(self.root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		if face != nil {
 			phone.presence = face
 		}
 		return openUserSdkApp(t, phone)
-	}, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+	}, components...)
 	opened := false
 	defer func() {
 		if !opened {

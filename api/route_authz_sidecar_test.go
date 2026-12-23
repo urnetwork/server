@@ -324,6 +324,19 @@ func strictExpProofStub(t *testing.T) {
 	t.Cleanup(func() {
 		clientProofPublicKey = previous
 	})
+	setClientRemoved(t, false)
+}
+
+// The bearers of these tests are synthetic, with no client row to look up.
+func setClientRemoved(t *testing.T, removed bool) {
+	t.Helper()
+	previous := clientRemoved
+	clientRemoved = func(ctx context.Context, clientId server.Id) bool {
+		return removed
+	}
+	t.Cleanup(func() {
+		clientRemoved = previous
+	})
 }
 
 // With the allowlist on, a strict_exp bearer reaches exactly §7.4's routes, with
@@ -593,6 +606,7 @@ func newStrictExpProofFixture(t *testing.T) *strictExpProofFixture {
 	t.Cleanup(func() {
 		clientProofPublicKey = previous
 	})
+	setClientRemoved(t, false)
 	return self
 }
 

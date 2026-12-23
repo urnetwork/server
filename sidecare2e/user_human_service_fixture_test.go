@@ -139,6 +139,21 @@ func (self *userHumanAuthenticator) SignWithPresence(messageBase64 string) strin
 	return base64.StdEncoding.EncodeToString(encoded)
 }
 
+// The same over an act of the device's own sidecar, which asks for it once the device has registered the passkey.
+func (self *userHumanAuthenticator) presenceCheck() sidecar.SidecarPresenceCheck {
+	return func(countersigned []byte) (*bridge.WebAuthnEvidence, error) {
+		answer, err := base64.StdEncoding.DecodeString(self.SignWithPresence(base64.StdEncoding.EncodeToString(countersigned)))
+		if err != nil {
+			return nil, err
+		}
+		evidence := &bridge.WebAuthnEvidence{}
+		if err := proto.Unmarshal(answer, evidence); err != nil {
+			return nil, err
+		}
+		return evidence, nil
+	}
+}
+
 // See sdk.SidecarPresenceRegistration.
 func (self *userHumanAuthenticator) Current() bool { return true }
 
@@ -410,7 +425,13 @@ func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana
 // Runs one case whose phone opens over core settings adjust changed, as its clock.
 func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWorld(t, false, adjust, run)
+	runUserHumanWorld(t, false, adjust, func(*sidecar.SidecarSettings) {}, run)
+}
+
+// Runs one case whose laptop and phone both open over core settings adjust changed.
+func runUserHumanDevices(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
+	runUserHumanWorld(t, false, adjust, adjust, run)
 }
 
 // Holds an open session's claim past the outage a chaos run adds. A claim is renewed at the store every 30 s, and one
@@ -430,10 +451,10 @@ func holdUserHumanClaims(settings *sidecar.SidecarSettings) {
 // Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
 func runUserHumanProvider(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
-	runUserHumanWorld(t, true, func(*sidecar.SidecarSettings) {}, run)
+	runUserHumanWorld(t, true, func(*sidecar.SidecarSettings) {}, func(*sidecar.SidecarSettings) {}, run)
 }
 
-func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+func runUserHumanWorld(t *testing.T, provider bool, adjust, laptop func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -456,7 +477,7 @@ func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.Sidecar
 			dana.openCompute(ctx, t)
 		}
 		captureUserRecordEvs(t, world, dana.privacy, sidecartest.NewPrivacyCapture())
-		dana.network = userStoreNetwork(ctx, t, world, 1, holdUserHumanClaims)
+		dana.network = userStoreNetwork(ctx, t, world, 1, holdUserHumanClaims, laptop)
 		dana.owner = dana.network.Owner()
 		root := dana.phoneRoot()
 		dana.phone = openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {

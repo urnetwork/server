@@ -117,10 +117,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if err != nil {
 			t.Fatal(err)
 		}
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, laptop.Follower(), laptop.MemberId)
 		awaitWorldRepoKeys(t, ctx, world, network, repoId, vaultId)
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("verify the repo and run vault on the phone: %v", err)
@@ -418,8 +415,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			deviceNames: map[sidecar.Id]string{laptopCore.Identity().SidecarId: "laptop", phoneCore.Identity().SidecarId: "phone"},
 			files: []*caseRepoFile{{repo: phoneEvs.Repo(repoId), path: userBotFilePath,
 				versions: append(versions, &caseFileWrite{deviceName: "laptop", byteCount: len(finalText)})}},
-			// the phone, the repo and the vault, then each agent's own inbox
-			statements: []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by laptop",
+			// the phone and the repo, then each agent's own inbox
+			statements: []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop",
 				"repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by laptop"},
 		})
 		closing.finish(ctx, t)

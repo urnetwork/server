@@ -481,8 +481,8 @@ func (self *sitePage) diagnosis() string {
 	for _, event := range self.events[max(0, len(self.events)-12):] {
 		events = append(events, fmt.Sprintf("%s %.600s", event.Tab, event.Raw))
 	}
-	return fmt.Sprintf("refused: %q\nconsole:\n%s\nlast events:\n%s\nlast shown:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"),
-		strings.Join(events, "\n"), strings.Join(shown, "\n"), self.exit, self.world.recentCalls(self.settings.Name))
+	return fmt.Sprintf("refused: %q\nconsole:\n%s\nthe bot's model read:\n%s\nlast events:\n%s\nlast shown:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"),
+		self.told(4), strings.Join(events, "\n"), strings.Join(shown, "\n"), self.exit, self.world.recentCalls(self.settings.Name))
 }
 
 // Sends the browser one request and answers its reply.
@@ -666,9 +666,31 @@ func (self *sitePage) AwaitAdmission(ctx context.Context, t testing.TB, tab stri
 	return last.Admission
 }
 
+// The end of what the page's scripted model was sent in its last count calls, with the refusal of one no turn matched;
+// empty where the page answers by no script.
+func (self *sitePage) told(count int) string {
+	if self.settings.Model == nil {
+		return ""
+	}
+	calls, lines := self.settings.Model.Calls(), []string{}
+	for index := max(0, len(calls)-count); index < len(calls); index += 1 {
+		call := calls[index]
+		lines = append(lines, fmt.Sprintf("call %d, turn %d: %v", index+1, call.Turn, call.Err))
+		for _, message := range call.Request.Messages[max(0, len(call.Request.Messages)-3):] {
+			lines = append(lines, fmt.Sprintf("  %s %s: %.900s", message.Role, message.ToolCallId, message.Text()))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Asks again until found is true, as a page that polls.
 func (self *sitePage) await(ctx context.Context, found func() bool) error {
-	ctx, cancel := context.WithTimeout(ctx, self.settings.StateTimeout)
+	return self.awaitWithin(ctx, self.settings.StateTimeout, found)
+}
+
+// await for a state that a term of the product's own holds back.
+func (self *sitePage) awaitWithin(ctx context.Context, timeout time.Duration, found func() bool) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(self.settings.StateInterval)
 	defer ticker.Stop()

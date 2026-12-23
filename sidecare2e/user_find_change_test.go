@@ -108,8 +108,10 @@ func (self *userFind4Journey) seed(ctx context.Context, t testing.TB) {
 func (self *userFind4Journey) change(ctx context.Context, t testing.TB, repo *userFindRepo, writes []*userFindCall, landed func([]*userToolCall),
 	changed []string, searches ...[]string) {
 	t.Helper()
-	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
+	// The phone hears of the push while the laptop's agent still searches, and its index's round may open the changed
+	// file before the phone's own search asks for it.
 	mark := self.opened.mark()
+	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
 	if notices := repo.searchOn(ctx, t, self.phone, nil, nil, searches...); len(notices) != 0 {
 		t.Fatalf("the phone's search held something back: %q", notices)
 	}

@@ -209,7 +209,9 @@ type caseClose struct {
 	// the push services the case's devices are woken through
 	wakeVendors []*sidecartest.FakeWakeVendor
 	// what each native daemon logged, once it has ended, and how many were started
-	daemonLogs  []*sidecartest.PrivacyItem
+	daemonLogs []*sidecartest.PrivacyItem
+	// what the case's clients held of their logs, by position (hearLog)
+	heardLogs   map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry
 	daemonCount int
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
@@ -442,10 +444,15 @@ func (self *caseClose) join(settings *WorldSettings) {
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
 	sidecarSettings.ErrorTee = func(name string, line string) { surprises.Error(name, line) }
+	// a case may listen to its devices' events too
+	heard := sidecarSettings.EventTee
 	sidecarSettings.EventTee = func(name string, event sidecar.SidecarEvent) {
+		if heard != nil {
+			heard(name, event)
+		}
 		surprises.Listen(name, true)
 		if self.alarms(event.Kind) {
-			surprises.Alarm(name, string(event.Kind), string(event.Reason))
+			surprises.Alarm(name, string(event.Kind), strings.TrimSpace(string(event.Reason)+" "+string(event.HeadAlarm)+string(event.RecordAlarm)))
 		}
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
@@ -997,20 +1004,68 @@ func caseCarriedLines(ctx context.Context, networks []*sidecart3.T3Network) (lin
 	return lines, returnErr
 }
 
+// One entry as a client held it, with the chain the client had verified through it.
+type caseHeardEntry struct {
+	*sidecar.BridgeConfigEntry
+	chain []byte
+}
+
+// Keeps what client holds of its network's log. A client lets go of the entries before its previous base as a new one
+// lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between.
+func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
+	if err := client.CatchUp(ctx); err != nil {
+		return err
+	}
+	read := client.BridgeEntries(1, client.Pin().GetVersion())
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.heardLogs == nil {
+		self.heardLogs = map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry{}
+	}
+	heard := self.heardLogs[client]
+	if heard == nil {
+		heard = map[uint64]*caseHeardEntry{}
+		self.heardLogs[client] = heard
+	}
+	for _, entry := range read {
+		if heard[entry.N] == nil {
+			if chain, held := client.ChainAt(entry.N); held {
+				heard[entry.N] = &caseHeardEntry{BridgeConfigEntry: entry, chain: bytes.Clone(chain)}
+			}
+		}
+	}
+	return nil
+}
+
+// The entries of client's log from the first through tip, as far as none is missing.
+func (self *caseClose) heardEntries(client *sidecar.ConfigClient, tip uint64) []*caseHeardEntry {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	entries := []*caseHeardEntry{}
+	for n := uint64(1); n <= tip; n += 1 {
+		entry := self.heardLogs[client][n]
+		if entry == nil {
+			break
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
 // repo's kind where it is not a general one, and its signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
 // client holds, and the signature under the key of a sidecar the verified state admits.
 func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient, signerNames map[sidecar.Id]string) *sidecartest.CaseRecord {
 	record := self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
-		if err := client.CatchUp(ctx); err != nil {
+		if err := self.hearLog(ctx, client); err != nil {
 			return nil, err
 		}
 		state := client.State()
 		tip := client.Pin().GetVersion()
 		entries := []*sidecartest.CaseRecordEntry{}
-		read := client.BridgeEntries(1, tip)
-		if len(read) == 0 || read[0].N != 1 || uint64(len(read)) != tip {
-			return nil, fmt.Errorf("the client keeps %d entries of a log of %d", len(read), tip)
+		read := self.heardEntries(client, tip)
+		if uint64(len(read)) != tip {
+			return nil, fmt.Errorf("the client kept the first %d entries of a log of %d", len(read), tip)
 		}
 		// each member's recovery key as the entries so far bind it: the log's own statement, itself an entry verified here
 		recoveryKeySha256s := map[sidecar.Id][]byte{}
@@ -1077,12 +1132,11 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				Key:  "by " + signerName,
 				Of:   of,
 				Verify: func(ctx context.Context) error {
-					chain, held := client.ChainAt(entry.GetN())
 					digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
 					if err != nil {
 						return err
 					}
-					if !held || !bytes.Equal(chain, digest[:]) {
+					if !bytes.Equal(each.chain, digest[:]) {
 						return fmt.Errorf("entry %d is not on the chain the client verified", entry.GetN())
 					}
 					purpose, err := caseStatementPurpose(signed)
@@ -1221,6 +1275,8 @@ type caseNetwork struct {
 	// why its log holds nothing but its genesis, in place of statements: another person's network, which a refused step
 	// must leave as it was
 	unwritten string
+	// why nothing of it is left to read: the case saw its hosted log and files deleted, so the close holds it to draws alone
+	gone string
 }
 
 // One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
@@ -1261,6 +1317,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		name := account
 		if each.store != "" {
 			name += " " + each.store
+		}
+		if each.gone != "" {
+			for meter, least := range each.draws {
+				ledger.DrawsAtLeast(meter+" "+account, account, least)
+			}
+			continue
 		}
 		admissions, versions := "admission to "+name, "file version in "+name
 		for _, deviceName := range each.deviceNames {

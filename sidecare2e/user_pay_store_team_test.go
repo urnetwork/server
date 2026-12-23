@@ -160,9 +160,16 @@ func startUserPay6SeatsStripe(world *computeLedgerStripeFixture, networkId serve
 			writeUserPay6Stripe(w, http.StatusConflict, map[string]any{"error": map[string]any{"type": "invalid_request_error"}})
 			return
 		}
+		// a session carries the metadata it was opened with, by which api knows a Team's
+		metadata := map[string]string{}
+		for _, name := range []string{"network_id", "team", "team_seats_only", "team_seats"} {
+			if field := "metadata[" + name + "]"; r.PostForm.Has(field) {
+				metadata[name] = r.PostForm.Get(field)
+			}
+		}
 		writeUserPay6Stripe(w, http.StatusOK, map[string]any{
 			"id": userPay6SeatsSession, "object": "checkout.session", "status": "open", "mode": "subscription", "ui_mode": "hosted",
-			"url": "https://checkout.stripe.example/c/" + userPay6SeatsSession,
+			"url": "https://checkout.stripe.example/c/" + userPay6SeatsSession, "metadata": metadata,
 		})
 	})
 	subscription := map[string]any{

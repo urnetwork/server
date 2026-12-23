@@ -234,7 +234,12 @@ func userRecInstallFiles(t testing.TB, laptop *inst7Laptop) map[string]string {
 		t.Fatal(err)
 	}
 	files := laptop.harnessFiles(t)
-	maps.DeleteFunc(files, func(path, content string) bool { return strings.HasPrefix(path, projects+string(filepath.Separator)) })
+	// ur's own lock beside its record of the skills it wrote holds nothing, and stays: two installs that found it gone
+	// could each hold one of their own
+	lock := filepath.Join("ur", "s5", "harness", "skills", "install.lock")
+	maps.DeleteFunc(files, func(path, content string) bool {
+		return strings.HasPrefix(path, projects+string(filepath.Separator)) || path == lock && content == ""
+	})
 	return files
 }
 
@@ -542,7 +547,7 @@ func closeUserRec1(t testing.TB, desk *userRecDesk, sessions, texts []string) {
 		byteCount += len(text)
 	}
 	screens.Says(device, "Dana's record", parts...)
-	desk.expect(t, byteCount, "repo_create(vault) by "+desk.laptop.Name)
+	desk.expect(t, byteCount)
 }
 
 // The sessions the phone reads in Dana's record, each once.

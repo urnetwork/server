@@ -150,7 +150,3 @@ func runUserTeep8FewInstances(t *testing.T) {
 		world.requirePrivate(map[string]string{"TEEP-8 prompt": "Juniper canary", "TEEP-8 answer": "Maple canary"})
 	})
 }
-
-func TestE2eFeatSignedPolicyInstances(t *testing.T) {
-	runUserTeep8FewInstances(t)
-}
