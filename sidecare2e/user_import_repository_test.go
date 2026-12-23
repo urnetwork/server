@@ -8,7 +8,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -520,7 +522,12 @@ func TestE2eUserImp9Undecided(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the import works on meanwhile
+		// the import works on meanwhile, though a large file of hers now lies in the repository: its LFS objects have a
+		// ref of their own beside the branches, as its search index does, which any device writes when it comes to it
+		large := []byte("a large file, juniper")
+		if _, err := sidecar.NewEvsLfsStore(world.desk.device.Sidecar().EvsClient().Repo(repository.id)).Put(ctx, sha256.Sum256(large), int64(len(large)), bytes.NewReader(large)); err != nil {
+			t.Fatal(err)
+		}
 		paging := &userImportWork{topic: "paging", file: "paging.md", content: "Fifty a page, thistle.\n", message: []string{"Page the list", "Shows fifty keys a page, thistle."}}
 		room.commits(ctx, t, repository, paging)
 		awaitPassiveVaultWithinT3(t, ctx, 75*time.Second, "the card to pass its limit", func(context.Context) (bool, error) {
