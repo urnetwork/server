@@ -814,6 +814,7 @@ user stack default sidecare2e TestE2eUserTmpl12Notes
 user stack default sidecare2e TestE2eUserTmpl13
 user stack default sidecare2e TestE2eUserTmpl13Install
 user stack default sidecare2e TestE2eUserTmpl14
+user stack default sidecare2e TestE2eUserTmpl14Engine
 user stack default sidecare2e TestE2eUserTmpl14Finders
 user stack default sidecare2e TestE2eUserTmpl15
 user stack default sidecare2e TestE2eUserTmpl15Raise
@@ -862,6 +863,7 @@ user stack default sidecare2e TestE2eUserTmpl3
 user stack default sidecare2e TestE2eUserTmpl3Verdict
 user stack default sidecare2e TestE2eUserTmpl4Refusals
 user stack default sidecare2e TestE2eUserTmpl5Limit
+user stack default sidecare2e TestE2eUserTmpl5Agent
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
 user stack default sidecare2e TestE2eUserPar1

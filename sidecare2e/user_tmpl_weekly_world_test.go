@@ -35,6 +35,7 @@ var tmplWeeklyPrograms = map[string][]string{
 	"unparam": {"golangci-lint"}, "go mod tidy": {"go"}, "Gremlins": {"gremlins"},
 	"knip": {"knip"}, "Vitest": {"vitest"}, "fast-check": {"vitest"},
 	"cargo-nextest": {"cargo"}, "proptest": {"cargo"}, "cargo-mutants": {"cargo"},
+	"cargo-shear": {"cargo"}, "Clippy": {"cargo"}, "cargo-semver-checks": {"cargo"},
 }
 
 // A file only that repository has, by which a tree says whose it is.

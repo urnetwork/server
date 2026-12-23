@@ -238,11 +238,59 @@ def cargo_mutants():
     return 2 if missed else 0
 
 
+def clippy():
+    # rustc's own dead_code: a private function nothing calls. One that others can import is never dead to it.
+    files = list(sources(".rs"))
+    text, short = "\n".join(line for _, lines in files for line in lines), "--message-format=short" in ARGS
+    for name, lines in files if "dead_code" in ARGS else []:
+        for number, line in enumerate(lines, 1):
+            function = re.match(r"fn (\w+)\(", line)
+            if not function or number > 1 and "#[test]" in lines[number - 2] or re.search(r"(?<!fn )\b%s\(" % function[1], text):
+                continue
+            words = "function `%s` is never used" % function[1]
+            if short:
+                print("%s:%d:4: warning: %s" % (name, number, words), file=sys.stderr)
+            else:
+                print(json.dumps({"reason": "compiler-message", "message": {"code": {"code": "dead_code"}, "level": "warning", "message": words, "spans": [{"file_name": name, "line_start": number, "is_primary": True}]}}))
+    if not short:
+        print(json.dumps({"reason": "build-finished", "success": True}))
+    return 0
+
+
+def semver_checks():
+    # the public functions of the baseline, a folder beside the crate or a revision, that the crate has no more
+    public = lambda lines: {function[1]: number for number, line in enumerate(lines, 1) if (function := re.match(r"pub fn (\w+)\(", line))}
+    now = {function for _, lines in sources(".rs") for function in public(lines)}
+    root, revision, before = option("--baseline-root"), option("--baseline-rev"), {}
+    if revision:
+        for name in subprocess.run(["git", "ls-tree", "-r", "--name-only", revision], check=True, capture_output=True, text=True).stdout.splitlines():
+            if name.endswith(".rs"):
+                before[name] = subprocess.run(["git", "show", revision + ":" + name], check=True, capture_output=True, text=True).stdout.splitlines()
+    else:
+        for name in glob.glob(os.path.join(root, "**/*.rs"), recursive=True):
+            with open(name, encoding="utf-8") as file:
+                before[os.path.abspath(name)] = file.read().splitlines()
+    if not before:
+        sys.exit("error: no crate in the baseline")
+    gone = ["  function engine::%s, previously in file %s:%d" % (function, name, number) for name, lines in sorted(before.items()) for function, number in public(lines).items() if function not in now]
+    if gone:
+        print("--- failure function_missing: pub fn removed or renamed ---\n\nDescription:\nA publicly-visible function cannot be imported by its prior path.\n        ref: https://doc.example/semver\n\nFailed in:\n%s\n" % "\n".join(gone))
+    print("     Summary " + ("semver requires new major version: 1 major and 0 minor checks failed" if gone else "no semver update required"))
+    return 1 if gone else 0
+
+
 def cargo():
     if ARGS[:2] == ["nextest", "run"]:
         return nextest()
     if ARGS[:1] == ["mutants"]:
         return cargo_mutants()
+    if ARGS[:1] == ["clippy"]:
+        return clippy()
+    if ARGS[:2] == ["semver-checks", "check-release"]:
+        return semver_checks()
+    if ARGS == ["shear"]:
+        print("No issues found")
+        return 0
     sys.exit("error: no such command: `%s`" % " ".join(ARGS))
 
 
