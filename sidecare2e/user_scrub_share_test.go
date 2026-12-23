@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -248,6 +249,35 @@ func checkUserRedactRebuilt(ctx context.Context, t testing.TB, record *sidecar.S
 	}
 }
 
+// The runs a search for query finds in the app of a phone of the device's member, once it reads the vault, and the runs it could not look into.
+func userRedactSearch(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, device *sidecart3.T3Device, query string) (runIds, unread []sidecar.Id) {
+	t.Helper()
+	networkId, memberId := device.Sidecar().Identity().NetworkId.String(), device.MemberId.String()
+	encoded, err := json.Marshal(map[string]string{"query": query})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *sidecar.SessionSearchResult
+	awaitPassiveVaultT3(t, ctx, "a search of the runs", func(context.Context) (bool, error) {
+		raw, err := view.SearchRunsForMember(networkId, memberId, string(encoded))
+		if err != nil {
+			return false, err
+		}
+		found = &sidecar.SessionSearchResult{}
+		if err := json.Unmarshal([]byte(raw), found); err != nil {
+			return false, err
+		}
+		return found.Incomplete == nil || !found.Incomplete.HistoryUnavailable && !found.Incomplete.StoppedEarly, nil
+	})
+	for _, run := range found.Runs {
+		runIds = append(runIds, run.RunId)
+	}
+	if found.Incomplete != nil {
+		unread = found.Incomplete.NotSearched
+	}
+	return runIds, unread
+}
+
 // Dana's phone, with her record on it.
 type userRedactPhone struct {
 	*userSdkPhone
@@ -398,6 +428,9 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 			t.Errorf("the token stands in %d runs and %d threads, want %d runs and a thread", len(recorded)-1, recorded[""], len(runs))
 		}
 		signed := forms.held(ctx, t, phone.record, desk.vaultId)
+		if found, unread := userRedactSearch(ctx, t, userBot4PhoneView(t, phone.app), laptop.device, token); !slices.Contains(found, weekly.id) {
+			t.Errorf("a search on the phone for the token Dana kept finds the runs %v and could not look into %v, want the weekly run %s", found, unread, weekly.id)
+		}
 		desk.outage(ctx, t, repoId, rules)
 		phone.leave(ctx, t)
 		callCount := len(desk.model.Calls())
@@ -469,7 +502,10 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 			t.Errorf("the memory's version with the token in it still opens to %d bytes: %v", old.Len(), err)
 		}
 
-		// 2. each run is drawn from what replaced it, and rebuilds without an alarm
+		// 2. a search on the phone finds the token nowhere, and each run is drawn from what replaced it, and rebuilds without an alarm
+		if found, unread := userRedactSearch(ctx, t, userBot4PhoneView(t, phone.app), laptop.device, token); len(found) != 0 || len(unread) != 0 {
+			t.Errorf("a search on the phone for the redacted token finds the runs %v and could not look into %v", found, unread)
+		}
 		forms.checkMasked(t, "the weekly run at the terminal", userRedactTerminal(ctx, t, laptop.cli, "harness", "show", weekly.id.String()))
 		checkUserRedactRebuilt(ctx, t, laptop.writer, desk.vaultId, runs[0])
 		checkUserRedactRebuilt(ctx, t, phone.record, desk.vaultId, weekly.id)
