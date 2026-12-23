@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -326,9 +327,14 @@ func compareUserMail3Correspondents(t testing.TB, home *userMailHome, first, sec
 	if first.selector == second.selector {
 		t.Error("two addresses sign with one selector")
 	}
-	if first.reply.Sender == second.reply.Sender || !strings.Contains(first.reply.Sender, first.made.Label) || !strings.Contains(second.reply.Sender, second.made.Label) {
-		t.Errorf("the two replies' envelopes name %s and %s", first.reply.Sender, second.reply.Sender)
+	// the envelope is where a bounce goes: a random name in the network's bounce zone (section 14.6), which holds neither
+	// address. It is the mailbox's one for all it sends, as a network's burners may be linked (owner decision 32).
+	for _, category := range []*userMail3Category{first, second} {
+		if sender := strings.Trim(category.reply.Sender, "<>"); !regexp.MustCompile(`^bounces\+[a-z2-7]{26}@b\.` + regexp.QuoteMeta(home.domain) + `$`).MatchString(sender) {
+			t.Errorf("the reply from %s has the envelope %s", category.made.Address, category.reply.Sender)
+		}
 	}
+	t.Logf("the replies' envelopes are one: %t", first.reply.Sender == second.reply.Sender)
 	if first.reply.Helo != second.reply.Helo || strings.Contains(first.reply.Helo, home.domain) {
 		t.Errorf("the replies greeted as %q and %q", first.reply.Helo, second.reply.Helo)
 	}

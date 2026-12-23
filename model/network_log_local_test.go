@@ -9,6 +9,8 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -120,5 +122,68 @@ func TestNetworkLogLocal(t *testing.T) {
 		connect.AssertEqual(t, local, false)
 		connect.AssertEqual(t, inGrace, false)
 		connect.AssertEqual(t, ConfigLogBaseOneLocalCheck(ctx, paid), nil)
+	})
+}
+
+// sidecar.yml's community_local is what every reader follows: off by default, on with a push and no restart, and unknown
+// to a process that has not read the file once, which then answers a Community network unavailable, never a guess, and
+// goes on serving a network whose log is api's either way.
+func TestNetworkLogLocalFollowsSidecarYml(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		free, upgraded, hosted := server.NewId(), server.NewId(), server.NewId()
+		defer Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
+			return networkId == hosted, nil
+		})()
+		Testing_CreateNetwork(ctx, free, "log-switch-free", server.NewId())
+		testNetworkLogLocalSidecar(t, ctx, free, now.Add(-time.Hour))
+		for name, networkId := range map[string]server.Id{"log-switch-upgraded": upgraded, "log-switch-hosted": hosted} {
+			Testing_CreateNetwork(ctx, networkId, name, server.NewId())
+			testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-2*time.Hour))
+			testNetworkLogLocalPro(ctx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+			UpdateProNetwork(ctx, networkId)
+		}
+		expect := func(when string, networkId server.Id, want bool, wantErr error) {
+			t.Helper()
+			local, _, err := NetworkLogLocal(ctx, networkId)
+			if local != want || !errors.Is(err, wantErr) {
+				t.Errorf("%s: local %t, %v, want %t, %v", when, local, err, want, wantErr)
+			}
+		}
+
+		defer server.Testing_PushSidecarConfig("sidecar:\n  push: {enabled: true}\n")()
+		if settings := GetNetworkLogLocalSettings(); settings.CommunityLocal || settings.Unknown {
+			t.Fatalf("a file that does not name the switch reads %+v", settings)
+		}
+		expect("off", free, false, nil)
+
+		on := server.Testing_RereadSidecarConfig("sidecar:\n  community_local: {enabled: true}\n")
+		expect("on, a Community network", free, true, nil)
+		expect("on, a network upgraded before its adoption", upgraded, true, nil)
+		expect("on, a hosted network", hosted, false, nil)
+		if refusal := ConfigLogAppendLocalCheck(ctx, free); refusal == nil || refusal.(*ConfigLogError).Code != ConfigLogCodeLocalStore {
+			t.Errorf("on, a Community network's append: %v", refusal)
+		}
+		on()
+
+		// a first read of a broken file
+		defer server.Testing_PushSidecarConfig("sidecar: [\n")()
+		if settings := GetNetworkLogLocalSettings(); settings.CommunityLocal || !settings.Unknown {
+			t.Fatalf("a broken first read reads %+v", settings)
+		}
+		expect("unknown, a Community network", free, false, ErrNetworkLogLocalUnknown)
+		expect("unknown, a network upgraded before its adoption", upgraded, false, ErrNetworkLogLocalUnknown)
+		expect("unknown, a hosted network", hosted, false, nil)
+		for name, refusal := range map[string]error{
+			"append": ConfigLogAppendLocalCheck(ctx, free), "read": ConfigLogReadLocalCheck(ctx, free), "base 1": ConfigLogBaseOneLocalCheck(ctx, free),
+		} {
+			if refusal == nil || refusal.(*ConfigLogError).Status != http.StatusServiceUnavailable {
+				t.Errorf("unknown, a Community network's %s: %v", name, refusal)
+			}
+		}
+		if reach := readAbuseProductionReach(ctx, free, now); reach.storeHeld || reach.tierKnown || reach.storeErr == nil {
+			t.Errorf("unknown, a production reads %+v", reach)
+		}
 	})
 }

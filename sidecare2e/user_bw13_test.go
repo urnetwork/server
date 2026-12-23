@@ -374,13 +374,14 @@ func TestE2eUserBw13(t *testing.T) {
 		inbox.review(ctx, t, "without her contacts", withVera)
 		phone.Mail(ctx, t).SetContactAddresses(contacts)
 
-		// The rest of the sixty days, a month at a time.
-		for index, colleagueCount := range []int{userBw13ColleagueCount, userBw13CardCount} {
-			stepBw13Mail(ctx, t, clock, clock.Now().Add(month))
-			spam, own := inbox.deliver(ctx, t, index+2, colleagueCount)
-			inbox.receive(ctx, t, index+2, spam, own)
-			inbox.review(ctx, t, fmt.Sprintf("after %d days", 30*(index+1)), inbox.keys())
-		}
+		// The rest of the sixty days: the second month's mail, and what the wizard makes of it when the first month's is
+		// out of its window of sixty days, and with it all that Dana ever wrote to Robin.
+		stepBw13Mail(ctx, t, clock, clock.Now().Add(month))
+		spam, own = inbox.deliver(ctx, t, 2, userBw13ColleagueCount)
+		inbox.receive(ctx, t, 2, spam, own)
+		inbox.review(ctx, t, "after 30 days", inbox.keys())
+		stepBw13Mail(ctx, t, clock, clock.Now().Add(month))
+		inbox.review(ctx, t, "after 60 days", inbox.keys())
 		if count := phone.ToReview(ctx, t); count != fmt.Sprint(len(inbox.keys())) {
 			t.Errorf("the phone has %s senders to review, not %d", count, len(inbox.keys()))
 		}

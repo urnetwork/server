@@ -182,6 +182,9 @@ func newBwWorld(t testing.TB, settings *bwHomeSettings) *userVariantWorld {
 func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, hostClass string, receives bool) *bwApp {
 	t.Helper()
 	device := &bwApp{Name: name, home: self, receives: receives, ungate: func() {}}
+	if self.Receiver == nil && self.settings.Variant == userVariantStore {
+		self.hearAppsLog(t)
+	}
 	if receives && self.settings.Variant == userVariantStore {
 		device.disk = newBwStoreDisk(t)
 	}
@@ -190,6 +193,10 @@ func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, host
 		phone.presence = newUserHumanAuthenticator(t)
 		return device.openCore(t, phone)
 	}, sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, device.settings.StateDir) })
+	}
 	userVariantCleanup(t, func() {
 		device.ungate()
 		device.close(t)
@@ -225,6 +232,11 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 func (self *bwApp) adjustCore(settings *sidecar.SidecarSettings) {
 	if self.disk != nil {
 		settings.Connect.StorageFs = self.disk
+	}
+	if self.home.settings.Variant == userVariantStore {
+		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
+		// until she turns it on
+		settings.Storage.Format2 = true
 	}
 	if self.home.settings.AdjustCore != nil {
 		self.home.settings.AdjustCore(self.Name, settings)
@@ -732,6 +744,8 @@ type bwRecord struct {
 type bwRepoCreate struct {
 	Kind   protocol.RepoKind
 	Signer sidecar.Id
+	// how many statements stand before it in the log, but for the listeners repo's, which a device makes when it is idle
+	Place int
 }
 
 // The repos the network's log makes, in its order.
@@ -744,6 +758,7 @@ func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 	t.Helper()
 	creates := []*bwRepoCreate{}
+	place := 0
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
@@ -756,6 +771,7 @@ func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 			t.Fatalf("entry %d's statement: %v", read.N, err)
 		}
 		if bridge.SignedType(signed.GetType()) != bridge.SignedType_SIGNED_REPO_CREATE {
+			place++
 			continue
 		}
 		if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
@@ -765,7 +781,10 @@ func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 		if err != nil {
 			t.Fatal(err)
 		}
-		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer})
+		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer, Place: place})
+		if create.GetKind() != protocol.RepoKind_REPO_KIND_LISTENERS {
+			place++
+		}
 	}
 	return creates
 }
@@ -947,18 +966,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop")
-	// the laptop makes her vault and her mailbox side by side, so either may come first in the log
-	mailRepos := []string{"repo_create(vault) by laptop", "repo_create(mailbox) by laptop"}
-	for _, create := range self.Receiver.repoCreates(t) {
-		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX {
-			slices.Reverse(mailRepos)
-		}
-		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX || create.Kind == protocol.RepoKind_REPO_KIND_VAULT {
-			break
-		}
-	}
-	statements = append(statements, mailRepos...)
+	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"
@@ -967,6 +975,14 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 		}
 		statements = append(statements, "sidecar_admit by "+admits, "key_register by phone")
 	}
+	statements = append(statements, self.statements...)
+	// the laptop makes her vault on its own time, beside everything else it does, so the vault stands where the log has it
+	for _, create := range self.Receiver.repoCreates(t) {
+		if create.Kind == protocol.RepoKind_REPO_KIND_VAULT && create.Place <= len(statements) {
+			statements = slices.Insert(statements, create.Place, "repo_create(vault) by laptop")
+			break
+		}
+	}
 	if self.settings.Variant == userVariantHosted && 0 < self.draws[sidecar.QuotaMeterMx] && self.draws[sidecar.QuotaMeterEvs] == 0 {
 		// a hosted mailbox keeps what the MX took on evs
 		self.draws[sidecar.QuotaMeterEvs] = 1
@@ -974,7 +990,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: self.Receiver.app.Core().ConfigFollower().Client(), deviceNames: deviceNames,
 		files: self.files, draws: self.draws, community: self.settings.Variant == userVariantStore, carried: self.carried,
-		statements: append(statements, self.statements...),
+		statements: statements,
 	})
 	self.closing.finish(ctx, t)
 }

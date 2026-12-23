@@ -115,14 +115,19 @@ func newUserTierStorageWorld(t testing.TB, settings *userTierStorageSettings) *u
 		usage = worldSettings.EvsUsage
 	})
 	ledger := attachComputeLedgerWorld(t, world)
-	jobs := work.DefaultComputeJobSettings()
-	jobs.Ledger = ledger.settings
-	t.Cleanup(work.InstallComputeJobDeps(&work.ComputeJobDeps{Settings: jobs, StorageSampler: userTierStorageSampler{}}))
+	installUserTierStorageJobs(t, ledger.settings)
 	nightly, err := newWorldNightlyCount(world)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &userTierStorageWorld{computeLedgerWorld: ledger, space: space, storage: settings, nightly: nightly, usage: usage}
+}
+
+// Gives the compute jobs what taskworker gives them: ledger and the hosted store's sample.
+func installUserTierStorageJobs(t testing.TB, ledger *computemodel.ComputeLedgerSettings) {
+	jobs := work.DefaultComputeJobSettings()
+	jobs.Ledger = ledger
+	t.Cleanup(work.InstallComputeJobDeps(&work.ComputeJobDeps{Settings: jobs, StorageSampler: userTierStorageSampler{}}))
 }
 
 // Ends the count before the world it reads.

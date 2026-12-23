@@ -50,6 +50,7 @@ type thr9Review struct {
 }
 
 func TestE2eUserThr9(t *testing.T) {
+	openThrSessionPath(t)
 	runThrCase(t, "THR-9", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		review := openThr9Review(ctx, t, desk)
 		rows := review.walk(ctx, t)
@@ -66,6 +67,8 @@ func TestE2eUserThr9(t *testing.T) {
 // What Sam's runs left in two repositories, in the order they left it, and a question that waits for Sam now.
 func openThr9Review(ctx context.Context, t testing.TB, desk *thrDesk) *thr9Review {
 	t.Helper()
+	// Finish runs in a session on the laptop, so Sam has Claude Code open in app
+	sessions := newThrSessions(ctx, t, desk)
 	self := &thr9Review{thrDesk: desk, app: desk.clone(ctx, "app", "marc"), web: desk.clone(ctx, "web")}
 	desk.host.connect(ctx, desk.desk, "sam")
 	desk.watchFolder(ctx)
@@ -107,6 +110,7 @@ func openThr9Review(ctx context.Context, t testing.TB, desk *thrDesk) *thr9Revie
 	}
 	thrDropInApp(t, desk.desk.app, sign.Id)
 	desk.settle(ctx)
+	sessions.start(ctx, t, self.app, "sam/app", true)
 
 	const prompt = "Fix the hour of the walk."
 	self.hour = &userParQuestion{header: "Hour", text: thr9Hour, choices: []string{"Nine", "Ten"}}
