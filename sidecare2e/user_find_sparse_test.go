@@ -44,6 +44,7 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		journey.push(ctx, t)
 		journey.searchTerminal(ctx, t)
 		journey.searchPhone(ctx, t)
+		journey.searchWords(ctx, t)
 
 		world.desk.checkModel(t)
 		world.phone.checkModel(t)
@@ -60,6 +61,18 @@ type userFind3SparseJourney struct {
 	*userFindWorld
 	// a repo that git pushes to
 	tree *userFindRepo
+}
+
+// The apps' own search finds what git pushed by its words, on the device that pushed it and on another: through ur/index,
+// a git repo's one index (DESIGN §11.14).
+func (self *userFind3SparseJourney) searchWords(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for _, agent := range []*userFindAgent{self.desk, self.phone} {
+		self.tree.awaitWord(ctx, t, agent, "parse_one")
+		if paths, _, err := self.tree.appSearch(ctx, agent, "parse_one"); err != nil || !slices.Equal(paths, []string{userFindSparseCode}) {
+			t.Fatalf("the %s's search for a word of the git repo shows %v: %v", agent.name, paths, err)
+		}
+	}
 }
 
 // The laptop's agent pushes the repo's one commit with its bundled git.
