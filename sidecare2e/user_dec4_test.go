@@ -1111,7 +1111,12 @@ func requireUserDecProviderReport(t testing.TB, message []byte, original []byte,
 		t.Fatalf("read the report: %v", err)
 	}
 	mediaType, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
-	if err != nil || mediaType != "multipart/report" || params["report-type"] != "feedback-report" || parsed.Header.Get("To") != to || parsed.Header.Get("From") != from {
+	// each field one address alone, in angle brackets or not, and no name beside it
+	names := func(field string, address string) bool {
+		named, err := parsed.Header.AddressList(field)
+		return err == nil && len(named) == 1 && named[0].Address == address && named[0].Name == ""
+	}
+	if err != nil || mediaType != "multipart/report" || params["report-type"] != "feedback-report" || !names("To", to) || !names("From", from) {
 		t.Fatalf("the report is a %s %v from %s to %s: %v", mediaType, params, parsed.Header.Get("From"), parsed.Header.Get("To"), err)
 	}
 	parts := multipart.NewReader(parsed.Body, params["boundary"])
