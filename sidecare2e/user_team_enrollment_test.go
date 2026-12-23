@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -80,8 +82,8 @@ func newUserTeam3Qualification(t *testing.T) *userTeam3Qualification {
 }
 
 // Ben's admissions join a member phone, two managed laptops, a server and a
-// guest enrolled under his membership. Losing the keys permission disables an
-// unused pre-approved key while preserving the previously admitted devices.
+// guest enrolled under his membership. A pre-approved key lets a server in by itself, until its creator loses the
+// keys permission: its next use is refused, while the devices admitted before stay.
 func TestE2eUserTeam3(t *testing.T) {
 	qualification := newUserTeam3Qualification(t)
 	requireUserSdkFixture(t)
@@ -243,7 +245,11 @@ func TestE2eUserTeam3(t *testing.T) {
 		serverTag := userTeam3Tag(t, team, tagState, benAdminId, "server")
 		profile := userTeam3IssueKey(ctx, t, world, ben.Root, managedTag, 2, false)
 		serverKey := userTeam3IssueKey(ctx, t, world, ben.Root, serverTag, 1, false)
-		preApproved := userTeam3IssueKey(ctx, t, world, ben.Root, serverTag, 1, true)
+		// Ben's phone makes the pre-approved key, whose Delegation it signs once it has read the tag's policy
+		if _, err := benConfig.WaitFor(ctx, foldPin.GetVersion()); err != nil {
+			t.Fatalf("Ben's phone did not apply the tag policy: %v", err)
+		}
+		preApproved, delegationId := userTeam3PreApprovedKeyInTheApp(t, benPhone.app, serverTag, 2)
 		serverDevice := userTeam3Enroll(ctx, t, world, team, "key-server", serverKey.AuthKey, enrollAnchor)
 		laptops := []*sidecart3.T3Sidecar{
 			userTeam3Enroll(ctx, t, world, team, "managed-laptop-one", profile.AuthKey, enrollAnchor),
@@ -280,7 +286,14 @@ func TestE2eUserTeam3(t *testing.T) {
 		userTeam3RefusedEnrollment(ctx, t, world, team, "server-key-reused", serverKey.AuthKey)
 		userTeam3AssertKeyView(ctx, t, world, ben, profile, 2, false)
 		userTeam3AssertKeyView(ctx, t, world, ben, serverKey, 1, false)
+		// while Ben is an Admin his pre-approved key admits its device by itself, and nobody is asked
 		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 0, true)
+		selfAdmitted := userTeam3Start(t, world, "preapproved-server")
+		if err := selfAdmitted.EnrollOnline(ctx, &sidecar.SidecarEnrollCredential{AuthKey: preApproved.AuthKey}); err != nil {
+			t.Fatalf("the pre-approved key does not admit its device: %v", err)
+		}
+		userTeam3ObserveSelfAdmission(ctx, t, observer, selfAdmitted, delegationId, serverTag)
+		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 1, true)
 		if qualification != nil && qualification.chaos {
 			witnesses := [...]*sidecart3.T3Sidecar{phone, laptops[0], guest}
 			witness := witnesses[qualification.seed%uint64(len(witnesses))]
@@ -292,16 +305,18 @@ func TestE2eUserTeam3(t *testing.T) {
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleMember); err != nil {
 			t.Fatalf("the server did not apply Ben's signed demotion: %v", err)
 		}
+		// the key has a use left, and its creator no longer holds the keys permission
 		userTeam3RefusedEnrollment(ctx, t, world, team, "preapproved-after-demotion", preApproved.AuthKey)
-		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 0, true)
+		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 1, true)
 		if err := observer.CatchUp(ctx); err != nil {
 			t.Fatalf("verify the signed role after the refused enrollment: %v", err)
 		}
-		serverRow := observer.State().SidecarRow(serverDevice.Sidecar().Identity().SidecarId)
-		if serverRow == nil || serverRow.GetRevokedAt() != 0 {
-			t.Fatal("Ben's demotion removed the admitted server")
+		for _, server := range []*sidecart3.T3Sidecar{serverDevice, selfAdmitted} {
+			if row := observer.State().SidecarRow(server.Sidecar().Identity().SidecarId); row == nil || row.GetRevokedAt() != 0 {
+				t.Fatalf("Ben's demotion removed the admitted %s", server.Name)
+			}
 		}
-		userTeam3Addresses(ctx, t, ana, phone, serverDevice, laptops[0], laptops[1], guest)
+		userTeam3Addresses(ctx, t, ana, phone, serverDevice, laptops[0], laptops[1], guest, selfAdmitted)
 		if qualification != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1 || world.Block(WorldBlockGkm).RunCount() != 1 {
 				t.Fatal("TEAM-3 unexpectedly restarted a shared hosted block")
@@ -523,6 +538,42 @@ func userTeam3Start(t testing.TB, world *World, name string) *sidecart3.T3Sideca
 	}
 	t.Cleanup(device.Close)
 	return device
+}
+
+// A pre-approved key for tag that Ben makes on his phone's Team screen, and the Delegation in its bundle, which his phone
+// signed.
+func userTeam3PreApprovedKeyInTheApp(t testing.TB, app *sdk.Sidecar, tag sidecar.Id, uses int) (model.CreateAuthKeyResult, []byte) {
+	t.Helper()
+	answer, err := app.Team().CreateAuthKey(fmt.Sprintf(`{"duration_seconds":600,"max_uses":%d,"pre_approved":true,"tags":["%x"]}`, uses, tag.Bytes()))
+	made := userDecTeamAct(t, "Ben's new pre-approved key", answer, err)
+	keyId, idErr := server.ParseId(made.AuthKeyId)
+	if !made.Ok || idErr != nil {
+		t.Fatalf("the app made no pre-approved key: code %q, %s, %v", made.Code, made.Message, idErr)
+	}
+	authKey, err := sidecar.ParseAuthKey(made.AuthKey, nil)
+	if err != nil || authKey.Bundle() == nil {
+		t.Fatalf("the app's pre-approved key carries no bundle: %v", err)
+	}
+	defer authKey.Erase()
+	return model.CreateAuthKeyResult{AuthKeyId: &keyId, AuthKey: made.AuthKey}, bytes.Clone(authKey.Bundle().DelegationId)
+}
+
+// Reads on another device that device let itself in under the key's Delegation, with the key's tag and nothing else.
+func userTeam3ObserveSelfAdmission(ctx context.Context, t testing.TB, observer *sidecar.ConfigClient, device *sidecart3.T3Sidecar, delegationId []byte, tag sidecar.Id) {
+	t.Helper()
+	sidecarId := device.Sidecar().Identity().SidecarId
+	var row *bridge.SidecarRow
+	userRecoveryWait(ctx, t, device.Name+"'s own admission", func() (bool, error) {
+		if err := observer.CatchUp(ctx); err != nil {
+			return false, err
+		}
+		row = observer.State().SidecarRow(sidecarId)
+		return row != nil && row.GetAdmittedAt() != 0 && device.Sidecar().Admitted(), nil
+	})
+	if row.GetRevokedAt() != 0 || !bytes.Equal(row.GetDelegationId(), delegationId) ||
+		len(row.GetTagIds()) != 1 || !bytes.Equal(row.GetTagIds()[0], tag.Bytes()) || len(row.GetMemberId()) != 0 {
+		t.Fatalf("%s's admission under the pre-approved key: %+v", device.Name, row)
+	}
 }
 
 // Compares the actual device identity with the waiting request in the SDK.
