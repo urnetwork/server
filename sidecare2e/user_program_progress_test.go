@@ -25,12 +25,15 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		const childPrompt = "Review the synthetic migration output."
 		entryStall, childStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 		entryTurn := userProgramTurn(entryPrompt, "The inventory is ready for review.")
-		childTurn := userProgramTurn(childPrompt, "The migration output matches the inventory.")
+		const childAnswer = "The migration output matches the inventory."
+		childTurn := userProgramTurn(childPrompt, childAnswer)
 		// the Harness's own note of the child's time follows what it was asked
 		childTurn.Match = &computetest.ScriptedMatch{AfterUserText: childPrompt}
 		entryTurn.Stall, childTurn.Stall = entryStall, childStall
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
-			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn},
+			// the child's answer reaches the entry agent as a message, which it takes up in a turn of its own
+			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn, {
+				Match: &computetest.ScriptedMatch{AfterUserText: childAnswer}, Text: []string{"The review agrees with the inventory."}}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -219,8 +222,9 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		childStall.Release()
 		userProgramIdle(ctx, t, child)
 		checkStatus(child, sidecar.AgentStateIdle, "idle", entry.Name(), childWorking)
-		if model.Remaining() != 0 || len(model.Calls()) != 2 {
-			t.Fatal("the entry and review child did not complete one real Harness turn each")
+		awaitUserDirectEvent(t, ctx, entryEvents, sidecar.HarnessEventAgentSettled)
+		if model.Remaining() != 0 || len(model.Calls()) != 3 {
+			t.Fatalf("the entry agent, its review child and the entry agent told of the review did not take one real Harness turn each:\n%s", dueModelTrail(model))
 		}
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatal(err)
