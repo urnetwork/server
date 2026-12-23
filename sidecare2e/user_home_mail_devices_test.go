@@ -528,6 +528,15 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		first := home.draft("Sam's first answer", shop)
 		home.answers(t, desktop, first)
 		home.requireCopies(t, desktop, first, 1)
+		// he approved the shop with that one, so the next goes at the press (owner decision 280)
+		second := home.draft("Sam's second answer", shop)
+		again := home.press(t, desktop, second)
+		if !again.Ok {
+			t.Fatalf("a second message to the shop asks again: %+v", again)
+		}
+		home.sent(t, desktop, again.Value, sdk.SidecarSendOutcomeSent)
+		home.requireTaken(t, second)
+		home.answered = append(home.answered, second.Subject)
 
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }
@@ -707,7 +716,10 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, desktop, laptop)
-		home.finish(t, []*bwApp{desktop, laptop}, append(home.mailOn(laptop),
-			"indexer_set by "+desktop.Name, "sidecar_admit by "+desktop.Name, "key_register by "+desktop.Name))
+		home.finish(t, []*bwApp{desktop, laptop}, []string{
+			// the desktop's own log, which the laptop's repos came into, each made and handed over by the laptop
+			"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name,
+			"repo_create(mailcfg) by " + laptop.Name, "repo_create(mailbox) by " + laptop.Name, "repo_admin by " + laptop.Name,
+		})
 	})
 }
