@@ -95,7 +95,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 		world.monday(ctx, t, 3)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: "+proposal+" in acme/api"), sdk.SidecarDecisionApprove)
 		run = world.result(ctx, t, installed, 3)
-		if run.Delivery != nil || run.Fixed != 0 || slices.ContainsFunc(run.Findings, func(finding sidecar.ProgramTemplateRunFinding) bool { return finding.Rule == rule }) {
+		if run.Delivery != nil || run.Fixed != 0 || run.Left != 0 || !slices.ContainsFunc(run.Checks, func(check sidecar.ProgramTemplateRunCheck) bool { return check.Name == "gocritic" && check.State == "paused" }) {
 			t.Fatalf("a run past the pause: %+v", run)
 		}
 		changes := run.Changes
