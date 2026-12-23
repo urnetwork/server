@@ -204,7 +204,7 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if err := self.browser.Script(append(userToolPlanned(t,
 		write("keep", &computetest.ScriptedMatch{UserText: siteDialogAsk}, siteDialogTitle),
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "keep"}, Text: []string{siteDialogWaits}}),
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call keep"}, Text: []string{siteDialogKept}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call keep"}, Text: []string{siteDialogKept}},
 	)...); err != nil {
 		t.Fatal(err)
 	}
@@ -252,11 +252,13 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("Sam's notes took %d writes, and not the one with his code", len(taken))
 	}
 
-	// Sam cancels the next one, which fails that call alone.
-	if err := self.browser.Script(write("gate", &computetest.ScriptedMatch{UserText: siteDialogAskAgain}, "Gate"),
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "gate"}, Text: []string{siteDialogWaits}},
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call gate"}, Text: []string{siteDialogLeft}},
-	); err != nil {
+	// Sam cancels the next one, which fails that call alone. It is a prompt of its own, so the bot says what it understood
+	// before it writes, as it did for the first.
+	if err := self.browser.Script(append(userToolPlanned(t,
+		write("gate", &computetest.ScriptedMatch{UserText: siteDialogAskAgain}, "Gate"),
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "gate"}, Text: []string{siteDialogWaits}}),
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call gate"}, Text: []string{siteDialogLeft}},
+	)...); err != nil {
 		t.Fatal(err)
 	}
 	page.Prompt(ctx, t, "chat", bot, siteDialogAskAgain)
@@ -406,8 +408,7 @@ func (self *userSite3) awaitTextAsked(ctx context.Context, t testing.TB, bot *si
 		}
 		return asked != nil
 	}); err != nil {
-		t.Fatalf("the bot at ur.io asks Sam for nothing: %v\nit was last told %.6000s\nand said %.3000s\n%s", err, self.lastTold(t), page.Said("chat", bot),
-			page.diagnosis())
+		t.Fatalf("the bot at ur.io asks Sam for nothing: %v\nit said %.3000s\n%s", err, page.Said("chat", bot), page.diagnosis())
 	}
 	if asked.Method != sidecar.HarnessUiDisclosure || asked.DisclosureId != siteDialogDisclosure || asked.DisclosureVersion != version || asked.Title != "" || asked.Message != "" {
 		t.Fatalf("the bot at ur.io asks %+v", asked)
