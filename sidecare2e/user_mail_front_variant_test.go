@@ -413,8 +413,8 @@ func (self *userMail8Team) send(ctx context.Context, t testing.TB, domain string
 var errUserMail8NoServer = errors.New("no server of the domain answered")
 
 // Waits until every server a sender may reach at the domain's MX takes mail for a mailbox, since each hears of a new
-// domain at its own next look: behind the routers both of Ana's, and at her own addresses each that answers, one at
-// least. Nothing is sent.
+// domain at its own next look and refuses none of its mail for good before: behind the routers both of Ana's, and at
+// her own addresses each that answers, one at least. Nothing is sent.
 func (self *userMail8Team) awaitTaken(ctx context.Context, t testing.TB, domain string, to string) {
 	t.Helper()
 	found := self.lookUp(ctx, t, domain)
@@ -433,6 +433,10 @@ func (self *userMail8Team) awaitTaken(ctx context.Context, t testing.TB, domain 
 			replies, err := mta.Begin("sam@"+userMail5Customers, to)
 			if err != nil {
 				return err
+			}
+			if replies[0].Code/100 == 5 {
+				// a sender bounces the letter: a server that did not hear of the domain yet defers it
+				t.Fatalf("%s refuses mail for a domain just verified for good: %s", address, replies[0])
 			}
 			if !replies[0].Is(250) {
 				return fmt.Errorf("%s says %s", address, replies[0])
