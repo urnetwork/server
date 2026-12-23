@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -32,6 +33,8 @@ const (
 	userMail7LargeMonthMessageCount = 2000
 	userMail7LargeCount             = userMail7LargeMonthCount*userMail7LargeMonthMessageCount + 1
 	userMail7LargeSubjectPrefix     = "Log entry "
+	// how many drives' writes the evs block is allotted
+	userMail7LargeDriveCount = 100
 )
 
 // The numbered old message, oldest first from 1.
@@ -144,7 +147,11 @@ func runUserMail7LargeMailbox(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		home := openUserMail7Home(t, run, closing, privacy)
-		// two years of mail, which came a message at a time, is put there first
+		// two years of mail, which came a message at a time, is put there first. evs paces its writes for the life of its
+		// drives, at some fifty new files a second, so for this one drive to take them in minutes it is allotted as many
+		allotment := evsservice.DefaultBudgetLoopSettings()
+		allotment.Budget.DriveByteCount *= userMail7LargeDriveCount
+		(&dueStack{world: home.World}).fundWritesOf(t.Context(), t, allotment)
 		filling, filled := home.World.StepContext(t.Context(), 8*time.Minute)
 		defer filled()
 		const newest, news = "First of the new year", "While it downloads"

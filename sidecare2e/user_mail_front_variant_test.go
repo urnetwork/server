@@ -230,6 +230,7 @@ func (self *userMail8Team) turnStrictOn(ctx context.Context, t testing.TB) {
 			return nil
 		})
 	}
+	self.hear(ctx, t, self.Ana)
 	self.requireNoSplice(ctx, t, "handshake failure")
 }
 
