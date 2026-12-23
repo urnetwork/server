@@ -572,6 +572,12 @@ func sidecarMg2GraceWarningMigrations() []any {
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL
 		`),
+		// Why a lapse's paid tier ended, kept only for a failed payment, so the apps can name it (§20.7's grace_reason).
+		// NULL is every other reason and one not known.
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_reason varchar(16) NULL
+		`),
 	}
 }
 

@@ -5,11 +5,12 @@
 //
 //   node --liftoff-only host.mjs <the settings as JSON>
 //
-// Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), indexed_db
-// (sdk/js's stand-in), work (a folder of the test's). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the
+// Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), files (ur.io's
+// fileEditor.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the
 // services. Each line of stdin is one request with an id; each line of stdout answers one by its id, or tells an event,
 // a refusal of the page's policy, a console line, a message that crossed between the page and the key origin, or, where
 // settings hold test, a call of the page's local model, which a line of stdin with no id answers.
+import {resolveObjectURL} from "node:buffer";
 import {createHash, generateKeyPairSync, randomBytes, sign} from "node:crypto";
 import {writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
@@ -35,6 +36,7 @@ for (const name of ["", "loader.js", "worker.js"]) {
 }
 const {SidecarFrame, stagedConfig} = await import(pathToFileURL(join(settings.work, "loader.mjs")));
 const {MemberSidecarClient, SidecarClientError} = await import(pathToFileURL(settings.client));
+const {FileEditor, browserPlatform} = settings.files ? await import(pathToFileURL(settings.files)) : {};
 const connect = Object.values(stagedConfig.urls);
 
 // The profile: the key origin's databases by name, each {version, stores: name -> key -> value}, its locks, and whether
@@ -92,6 +94,13 @@ function serveBrowser(thread, message) {
 // Every Worker by its number, for the answers to its local model's calls.
 const workers = new Map();
 let workerCount = 0;
+// Who waits to hear a Worker's memory.
+const memoryAsked = new Map();
+let memoryCount = 0;
+const memoryOf = (thread) => new Promise((resolve) => {
+  memoryAsked.set(++memoryCount, resolve);
+  thread.postMessage({host: "memory", id: memoryCount});
+});
 
 // The frame's Worker. Its messages wait until the thread runs, as a browser queues them.
 function createWorker(threads) {
@@ -108,6 +117,10 @@ function createWorker(threads) {
   workers.set(number, thread);
   thread.on("message", (message) => {
     if (message.host === "message") return listeners.forEach((listener) => listener({data: message.data}));
+    if (message.host === "memory") {
+      memoryAsked.get(message.id)(message.byteCount);
+      return memoryAsked.delete(message.id);
+    }
     if (message.host === "model") return tell({model: {worker: number, call: message.call, request: message.request, left: message.left === true}});
     if (message.host !== "ready") return serveBrowser(thread, message);
     ready = true;
@@ -176,6 +189,56 @@ function sendBeacon(url, body) {
   return true;
 }
 
+// What the browser does with a file its page shares or downloads. sheet says what the person does with the share sheet:
+// share, cancel, late for a tap that no longer counts, once, or empty for a browser with none.
+class FileOutlet {
+  constructor() { Object.assign(this, {sheet: "", kept: []}); }
+
+  async keep(how, name, blob) {
+    this.kept.push({how, name, type: blob.type, content: Buffer.from(await blob.arrayBuffer()).toString("base64")});
+  }
+
+  navigator() {
+    if (this.sheet === "") return {};
+    return {
+      canShare: ({files}) => files.length === 1 && files[0] instanceof File,
+      share: async ({files}) => {
+        const {sheet} = this;
+        if (sheet === "cancel") throw new DOMException("Share canceled", "AbortError");
+        if (sheet === "late") {
+          this.sheet = "share";
+          throw new DOMException("Must be handling a user gesture", "NotAllowedError");
+        }
+        await this.keep("share", files[0].name, files[0]);
+      },
+    };
+  }
+
+  // A link the page makes and clicks to download.
+  link() {
+    const link = {click: () => { this.saving = this.keep("download", link.download, resolveObjectURL(link.href)); }};
+    return link;
+  }
+}
+
+// ur.io's file screen on a tab (fileEditor.js), over the page's own client. The person's acts are its methods.
+async function fileScreen(tab, {method, args = [], sheet}) {
+  if (sheet !== undefined) tab.outlet.sheet = sheet;
+  Object.defineProperty(tab.window, "navigator", {value: {...tab.navigator, ...tab.outlet.navigator()}, configurable: true});
+  tab.files ??= new FileEditor({
+    request: async (op, fields) => {
+      const reply = await tab.client.request(op, fields);
+      if (reply.ok !== true) throw Object.assign(new Error(), {code: reply.code, reason: reply.reason});
+      return reply;
+    },
+    platform: browserPlatform(tab.window), window: tab.window, changed() {},
+  });
+  if (method) await tab.files[method](...args);
+  await tab.outlet.saving;
+  const {handoff, ...view} = tab.files.view();
+  return {view: {...view, handoff: handoff !== null}, kept: tab.outlet.kept.splice(0)};
+}
+
 // One open tab.
 class Tab {
   constructor(name, networkId) {
@@ -190,10 +253,12 @@ class Tab {
     const fire = (listeners, kind, event) => (listeners.get(kind) ?? []).forEach((listener) => listener(event));
     this.window = {
       isSecureContext: true, location: {origin: settings.page_origin}, Event: PageEvent, PublicKeyCredential, AbortController, AbortSignal,
-      navigator: {userActivation: {isActive: true}, credentials},
+      navigator: {userActivation: {isActive: true}, credentials}, File, URL,
       setTimeout, clearTimeout, setInterval, clearInterval, ...on(pageListeners),
     };
     this.window.top = this.window;
+    this.navigator = this.window.navigator;
+    this.outlet = new FileOutlet();
     let frame = null;
     const contentWindow = {postMessage: (data, target) => {
       if (target !== settings.key_origin) return;
@@ -241,7 +306,8 @@ class Tab {
     };
     this.window.document = {
       visibilityState: "visible", addEventListener() {}, removeEventListener() {},
-      createElement: () => {
+      createElement: (kind) => {
+        if (kind === "a") return this.outlet.link();
         const events = new Map();
         const element = {contentWindow, setAttribute() {}, ...on(events), remove: () => this.unmount()};
         element.loaded = () => fire(events, "load", {});
@@ -305,6 +371,8 @@ async function answer(input) {
     await tab.close(input.close === "crash");
     return {};
   }
+  if (input.files) return fileScreen(tab, input.files);
+  if (input.memory) return {memory: await Promise.all(Array.from(tab.threads, memoryOf))};
   if (input.presence) return tab.client.answerPresence(input.presence, new PageEvent("click", tab.window.document));
   if (input.call) return tab.client[input.call](...(input.args ?? []));
   if (input.foreign) {

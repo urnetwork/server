@@ -213,6 +213,14 @@ func TestFeedbackAutoTierClosedSchemaAndDedupe(t *testing.T) {
 		if coalesced.Status != http.StatusOK || coalesced.entry(t).Id != entry || coalesced.fields(t)["coalesced"] != true {
 			t.Fatalf("a repeat answered %d: %s", coalesced.Status, coalesced.Body)
 		}
+		// the person's devices read what the first said, once, and nothing where no body is asked for
+		events, _ := world.events(device, "member", "", "note,body")
+		if len(events) != 1 || events[0].Event.Report == nil || *events[0].Event.Report != *first.Report || events[0].Event.Body != "" {
+			t.Fatalf("the report's event reads %+v", events)
+		}
+		if bare, _ := world.events(device, "member", "", ""); len(bare) != 1 || bare[0].Event.Report != nil {
+			t.Fatalf("without a body the report's event reads %+v", bare)
+		}
 		// A retry of that same coalesced report must not count a third occurrence.
 		retried := world.postReport(device, second.ClientRef, second)
 		if retried.Status != http.StatusOK || retried.entry(t).Id != entry || !retried.entry(t).Replayed {
