@@ -404,8 +404,8 @@ func TestProxyClientCreateRate(t *testing.T) {
 	connect.AssertEqual(t, proxyClientCreateBlock(time.Unix(60, 0)), int64(1))
 	connect.AssertEqual(t, proxyClientCreateBlock(time.Unix(1_762_320_000, 0)), int64(29_372_000))
 
-	networkId := server.RequireParseId("01a18015-1399-9880-7939-bbb9d5c23277")
-	connect.AssertEqual(t, proxyClientCreateKey(networkId, 29_372_000), "cl-01a18015-1399-9880-7939-bbb9d5c23277-29372000")
+	networkId := server.RequireParseId("01a10000-0000-4000-8000-000000000001")
+	connect.AssertEqual(t, proxyClientCreateKey(networkId, 29_372_000), "cl-01a10000-0000-4000-8000-000000000001-29372000")
 
 	connect.AssertEqual(t, proxyClientCreatesPerMinute(false), 5)
 	connect.AssertEqual(t, proxyClientCreatesPerMinute(true), 20)
