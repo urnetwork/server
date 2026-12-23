@@ -301,8 +301,9 @@ func (self *thr8Places) dropAll(ctx context.Context, t testing.TB) {
 	thrDropInApp(t, self.desk.app, id(thrBranchRow(t, review, self.app, thr8Lamp)))
 	self.want(ctx, t, 0, 1, false)
 	self.console.drop(ctx, thr8Badge(0, 1), thr8Board+": ")
-	self.want(ctx, t, 0, 0, false)
+	// while the review is open its pill is the one in focus
 	self.console.escape(ctx, t)
+	self.want(ctx, t, 0, 0, false)
 
 	// it stays, and the next sweep brings none of them back
 	self.sweep(ctx, sidecar.DefaultThreadSettings().FolderInterval+time.Second)
