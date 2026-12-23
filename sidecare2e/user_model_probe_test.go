@@ -272,6 +272,8 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		serving := map[string]*computetest.FakeInferenceProvider{userModel10Dropper: world.provider, userModel10Keeper: world.sellers[0].provider}
 		made := func() int { return len(world.provider.Calls()) + len(world.sellers[0].provider.Calls()) }
 		unmeasured := func(*sidecar.ComputePolicyDirectModel) {}
+		// the plans' policy lists engy alone, so the two sellers' comes after it
+		plans := newUserPlanWorld(t, ctx, world)
 		world.publishUserModel10(t, ctx, map[string]func(*sidecar.ComputePolicyDirectModel){
 			userModel10Strong: unmeasured, userModel10Near: unmeasured,
 			// a release before this one measured the weak model
@@ -279,7 +281,6 @@ func TestE2eUserModel10Probe(t *testing.T) {
 				model.HarnessStrength, model.Measured, model.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-01"
 			},
 		})
-		plans := newUserPlanWorld(t, ctx, world)
 		plans.route = func(args *sidecar.EnrolledDirectInferTestArgs) {
 			half, err := sidecar.NewInferReceiptHalfForTest(userModel10Keeper, nil)
 			if err != nil {
