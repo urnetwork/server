@@ -77,7 +77,10 @@ func TestE2eUserThr8(t *testing.T) {
 		places.dropAll(ctx, t)
 		places.leave(ctx, t)
 		// the agent at work and the line view's
-		desk.closes(ctx, t, 2, map[string]string{"a question": "the plum bunting", "a branch": thr8Lamp, "a pull request's title": "Paint the garden gate"})
+		desk.closesSigned(ctx, t, map[string]string{"a question": "the plum bunting", "a branch": thr8Lamp, "a pull request's title": "Paint the garden gate"}, func() {
+			desk.closing.registered(userToolLaptop, userToolLaptop)
+			desk.keepsBundles()
+		})
 	})
 }
 
@@ -214,7 +217,7 @@ func (self *thr8Places) countAndColor(ctx context.Context, t testing.TB) {
 	self.console.awaitBadge(ctx, badge, true)
 }
 
-// Needs you shows while a question waits now, which the number counts too, and goes once Dana answers it.
+// Needs you shows among the pills while a question waits now, which the number counts too, and goes once Dana answers it.
 func (self *thr8Places) question(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const prompt = "Set the price of the soup."
@@ -226,7 +229,7 @@ func (self *thr8Places) question(ctx context.Context, t testing.TB) {
 	)
 	turn := self.desk.prompt(ctx, self.agent, prompt)
 	self.want(ctx, t, 3, 3, true)
-	self.console.await(ctx, t, "Needs you 1", func(screen *userPar12Screen) bool { return screen.holds("Needs you 1") })
+	self.console.await(ctx, t, "Needs you 1", func(screen *userPar12Screen) bool { return strings.Contains(screen.rows[userPar12Rows], "Needs you 1") })
 
 	agent, run := self.agent.Id().String(), self.agent.Run().Id().String()
 	encoded, err := self.desk.view.PendingQuestions(agent, run)
@@ -246,7 +249,9 @@ func (self *thr8Places) question(ctx context.Context, t testing.TB) {
 	}
 	self.desk.awaitTurn(ctx, self.agent, turn.next)
 	self.want(ctx, t, 2, 3, true)
-	self.console.await(ctx, t, "no Needs you", func(screen *userPar12Screen) bool { return !screen.holds("Needs you") && screen.prompt() == "> " })
+	self.console.await(ctx, t, "no Needs you", func(screen *userPar12Screen) bool {
+		return !strings.Contains(screen.rows[userPar12Rows], "Needs you") && screen.prompt() == "> "
+	})
 }
 
 // The case's Also: once marc asks for a change the pull request waits on Dana, its age counted from then.
@@ -299,8 +304,9 @@ func (self *thr8Places) dropAll(ctx context.Context, t testing.TB) {
 	thrDropInApp(t, self.desk.app, id(thrBranchRow(t, review, self.app, thr8Lamp)))
 	self.want(ctx, t, 0, 1, false)
 	self.console.drop(ctx, thr8Badge(0, 1), thr8Board+": ")
-	self.want(ctx, t, 0, 0, false)
+	// while the review is open its pill is the one in focus
 	self.console.escape(ctx, t)
+	self.want(ctx, t, 0, 0, false)
 
 	// it stays, and the next sweep brings none of them back
 	self.sweep(ctx, sidecar.DefaultThreadSettings().FolderInterval+time.Second)

@@ -76,7 +76,7 @@ func TestE2eUserMerge5(t *testing.T) {
 	closing.leaveOut("the case counts each session and origin row in the step that moves it, and sends no file", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case charges nothing but the two contracts it closes itself", sidecartest.CaseCheckMoney)
 	closing.leaveOut("sessions and contracts are the services' rows, which no signed log records", sidecartest.CaseCheckRecord)
-	closing.leaveOut("Cleo writes nothing here: her sign-in, keys, clients and contracts are what the services themselves keep", sidecartest.CaseCheckPrivacy)
+	closing.settings.Privacy.NoCanaryReason = "Cleo writes nothing here: her sign-in, keys, clients and contracts are what the services themselves keep"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { settings.NetworkCount = 0 })
 		defer world.Close()

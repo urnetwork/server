@@ -318,7 +318,8 @@ func TestTeamSettingsThroughTheApiRoutes(t *testing.T) {
 				if len(result.Domains) != 1 || result.Domains[0].Domain != waitingDomain || result.Domains[0].Verified {
 					t.Fatalf("the %s read the domains %+v", role, result.Domains)
 				}
-				if result.Seats == nil || *result.Seats != (model.NetworkTeamSeats{}) {
+				// seven people, of whom the Billing admin and the Auditor hold no seat; a grant by hand pays for none
+				if result.Seats == nil || *result.Seats != (model.NetworkTeamSeats{Used: 5}) {
 					t.Fatalf("the %s read the seats %+v", role, result.Seats)
 				}
 			default:

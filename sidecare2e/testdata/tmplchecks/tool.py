@@ -8,7 +8,6 @@ HOMES = {
     "Biome": ("telemetry.biome.example", "DO_NOT_TRACK"),
     "golangci-lint": ("telemetry.go.example", "GOTELEMETRY"),
     "Go": ("telemetry.go.example", "GOTELEMETRY"),
-    "Inspect": ("analytics.eval.example", "DO_NOT_TRACK"),
     "Vitest": ("telemetry.vite.example", "DO_NOT_TRACK"),
 }
 
@@ -110,6 +109,8 @@ def golangci():
     for name, number, match in matches(files, r"^\s*(os\.Remove|os\.Setenv)\("):
         if (name, number) not in suppressed:
             report("errcheck", "Error return value of `%s` is not checked" % match[1], name, number)
+    for name, number, _ in matches(files, r"\bhttp\.Get\("):
+        report("bodyclose", "response body must be closed", name, number)
     for name, number, _ in matches(files, r"== true\b"):
         report("gocritic", "boolExprSimplify: can simplify the comparison to true", name, number)
     for name, number, match in matches(files, r"//nolint(?!:\w)"):
@@ -385,8 +386,6 @@ def main():
         sarif(TOOL, found)
         for rule, message, name, number in found:
             print("%s:%d:1: %s [%s]" % (os.path.abspath(name), number, message, rule.rpartition(".")[2]))
-    elif TOOL == "Inspect":
-        finish([], False)
     else:
         sys.exit("the fixture registry has no " + TOOL)
 

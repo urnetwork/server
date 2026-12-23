@@ -8,9 +8,11 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -104,4 +106,43 @@ func (self *due6Desk) endThr(ctx context.Context, t testing.TB, deviceParts map[
 	for device, parts := range deviceParts {
 		closing.Screens().Says(device, thrCloseReview, parts...)
 	}
+}
+
+// Readies the close of a THR case at the DUE desk: each thread it leaves stands once, both devices list the same ones,
+// what the person wrote was on a device's screen and in no service, and evs billed the network for what crossed it.
+func (self *dueDesk) closesThr(ctx context.Context, t testing.TB, closing *caseClose, written map[string]string) {
+	t.Helper()
+	rows := func(review *sidecar.ThreadReview) []string {
+		rows := []string{}
+		for _, group := range review.Groups {
+			for _, row := range group.Rows {
+				rows = append(rows, row.Id+" "+row.State+" "+row.Title)
+			}
+		}
+		slices.Sort(rows)
+		return rows
+	}
+	kept := rows(thrLeftOf(t, self.app))
+	if len(kept) == 0 {
+		t.Fatal("the case left no thread for its close to read")
+	}
+	awaitThrLeft(ctx, t, self.phone, "what the laptop lists", func(review *sidecar.ThreadReview) bool { return slices.Equal(rows(review), kept) })
+	for _, key := range kept {
+		closing.Effects().Did(thrCloseStands, key)
+	}
+	closing.Effects().Read(thrCloseStands, func(context.Context) ([]string, error) { return rows(thrLeftOf(t, self.phone)), nil })
+	for device, app := range map[string]*sdk.Sidecar{thrCloseLaptop: self.app, thrClosePhone: self.phone} {
+		listed, err := app.Threads().List()
+		if err != nil {
+			t.Fatalf("read the open threads on %s: %v", device, err)
+		}
+		closing.Screens().Showed(device, thrCloseReview, listed)
+		for _, value := range written {
+			closing.Screens().Says(device, thrCloseReview, value)
+		}
+	}
+	for kind, value := range written {
+		closing.Plant(closing.currentCapture(), "planted: "+kind, value)
+	}
+	closing.transferLedger(self.network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+self.network.Name, self.network.Name, 1)
 }

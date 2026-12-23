@@ -160,8 +160,8 @@ const (
 // The members of a request that belong to its conversation, or that carry a value of their own on every call.
 var userCache21Moving = []string{"input", "messages", "user", "metadata", "tool_choice"}
 
-// Dana's runs on Messages, on Responses and on Chat Completions each start with their provider's settings and keep
-// them. Mid-run she raises the effort and a helper is held to one of the tools: on Messages and Responses both are said
+// Dana's runs on Messages, on Responses and on Chat Completions each start with their effort and tools and keep them,
+// and send no other setting a provider counts in the prefix. Mid-run she raises the effort and a helper is held to one of the tools: on Messages and Responses both are said
 // after everything already sent, so no byte the provider has cached moves, and on Chat Completions the effort is a break
 // the run planned and names.
 func TestE2eUserCache21(t *testing.T) {
@@ -283,6 +283,11 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	}
 	if helped := map[bool]int{false: 2}[route.personal]; len(own) != calls || len(helper) != helped {
 		t.Fatalf("%s: Dana's run made %d calls and its helper %d", route.api, len(own), len(helper))
+	}
+	for i, request := range append(append([]*cache21DeskRequest{}, own...), helper...) {
+		if held := request.unsent(t); 0 < len(held) {
+			t.Fatalf("%s: request %d of the run and its helper sends the settings %v, which no run chooses", route.api, i+1, held)
+		}
 	}
 	settings := route.cache.Settings()
 	for i, request := range own {

@@ -114,6 +114,11 @@ func parSignedHistory(ctx context.Context, t testing.TB, record *sidecar.Sidecar
 			}
 			history.Write(node.Body.GetItem())
 			history.WriteByte('\n')
+			// a long text is kept beside its message, in parts
+			for _, part := range node.PartBytes {
+				history.Write(part)
+				history.WriteByte('\n')
+			}
 		}
 	}
 	return history.String()

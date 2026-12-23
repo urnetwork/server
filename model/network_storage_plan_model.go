@@ -152,6 +152,12 @@ type NetworkStoragePlan struct {
 	PlanRules bool
 }
 
+// Drops the network's hosting facts from this process's snapshot, as its ttl running out would, for tests of a plan that
+// begins or ends with no writer.
+func Testing_ExpireNetworkStorageHosting(networkId server.Id) {
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+}
+
 // The network's storage plan, read at the source of truth: its tier and its hosting facts in one repeatable-read
 // transaction.
 func GetNetworkStoragePlan(ctx context.Context, networkId server.Id) (plan *NetworkStoragePlan) {
