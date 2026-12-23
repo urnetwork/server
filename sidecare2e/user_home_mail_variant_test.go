@@ -891,11 +891,26 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
-	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password == "" {
-		t.Fatalf("the phone's password sheet has no login for its category: %s %s", entry.Code, entry.Message)
+	// the sheet draws the login's password and keeps it with the address
+	drawn := userMailBook(t, func() (string, error) {
+		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
+	})
+	if len(drawn.Password) != 24 {
+		t.Fatalf("the phone's password sheet drew no password: %s %s", drawn.Code, drawn.Message)
 	}
-	self.privacy.Capture.AddSecret("the category's password", []byte(entry.Entry.Password))
+	self.privacy.Capture.AddSecret("the category's password", []byte(drawn.Password))
+	saved := userMailBook(t, func() (string, error) {
+		return phone.app.GetMail().Book().PutEntry(userMailJson(t, map[string]any{
+			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
+		}))
+	})
+	if !saved.Ok {
+		t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
+	}
+	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
+	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
+		t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+	}
 	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	self.route(t, made.Address)
 	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)
