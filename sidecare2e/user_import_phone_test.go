@@ -211,7 +211,8 @@ func TestE2eUserImp1(t *testing.T) {
 				t.Errorf("%s costs %d an hour on the phone", card.Skill.Name, card.PricePerHour)
 			}
 		}
-		if !slices.Equal(listed, []string{"Engineering " + stack.Name, "Documents and data " + docs.Name, "Infrastructure and security " + infra.Name}) {
+		// in the release's own order, which is by name here
+		if !slices.Equal(listed, []string{"Documents and data " + docs.Name, "Infrastructure and security " + infra.Name, "Engineering " + stack.Name}) {
 			t.Fatalf("the phone lists %q", listed)
 		}
 		review, get := world.openOnPhone(t, stack.Name)

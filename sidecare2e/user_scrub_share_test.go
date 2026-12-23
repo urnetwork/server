@@ -391,8 +391,9 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 
 		// 1. Redact, on the laptop. Every place it can reach reads as the marker while it waits
 		decided := userRedactDecides(t, app, asked.Id, sidecar.RedactionAnswerRedact)
-		if !decided.HistoryRewritePending || !decided.NeverLeft || len(decided.Caveats) != 0 {
-			t.Errorf("the redaction of a token no other computer had says %+v", decided)
+		// two calls had it in their arguments, and what a call was given may have gone anywhere: it is not said to have stayed
+		if !decided.HistoryRewritePending || decided.NeverLeft || len(decided.Caveats) != 0 {
+			t.Errorf("the redaction of a token two calls were given says %+v", decided)
 		}
 		waits := awaitUserRedactProgress(ctx, t, app, laptopName, asked.Id, func(progress *sidecar.RedactionProgress) bool {
 			return userRedactWaits(phoneName, desktopName)(progress) && len(signed) < progress.PlaceCount
