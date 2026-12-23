@@ -86,10 +86,10 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 	terminal := self.Open(ctx, t, "ur", "storage", "import", folder)
 	self.Expect(ctx, t, terminal, userOffNoQuestion)
 	self.Type(t, terminal, "yes")
-	// ur checks an export and then turns it down: this release takes none back in (DEC-2), so how it ends is not held
 	self.Expect(ctx, t, terminal, "checked whole: "+exported[2]+", network "+self.World.NetworkId().String()+", 2 repos, "+exported[1]+" objects")
-	if _, err := terminal.Wait(ctx); err != nil {
-		t.Fatalf("%s: %v", self.Name, err)
+	// it is a copy of the store in use, which stays as it is
+	if result, err := terminal.Wait(ctx); err != nil || result.Exit == 0 || !strings.Contains(result.Stdout, "the export checked whole, but bringing it back over the store this device uses") {
+		t.Fatalf("%s: ur does not turn down a copy of the store in use: %v\n%+v", self.Name, err, result)
 	}
 	kinds := map[sidecar.Id]protocol.RepoKind{}
 	for name, file := range userOffFiles(t, self, exported[2], nil) {
