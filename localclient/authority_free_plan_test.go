@@ -75,3 +75,15 @@ func TestAuthorityReadsThePlanFromItsCredential(t *testing.T) {
 		}
 	}
 }
+
+// The authority reports its credential's network, which a hosted device's
+// requests count for.
+func TestAuthorityReadsTheNetworkFromItsCredential(t *testing.T) {
+	networkId := server.NewId()
+	claims := session.NewByJwt(networkId, server.NewId(), "network-test", false, false).Client(server.NewId(), server.NewId())
+	authority := newAuthority(t.Context(), claims, "", "https://control.example", &AuthoritySettings{})
+	t.Cleanup(authority.Close)
+	if got := authority.NetworkId(); got != networkId {
+		t.Errorf("the authority reports the network %s, want %s", got, networkId)
+	}
+}

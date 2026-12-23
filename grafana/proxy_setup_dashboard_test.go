@@ -50,6 +50,13 @@ const (
 	proxyUnroutableRefusalsPanel = 232
 	// each request's one final outcome by reason (proxy/admission_outcome.go)
 	proxyAdmissionReasonsPanel = 233
+
+	// how the failed dials spread over their payers
+	// (proxy/dial_payer_metrics.go)
+	proxyDialPayersRow          = 246
+	proxyDialPayersRatePanel    = 247
+	proxyDialPayersSharePanel   = 248
+	proxyDialPayersFailingPanel = 249
 )
 
 // Each panel and the metric it must read.
@@ -78,11 +85,15 @@ var proxySetupPanelMetrics = map[int][]string{
 
 	proxyUnroutableRefusalsPanel: {"urnetwork_proxy_connect_unroutable_refusals_total"},
 	proxyAdmissionReasonsPanel:   {"urnetwork_proxy_ingress_admissions_total"},
+
+	proxyDialPayersRatePanel:    {"urnetwork_proxy_payer_requests_total"},
+	proxyDialPayersSharePanel:   {"urnetwork_proxy_payer_requests_total"},
+	proxyDialPayersFailingPanel: {"urnetwork_proxy_failing_payers"},
 }
 
 func TestProxyDashboardShowsSetupTimeAndHostSaturation(t *testing.T) {
 	dashboard := readTestDashboard(t, "proxy.json")
-	for _, id := range []int{proxySetupRow, proxySaturationRow, proxyLivenessRow} {
+	for _, id := range []int{proxySetupRow, proxySaturationRow, proxyLivenessRow, proxyDialPayersRow} {
 		if row := dashboardPanelById(dashboard, id); row == nil || row.Type != "row" {
 			t.Fatalf("proxy dashboard row %d is missing", id)
 		}
@@ -220,6 +231,16 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 		series("urnetwork_findproviders2_liveness_candidates_total", "crisp", `,rank_mode="quality",verdict="unknown"`, "0+60x120"),
 		series("urnetwork_findproviders2_liveness_cache_total", "crisp", `,result="hit"`, "0+180x120"),
 		series("urnetwork_findproviders2_liveness_cache_total", "crisp", `,result="read"`, "0+60x120"),
+		// a second, crisp's largest failing payer has 1 request admitted and 3
+		// timed out, and the others there and on fireside have 3 admitted and
+		// 1 failed between them
+		series("urnetwork_proxy_payer_requests_total", "crisp", `,protocol="http",payers="largest",outcome="admitted"`, "0+60x120"),
+		series("urnetwork_proxy_payer_requests_total", "crisp", `,protocol="http",payers="largest",outcome="timeout"`, "0+180x120"),
+		series("urnetwork_proxy_payer_requests_total", "crisp", `,protocol="http",payers="others",outcome="admitted"`, "0+60x120"),
+		series("urnetwork_proxy_payer_requests_total", "crisp", `,protocol="http",payers="others",outcome="dial_failed"`, "0+60x120"),
+		series("urnetwork_proxy_payer_requests_total", "fireside", `,protocol="http",payers="others",outcome="admitted"`, "0+120x120"),
+		series("urnetwork_proxy_failing_payers", "crisp", `,protocol="http"`, "3+0x120"),
+		series("urnetwork_proxy_failing_payers", "fireside", `,protocol="http"`, "1+0x120"),
 	)
 	value := func(labels string, v float64) map[string]any { return map[string]any{"labels": labels, "value": v} }
 	evaluations := []struct {
@@ -236,6 +257,11 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 		{proxyGcPanel, "A", []map[string]any{value(`{host="crisp"}`, 30)}},
 		{proxyLivenessUnknownPanel, "A", []map[string]any{value(`{host="crisp",block="g1"}`, 0.25)}},
 		{proxyLivenessHitPanel, "A", []map[string]any{value(`{host="crisp",block="g1"}`, 0.75)}},
+		{proxyDialPayersRatePanel, "A", []map[string]any{value(`{protocol="http"}`, 0.5)}},
+		{proxyDialPayersRatePanel, "B", []map[string]any{value(`{protocol="http"}`, 0.75)}},
+		{proxyDialPayersSharePanel, "A", []map[string]any{value(`{protocol="http"}`, 0.75)}},
+		{proxyDialPayersFailingPanel, "A", []map[string]any{value(`{protocol="http"}`, 3)}},
+		{proxyDialPayersFailingPanel, "B", []map[string]any{value(`{protocol="http"}`, 2)}},
 	}
 	tests := []map[string]any{}
 	expressionTests := []map[string]any{}
