@@ -44,7 +44,9 @@ const tmplChecksLife = 8 * time.Minute
 type tmplChecksWorld struct {
 	*World
 	// tmplChecksLife and tmplChecksRunWait, where a case's runs take longer; 0 for neither.
-	life, runWait   time.Duration
+	life, runWait time.Duration
+	// How many of an evaluation's agents work at once, 0 for the product's own.
+	parallel        int
 	network         *WorldNetwork
 	vault           sidecar.Id
 	model           *computetest.ScriptedModel
@@ -274,6 +276,9 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
+	if self.parallel != 0 {
+		settings.Program.TemplateEval.ParallelCount = self.parallel
+	}
 	self.link.configure(settings)
 	self.paid.configure(settings)
 }
