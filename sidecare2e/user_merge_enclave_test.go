@@ -273,7 +273,7 @@ func TestE2eUserMerge16(t *testing.T) {
 		if released := world.endedAtDesk(ctx, t, releasing); released.err != nil || !strings.Contains(released.output, "Release submitted for enclave") {
 			t.Fatalf("release the summary: %v\n%s", released.err, released.output)
 		}
-		if count := touch.AssertCount(); count != 1 {
+		if count := touch.AssertCount() - userHumanRegisterTouches; count != 1 {
 			t.Errorf("one release asked for Dana's touch %d times", count)
 		}
 		if lines := held(); len(lines) != 0 {
