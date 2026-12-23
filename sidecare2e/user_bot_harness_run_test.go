@@ -345,28 +345,41 @@ func userBot6Offered(t testing.TB, ctx context.Context, desk *userBot6Desk, team
 		return userFlOfferOf(t, phone.offers(t), userFlClaudeSession).Disclosure.Acknowledged
 	})
 
-	// Ana owns the network and Dana's sessions are still not hers; a CI runner has no person at all.
+	// Ana owns the network and Dana's sessions are still not hers; a CI runner and the network's indexer have no person.
 	ana := newUserFlPhone(t, ctx, team.anaCli.executable, team.ana)
 	if seen, err := ana.app.HarnessRuns().Offers(); err == nil && strings.TrimSpace(seen) != "[]" && strings.TrimSpace(seen) != "null" {
 		t.Errorf("another member sees Dana's sessions: %s", seen)
 	}
-	tagged, err := team.AddTagged(ctx, team.ana.t3, "ci", 1)
+	tagged, err := team.AddTagged(ctx, team.ana.t3, "ci", 2)
 	if err != nil {
-		t.Fatalf("add the tagged CI runner: %v", err)
+		t.Fatalf("add the tagged CI runner and the indexer: %v", err)
 	}
-	runner := newUserModelPolicyCli(t, ctx, team.anaCli.executable, tagged[0].Sidecar(), userFlPersonMethods()...)
-	for who, cli := range map[string]*userGatewayCli{"another member": ana.cli, "a tagged sidecar": runner} {
+	indexerId := tagged[1].Sidecar().Identity().SidecarId
+	designateUserMailIndexer(ctx, t, desk.world.World, team.WorldTeam, team.ana.t3, indexerId)
+	for _, device := range []*sidecart3.T3Device{tagged[1], laptop.device.t3} {
+		awaitUserHelp(t, ctx, device.Name+" to know the network's indexer", func() bool {
+			if err := device.Follower().Client().CatchUp(ctx); err != nil {
+				return false
+			}
+			return slices.ContainsFunc(device.Follower().VerifiedState().Indexers(), func(indexer sidecar.ConfigIndexer) bool { return indexer.SidecarId == indexerId })
+		})
+	}
+	senders := map[string]*userGatewayCli{"another member": ana.cli}
+	for index, who := range []string{"a tagged sidecar", "the network's indexer"} {
+		senders[who] = newUserModelPolicyCli(t, ctx, team.anaCli.executable, tagged[index].Sidecar(), userFlPersonMethods()...)
+	}
+	for who, cli := range senders {
 		ended := cli.converse(ctx, nil, userFlRunArgs("opus 5.5", userFlFixText)...)
 		if ended.err == nil || strings.Contains(ended.output, "[y/N]") || strings.Contains(ended.output, userFlClaudeSession) ||
 			strings.Contains(ended.output, laptop.device.Name) {
 			t.Errorf("%s's task was not refused at once: %v\n%s", who, ended.err, ended.output)
 		}
-		if who == "a tagged sidecar" && !strings.Contains(ended.output, "not_own_device") {
-			t.Errorf("a tagged sidecar is not told why:\n%s", ended.output)
+		if who != "another member" && !strings.Contains(ended.output, "not_own_device") {
+			t.Errorf("%s is not told why:\n%s", who, ended.output)
 		}
 	}
-	// neither holds the key the sessions' files are sealed under, which is what an indexer would need too
-	for _, device := range []*sidecart3.T3Device{team.ana.t3, tagged[0]} {
+	// none holds the key the sessions' files are sealed under: what the indexer serves is the network's, not a member's vault
+	for _, device := range []*sidecart3.T3Device{team.ana.t3, tagged[0], tagged[1]} {
 		client, err := device.EvsClient()
 		if err != nil {
 			t.Fatal(err)

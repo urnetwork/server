@@ -36,6 +36,8 @@ const (
 	userDec11OldPlan  = "dec11-older-plan-call"
 	userDec11OldPaid  = "dec11-older-paid-call"
 	userDec11OldTier  = "interactive"
+	// What a teammate asks of an enclave that is not hers.
+	userDec11ErinQuestion = "May I use this enclave?"
 )
 
 // The ways out ur models settings lists on a device: this device by the address its route has now, and the enclave only
@@ -373,7 +375,7 @@ func TestE2eUserDec11(t *testing.T) {
 		setUserModel9AtTerminal(t, ctx, erinTerminal, userModel9Default, "unset", enclave.choice)
 		listed := plans.provider.Host()
 		taken, connected := userDec11Taken(t, plans), userDec11Connections(den, listed)
-		output, err := runUserCliWithoutTty(erinTerminal.command(ctx, erinTerminal.executable, "infer", "--model="+directFixtureModel, "May I use this enclave?"))
+		output, err := runUserCliWithoutTty(erinTerminal.command(ctx, erinTerminal.executable, "infer", "--model="+directFixtureModel, userDec11ErinQuestion))
 		if err == nil || !strings.Contains(string(output), string(enclave.choice)) {
 			t.Errorf("Erin's call by Dana's enclave: %v, want a refusal that names it\n%s", err, output)
 		}
@@ -404,7 +406,11 @@ func TestE2eUserDec11(t *testing.T) {
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault))
 		// each device asked her plan and the paid provider once a round: the VPNs' four and the enclave's
 		const rounds, devices = 5, 2
+		closing.plantSaid([]string{"Forty-two.", directFixtureAnswer}, "Which way did this go from my phone?", "Which way did this go from my laptop?", userDec11ErinQuestion)
 		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: rounds * devices}, sidecar.PlanIdChatGpt)
+		if booked := world.bookNetworks(ctx, sidecar.Id(team.NetworkId)); booked != rounds*devices {
+			t.Errorf("%d of her paid calls were booked, want %d", booked, rounds*devices)
+		}
 		ledger := closing.computeLedger(team.T3Network)
 		ledger.Moves("credits "+team.Name, team.Name, directFixtureFunding)
 		ledger.Moves("inference "+team.Name, team.Name, -rounds*devices*directFixtureCharge)

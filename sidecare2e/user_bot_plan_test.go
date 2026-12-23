@@ -18,6 +18,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -29,6 +30,7 @@ const (
 	userBot7PlanLoop      = 120
 	userBot7PlanNote      = "place.txt"
 	userBot7PlanNoteText  = "The north door.\n"
+	userBot7PlanPrompt    = "Note where the workshop meets."
 	userBot7PlanAnswer    = "The place is noted."
 	userBot7AfterPlanNote = "after the plan's first run"
 )
@@ -41,6 +43,8 @@ type userBot7Plan struct {
 	app    *sdk.Sidecar
 	laptop *userPlanDevice
 	api    *computetest.FakePlanApi
+	// what the last run to end says of its check
+	check string
 }
 
 // Opens an agent in the app as Dana does, with the tools its model's harness gives it.
@@ -83,6 +87,9 @@ func (self *userBot7Plan) prompt(t testing.TB, ctx context.Context, chat *userPl
 		switch event.Type {
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
 			t.Fatalf("%s asked something with %s: %s", chat.name, event.Type, userPlanQuestion(event))
+		case sidecar.HarnessEventAgentEnd:
+			self.check = ""
+			event.Decode("check", &self.check)
 		case sidecar.HarnessEventAgentSettled:
 			reason, message := "", ""
 			event.Decode("stopReason", &reason)
@@ -114,6 +121,31 @@ func checkUserBot7PlanMeters(t testing.TB, name string, meters []*sidecar.Harnes
 	}
 }
 
+// Holds the company to a run's requestCount requests, each once: one it is asked twice spends Dana's plan for nothing.
+// Each sends the run's history, so its last item tells it from the others.
+func requireUserBot7PlanOnce(t testing.TB, name string, calls []computetest.FakePlanRequest, requestCount int) {
+	t.Helper()
+	asked := map[string]int{}
+	for index, call := range calls {
+		body := struct {
+			Input []json.RawMessage `json:"input"`
+		}{}
+		if err := json.Unmarshal(call.Body, &body); err != nil || len(body.Input) == 0 {
+			t.Fatalf("read request %d of %s: %v", index+1, name, err)
+		}
+		last := string(body.Input[len(body.Input)-1])
+		if first, again := asked[last]; again || requestCount <= index {
+			t.Errorf("the company took request %d of %s's %d, %s after the one before it, on connection %d after %d: request %d ended with the same item %t, and it holds %d items and ends with %.400s",
+				index+1, name, requestCount, call.At.Sub(calls[max(0, index-1)].At), call.ConnectionId, calls[max(0, index-1)].ConnectionId, first+1, again, len(body.Input), last)
+		} else {
+			asked[last] = index
+		}
+	}
+	if len(calls) < requestCount {
+		t.Errorf("the company took %d of %s's %d requests", len(calls), name, requestCount)
+	}
+}
+
 // What the company was sent of a request: the names of its tools, and whether it opens as a weak harness does.
 func readUserBot7PlanRequest(t testing.TB, request computetest.FakePlanRequest) (tools []string, weak bool) {
 	t.Helper()
@@ -138,6 +170,9 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 	requireUserSdkFixture(t)
 	schedule := readUserBotSchedule(t, "BOT-7", []string{"scripted-model"}, []string{userBot7AfterPlanNote})
 	t.Cleanup(func() { schedule.report(t) })
+	closing := newCaseClose(t, "BOT-7", nil)
+	closing.leaveOutPlanMoney()
+	closing.leaveOut("the case reads each run's signed session on Dana's phone, and the strength it names", sidecartest.CaseCheckRecord)
 	executable := buildUserGatewayUr(t)
 	local, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
 	if err != nil {
@@ -146,6 +181,10 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
+		capture := closing.currentCapture()
+		for kind, text := range map[string]string{"a prompt": userBot7PlanPrompt, "an answer": userBot7PlanAnswer} {
+			closing.Plant(capture, kind, text)
+		}
 		companies := newUserPlanCompanies(t, world, func(computetest.FakePlanKind) []computetest.FakePlanModel {
 			return []computetest.FakePlanModel{
 				// a thousand turns do not fill it
@@ -226,7 +265,7 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
-			checkUserBot7PlanMeters(t, chat.name, desk.prompt(t, ctx, chat, "Note where the workshop meets.", sidecar.HarnessStopEnded), 1, test.turnCap, test.capText)
+			checkUserBot7PlanMeters(t, chat.name, desk.prompt(t, ctx, chat, userBot7PlanPrompt, sidecar.HarnessStopEnded), 1, test.turnCap, test.capText)
 			calls := userPlanCalls(t, desk.api)[before:]
 			if len(calls) != 2 || desk.api.Remaining() != 0 {
 				t.Fatalf("the company took %d requests of %s and holds %d answers", len(calls), chat.name, desk.api.Remaining())
@@ -253,6 +292,7 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			signed := []*userBot7Entry{}
 			reread := func(ctx context.Context) (string, error) {
 				entries, err := readUserBot7Session(ctx, witness.SessionReader(), dana.vault, agent.Run().Id())
 				if err != nil || len(entries) == 0 {
@@ -261,6 +301,7 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 				if strengths := userBot7Strengths(entries); len(strengths) != 1 || (strengths[0] == string(sidecar.HarnessStrengthWeak)) != weak {
 					return "", fmt.Errorf("the record says the run started %v", strengths)
 				}
+				signed = entries
 				return fmt.Sprintf("%d entries to %s", len(entries), entries[len(entries)-1].entry.Id()), nil
 			}
 			var unread error
@@ -273,6 +314,8 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 				_, unread = reread(ctx)
 				return unread == nil, nil
 			})
+			closing.Screens().Showed(phone.Name, "the record of "+chat.name, userBot7Transcript(signed))
+			closing.Screens().Says(phone.Name, "the record of "+chat.name, userBot7PlanPrompt, userBot7PlanAnswer, " | on your plan | ", "turn 1 of "+test.capText)
 			if weak {
 				schedule.at(ctx, t, world.World, userBot7AfterPlanNote, reread)
 			}
@@ -283,20 +326,23 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 		// does each turn's work once. BOT-7's looping run stops at it (TestE2eUserBot7Backstops): a thousand turns that ask
 		// a plan's company, each under every check of the plan, would take longer than a case may.
 		loop, _ := desk.open(t, ctx, "dana-plan-loop", userBot7PlanFlagship)
-		folder := loop.workspace(t)
+		folder, before := loop.workspace(t), len(userPlanCalls(t, desk.api))
 		name := func(index int) string { return fmt.Sprintf("n%d", index) }
 		turns := []computetest.FakePlanTurn{}
 		for index := range userBot7PlanLoop {
 			turns = append(turns, computetest.FakePlanTurn{Model: userBot7PlanFlagship, Usage: computetest.FakeInferenceUsage{InputTokens: 6000, OutputTokens: 10},
 				ToolCalls: []computetest.FakePlanToolCall{{Id: name(index), Name: "write", Arguments: fmt.Sprintf(`{"path":%q,"content":"."}`, name(index))}}})
 		}
-		turns = append(turns, computetest.FakePlanTurn{Model: userBot7PlanFlagship, TextDeltas: []string{userBot7PlanAnswer}, Usage: computetest.FakeInferenceUsage{InputTokens: 6000, OutputTokens: 10}})
+		// her request asks for files, so once it answers its model grades them, on her plan too (31.11's rubric judge)
+		turns = append(turns, computetest.FakePlanTurn{Model: userBot7PlanFlagship, TextDeltas: []string{userBot7PlanAnswer}, Usage: computetest.FakeInferenceUsage{InputTokens: 6000, OutputTokens: 10}},
+			computetest.FakePlanTurn{Model: userBot7PlanFlagship, LastItem: dueGrading, TextDeltas: []string{scrubGradeText(t, userBot7PlanAnswer, name(0))},
+				Usage: computetest.FakeInferenceUsage{InputTokens: 2000, OutputTokens: 200}})
 		if err := desk.api.Script(turns...); err != nil {
 			t.Fatal(err)
 		}
 		checkUserBot7PlanMeters(t, loop.name, desk.prompt(t, ctx, loop, "Write one more file each turn.", sidecar.HarnessStopEnded), userBot7PlanLoop, userBot7PlanCap, "1,000")
-		if remaining := desk.api.Remaining(); remaining != 0 {
-			t.Errorf("the run stopped with %d of the company's answers left", remaining)
+		if remaining := desk.api.Remaining(); remaining != 0 || desk.check != "passed" {
+			t.Errorf("the run stopped with %d of the company's answers left, and its check says %q", remaining, desk.check)
 		}
 		for index := range userBot7PlanLoop {
 			if body, err := os.ReadFile(filepath.Join(folder, name(index))); err != nil || string(body) != "." {
@@ -310,6 +356,10 @@ func TestE2eUserBot7OnPlan(t *testing.T) {
 			t.Errorf("the plan's runs moved Dana's credit from %+v to %+v: %v", opening, balance, err)
 		}
 		plans.checkTokens(t)
+		requireUserBot7PlanOnce(t, loop.name, userPlanCalls(t, desk.api)[before:], userBot7PlanLoop+2)
+		// two short tasks of two calls each, and the longer run's turns, its answer and its grade
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 2*2 + userBot7PlanLoop + 2}, sidecar.PlanIdChatGpt)
+		closing.finish(ctx, t)
 		schedule.finish(t)
-	})
+	}, closing.join)
 }

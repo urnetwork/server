@@ -65,6 +65,13 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 		turnOnUserIslandFormat2(ctx, t, app, false, false)
 		awaitUserFormat2(ctx, t, name, app.Core())
 	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		sidecarIds := []sidecar.Id{}
+		for _, app := range apps {
+			sidecarIds = append(sidecarIds, app.Core().Identity().SidecarId)
+		}
+		closing.keepsItsOwnStore(home.Network, sidecarIds)
+	}
 	return ctx, cancel, plans, apps, islands
 }
 
