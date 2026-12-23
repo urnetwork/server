@@ -99,6 +99,13 @@ func (self *tmplChecksReports) words() (string, bool) {
 	return strings.Join(words, "\n"), refused
 }
 
+// Forgets the ends a case has looked at.
+func (self *tmplChecksReports) forget() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.notices = nil
+}
+
 // Waits until build1 reports a run that stopped for a reason in these words, which is where a run's reason ends today:
 // an agents' enclave may write no thread into its sponsor's vault, and the schedule's own record says only "stopped".
 func (self *tmplChecksReports) awaitStopped(ctx context.Context, t testing.TB, reason string) {

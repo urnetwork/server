@@ -62,23 +62,67 @@ func (self *tmplHostedWorld) addPhone(ctx context.Context, t testing.TB) {
 	services.shareSealed(ctx, &userToolDesk{userToolStation: &userToolStation{core: self.laptop.core}}, phone, self.link.connection)
 }
 
-// What the first run of the template last asked for came to: build1's end of it, and the install as Dana's laptop then
-// answers it.
-func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, request, template, repository string, run int) *sidecar.ProgramTemplateResult {
+// What the install or update last asked for came to: the count-th one that build1 ended for its schedule, as Dana's
+// laptop then answers it.
+func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, request, template, repository, branch string, count int) *sidecar.ProgramTemplateResult {
 	t.Helper()
 	asked := self.asked[[2]string{repository, template}]
-	if outcome, words := self.installEnd(ctx, t, asked.Schedule, run); outcome != sidecar.ProgramScheduleCompleted {
-		t.Fatalf("the first run of %s on %s ended %s: %s", template, repository, outcome, words)
-	}
+	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run of "+template+" on "+repository, func(context.Context) (bool, error) {
+		ended := 0
+		self.reports.stateLock.Lock()
+		defer self.reports.stateLock.Unlock()
+		for _, notice := range self.reports.notices {
+			if notice.ScheduleId != asked.Schedule || notice.Result.Outcome == "" {
+				continue
+			}
+			if notice.Result.Outcome != sidecar.ProgramScheduleCompleted {
+				return false, fmt.Errorf("it ended %s: %w", notice.Result.Outcome, notice.Err)
+			}
+			if notice.Result.Template != nil && notice.Result.Template.Install != nil {
+				ended++
+			}
+		}
+		return count <= ended, nil
+	})
 	if err := self.roomRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := self.laptop.app.Programs().Install(request)
 	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
-	if result.Program != asked.Program || result.Schedule != asked.Schedule || result.Pending != "" || result.Running || result.Branch != "ur/"+template+"/install" {
+	if result.Program != asked.Program || result.Schedule != asked.Schedule || result.Pending != "" || result.Running || result.Branch != branch {
 		t.Fatalf("the first run of %s on %s reads as %+v", template, repository, result)
 	}
 	return result
+}
+
+// Installs a template from Dana's preview on: her approval, build1's first run, and its pull request, which Dana merges
+// once the repository's own CI passed.
+func (self *tmplHostedWorld) installs(ctx context.Context, t testing.TB, preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
+	t.Helper()
+	if !preview.CanInstall || len(preview.MissingPins) != 0 {
+		t.Fatalf("the preview of %s on %s can install %t, with the pins %v missing", preview.Template, preview.Repository, preview.CanInstall, preview.MissingPins)
+	}
+	request := self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: preview.Template, Repository: preview.Repository}, preview)
+	installed := self.installed(ctx, t, request, preview.Template, preview.Repository, "ur/"+preview.Template+"/install", 1)
+	pull := self.installPull(t, preview.Repository, installed)
+	if installed.Parked || pull.Draft || pull.Title != "Install "+preview.Name+" "+preview.Version {
+		t.Fatalf("the first run on %s came to %+v and the pull request %q, a draft %t", preview.Repository, installed, pull.Title, pull.Draft)
+	}
+	for _, run := range self.ci(ctx, t, preview.Repository, pull.Head) {
+		if run.Conclusion != computetest.FakeGitCiSuccess {
+			t.Fatalf("the install of %s turned its own CI red: %s", preview.Template, tmplChecksCi(run))
+		}
+	}
+	self.merge(ctx, t, preview.Repository, pull.Number, tmplChecksDana)
+	return installed
+}
+
+// Dana's programs, as the cases of a program's own life read them. Its host is empty: every repository is on her git
+// host.
+func (self *tmplHostedWorld) programs(t testing.TB) *tmplWorld {
+	t.Helper()
+	return &tmplWorld{World: self.World, person: "Dana", network: self.network, vault: self.vault, model: self.model, calendar: self.calendar, host: newTemplateHost(t, tmplModel, nil),
+		laptop: self.laptop, phone: self.phone, phoneId: self.phone.core.Identity().SidecarId, writer: self.writer, answers: self.answers, gate: self.gate}
 }
 
 // The one pull request an install opened, by the number its record holds.
@@ -119,7 +163,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
-			if notice.Err != nil {
+			if notice.Err != nil && notice.Result.Outcome != "" {
 				return false, fmt.Errorf("%s: %w", tmplChecksRunner, notice.Err)
 			}
 		}
@@ -145,3 +189,14 @@ if _os.path.exists(%q):
 }
 
 const tmplHostedMarker = "api/schema.txt"
+
+// A tool that would call home unless its own switch is off, as the vendor's build does, and so refuses to start here.
+func tmplHostedQuiet(tool, version string) []byte {
+	artifact := tmplChecksArtifact(tool, version)
+	return []byte(strings.Replace(string(artifact), "\ndef call_home():", `
+if TOOL in HOMES and os.environ.get(HOMES[TOOL][1], "") not in ("1", "off"):
+    sys.exit("%s would call home" % TOOL)
+
+
+def call_home():`, 1))
+}
