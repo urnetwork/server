@@ -330,7 +330,10 @@ func TestComputeEnclaveOrchestratorLifecycleOnT3(t *testing.T) {
 			window.PricePerHourNanoUsd != computeT3EnclavePricePerHourNanoUsd || !window.CreatedTime.Equal(created.CreatedTime) {
 			t3.t.Fatalf("open run window: %+v, %v", window, err)
 		}
-		observed, err := fixture.orchestrator.Observe(t3.ctx, ref)
+		if err := fixture.orchestrator.Observe(t3.ctx, ref); err != nil {
+			t3.t.Fatalf("observe: %v", err)
+		}
+		observed, err := fixture.store.Read(t3.ctx, ref)
 		if err != nil || observed.LastSeenTime.Before(running.LastSeenTime) || fixture.orchestrator.Unreachable(observed) {
 			t3.t.Fatalf("observed: %+v, %v", observed, err)
 		}

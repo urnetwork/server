@@ -6,19 +6,22 @@ package model
 // NetworkDowngradeTime on, and a read answers api's copy only through a downgrade's grace, while network_acl_head
 // stands.
 //
-// A paid network's log is local while api holds no entry 0 of it and one of two holds:
+// A paid network's log is local too, while one of these holds:
 //
 //	Pro       it has no compute plan and is no Team, so its store is its own devices' (network_storage_plan_model.go):
 //	          the owner's decision of 2026-12-22 gives it Community's rules, a first device enrolled on Pro included.
-//	          api holds no membership log of it and takes none, base 1 or an adoption
-//	upgrade   its plan hosts its store now, and one of its sidecars enrolled while its store was its own devices':
+//	          api holds no entry 0 of it and takes none, base 1 or an adoption
+//	moved     it is such a Pro network, and api stopped the log it holds for the store that takes it over (POST
+//	          /network/config/release, config_log_handback.go; QD-1933), or a payment inside a grace found that log
+//	          (recordConfigLogHandbackInTx): its rules are a downgrade's grace's, api serving its copy while it keeps it
+//	upgrade   api holds no entry 0 of it, its plan hosts its store now, and one of its sidecars enrolled while its store was its own devices':
 //	          its log stays theirs until the upgrade's first migration adopts it (POST /network/config/adopt,
 //	          config_log_adopt.go), which brings entry 0 with it (question storage-plan-upgrade-before-adoption,
 //	          QD-1578), so api takes no base 1 for it meanwhile
 //
 // A compute plan's or a Team's network whose devices enrolled there has api's log from base 1, and one whose log api
 // holds, a Pro network's not yet moved off the hosted store (QD-1933) included, keeps every check on it. No client says
-// which holds: the tier, compute_tier, the balances, the renewals and the enrollments are api's own rows.
+// which holds: the tier, compute_tier, the balances, the renewals, the enrollments and the hand-back are api's own rows.
 //
 // Every read NetworkLogLocal makes is fresh: the tier from the source of truth (NetworkTierOfFresh), entry 0 from the
 // store and the head from Postgres, since an answer here decides whether an append is taken. networkLogLocalOf reads
@@ -96,7 +99,8 @@ func NewConfigLogLocalStoreError(text string) *ConfigLogError {
 
 // Whether the network's log is local, and whether api still serves its copy through a downgrade's grace: local when
 // the tier is free, or api holds no entry 0 and the network is on Pro with a store of its own devices', or has a sidecar
-// that enrolled while its store was; in grace when the tier is free and a network_acl_head row stands.
+// that enrolled while its store was, or api stopped the log it holds for that Pro network's own store; in grace when
+// the tier is free and a network_acl_head row stands, and while api keeps the log it stopped.
 func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGrace bool, returnErr error) {
 	settings := GetNetworkLogLocalSettings()
 	if !settings.CommunityLocal && !settings.Unknown {
@@ -121,7 +125,17 @@ func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGr
 		return false, false, err
 	}
 	if hasGenesis {
-		return false, false, nil
+		handback, err := readConfigLogHandback(ctx, networkId)
+		if err != nil {
+			return false, false, err
+		}
+		if handback == nil || handback.adopted != nil || GetNetworkStoragePlan(ctx, networkId).Hosted {
+			return false, false, nil
+		}
+		if settings.Unknown {
+			return false, false, ErrNetworkLogLocalUnknown
+		}
+		return true, true, nil
 	}
 	local = !GetNetworkStoragePlan(ctx, networkId).Hosted
 	if !local {
@@ -136,12 +150,18 @@ func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGr
 }
 
 // NetworkLogLocal as tier and hosting, the network's plan facts, say it, the head's row standing for entry 0: true for
-// Community, a downgrade's grace included. With nil hosting, the rules before entry 23, only Community's is.
+// Community, a downgrade's grace included, and for a Pro network whose own store took over the log api holds. With nil hosting, the rules before entry 23, only Community's is.
 func networkLogLocalOf(tier NetworkTier, hosting *networkStorageHosting) bool {
 	if tier == NetworkTierFree {
 		return true
 	}
-	return hosting != nil && !hosting.aclHead && (!networkStorageHostedOf(tier, hosting) || hosting.localEnrolled)
+	if hosting == nil {
+		return false
+	}
+	if hosting.aclHead {
+		return hosting.handedBack && !networkStorageHostedOf(tier, hosting)
+	}
+	return !networkStorageHostedOf(tier, hosting) || hosting.localEnrolled
 }
 
 // Whether Community's rules reach the network, its log a local store's (networkLogLocalOf), read through query from the

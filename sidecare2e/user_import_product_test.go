@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,43 @@ func (self *userImportRoom) managedSettings(t testing.TB) *userImportManagedSett
 	t.Helper()
 	data, err := os.ReadFile(self.path("etc/claude-code/managed-settings.json"))
 	return decodeUserImport[userImportManagedSettings](t, "Claude Code's managed settings", string(data), err)
+}
+
+// Requires that Claude Code in a room runs each of sidecar's hooks once, as `ur install` wrote it and before any of the
+// pack's, and the pack's on the named events alone.
+func (self *userImportRoom) requireHooks(t testing.TB, packEvents ...string) {
+	t.Helper()
+	managed := self.managedSettings(t)
+	data, err := os.ReadFile(self.path("home/.claude/settings.json"))
+	installed := decodeUserImport[userImportManagedSettings](t, "the settings `ur install` wrote", string(data), err)
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop"} {
+		if len(installed.Hooks[event]) != 1 {
+			t.Errorf("`ur install` left %d hooks on %s", len(installed.Hooks[event]), event)
+		}
+	}
+	added := []string{}
+	for _, event := range slices.Sorted(maps.Keys(managed.Hooks)) {
+		groups := managed.Hooks[event]
+		own := installed.Hooks[event]
+		if len(groups) < len(own) || !slices.EqualFunc(groups[:len(own)], own, func(got, want json.RawMessage) bool {
+			var gotHook, wantHook any
+			return json.Unmarshal(got, &gotHook) == nil && json.Unmarshal(want, &wantHook) == nil && reflect.DeepEqual(gotHook, wantHook)
+		}) {
+			t.Errorf("the managed settings run %s on %s, and `ur install` wrote %s", groups, event, own)
+			continue
+		}
+		if len(own) < len(groups) {
+			added = append(added, event)
+		}
+	}
+	for event := range installed.Hooks {
+		if managed.Hooks[event] == nil {
+			t.Errorf("sidecar's hook on %s is not in the managed settings", event)
+		}
+	}
+	if !managed.Only || !slices.Equal(added, packEvents) {
+		t.Errorf("the pack has hooks on %q in the managed settings, want %q (managed only: %v)", added, packEvents, managed.Only)
+	}
 }
 
 // The phases an import's page has lines of, in order, and all its lines.
@@ -168,9 +206,10 @@ func TestE2eUserImp4(t *testing.T) {
 		if !written.Projects["/work"].Accepted || written.Servers["ur"] == nil {
 			t.Errorf("Claude Code trusts %+v and has the servers %q", written.Projects, slices.Collect(maps.Keys(written.Servers)))
 		}
-		if managed := room.managedSettings(t); !managed.Only || len(managed.Hooks) != 0 || !maps.Equal(managed.Attribution, map[string]string{"commit": "", "pr": ""}) {
+		if managed := room.managedSettings(t); !managed.Only || !maps.Equal(managed.Attribution, map[string]string{"commit": "", "pr": ""}) {
 			t.Errorf("the managed settings hold %+v", managed)
 		}
+		room.requireHooks(t)
 		if _, err := os.Stat(room.path("work/pack/hooks/hooks.json")); err != nil {
 			t.Errorf("the setup added no hook of its own: %v", err)
 		}
@@ -184,9 +223,7 @@ func TestE2eUserImp4(t *testing.T) {
 		// 7. a hook Dana turned on, changed after Get, stops the import's next turn
 		hooked := world.getMore(ctx, t, hook.Name, hook.Repo, "--harness", "claude", "--on", "hooks/hooks.json")
 		world.takeCards(t, userImportAction)
-		if managed := hooked.managedSettings(t); !slices.Equal(slices.Collect(maps.Keys(managed.Hooks)), []string{"PreToolUse"}) {
-			t.Errorf("the hook Dana turned on is not in the managed settings: %+v", managed)
-		}
+		hooked.requireHooks(t, "PreToolUse")
 		world.talks(ctx, t, closing, hooked)
 		changeUserImportFile(ctx, t, hooked, "etc/claude-code/managed-settings.json", "bin/before", "bin/after")
 		if live := world.installed(t, hook.Name).Live; live != nil && live.Talk {
@@ -224,8 +261,8 @@ func TestE2eUserImp4(t *testing.T) {
 		}
 		ended := world.roomBeside(t, room, hooked)
 		world.expectRoomEnds(closing, ended)
-		if state := ended.room.state(); state != "running" {
-			t.Errorf("the enclave nobody could stop is %s", state)
+		if state := ended.room.state(); state != "running" || world.stopsRefused.Load() == 0 {
+			t.Errorf("the enclave nobody could stop is %s after %d stops", state, world.stopsRefused.Load())
 		}
 		// once the broker answers, her device's next look ends it
 		world.stopsUnanswered.Store(false)
@@ -277,9 +314,7 @@ func TestE2eUserImp4(t *testing.T) {
 				t.Errorf("with its setup off the pack holds %s (%v)", added, err)
 			}
 		}
-		if managed := off.managedSettings(t); !managed.Only || len(managed.Hooks) != 0 {
-			t.Errorf("with its setup off the managed settings hold %+v", managed)
-		}
+		off.requireHooks(t)
 
 		// on Codex the trust is the workspace's and the hook's own bytes', and changed it stops the next turn too
 		onCodex := world.getMore(ctx, t, "hook-codex", hook.Repo, "--harness", "codex", "--name", "hook-codex", "--on", "hooks/hooks.json")

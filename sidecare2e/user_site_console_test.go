@@ -27,6 +27,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -231,6 +232,7 @@ func TestE2eUserSite5(t *testing.T) {
 		if after := team.pin(ctx, t); !proto.Equal(before, after) {
 			t.Error("a browser that only reads moved the team's log")
 		}
+		changedPage := team.requireReadOnlyVerified(ctx, t)
 
 		// a script of another site writes to both windows and forges the Worker's answers: neither listens
 		console.requireForeignIgnored(ctx, t, "team", team)
@@ -278,7 +280,7 @@ func TestE2eUserSite5(t *testing.T) {
 		names := map[sidecar.Id]string{
 			team.ana.Sidecar().Identity().SidecarId: "ana's computer", team.anaPhone.app.Core().Identity().SidecarId: "ana's phone",
 			team.ben.phone.Sidecar().Identity().SidecarId: "ben's phone", team.cleo.phone.Sidecar().Identity().SidecarId: "cleo's phone",
-			benPage: benSettings.Name, otherPage: secondSettings.Name, cleoPage: cleoSettings.Name,
+			benPage: benSettings.Name, otherPage: secondSettings.Name, cleoPage: cleoSettings.Name, changedPage: "cleo's changed page",
 		}
 		statements := holdSiteNetwork(closing, team.T3Network, team.ana.Follower().Client(), names)
 		for _, signed := range [][2]string{
@@ -288,6 +290,7 @@ func TestE2eUserSite5(t *testing.T) {
 			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"},
 			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"},
 			{"owner_confirm", "by ben's browser"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
+			{"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"}, {"sidecar_revoke", "by cleo's changed page"},
 			{"sidecar_revoke", "by ana's phone"}, {"sidecar_revoke", "by cleo's browser"},
 		} {
 			statements.Holds(signed[0], signed[1])
@@ -564,6 +567,117 @@ func (self *site5Team) requireDevice(ctx context.Context, t testing.TB, browser 
 		!slices.ContainsFunc(row.GetAdmissionSigners(), func(signer []byte) bool { return bytes.Equal(signer, admitter.Bytes()) }) {
 		t.Fatalf("the team holds %s's browser as %v, admitted by %s with %d wanted", person.Name, row, admitter, capabilities)
 	}
+}
+
+// A page changed to sign whatever it is told gains nothing. It is one that Cleo's phone admits to read alone and that
+// follows no log, so nothing on it says no: the log takes no word of it against another device, and
+// auth grants it no write to the notes Cleo herself may write. It may read them, and sign itself out. Answers its id.
+func (self *site5Team) requireReadOnlyVerified(ctx context.Context, t testing.TB) sidecar.Id {
+	t.Helper()
+	t3, phone := self.world.World.T3(), self.cleo.phone.Sidecar()
+	api := t3.Api()
+	changed, err := sidecart3.StartT3Sidecar(ctx, t3.Net(), "cleo's changed page", api, t3.Exchange(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer changed.Close()
+	bearer := ""
+	if err := changed.EnrollOnline(ctx, &sidecar.SidecarEnrollCredential{MintChild: func(ctx context.Context, _ []byte) (*sidecar.SidecarAuthClientResult, error) {
+		// the client a browser that Cleo signed in on gets
+		status, answer, err := api.Call(ctx, http.MethodPost, "/network/auth-client", self.cleo.Root, &model.AuthNetworkClientArgs{
+			DeviceSpec: sidecar.BrowserAdmissionPage, Description: sidecar.BrowserAdmissionPage, StrictExp: true, AdminRefused: true, DeclaresNoEgress: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		mint := &model.AuthNetworkClientResult{}
+		if err := json.Unmarshal(answer, mint); err != nil || mint.ByClientJwt == nil || mint.ClientId == nil {
+			return nil, fmt.Errorf("the changed page got no client: %d %s", status, answer)
+		}
+		bearer = "Bearer " + *mint.ByClientJwt
+		return &sidecar.SidecarAuthClientResult{ClientId: sidecar.Id(*mint.ClientId), ByClientJwt: *mint.ByClientJwt, AdminRefused: mint.AdminRefused, StrictExp: mint.StrictExp}, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := self.ana.Sidecar().Anchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := changed.Sidecar().TrustFirstUse(anchor.GenesisSha256); err != nil {
+		t.Fatal(err)
+	}
+	identity, phoneId := changed.Sidecar().Identity(), phone.Identity().SidecarId
+	preview, err := phone.PreviewBrowserAdmission(ctx, identity.SidecarId, sidecar.BrowserAdmissionTerms{Mode: sidecar.BrowserAdmissionPage})
+	if err != nil {
+		t.Fatalf("Cleo's phone previews the changed page: %v", err)
+	}
+	if number, err := changed.Sidecar().SafetyNumber(); err != nil || preview.SafetyNumber != number {
+		t.Fatalf("Cleo's phone and the changed page show two numbers: %v", err)
+	}
+	if err := phone.ConfirmBrowserAdmission(ctx, identity.SidecarId, *preview, nil); err != nil {
+		t.Fatalf("Cleo's phone admits the changed page: %v", err)
+	}
+	self.requireDevice(ctx, t, identity.SidecarId, self.cleo, phoneId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))
+
+	read, write := "repo:"+self.repoId.String()+":r", "repo:"+self.repoId.String()+":rw"
+	if _, granted, err := phone.GrantedServiceToken(ctx, api.ServiceOrigin("evs"), []string{write}); err != nil || !slices.Contains(granted, write) {
+		t.Fatalf("auth grants Cleo's phone %q for the notes: %v", granted, err)
+	}
+	if err := s5Wait(ctx, func() error {
+		_, granted, err := changed.Sidecar().GrantedServiceToken(ctx, api.ServiceOrigin("evs"), []string{read})
+		if err == nil && !slices.Contains(granted, read) {
+			err = fmt.Errorf("auth grants the changed page %q", granted)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, granted, err := changed.Sidecar().GrantedServiceToken(ctx, api.ServiceOrigin("evs"), []string{read, write}); err == nil && slices.Contains(granted, write) {
+		t.Errorf("auth grants the changed page %q", granted)
+	}
+
+	revokes := func(target sidecar.Id) (int, string) {
+		t.Helper()
+		nonce := sidecar.NewId()
+		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.SidecarRevoke{
+			Header: &bridge.StatementHeader{NetworkId: identity.NetworkId.Bytes(), At: self.pin(ctx, t), Nonce: nonce.Bytes(),
+				NotAfterMs: time.Now().Add(time.Minute).UnixMilli()},
+			SidecarId: target.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		purpose, _ := sidecar.ConfigStatementPurpose(bridge.SignedType_SIGNED_SIDECAR_REVOKE)
+		signed, err := changed.Sidecar().Sign(purpose, bridge.SignedType_SIGNED_SIDECAR_REVOKE, body, nil)
+		if err != nil {
+			t.Fatalf("the changed page does not sign: %v", err)
+		}
+		statement, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, answer, err := api.Call(ctx, http.MethodPost, "/network/config/delta", bearer, &controller.NetworkConfigDeltaArgs{Signed: statement})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status, string(answer)
+	}
+	before := self.pin(ctx, t)
+	if status, answer := revokes(phoneId); status != http.StatusForbidden || !strings.Contains(answer, "config_refused") {
+		t.Errorf("the log answers a page that only reads and removes Cleo's phone with %d %s", status, answer)
+	}
+	if after := self.pin(ctx, t); !proto.Equal(before, after) {
+		t.Error("a statement of a page that only reads moved the team's log")
+	}
+	// the same statement about itself is its sign-out
+	if status, answer := revokes(identity.SidecarId); status != http.StatusOK {
+		t.Fatalf("the log answers the changed page's sign-out with %d %s", status, answer)
+	}
+	self.pin(ctx, t)
+	if row := self.ana.Follower().Client().State().SidecarRow(identity.SidecarId); row.GetRevokedAt() == 0 {
+		t.Error("the changed page stands after it signed out")
+	}
+	return identity.SidecarId
 }
 
 // The page shows the team's people with their roles, its rules, and the browser among its member's devices.

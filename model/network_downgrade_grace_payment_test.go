@@ -169,7 +169,8 @@ func testingGraceNetworkToRepay(t testing.TB, ctx context.Context, payment *test
 	return networkId, deps
 }
 
-// A network in a grace re-pays, and GetNetworkAclHeads lists it again at the payment's commit, with no pass run: each
+// A network in a grace re-pays, and where its plan then hosts its store GetNetworkAclHeads lists it again at the
+// payment's commit, with no pass run; Pro with no compute plan stores at home, so its log stays out. Each
 // writer a payment path reaches clears the grace and its warnings in the payment's own transaction, and the pass's
 // next step finds nothing left to clear. A payment whose transaction rolls back after its write clears nothing.
 func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T) {
@@ -209,9 +210,9 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 			if inPayment.kind != "" || inPayment.endTime != nil || inPayment.warnedLeadDays != nil || inPayment.warnedTime != nil {
 				t.Fatalf("%s: the grace stood in the payment's transaction: %+v", payment.name, inPayment)
 			}
-			// from the commit the gates' heads list the network, at its head, with no pass run
-			if !testingAclHeadListed(t, ctx, networkId) {
-				t.Fatalf("%s: GetNetworkAclHeads left the network out after its payment", payment.name)
+			// from the commit the gates' heads list a hosted network, at its head, with no pass run
+			if listed := testingAclHeadListed(t, ctx, networkId); listed != payment.team {
+				t.Fatalf("%s: GetNetworkAclHeads lists the network %t after its payment", payment.name, listed)
 			}
 			head, err := GetNetworkAclHead(ctx, networkId)
 			connect.AssertEqual(t, err, nil)
@@ -232,7 +233,7 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 	})
 }
 
-// A payment clears a grace and restores its gate head even after the pass queued deletion. The deletion skips
+// A payment clears a grace, and restores a hosted plan's gate head, even after the pass queued deletion. The deletion skips
 // repos it has yet to move and preserves the head, on Pro and Team alike.
 func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -275,7 +276,7 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 			if row.kind != "" || row.endTime != nil || row.warnedLeadDays != nil || row.warnedTime != nil {
 				t.Fatalf("%s: the payment left a grace after deletion was queued: %+v", payment.name, row)
 			}
-			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
+			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), payment.team)
 			head, err := GetNetworkAclHead(ctx, networkId)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, head.Version, uint64(testGraceHeadVersion))

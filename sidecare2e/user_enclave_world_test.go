@@ -272,6 +272,13 @@ type userEncNamed struct {
 	Name    string `json:"name"`
 }
 
+type userEncAgentAct struct {
+	Agent      sidecar.Id       `json:"agent"`
+	Act        sidecar.AgentAct `json:"act"`
+	Compromise bool             `json:"compromise"`
+	SinceN     uint64           `json:"since_n"`
+}
+
 type userEncListed struct {
 	Network string `json:"network"`
 	Enclave string `json:"enclave"`
@@ -332,7 +339,7 @@ type userEncReleased struct {
 	Refs      []string                    `json:"refs"`
 }
 
-// Answers `ur enclave` and `ur ssh` at a desk.
+// Answers `ur enclave`, `ur ssh` and `ur admin agents` at a desk.
 func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 	t.Helper()
 	core := desk.core
@@ -343,6 +350,17 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 				return nil, err
 			}
 			return launcher.Machines(ctx)
+		}),
+		userTeeOfferMethod("admin.agents.plan", false, func(ctx context.Context, params *userEncAgentAct) (any, error) {
+			plan, err := core.PlanAgentAct(params.Agent, params.Act, params.Compromise, params.SinceN)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"act": plan.Act, "agent_id": plan.AgentId, "tag_ids": plan.TagIds, "revoked": plan.Revoked, "since_n": plan.SinceN}, nil
+		}),
+		userTeeOfferMethod("admin.agents.act", true, func(ctx context.Context, params *userEncAgentAct) (any, error) {
+			_, _, err := core.SignAgentAct(ctx, params.Agent, params.Act, params.Compromise, params.SinceN, sidecar.SidecarActConfirmed, nil)
+			return nil, err
 		}),
 		userTeeOfferMethod("harness.list", false, func(ctx context.Context, params *userEncListed) (any, error) {
 			return core.RemoteHarnessSnapshot(ctx, params.Enclave, params.Live)
@@ -425,6 +443,33 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 		desk.daemon.SshRunMethod(sidecar.DefaultSidecarSettings().Ingest, func(context.Context, *sidecar.Sidecar, int) (*sidecar.Id, error) { return nil, nil }),
 	}
 	methods = append(methods, safeDeskContinueMethods(core)...)
+	// the app at the desk reads Dana's threads through its daemon
+	pidOf := func(call *sidecar.DaemonCall) int {
+		if call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil {
+			return 0
+		}
+		return int(call.Hello.PeerPid)
+	}
+	methods = append(methods, sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{
+		UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			pid := pidOf(call)
+			return pid == 0 || call.Sidecar.HarnessAncestor(ctx, pid)
+		},
+		TaintAncestors: func(ctx context.Context, call *sidecar.DaemonCall) error {
+			pid := pidOf(call)
+			if pid == 0 {
+				return errors.New("the caller's process cannot be read, so no untrusted text is returned")
+			}
+			return call.Sidecar.TaintAncestorRuns(ctx, pid)
+		},
+		AncestorRun: func(ctx context.Context, call *sidecar.DaemonCall) (*sidecar.AgentsAncestorRun, error) {
+			pid := pidOf(call)
+			if pid == 0 {
+				return &sidecar.AgentsAncestorRun{Bound: true, Tainted: true}, nil
+			}
+			return call.Sidecar.AgentsAncestorRun(ctx, pid)
+		},
+	})...)
 	methods = append(methods, userEncSettingMethods("enclave.egress_plan", "enclave.egress", core.EnclaveEgressChoices)...)
 	methods = append(methods, userEncSettingMethods("enclave.keeper_plan", "enclave.keeper", core.EnclaveKeeperSettings)...)
 	for _, method := range methods {
@@ -724,32 +769,13 @@ func (self *userEncWorld) awaitAsked(ctx context.Context, t testing.TB, action s
 	return card
 }
 
-// Revokes a device on the phone as compromised since a time, from the plan the phone shows.
-func (self *userEncWorld) revokeCompromised(ctx context.Context, t testing.TB, device sidecar.Id, since time.Time) {
+// Revokes an enclave as compromised at Dana's desktop, from the plan it shows her. An enclave is a tagged device, so her
+// devices' own list never revokes one (DESIGN's D-CORE-20): the admin's command for agents does, a stopped one's too.
+func userEncRevokeCompromised(ctx context.Context, t testing.TB, desk *userToolDesk, device sidecar.Id) {
 	t.Helper()
-	id, err := sdk.IdFromBytes(device.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	approvals := self.phone.app.GetApprovals()
-	plans, failed := make(chan *sdk.SidecarRevokePlan, 1), make(chan error, 1)
-	approvals.PreviewRevokeDevice(id, sdk.SidecarRevokeCompromise, since.UnixMilli(), 0, userLifeRevokePlanCallback(func(plan *sdk.SidecarRevokePlan, err error) {
-		if err != nil {
-			failed <- err
-			return
-		}
-		plans <- plan
-	}))
-	select {
-	case plan := <-plans:
-		if plan == nil || plan.Code != "" || plan.PlanId == nil || plan.Reason != sdk.SidecarRevokeCompromise {
-			t.Fatalf("the phone's plan of the compromise: %+v", plan)
-		}
-		s12SdkResult(ctx, t, "revoke the compromised enclave", func(callback sdk.SidecarResultCallback) { approvals.RevokeDevice(plan.PlanId, plan.Items, callback) })
-	case err := <-failed:
-		t.Fatalf("plan the compromise's revocation on the phone: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	revoked := desk.cli.converse(ctx, []userFlAnswer{{question: "revoke it?", reply: "y"}}, "admin", "agents", "revoke", device.String(), "--compromise")
+	if revoked.err != nil || !strings.Contains(revoked.output, "revoke "+device.String()+": done") || !strings.Contains(revoked.output, "for compromise: what it signed") {
+		t.Fatalf("revoke the compromised enclave: %v\n%s", revoked.err, revoked.output)
 	}
 }
 
@@ -966,6 +992,12 @@ func (self *userEncPhone) modelFaults() []string {
 		}
 	}
 	return faults
+}
+
+// The reviewer's own turn: work that nothing but its answer shows is judged by a model of its own before it is delivered
+// (DESIGN-COMPUTE 49.5), and this one passes the answer to the prompt that began with request.
+func userEncReviewed(request string) *computetest.ScriptedTurn {
+	return parDeskText(&computetest.ScriptedMatch{UserText: `{"task":{"request":"` + request}, userParReviewPass)
 }
 
 // What a bash call of an agent's answered.

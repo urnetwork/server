@@ -1102,6 +1102,15 @@ func (self *churnLoadCase) restart(ctx context.Context, round int, target string
 	default:
 		err = self.world.Restart(target)
 	}
+	self.endChaos(chaos, err)
+	if err != nil {
+		return fmt.Errorf("%s's restart: %w", chaos.target, err)
+	}
+	return nil
+}
+
+// Keeps chaos, which ends now with err, as the case's chaos and as a window of the blog's visit checks.
+func (self *churnLoadCase) endChaos(chaos *churnLoadChaos, err error) {
 	chaos.endedAt = time.Now()
 	chaos.err = err
 	self.stateLock.Lock()
@@ -1113,9 +1122,5 @@ func (self *churnLoadCase) restart(ctx context.Context, round int, target string
 		blogChaos.events = append(blogChaos.events, &bloggerChaosEvent{name: chaos.target + " restart", grace: self.settings.Blog.TlsedgeReconnectTimeout, startedAt: chaos.startedAt, endedAt: chaos.endedAt})
 		blogChaos.stateLock.Unlock()
 	}
-	self.t.Logf("chaos in %s: %s restarted in %s, %v", churnLoadPhase(round), chaos.target, chaos.endedAt.Sub(chaos.startedAt).Round(time.Millisecond), err)
-	if err != nil {
-		return fmt.Errorf("%s's restart: %w", chaos.target, err)
-	}
-	return nil
+	self.t.Logf("chaos in %s: %s restarted in %s, %v", churnLoadPhase(chaos.round), chaos.target, chaos.endedAt.Sub(chaos.startedAt).Round(time.Millisecond), err)
 }

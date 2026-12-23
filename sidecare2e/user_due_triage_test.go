@@ -161,7 +161,7 @@ func TestE2eUserDue15(t *testing.T) {
 	accountsModel, accountsName := dueNamedModel("due15-accounts", nil)
 	searchModel, searchName := dueNamedModel("due15-search", nil)
 	mentorModel, mentorName := dueNamedModel("due15-mentor", nil)
-	withDueDesk(t, &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{leadModel, accountsModel, searchModel, mentorModel}}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-15", &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{leadModel, accountsModel, searchModel, mentorModel}}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		design := "# The service\n\n" + desk.privacy.word("DUE-15 design") + "\n"
 		for i, title := range []string{"Accounts", "Search", "Export", "Billing", "Imports", "Themes", "Sharing", "Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page"} {
 			design += fmt.Sprintf("\n%d. %s\n", i+1, title)
@@ -365,17 +365,16 @@ func TestE2eUserDue15(t *testing.T) {
 			desk.clock.advanceTo(t, at([]int{370, 530, 600}[i]))
 			before = turn
 		}
-		reviewed := mentor.turn(t, "It answers a request end to end.")
+		// the mentor's one consult on the delivery grades it by criteria, each with its evidence (§42.13)
+		dueGrade(t, desk.model, mentorName, "14. Mobile page", "14. Mobile page")
 		ended := role.turn(t, "The service runs end to end.")
 		before.stall.Release()
-		mentor.request(ctx, t, reviewed)
-		reviewed.stall.Release()
 		role.request(ctx, t, ended)
 		ended.stall.Release()
 		desk.idle(ctx, t, lead)
 		card = desk.card(t, leadId)
 		if len(card.Results) != 1 || card.Results[0].Stage != "delivered" || card.Results[0].Checks != "passed" || card.Results[0].Checkpoint == "" ||
-			!strings.Contains(card.Results[0].Review, "It answers a request end to end.") {
+			!strings.Contains(card.Results[0].Review, "verified 6 criteria against the cited evidence") {
 			t.Fatalf("the day delivers %+v", card.Results)
 		}
 		if delivered := card.Clock.FirstReady; delivered.Local().Format("3:04 pm") != "7:00 pm" || !delivered.Before(card.Clock.Due) || card.Clock.FirstChecked != 7 {
@@ -411,6 +410,7 @@ func TestE2eUserDue15(t *testing.T) {
 				t.Fatal("a request tells the agent of the buffer")
 			}
 		}
+		desk.says(t, due26Laptop, due26RunView, "Build docs/design.md. I need it done in 1 day.")
 	})
 }
 

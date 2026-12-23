@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"testing"
 	"time"
 
@@ -300,6 +301,18 @@ func TestClientBindingKeyIsTheNewestGenerations(t *testing.T) {
 		}
 		if _, err := GetClientBindingKey(ctx, server.NewId()); err != ErrClientBindingKeyNotFound {
 			t.Fatalf("an unbound client: %v", err)
+		}
+		// a store that does not answer refuses the client's proof and doesn't say that it has no key
+		ended, end := context.WithCancel(ctx)
+		end()
+		if key, err := GetClientBindingKey(ended, second.ClientId); len(key) != 0 || !errors.Is(err, ErrClientKeyUnread) || errors.Is(err, ErrClientBindingKeyNotFound) {
+			t.Fatalf("an unread binding: %v", err)
+		}
+		if key, err := ClientProofPublicKey(ended, second.ClientId); len(key) != 0 || !errors.Is(err, ErrClientKeyUnread) || errors.Is(err, ErrClientProofKeyNotBound) {
+			t.Fatalf("an unread proof key: %v", err)
+		}
+		if _, _, err := getEnrolledClientPublicKey(ended, second.ClientId); !errors.Is(err, ErrClientKeyUnread) {
+			t.Fatalf("an unread owner row: %v", err)
 		}
 		if key, err := ClientProofPublicKey(ctx, second.ClientId); err != nil || !bytes.Equal(key, second.ClientPublicKey) {
 			t.Fatalf("the proof key: %v", err)

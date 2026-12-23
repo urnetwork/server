@@ -326,16 +326,15 @@ func (self *userWeb1World) checkClientCertificate(ctx context.Context, t testing
 	if err != nil {
 		t.Fatalf("read the certificate and key `ur` made for a client: %v", err)
 	}
-	if key, ok := given.PrivateKey.(*ecdsa.PrivateKey); ok {
-		if key.Curve != elliptic.P384() {
-			t.Fatalf("the client's key is on %s", key.Curve.Params().Name)
-		}
-		secret, err := key.Bytes()
-		if err != nil {
-			t.Fatal(err)
-		}
-		self.privacy.Capture.Forbid("the client certificate's key", secret)
+	key, ok := given.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P384() {
+		t.Fatalf("the client's key is a %T, not one on P-384", given.PrivateKey)
 	}
+	secret, err := key.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.privacy.Capture.Forbid("the client certificate's key", secret)
 
 	sensor := self.browser(t, "a sensor")
 	if err := s5Wait(ctx, func() error {

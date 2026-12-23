@@ -205,7 +205,8 @@ func TestE2eUserImp14(t *testing.T) {
 	closing := newCaseClose(t, "IMP-14", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectImportWindows(closing)
+		// it launches three rooms and more, each of which reads and fetches through windows of its own
+		world.public.expectImportWindowsOf(closing, 2*userImportWindowCount)
 		const stack, skills = computetest.FakePackStack, computetest.FakePackSkills
 		const asked, asked2 = "What is left before the release, nasturtium?", "Greet the team, periwinkle."
 		repository := world.publishRepository(ctx, t)
@@ -362,7 +363,8 @@ func TestE2eUserImp12(t *testing.T) {
 	closing := newCaseClose(t, "IMP-12", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectImportWindows(closing)
+		// it launches three rooms and more, each of which reads and fetches through windows of its own
+		world.public.expectImportWindowsOf(closing, 2*userImportWindowCount)
 		const stack, docs = computetest.FakePackStack, computetest.FakePackDocs
 		const keepsHost, asked = "host:" + computetest.FakePackAddedHost, "What does this diff change, foxglove?"
 		const relicensed = "The licence changed: MIT to other: Fixture Source-Available License 1.0."
@@ -621,6 +623,9 @@ func TestE2eUserImp13(t *testing.T) {
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
 		people := []*userImportRoomWorld{dana, sam}
+		for _, person := range people {
+			person.signInDesk(ctx, t)
+		}
 		pinned := dana.head(ctx, t, source)
 		dana.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: dana.pack(t, stack), Commit: pinned})
 		rooms := []*userImportRoom{dana.getWithFault(ctx, t, qualification, stack, stack), sam.get(ctx, t, stack, stack)}
@@ -782,19 +787,8 @@ func userImportRows(ctx context.Context, t testing.TB, device string, app *sdk.S
 		t.Fatalf("%s's programs don't list %s", device, name)
 	}
 	rows := []string{program.Name}
-	refused := 0
-	defer func() {
-		if refused != 0 {
-			t.Logf("%s's list of harnesses was refused %d times while its session with the daemon moved", device, refused)
-		}
-	}()
 	awaitPassiveVaultT3(t, ctx, device+" to list the import among its harnesses", func(context.Context) (bool, error) {
 		raw, err := app.RemoteHarnesses().List()
-		// a list belongs to the session it was asked in: where a status of the daemon's came in meanwhile, the app reads again
-		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
-			refused++
-			return false, nil
-		}
 		if err != nil {
 			return false, err
 		}
@@ -871,7 +865,8 @@ func TestE2eUserImp11(t *testing.T) {
 	closing := newCaseClose(t, "IMP-11", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.public.expectImportWindows(closing)
+		// it launches three rooms and more, each of which reads and fetches through windows of its own
+		world.public.expectImportWindowsOf(closing, 2*userImportWindowCount)
 		const reader, quiet, bound, source = computetest.FakePackReader, "quietpack", "boundpack", "readerpack/readerpack"
 		const site, page, letter, note = "docs.example.com", "The guide to the lake path, speedwell.", "The keys are under the third pot, tamarisk.", "Rate limits: 100 a minute, saffron.\n"
 		const reaches = "Runs in its own enclave, with your network's internet, like your other enclaves. In this version it can read your repos and history through sidecar. " +
@@ -880,7 +875,8 @@ func TestE2eUserImp11(t *testing.T) {
 			"and asks before it writes or sends."
 		world.public.addSite(site, netip.MustParseAddr("203.0.113.141"), map[string]*computetest.FakeWebPage{"/guide": {Body: []byte(page)}})
 		world.saveMailPolicy(ctx, t)
-		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
+		world.signInDesk(ctx, t)
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app, limitsClock: newSafeDeskClock()}
 		classifier.installCheck(ctx, t)
 		classifier.acknowledge(ctx, t, safeDeskAutoNotice)
 		// her automatic approvals are on, her network allows them, and the classifier scores what it is given, so a crossing

@@ -40,9 +40,10 @@ package api
 //     used for billing;
 //     - on Pro with its log on the network's own devices (§48.11, D-TIER-11; model.NetworkLogLocal), no state ever loads:
 //     a bound client JWT is again the network's client with no member, role or consent, and reads the balance, the
-//     plans and the pay as you go state alone (ComputeApiCaller.LocalLog);
-//     - an admin token of one view's command, which `ur compute` presents for a Community network's owner: the owner's
-//     sign-in, for that read alone (compute_view_command.go);
+//     plans and the pay as you go state alone (ComputeApiCaller.LocalLog), while the owner's sign-in has Community's
+//     rights;
+//     - an admin token of one command, which `ur compute` presents for the owner of either: the owner's sign-in, for
+//     that read alone (compute_view_command.go) or that one act (compute_act_command.go);
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
 //     right reaches (§9.10).
 //  4. The body, read to the frame's bound and one byte more, so a longer one is refused whole.
@@ -310,7 +311,11 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			return
 		}
 		if clientSession.AdminCommand != nil && session.AdminCommandRouteRegistered(method, path) {
-			self.serveViewCommand(w, r, clientSession, route)
+			if method == http.MethodPost {
+				self.serveActCommand(w, r, clientSession, route)
+			} else {
+				self.serveViewCommand(w, r, clientSession, route)
+			}
 			return
 		}
 		caller, refusal := self.callerOf(clientSession)
@@ -320,8 +325,7 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 		}
 		if path == "/compute/tiers" && caller.Credential != handler.ComputeApiCredentialAgent {
 			caller.WebSignedIn = caller.Credential == handler.ComputeApiCredentialNetwork && !clientSession.ApiKeyAuthenticated && clientSession.ByJwt.ApiKeyId == nil && caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED
-			caller.Team = computeApiNetworkBilling(clientSession.Ctx, caller.NetworkId).Team
-			caller.NoPlan = computeApiNetworkNoPlan(clientSession.Ctx, caller.NetworkId)
+			computeApiTiersCaller(clientSession.Ctx, caller)
 		}
 		if path == "/compute/credits/crypto" {
 			computeApiBindInvoice(clientSession, caller)
@@ -338,6 +342,12 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 	}
 }
 
+// Sets what the plan sheet says of caller's network beside its rights.
+func computeApiTiersCaller(ctx context.Context, caller *handler.ComputeApiCaller) {
+	caller.Team = computeApiNetworkBilling(ctx, caller.NetworkId).Team
+	caller.NoPlan = computeApiNetworkNoPlan(ctx, caller.NetworkId)
+}
+
 // The setup POST also requires a network login. An Origin header alone
 // never promotes an API key, client or guest to the signed-in payer.
 func (self *computeApiMount) paygoWebCaller(client *session.ClientSession, caller *handler.ComputeApiCaller, header http.Header) {
@@ -349,7 +359,7 @@ func (self *computeApiMount) paygoWebCaller(client *session.ClientSession, calle
 		return
 	}
 	if byJwt.MemberId == nil {
-		if caller.Role != bridge.MemberRole_MEMBER_ROLE_OWNER || caller.Community && !caller.CommunityOwnerSignedIn {
+		if caller.Role != bridge.MemberRole_MEMBER_ROLE_OWNER || (caller.Community || caller.LocalLog) && !caller.CommunityOwnerSignedIn {
 			return
 		}
 		caller.MemberId = &byJwt.UserId
@@ -405,16 +415,18 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 
 // The network's own credential as a caller: its membership and that membership's role, an Owner for a personal
 // network's own credential, which names none; a role that cannot be read leaves none, which every right refuses. On
-// Community it carries the mark, and a personal network's own names the network's owner as its member (D-CACL-9),
-// none where the owner does not read, which the routes that need a payer refuse.
+// Community, and on a Pro network whose log is on its own devices (the owner, 2026-12-22: "Same rules as Community"), it
+// carries the network's mark, and a personal network's own names the network's owner as its member (D-CACL-9), none
+// where the owner does not read, which the routes that need a payer refuse.
 func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt, signedIn bool) *handler.ComputeApiCaller {
 	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId}
 	if byJwt.MemberId == nil {
 		billing := computeApiNetworkBilling(ctx, byJwt.NetworkId)
 		caller.Community = billing.Community
+		caller.LocalLog = billing.LogLocal && !billing.Community
 		if !billing.Team {
 			caller.Role = bridge.MemberRole_MEMBER_ROLE_OWNER
-			if billing.Community && billing.OwnerId != nil {
+			if (billing.Community || billing.LogLocal) && billing.OwnerId != nil {
 				caller.MemberId = billing.OwnerId
 				caller.CommunityOwnerSignedIn = signedIn && byJwt.ApiKeyId == nil && byJwt.UserId == *billing.OwnerId
 			}

@@ -90,12 +90,7 @@ func TestE2eUserScope12(t *testing.T) {
 		// where his devices keep what waits for him
 		awaitWorldMemberVault(ctx, t, phone.app.Core().ConfigFollower(), sam.MemberId)
 		desktop := side.openNative(ctx, t, "desktop")
-		sams := *side
-		sams.Phone = phone
-		sams.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			NetworkId: team.NetworkId.Bytes(), SidecarId: desktop.Binding.SidecarId.Bytes(), IdentityPublicKey: desktop.Binding.IdentityPublicKey,
-			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
-		})
+		admitUserScope12Desktop(ctx, t, closing, phone.app, sam, desktop)
 		desktop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		qualification.checkpoint(t, world.World)
 
@@ -261,6 +256,26 @@ func requireUserScope12App(ctx context.Context, t testing.TB, screens *sidecarte
 	}
 	screens.Showed(name, "the network's formats", strings.Join(words, "\n"))
 	screens.Says(name, "the network's formats", "agent_repos on true", userScope12Format+" on false")
+}
+
+// Sam compares the number of his new desktop's own key with the one on his phone's card, and approves the desktop there.
+func admitUserScope12Desktop(ctx context.Context, t testing.TB, closing *caseClose, app *sdk.Sidecar, sam *WorldTeamMember, desktop *userVariantNative) {
+	t.Helper()
+	anchor, err := app.Core().LogAnchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := sidecar.SafetyNumber(anchor.GenesisSha256, bridge.SigningKeyHash(desktop.Binding.IdentityPublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{SidecarId: desktop.Binding.SidecarId, MemberId: sam.MemberId, IdentityPublicKey: desktop.Binding.IdentityPublicKey}); err != nil {
+		t.Fatalf("put the desktop on the phone's list: %v", err)
+	}
+	card := newCasePerson(closing, "sam", nil).approve(ctx, t, userScope12Sam, app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
+	if card.SidecarId == nil || card.SidecarId.String() != desktop.Binding.SidecarId.String() {
+		t.Fatalf("the card with the desktop's number is another device's: %v", card.SidecarId)
+	}
 }
 
 // The person puts the app away, which ends its connection, and opens it again.
@@ -456,7 +471,9 @@ func requireUserScope12Notices(ctx context.Context, t testing.TB, screens *sidec
 	screens.Says(userScope12Ben, "the notices", userScope12Provider, "listeners:publish")
 }
 
-// The desktop that lacks the format: it writes nothing, and what it holds stays readable.
+// The desktop that lacks the format: it writes nothing, and what it holds stays readable. The tool tells an agent no
+// reason, so the reason is that nothing else changed: the same tool wrote the same repo a moment before the hold
+// (requireUserScope12Asks), which `ur status` now names.
 func requireUserScope12Held(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, desktop *userVariantNative, notes *sidecar.EvsRepo, plan string) {
 	t.Helper()
 	const path = "held.md"

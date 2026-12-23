@@ -218,6 +218,8 @@ type caseClose struct {
 	exchangeReached bool
 	// the networks whose exits' contracts the transfer ledger lists
 	carriedNetworks []*sidecart3.T3Network
+	// those whose evs is a process of its own, which counts nothing in this one
+	uncountedNetworks []*sidecart3.T3Network
 	// the auth keys that may still admit a device at the case's end, by reason
 	unspentAuthKeys []*caseUnspentAuthKeys
 }
@@ -811,9 +813,9 @@ func (self *caseClose) leaveOut(reason string, checks ...sidecartest.CaseCheck) 
 	}
 }
 
-// From how much memory on the collector runs early while a case closes: about half of a test container's 9 GB, whose
+// From how much memory on the collector runs early while a case closes: under half of a test container's 9 GB, whose
 // stores and commands need the rest.
-const caseCloseMemoryByteCount = 5 << 30
+const caseCloseMemoryByteCount = 4 << 30
 
 // The case's last step: turns on every check it has not left out, and reads its world. What it said of its effects,
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.
@@ -883,10 +885,10 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.closedReads = append(self.closedReads, func(ctx context.Context) {
-			carriedNetworks, world := func() ([]*sidecart3.T3Network, *World) {
+			carriedNetworks, uncountedNetworks, world := func() ([]*sidecart3.T3Network, []*sidecart3.T3Network, *World) {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
-				return slices.Clone(self.carriedNetworks), self.world
+				return slices.Clone(self.carriedNetworks), slices.Clone(self.uncountedNetworks), self.world
 			}()
 			var flushErr error
 			if 0 < len(carriedNetworks) {
@@ -899,6 +901,9 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 				// evs tells what crossed it for each network as each request ends, beside the batches it bills by
 				if readErr = world.evsUsage.Complete(); readErr == nil {
 					for _, network := range networks {
+						if slices.Contains(uncountedNetworks, network) {
+							continue
+						}
 						readState.CauseDraws[sidecar.QuotaMeterEvs+" "+network.Name] = world.evsUsage.TransferByteCount(connect.Id(network.NetworkId))
 					}
 				}
@@ -1279,6 +1284,9 @@ type caseNetwork struct {
 	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
 	// meter: each network's are one line, "exits <network>"
 	carried bool
+	// why nothing counted its evs bytes where they passed: an evs that is a process of its own. Its draws are still held
+	// to its files and its balances
+	uncounted string
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
@@ -1416,6 +1424,14 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			if each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
+			}
+			if each.uncounted != "" {
+				self.LeaveSourceOut(sidecartest.CaseCheckMoney, "what crossed evs for "+account, each.uncounted)
+				func() {
+					self.stateLock.Lock()
+					defer self.stateLock.Unlock()
+					self.uncountedNetworks = append(self.uncountedNetworks, each.network)
+				}()
 			}
 			if each.carried {
 				func() {

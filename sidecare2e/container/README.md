@@ -42,19 +42,45 @@ Two differences from `go test` remain. The binaries are built with `-vet=off` an
 
 `needs.tsv` lists what a test needs beyond its build tags. A `host-table` test and its `ur` are built with the host table in `testdata/<name>`, and that table's names are added to `/etc/hosts`. A test off the `hosted` variant whose source asks for a host table gets `store5` without a row. A `module-test` row builds a Sidecar package's own test binary, for a case that runs it through `go test`. A `test-binary` row builds one that the case starts itself, and names the variable that carries its path. A `js-program` row builds a main package as js/wasm, which the case runs in Node with the toolchain's own `lib/wasm`, and names its variable the same way. A `release-ur` row builds the `ur` a test stamps into a release of its own (`sidecartest/cmd/releaseur`) with the host table it names, and passes its path in `UR_E2E_RELEASE_UR`, with ur.io's `install.sh`, `uninstall.sh` and `uninstall.ps1` beside it from the mmm checkout beside the server's. A `model-ur` row builds the `ur` of a desktop whose local model the case scripts (`testdata/native_model/build.sh`) with the host table it names, and passes its path in `UR_SITE3_UR`. A `source` row sends a Go file that the case reads, and a `variable` row sets a variable. A `site` row builds the web site in that folder beside the Server checkout with its own `vite build`, and names the bundle to the case, which opens it in the worker's browser. That needs Node and the site's installed packages on the host. Where they are missing the case reports `not run`. A case scheduled without a row it needs reports `not run` or fails here, so add the row with the schedule's. `test_worker.py` reads the sources and names a scheduled test that asks for a host table, a release's `ur`, the site or a package's tests without its row. The tests of one package phase share one binary, so they cannot need different host tables.
 
-`--inputs FILE` hands over what this host made before the campaign and the driver cannot build, such as LIFE-6's pinned EVS binaries, INST-20's site, `UR_INST20_SITE`, which `testdata/inst20/stage.sh` builds with no download, FL-10's, `UR_FL10_SITE`, which `testdata/fl10/stage.sh` builds the same way, or the site checkout with its built pages that SITE-1, TEE-14 and HSTR-2's strings read, `UR_SITE1_FRONTEND_ROOT`. SITE-1 takes INST-20's site too, as `UR_SITE1_SITE`. SITE-1 and SITE-3 open ur.io's page in Node, from the folder `UR_E2E_PAGE` that `testdata/page/testbuild/build.sh` fills, and SITE-4 speaks to the `ur` of `UR_SITE4_UR`, which `testdata/native_host/build.sh` builds with a test's extension ids. NOTICE-2 reads a tar, `UR_NOTICE_SURFACES`, of the published files that name the MCP server's tools: `skill/`, `ur.io/` and `localizations/`, each at its path in its repository. Each line of the file holds an exact Go test, a variable, and an absolute path or a plain value, separated by tabs. A path is copied into the container and the variable names the copy. `/made/release/./mmm` copies `release` and names the `mmm` in it, for a case that also reads what lies beside: TEE-14 and HSTR-2 look for the `localizations` checkout there. `campaign.json` records each file's checksum. A case whose input is missing reports `not run` with the reason its test gives.
+`--inputs FILE` hands over what this host made before the campaign and the driver does not build. [`make-inputs.py`](#inputs) makes all of it, and the file. Each line holds an exact Go test, a variable, and an absolute path or a plain value, separated by tabs. A path is copied into the container and the variable names the copy. `/made/release/./mmm` copies `release` and names the `mmm` in it, for a case that also reads what lies beside. `campaign.json` records each file's checksum. A case whose input is missing reports `not run` with the reason its test gives.
 
 Each shard is sent only the binaries its own phases use.
 
-DUE-27 and DUE-28 run a repository's own Go tests with the release in `UR_E2E_GO_ROOT`, another of those inputs, which `testdata/due27/build.sh` makes from this host's own release.
-
-SITE-3's desktop, and HOME-2's paired laptop, are the `ur` of `UR_SITE3_UR`, another of those inputs, whose local model the case scripts. `testdata/native_model/build.sh` builds it.
-
 A phase tagged `sidecar_page_console` imports the SDK's nested `sdk/js` module, which the server's `go.mod` does not require. The driver builds it with `-modfile` and a copy of `go.mod` that adds the module and what only it requires.
 
-SITE-7 reads ur.io twice, before and after its number is measured, from the folder `UR_SITE7_SITE`, which `testdata/site7/stage.sh` builds with no download and `--inputs` hands over. SITE-5, SITE-6, HUMAN-10's and IMP-1's journeys at ur.io open the page of SITE-1's `UR_E2E_PAGE`, and so does `TestE2eSitePageFiles`, ur.io's half of FILE-9, OPEN-1 and OPEN-10.
-
 `--unoptimized` builds the largest packages without optimization. It takes a quarter of the time on a shared development machine and makes the tests slower, so leave it off when a time or memory bound is what you are checking. `campaign.json` records the flags.
+
+## Inputs
+
+`make-inputs.py` builds every input that a test of the suite takes from this host, and writes `inputs.tsv` for `--inputs`:
+
+```sh
+sidecare2e/container/make-inputs.py /path/to/inputs
+sidecare2e/container/worker.py nightly /path/to/logs --jobs 6 --inputs /path/to/inputs/inputs.tsv
+```
+
+It reads the checkouts beside this one, writes nothing into them and downloads nothing. Run it again, into the same folder or a new one, when one of them has changed: the head of `inputs.tsv` names their commits.
+
+| Part | Variables | What it is | Taken from |
+|---|---|---|---|
+| `page` | `UR_E2E_PAGE` | the page of sidecar.ur.io with its Worker, as a release builds it and with the cases' own authorities and model (`testdata/page/testbuild/build.sh`) | `mmm`, `sdk`, `sidecar` |
+| `inst20`, `site1` | `UR_INST20_SITE`, `UR_SITE1_SITE` | ur.io's guides and CLI page, and for SITE-1 the landing page and Apple's sign-in window too (`testdata/inst20/stage.sh`) | `mmm`, `sdk` |
+| `site7` | `UR_SITE7_SITE` | ur.io before and after the CLI's number is measured (`testdata/site7/stage.sh`) | `mmm`, `sdk` |
+| `fl10` | `UR_FL10_SITE` | ur.io's Bot and security pages, twice (`testdata/fl10/stage.sh`) | `mmm`, `sdk`, `sidecar` |
+| `frontend` | `UR_SITE1_FRONTEND_ROOT` | the site checkout with every built page and text, and the `localizations` checkout beside it (`testdata/frontend/stage.sh`) | `mmm`, `sdk`, `sidecar`, `localizations` |
+| `notice` | `UR_NOTICE_SURFACES` | a tar of the published files that name the MCP server's tools, of the reviewed source line and of the test plan | `skill`, `mmm`, `localizations`, `sidecar` |
+| `native-host` | `UR_SITE4_UR` | an `ur` with a test's extension ids (`testdata/native_host/build.sh`) | `sidecar` |
+| `go-release` | `UR_E2E_GO_ROOT` | this host's Go release for the worker's platform (`testdata/due27/build.sh`) | the toolchain |
+| `life6-older`, `life6-newer` | `UR_LIFE6_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_SHA256` and the same for `NEWER` | the `ur` and the evs of the two releases that LIFE-6 goes between | the commits in `testdata/life6-stock/workspaces.tsv` |
+| `life6-before-format` | `UR_LIFE6_BEFORE_FORMAT_BINARY` | the last `ur` without the `enclaves` feature | the same table's commits |
+
+The rows come from the suite's source: a test gets a row for each of these variables that its code can read, so a new test needs no list. `test_worker.py` fails when a scheduled test asks for a variable that no part gives, no row of `needs.tsv` builds and the worker does not set. `UR_SITE3_UR`, the desktop whose local model a case scripts, is not among them because the driver builds it from its `model-ur` row.
+
+- The site parts need Node and the installed packages of `ur.io/astro` and `ur.io/react` (`npm ci` in each). `--packages` names another `mmm` checkout that has them.
+- LIFE-6's commits are checked out under the output folder, in repositories that borrow the checkouts' objects, and removed once they are built. A shallow checkout lacks them.
+- A part that this host cannot build ends with a line that says what is missing, and its rows are left out. The command then exits 1. `--part NAME` builds that part alone afterwards and keeps the others.
+- `--jobs` is how many Go builds run side by side, 1 by default. The largest packages take 11 GB to compile, so raise it only where `GO` names a wrapper that holds compiles back. The site parts run beside them, one at a time.
+- `logs/` in the output folder has each part's build.
 
 ## The image
 

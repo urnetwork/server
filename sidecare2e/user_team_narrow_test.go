@@ -41,8 +41,10 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -102,7 +104,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		pushing.Await(userTeam4PushQuestion)
 		pushing.Await("[y/N] ")
 		anaPin := narrow.saveAs(ctx, t, narrow.ana, &userTeam4Rules{open: true, desktop: true})
-		narrow.saved(anaPin.GetVersion(), "ana lets operators reach the desktop port")
+		narrow.saved(t, anaPin.GetVersion(), "ana lets operators reach the desktop port")
 		if anaPin.GetVersion() <= tip {
 			t.Fatalf("Ana's save landed at %d after %d", anaPin.GetVersion(), tip)
 		}
@@ -115,6 +117,10 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		narrow.closing.Screens().Says("ben's laptop", "ur acl push over a newer head", "the config ref or its policy changed", "Run the ACL preview again")
 		if now := narrow.ana.Follower().Client().Pin().GetVersion(); now != anaPin.GetVersion() {
 			t.Fatalf("the refused save moved the log from %d to %d", anaPin.GetVersion(), now)
+		}
+		// Ana's save left Cleo's rules alone, so with it in force at both ends of her flows not one of them has blinked
+		if err := narrow.bridges.AwaitAdopted(ctx, anaPin.GetVersion()); err != nil {
+			t.Fatal(err)
 		}
 		flows.exchange(ctx, t, "after the refused save", true)
 
@@ -134,7 +140,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		words = narrowing.Finish()
 		landed := time.Now()
 		version := userTeam4SavedAt(t, words)
-		narrow.saved(version, "ben narrows the contractors")
+		narrow.saved(t, version, "ben narrows the contractors")
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl push", words)
 		narrow.closing.Screens().Says("ben's laptop", "ur acl push", "the policy is saved")
 		for _, end := range ends {
@@ -142,11 +148,12 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		}
 		flows.requireInboxClosed(ctx, t, landed.Add(userTeam4ActsWithin))
 		t.Logf("the change at %d ended Cleo's four flows within %s", version, time.Since(landed))
+		flows.redialPreview(ctx, t)
 		flows.exchange(ctx, t, "after the change", false)
 		if err := narrow.team.Sync(ctx, version); err != nil {
 			t.Fatal(err)
 		}
-		flows.requireNoReturn(ctx, t)
+		flows.requireNoReturn(ctx, t, landed.Add(userTeam4ActsWithin))
 		narrow.checkMatrix(ctx, t, false)
 		qualification.checkpoint(t, narrow.world)
 		narrow.checkLeftSignature(ctx, t)
@@ -185,7 +192,10 @@ type userTeam4Narrow struct {
 	expires                 time.Time
 
 	marker uint64
-	saves  map[uint64]string
+	// every head Ana's log named since marker, by its config version: her device keeps the bases from the one before its
+	// newest, so the case looks at each save
+	heads map[uint64]sidecar.AclLogEntry
+	saves map[uint64]string
 }
 
 func newUserTeam4Narrow(t testing.TB, closing *caseClose) *userTeam4Narrow {
@@ -198,7 +208,7 @@ func newUserTeam4Narrow(t testing.TB, closing *caseClose) *userTeam4Narrow {
 	})
 	base := newUserVariantBase(t, settings)
 	return &userTeam4Narrow{closing: closing, world: base.World, base: base, services: map[uint16]*itBridgeService{},
-		expires: time.Now().Add(12 * time.Hour), saves: map[uint64]string{}}
+		expires: time.Now().Add(12 * time.Hour), saves: map[uint64]string{}, heads: map[uint64]sidecar.AclLogEntry{}}
 }
 
 // The team, its devices, build1 on the private network, and the rules contractors start with.
@@ -224,6 +234,10 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	// ur's own sign-in is an OAuth client, which trusts Go's system roots alone
 	self.benLaptop.profile.env = append(slices.Clone(self.benLaptop.profile.env), "SSL_CERT_FILE="+self.base.Ingress.RootPath)
 	self.benLaptop.env = self.benLaptop.profile.env
+	if err := self.closing.Surprises().Expect("Ben's phone warns of a device under his name that none of his signed (DESIGN.md 5.6)",
+		sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+		t.Fatal(err)
+	}
 	approveUserStartSelectionDevice(ctx, t, self.ana, self.benLaptop.Binding, self.ben.MemberId)
 	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 
@@ -233,15 +247,22 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	if k, n := self.ana.Follower().Client().State().Threshold(); k != 2 || n != 4 {
 		t.Fatalf("the team's authority is %d of %d, want 2 of 4", k, n)
 	}
+	// api goes by its own row of a role, which a task writes from the log
+	for _, admin := range []*WorldTeamMember{self.ben, self.fay, self.gus} {
+		if err := team.AwaitServerRole(ctx, admin, model.NetworkMemberRoleAdmin); err != nil {
+			self.world.FailProgress(t, admin.Name+"'s role at api", err, nil)
+		}
+	}
 
 	installUserTeam4SocketKey(ctx, t, team, self.ana)
 	self.openHost(ctx, t)
 	self.openRepos(ctx, t)
-	if err := self.world.VerifyNetwork(ctx, team.WorldNetwork, true, nil); err != nil {
+	// the team is on the Team plan, so the data it bought verifies it and changes no plan
+	if err := self.world.VerifyNetwork(ctx, team.WorldNetwork, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	self.marker = self.ana.Follower().Client().Pin().GetVersion()
-	self.saved(self.saveAs(ctx, t, self.ana, &userTeam4Rules{open: true}).GetVersion(), "ana writes the first rules")
+	self.saved(t, self.saveAs(ctx, t, self.ana, &userTeam4Rules{open: true}).GetVersion(), "ana writes the first rules")
 
 	capture := self.world.T3().Net().Capture()
 	for kind, text := range map[string]string{
@@ -389,11 +410,16 @@ func (self *userTeam4Narrow) document(t testing.TB, rules *userTeam4Rules) strin
 		grants = append(grants, map[string]any{"id": "contractors-publish-" + name, "src": contractors, "dst": []string{"dns:" + name, "sock:tls/443/" + name},
 			"allow": []string{"publish", "listen"}, "audience": "public", "app_mode": "raw", "expires": self.expires.UTC().Format(time.RFC3339)})
 	}
-	encoded, err := json.MarshalIndent(map[string]any{
+	document := map[string]any{
 		"groups": map[string]any{"group:" + userTeam4Contractors: []string{self.cleo.Email}, "group:operators": []string{self.fay.Email}},
 		"grants": grants,
 		"tests":  self.tests(rules),
-	}, "", "  ")
+	}
+	if rules.open {
+		// a forward is asked under a requests rule, though the ports in grants pass it with nobody to decide
+		document["requests"] = []map[string]any{{"id": "contractors-forward", "src": contractors, "dst": host, "allow": []string{"dial"}, "approver": []string{"autogroup:admin"}}}
+	}
+	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,9 +530,27 @@ func (self *userTeam4Narrow) file(t testing.TB, name string, source string) stri
 	return path
 }
 
-func (self *userTeam4Narrow) saved(version uint64, what string) {
+func (self *userTeam4Narrow) saved(t testing.TB, version uint64, what string) {
+	t.Helper()
 	self.saves[version] = what
 	self.closing.Effects().Did(userTeam4SavedEffect, what)
+	if _, err := self.headsInForce(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The heads Ana's log names now, oldest first, each kept in heads at the first base that named it.
+func (self *userTeam4Narrow) headsInForce() ([]sidecar.AclLogEntry, error) {
+	entries, err := self.ana.Sidecar().AclLog()
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if _, seen := self.heads[entry.ConfigVersion]; !seen && self.marker < entry.N {
+			self.heads[entry.ConfigVersion] = entry
+		}
+	}
+	return entries, nil
 }
 
 // The position `ur acl push` says the rules are in force from.
@@ -572,7 +616,9 @@ func (self *userTeam4Narrow) checkRuleNamed(ctx context.Context, t testing.TB) {
 // What an agent on device is told by acl_check, and that acl_grants lists the grant it names.
 func (self *userTeam4Narrow) askAgent(ctx context.Context, t testing.TB, device *sidecart3.T3Device, action string, resource string) (string, string) {
 	t.Helper()
-	session, closeSession, err := openAgentsMcp(ctx, device, "rules-reader")
+	// the grants are read from the config the device follows, which ur daemon hands its tools
+	session, closeSession, err := openAgentsMcpOver(ctx, device, "rules-reader",
+		mcp.McpTeamNetworkOf(device.Sidecar(), device.Follower().AclEngine(), device.Follower().Client()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,12 +793,13 @@ func (self *userTeam4Flows) openForwards(ctx context.Context, t testing.TB) {
 	go func() {
 		defer close(watched)
 		for {
-			_, changed := follower.AclFollower().GrantsChanged()
+			state, detail := follower.AclFollower().RulesChanged()
 			self.bridges.GrantsChanged(networkId)
 			select {
 			case <-watchCtx.Done():
 				return
-			case <-changed:
+			case <-state:
+			case <-detail:
 			}
 		}
 	}()
@@ -992,6 +1039,24 @@ func (self *userTeam4Flows) exchange(ctx context.Context, t testing.TB, when str
 	}
 }
 
+// Connects again through the forward of the preview, which the change allows. build1 cannot tell a subject's flows to one
+// of its addresses apart by their ports, so losing the shell's port ends the preview's connection too
+// (sidecar/device/bridge_disposition.go: a tag's flows end with any row they may have stood on). The forward itself
+// stands and takes the next connection at once.
+func (self *userTeam4Flows) redialPreview(ctx context.Context, t testing.TB) {
+	t.Helper()
+	held := self.conns[userTeam4PreviewPort]
+	if err := net3RoundTrip(held.conn, held.reader, self.narrow.bridges, "cleo", held.service.owner, held.address); err != nil {
+		t.Logf("the preview's connection ended with the shell's: %v", err)
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", self.forwards[userTeam4PreviewPort].LocalAddresses[0])
+	if err != nil {
+		t.Fatalf("the preview's forward takes no connection after the change: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	self.conns[userTeam4PreviewPort] = &userTeam4Forwarded{conn: conn, reader: bufio.NewReader(conn), address: held.address, service: held.service}
+}
+
 func (self *userTeam4Visit) exchange(line string) error {
 	if err := self.conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
@@ -1114,16 +1179,23 @@ func (self *userTeam4Flows) requireInboxClosed(ctx context.Context, t testing.TB
 	}
 }
 
-// None of the four opens again.
-func (self *userTeam4Flows) requireNoReturn(ctx context.Context, t testing.TB) {
+// The shell's forward closes by deadline, and none of the four opens again.
+func (self *userTeam4Flows) requireNoReturn(ctx context.Context, t testing.TB, deadline time.Time) {
 	t.Helper()
 	narrow := self.narrow
+	networkId := narrow.cleoLaptop.Sidecar().Identity().NetworkId
+	userRecoveryWait(ctx, t, "the shell's forward closes", func() (bool, error) {
+		return len(self.bridges.Forwards(networkId)) < 2, nil
+	})
+	if late := time.Since(deadline); 0 < late {
+		t.Errorf("the shell's forward closed %s after the five seconds", late)
+	}
 	denyUserTeam4Socket(ctx, t, narrow.cleoLaptop, userTeam4ShellSocket)
 	if conn, err := net.DialTimeout("tcp4", self.forwards[userTeam4ShellPort].LocalAddresses[0], time.Second); err == nil {
 		conn.Close()
 		t.Error("the shell forward still listens on Cleo's laptop")
 	}
-	if standing := self.bridges.Forwards(narrow.cleoLaptop.Sidecar().Identity().NetworkId); len(standing) != 1 || standing[0].Port != userTeam4PreviewPort {
+	if standing := self.bridges.Forwards(networkId); len(standing) != 1 || standing[0].Port != userTeam4PreviewPort {
 		t.Errorf("Cleo's laptop lists %d forwards, want the preview's alone", len(standing))
 	}
 	if reply, err := self.forward(ctx, userTeam4ShellPort); err == nil && reply.Forward != nil {
@@ -1213,6 +1285,9 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 // `ur acl log` on Ben's laptop names who signed each change, and the network's log holds each of them once.
 func (self *userTeam4Narrow) checkAudit(ctx context.Context, t testing.TB, anaVersion uint64, benVersion uint64) {
 	t.Helper()
+	if _, err := self.headsInForce(); err != nil {
+		t.Fatal(err)
+	}
 	words := self.benLaptop.Terminal(ctx, t, "acl", "log").Finish()
 	for version, signer := range map[uint64]sidecar.Id{anaVersion: self.ana.Sidecar().Identity().SidecarId, benVersion: self.benLaptop.Binding.SidecarId} {
 		if !strings.Contains(words, fmt.Sprintf("base %d  signer %s", version, signer)) {
@@ -1222,15 +1297,11 @@ func (self *userTeam4Narrow) checkAudit(ctx context.Context, t testing.TB, anaVe
 	self.closing.Screens().Showed("ben's laptop", "ur acl log", words)
 	self.closing.Screens().Says("ben's laptop", "ur acl log", self.benLaptop.Binding.SidecarId.String())
 	self.closing.Effects().Read(userTeam4SavedEffect, func(context.Context) ([]string, error) {
-		entries, err := self.ana.Sidecar().AclLog()
-		if err != nil {
+		if _, err := self.headsInForce(); err != nil {
 			return nil, err
 		}
 		keys := []string{}
-		for _, entry := range entries {
-			if entry.N <= self.marker {
-				continue
-			}
+		for _, entry := range self.heads {
 			key, ok := self.saves[entry.N]
 			if !ok {
 				key = fmt.Sprintf("an unexpected head at %d by %s", entry.N, entry.SignerSidecarId)
@@ -1283,7 +1354,7 @@ func (self *userTeam4Narrow) savedByBen(ctx context.Context, t testing.TB, what 
 		if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
 			return false, err
 		}
-		entries, err := self.ana.Sidecar().AclLog()
+		entries, err := self.headsInForce()
 		if err != nil || len(entries) == 0 {
 			return false, err
 		}
@@ -1294,7 +1365,7 @@ func (self *userTeam4Narrow) savedByBen(ctx context.Context, t testing.TB, what 
 		if last.SignerSidecarId != self.benLaptop.Binding.SidecarId {
 			return false, fmt.Errorf("the head at %d is signed by %s", last.N, last.SignerSidecarId)
 		}
-		self.saved(last.N, what)
+		self.saved(t, last.N, what)
 		self.benLaptop.AwaitConfig(ctx, t, last.N)
 		return true, nil
 	})

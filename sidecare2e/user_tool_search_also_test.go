@@ -220,6 +220,7 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatalf("the payment's review came to %+v, %v", flags, err)
 		}
 		search.closes(ctx, world, map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site})
+		world.closing.causes(sidecartest.CaseSurpriseAlarm, "the member's own device finds no search behind the charge and disputes it", "^charge_mismatch", 1, 1)
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the changed client pays itself with what the signer authorized")
 		world.closing.causes(sidecartest.CaseSurpriseError, "the changed client pays itself with what the signer authorized",
 			`a web search sanctions record \(out_of_band\) was kept for review`, 1, 1)
@@ -315,7 +316,8 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 		answered := 0
 		for range each * len(desks) {
 			outcome := <-outcomes
-			world.desk.printed(outcome.output)
+			// a terminal shows what was typed, too
+			world.desk.printed("$ ur web-search " + userTool1Query + "\n" + outcome.output)
 			switch {
 			case outcome.err == nil:
 				answered += 1

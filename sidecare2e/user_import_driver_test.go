@@ -492,14 +492,42 @@ func TestE2eUserImp7Driven(t *testing.T) {
 			!maps.Equal(page.Live.Commands, userImportStackCommands) {
 			t.Fatalf("the page of %s offers %s", stack, userBot4Json(t, page.Live))
 		}
-		talk := userBot4PhoneView(t, world.desk.app)
+		talking := &userBot5Device{app: world.desk.app, core: desk, view: userBot4PhoneView(t, world.desk.app), id: desk.Identity().SidecarId,
+			harness: phone.harness, changed: make(chan struct{})}
+		heard := talking.view.AddListener(talking)
+		t.Cleanup(heard.Close)
+		talk := talking.view
+		began := time.Now()
 		if opened, err := talk.TalkPack(userBot4Json(t, map[string]any{"input": stack, "session": page.Live.TalkSession, "review": page.Live.TalkReview})); err != nil || opened != agentId {
 			t.Fatalf("Talk on the page of %s opened %q: %v, relayed %s", stack, opened, err, deskRelay.told())
 		}
-		if err := talk.Prompt(agentId, userImportDrivenPaged); err != nil {
-			t.Fatal(err)
+		openedAfter := time.Since(began)
+		// an error of a call nobody answered in time doesn't say where its daemon was, so a slow prompt is looked at while it waits
+		began = time.Now()
+		waits := make(chan string, 1)
+		slow := time.AfterFunc(20*time.Second, func() {
+			waits <- bloggerGoroutineStacks(64<<20, "harnessRemoteControl", "HarnessManagement", "HarnessRemoteSession", "programImport", "SidecarHarness")
+		})
+		err := talk.Prompt(agentId, userImportDrivenPaged)
+		slow.Stop()
+		if err != nil {
+			promptAfter, waited := time.Since(began), ""
+			select {
+			case waited = <-waits:
+			default:
+			}
+			listed, listErr := desk.RemoteHarnessList(ctx)
+			t.Fatalf("a prompt from the page of %s: %v after %v, with Talk opened in %v; the page was %s and is %s; the desk lists %s %v; relayed %s; at 20 seconds:\n%s", stack, err,
+				promptAfter, openedAfter, userBot4Json(t, page.Live), userBot4Json(t, world.pageOf(t, stack).Live), userBot4Json(t, listed), listErr, deskRelay.told(), waited)
 		}
+		t.Logf("Talk on the page of %s opened in %v and took a prompt in %v", stack, openedAfter, time.Since(began))
 		settled(3)
+		// the Talk she typed in shows the import work on it and answer
+		talking.await(ctx, t, "the import's answer in the page's Talk", func(events []*sidecar.HarnessEvent, _ []string) bool {
+			return slices.ContainsFunc(events, func(event *sidecar.HarnessEvent) bool {
+				return event.Type == sidecar.HarnessEventMessageEnd && strings.Contains(userBot4Json(t, event), userImportDrivenEnded)
+			})
+		})
 		shown = phone.messagesText(t)
 		for _, text := range []string{userImportDrivenTyped, userImportDrivenTold, userImportDrivenPaged, userImportDrivenEnded} {
 			if strings.Count(shown, text) != 1 {

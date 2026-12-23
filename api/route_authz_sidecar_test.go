@@ -679,6 +679,36 @@ func TestACopiedStrictExpTokenFailsWithoutItsKey(t *testing.T) {
 	})
 }
 
+// A key the database could not give says nothing of the proof: the call is
+// answered 503 and counted as no refusal, and the same device passes once the
+// database answers. Reads Redis for the jti.
+func TestStrictExpProofGateAsksAgainWhereTheKeyIsUnread(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newStrictExpProofFixture(t)
+		ordinaryProofClient(t, self.tokens)
+		authorization := "Bearer " + self.tokens.strictToken
+		bound := clientProofPublicKey
+		for _, route := range proofRoutes() {
+			key := routeAccessKey(route)
+			before := childAdminCallCount(key, p0RefusalProof, p0ResultRefused)
+			clientProofPublicKey = func(ctx context.Context, clientId server.Id) (ed25519.PublicKey, error) {
+				return nil, fmt.Errorf("%w: store down", model.ErrClientKeyUnread)
+			}
+			w, reached := serveStubbed(route, authorization, self.proof(route, self.privateKey))
+			if reached || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s: status = %d body = %q, handler ran = %t; want 503 before the handler", key, w.Code, w.Body.String(), reached)
+			}
+			if after := childAdminCallCount(key, p0RefusalProof, p0ResultRefused); after != before {
+				t.Fatalf("%s: counted %v refusals", key, after-before)
+			}
+			clientProofPublicKey = bound
+			if w, reached := serveStubbed(route, authorization, self.proof(route, self.privateKey)); !reached || w.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d body = %q, handler ran = %t once the key could be read; want the handler", key, w.Code, w.Body.String(), reached)
+			}
+		}
+	})
+}
+
 // With no key bound a proof cannot pass (§7.4), so the call is refused and
 // counted, whatever sidecar.yml says. The network credential and an ordinary
 // client token are never asked for a proof.

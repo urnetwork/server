@@ -54,18 +54,26 @@ func recordConfigLogHandbackInTx(ctx context.Context, tx server.PgTx, networkId 
 	`, networkId, server.NewId()))
 }
 
-// Lets a Community network's hosted log go to the store that takes it, at pin, its tip (§7.9's downgrade row): an
-// Owner's device calls it before its store continues the log. The hand-back is recorded there and then, so whenever
+// Lets the hosted log of a network whose store is its own devices', Community's or a Pro one's with no compute plan
+// (QD-1933), go to the store that takes it, at pin, its tip (§7.9's downgrade row): an Owner's device calls it before
+// its store continues the log. The hand-back is recorded there and then, so whenever
 // the network pays again, inside a grace or after hosted copies kept on credits, api appends nothing until the log
 // comes back past pin (Adopt). The same call answers the same pin.
+//
+// An append judged before the stop was recorded may still land: its create carries a deadline (AppendPutTimeout), and
+// the pin is answered only once every such deadline has passed and the log still ends there. One that ends past it stays
+// stopped, at its own end, and is refused with that tip (409 config_tip_moved), so the store reads the entry before it
+// asks again, and no entry api answered for is left behind the stop.
 func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, callerId sidecar.Id) (*bridge.AuthPin, error) {
 	if pin == nil || !configLogHandbackEnabled() {
 		return nil, configLogAdoptRefused(errors.New("no hosted log of this network goes to a store of its own"))
 	}
+	hasDocument := false
 	if err := self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
 		if log == nil || log.State().Base() == nil || !equalConfigLogHandbackPin(log.Pin(), pin) {
 			return configLogAdoptRefused(errors.New("the hosted log does not end at the pin"))
 		}
+		hasDocument = configLogHasDocument(log.State())
 		return configLogHandbackUploader(log.State(), callerId, self.now(), true)
 	}); err != nil {
 		var refused *ConfigLogError
@@ -74,48 +82,132 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 		}
 		return nil, configLogHandbackUnavailable(nil, err)
 	}
-	var paid, released bool
-	var returnErr error
+	stopId, err := stopConfigLog(ctx, networkId, pin, hasDocument)
+	if err != nil {
+		return nil, err
+	}
+	if self.settings.Barrier != nil {
+		if err := self.settings.Barrier(ctx, "release.recorded", networkId, pin.GetVersion()); err != nil {
+			return nil, configLogHandbackUnavailable(pin, err)
+		}
+	}
+	if err := waitConfigLogSettled(ctx, stopId, self.settings.ReleaseSettleTimeout); err != nil {
+		return nil, configLogHandbackUnavailable(pin, err)
+	}
+	var tip *bridge.AuthPin
+	if err := self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
+		if log == nil {
+			return errors.New("the hosted log is not read")
+		}
+		tip, hasDocument = log.Pin(), configLogHasDocument(log.State())
+		return nil
+	}); err != nil {
+		return nil, configLogHandbackUnavailable(pin, err)
+	}
+	if equalConfigLogHandbackPin(tip, pin) {
+		return pin, nil
+	}
+	if _, err := stopConfigLog(ctx, networkId, tip, hasDocument); err != nil {
+		return nil, err
+	}
+	return nil, &ConfigLogError{Status: http.StatusConflict, Code: "config_tip_moved", Tip: tip, Err: errors.New("an entry landed as the hosted log stopped")}
+}
+
+// Whether the rows at state hold a document (§8.17), as network_acl_head notes.
+func configLogHasDocument(state *sidecar.ConfigState) bool {
+	acl, err := state.Acl()
+	return err == nil && acl.HasDocument()
+}
+
+// Records the hosted log stopped at pin, which the caller verified as its end, and answers the stop's id, whose time is
+// when api first stopped it. A stop that waits already stays, whatever the network paid since, and is moved up to pin
+// where an entry landed past it. A hand-back begun and never finished ends here: its request can no longer be taken.
+func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, hasDocument bool) (stopId server.Id, returnErr error) {
+	var paid, stopped bool
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			paid, released = false, false
+			paid, stopped = false, false
 			head, err := lockNetworkAclHeadInTx(ctx, tx, networkId)
 			server.Raise(err)
-			if head == nil || !equalConfigLogHandbackPin(&bridge.AuthPin{Version: head.Version, Chain: head.Chain}, pin) {
+			if head == nil || pin.GetVersion() < head.Version || pin.GetVersion() == head.Version && !bytes.Equal(pin.GetChain(), head.Chain) {
 				return
 			}
-			// a hand-back that waits already stopped the log at this pin, and a payment since changes nothing of it
-			stopped := func() bool {
-				waits := false
-				err := tx.QueryRow(ctx, `
-					SELECT base_version = $2 AND base_chain = $3 AND adopted_version IS NULL
-					FROM network_config_handback WHERE network_id = $1
-				`, networkId, int64(pin.GetVersion()), pin.GetChain()).Scan(&waits)
-				if !errors.Is(err, pgx.ErrNoRows) {
-					server.Raise(err)
+			var version int64
+			var chain []byte
+			waits := false
+			err = tx.QueryRow(ctx, `
+				SELECT handback_id, base_version, base_chain, adopted_version IS NULL AND request_sha256 IS NULL
+				FROM network_config_handback WHERE network_id = $1
+			`, networkId).Scan(&stopId, &version, &chain, &waits)
+			if !errors.Is(err, pgx.ErrNoRows) {
+				server.Raise(err)
+			}
+			if waits && (int64(pin.GetVersion()) < version || int64(pin.GetVersion()) == version && !bytes.Equal(pin.GetChain(), chain)) {
+				return
+			}
+			if !waits {
+				if networkStorageHostedInTx(ctx, tx, networkId) {
+					paid = true
+					return
 				}
-				return waits
+				stopId = server.NewId()
 			}
-			if released = stopped(); released {
-				return
+			// the head follows an append best effort, and no later append catches it up now
+			if head.Version < pin.GetVersion() {
+				_, err := AdvanceNetworkAclHeadInTx(ctx, tx, networkId, pin.GetVersion(), pin.GetChain(), hasDocument)
+				server.Raise(err)
 			}
-			if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier != NetworkTierFree {
-				paid = true
-				return
-			}
-			recordConfigLogHandbackInTx(ctx, tx, networkId)
-			released = stopped()
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO network_config_handback (network_id, handback_id, base_version, base_chain)
+				VALUES ($1, $2, $3, $4)
+				ON CONFLICT (network_id) DO UPDATE SET
+					handback_id = EXCLUDED.handback_id,
+					base_version = EXCLUDED.base_version,
+					base_chain = EXCLUDED.base_chain,
+					request_sha256 = NULL,
+					config_version = NULL,
+					adopted_version = NULL,
+					adopted_chain = NULL
+			`, networkId, stopId, int64(pin.GetVersion()), pin.GetChain()))
+			stopped = true
 		})
 	}, func(err error) { returnErr = err })
 	switch {
 	case returnErr != nil:
-		return nil, configLogHandbackUnavailable(pin, returnErr)
+		return server.Id{}, configLogHandbackUnavailable(pin, returnErr)
 	case paid:
-		return nil, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: pin, Err: errors.New("the network's plan keeps its log here")}
-	case !released:
-		return nil, configLogAdoptRefused(errors.New("the hosted log does not end at the pin"))
+		return server.Id{}, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: pin, Err: errors.New("the network's plan keeps its log here")}
+	case !stopped:
+		return server.Id{}, configLogAdoptRefused(errors.New("the hosted log does not end at the pin"))
 	}
-	return pin, nil
+	return stopId, nil
+}
+
+// ctx for one create of an entry, which the store takes within timeout from now or not at all. The deadline is the
+// store's, so real time and never a schedule's clock.
+func configLogPutContext(ctx context.Context, timeout time.Duration) context.Context {
+	if timeout <= 0 {
+		return ctx
+	}
+	return sidecar.WithBlobDeadline(ctx, time.Now().Add(timeout))
+}
+
+// Waits until timeout has passed since the stop was recorded, which its id tells (an id's first 48 bits are its wall
+// time in ms), and never longer than timeout: a retry of a release cut short waits only for the rest.
+func waitConfigLogSettled(ctx context.Context, stopId server.Id, timeout time.Duration) error {
+	recorded := time.UnixMilli(int64(binary.BigEndian.Uint64(append([]byte{0, 0}, stopId[:6]...))))
+	left := min(time.Until(recorded.Add(timeout)), timeout)
+	if left <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(left)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func readConfigLogHandback(ctx context.Context, networkId server.Id) (handback *configLogHandback, returnErr error) {
@@ -337,7 +429,7 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 	if handback.request != nil && self.control == nil {
 		// A failed write can leave this process's sequencer checkpoint waiting for the same
 		// run. Read the stored prefix with a fresh verifier and finish on the original core.
-		verifyCore = sidecar.NewConfigSequencer(self.cluster, self.coreSettings(), nil)
+		verifyCore = core.Unread()
 	}
 	var run *sidecar.ConfigAdoptedRun
 	var state *sidecar.ConfigState
@@ -402,6 +494,9 @@ func (self *ConfigLogSequencer) adoptConfigLogHandback(ctx context.Context, netw
 	}
 	if run != nil {
 		if err := core.WriteRun(ctx, sidecar.Id(networkId), run); err != nil {
+			if errors.Is(err, sidecar.ErrConfigAdoptDisagrees) || errors.Is(err, sidecar.ErrConfigAdoptNoRun) {
+				return nil, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: handback.base, Err: err}
+			}
 			return nil, configLogCoreError(err)
 		}
 	}

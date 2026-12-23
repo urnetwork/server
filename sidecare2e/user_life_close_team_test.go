@@ -194,18 +194,26 @@ func (self *life4Team) requireRunning(ctx context.Context, t testing.TB, world *
 // signed for any more. Only the two devices this case reaches after the deletion count.
 func (self *life4Team) expectUnansweredSessions(t testing.TB, world *merge6World) {
 	t.Helper()
+	expectLife4UnansweredSessions(t, world.closing, "the deleted Team",
+		self.site.publisher.Device.Sidecar().Identity().ClientId, self.benDevice.Sidecar().Identity().ClientId)
+}
+
+// Accounts for peers that still ask the devices with these clients for a session. They are a deleted account's, which
+// no contract is signed for any more.
+func expectLife4UnansweredSessions(t testing.TB, closing *caseClose, account string, clientIds ...sidecar.Id) {
+	t.Helper()
 	ids := []string{}
-	for _, device := range []*sidecart3.T3Device{self.site.publisher.Device, self.benDevice} {
-		ids = append(ids, device.Sidecar().Identity().ClientId.String())
+	for _, id := range clientIds {
+		ids = append(ids, id.String())
 	}
 	gone := "(" + strings.Join(ids, "|") + ")"
 	for _, end := range [][2]string{
-		{"a session with a device of the deleted Team was still being opened",
-			`\] \[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: (tls handshake timeout after 1m0s|context canceled)$`},
-		{"there was still something to send a device of the deleted Team",
-			`\] \[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+		{"a session with a device of " + account + " was still being opened",
+			`\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: (tls handshake timeout after 1m0s|context canceled)$`},
+		{"there was still something to send a device of " + account,
+			`\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 	} {
-		if err := world.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(ids)); err != nil {
+		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(ids)); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -124,7 +124,7 @@ func (self *duePlanTerminal) end(ctx context.Context, t testing.TB) {
 func TestE2eUserDue15Plan(t *testing.T) {
 	const name = "service-lead"
 	served, model := dueNamedModel("due15-plan", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14"})
-	withDueDesk(t, &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{served}}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-15", &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{served}}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		design := "# The service\n\n" + desk.privacy.word("DUE-15 design") + "\n\n1. Search\n2. Themes\n"
 		const why = "One look is enough today."
 		role := desk.role(model)
@@ -150,6 +150,10 @@ func TestE2eUserDue15Plan(t *testing.T) {
 		desk.put(t, "docs/design.md", design)
 		drafted := role.turn(t, "", dueCall(t, "draft", "work_plan", draft))
 		cut := role.turn(t, "", dueCall(t, "cut", "work_plan", fitted.noted(notes)))
+		desk.keeps(due26Laptop, due26TerminalView, func() string {
+			shown, _ := terminal.read()
+			return shown
+		})
 		terminal.say(t, "Build docs/design.md. I need it done in 1 day. Its first user is "+desk.privacy.word("DUE-15 user"))
 		role.request(ctx, t, drafted)
 		drafted.stall.Release()
@@ -212,6 +216,7 @@ func TestE2eUserDue15Plan(t *testing.T) {
 		}
 		terminal.say(t, "/quit")
 		terminal.end(ctx, t)
+		desk.says(t, due26Laptop, due26TerminalView, "Build docs/design.md. I need it done in 1 day.", why)
 	})
 }
 
@@ -219,7 +224,7 @@ func TestE2eUserDue15Plan(t *testing.T) {
 // deadlines, then what their 80th percentile calls for, and never below 25%.
 func TestE2eUserDue15History(t *testing.T) {
 	served, model := dueNamedModel("due15-history", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14"})
-	withDueDesk(t, &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{served}}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-15", &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{served}}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		id, agent := desk.agent(t, "reports", model)
 		role := desk.role(model)
 		word := desk.privacy.word("DUE-15 report")
@@ -281,5 +286,6 @@ func TestE2eUserDue15History(t *testing.T) {
 			report(10 * time.Minute)
 		}
 		want("after 20 runs on time", report(10*time.Minute), 14)
+		desk.says(t, due26Laptop, due26RunView, word)
 	})
 }

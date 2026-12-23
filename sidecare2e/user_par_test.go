@@ -143,6 +143,7 @@ func TestE2eUserPar4(t *testing.T) {
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthStrong], sidecar.HarnessStrengthStrong),
 		userParDeskModel(strengthNames[sidecar.HarnessStrengthWeak], sidecar.HarnessStrengthWeak),
 	}}
+	closing.settings.Privacy.UnshownKindReasons["the seeds as first listed"] = "each agent writes over that file before it or anyone else reads it"
 	withUserParDesk(t, "PAR-4", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		pathTexts := map[string]string{
 			"a.md": desk.canary("Monday, the old plan for the garden") + "\n",

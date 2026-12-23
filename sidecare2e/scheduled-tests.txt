@@ -100,6 +100,7 @@ full stack - sidecare2e TestE2eSiteVaultHoldsWhatAFillNeeds TestSiteInheritedHea
 full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRecoveryWorldMovesTheHostedLogAlone TestUserVariantWorldKeepsContentWhereTheVariantSays tags=sidecar_testhooks
 
 user stack default sidecare2e TestE2eUserDay4
+user stack default sidecare2e TestE2eUserDay4EveryBlock
 user stack default sidecare2e TestE2eUserDay2
 user stack default sidecare2e TestE2eUserDay3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind2Archive
@@ -289,6 +290,8 @@ user stack hosted sidecare2e TestE2eUserBot11
 user stack hosted sidecare2e TestE2eUserBot11Limits
 user stack hosted sidecare2e TestE2eUserLife4
 user stack hosted sidecare2e TestE2eUserLife4TeamDeletion
+user stack hosted sidecare2e TestE2eUserLife4HostedDataGone
+user stack hosted sidecare2e TestE2eUserLife4EnclavesEnd
 user stack store sidecare2e TestE2eUserLife4 tags=sidecar_native_s5
 user stack fake-provider sidecare2e TestE2eUserEnc1
 user stack fake-clouds sidecare2e TestE2eUserEnc5
@@ -328,6 +331,8 @@ user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4ClosesWhatThePhoneHadOpen tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart4EndsWhatTheDesktopServed tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart4RemovesTheGeneration
 user stack hosted sidecare2e TestE2eUserStart4ReplacesWhatThePhoneHeld
 user stack hosted sidecare2e TestE2eUserStart4AdminsPhoneNeedsSigners
@@ -347,12 +352,12 @@ user stack fake-engine sidecare2e TestE2eUserModel2
 user stack hosted sidecare2e TestE2eUserHome4SignedHistoryMove
 user stack island sidecare2e TestE2eUserHome1OfflineDisk
 user stack island sidecare2e TestE2eUserHome1 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome1ReceivesMail tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome1EachDeviceItsOwnIsland tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome2ReadsLaptopMail tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2NothingAdmitted tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome1BrowserIsland tags=sidecar_native_s5
-user stack island sidecare2e TestE2eUserHome2PhoneOpensService tags=sidecar_native_s5
-user stack island sidecare2e TestE2eUserHome2PhoneTalksToAgent tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2PairedService tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2PairedAgent tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2BrowserIsNotOffered tags=sidecar_native_s5
@@ -360,9 +365,11 @@ user stack store sidecare2e TestE2eUserHome3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
-user stack store sidecare2e TestE2eUserHome3MovesOver tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3IslandsMoveIn tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4RoomRunsOut tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4ReposOfOneName tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
@@ -392,6 +399,8 @@ user stack hosted sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_
 user stack store sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7Lan tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7Lan tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec4HostedDirect
@@ -416,6 +425,7 @@ user stack hosted-to-store sidecare2e TestE2eUserHome8 tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Mail tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8OnCredits tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8MoveDown tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8ProMovesHome tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8TeamOnCredits tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Suspended tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb4
@@ -708,6 +718,7 @@ user stack default sidecare2e TestE2eUserDue11Replan
 user stack default sidecare2e TestE2eUserDue12
 user stack default sidecare2e TestE2eUserDue13
 user stack default sidecare2e TestE2eUserDue13Jobs
+user stack default sidecare2e TestE2eUserDue13Quick
 user stack default sidecare2e TestE2eUserDue14
 user stack default sidecare2e TestE2eUserDue15
 user stack default sidecare2e TestE2eUserDue15Plan
@@ -798,8 +809,12 @@ user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
 user stack default sidecare2e TestE2eUserImp5
 user stack default sidecare2e TestE2eUserImp5StartsAgain
+user stack default sidecare2e TestE2eUserImp7
 user stack default sidecare2e TestE2eUserImp7Driven
-user stack default sidecare2e TestE2eUserImp9Repository
+user stack default sidecare2e TestE2eUserImp9
+user stack default sidecare2e TestE2eUserImp9Undecided
+user stack default sidecare2e TestE2eUserImp8
+user stack default sidecare2e TestE2eUserImp10
 user stack default sidecare2e TestE2eUserImp11
 user stack default sidecare2e TestE2eUserImp12
 user stack default sidecare2e TestE2eUserImp13
@@ -874,6 +889,7 @@ user stack default sidecare2e TestE2eUserDec8
 user stack default sidecare2e TestE2eUserDec9
 user stack default sidecare2e TestE2eUserDec10
 user stack default sidecare2e TestE2eUserDec10Island
+user stack default sidecare2e TestE2eUserDec10Browser tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 user stack default sidecare2e TestE2eUserTee6CloudRegions
@@ -1279,8 +1295,8 @@ user stack default sidecare2e TestE2eUserScope9
 user stack default sidecare2e TestE2eUserScope10
 user stack default sidecare2e TestE2eUserScope10Share
 user stack default sidecare2e TestE2eUserScope10Island tags=sidecar_native_s5
-# How strong a harness each model runs in, and what each strength does. HSTR-2's Strings case needs
-# UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it, as TEE-14 does.
+# How strong a harness each model runs in, and what each strength does. HSTR-2's texts are read where they are kept, by
+# sidecar/check's TestHarnessStrengthHasNoFormerName and the localizations' gen/harness-strength.test.mjs.
 user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
 user stack node sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
@@ -1299,6 +1315,7 @@ user stack default sidecare2e TestE2eUserScrub17Coverage
 user stack default sidecare2e TestE2eUserScrub18
 user stack default sidecare2e TestE2eUserScrub18Enclave
 user stack hosted sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw13Members tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw14 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw15 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw16 tags=sidecar_native_s5

@@ -1,18 +1,17 @@
 package api
 
-// The compute views an owner reads from a terminal (DESIGN-COMPUTE §14; D-CACL-9, D-TEAM-7). On Community api holds no
-// projection that names the owner's devices, so /compute/charges, /compute/statement and /compute/spend take the owner's
+// The compute views an owner reads from a terminal (DESIGN-COMPUTE §14; D-CACL-9, D-TEAM-7). On Community, and on a Pro
+// network whose log is on its own devices, api holds no projection that names the owner's devices, so /compute/charges, /compute/statement, /compute/spend and /compute/terms take the owner's
 // own sign-in. `ur` keeps none: it asks the person to allow the one read, and presents an admin token bound to it, whose
 // command's body names the network and the query (sidecar's compute_view_command.go).
 //
-// The token reads as its person's sign-in for that read alone, and only as the personal owner of the Community network
-// the command names. A device's token reads these views on every other plan, so there an admin token stays refused.
+// The token reads as its person's sign-in for that read alone, and only as the personal owner of the network the command
+// names. A device's token reads these views wherever api holds the log, so there an admin token stays refused.
 
 import (
 	"context"
 	"io"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -48,7 +47,7 @@ func (self *computeApiMount) serveViewCommand(w http.ResponseWriter, r *http.Req
 	ctx := clientSession.Ctx
 	use := clientSession.AdminCommand
 	caller := self.networkCaller(ctx, clientSession.ByJwt, true)
-	if !slices.Contains(use.Scopes, model.ApiKeyScopeAll) || !caller.CommunityOwnerSignedIn || view.NetworkId != sidecar.Id(caller.NetworkId) {
+	if !computeApiCommandOwner(use, caller, view.NetworkId) {
 		self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused})
 		return
 	}

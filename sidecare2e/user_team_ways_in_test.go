@@ -4,10 +4,9 @@
 // a phone, two managed laptops and a server that wait on his phone, a laptop nobody manages that carries a copy of the
 // management profile, and an enclave he sponsors.
 //
-// Two parts of the case are not built and are left out here. No role has an address range yet, so a device's address is
-// held to the team's block and to its services' /24 alone (DESIGN.md 7.5, 17.4, owner decisions 909 and 911). And a
-// pre-approved key carries no bundle, so none admits a device by itself (ErrSidecarEnrollBundle); what it may not do is
-// in user_team_enrollment_test.go.
+// One part of the case is not built and is left out here: no role has an address range yet, so a device's address is
+// held to the team's block and to its services' /24 alone (DESIGN.md 7.5, 17.4, owner decisions 909 and 911). What a
+// pre-approved key admits by itself, and when it no longer does, is in user_team_enrollment_test.go.
 package sidecare2e
 
 import (
@@ -15,8 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 	closing := newCaseClose(t, "TEAM-3", nil)
 	closing.leaveOut("the case enrolls devices and moves no file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads who signed each admission in the network's own log", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the case makes keys, enrolls devices and answers them"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		variant := DefaultUserVariantSettings(userVariantHosted)
 		variant.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -119,15 +121,18 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 
 		qualification.checkpoint(t, world)
 
-		// 2. The requests reach Ben's phone. Nothing in the team changes before he answers.
+		// 2. Ben's phone lists each device that waits. Nothing in the team changes before he answers.
 		numbers := map[string]string{}
 		for name, device := range waiting {
-			numbers[name] = userTeam3AskBen(ctx, t, phone.app, ben, device.Sidecar().Identity().SidecarId, device.Sidecar().Identity().IdentityPublicKey)
-			if shown, err := device.Sidecar().SafetyNumber(); err != nil || shown != numbers[name] {
+			numbers[name] = awaitUserTeam3Device(ctx, t, phone.app, device.Sidecar().Identity().SidecarId)
+			shown, err := device.Sidecar().SafetyNumber()
+			if err != nil || shown != numbers[name] {
 				t.Fatalf("%s shows the safety number %q, %v, and Ben's phone %q", name, shown, err, numbers[name])
 			}
+			closing.Screens().Showed("ben's phone", "the number of "+name, numbers[name])
+			closing.Screens().Says("ben's phone", "the number of "+name, shown)
 		}
-		numbers["the server"] = userTeam3AskBen(ctx, t, phone.app, ben, rack.Binding.SidecarId, rack.Binding.IdentityPublicKey)
+		numbers["the server"] = awaitUserTeam3Device(ctx, t, phone.app, rack.Binding.SidecarId)
 		observer := ana.Follower().Client()
 		if err := observer.CatchUp(ctx); err != nil {
 			t.Fatal(err)
@@ -225,21 +230,18 @@ func userTeam3KeyInTheApp(t testing.TB, app *sdk.Sidecar, uses int) model.Create
 	return model.CreateAuthKeyResult{AuthKeyId: &keyId, AuthKey: made.AuthKey}
 }
 
-// A waiting device's request as its own post delivers it to Ben's phone, and the safety number the phone shows for it.
-func userTeam3AskBen(ctx context.Context, t testing.TB, app *sdk.Sidecar, ben *WorldTeamMember, sidecarId sidecar.Id, identityPublicKey []byte) string {
+// The safety number a member's app shows for a device that waits to be let in. The app lists the device by itself, once
+// api names it among the member's.
+func awaitUserTeam3Device(ctx context.Context, t testing.TB, app *sdk.Sidecar, sidecarId sidecar.Id) string {
 	t.Helper()
-	approvalId, err := app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{SidecarId: sidecarId, MemberId: ben.MemberId, IdentityPublicKey: identityPublicKey})
-	if err != nil {
-		t.Fatalf("a waiting device's request at Ben's phone: %v", err)
-	}
 	number := ""
-	userRecoveryWait(ctx, t, "a waiting device on Ben's phone", func() (bool, error) {
+	userRecoveryWait(ctx, t, "the waiting device "+sidecarId.String()+" on the member's phone", func() (bool, error) {
 		pending := app.GetApprovals().GetPending()
 		if pending == nil {
 			return false, nil
 		}
 		for index := range pending.Len() {
-			if item := pending.Get(index); item.ApprovalId != nil && item.ApprovalId.String() == approvalId.String() {
+			if item := pending.Get(index); item.Kind == sdk.SidecarApprovalKindAdmission && item.SidecarId != nil && item.SidecarId.String() == sidecarId.String() {
 				number = item.SafetyNumber
 			}
 		}
@@ -318,6 +320,14 @@ func userTeam3HoldsNothing(ctx context.Context, t testing.TB, world *World, obse
 // address beside the services'.
 func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 	qualification := qualifyUserTeam(t, "TEAM-3", 1, computeBudgetChildEnv)
+	// the child has the world, and the parent nothing to close
+	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
+		closing := newCaseClose(t, "TEAM-3", nil)
+		closing.settings.Privacy.NoCanaryReason = "nobody writes anything: no agent runs in the enclave"
+		closing.leaveOut("the case launches one enclave, whose cost ENC-1 reads", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case reads who signed the admission in the network's own log", sidecartest.CaseCheckRecord)
+		closing.leaveOut("Ben launches from his laptop's core, and ENC-1 reads the enclave's screens", sidecartest.CaseCheckScreen)
+	}
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
 		settings := DefaultWorldTeamSettings()
@@ -393,6 +403,30 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		if observer.State().SidecarRow(target.SidecarId).GetRevokedAt() == 0 {
 			t.Error("the enclave outlived its sponsor's membership")
 		}
+
+		closing := caseCloseRunning.Load()
+		const admitted = "enclave Ben's laptop admitted"
+		closing.Effects().Did(admitted, target.SidecarId.String())
+		closing.Effects().Read(admitted, func(context.Context) (enclaves []string, err error) {
+			state := observer.State()
+			for _, sidecarId := range state.SidecarIds() {
+				row := state.SidecarRow(sidecarId)
+				if _, ok := sidecar.ConfigRowEnclaveAdmission(row); ok && slices.ContainsFunc(row.GetAdmissionSigners(), func(signer []byte) bool { return slices.Equal(signer, laptopId.Bytes()) }) {
+					enclaves = append(enclaves, sidecarId.String())
+				}
+			}
+			return enclaves, nil
+		})
+		// the enclave enrolled by a key api made for it, which stands in the answer that made it and the request that spent it
+		capture := world.T3().Net().Capture()
+		if err := errors.Join(
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+			closing.expectRemovedAuthKeys(1, "the enclave's spent key, which Ben's launch made, went with his membership"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }

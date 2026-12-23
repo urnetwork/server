@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -481,6 +482,13 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 		}
 		app, closeApp := newUserWeb1DeviceApp(t, ctx, laptop.Sidecar())
 		defer closeApp()
+		// what the laptop itself raised, for the case's failure
+		var raised atomic.Int64
+		defer laptop.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+			if event.Kind == sidecar.SidecarEventCtAlarm {
+				raised.Add(1)
+			}
+		})()
 		alarms := make(chan *sdk.SidecarEvent, 16)
 		sub := app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
 			if event.Kind == string(sidecar.SidecarEventCtAlarm) {
@@ -547,7 +555,7 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 				t.Fatalf("Dana's app was alarmed by %s over %x, not by the certificate nobody ordered", event.CtAlarm, event.FirstEvidence)
 			}
 		case <-ctx.Done():
-			t.Fatalf("a certificate no device ordered alarmed nobody: %v", ctx.Err())
+			t.Fatalf("a certificate no device ordered alarmed nobody: %v; the laptop raised %d alarms and its watch holds %+v", ctx.Err(), raised.Load(), publisher.Component.CtWatchStatus())
 		}
 		// it stands until it expires, and is told once
 		for range 2 {

@@ -339,6 +339,7 @@ func openUserWeb3AppServer(ctx context.Context, t testing.TB, world *userWeb1Wor
 		t.Fatal(err)
 	}
 	self.repoId = repoId
+	world.closing.statements = append(world.closing.statements, "repo_create by phone")
 	userVariantResult(ctx, t, "write the blog's first page", func(callback sdk.SidecarResultCallback) {
 		app.GetEvs().Write(repoId, userWeb3Article, []byte("<!doctype html><title>Dana's blog</title>"), "", callback)
 	})
@@ -511,6 +512,9 @@ func (self *userWeb3AppServer) shows(ctx context.Context, t testing.TB, reader *
 			t.Fatalf("the blog went back from the newest article (%v)", err)
 		}
 	}
+	const view = "Dana's blog"
+	reader.world.closing.Screens().Showed(reader.name, view, string(article))
+	reader.world.closing.Screens().Says(reader.name, view, self.canary)
 }
 
 // The app's listener as net/http serves one: each Accept is the sdk's.

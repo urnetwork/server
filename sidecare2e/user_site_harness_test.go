@@ -15,10 +15,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -333,8 +335,9 @@ func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	closing.Plant(capture, "a meeting", userSite3Meeting)
 	capture.Forbid("the calendar's password", []byte(userCalendarPassword))
 	services.requireNoSecret(self.page.Shown()...)
+	// each bot has a repo of its own: the page's first, the one that goes on with its chat on the phone, and the page's second
 	self.finish(ctx, t, "repo_create(secret) by phone", "repo_create(secret) by phone", "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "repo_create(agents) by browser", "repo_create(agent) by browser",
-		"repo_create(agent) by phone", "sidecar_revoke by laptop")
+		"repo_create(agent) by phone", "repo_create(agent) by browser", "sidecar_revoke by laptop")
 }
 
 // The journey's end: each device was admitted once, and Sam's log holds what each signed after the vault's first.
@@ -625,6 +628,8 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	}
 	continued := self.phone.take(t, spec)
 	defer continued.Close()
+	told := &siteAgentEvents{}
+	defer continued.Subscribe(told.hear)()
 	self.phone.prompt(ctx, t, continued, userSite3Later)
 	// what the phone shows of the chat it went on with
 	if entries, err = readUserToolSession(ctx, self.phone.record.SessionReader(), self.vaultId, continued.Run().Id()); err != nil {
@@ -638,7 +643,7 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	self.closing.Screens().Says(userVariantPhone, "the chat", userSite3Settled)
 	calls := self.phone.model.Calls()
 	if len(calls) != 1 || calls[0].Err != nil {
-		t.Fatalf("the phone's model took %d calls", len(calls))
+		t.Fatalf("the phone's model took %d calls; what its bot told the app:\n%s", len(calls), told.report())
 	}
 	request, err := json.Marshal(calls[0].Request)
 	if err != nil {
@@ -652,6 +657,32 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	if writes := self.calendar.services.calendar.Writes(); len(writes) != 1 {
 		t.Errorf("going on with the chat wrote to the calendar again: %s", userTool3WritesNamed(writes))
 	}
+}
+
+// What an agent told its app, for the report of a chat that went wrong: every event but the pieces of an answer.
+type siteAgentEvents struct {
+	stateLock sync.Mutex
+	lines     []string
+}
+
+func (self *siteAgentEvents) hear(event *sidecar.HarnessEvent) {
+	if event.Type == sidecar.HarnessEventMessageUpdate {
+		return
+	}
+	told, err := event.Json()
+	line := fmt.Sprintf("  %.1200s", told)
+	if err != nil {
+		line = fmt.Sprintf("  %s that does not read: %v", event.Type, err)
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, line)
+}
+
+func (self *siteAgentEvents) report() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
 }
 
 // The page closes while the bot still answers. The bot's work ends with it, and the page opened again shows the chat as

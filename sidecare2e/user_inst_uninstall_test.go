@@ -289,10 +289,12 @@ func userOffChanges(before map[string]string, after map[string]string) []string 
 // What of <state> changes while the commands of an uninstall run.
 var (
 	// The daemon writes its log, its push versions and its bridge's posture for as long as it runs, and, as Dana's phone
-	// writes on in her vault, how far it has read each repo (§11.9's pins) and which it is subscribed to, which it ends
-	// as it stops.
+	// writes on in her vault, how far it has read each repo (§11.9's pins, and the reads beside them), which it is
+	// subscribed to, which it ends as it stops, and the map of a ref's names it is making, which it goes on with when it
+	// runs again (evs/epoch).
 	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
-		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|record/read)(/[0-9a-f-]+)?$|` +
+		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|evs/reads|record/read)(/[0-9a-f-]+)?$|` +
+		`^(gone|changed|new) net/[0-9a-f-]+/evs/epoch(/[0-9a-f-]+){0,2}(/(job|run|part(/[0-9]+)?))?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
 	// ur uninstall retires its records of the harnesses it left.
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)

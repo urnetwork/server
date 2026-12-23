@@ -176,7 +176,7 @@ func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored in
 		words, err := laptop.run(ctx, "storage", "status")
 		return strings.Contains(words, "the newest pending"), err
 	})
-	if words := moveFeatNative(ctx, t, laptop); !strings.Contains(words, "done: ") {
+	if words := moveFeatNativeWhole(ctx, t, laptop); !strings.Contains(words, "done: ") {
 		t.Fatalf("ur storage migrate ended with %q\n%s", words, laptop.recentLog())
 	}
 	laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
@@ -281,8 +281,9 @@ func TestE2eUserTier27Wizard(t *testing.T) {
 		}
 		refused := world.journey.clone(ctx, t, world.Laptop)
 		refused.commit(ctx, t, "more.txt", "more than the credits hold\n", "Add a file")
-		if printed, err := refused.try(ctx, "push", "origin", "HEAD:refs/heads/main"); err == nil {
-			t.Fatalf("an unfunded network's push went through: %s", printed)
+		// git names the quota that evs refused it for, so no other failure reads as this one
+		if printed, err := refused.try(ctx, "push", "origin", "HEAD:refs/heads/main"); err == nil || !strings.Contains(printed, "(QUOTA_") {
+			t.Fatalf("an unfunded network's push was not refused for its storage: %v, %s", err, printed)
 		}
 		world.endPlan(ctx, t)
 		world.moveHome(ctx, t, stored)

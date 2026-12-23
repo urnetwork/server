@@ -21,7 +21,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -396,6 +395,15 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 	// what the phone read is on its disk, and so is what was erased, without which it would list no mail
 	self.Handset.Stop(ctx, t)
 	self.Handset.Start(ctx, t)
+	reopened := self.Handset.Mail(ctx, t)
+	self.await(ctx, t, "the reopened phone's mail to have its configuration", func() error {
+		// only that: a list its holder's absence keeps from him fails below
+		_, err := reopened.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderAll, Limit: 1})
+		if errors.Is(err, sidecar.ErrMailUnbound) {
+			return err
+		}
+		return nil
+	})
 	self.awaitShown(ctx, t, self.Handset, "inbox", kept)
 	if got, err := self.open(ctx, t, self.Handset, userDay3NotePath); err != nil || got != self.note {
 		t.Fatalf("the phone, opened again, does not show the notebook it had opened: %v", err)
@@ -407,8 +415,9 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 
 	self.Receiver.Start(ctx, t)
 	self.standRecord(ctx, t, self.Receiver)
-	self.schedule.witness = self.standRecord(ctx, t, self.Handset).Reader()
 	self.awaitOpen(ctx, t, self.Receiver, userDay3QueuedPath, self.written)
+	// the reopened phone reaches its store again, as what it delivered shows
+	self.schedule.witness = self.standRecord(ctx, t, self.Handset).Reader()
 	message := self.receive(ctx, t, burner, "inbox", next)
 	self.awaitShown(ctx, t, self.Receiver, "inbox", next)
 	self.schedule.reviews[1].message = userDay3Read(t, message)
@@ -552,7 +561,7 @@ func TestE2eUserDay3(t *testing.T) {
 			clock: newCaseWorldClock(t, closing), cores: map[string]*sidecar.SidecarSettings{}}
 		settings := defaultBwHomeSettings(userVariantStore, userDay3KeptSite, userDay3BurnedSite, userDay3ThirdSite)
 		settings.LocalPart = "sam"
-		prover := bw9Sends(settings, &atomic.Bool{})
+		prover := bw9Sends(settings)
 		prover.ready.Store(true)
 		sends := settings.AdjustCore
 		settings.AdjustCore = func(name string, core *sidecar.SidecarSettings) {

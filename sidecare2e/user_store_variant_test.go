@@ -62,6 +62,9 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = withPhone, true
 		settings.Configure = append(settings.Configure, closing.join)
+		if onHosted {
+			settings.Configure = append(settings.Configure, userStoreSetUpInSeconds)
+		}
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()

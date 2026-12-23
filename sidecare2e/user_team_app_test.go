@@ -128,12 +128,15 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.phone.app, "Ben's phone": ben.phone.app}
 	requireUserDecSeats(ctx, t, admins, userDecSeatsAsBilled(true, userPay6IncludedSeats))
 	for device, app := range admins {
-		shown, err := app.Team().State()
-		if err != nil {
-			t.Fatalf("%s's Team screen: %v", device, err)
-		}
+		// the screen leaves out what the server alone says until it has read it again after each entry of the team's log
+		shown, seats := "", fmt.Sprintf(`"seats":{"paid":%d,"used":%d}`, userPay6IncludedSeats, userPay6IncludedSeats)
+		awaitUserDecTeam(ctx, t, app, device+"'s seats", func(*userDecTeam) bool {
+			var err error
+			shown, err = app.Team().State()
+			return err == nil && strings.Contains(shown, seats)
+		})
 		closing.Screens().Showed(device, "seats", shown)
-		closing.Screens().Says(device, "seats", fmt.Sprintf(`"seats":{"paid":%d,"used":%d}`, userPay6IncludedSeats, userPay6IncludedSeats))
+		closing.Screens().Says(device, "seats", seats)
 	}
 	billUserTeam1Seats(ctx, t, world, storeClock, team, userPay6IncludedSeats, userPay6MonthlyCents)
 
@@ -274,30 +277,17 @@ func userTeam1PhoneConfig(ctx context.Context, t testing.TB, person *userTeam1Ap
 	return config
 }
 
-// The invitation the app gives Ana to send, with her phone's half of the link, in the invitee's mail.
+// The link the app gives Ana to send, whose half after the # her phone made, in the invitee's mail.
 func inviteUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, team *WorldTeam, ana, invitee *userTeam1AppPerson,
 	role string, bridgeRole bridge.MemberRole, mail userTeam1Mail,
 ) {
 	t.Helper()
 	answer, err := ana.phone.app.Team().Invite(`{"email":"` + invitee.Email + `","role":"` + role + `"}`)
 	invited := userDecTeamAct(t, "the invitation of "+invitee.Name, answer, err)
-	if !invited.Ok || invited.Invite == "" {
+	if !invited.Ok || invited.Link == "" {
 		t.Fatalf("the app's invitation of %s answered code %q: %s", invitee.Name, invited.Code, invited.Message)
 	}
-	core := ana.phone.app.Core()
-	identity := core.Identity()
-	anchor, err := core.Anchor()
-	if err != nil {
-		t.Fatal(err)
-	}
-	fragment, err := sidecar.NewMemberInviteFragment(anchor.GenesisSha256, ana.config.Pin(), identity.SidecarId, identity.IdentityPublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	link, err := sidecar.FormatMemberInvite(invited.Invite, fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	link := invited.Link
 	invite, err := sidecar.ParseMemberInvite(link, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -97,7 +98,7 @@ type himp7Suite struct {
 
 // Runs body in a world whose repository holds count merged pull requests, each with one part and the test that fails
 // without it.
-func withHimp7Suite(t *testing.T, name string, count int, body func(context.Context, testing.TB, *himp7Suite, *caseClose)) {
+func withHimp7Suite(t *testing.T, name string, count int, body func(context.Context, testing.TB, *himp7Suite, *caseClose), options ...func(t testing.TB, world *tmplChecksWorld)) {
 	t.Helper()
 	closing := newCaseClose(t, "HIMP-7", nil)
 	closing.leaveOut("the seller is the test's own script, whose charges the case holds to the run's record, and the broker sees Dana's raise alone", sidecartest.CaseCheckMoney)
@@ -126,7 +127,7 @@ func withHimp7Suite(t *testing.T, name string, count int, body func(context.Cont
 		// and build1 reads its paths again after each
 		closing.currentCapture().HoldChunks()
 		body(ctx, t, self, closing)
-	})
+	}, options...)
 }
 
 // Keeps what the drafting model is sent, and has the drafts' arms scripted before its first answer.
@@ -360,7 +361,7 @@ func (self *himp7Suite) report(t testing.TB, program sidecar.Id, ref *sidecar.Pr
 
 // See TestE2eUserHimp7.
 func testHimp7(t *testing.T) {
-	defer watchTmplHeap(t, "")()
+	defer watchTmplHeap(t, "templateEval", "harnessAgent", "privacyMatcher", "CaseClose", "foldRun", "Folder")()
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
@@ -407,8 +408,10 @@ func testHimp7(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || !maps.Equal(world.files(ctx, t, himp7Repository), before) {
 			t.Fatal("the program pushed or changed the repository before Dana's tap")
 		}
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
+		t.Logf("486 runs of agents took %s", time.Duration(result.Millis)*time.Millisecond)
 		if result.Changes == nil || len(result.Reports) != 1 {
 			t.Fatalf("Monday came to %+v", result)
 		}
@@ -509,6 +512,11 @@ func testHimp7(t *testing.T) {
 		world.closes(ctx, t, 1+2+2*world.agents, slices.Concat(tmplApproved, asks, asks), map[string]string{"the source": tmplChecksCanary, "the repository": himp7Repository, "the rule": "before you finish",
 			"the idle draft": "read its whole output twice", "the helping draft": "its fixtures live in", "a task": himp7Part(7).title(), "the plan": "Smallest detectable effect"})
 		qualification.finish(t)
+	}, func(t testing.TB, world *tmplChecksWorld) {
+		// a busy host takes the 486 agents past the case's five minutes, which its close fails it for, and shows its other
+		// steps none the less. The agents wait on the vault, not for a processor, and each batch for its last agent, so an
+		// arm's 108 work in two batches
+		world.life, world.runWait, world.parallel = 18*time.Minute, 15*time.Minute, 54
 	})
 }
 
@@ -535,9 +543,14 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 				t.Fatalf("run %d measured %+v with %d drafts", run, view.Report.Preview, len(view.Drafts))
 			}
 		}
+		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
 		world.arms(t, himp7Written, count)
 		world.evalsMonday(ctx, t)
 		measured(2, 0, "too few tasks to tell")
+		// with drafts off a run measures the rule and proposes nothing
+		if pulls := world.pulls(t, himp7Repository, "ur/evals/"); len(pulls) != 0 || len(world.git.Pushes()) != pushes || !maps.Equal(world.files(ctx, t, himp7Repository), before) {
+			t.Errorf("a run without drafts left %+v and %d pushes", pulls, len(world.git.Pushes())-pushes)
+		}
 		qualification.checkpoint(t, world.World)
 
 		// on, for a rule she just edited, which is due again

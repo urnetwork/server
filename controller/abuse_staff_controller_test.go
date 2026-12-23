@@ -443,6 +443,37 @@ func TestAbuseStaffReviewLiftEndsTheAction(t *testing.T) {
 	})
 }
 
+// A person's mail halt ends as SMTP's own do where they name no end, and at the end they name.
+func TestAbuseStaffMailHaltEnds(t *testing.T) {
+	requireAbuseTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		newTestAbuseDeps(t)
+		_, _, caseId := newTestAbuseCase(t, ctx, false)
+		staff := &AbuseStaff{ReviewerId: server.NewId(), Roles: []AbuseStaffRole{AbuseStaffRoleReviewer}}
+		defer server.Testing_PushAbuseConfig("protected_names: {roots: [root.example], platform: [platform.example]}\n")()
+		halt := func(untilTimeMs int64) *model.AbuseAction {
+			t.Helper()
+			body, err := json.Marshal(map[string]any{"kind": "action", "case_id": caseId, "action_kind": "mail_halt", "target": "shop.root.example",
+				"until_time_ms": untilTimeMs, "reason": "phishing by mail confirmed"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := AbuseStaffAction(ctx, staff, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return model.GetAbuseAction(ctx, result.Result.(*AbuseStaffActionResult).Action.ActionId)
+		}
+		before := server.NowUtc()
+		requireAbuseHaltEnds(t, halt(0), before)
+		named := before.Add(6 * time.Hour).Truncate(time.Millisecond)
+		if action := halt(named.UnixMilli()); action.UntilTime == nil || !action.UntilTime.Equal(named) {
+			t.Fatalf("the halt until %s ends at %v", named, action.UntilTime)
+		}
+	})
+}
+
 // A granted appeal lifts each standing action of the case as wrong, by the second reviewer, and the case closes;
 // deciding it again lifts nothing more.
 func TestAbuseStaffDecideAppealGrantLiftsAsWrong(t *testing.T) {

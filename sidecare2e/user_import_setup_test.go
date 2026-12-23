@@ -10,7 +10,6 @@ package sidecare2e
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -186,23 +185,14 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		if saved, err := store.Read(ctx, room.at().EnclaveId); err != nil || saved.File == nil || saved.File.Egress != "auto" {
 			t.Errorf("the import's enclave is kept as %+v (%v)", saved, err)
 		}
-		type managedSettings struct {
-			Only        bool                         `json:"allowManagedHooksOnly"`
-			Attribution map[string]string            `json:"attribution"`
-			Hooks       map[string][]json.RawMessage `json:"hooks"`
-		}
-		managedOf := func(room *userImportRoom) *managedSettings {
-			t.Helper()
-			data, err := os.ReadFile(room.path("etc/claude-code/managed-settings.json"))
-			return decodeUserImport[managedSettings](t, "Claude Code's managed settings", string(data), err)
-		}
-		managed := managedOf(room)
+		managed := room.managedSettings(t)
 		if _, err := os.Stat(room.path("work/pack/hooks/hooks.json")); err != nil {
 			t.Errorf("the setup added no hook of its own: %v", err)
 		}
-		if !managed.Only || len(managed.Hooks) != 0 || !maps.Equal(managed.Attribution, map[string]string{"commit": "", "pr": ""}) {
-			t.Errorf("a hook nobody turned on is in the managed settings: %+v", managed)
+		if !managed.Only || !maps.Equal(managed.Attribution, map[string]string{"commit": "", "pr": ""}) {
+			t.Errorf("the managed settings hold %+v", managed)
 		}
+		room.requireHooks(t)
 		data, err := os.ReadFile(room.path("home/.claude.json"))
 		trusted := decodeUserImport[struct {
 			Projects map[string]struct {
@@ -225,9 +215,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		// a hook Dana turned on is the harness's, and changed after Get it stops the import's next turn
 		hooked := world.getMore(ctx, t, hook.Name, hook.Repo, "--harness", "claude", "--on", "hooks/hooks.json")
 		world.takeCards(t, userImportAction)
-		if managed := managedOf(hooked); !slices.Equal(slices.Collect(maps.Keys(managed.Hooks)), []string{"PreToolUse"}) {
-			t.Errorf("the hook Dana turned on is not in the managed settings: %+v", managed)
-		}
+		hooked.requireHooks(t, "PreToolUse")
 		hooked.requireAnswers(ctx, t)
 		settingsPath := hooked.path("etc/claude-code/managed-settings.json")
 		sealed, err := os.ReadFile(settingsPath)
@@ -263,8 +251,9 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		if ran := world.ran(t, stack.Name, "setup"); ran != 0 {
 			t.Errorf("the changed tree's setup ran %d times", ran)
 		}
-		if names := world.importNames(ctx, t); slices.Contains(names, "stack-link") {
-			t.Errorf("the failed Get is listed: %q", names)
+		// its approval was spent, so it has a page of its own that says where it failed, with nothing to talk to
+		if failed := world.installed(t, "stack-link"); failed.Phase != "failed" || failed.Live == nil || failed.Live.SetupStep != "source" || failed.Live.Talk {
+			t.Errorf("the failed Get's page reads %s: %+v", failed.Phase, failed.Live)
 		}
 		for _, made := range world.everyRoom() {
 			if made != room && made != hooked && made.room.state() != "deleted" {
@@ -298,9 +287,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 				t.Errorf("with its setup off the pack holds %s (%v)", added, err)
 			}
 		}
-		if managed := managedOf(off); !managed.Only || len(managed.Hooks) != 0 {
-			t.Errorf("with its setup off the managed settings hold %+v", managed)
-		}
+		off.requireHooks(t)
 
 		// on Codex the trust is the workspace's and the hook's own bytes', and changed it stops the next turn too
 		onCodex := world.getMore(ctx, t, "hook-codex", hook.Repo, "--harness", "codex", "--name", "hook-codex", "--on", "hooks/hooks.json")
@@ -347,7 +334,8 @@ func TestE2eUserImp5Wake(t *testing.T) {
 			}
 			target := room.at()
 			world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
-			if page := world.installed(t, pack.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Talk || len(page.Live.Actions) != 0 {
+			if page := world.installed(t, pack.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Talk ||
+				len(page.Live.Actions) != 1 || page.Live.Actions[0].Action != "wake" {
 				t.Errorf("the stopped import's page reads %s, %+v", page.Phase, page.Live)
 			}
 			if state := room.room.state(); state != "deleted" {
@@ -410,12 +398,13 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		if third != second && third.current() != nil {
 			t.Error("a harness started from another snapshot")
 		}
-		// the page and the terminal say why, with Retry, however often they are read
+		// the page and the terminal say why, with Retry and, as the snapshot is what failed, Set up again beside it (§43.9),
+		// however often they are read
 		const says = "The snapshot could not be verified."
 		for range 2 {
 			page := world.installed(t, pack.Name)
 			if page.Phase != "failed" || page.Live == nil || page.Live.SetupStep != "snapshot" || page.Live.Log != says || page.Live.Talk ||
-				len(page.Live.Actions) != 1 || page.Live.Actions[0].Action != "retry" {
+				len(page.Live.Actions) != 2 || page.Live.Actions[0].Action != "retry" || page.Live.Actions[1].Action != "setup" {
 				t.Fatalf("after a refused snapshot the import's page reads %s, %+v", page.Phase, page.Live)
 			}
 		}

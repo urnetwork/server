@@ -500,6 +500,10 @@ func (self *userWeb2Page) reads(ctx context.Context, t testing.TB, path, route, 
 // The person leaves: the last request was sent as such, and each side's end is read, so nothing is on the way.
 func (self *userWeb2Page) leaves(t testing.TB) {
 	t.Helper()
+	// from now on, however long ago the page was asked for
+	if err := self.conn.SetDeadline(time.Now().Add(self.visitor.world.settings.VisitTimeout)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := io.Copy(io.Discard, self.reader); err != nil {
 		t.Fatalf("%s did not end %s's page: %v", self.site.host, self.visitor.name, err)
 	}

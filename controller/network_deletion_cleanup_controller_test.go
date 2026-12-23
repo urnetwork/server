@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/task"
 )
 
@@ -138,5 +140,51 @@ func TestRefusedNetworkRemovalQueuesNoCleanup(t *testing.T) {
 			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name = $1`, functionName).Scan(&n))
 		})
 		connect.AssertEqual(t, n, 0)
+	})
+}
+
+// A deletion that commits has queued what takes the network's hosted store: one request for its repos and log, and one
+// for its device's group objects.
+func TestNetworkRemovalQueuesItsHostedStoresDelete(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		if !server.SidecarMg1Linked() {
+			t.Skip("a device's identity is MG1's")
+		}
+		ctx := t.Context()
+		fixture := model.Testing_CreateDeletedNetworkFixture(ctx, "synthetic-hosted-"+server.NewId().String()[24:])
+		sidecarId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+				VALUES ($1, $2, $3, 'ed25519', 'active', $4)
+			`, sidecarId, fixture.NetworkId, make([]byte, 32), server.NowUtc()))
+		})
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+		outcome := RemoveNetworkAndContacts(clientSession, fixture.NetworkId, &fixture.UserId, nil).Outcome
+		connect.AssertEqual(t, outcome, model.RemoveNetworkRemoved)
+		stages := map[string]int{}
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `SELECT args_json FROM pending_task WHERE function_name = $1`,
+				sidecarhost.NewTasks(nil).Target().TargetFunctionName())
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var argsJson string
+					server.Raise(result.Scan(&argsJson))
+					taskArgs := &sidecarhost.SidecarTaskArgs{}
+					server.Raise(json.Unmarshal([]byte(argsJson), taskArgs))
+					if taskArgs.Name != model.NetworkHostedDeleteJobName {
+						continue
+					}
+					args, err := model.ParseNetworkHostedDeleteArgs(taskArgs.Args)
+					server.Raise(err)
+					connect.AssertEqual(t, args.NetworkId, fixture.NetworkId)
+					stages[args.Stage] += 1
+				}
+			})
+		})
+		connect.AssertEqual(t, stages, map[string]int{model.NetworkHostedDeleteStageStore: 1, model.NetworkHostedDeleteStageSidecars: 1})
 	})
 }

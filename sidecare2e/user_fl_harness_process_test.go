@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -365,15 +367,26 @@ func (self *userFlHarness) readInstall() ([]string, error) {
 		hooksPath = filepath.Join(self.home, ".codex", "hooks.json")
 	}
 	self.hooks = map[string][]string{}
-	if err := self.readHooks(hooksPath); err != nil && !(self.bare && errors.Is(err, os.ErrNotExist)) {
-		return nil, fmt.Errorf("the installed hooks: %w", err)
-	}
-	// A vendor's binary runs the managed hooks alone where they say so, ur's own
-	// in the person's settings left out. No installer puts ur's hooks there yet,
-	// so this one runs both and is no evidence for that switch.
-	if managed := os.Getenv(userFlManagedSettingsEnv); managed != "" && self.binary == userFlClaude {
-		if err := self.readHooks(managed); err != nil && !errors.Is(err, os.ErrNotExist) {
+	var trusts func(event string, group, index int, matcher *string, hook *userFlHook) bool
+	managed, managedOnly := os.Getenv(userFlManagedSettingsEnv), false
+	switch {
+	case managed != "" && self.binary == userFlClaude:
+		// an import's Claude Code runs the managed hooks, and no other where they say so, as the vendor's does
+		var err error
+		if managedOnly, err = self.readHooks(managed, nil); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("the managed hooks: %w", err)
+		}
+	case managed != "":
+		// nobody is there to trust an import's hooks, so its Codex runs those the config trusts alone, as the vendor's
+		// does. On a person's own machine this one stands for a person who trusted them.
+		var err error
+		if trusts, err = userFlCodexTrust(filepath.Join(self.home, ".codex", "config.toml")); err != nil {
+			return nil, fmt.Errorf("the trusted hooks: %w", err)
+		}
+	}
+	if !managedOnly {
+		if _, err := self.readHooks(hooksPath, trusts); err != nil && !(self.bare && errors.Is(err, os.ErrNotExist)) {
+			return nil, fmt.Errorf("the installed hooks: %w", err)
 		}
 	}
 	if self.binary == userFlCodex {
@@ -406,16 +419,111 @@ func (self *userFlHarness) readInstall() ([]string, error) {
 	}
 	delete(config.McpServers, "ur")
 	self.servers = config.McpServers
-	return append([]string{server.Command}, server.Args...), nil
+	return append([]string{server.Command}, server.Args...), self.readPluginServers()
 }
 
-// Adds the hook commands of one settings file.
-func (self *userFlHarness) readHooks(path string) error {
+// The folders of the plugins that `claude plugin install` enabled, where this
+// stand-in's put them (user_import_product_world_test.go).
+func (self *userFlHarness) plugins() ([]string, error) {
 	var settings struct {
+		Enabled map[string]bool `json:"enabledPlugins"`
+	}
+	data, err := os.ReadFile(filepath.Join(self.home, ".claude", "settings.json"))
+	if self.binary != userFlClaude || errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &settings)
+	}
+	folders := []string{}
+	for _, plugin := range slices.Sorted(maps.Keys(settings.Enabled)) {
+		if name, _, _ := strings.Cut(plugin, "@"); settings.Enabled[plugin] {
+			folders = append(folders, filepath.Join(self.home, ".claude", "plugins", name))
+		}
+	}
+	return folders, err
+}
+
+// Adds the servers the enabled plugins bring, which the vendor starts from the
+// plugin's own file beside those of the person's list.
+func (self *userFlHarness) readPluginServers() error {
+	folders, err := self.plugins()
+	if err != nil {
+		return err
+	}
+	for _, folder := range folders {
+		data, err := os.ReadFile(filepath.Join(folder, ".mcp.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		var listed struct {
+			McpServers map[string]userFlServer `json:"mcpServers"`
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(strings.ReplaceAll(string(data), "${CLAUDE_PLUGIN_ROOT}", folder)), &listed)
+		}
+		if err != nil {
+			return fmt.Errorf("the servers of the plugin in %s: %w", folder, err)
+		}
+		for name, server := range listed.McpServers {
+			self.servers["plugin:"+filepath.Base(folder)+":"+name] = server
+		}
+	}
+	return nil
+}
+
+type userFlHook struct {
+	Command string `json:"command"`
+	Timeout int    `json:"timeout"`
+}
+
+// Whether Codex's config at path trusts a hook of the user's hooks.json, by the
+// hook's place and hash, as Codex 0.179.0 reads them.
+func userFlCodexTrust(path string) (func(event string, group, index int, matcher *string, hook *userFlHook) bool, error) {
+	tables, err := readUserFlToml(path)
+	if err != nil {
+		return nil, err
+	}
+	return func(event string, group, index int, matcher *string, hook *userFlHook) bool {
+		label := strings.ToLower(regexp.MustCompile(`(.)([A-Z])`).ReplaceAllString(event, "${1}_${2}"))
+		timeout := hook.Timeout
+		switch {
+		case timeout != 0:
+		case event == "SessionEnd":
+			timeout = 1
+		default:
+			timeout = 600
+		}
+		identity := map[string]any{"event_name": label, "hooks": []any{map[string]any{
+			"type": "command", "command": hook.Command, "timeout": timeout, "async": false}}}
+		if matcher != nil {
+			identity["matcher"] = *matcher
+		}
+		var text bytes.Buffer
+		encoder := json.NewEncoder(&text)
+		encoder.SetEscapeHTML(false)
+		if encoder.Encode(identity) != nil {
+			return false
+		}
+		hash := fmt.Sprintf("sha256:%x", sha256.Sum256(bytes.TrimSpace(text.Bytes())))
+		place := fmt.Sprintf(`/.codex/hooks.json:%s:%d:%d"`, label, group, index)
+		for table, values := range tables {
+			if strings.HasPrefix(table, `hooks.state."/`) && strings.HasSuffix(table, place) && userFlTomlText(values["trusted_hash"]) == hash {
+				return true
+			}
+		}
+		return false
+	}, nil
+}
+
+// Adds the hook commands of one settings file that trusts, where it is set,
+// says yes to. Answers whether the file allows managed hooks only.
+func (self *userFlHarness) readHooks(path string, trusts func(event string, group, index int, matcher *string, hook *userFlHook) bool) (bool, error) {
+	var settings struct {
+		Only  bool `json:"allowManagedHooksOnly"`
 		Hooks map[string][]struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
+			Matcher *string       `json:"matcher"`
+			Hooks   []*userFlHook `json:"hooks"`
 		} `json:"hooks"`
 	}
 	data, err := os.ReadFile(path)
@@ -423,16 +531,18 @@ func (self *userFlHarness) readHooks(path string) error {
 		err = json.Unmarshal(data, &settings)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	for event, groups := range settings.Hooks {
-		for _, group := range groups {
-			for _, hook := range group.Hooks {
-				self.hooks[event] = append(self.hooks[event], hook.Command)
+		for at, group := range groups {
+			for index, hook := range group.Hooks {
+				if trusts == nil || trusts(event, at, index, group.Matcher, hook) {
+					self.hooks[event] = append(self.hooks[event], hook.Command)
+				}
 			}
 		}
 	}
-	return nil
+	return settings.Only, nil
 }
 
 // The flat tables `ur install` writes: a key, " = " and a value whose strings
@@ -488,7 +598,12 @@ func (self *userFlHarness) hook(ctx context.Context, event string, fields map[st
 		return "", err
 	}
 	output := []byte{}
+	root, contained := strings.CutSuffix(os.Getenv(userFlManagedSettingsEnv), "/etc/claude-code/managed-settings.json")
 	for _, command := range commands {
+		if contained {
+			// a pack's hook on Codex names its folder in the container, which the runner has under the container's root
+			command = strings.ReplaceAll(command, "ROOT='/work/", "ROOT='"+root+"/work/")
+		}
 		hook := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		hook.Dir, hook.Stdin = self.project, bytes.NewReader(data)
 		if self.binary == userFlClaude {

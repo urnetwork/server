@@ -118,18 +118,39 @@ func (self *userFlHarness) skills() string {
 	return filepath.Join(self.home, ".claude", "skills")
 }
 
+// The files of the skills of that name, or of all for "*", in the harness's own folder and in each plugin that is on.
+func (self *userFlHarness) skillFiles(name string) ([]string, error) {
+	folders, err := self.plugins()
+	if err != nil {
+		return nil, err
+	}
+	found, err := filepath.Glob(filepath.Join(self.skills(), name, "SKILL.md"))
+	for _, folder := range folders {
+		files, globErr := filepath.Glob(filepath.Join(folder, "skills", name, "SKILL.md"))
+		found, err = append(found, files...), errors.Join(err, globErr)
+	}
+	return found, err
+}
+
 // The recorded harness's calls about its skills: "skills" lists them, and "skill" types the one Text names.
 func (self *userFlHarness) serveSkills(ctx context.Context, call *userFlHarnessCall, reply *userFlHarnessReply) error {
 	switch call.Op {
 	case "skills":
-		files, err := filepath.Glob(filepath.Join(self.skills(), "*", "SKILL.md"))
+		files, err := self.skillFiles("*")
 		for _, file := range files {
 			reply.Skills = append(reply.Skills, filepath.Base(filepath.Dir(file)))
 		}
 		return err
 	case "skill":
 		// the harness puts the skill's text in the turn, as a person's /<name> does
-		text, err := os.ReadFile(filepath.Join(self.skills(), call.Text, "SKILL.md"))
+		files, err := self.skillFiles(call.Text)
+		if err != nil {
+			return err
+		}
+		if len(files) != 1 {
+			return fmt.Errorf("the harness has the skill %s in %v", call.Text, files)
+		}
+		text, err := os.ReadFile(files[0])
 		if err != nil {
 			return err
 		}
