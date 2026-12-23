@@ -52660,7 +52660,7 @@ The metrics:
 - `urnetwork_compute_cache_day_page{model}` is 1 for a model whose closed UTC day triggered a fleet cache alarm, otherwise 0.
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
   `compute_chain_stopped`, `compute_chain_watch_unreadable`, `compute_chain_stop_delivery`,
-  `gamma_unknown_spend`, `compute_provider_uncredited`, `search_payer_transfer`, `search_nonce_unknown`,
+  `gamma_unknown_spend`, `compute_provider_uncredited`, `direct_settle_unread`, `search_payer_transfer`, `search_nonce_unknown`,
   `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
 
 The broker's own route metrics (`urnetwork_compute_requests_total`,
@@ -52708,6 +52708,14 @@ Classes:
   compute payout record <env> <provider> --method=gamma --ref=<spend>
   --credited`, at `--credited-usd=0` where it is written off, then resume the
   provider with `sidecarctl compute provider resume`.
+- `compute-direct-settle-unread` **PAGE** in each minute that
+  `compute_direct_settle` cannot ask a direct provider about its calls
+  (DESIGN-COMPUTE §14.5, §6.6): `compute_gamma.yml` gives it no
+  `api_key_hotkey`, the compute policy pins no direct line for it, its
+  `compute_provider` row has no gate, or taskworker was given no signer for its
+  K_P. The job's log names the provider and which. Nobody is charged meanwhile.
+  A call whose receipt is lost keeps its hold until its day ends, then gets it
+  back. Give what is missing, or take the provider out of the policy.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.
