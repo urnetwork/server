@@ -21,7 +21,6 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -348,20 +347,7 @@ func (self *scope10Desk) edit(ctx context.Context, t testing.TB, id sidecar.Id) 
 // Dana exports the program from her terminal and takes its history along: the file holds what her agents said.
 func (self *scope10Desk) export(ctx context.Context, t testing.TB, id sidecar.Id, path string) {
 	t.Helper()
-	// Her receipt is in her vault before the file is whole, and evs may answer that write 429 past its write budget with
-	// nothing refused. ur then says so, and she asks again.
-	var refused error
-	cli := self.terminal.terminal
-	if err := s5Wait(ctx, func() error {
-		_, refused = answerUserCliPrompt(t, cli.command(ctx, cli.executable, "program", "export", id.String(), "-o", path, "--history"),
-			"History: included", "[y/N] ", "y", nil)
-		if refused != nil && strings.Contains(refused.Error(), protocol.EvsRefusalCode_EVS_REFUSAL_RESOURCE_EXHAUSTED.String()) {
-			return refused
-		}
-		return nil
-	}); err != nil || refused != nil {
-		t.Fatalf("ur program export: %v, %v", refused, err)
-	}
+	self.terminal.confirm(t, ctx, "History: included", "y", "program", "export", id.String(), "-o", path, "--history")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
