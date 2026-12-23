@@ -472,9 +472,12 @@ func (self *userFind3Journey) stopAtLimit(ctx context.Context, t testing.TB) {
 	if stopped == nil || stopped[1] == "0" || !strings.HasPrefix(whole, strings.TrimSuffix(text, userFindNoMatch)) || text == whole {
 		t.Fatalf("the phone's search of everything said %q after %d bytes of the %d", notices[0], len(text), len(whole))
 	}
-	// the laptop's limit is four times as large
+	// The laptop's limit is four times as large. The records alone are past the phone's, and few enough files that the
+	// call ends within its time.
+	args = append(args, "-g", "records/**")
+	whole = self.ripgrep(ctx, t, args...)
 	if text, notices := userFindRgText(self.desk.ask(ctx, t, userFindRg(append(args, self.core.url)...))[0]); text != whole || len(notices) != 0 {
-		t.Fatalf("the laptop's search of everything printed %d bytes of %d and said %q", len(text), len(whole), notices)
+		t.Fatalf("the laptop's search of the records printed %d bytes of %d and said %q: %.200s", len(text), len(whole), notices, text)
 	}
 }
 
@@ -519,9 +522,16 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 		{"-rn", "-i", "parse_loud"}, {"-rl", "parse_"}, {"-rc", "--include=*.md", "parse_"}, {"-rn", "--include=*.go", "parse_"},
 		{"-rn", `fn \+parse_q`}, {"-rn", "no such word anywhere"},
 	}
-	self.compare(ctx, t, self.desk, "grep", searches, want)
+	// the first searches of a device read every directory's listing, which ten at once over a busy machine would not end
+	// within the time a tool call may take
+	compare := func(agent *userFindAgent) {
+		for searches := range slices.Chunk(searches, 5) {
+			self.compare(ctx, t, agent, "grep", searches, want)
+		}
+	}
+	compare(self.desk)
 	mark := self.opened.mark()
-	self.compare(ctx, t, self.phone, "grep", searches, want)
+	compare(self.phone)
 	self.checkUnread(t, mark)
 }
 
