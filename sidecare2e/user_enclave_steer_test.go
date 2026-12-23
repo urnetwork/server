@@ -155,9 +155,11 @@ func TestE2eUserEnc2(t *testing.T) {
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
 		link := world.reach(ctx, t, room, desk.core)
+		// the suite ends once this file is there, wherever the agent's commands start
+		release := room.path("release-suite")
 		for file, text := range map[string]string{
 			// a suite that outlives the limit a command has by default, by the test's own clock
-			"suite":      "#!/bin/sh\necho \"as $(id -u)\"\nwhile [ ! -e release ]; do sleep 0.2; done\necho '" + userEncSuiteReport + "'\nexit 1\n",
+			"suite":      "#!/bin/sh\necho \"as $(id -u)\"\nwhile [ ! -e '" + release + "' ]; do sleep 0.2; done\necho '" + userEncSuiteReport + "'\nexit 1\n",
 			"hang":       "#!/bin/sh\necho 'one case started'\nexec tail -f /dev/null\n",
 			"parsecheck": "#!/bin/sh\necho 'parsecheck holds'\n",
 		} {
@@ -183,7 +185,8 @@ func TestE2eUserEnc2(t *testing.T) {
 		ran := func(command string) int {
 			count := 0
 			for _, run := range room.system.started() {
-				if strings.Contains(run.command, command) {
+				// the shell reads a command for faults (-n) before it runs one
+				if strings.Contains(run.command, command) && !strings.HasPrefix(run.command, "/bin/bash -n ") {
 					count += 1
 				}
 			}
@@ -287,7 +290,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "report"}, "Reported."),
 		)
 		botCalls := len(desk.model.Calls())
-		if err := os.WriteFile(room.path("work/release"), nil, 0o644); err != nil {
+		if err := os.WriteFile(release, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		done := phone.awaitTurn(ctx, t, builder)
