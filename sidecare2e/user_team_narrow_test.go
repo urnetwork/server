@@ -237,7 +237,8 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	installUserTeam4SocketKey(ctx, t, team, self.ana)
 	self.openHost(ctx, t)
 	self.openRepos(ctx, t)
-	if err := self.world.VerifyNetwork(ctx, team.WorldNetwork, true, nil); err != nil {
+	// the team is on the Team plan, so the data it bought verifies it and changes no plan
+	if err := self.world.VerifyNetwork(ctx, team.WorldNetwork, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	self.marker = self.ana.Follower().Client().Pin().GetVersion()
