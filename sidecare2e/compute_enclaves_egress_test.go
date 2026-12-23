@@ -11,6 +11,7 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -136,12 +137,18 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the shipped source offers no egress choices: %v", err)
 		}
-		change := func(choice sidecar.EnclaveEgressMode, warned string) {
+		// the desk's own read may answer from evs's cache, which its last change has not reached yet
+		change := func(from sidecar.EnclaveEgressMode, choice sidecar.EnclaveEgressMode, warned string) {
 			t.Helper()
-			review, err := choices.Plan(ctx, target.EnclaveId, string(choice))
-			if err != nil {
-				t.Fatalf("review %s: %v", choice, err)
-			}
+			var review *sidecar.EnclaveEgressReview
+			awaitPassiveVaultT3(t, ctx, fmt.Sprintf("the desk to read %s before %s", from, choice), func(step context.Context) (bool, error) {
+				planned, err := choices.Plan(step, target.EnclaveId, string(choice))
+				if err != nil {
+					return false, err
+				}
+				review = planned
+				return review.Current == from, step.Err()
+			})
 			if (warned == "") != (review.Warning == "") || !strings.Contains(review.Warning, warned) {
 				t.Errorf("the review of %s warns %q, want %q", choice, review.Warning, warned)
 			}
@@ -155,12 +162,12 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 			t.Errorf("an exit no device of the network is: %v", err)
 		}
 
-		change(sidecar.EnclaveEgressNone, "")
+		change(sidecar.EnclaveEgressAuto, sidecar.EnclaveEgressNone, "")
 		applied(sidecar.EnclaveEgressNone, false, false)
 		// nothing ran there meanwhile, and the room says so
-		change(sidecar.EnclaveEgressDirect, "Direct uses the provider's address")
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct uses the provider's address")
 		applied(sidecar.EnclaveEgressDirect, false, true)
-		change(sidecar.EnclaveEgressNone, "")
+		change(sidecar.EnclaveEgressDirect, sidecar.EnclaveEgressNone, "")
 		applied(sidecar.EnclaveEgressNone, false, false)
 
 		// a command begins in the room, as its container and its SSH server tell its daemon
@@ -169,7 +176,7 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 			!strings.Contains(err.Error(), "took untrusted input while offline") {
 			t.Errorf("the provider's network after an input taken offline: %v", err)
 		}
-		change(sidecar.EnclaveEgressAuto, "untrusted input while internet access was off")
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressAuto, "untrusted input while internet access was off")
 		applied(sidecar.EnclaveEgressAuto, true, false)
 		person.require(t, sidecar.SidecarActionEnclaveCreate, sidecar.SidecarActionEgressChange, sidecar.SidecarActionEnclaveEgressDirect,
 			sidecar.SidecarActionEgressChange, sidecar.SidecarActionEgressChange)
