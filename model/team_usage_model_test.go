@@ -223,7 +223,7 @@ func TestTeamTransferOverageCountsEachLineByteOnce(t *testing.T) {
 		_, found = testingUsageQuantity(ctx, networkId, day1, TeamMeterStorageOverage)
 		connect.AssertEqual(t, found, false)
 		connect.AssertEqual(t, testingMeterValues(ctx, networkId, day1), map[string][]int64{
-			TeamMeterSeats:           {0},
+			// seats are bought, so no meter bills them (owner decision 929)
 			TeamMeterTransferOverage: {2},
 		})
 
@@ -235,7 +235,7 @@ func TestTeamTransferOverageCountsEachLineByteOnce(t *testing.T) {
 		connect.AssertEqual(t, result.LookedCount, 1)
 		connect.AssertEqual(t, result.WrittenCount, 0)
 		connect.AssertEqual(t, quantity(day1, TeamMeterTransferOverage), 3*gib/2)
-		connect.AssertEqual(t, len(GetStripeMeterReports(ctx, networkId, day1)), 2)
+		connect.AssertEqual(t, len(GetStripeMeterReports(ctx, networkId, day1)), 1)
 
 		result, err = RollupTeamServiceUsage(ctx, day2, nil, 10, pass(day2))
 		connect.AssertEqual(t, err, nil)
