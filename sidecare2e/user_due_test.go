@@ -2909,11 +2909,11 @@ func TestE2eUserDue17(t *testing.T) {
 				t.Errorf("the %s was not read again after its first status", host.name)
 			}
 		}
-		// Go to the last of the next writes and no further. A write has one
-		// sample interval, which a jump past it would take away.
-		nextWrite := slices.MaxFunc(slices.Collect(maps.Values(kept)), time.Time.Compare).Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval)
-		world.clock.AdvanceTo(nextWrite)
-		for _, host := range all {
+		// Go to each host's next write and no further, the earliest first. A
+		// write has one sample interval, which a jump past it would take away.
+		byWrite := slices.SortedFunc(slices.Values(all), func(a, b *dueHostDevice) int { return kept[a].Compare(kept[b]) })
+		for _, host := range byWrite {
+			world.clock.AdvanceTo(kept[host].Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval))
 			status := world.awaitHostStatus(ctx, t, laptop, host, kept[host].Add(time.Nanosecond))
 			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval || status.Load != loads[host] {
 				t.Errorf("the %s's status followed after %s at load %v", host.name, since, status.Load)

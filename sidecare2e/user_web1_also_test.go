@@ -453,15 +453,16 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 		if err := publishUserPay6Host(ctx, t, network, grants, userWeb1AppHost, time.Hour); err != nil {
 			t.Fatal(err)
 		}
+		log := newUserWeb1CtLog(t)
+		log.setDown(true)
+		// a name on the web is served by a device that holds its certificate (§13.9)
+		publisher := certifyUserWeb1Watcher(ctx, t, stack, network, laptop, log)
 		listener, err := world.Listen(ctx, laptop, "tls/443/"+userWeb1AppHost, &sidecar.SocketListenSettings{AppMode: "raw"}, certs.Tls)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer listener.Close()
 
-		log := newUserWeb1CtLog(t)
-		log.setDown(true)
-		publisher := certifyUserWeb1Watcher(ctx, t, stack, network, laptop, log)
 		if run.Chaos {
 			run.AddFaults(1)
 		}

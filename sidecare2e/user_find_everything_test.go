@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,8 +31,8 @@ const (
 	// How long a claim filed on one device may take to be found on another: the record's push and the index's round,
 	// which a hint starts within Search.HintCoalesce, a minute.
 	userFindIndexBound = 90 * time.Second
-	// longer than the pause between two calls of one round of an app's
-	userFindStill = 2 * time.Second
+	// How long Dana's first files and message may take to be found on her phone, their pushes and mail included.
+	userFindFirstTimeout = 3 * time.Minute
 )
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
@@ -82,6 +81,8 @@ type userFind1Journey struct {
 	code *userFindRepo
 	// Dana's message to herself, its text by its subject
 	mail map[string]string
+	// searches of the phone's that ended because what they searched changed
+	expiredCount int
 }
 
 // A hit of the phone's search box, by what Dana reads there: a file's path, or a message's subject.
@@ -90,14 +91,28 @@ type userFindShown struct {
 	hit  *sdk.SidecarSearchHit
 }
 
+// One search on the phone, whole. An app ends a search whose repos moved under it with "what was searched changed: search
+// again", as a push of the laptop's own session does every so often, and Dana searches again.
+func (self *userFind1Journey) search(ctx context.Context, t testing.TB, query *sdk.SidecarSearchQuery) []*sdk.SidecarSearchHit {
+	t.Helper()
+	for {
+		hits, ended := listUserFindResults(ctx, t, self.phone.app.GetSearch(), query)
+		if ended == nil {
+			return hits
+		}
+		if ended.Code != sdk.SidecarSearchCodeExpired {
+			t.Fatalf("search did not complete: %+v", ended)
+		}
+		self.expiredCount += 1
+	}
+}
+
 // The files and messages the phone's search shows for query, pages of pageSize at a time. An agent's own record of its
 // work is left to findAgents.
 func (self *userFind1Journey) shown(ctx context.Context, t testing.TB, query string, pageSize int32) []*userFindShown {
 	t.Helper()
 	shown := []*userFindShown{}
-	for _, hit := range readUserFindResults(ctx, t, self.phone.app.GetSearch(), &sdk.SidecarSearchQuery{
-		Text: query, PageSize: pageSize, Remote: sdk.SidecarSearchRemoteOff,
-	}) {
+	for _, hit := range self.search(ctx, t, &sdk.SidecarSearchQuery{Text: query, PageSize: pageSize, Remote: sdk.SidecarSearchRemoteOff}) {
 		switch {
 		case hit.RepoId == nil:
 			t.Fatalf("a hit for %q names no repo", query)
@@ -151,7 +166,10 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 		slices.Sort(listed)
 		return listed
 	}
-	if err := s5Wait(ctx, func() error {
+	// shorter than the case, so that the last answer shows
+	first, cancel := context.WithTimeout(ctx, userFindFirstTimeout)
+	defer cancel()
+	if err := s5Wait(first, func() error {
 		if listed, want := names(self.shown(ctx, t, "harbo", 50)), self.scan("harbo"); !slices.Equal(listed, want) {
 			return fmt.Errorf("it shows %q, wanted %q", listed, want)
 		}
@@ -232,35 +250,20 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 		}
 		return requests
 	}
+	count := func() int { return len(calls()) }
 	for {
-		self.awaitStill(ctx, t, calls)
+		awaitUserFindStill(ctx, t, count)
+		expired := self.expiredCount
 		first, second := trace("harbor master"), trace("tide")
-		asked := len(calls())
-		if self.awaitStill(ctx, t, calls); len(calls()) != asked {
-			// work that went on past the pair ran beside it
+		asked := count()
+		if awaitUserFindStill(ctx, t, count); count() != asked || self.expiredCount != expired {
+			// work that went on past the pair ran beside it, or moved what it searched
 			continue
 		}
 		if !slices.Equal(first, second) {
 			t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
 		}
 		return
-	}
-}
-
-// Waits until the apps have asked the store nothing for userFindStill.
-func (self *userFind1Journey) awaitStill(ctx context.Context, t testing.TB, calls func() []userVariantCall) {
-	t.Helper()
-	count, since := -1, time.Now()
-	if err := s5Wait(ctx, func() error {
-		if now := len(calls()); now != count {
-			count, since = now, time.Now()
-		}
-		if time.Since(since) < userFindStill {
-			return errors.New("the apps still ask for something")
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("wait for the apps to rest: %v", err)
 	}
 }
 
@@ -383,7 +386,7 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 	search := self.phone.app.GetSearch()
 	titles := func() []string {
 		listed := []string{}
-		for _, hit := range readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: userFindTask, Remote: sdk.SidecarSearchRemoteOff}) {
+		for _, hit := range self.search(ctx, t, &sdk.SidecarSearchQuery{Text: userFindTask, Remote: sdk.SidecarSearchRemoteOff}) {
 			listed = append(listed, hit.Title)
 		}
 		slices.Sort(listed)

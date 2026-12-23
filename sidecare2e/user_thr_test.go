@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -1134,7 +1135,7 @@ func thr5Close(ctx context.Context, t testing.TB, desk *due6Desk, runIds []sidec
 	})
 }
 
-// Drop of a parked push is its withdrawal: a yes that comes later runs nothing.
+// Drop of a parked push is its withdrawal: it cancels the push's request, and a yes that comes later runs nothing.
 func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	t.Helper()
 	phone := desk.phone.reviewer()
@@ -1159,15 +1160,36 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 			t.Log(thr5Requests(desk, parked.ApprovalId))
 		}
 	}()
-	// the request's own card is on her phone beside its thread, and stands there through the drop
-	desk.phone.approval(ctx, t, parked.ApprovalId)
+	// the request's own card is on her phone beside its thread
+	card := desk.phone.approval(ctx, t, parked.ApprovalId)
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: row.Id}
 	phone.confirm(t, choice, phone.preview(t, choice))
 	gone := run.await(ctx, t, sidecar.HarnessEventCallResumed, 1)[0].ParkedCall()
 	if gone == nil || gone.Id != parked.Id || gone.Outcome != sidecar.HarnessParkedWithdrawn {
 		t.Fatalf("the dropped push came to %+v", gone)
 	}
-	desk.phone.approve(ctx, t, parked.ApprovalId)
+	// the drop cancels the request itself, so a yes on the card she still has open is refused
+	if err := desk.phone.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the phone's drop: %v", err)
+	}
+	if err := desk.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatalf("read the phone's drop on the laptop: %v", err)
+	}
+	if _, err := desk.record.Approvals().Decision(ctx, parked.ApprovalId); !errors.Is(err, sidecar.ErrRecordApprovalCancelled) {
+		t.Errorf("the dropped push's request still stands on the laptop: %v", err)
+	}
+	refused := make(chan bool, 1)
+	desk.phone.phone.app.GetApprovals().Decide(card.ApprovalId, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		refused <- err != nil || result == nil || !result.Ok
+	}))
+	select {
+	case refusal := <-refused:
+		if !refusal {
+			t.Error("the phone took a yes to the request that the drop cancelled")
+		}
+	case <-ctx.Done():
+		t.Fatalf("the late yes got no answer: %v", ctx.Err())
+	}
 	if err := run.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}

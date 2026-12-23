@@ -67,7 +67,7 @@ func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld
 		t.Fatal(err)
 	}
 	self.clone.commit(ctx, t, "session.txt", base64.StdEncoding.EncodeToString(content), "Keep the session")
-	self.write(ctx, t, privacy.Capture.CanaryText("the archive's notes"))
+	self.write(ctx, t, privacy.Canary("the archive's notes"))
 	return self
 }
 
