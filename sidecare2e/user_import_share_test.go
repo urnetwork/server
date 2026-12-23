@@ -8,7 +8,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +21,9 @@ import (
 
 // The commit the fixture pack's link resolves to.
 const userImportShareCommit = "1f0c5a7be2d94c8836a1f0c5a7be2d94c8836a1f"
+
+// A synthetic credential of GitHub's shape, joined here so that no scanner takes this file for a leak.
+var userImportShareToken = "ghp_" + strings.Join([]string{"Vr5Kc8Wn2Jt6", "Bq9Xd3Lf7Zs1", "Hy4Ma0Pe8Gu5"}, "")
 
 // What a review of one pack reads: the forge's archive of it, and a member's policy that allows it.
 type userImportShareReader struct {
@@ -63,10 +68,10 @@ func (self *userImportShareHost) EnclaveOffer(ctx context.Context, size string) 
 	return nil, sidecar.ErrEnclaveNoProvider
 }
 
-// Dana shares her import of a link, kind 28, from her desktop's app. Its page says the import's name to anyone with the
-// link, and no more; the file is a signed-in receiver's, holds the reference alone, and reviews to the values Dana chose.
-// The import is stored by the owner's own writer, since no desktop can Get one yet. A link import has no summary for the
-// page to say, and a featured one is never shared (QD-2209).
+// Dana shares her import of a link, kind 28, from her desktop's app, with a line of her own on it. Its page says the
+// import's name and that line to anyone with the link, and no more, a credential she typed there gone from it; the file is
+// a signed-in receiver's, holds the reference alone, without her line, and reviews to the values Dana chose. The import is
+// stored by the owner's own writer, since no desktop can Get one yet. A featured one is never shared (QD-2209).
 func TestE2eUserImp3Share(t *testing.T) {
 	pack, err := computetest.NewFakePack(computetest.FakePackDocs, &computetest.FakePackArgs{Markers: t.TempDir()})
 	if err != nil {
@@ -105,9 +110,19 @@ func TestE2eUserImp3Share(t *testing.T) {
 
 		dana := &tmplWorld{World: world, writer: shares.desk.writer, laptop: newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "laptop", core)}
 		dana.laptop.serve(t, sidecar.ProgramShareDaemonMethods(dana.laptop.daemon))
-		review := tmpl18Share(ctx, t, dana, shares, program)
+		const line = "My team's docs helpers, <b>tansy</b>."
+		// a typed credential is scanned out as any is
+		typed := line + " Ask with " + userImportShareToken
+		options, err := json.Marshal(map[string]string{"description": typed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		review := tmpl18ShareWith(ctx, t, dana, shares, program, string(options), line+" Ask with [removed]")
+		if review.RemovedCount != 1 || !slices.ContainsFunc(review.Lines, func(shown string) bool { return strings.Contains(shown, line) && strings.Contains(shown, "[removed]") }) {
+			t.Fatalf("the card Dana approved says %q, %d removed", review.Lines, review.RemovedCount)
+		}
 		capture := world.T3().Net().Capture()
-		for name, value := range map[string]string{"the share id": review.ShareId, "the import's source": fields.Source, "its commit": fields.Commit, "its name": program.Name} {
+		for name, value := range map[string]string{"the share id": review.ShareId, "Dana's line": "tansy", "her credential": userImportShareToken, "the import's source": fields.Source, "its commit": fields.Commit, "its name": program.Name} {
 			capture.Forbid(name, []byte(value))
 		}
 		shares.serve(ctx, t, world, shares.desktops[0])
@@ -117,7 +132,7 @@ func TestE2eUserImp3Share(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import's page: status %d", response.StatusCode)
 		}
-		for _, want := range []string{program.Name, "<dt>Agents</dt><dd>1</dd>", "Sign in with URnetwork"} {
+		for _, want := range []string{program.Name, "My team&#39;s docs helpers, &lt;b&gt;tansy&lt;/b&gt;. Ask with [removed]", "<dt>Agents</dt><dd>1</dd>", "Sign in with URnetwork"} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import's page lacks %q:\n%s", want, page)
 			}
@@ -155,6 +170,12 @@ func TestE2eUserImp3Share(t *testing.T) {
 			if strings.Contains(string(page), value) || strings.Contains(string(members[0].Data), value) {
 				t.Fatalf("Sam sees %s", name)
 			}
+		}
+		if strings.Contains(string(members[0].Data), "tansy") {
+			t.Fatal("the file carries what Dana said of it")
+		}
+		if stored, err := store.Get(ctx, program.Id); err != nil || stored.Program.Description != "" {
+			t.Fatalf("the share changed Dana's import: %+v, %v", stored, err)
 		}
 		reference, err := settings.ReadImportReference(file)
 		if err != nil {

@@ -190,6 +190,16 @@ func userPresenceApprovalMethods(core *sidecar.Sidecar, presence func() sidecar.
 			}
 			return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
 		},
+		File: func(ctx context.Context, approvalId sidecar.Id, index int) (*sidecar.SupportFileShown, error) {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return nil, err
+			}
+			return approver.File(ctx, approvalId, index)
+		},
+		UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Hello == nil || call.Hello.PeerPid <= 0 || core.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
 	})
 }
 
