@@ -495,7 +495,7 @@ func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*user
 	for index, call := range calls {
 		result := turn.call(t, ids[index])
 		if result.failed && !call.mayFail {
-			t.Fatalf("%s on the %s failed: %s", call.name, self.name, result.text)
+			t.Fatalf("%s %.300v on the %s failed: %s", call.name, call.args, self.name, result.text)
 		}
 		showUserFind(self.device, "its agent's work", result.text)
 		shown = append(shown, result)
