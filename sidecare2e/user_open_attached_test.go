@@ -285,8 +285,22 @@ func open7DraftTitle(path string) string {
 	return string(title)
 }
 
-// What a finished session leaves of its repository: the notes that differ from what Dana last committed.
-const open7Uncommitted = "main: 1 file not committed"
+// Fails unless all that is left open is what the finished session's repository holds past Dana's last commit, the notes
+// among it.
+func open7LeftUncommitted(t testing.TB, review *sidecar.ThreadReview) {
+	t.Helper()
+	left := []*sidecar.ThreadReviewRow{}
+	for _, group := range review.Groups {
+		for _, row := range group.Rows {
+			if row.State == "open" {
+				left = append(left, row)
+			}
+		}
+	}
+	if review.Work != 1 || review.Questions != 0 || review.Problems != 0 || len(left) != 1 || left[0].What != "uncommitted" || !slices.Contains(left[0].Paths, open6Path) {
+		t.Fatalf("the finished session leaves %s, want the uncommitted notes alone", userProgramJson(t, review))
+	}
+}
 
 // OPEN-7, step 4: Dana has the notes open in place in her own editor when her Claude Code session writes them. Nothing
 // can hold that write, so her daemon keeps it, and offers it once her editor closes over it.
@@ -335,7 +349,7 @@ func TestE2eUserOpen7Attached(t *testing.T) {
 		claude.session.finish(t)
 
 		laptop.decide(t, sidecar.ThreadDrop, draft.Id)
-		open6LeftAs(t, laptop.awaitWork(ctx, t, stack, 1), open7Uncommitted)
+		open7LeftUncommitted(t, laptop.awaitWork(ctx, t, stack, 1))
 		claude.session.close(t)
 		place.private(t, "Three desks for the new studio.", "Four desks for the new studio.")
 		place.privateUnshown(t, "Three rooms on the north side.", "the session wrote it, and Dana kept that version as a draft she did not open")
@@ -405,7 +419,7 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 			t.Errorf("the restore left the session's own file: %v", err)
 		}
 		claude.session.finish(t)
-		open6LeftAs(t, laptop.awaitWork(ctx, t, stack, 1), open7Uncommitted)
+		open7LeftUncommitted(t, laptop.awaitWork(ctx, t, stack, 1))
 		claude.session.close(t)
 
 		place.private(t, "Three desks for the new studio.", "Four desks for the new studio.", "Three rooms on the north side.")
