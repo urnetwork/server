@@ -129,6 +129,11 @@ func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, setting
 			userHome9Prove(core)
 		}
 	}
+	// each app is on the screen of a device on Wi-Fi and power, and says so
+	home.Opened = func(_ string, app *sdk.Sidecar) {
+		app.GetSearch().SetConditions(true, true, false)
+		app.GetSearch().SetForeground(true)
+	}
 	home.AdjustMail = func(name string, mail *sidecar.MailSettings) {
 		if name == userHome9Phone || name == userHome9Tablet {
 			mail.Profile = sidecar.MailHostProfileIos
@@ -273,10 +278,16 @@ func (self *userHome9) standOwn(t testing.TB, device *bwApp) {
 // Joins a device to the network's store, which the receiver holds.
 func (self *userHome9) join(t testing.TB, device *bwApp) {
 	t.Helper()
-	self.Receiver.admit(self.ctx, t, device)
+	self.joinTo(t, self.Receiver, device)
+}
+
+// Joins a device to the network's store on holder.
+func (self *userHome9) joinTo(t testing.TB, holder *bwApp, device *bwApp) {
+	t.Helper()
+	holder.admit(self.ctx, t, device)
 	self.standApp(self.ctx, t, device.userSdkPhone)
 	self.Phone = device.userSdkPhone
-	version := self.Receiver.app.Core().ConfigFollower().Client().Pin().GetVersion()
+	version := holder.app.Core().ConfigFollower().Client().Pin().GetVersion()
 	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(self.ctx, version); err != nil {
 		t.Fatalf("the %s follows Sam's policy: %v", device.Name, err)
 	}
@@ -652,10 +663,26 @@ func (self *userHome9) finds(t testing.TB, device *bwApp, letter *userHome9Lette
 			return errors.New(answer.Code + " " + answer.Message)
 		}
 		if len(answer.Messages) != 1 || answer.Messages[0].Subject != letter.Subject || answer.Kept != kept {
-			return fmt.Errorf("it finds %d messages, of what it kept alone: %t", len(answer.Messages), answer.Kept)
+			return fmt.Errorf("it finds %d messages, of what it kept alone: %t; %s", len(answer.Messages), answer.Kept, self.searchState(t, letter.Word))
 		}
 		return nil
 	})
+}
+
+// What the receiver's own search of a word covers, for a search that does not find it.
+func (self *userHome9) searchState(t testing.TB, word string) string {
+	if self.Receiver == nil || self.Receiver.app == nil {
+		return "no receiver is open"
+	}
+	ctx, cancel := context.WithTimeout(self.ctx, 5*time.Second)
+	defer cancel()
+	stream, err := self.Receiver.Mail(ctx, t).Search(ctx, &sidecar.MailSearchArgs{Text: word})
+	if err != nil {
+		return fmt.Sprintf("the %s's own search: %v", self.Receiver.Name, err)
+	}
+	defer stream.Close()
+	hits, progress, done, err := stream.Next()
+	return fmt.Sprintf("the %s's own search: %d hits, %+v, done %t, %v", self.Receiver.Name, len(hits), progress, done, err)
 }
 
 // A message Sam is about to write.
