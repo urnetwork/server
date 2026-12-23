@@ -18,11 +18,14 @@ import (
 )
 
 // Dana's agent asks for a note her phone wrote while the NAS that holds it is off. The read becomes a job at the
-// limit, the agent goes on, and the note reaches it once the NAS is back.
+// limit, the agent goes on, and the note reaches it once the NAS is back. The laptop's claim on the run is the release's:
+// on Community a run goes on while its store's holder is away (QD-2094).
 func TestE2eUserPar5HolderAway(t *testing.T) {
 	const name = "away"
 	stock := readUserParStock(t, "PAR-5")
 	t.Cleanup(func() { stock.report(t) })
+	closing := openParClose(t, "PAR-5", "the run's model is the laptop's own, and the hosted store, which a balance pays for, was asked nothing",
+		"the phone opens the run's signed record on the NAS and finds each read, job and result in it (checkRecord)")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
 			Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
@@ -34,18 +37,8 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false
-		deskSettings := defaultUserParDeskSettings()
-		settings.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
-			t.Helper()
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, nil, device.settings, deskSettings.holdSessions)
-			if err != nil {
-				t.Fatalf("open Dana's app: %v", err)
-			}
-			hearCaseApp(t, app)
-			return app
-		}
 		variant := newUserVariantWorld(t, settings)
-		desk := &userParDesk{settings: deskSettings, stock: stock, random: stock.rand(), world: variant.World, space: variant.Space, model: model, stores: privacy.Capture}
+		desk := &userParDesk{settings: defaultUserParDeskSettings(), stock: stock, random: stock.rand(), world: variant.World, space: variant.Space, model: model, stores: privacy.Capture}
 		ctx, cancel := variant.World.StepContext(t.Context(), desk.settings.CaseTimeout)
 		defer cancel()
 
@@ -63,18 +56,13 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		memberId := sidecar.Id(variant.Network.MemberId())
-		vault, err := laptop.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		desk.vaultId = vault.RepoId()
+		desk.vaultId = awaitWorldMemberVault(ctx, t, laptop.Core().ConfigFollower(), variant.Network.MemberId())
 		machine := openUserParAwayLaptop(ctx, t, desk, laptop)
 		agent := machine.open(ctx, t, "dana-notes", userParDeskModelName(name))
 		builder := &userParBuilder{userParAgent: agent, ctx: ctx, desk: desk, repoId: repoId, jobCallIds: map[string]bool{}}
 
 		// a run with an added outage loses the NAS twice
-		rounds := 1
+		rounds, read := 1, []string{}
 		if stock.chaos {
 			rounds = 2
 		}
@@ -84,6 +72,7 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 				phone.GetEvs().Write(notesId, path, []byte(text+"\n"), "", callback)
 			})
 			builder.testHolderAway(t, variant.Nas, round, path, text)
+			read = append(read, text)
 			// the phone writes the next note, and reads the record at the end
 			awaitUserParStoreBack(ctx, t, phone.Core(), repoId, variant.Nas)
 			if 1 < round {
@@ -100,7 +89,14 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 		if remaining := model.Remaining(); remaining != 0 {
 			t.Fatalf("the script kept %d turns no request took", remaining)
 		}
+		if calls := append(variant.Ingress.Calls("", "evs", ""), variant.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+			t.Fatalf("a Community network's content reached the hosted store: %+v", calls)
+		}
+		closing.parRunShown(t, "laptop", "the agent's run", agent.feed.shown(), read...)
+		closing.keepsItsOwnStore(variant.Network, []sidecar.Id{variant.Nas.Binding.SidecarId, laptop.Core().Identity().SidecarId, phone.Core().Identity().SidecarId},
+			repoId, desk.vaultId)
 		privacy.Check(ctx, t)
+		closing.finish(ctx, t)
 		stock.completed = true
 	})
 }
