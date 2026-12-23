@@ -167,14 +167,8 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		}
 
 		// his words make it his own, on the page and in every file of it
-		edited := sam.version(ctx, t, imported)
-		edited.Program.Agents[0].Spec.Instructions += tmpl18Sams
-		store, err := sam.laptop.core.ProgramStore()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: edited.Program, Replaces: &edited.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-			t.Fatalf("save Sam's edit: %v", err)
+		if edit := tmplEdits(t, sam.laptop, imported, tmpl18Sams); edit.Reapprove {
+			t.Fatalf("Sam's copy has no schedule to approve again: %+v", edit)
 		}
 		sam.pushed(ctx, t)
 		if row := sam.page(t, imported, tmpl18Changed).Program; row.TemplateOrigin != tmpl18Changed {
