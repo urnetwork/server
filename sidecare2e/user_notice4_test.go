@@ -319,6 +319,11 @@ func TestE2eUserNotice4(t *testing.T) {
 	closing.leaveOut("the readers have no plan and no device: a mail and a page cost them nothing", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the readers act in a browser with no device, so no signed log records them", sidecartest.CaseCheckRecord)
 	closing.settings.Privacy.NoCanaryReason = "the readers write nothing: each presses an answer and a yes, which the campaign keeps"
+	// No object and no device's log is there to scan. The services' own log is.
+	closing.settings.Privacy.Classes = slices.DeleteFunc(slices.Clone(closing.settings.Privacy.Classes), func(class sidecartest.PrivacyClass) bool {
+		return class == sidecartest.PrivacyClassObject || class == sidecartest.PrivacyClassLog
+	})
+	closing.settings.Close.NoObjectsReason = "the readers have no device to store by"
 	catalog := map[string]*noticeAnswerCopy{}
 	if err := json.Unmarshal(noticeAnswerCatalog, &catalog); err != nil {
 		t.Fatal(err)
