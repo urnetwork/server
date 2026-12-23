@@ -143,6 +143,9 @@ func setOriginUnlinkTestControl(t testing.TB, ctx context.Context, fields map[st
 func runOriginUnlinkTest(t testing.TB, ctx context.Context, now time.Time, cursor ContractOriginUnlinkCursor) (*ContractOriginUnlinkReport, ContractOriginUnlinkCursor) {
 	t.Helper()
 	settings := DefaultContractOriginUnlinkSettings()
+	// not what these tests are about: on a busy host the control's read can take
+	// longer than the code's two seconds, and the run then stops, as it should
+	settings.ControlTimeout = 30 * time.Second
 	settings.BatchSize = 3
 	report, next, err := UnlinkContractOrigins(ctx, now, cursor, settings)
 	if err != nil {

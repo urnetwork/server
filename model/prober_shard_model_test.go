@@ -323,7 +323,7 @@ func TestProberShardNewEpochRetiresOldAuthorityAndCrashReaps(t *testing.T) {
 		if n, c, b := shardTestRows(t, ctx, current); n != 1 || c != 1 || b != 1 {
 			t.Fatal("the crash fence deleted rows before the generation dropped")
 		}
-		settings := DefaultProberShardRetentionSettings()
+		settings := proberRetentionTestDefaultSettings()
 		settings.DefaultMode = ProberShardRetentionModeOn
 		if report, _, err := RemoveProberShardGenerations(ctx, server.NowUtc().Add(9*24*time.Hour), ProberShardContractWalk{}, settings); err != nil || report.Shards[proberShardRetentionShardDropped] != 1 {
 			t.Fatal("crashed epoch did not hard-delete with its generation", err)

@@ -12,11 +12,21 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The code's settings for a run against the database. A run that cannot read its
+// control in time stops and drops nothing, as it should; these tests are not
+// about that, and on a busy host the read can take longer than the code's two
+// seconds.
+func proberRetentionTestDefaultSettings() *ProberShardRetentionSettings {
+	settings := DefaultProberShardRetentionSettings()
+	settings.ControlTimeout = 30 * time.Second
+	return settings
+}
+
 // On by default, with walk batches of four contracts that keep at most two, so
 // one walk takes several batches, and passes and the walk paced at the code's
 // fastest.
 func proberRetentionTestSettings() *ProberShardRetentionSettings {
-	settings := DefaultProberShardRetentionSettings()
+	settings := proberRetentionTestDefaultSettings()
 	settings.DefaultMode = ProberShardRetentionModeOn
 	settings.ContractBatchSize = 2
 	settings.WalkBatchSize = 4
@@ -328,7 +338,7 @@ func TestProberShardRetentionControlModes(t *testing.T) {
 		proberRetentionTestFlushDebits(t, ctx, owner)
 		server.Raise(DrainProberShard(ctx, owner.Key))
 		server.Raise(SettleProberShard(ctx, owner.Key))
-		settings := DefaultProberShardRetentionSettings()
+		settings := proberRetentionTestDefaultSettings()
 
 		report, err := proberRetentionTestRun(ctx, proberRetentionTestLater(), settings)
 		if err != nil || report.Stop != proberShardRetentionStopOff || len(report.Shards) != 0 {
