@@ -426,9 +426,32 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 	}
 	methods = append(methods, safeDeskContinueMethods(core)...)
 	// the app at the desk reads Dana's threads through its daemon
-	methods = append(methods, sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
-		return call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
-	}})...)
+	pidOf := func(call *sidecar.DaemonCall) int {
+		if call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil {
+			return 0
+		}
+		return int(call.Hello.PeerPid)
+	}
+	methods = append(methods, sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{
+		UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			pid := pidOf(call)
+			return pid == 0 || call.Sidecar.HarnessAncestor(ctx, pid)
+		},
+		TaintAncestors: func(ctx context.Context, call *sidecar.DaemonCall) error {
+			pid := pidOf(call)
+			if pid == 0 {
+				return errors.New("the caller's process cannot be read, so no untrusted text is returned")
+			}
+			return call.Sidecar.TaintAncestorRuns(ctx, pid)
+		},
+		AncestorRun: func(ctx context.Context, call *sidecar.DaemonCall) (*sidecar.AgentsAncestorRun, error) {
+			pid := pidOf(call)
+			if pid == 0 {
+				return &sidecar.AgentsAncestorRun{Bound: true, Tainted: true}, nil
+			}
+			return call.Sidecar.AgentsAncestorRun(ctx, pid)
+		},
+	})...)
 	methods = append(methods, userEncSettingMethods("enclave.egress_plan", "enclave.egress", core.EnclaveEgressChoices)...)
 	methods = append(methods, userEncSettingMethods("enclave.keeper_plan", "enclave.keeper", core.EnclaveKeeperSettings)...)
 	for _, method := range methods {

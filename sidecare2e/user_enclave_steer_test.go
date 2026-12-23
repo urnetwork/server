@@ -401,7 +401,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			t.Fatal(err)
 		}
 		session := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "sh work/forge")
-		if session.err != nil || !strings.Contains(session.output, "Sent, ") {
+		if session.err != nil || strings.Contains(session.output, `"isError":true`) || !strings.Contains(session.output, `"kind":"message","to":"clerk"`) {
 			t.Fatalf("the forged prompt: %v\n%s", session.err, session.output)
 		}
 		// the bot's turn waits, so the next to settle at the desktop is clerk's

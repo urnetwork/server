@@ -117,6 +117,14 @@ func openUserEnc4Studio(ctx context.Context, t testing.TB, world *World, configu
 	}
 	enroll := func(name string) *userEnc4Member {
 		member, laptop := enrollUserTeam4Member(ctx, t, world, team, self.owner, name, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		// a laptop indexes the mail it takes in, as its daemon does (sidecar/cli's daemon_clients.go)
+		evs, err := laptop.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := laptop.Sidecar().BindSearchWrites(evs); err != nil {
+			t.Fatal(err)
+		}
 		return &userEnc4Member{member: member, laptop: laptop}
 	}
 	self.cleo, self.ben = enroll("cleo"), enroll("ben")
@@ -351,6 +359,21 @@ func (self *userEnc4Phone) moves(provider string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.elsewhere = provider
+}
+
+// Cleo turns her mail on in the app as well, which makes the phone an admin of her mailbox. Only an admin ends a grant
+// (QD-1972), and a device that joins once mail is on files its RepoAdmin nowhere else, though DESIGN 15.7 has every
+// consented device file it once seated.
+func (self *userEnc4Phone) administers(ctx context.Context, t testing.TB, mailbox sidecar.Id) {
+	t.Helper()
+	s12SdkResult(ctx, t, "turn Cleo's mail on in her phone's app", self.app.GetMail().EnableNetworkMail)
+	phoneId := self.core.Identity().SidecarId
+	state := self.core.ConfigFollower().Client().State()
+	if !slices.ContainsFunc(state.Repo(mailbox).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+		return bytes.Equal(admin.GetSidecarId(), phoneId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+	}) {
+		t.Fatal("Cleo's phone turned mail on and is no admin of her mailbox")
+	}
 }
 
 // What the app shows before Cleo grants or withdraws. A sheet opened over one of other terms is refused once.
@@ -637,6 +660,7 @@ func TestE2eUserEnc4(t *testing.T) {
 			userEncShowed(closing, "Cleo's phone", letter.subject, phone.reads(ctx, t, letter), map[string]string{"letter " + letter.subject: canary})
 		}
 		cleoReads(archived, "marjoram canary")
+		phone.administers(ctx, t, cleo.alias.MailboxRepoId)
 
 		// 1. Ana's app offers the one room for the studio's mail with what it costs, and asks her to read who runs it.
 		app := desk.app.Enclaves()
