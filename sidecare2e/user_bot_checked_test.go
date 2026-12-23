@@ -650,6 +650,8 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 		closing.plant(map[string]string{"what Dana asked": ask, "an event's title": title})
 		closing.once("calendar event", dana.titles, title)
 		closing.costsNothing(0, "the agent's own model")
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
 		closing.Screens().Says(userToolLaptop, userToolAppShown, want.Detail)
 		closing.shows(userToolPhone, "the run's session", signed, title)
 		closing.asksThePerson(t)
