@@ -133,6 +133,8 @@ func (self *userImportRoomWorld) publishRepository(ctx context.Context, t testin
 	if err != nil {
 		t.Fatalf("Dana's checkout of %s: %v", userImportRepositoryName, err)
 	}
+	// a git asks once with no token before it shows its own
+	self.hostAsked = len(self.git.Requests())
 	state, err := os.MkdirTemp("", "ur-import-git-")
 	if err != nil {
 		t.Fatal(err)
@@ -318,13 +320,13 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 	return pull
 }
 
-// Fails unless everything the host was asked of acme/api came from Dana's own git or her connection to it, and answers
-// the pushes her connection made.
+// Fails unless everything the host was asked of acme/api since Dana's own checkout of it came from her connection, and
+// answers the pushes that made.
 func (self *userImportRoomWorld) hostPushes(t testing.TB) []*computetest.FakeGitPush {
 	t.Helper()
-	connection, laptop := self.settings.Name+"'s connection", self.settings.Name+"'s laptop"
-	for _, request := range self.git.Requests() {
-		if request.Repository == userImportRepositoryName && request.Token != connection && request.Token != laptop {
+	connection := self.settings.Name + "'s connection"
+	for _, request := range self.git.Requests()[self.hostAsked:] {
+		if request.Repository == userImportRepositoryName && request.Token != connection {
 			t.Errorf("somebody else asked the host %s %s: %q", request.Method, request.Path, request.Token)
 		}
 	}

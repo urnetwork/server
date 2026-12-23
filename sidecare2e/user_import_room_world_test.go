@@ -149,6 +149,8 @@ type userImportRoomWorld struct {
 	git      *computetest.FakeGitHost
 	// Signs people in at the git host; nil without HostsRepository.
 	hostIssuer *computetest.FakeOauthIssuer
+	// What the git host had been asked when Dana's own checkout stood (publishRepository).
+	hostAsked int
 	// The release's ur, which each room's container has too.
 	executable  string
 	markers     string

@@ -204,6 +204,11 @@ func pairUserMailIslands(ctx context.Context, t testing.TB, phone, nas *sdk.Side
 	userVariantResult(ctx, t, "the number is the same, on the NAS", func(callback sdk.SidecarResultCallback) {
 		nas.Storage().Pairings().Confirm(onNas.PairingId, true, callback)
 	})
+	defer func() {
+		if t.Failed() {
+			t.Logf("the phone last listed %+v, the NAS %+v", onPhone, onNas)
+		}
+	}()
 	userRecoveryWait(ctx, t, "the pairing on both devices", func() (bool, error) {
 		onPhone, onNas = userMailPairing(ctx, t, phone, nasId), userMailPairing(ctx, t, nas, phoneId)
 		return onPhone != nil && onNas != nil && onPhone.State == sidecar.IslandPairingPaired && onNas.State == sidecar.IslandPairingPaired && onPhone.Receiver, nil
