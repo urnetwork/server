@@ -34,8 +34,8 @@ import (
 // Why: on 2026-11-04/05 the two proxy hosts ran at 99.6% CPU with 91,000
 // installed hosted devices. Every live hosted proxy is a device on a proxy
 // host that keeps finding providers and reserving contracts. A network can hold
-// very many active hosted proxies, or create them quickly and remove them
-// within minutes, which a cap on active proxies alone never refuses.
+// very many active hosted proxies. One that creates them quickly and removes
+// them within minutes is never refused by a cap on active proxies alone.
 //
 // Free is 1 since 2026-11-24 (owner: free plan, 1 hosted proxy per network;
 // block new creates only). It was 5 while the browser extensions created 5
