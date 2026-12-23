@@ -143,6 +143,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Frame: "connect.(*AddrGenerator).run", Rest: "select",
 			Reason: "the two pools of local addresses a process opens at its first tunnel, one a family, which every later one draws from",
 		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.(*p2pStreamProbeObserverDispatcher).start", Rest: "chan receive",
+			Reason: "the workers a process starts at its first probe of a direct stream, which hand each event to whoever watches",
+		},
 	)
 	privacy := sidecartest.DefaultCasePrivacySettings()
 	// every world installs the hook, and its services alone make keys
@@ -181,6 +185,8 @@ type caseClose struct {
 	logDir  string
 	// the sdk apps the case has opened, for their names in the close
 	appCount atomic.Int64
+	// the sdk apps it hears, by *sdk.Sidecar, each once
+	heardApps sync.Map
 
 	stateLock sync.Mutex
 	world     *World
@@ -571,25 +577,13 @@ func (self *caseClose) hearDaemon(path string) (logPath string, read func(), ret
 			item.Open = func() (io.ReadCloser, error) { return nil, err }
 		}
 		item.Body = body
-		for _, line := range caseDaemonErrorLines(body) {
-			self.Surprises().Error(item.Name, line)
+		for line := range strings.Lines(string(body)) {
+			self.Surprises().DaemonLine(item.Name, strings.TrimSpace(line))
 		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.daemonLogs = append(self.daemonLogs, item)
 	}, nil
-}
-
-// The lines of a daemon's log that say something went wrong: its error lines (sidecar/cli's urStderrLogger), and what
-// the runtime prints as it ends a process.
-func caseDaemonErrorLines(log []byte) []string {
-	lines := []string{}
-	for line := range strings.Lines(string(log)) {
-		if slices.ContainsFunc([]string{"E ", "panic: ", "fatal error: "}, func(prefix string) bool { return strings.HasPrefix(line, prefix) }) {
-			lines = append(lines, strings.TrimSpace(line))
-		}
-	}
-	return lines
 }
 
 // The routes of api's that a device's order for a certificate carries its service token to.
@@ -642,17 +636,8 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
-	// listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2)
-	if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassHandler, WorldBlockSockets+" response body"); err != nil {
+	if err := expectCaseServiceKeys(capture); err != nil {
 		t.Fatal(err)
-	}
-	for _, each := range [][2]string{
-		{"socket_ticket_lease_key", "redis {sg_"}, {"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"},
-	} {
-		if err := capture.ExpectCredential(each[0], sidecartest.PrivacyClassRedis, each[1]); err != nil {
-			t.Fatal(err)
-		}
 	}
 	// the key a sign-in used, in the answer api keeps for a retry: readKeptAuthKeys holds it to one that admits nobody
 	if err := expectCaseAuthKeys(capture); err != nil {
@@ -897,7 +882,7 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 				// evs tells what crossed it for each network as each request ends, beside the batches it bills by
 				if readErr = world.evsUsage.Complete(); readErr == nil {
 					for _, network := range networks {
-						readState.CauseMostDraws[sidecar.QuotaMeterEvs+" "+network.Name] = world.evsUsage.TransferByteCount(connect.Id(network.NetworkId))
+						readState.CauseDraws[sidecar.QuotaMeterEvs+" "+network.Name] = world.evsUsage.TransferByteCount(connect.Id(network.NetworkId))
 					}
 				}
 			}
@@ -926,7 +911,7 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
 	}
-	state := &sidecartest.CaseLedgerState{OpeningAmounts: map[string]int64{}, Amounts: map[string]int64{}, CauseMostDraws: map[string]int64{}}
+	state := &sidecartest.CaseLedgerState{OpeningAmounts: map[string]int64{}, Amounts: map[string]int64{}, CauseDraws: map[string]int64{}}
 	networkNames := map[server.Id]string{}
 	for _, network := range networks {
 		networkNames[network.NetworkId] = network.Name
@@ -1041,18 +1026,23 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
 				return nil, fmt.Errorf("entry %d's statement: %w", each.N, err)
 			}
-			signerId, err := sidecar.IdFromBytes(signed.GetSignerId())
-			if err != nil {
-				return nil, fmt.Errorf("entry %d's signer: %w", each.N, err)
-			}
-			signerName := signerNames[signerId]
-			if signerName == "" {
-				signerName = signerId.String()
+			// a pre-approved auth key's Delegation signs by its own 32-byte id, no sidecar's
+			delegated := len(signed.GetSignerId()) == sha256.Size
+			signerId, signerName := sidecar.Id{}, caseDelegationSigner
+			if !delegated {
+				var err error
+				if signerId, err = sidecar.IdFromBytes(signed.GetSignerId()); err != nil {
+					return nil, fmt.Errorf("entry %d's signer: %w", each.N, err)
+				}
+				if signerName = signerNames[signerId]; signerName == "" {
+					signerName = signerId.String()
+				}
 			}
 			recoveryKeySha256 := recoveryKeySha256s[signerId]
 			if recoveryKeySha256 != nil {
 				signerName = caseRecoverySigner
 			}
+			of := ""
 			kind := strings.ToLower(strings.TrimPrefix(bridge.SignedType(signed.GetType()).String(), "SIGNED_"))
 			switch bridge.SignedType(signed.GetType()) {
 			case bridge.SignedType_SIGNED_REPO_CREATE:
@@ -1062,6 +1052,13 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				}
 				if repoKind := create.GetKind(); repoKind != protocol.RepoKind_REPO_KIND_GENERAL {
 					kind += "(" + strings.ToLower(strings.TrimPrefix(repoKind.String(), "REPO_KIND_")) + ")"
+					if repoKind == protocol.RepoKind_REPO_KIND_VAULT {
+						// the vault of the signer's member, or of a signer the state no longer admits
+						of = signerId.String()
+						if signer := state.Sidecar(signerId); signer != nil {
+							of = signer.MemberId.String()
+						}
+					}
 				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
@@ -1078,6 +1075,7 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			entries = append(entries, &sidecartest.CaseRecordEntry{
 				Kind: kind,
 				Key:  "by " + signerName,
+				Of:   of,
 				Verify: func(ctx context.Context) error {
 					chain, held := client.ChainAt(entry.GetN())
 					digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
@@ -1095,6 +1093,14 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 					if recoveryKeySha256 != nil {
 						return bridge.VerifyRecoverySigned(signed, purpose, signedType, recoveryKeySha256)
 					}
+					if delegated {
+						// the statement carries the key, whose hash the Delegation's row holds
+						row, keySha256 := state.Delegation(signed.GetSignerId()), bridge.SigningKeyHash(signed.GetPublicKey())
+						if row == nil || !bytes.Equal(row.GetPubkeySha256(), keySha256[:]) {
+							return fmt.Errorf("entry %d is signed by no Delegation the state holds", entry.GetN())
+						}
+						return bridge.VerifySigned(signed, purpose, signedType, bridge.SignedKeyAlgSigning, signed.GetPublicKey())
+					}
 					publicKey := state.IdentityKey(signerId)
 					if len(publicKey) == 0 {
 						return fmt.Errorf("entry %d is signed by %s, whom the state admits no key of", entry.GetN(), signerId)
@@ -1107,11 +1113,27 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 	})
 	record.MayHold("repo_create(listeners)", "the first device that may write the network's config files its listeners repo "+
 		"ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), and a short case ends before")
+	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
+		"of ur on a computer reaches it, and a short case ends before")
 	return record
+}
+
+// Lets capture's scan pass each key a service keeps for itself, in the one Redis key its design gives it: a listener's
+// lease key, which its listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2).
+func expectCaseServiceKeys(capture *sidecartest.PrivacyCapture) error {
+	return errors.Join(
+		capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassHandler, WorldBlockSockets+" response body"),
+		capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"),
+		capture.ExpectCredential("K_mxc_day", sidecartest.PrivacyClassRedis, "redis {vhk}mx:"),
+		capture.ExpectCredential("tls_visitor_fleet_daily", sidecartest.PrivacyClassRedis, "redis {vhk}tls:"),
+	)
 }
 
 // The signer a record entry names where a member's recovery key signed it (§7.9's Recovery).
 const caseRecoverySigner = "a recovery code"
+
+// The signer a record entry names where a pre-approved auth key's Delegation signed it (§7.9's scoped row).
+const caseDelegationSigner = "a pre-approved key"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {
@@ -1245,6 +1267,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		admissions, versions := "admission to "+name, "file version in "+name
 		for _, deviceName := range each.deviceNames {
 			effects.Did(admissions, deviceName)
+			self.Screens().Admitted(deviceName)
 		}
 		effects.Read(admissions, func(ctx context.Context) ([]string, error) {
 			if err := each.client.CatchUp(ctx); err != nil {
@@ -1528,7 +1551,7 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(daemonLogPath, []byte("I opened "+body+"\nE case planted daemon error\n"), 0o600); err != nil {
+		if err := os.WriteFile(daemonLogPath, []byte("I opened "+body+"\nE case planted daemon error\nW Unexpected error: case planted daemon panic\nW case planted watchdog\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		readDaemonLog()
@@ -1545,7 +1568,11 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 				ON CONFLICT (network_id, usage_day, meter) DO UPDATE SET quantity = network_service_usage.quantity + 1
 			`, network.NetworkId, sidecar.QuotaMeterEvs))
 		})
-		// and a compute account whose lots and charges come to another balance
+		// and a compute account whose lots and charges come to another balance, and one that has lost its balance's row
+		unbooked, err := world.T3().AddNetwork(ctx, "unbooked")
+		if err != nil {
+			t.Fatal(err)
+		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO compute_lot (lot_id, network_id, kind, market, market_ref, amount_nano_usd, remaining_nano_usd, create_time)
@@ -1561,6 +1588,14 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 				VALUES ($1, 701, $2, 0, 1, now())
 				ON CONFLICT (network_id) DO UPDATE SET settled_nano_usd = 701
 			`, network.NetworkId, int16(computemodel.ComputeAccountStateActive)))
+			// and a lot of a network deleted long ago, which is no fault
+			for _, lotNetworkId := range []server.Id{unbooked.NetworkId, server.NewId()} {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO compute_lot (lot_id, network_id, kind, market, market_ref, amount_nano_usd, remaining_nano_usd, create_time)
+					VALUES ($1, $2, $3, $4, $5, 500, 500, now())
+				`, server.NewId(), lotNetworkId, int16(computemodel.ComputeLotKindPurchase), int16(computemodel.ComputeMarketStripe), "case-unbooked-"+lotNetworkId.String()))
+			}
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_account WHERE network_id = $1`, unbooked.NetworkId))
 		})
 		compute := closing.computeLedger(network.T3Network)
 		compute.Moves("credits "+network.Name, network.Name, 1000)
@@ -1572,6 +1607,10 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		// 7, surprises: a service's error line and a device's, beside the daemon's above, and an alarm that a metric counts
 		alarms.Inc()
 		glog.Errorf("case planted service error\n")
+		// and a panic that a service recovered from, which server logs as information
+		server.HandleError(func() {
+			panic(errors.New("case planted panic"))
+		})
 		laptop.Log.Errorf("case planted device error")
 		// 8, leftovers: a process, a goroutine, a listener, a file, and a lease its holder never gave back beside one that
 		// ended
@@ -1656,9 +1695,13 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		{sidecartest.CaseCheckScreen, "a line the note does not hold"},
 		{sidecartest.CaseCheckSurprises, "case planted service error"},
 		{sidecartest.CaseCheckSurprises, "case planted device error"},
+		{sidecartest.CaseCheckSurprises, "case planted panic"},
 		{sidecartest.CaseCheckSurprises, "case planted daemon error"},
+		{sidecartest.CaseCheckSurprises, "case planted daemon panic"},
+		{sidecartest.CaseCheckSurprises, "case planted watchdog"},
 		{sidecartest.CaseCheckSurprises, "case_planted_alarm_total"},
 		{sidecartest.CaseCheckSurprises, "holds 701 nanodollars, and its lots and charges come to 700"},
+		{sidecartest.CaseCheckSurprises, "holds 0 nanodollars, and its lots and charges come to "},
 		{sidecartest.CaseCheckLeftovers, "TestE2eCaseCloseFindsEachPlantedFault"},
 		{sidecartest.CaseCheckLeftovers, listener.Addr().String()},
 		{sidecartest.CaseCheckLeftovers, "/bin/sleep"},

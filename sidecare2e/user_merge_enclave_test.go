@@ -80,7 +80,7 @@ func TestE2eUserMerge16(t *testing.T) {
 	qualification := newUserVariantRun(t, "MERGE-16", "default")
 	mate := &merge16Mate{}
 	settings := newUserEncSettings("merge16")
-	settings.Timeout, settings.Person = 9*time.Minute, mate.open
+	settings.Timeout, settings.Person, settings.SignsAgents = 9*time.Minute, mate.open, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name    = "studio"
@@ -118,8 +118,13 @@ func TestE2eUserMerge16(t *testing.T) {
 		world.requireSignsNothing(ctx, t, guest)
 		world.openEdge(ctx, t, room)
 		// A Team has a policy document, and under one no device manages an enclave's agents (sshDeviceGrant.authorized), so
-		// this one is the enclave's own.
-		reader := startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, "reader", sidecar.AgentToolList, sidecar.HarnessToolEvsRead)
+		// these are the enclave's own. One asks who works on what and one reads the files, as a file read in an enclave that
+		// reaches out always leaves its run untrusted.
+		agent := func(name, tool string) *attachAgent {
+			t.Helper()
+			return startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, name, tool)
+		}
+		readers := map[string]*attachAgent{sidecar.AgentToolList: agent("reader", sidecar.AgentToolList), sidecar.HarnessToolEvsRead: agent("files", sidecar.HarnessToolEvsRead)}
 		inside, err := guest.Harness()
 		if err != nil {
 			t.Fatal(err)
@@ -138,7 +143,7 @@ func TestE2eUserMerge16(t *testing.T) {
 			t.Helper()
 			looks += 1
 			id := fmt.Sprintf("look-%d", looks)
-			answers := reader.work(ctx, t, "See what is said of the work, take "+id+".", parDeskCall(t, id, tool, args))
+			answers := readers[tool].work(ctx, t, "See what is said of the work, take "+id+".", parDeskCall(t, id, tool, args))
 			read := &userToolCall{name: tool, text: answers[id]}
 			for ended := ""; ended != id; {
 				select {
@@ -188,7 +193,7 @@ func TestE2eUserMerge16(t *testing.T) {
 				t.Errorf("the enclave's %s reads Dana's summary as %s", tool, read.text)
 			}
 		}
-		if reader.agent.Run().Tainted() {
+		if readers[sidecar.AgentToolList].agent.Run().Tainted() {
 			t.Error("Dana's own summary tainted the enclave's run")
 		}
 
@@ -267,12 +272,17 @@ func TestE2eUserMerge16(t *testing.T) {
 			return userEncReleasedThere(step, room, agentsRepoId, path)
 		})
 		userEncRestartVaults(t, world.World, qualification)
+		later := agent("later", sidecar.AgentToolList)
+		if later.agent.Run().Tainted() {
+			t.Error("an agent that has read nothing starts untrusted")
+		}
+		readers[sidecar.AgentToolList] = later
 		for _, tool := range views {
 			if read := look(tool, argumentsOf(tool, include)); read.failed || !strings.Contains(read.text, "lovage canary") {
 				t.Errorf("the enclave's %s reads the released summary as %s", tool, read.text)
 			}
 		}
-		if !reader.agent.Run().Tainted() {
+		if !later.agent.Run().Tainted() {
 			t.Error("the released words of a tainted run left the enclave's run untainted")
 		}
 
@@ -292,13 +302,13 @@ func (self *userEncWorld) requireSettingsKept(ctx context.Context, t testing.TB,
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := theirs.Read(ctx, enclaveId)
-	if err != nil || read.File == nil {
-		t.Fatalf("the enclave reads its settings as %+v, %v", read, err)
+	kept, err := userEncSettingsThere(ctx, room)
+	if err != nil {
+		t.Fatalf("the enclave reads its settings: %v", err)
 	}
-	changed := *read.File
+	changed := *kept
 	changed.Released = append(slices.Clone(changed.Released), released)
-	if _, err := theirs.Write(ctx, read, &changed); !errors.Is(err, sidecar.ErrEnclaveSettingsWriter) {
+	if _, err := theirs.Write(ctx, &sidecar.EnclaveSettingsRead{EnclaveId: enclaveId, File: kept}, &changed); !errors.Is(err, sidecar.ErrEnclaveSettingsWriter) {
 		t.Errorf("the enclave wrote its sponsor's settings: %v", err)
 	}
 	encoded, err := json.Marshal(&changed)
@@ -325,6 +335,9 @@ func (self *userEncWorld) requireSettingsKept(ctx context.Context, t testing.TB,
 		}
 		return len(read.PassedOver) != 0, nil
 	})
+	if read, err := userEncSettingsThere(ctx, room); err != nil || len(read.Released) != len(kept.Released) {
+		t.Errorf("after its own write the enclave reads its settings as %+v, %v", read, err)
+	}
 }
 
 // Fails where the app's surface has a switch for what an enclave's agents read of their sponsor's summaries: it reads

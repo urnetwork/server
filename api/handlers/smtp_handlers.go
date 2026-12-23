@@ -201,10 +201,23 @@ type smtpAppealLadder interface {
 // The process's ladder for appeals, made on first need from smtpedge.yml, which names the root that labels
 // complaints' domains; replaced by tests.
 var smtpAppealLadderOf = func() (smtpAppealLadder, error) {
-	return defaultSmtpAppealLadder()
+	edge, err := defaultSmtpEdge()
+	if err != nil {
+		return nil, err
+	}
+	return edge.ladder, nil
 }
 
-var defaultSmtpAppealLadder = sync.OnceValues(func() (smtpAppealLadder, error) {
+// §14.8's halt rule and join as api runs them on smtpedge.yml and model's store: the ladder for appeals and for a
+// person's mail report, the join for the report alone.
+type smtpEdge struct {
+	store  *model.SmtpEdgeStore
+	ladder *smtpedgeservice.SmtpHaltLadder
+	join   *smtpedgeservice.SmtpAttribution
+}
+
+// The process's, made on first need.
+var defaultSmtpEdge = sync.OnceValues(func() (*smtpEdge, error) {
 	resource, err := server.Config.SimpleResource("smtpedge.yml")
 	if err != nil {
 		return nil, err
@@ -225,12 +238,21 @@ var defaultSmtpAppealLadder = sync.OnceValues(func() (smtpAppealLadder, error) {
 	}
 	store := model.NewSmtpEdgeStore(nil)
 	host := &sidecar.ServiceHost{Metrics: sidecarhost.NewMetrics(), Quota: quota, Clock: sidecar.RealClock{}}
-	return smtpedgeservice.NewSmtpHaltLadder(host, &smtpedgeservice.SmtpHaltLadderDeps{
+	ladder, err := smtpedgeservice.NewSmtpHaltLadder(host, &smtpedgeservice.SmtpHaltLadderDeps{
 		Store:   store,
 		Lookups: store,
 		Halts:   store,
 		Sink:    model.NewAbuseSmtpSink(nil),
 	}, settings)
+	if err != nil {
+		return nil, err
+	}
+	// api holds none of the edge's X-UR-Ref keys, and JoinSigned, the one join it runs, reads none
+	join, err := smtpedgeservice.NewSmtpAttribution(store, store, settings, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &smtpEdge{store: store, ladder: ladder, join: join}, nil
 })
 
 // §21's lift of a halt the recheck lifted; replaced by tests.

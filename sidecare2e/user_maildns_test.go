@@ -10,7 +10,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base32"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -234,7 +236,7 @@ func TestE2eUserMaildns2(t *testing.T) {
 		}
 
 		// Also: Eve's network never paid. Its zone names no policy, by design, for which the app offers to verify.
-		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true})
+		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true, OnCredits: true})
 		eve.openApps(ctx, t)
 		eveOn := eve.enable(ctx, t)
 		policy := "_mta-sts." + eve.apex + " TXT"
@@ -432,14 +434,18 @@ func TestE2eUserMaildns3(t *testing.T) {
 			t.Errorf("the check and the zone still hold a burned burner: %v", tables)
 		}
 
-		// The first burner is still in no row, and no resolver was asked for either.
+		// The first burner is still in no row, and no resolver was asked for it. For the second only URnetwork's check
+		// asked, at the two resolvers where it reads every record.
 		if tables := set.rowsNaming(ctx, t, receiving.Label); len(tables) != 0 {
 			t.Errorf("the server's rows name a burner that only receives, at the end: %v", tables)
 		}
-		for _, label := range []string{receiving.Label, replying.Label} {
-			if asked := set.askedFor(label); len(asked) != 0 {
-				t.Errorf("a resolver learned of a burner: %q", asked)
-			}
+		if asked := set.askedFor(receiving.Label); len(asked) != 0 {
+			t.Errorf("a resolver learned of a burner that only receives: %q", asked)
+		}
+		if asked := slices.DeleteFunc(set.askedFor(replying.Label), func(ask string) bool {
+			return strings.HasPrefix(ask, "urnetwork asks the "+worldDnsSiteResolver+" ") || strings.HasPrefix(ask, "urnetwork asks the "+worldDnsOutsideResolver+" ")
+		}); len(asked) != 0 {
+			t.Errorf("another than the check asked a resolver for a burner that replies: %q", asked)
 		}
 		set.outage(ctx, t, on)
 	})
@@ -595,10 +601,16 @@ func (self *maildnsSetNetwork) publishSelector(ctx context.Context, t testing.TB
 	return key, record
 }
 
+// A selector as a device draws one, 16 bytes in base32, and the same one for name each time.
+func maildnsSetSelector(name string) string {
+	drawn := sha256.Sum256([]byte("selector of " + name))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(drawn[:16]))
+}
+
 // message signed with a selector that the network's laptop publishes at the network's own domain.
 func (self *maildnsSetNetwork) sign(ctx context.Context, t testing.TB, message []byte) []byte {
 	t.Helper()
-	text := strings.Repeat("k", sidecar.SmtpDkimSelectorLength)
+	text := maildnsSetSelector("kim")
 	key, _ := self.publishSelector(ctx, t, text)
 	domain, err := moxdns.ParseDomain(self.domain)
 	if err != nil {
@@ -1041,7 +1053,7 @@ func TestE2eUserMaildns6(t *testing.T) {
 
 		// 2. ns2 stays a serial behind while a new selector of Sam's is written, and answers as before it: the selector
 		// settles for the zone's negative TTL. Then ns2 fails every question for five hours, which is no fault of a record.
-		selector := strings.Repeat("s", sidecar.SmtpDkimSelectorLength)
+		selector := maildnsSetSelector("sam")
 		owner, ns2 := selector+"._domainkey."+sam.apex, internet.Relay("ns2")
 		question := new(dns.Msg)
 		question.SetQuestion(owner, dns.TypeTXT)

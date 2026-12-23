@@ -13,13 +13,20 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
 // The number of the wizard's answer that leaves a repo where it is.
 var featMoveSkipChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) skip: `)
+
+// Which device `ur storage status` says holds the store in use.
+var featStoreHolderLine = regexp.MustCompile(`(?m)^holder:\s+(.*)$`)
 
 // Walks an app's one migration as a person does in the wizard: Move, "leave it" at each clash, and its end.
 func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string) *sdk.SidecarMigration {
@@ -30,11 +37,14 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 	}
 	migration := migrations.Get(0)
 	acts := app.Storage().Migrations()
-	if state := userVariantResult(ctx, t, "start the "+device+"'s move", func(callback sdk.SidecarResultCallback) {
-		acts.Start(migration.MigrationId, migration.DestinationId, callback)
-	}); state == "pending" || state == "failed" {
-		t.Fatalf("the %s's move is %s once started", device, state)
+	start := func(what string) {
+		if state := userVariantResult(ctx, t, what+" the "+device+"'s move", func(callback sdk.SidecarResultCallback) {
+			acts.Start(migration.MigrationId, migration.DestinationId, callback)
+		}); state == "pending" || state == "failed" {
+			t.Fatalf("the %s's move is %s once started", device, state)
+		}
 	}
+	start("start")
 	defer func() {
 		if t.Failed() {
 			t.Logf("the %s's move reads %+v", device, migration)
@@ -50,6 +60,11 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 		migration = home4Migrations(ctx, t, app).Get(0)
 		if migration.State == "failed" {
 			t.Fatalf("the %s's move failed: %s", device, migration.Message)
+		}
+		if migration.State == "paused" && migration.NeedsReview && !migration.Reviewed && !migration.Running {
+			// the wizard shows what the move found it will carry, and the person goes on
+			start("go on with")
+			return false, nil
 		}
 		if migration.State != "clash" || migration.Running {
 			return migration.State == "done", nil
@@ -279,6 +294,255 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		if tip := world.HostedTip(ctx, t); tip <= moved {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
 		}
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// Ends the network's compute plan and its Pro at once, as a plan that ran out: its hosted store takes no entry more and
+// its storage is its devices' own again.
+func endFeatPlan(ctx context.Context, t testing.TB, networkId server.Id) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE compute_tier SET state = $2, update_time = $3 WHERE network_id = $1`,
+			networkId, int16(computemodel.ComputeTierStateEnded), server.NowUtc()))
+	})
+	if err := worldAgeProRows(ctx, networkId, userHome8ProEnd(ctx, networkId).Sub(server.NowUtc().Add(-time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierFree || plan.Hosted {
+		t.Fatalf("after its plan the network's storage plan is %+v", plan)
+	}
+}
+
+// Starts the plan endFeatPlan ended again, as a new purchase of the same plan.
+func resumeFeatPlan(ctx context.Context, t testing.TB, networkId server.Id, period time.Duration) {
+	t.Helper()
+	now := server.NowUtc()
+	reference := "resumed-plan-" + networkId.String()
+	if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
+		NetworkId: networkId, Tier: sidecar.ComputeTierPro, StartTime: now.Add(-time.Minute), PaidEndTime: now.Add(period),
+		TransactionId: reference, PurchaseToken: reference,
+	}); err != nil || !granted {
+		t.Fatalf("the plan's new period granted Pro %t: %v", granted, err)
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE compute_tier SET state = $2, period_start = $3, period_end = $4, update_time = $5 WHERE network_id = $1`,
+			networkId, int16(computemodel.ComputeTierStateActive), now.Add(-time.Minute), now.Add(period), now))
+	})
+	model.Testing_ExpireNetworkTierCache(ctx, networkId)
+	if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierPro || !plan.Hosted {
+		t.Fatalf("on the plan again the network's storage plan is %+v", plan)
+	}
+}
+
+// HOME-8's fourth step and HOME-7's "Restore a hosted plan after a move down and verify the continued log". Sam's
+// store is hosted and her plan ends, Pro with it. Nothing moves until she runs `ur storage migrate` on the NAS, which
+// takes the hosted store and its log home whole: the repo opens there with its history, both devices go on in it, and
+// api's log stays where it stopped. She takes the plan again, moves the store up from the NAS once more, and api goes
+// on past the entries the NAS had added meanwhile.
+func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Phone = false
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 14*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		world.OpenDevices(ctx, t)
+		nas, laptop := world.Nas, world.Laptop
+		networkId := world.Network.NetworkId
+		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
+		journey.repoId = journey.makeRepo(ctx, t, nas, privacy.Capture.CanaryText("the NAS's repo name"))
+		clone := journey.clone(ctx, t, nas)
+		text := privacy.Capture.CanaryText("the NAS's file") + "\n"
+		write := func(line string) {
+			t.Helper()
+			text += line + "\n"
+			clone.commit(ctx, t, "notes.txt", text, line)
+			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		}
+		restart := func(mode sidecar.StorageMode) {
+			t.Helper()
+			for _, native := range []*userVariantNative{nas, laptop} {
+				native.Stop()
+				native.Start(ctx, t)
+				native.AwaitStorage(ctx, t, mode)
+			}
+		}
+		move := func(what string, to sidecar.StorageMode) {
+			t.Helper()
+			awaitPassiveVaultT3(t, ctx, "the NAS to offer "+what, func(ctx context.Context) (bool, error) {
+				words, err := nas.run(ctx, "storage", "status")
+				return strings.Contains(words, "the newest pending"), err
+			})
+			if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
+				t.Fatalf("%s ended with %q\n%s", what, words, nas.recentLog())
+			}
+			nas.AwaitStorage(ctx, t, to)
+			if run.Chaos {
+				nas.Stop()
+				nas.Start(ctx, t)
+				nas.AwaitStorage(ctx, t, to)
+				run.AddFaults(1)
+			}
+		}
+		// the repo opens from the store in use with every commit, and the laptop follows and makes a repo there
+		holds := func(where string, mode sidecar.StorageMode) {
+			t.Helper()
+			write("Go on " + where)
+			fresh := journey.clone(ctx, t, nas)
+			if have, want := fresh.head(ctx, t), clone.head(ctx, t); have != want {
+				t.Errorf("a new clone %s is at %s, not %s", where, have, want)
+			}
+			if have, want := fresh.run(ctx, t, "rev-list", "--count", "HEAD"), clone.run(ctx, t, "rev-list", "--count", "HEAD"); have != want {
+				t.Errorf("a new clone %s holds %s commits, not %s", where, have, want)
+			}
+			laptop.AwaitStorage(ctx, t, mode)
+			own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
+			own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo "+where))
+			first := own.clone(ctx, t, laptop)
+			first.commit(ctx, t, "list.txt", privacy.Capture.CanaryText("the laptop's file "+where)+"\n", "Start a list")
+			first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		}
+		write("Start the notes")
+		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
+			t.Fatal(err)
+		}
+		restart(sidecar.StorageModeNetwork)
+		move("its store's move up", sidecar.StorageModeHosted)
+		holds("in the hosted store", sidecar.StorageModeHosted)
+
+		// the plan ends: the store stays readable where it is until she moves it home
+		endFeatPlan(ctx, t, networkId)
+		stopped := world.HostedTip(ctx, t)
+		restart(sidecar.StorageModeHosted)
+		if have, want := journey.clone(ctx, t, laptop).head(ctx, t), clone.head(ctx, t); have != want {
+			t.Errorf("the hosted store the plan left behind reads at %s, not %s", have, want)
+		}
+		move("the hosted store's move home", sidecar.StorageModeNetwork)
+		holds("at home", sidecar.StorageModeNetwork)
+		if tip := world.HostedTip(ctx, t); tip != stopped {
+			t.Fatalf("api's log went on from %d to %d after the store went home", stopped, tip)
+		}
+
+		// the plan comes back: api appends nothing until the NAS hands the log over
+		resumeFeatPlan(ctx, t, networkId, settings.PlanDuration)
+		restart(sidecar.StorageModeNetwork)
+		write("Go on before the move")
+		if tip := world.HostedTip(ctx, t); tip != stopped {
+			t.Fatalf("api's log went on from %d to %d before the store came back", stopped, tip)
+		}
+		move("its store's second move up", sidecar.StorageModeHosted)
+		again := world.HostedTip(ctx, t)
+		if again <= stopped {
+			t.Fatalf("api's log is at %d after the store came back, and was at %d", again, stopped)
+		}
+		holds("in the hosted store again", sidecar.StorageModeHosted)
+		if tip := world.HostedTip(ctx, t); tip <= again {
+			t.Errorf("the laptop's repo left api's log at %d", tip)
+		}
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// HOME-4's "Sam later moves the store to another computer". Her NAS holds the network's store and a repo with its
+// history, which her laptop uses. She names the laptop with `ur indexer add --store` on it: nothing moves yet, and both
+// go on at the NAS. `ur storage migrate` on the laptop takes the store and its log over whole. The repo opens there
+// with every commit, the NAS follows by itself and goes on in the laptop's store, and she moves it back the same way.
+func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-4", userVariantStore)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Phone = false
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 11*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		world.OpenDevices(ctx, t)
+		nas, laptop := world.Nas, world.Laptop
+		journeys := map[*userVariantNative]*userStore1Journey{}
+		clones := map[*userVariantNative]*userStore1Clone{}
+		texts := map[*userVariantNative]string{}
+		write := func(native *userVariantNative, line string) {
+			t.Helper()
+			texts[native] += privacy.Capture.CanaryText(line+" on the "+native.Name) + "\n"
+			clones[native].commit(ctx, t, "notes.txt", texts[native], line)
+			clones[native].run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		}
+		for _, native := range []*userVariantNative{nas, laptop} {
+			journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
+			journey.repoId = journey.makeRepo(ctx, t, native, privacy.Capture.CanaryText("the "+native.Name+"'s repo name"))
+			journeys[native], clones[native] = journey, journey.clone(ctx, t, native)
+			write(native, "Start the notes")
+			write(native, "Add to the notes")
+		}
+		awaitHolder := func(native *userVariantNative, holder *userVariantNative) {
+			t.Helper()
+			awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to use the "+holder.Name+"'s store", func(ctx context.Context) (bool, error) {
+				words, err := native.run(ctx, "storage", "status")
+				named := featStoreHolderLine.FindStringSubmatch(words)
+				return named != nil && strings.Contains(named[1], holder.Binding.SidecarId.String()), err
+			})
+			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+		}
+		move := func(from *userVariantNative, to *userVariantNative) {
+			t.Helper()
+			naming := to.Terminal(ctx, t, "indexer", "add", "--store")
+			naming.Await("[y/N] ")
+			naming.Answer("yes")
+			if words := naming.Finish(); !strings.Contains(words, "ur storage migrate") {
+				t.Errorf("naming the %s does not say how the store gets there: %q", to.Name, words)
+			}
+			awaitPassiveVaultT3(t, ctx, "the "+to.Name+" to offer the store's move", func(ctx context.Context) (bool, error) {
+				words, err := to.run(ctx, "storage", "status")
+				return strings.Contains(words, "the newest pending"), err
+			})
+			// named, and nothing moved
+			awaitHolder(to, from)
+			write(from, "Go on before the move to the "+to.Name)
+			write(to, "Go on before the move to the "+to.Name)
+
+			if words := moveFeatNative(ctx, t, to); !strings.Contains(words, "done: ") {
+				t.Fatalf("the store's move to the %s ended with %q\n%s\n%s", to.Name, words, to.recentLog(), from.recentLog())
+			}
+			awaitHolder(to, to)
+			awaitHolder(from, to)
+			if run.Chaos {
+				for _, native := range []*userVariantNative{to, from} {
+					native.Stop()
+					native.Start(ctx, t)
+					awaitHolder(native, to)
+				}
+				run.AddFaults(2)
+			}
+			for _, native := range []*userVariantNative{from, to} {
+				write(native, "Go on at the "+to.Name)
+				fresh := journeys[native].clone(ctx, t, native)
+				if have, want := fresh.head(ctx, t), clones[native].head(ctx, t); have != want {
+					t.Errorf("a new clone from the %s's store is at %s, not %s", to.Name, have, want)
+				}
+				if have, want := fresh.run(ctx, t, "rev-list", "--count", "HEAD"), clones[native].run(ctx, t, "rev-list", "--count", "HEAD"); have != want {
+					t.Errorf("a new clone from the %s's store holds %s commits, not %s", to.Name, have, want)
+				}
+			}
+		}
+		move(nas, laptop)
+		move(laptop, nas)
+
+		(&home3Store{world: world, run: run, laptop: laptop, repoId: journeys[nas].repoId}).serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		run.Complete()
 	})

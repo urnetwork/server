@@ -133,7 +133,7 @@ func AbuseName(name string) string {
 func abuseReportClassAllowed(class AbuseReporterClass) bool {
 	switch class {
 	case AbuseReporterClassPublic, AbuseReporterClassRoleMail, AbuseReporterClassMailReport,
-		AbuseReporterClassWebRisk, AbuseReporterClassFeed, AbuseReporterClassCtWatch,
+		AbuseReporterClassBurner, AbuseReporterClassWebRisk, AbuseReporterClassFeed, AbuseReporterClassCtWatch,
 		AbuseReporterClassSearchConsole, AbuseReporterClassTrustedFlagger:
 		return true
 	}
