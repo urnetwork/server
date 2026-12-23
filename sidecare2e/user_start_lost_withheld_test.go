@@ -315,12 +315,20 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		evsservice.SwitchGateOffForTest(true)
 		defer evsservice.SwitchGateOffForTest(false)
 		lostId := tablet.Sidecar().Identity().SidecarId
-		if _, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
+		removed, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)
+		if err != nil {
 			t.Fatalf("remove Ana's tablet: %v", err)
 		}
+		if _, err := ana.Follower().Client().WaitFor(ctx, removed.GetVersion()); err != nil {
+			t.Fatalf("Ana's laptop does not hold the removal: %v", err)
+		}
 		key, err := ana.Gkm.RotateRepo(ctx, repoId)
-		if err != nil || key.Generation() != oldKey.Generation()+1 || key.Cause() != sidecar.GkmCauseRemove {
-			t.Fatalf("Ana's laptop makes no key that leaves the tablet out: %+v, %v", key, err)
+		if err != nil {
+			t.Fatalf("Ana's laptop makes no new key: %v", err)
+		}
+		if key.Generation() != oldKey.Generation()+1 || key.Cause() != sidecar.GkmCauseRemove || key.Auth().GetVersion() < removed.GetVersion() {
+			t.Fatalf("Ana's laptop makes key %d for cause %d at %d, not one that leaves the tablet out at %d",
+				key.Generation(), key.Cause(), key.Auth().GetVersion(), removed.GetVersion())
 		}
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatalf("Ben's phone asks api for the rest of the log: %v", err)
