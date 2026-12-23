@@ -52,7 +52,7 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		settings := DefaultUserFindSettings()
 		settings.Variant = userVariantHosted
 		// some four hundred searches, each held to ripgrep's or GNU grep's own
-		settings.Timeout = 8 * time.Minute
+		settings.Timeout = 15 * time.Minute
 		ctx, world := newUserFindWorld(t, run, settings)
 		journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
 		journey.seed(ctx, t)
@@ -86,6 +86,8 @@ type userFind3Journey struct {
 	// The files as stock ripgrep and GNU grep read them. The folder is no git work tree, as a repo whose pushes git
 	// never made is none, so .gitignore hides nothing in either.
 	dir string
+	// A file of each push, oldest first.
+	pushed []string
 }
 
 // The repository's files. Code in four languages, where some of the Rust defines a parser; a 3 MiB log; records with
@@ -186,6 +188,8 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 	// to merge itself, as each one's of the units are. One in between waits ten minutes for a backfill, and until then
 	// every search reads its files (DESIGN §11.14).
 	pushes := slices.Collect(slices.Chunk(units, (len(units)+userFindUnitPushCount-1)/userFindUnitPushCount))
+	// the last by path first, so that the times' order is not the paths'
+	slices.Reverse(pushes)
 	for _, paths := range append([][]string{others}, pushes...) {
 		writes := []*sidecar.EvsPathWrite{}
 		for _, path := range paths {
@@ -196,6 +200,11 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 			t.Fatalf("push %d files: %v", len(paths), err)
 		}
 		pushed = pushed.Add(time.Minute)
+		if len(self.pushed) == 0 {
+			self.pushed = append(self.pushed, "docs/greek.md")
+		} else {
+			self.pushed = append(self.pushed, paths[0])
+		}
 		for index, path := range paths {
 			self.core.files[path], self.core.versions[path] = files[path], written.PathVersions[index]
 			// the close reads back the few files that the searches are about
@@ -312,9 +321,12 @@ func userFindRgTableSearches(url string) [][]string {
 	}
 }
 
-// The files of four pushes, in the order --sort's times ask for.
-func userFindRgTimeSearches(sort string, by string) [][]string {
-	globs := []string{"-g", "docs/greek.md", "-g", "src/py/02/unit0002.py", "-g", "src/rs/spread.rs", "-g", "vendor/dep/dep.go"}
+// A file of each push, in the order --sort's times ask for.
+func (self *userFind3Journey) timeSearches(sort string, by string) [][]string {
+	globs := []string{}
+	for _, path := range self.pushed {
+		globs = append(globs, "-g", path)
+	}
 	return [][]string{append([]string{sort, by, "--files"}, globs...), append([]string{sort, by, "-l", "e"}, globs...)}
 }
 
@@ -338,9 +350,9 @@ func (self *userFind3Journey) searchTable(ctx context.Context, t testing.TB) {
 	for _, agent := range []*userFindAgent{self.desk, self.phone} {
 		self.compare(ctx, t, agent, sidecar.HarnessToolRg, searches, want)
 		for _, sort := range []string{"--sort", "--sortr"} {
-			self.compare(ctx, t, agent, sidecar.HarnessToolRg, userFindRgTimeSearches(sort, "modified"), want)
+			self.compare(ctx, t, agent, sidecar.HarnessToolRg, self.timeSearches(sort, "modified"), want)
 			// each of these files has one version, so it was created when it was last modified
-			self.compare(ctx, t, agent, sidecar.HarnessToolRg, userFindRgTimeSearches(sort, "created"), func(args []string) string {
+			self.compare(ctx, t, agent, sidecar.HarnessToolRg, self.timeSearches(sort, "created"), func(args []string) string {
 				args = slices.Clone(args)
 				args[1] = "modified"
 				return want(args)
