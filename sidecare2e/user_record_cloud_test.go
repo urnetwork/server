@@ -290,7 +290,11 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	t.Helper()
 	inner, cloud := *self.inst1World, *self.rec6World
 	inner.Laptop, cloud.inst1World = vm.inst1Laptop, &inner
-	vm.window = cloud.Open(ctx, t, self.named(t, "claude"), rec6Start{Trusted: true})
+	// the hook's own event follows its enrollment at once, before the device has admitted itself, so it waits there for a
+	// vault, and the run says so
+	claude := *self.named(t, "claude")
+	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
+	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true})
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}
