@@ -171,9 +171,7 @@ func TestE2eUserTmpl15(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-15", 2)
 	closing := closeTmpl(t, "TMPL-15", nil)
 	withTmplHostedClose(t, closing, "dana-evals-run", map[string]map[string]string{"web": tmpl15Files()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
-		// hundreds of runs are more than the writes a world without taskworker's loops allots evs
-		(&dueStack{world: world.World}).fundWrites(ctx, t)
-		// and build1 reads its paths again after each
+		// build1 reads its paths again after each of hundreds of runs
 		closing.currentCapture().HoldChunks()
 		world.mergeParts(ctx, t, 0, 36)
 		preview := world.preview(t, "evals", tmpl15Repository)
@@ -294,8 +292,7 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 	files := tmpl15Files()
 	files[".ur/evals/plan"] = "rule " + tmpl15Tests + "\n"
 	withTmplHostedClose(t, closing, "dana-evals-weeks", map[string]map[string]string{"web": files}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
-		(&dueStack{world: world.World}).fundWrites(ctx, t)
-		// and build1 reads its paths again after each
+		// build1 reads its paths again after each of hundreds of runs
 		closing.currentCapture().HoldChunks()
 		world.mergeParts(ctx, t, 0, 4)
 		// its test needs nothing of it, and the other's test fails with it, until main drops that one
@@ -366,8 +363,7 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 	files := tmpl15Files()
 	files[".ur/evals/plan"] = "rule " + tmpl15Tests + "\n"
 	withTmplPaidWorld(t, closing, "dana-evals-raise", map[string]map[string]string{"web": files}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
-		(&dueStack{world: world.World}).fundWrites(ctx, t)
-		// and build1 reads its paths again after each
+		// build1 reads its paths again after each of hundreds of runs
 		closing.currentCapture().HoldChunks()
 		world.mergeParts(ctx, t, 0, 8)
 		installed := world.installs(ctx, t, world.preview(t, "evals", tmpl15Repository))

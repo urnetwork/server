@@ -23,7 +23,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -156,9 +155,7 @@ func runUserMail7LargeMailbox(t *testing.T) {
 		home := openUserMail7Home(t, run, closing, privacy)
 		// two years of mail, which came a message at a time, is put there first. evs paces its writes for the life of its
 		// drives, at some fifty new files a second, so for this one drive to take them in minutes it is allotted as many
-		allotment := evsservice.DefaultBudgetLoopSettings()
-		allotment.Budget.DriveByteCount *= userMail7LargeDriveCount
-		(&dueStack{world: home.World}).fundWritesOf(t.Context(), t, allotment)
+		home.World.AllotWrites(t, worldWriteBudgetOf(userMail7LargeDriveCount))
 		filling, filled := home.World.StepContext(t.Context(), 8*time.Minute)
 		defer filled()
 		const newest, news = "First of the new year", "While it downloads"

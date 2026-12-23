@@ -122,9 +122,7 @@ func withHimp7Suite(t *testing.T, name string, count int, body func(context.Cont
 		}
 		self := &himp7Suite{tmplHostedWorld: world, address: fmt.Sprintf("(%q, %s)", proxy.Hostname(), proxy.Port())}
 		world.paid.watch = self.watch
-		// hundreds of runs are more than the writes a world without taskworker's loops allots evs
-		(&dueStack{world: world.World}).fundWrites(ctx, t)
-		// and build1 reads its paths again after each
+		// build1 reads its paths again after each of hundreds of runs
 		closing.currentCapture().HoldChunks()
 		body(ctx, t, self, closing)
 	}, options...)

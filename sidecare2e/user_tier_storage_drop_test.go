@@ -40,7 +40,7 @@ func newUserTierStorageRetention(ctx context.Context, t testing.TB, world *userT
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, stop := userStoreRetentionBudget(ctx, t, worker.host)
+	budget, stop := userStoreRetentionBudget(ctx, t, worker)
 	gate, closeGate, err := world.T3().AddGate("tier-storage-retention")
 	if err != nil {
 		t.Fatal(err)

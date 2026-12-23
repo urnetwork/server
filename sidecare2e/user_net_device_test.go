@@ -455,9 +455,6 @@ func expectUserNetUnsent(t testing.TB, closing *caseClose, who string, gone *use
 // Hosted's and the store's: one network, whose devices share a log.
 func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, run *userVariantRun, server *userVariantNative) {
 	t.Helper()
-	// a device that leaves turns the network's keys, and the first writes under a new key wait for a fold evs has to be
-	// allotted
-	(&dueStack{world: world.World}).fundWrites(ctx, t)
 	laptop, networkId, settings := world.Laptop, sidecar.Id(world.Network.NetworkId), defaultUserNetSettings()
 	page := world.World.T3().Net().Capture().CanaryText("net1 page")
 	served := startNet1Server(ctx, t, page)

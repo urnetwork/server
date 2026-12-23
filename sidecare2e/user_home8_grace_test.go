@@ -885,7 +885,7 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker)
 	self := &userHome8Jobs{t: t, clock: clock, worker: worker, host: *worker.host, closes: []func(){stopBudget, endQuota, closeGate},
 		tasks: sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)}
 	self.host.Clock, self.host.Tasks, self.host.Budget, self.host.Quota = clock, self.tasks, budget, quota
