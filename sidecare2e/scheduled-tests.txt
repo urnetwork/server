@@ -1082,7 +1082,7 @@ user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
 user stack default sidecare2e TestE2eUserAttach9
 user stack default sidecare2e TestE2eUserAttach10
 user stack default sidecare2e TestE2eUserAttach11
-user stack default sidecare2e TestE2eUserAttach12
+user stack default sidecare2e TestE2eUserAttach12 TestE2eUserAttach12AgentSearch
 user stack default sidecare2e TestE2eUserAttach13
 user stack default sidecare2e TestE2eUserAttach14
 user stack default sidecare2e TestE2eUserAttach15
