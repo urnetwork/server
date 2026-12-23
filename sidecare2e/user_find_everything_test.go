@@ -71,7 +71,11 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		}
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: world.statements("docs", "code")})
+		closing.Screens().Says(userFindDeskName, "its agent's work", "agents must publish the keys")
+		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone")
+		world.finish(ctx, t, closing, &userFindClose{
+			repos: []*userFindRepo{journey.docs, journey.code}, statements: append(statements, journey.mailboxAdmins(ctx, t)...),
+		})
 		run.Complete()
 	})
 }
@@ -90,6 +94,31 @@ type userFind1Journey struct {
 type userFindShown struct {
 	name string
 	hit  *sdk.SidecarSearchHit
+}
+
+// The statements by which each of Dana's computers made itself an admin of her mailbox once it held the mailbox's key
+// (DESIGN §8.8), the one that was first before the other.
+func (self *userFind1Journey) mailboxAdmins(ctx context.Context, t testing.TB) []string {
+	t.Helper()
+	mailboxId := awaitUserDecMessage(ctx, t, self.Phone.app, "inbox", userFindMailTitle).RepoId
+	positions := map[string]uint64{}
+	for name, sidecarId := range map[string]sidecar.Id{
+		userVariantLaptop: self.Laptop.Binding.SidecarId, userFindDeskName: self.desk.core.Identity().SidecarId,
+	} {
+		for _, admin := range self.phone.core.ConfigFollower().VerifiedState().Repo(mailboxId).GetAdmins() {
+			if bytes.Equal(admin.GetSidecarId(), sidecarId.Bytes()) {
+				positions[name] = admin.GetAt()
+			}
+		}
+		if positions[name] == 0 {
+			t.Fatalf("the %s is no admin of Dana's mailbox", name)
+		}
+	}
+	statements := []string{"repo_admin by " + userVariantLaptop, "repo_admin by " + userFindDeskName}
+	if positions[userFindDeskName] < positions[userVariantLaptop] {
+		slices.Reverse(statements)
+	}
+	return statements
 }
 
 // One search on the phone, whole. An app ends a search whose repos moved under it with "what was searched changed: search
