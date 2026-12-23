@@ -486,7 +486,8 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 
 		// the two bounds each give one key
 		bearers := []string{}
-		for _, seconds := range []int{300, 900} {
+		invite := func(seconds int) {
+			t.Helper()
 			before := sam.keyCount(ctx)
 			status, answer := sam.sendAsk(ctx, t, sam.signAsk(t, owner.Sidecar()), fmt.Sprintf(`{"duration_seconds":%d}`, seconds))
 			var key struct {
@@ -499,10 +500,13 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 				t.Errorf("an invite for %d seconds made %d keys", seconds, made)
 			}
 			bearers = append(bearers, key.AuthKey)
+			sam.stateLock.Lock()
+			defer sam.stateLock.Unlock()
+			sam.invites = append(sam.invites, key.AuthKey)
 		}
-		sam.stateLock.Lock()
-		sam.invites = append(sam.invites, bearers...)
-		sam.stateLock.Unlock()
+		for _, seconds := range []int{300, 900} {
+			invite(seconds)
+		}
 		sam.outage(ctx, t, laptop)
 
 		// one enrollment each, and no admission with it
@@ -593,6 +597,8 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 		if made := sam.keyCount(ctx) - before; made != 0 {
 			t.Errorf("the refused requests made %d keys", made)
 		}
+		// each refusal was for what it asked: Sam's laptop still gets a key
+		invite(300)
 		sam.requirePrivate(t, laptop)
 	})
 }
