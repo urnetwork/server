@@ -184,6 +184,8 @@ type enclaveWorldExtension struct {
 	startIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// The provision source a sponsor's device installs, over the world's own.
 	source func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource
+	// Gives a sponsor's device its source and controls, in place of installing them on it. Nil installs them.
+	install func(device *sidecar.Sidecar, source sidecar.EnclaveProvisionSource, controls *sidecar.EnclaveLifecycle) (func(), error)
 	// The sponsors' devices hold the world's policy already, with their models' own gate over it.
 	policyHeld bool
 }
@@ -1208,7 +1210,11 @@ func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approve
 	if self.extension != nil && self.extension.source != nil {
 		source = self.extension.source(result)
 	}
-	uninstall, err := core.InstallEnclaveProvisioner(source, &sidecar.EnclaveLifecycle{
+	install := (*sidecar.Sidecar).InstallEnclaveProvisioner
+	if self.extension != nil && self.extension.install != nil {
+		install = self.extension.install
+	}
+	uninstall, err := install(core, source, &sidecar.EnclaveLifecycle{
 		Sidecar: core, Store: store,
 		Keeper:        &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: result.observe},
 		DecideRemoval: source.Decide, Status: result.status, Revoke: result.revoke, Retire: result.retire,

@@ -185,12 +185,13 @@ func (self *userPar12OwnSession) finish(answer string) {
 	self.happens(&sidecar.AttachedNewSessionEvent{Kind: "done", Text: answer})
 }
 
-// The card of a run that started in a session of its own, with why.
-func (self *userPar12Runs) awaitNew(ctx context.Context, t testing.TB, session *userPar12Session, run, reason string) *sidecar.DaemonRunCard {
+// The card of a run that started in a session of its own, with why. Only the device that sent a run stops it, so own says
+// whether this phone did.
+func (self *userPar12Runs) awaitNew(ctx context.Context, t testing.TB, session *userPar12Session, run, reason string, own bool) *sidecar.DaemonRunCard {
 	t.Helper()
 	card := self.await(ctx, t, session, run, "the run's new session", func(card *sidecar.DaemonRunCard) bool { return card.State != "sent" && card.State != "queued" })
-	if card.State != "started" || !card.NewSession || card.Reason != reason || !card.Stoppable || card.SwitchTo != "" {
-		t.Fatalf("the run's card reads %+v, want one started with %q", card, reason)
+	if card.State != "started" || !card.NewSession || card.Reason != reason || card.Stoppable != own || card.SwitchTo != "" {
+		t.Fatalf("the run's card reads %+v, want one started with %q, this phone's own: %t", card, reason, own)
 	}
 	return card
 }

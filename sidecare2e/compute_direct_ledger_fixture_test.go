@@ -26,7 +26,9 @@ import (
 type directFixtureLedger struct {
 	// The broker uses the real SettleDirect, FlagMismatch and DirectAllowed.
 	computeservice.ComputeDirectSettleLedger
-	world *computeLedgerWorld
+	// The real ledger whole, whose Hold takes every call a case gives no lines of its own.
+	shipped computeservice.ComputeDirectLedger
+	world   *computeLedgerWorld
 
 	stateLock   sync.Mutex
 	networks    map[sidecar.Id]bool
@@ -37,8 +39,10 @@ type directFixtureLedger struct {
 }
 
 func newDirectFixtureLedger(world *computeLedgerWorld) *directFixtureLedger {
+	shipped := computeservice.NewComputeDirectLedger(world.env, world.settings)
 	return &directFixtureLedger{
-		ComputeDirectSettleLedger: computeservice.NewComputeDirectLedger(world.env, world.settings),
+		ComputeDirectSettleLedger: shipped,
+		shipped:                   shipped,
 		world:                     world,
 		networks:                  map[sidecar.Id]bool{},
 		budgetLines:               map[sidecar.Id][]*computemodel.ComputeBudgetLine{},
@@ -80,33 +84,39 @@ func (self *directFixtureLedger) setLines(resolve func(subjects *computeledger.C
 	self.resolveLines = resolve
 }
 
+// The lines a case gave the call's subjects, nil for none.
+func (self *directFixtureLedger) caseLines(subjects *computeledger.ComputeBudgetSubjects) []*computemodel.ComputeBudgetLine {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.resolveLines != nil {
+		return self.resolveLines(subjects)
+	}
+	return self.budgetLines[subjects.NetworkId]
+}
+
 func (self *directFixtureLedger) budgets(ctx context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {
-	lines := func() []*computemodel.ComputeBudgetLine {
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		if self.resolveLines != nil {
-			return self.resolveLines(subjects)
-		}
-		return self.budgetLines[subjects.NetworkId]
-	}()
-	if lines != nil {
+	if lines := self.caseLines(subjects); lines != nil {
 		return lines, nil
 	}
 	return self.world.inferenceBudgets(ctx, subjects)
 }
 
-// Hold the declared price and reserve against the costliest model, using
-// the fixture's budget lines. Settlement must use this same direct path.
+// The real ledger's hold, under the defaults and the network's signed policy. A case that gave a subject lines of its
+// own has the same hold taken against those.
 func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservice.ComputeDirectHoldRequest) (*computeservice.ComputeDirectHoldAnswer, error) {
 	if request.CostliestNanoUsd < request.HoldNanoUsd {
 		return nil, errors.New("direct fixture got a reservation below the declared hold")
 	}
-	lines, err := self.budgets(ctx, &computeledger.ComputeBudgetSubjects{
+	lines := self.caseLines(&computeledger.ComputeBudgetSubjects{
 		NetworkId: request.NetworkId, Kind: computemodel.ComputeChargeKindInference,
 		SidecarId: request.SidecarId, AgentId: request.AgentId, MemberId: request.MemberId,
 	})
-	if err != nil {
-		return nil, err
+	if lines == nil {
+		answer, err := self.shipped.Hold(ctx, request)
+		if err == nil && answer.Admitted {
+			self.noteHold(answer.OpKey, request)
+		}
+		return answer, err
 	}
 	answer, err := computeledger.ComputeHold(self.world.env, ctx, self.world.settings, &computeledger.ComputeHoldRequest{
 		NetworkId: request.NetworkId, SubjectRef: request.RequestId, SidecarId: request.SidecarId,
@@ -127,11 +137,16 @@ func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservi
 		}
 	}
 	if answer.Admitted {
-		self.stateLock.Lock()
-		self.holds[answer.OpKey] = *request
-		self.stateLock.Unlock()
+		self.noteHold(answer.OpKey, request)
 	}
 	return result, nil
+}
+
+// Keeps what an admitted call was held under, for a case to read back.
+func (self *directFixtureLedger) noteHold(opKey sidecar.Id, request *computeservice.ComputeDirectHoldRequest) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.holds[opKey] = *request
 }
 
 // Releases an operation as the real retry path does after an unknown lookup.
