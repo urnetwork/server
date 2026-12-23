@@ -80,6 +80,9 @@ type userImportRoomWorldSettings struct {
 	Egress string
 	// The rooms of imports are the product's own (user_import_product_world_test.go), in place of this world's.
 	Product bool
+	// The signed policy says what a room's image holds for imports and the catalog lists its machine, so a device with a
+	// release's own launch source offers imports too, as the phone's app then does.
+	Shipped bool
 	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
 	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
 	// Adjusts the broker's enclave settings before it starts.
@@ -346,6 +349,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	extension := &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			self.enclaves.pinRooms(policy)
+			if self.settings.Shipped {
+				self.pinImports(policy)
+			}
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
 			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
@@ -373,6 +379,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			}
 		},
 		deps: self.installEnclaveRoutes,
+	}
+	if self.settings.Shipped {
+		extension.sections = self.enclaveSections
 	}
 	self.widenRemoteModel(extension)
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, extension)

@@ -2,7 +2,8 @@
 
 // The parts of IMP-1, IMP-3, IMP-4 and IMP-5 from Dana's yes on: the approval, the setup's phases, the export, and an
 // import that stops and wakes. They run over the rooms of user_import_room_world_test.go, which stand in for the
-// product's own, so none of them qualifies its case. IMP-4 and IMP-5 themselves are in user_import_product_test.go.
+// product's own, so none of them qualifies its case. IMP-1 itself is in user_import_phone_test.go, IMP-4 and
+// IMP-5 in user_import_product_test.go.
 // The reviews before a Get are in user_import_test.go.
 package sidecare2e
 
@@ -36,12 +37,6 @@ import (
 
 const userImportProviderMissing = "Missing in the product: the import provider (sidecar/program_import_provider.go's programImportProvisionSource), " +
 	"which only sidecar/program_import_rooms_testhooks.go implements"
-
-// IMP-1: a featured skill's page, the first import's disclosure, then Get in one tap.
-func TestE2eUserImp1(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp1Featured holds steps 1 and 2 and the disclosure's text; TestE2eUserImp1Get holds steps 3 and 4 from the laptop over stand-in rooms. " +
-		userImportProviderMissing + ", so no phone can Get; the setup's log by phase on the import's page; the Featured skills panel in ur.io's Bot")
-}
 
 // IMP-3: sharing an import shares a reference, which the receiver checks by its digest.
 func TestE2eUserImp3(t *testing.T) {

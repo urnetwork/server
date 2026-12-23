@@ -135,6 +135,8 @@ type directComputeExtension struct {
 	catalog func(*protocol.InferCatalogModel)
 	// Gives the catalog's further models. The world's stores are open, and its policy is signed.
 	models func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel
+	// Gives the catalog's sections beside its models, as the hourly job adds them.
+	sections func() []*protocol.InferCatalogSection
 	// The broker's adapters in place of the registered ones.
 	adapters func(*computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error)
 	// Edits each enrolled device's settings before it starts. laptop then edits those of a network's first device alone.
@@ -299,11 +301,15 @@ func (self *directComputeWorld) publishCatalog(ctx context.Context) {
 	if self.extension.models != nil {
 		catalogModels = append(catalogModels, self.extension.models(ctx, self)...)
 	}
+	sections := []*protocol.InferCatalogSection{}
+	if self.extension.sections != nil {
+		sections = self.extension.sections()
+	}
 	now := self.clock.Now()
 	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
 	err = store.Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
-		Answer:    &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Models: catalogModels},
+		Answer:    &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Models: catalogModels, Sections: sections},
 		Exposures: exposures,
 	})
 	if err != nil {
