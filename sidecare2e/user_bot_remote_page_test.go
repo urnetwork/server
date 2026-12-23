@@ -193,7 +193,10 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	world, ctx, pageSettings := openUserSite3(t, run, closing)
+	// the page reaches the laptop over its own socket to the platform, which takes it once an environment names its origin
+	world, ctx, pageSettings := openUserSite3(t, run, closing, func(settings *userVariantSettings) {
+		settings.Configure = append(settings.Configure, admitSitePageOrigin)
+	})
 	laptop := world.Laptop
 	self := &userBot5Page{userSite3: world, target: "device:" + laptop.Binding.SidecarId.String()}
 
