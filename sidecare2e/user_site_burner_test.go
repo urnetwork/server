@@ -240,7 +240,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		}, closing.join)
+		}, admitSitePageOrigin, closing.join) // only the page's own socket reaches the NAS
 		keep := pageSettings.keepCredentials(settings)
 		sam.keepBeacons(settings, pageSettings.Name)
 		sam.world = newUserVariantBase(t, settings)
