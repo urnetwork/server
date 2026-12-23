@@ -256,7 +256,8 @@ type rec6Reply struct {
 	Asked string `json:"asked,omitempty"`
 	// The server's answer, absent where the person declined.
 	Result json.RawMessage `json:"result,omitempty"`
-	// What the hooks of a told event printed for the harness, and what they said was wrong with it.
+	// What the hooks of the session's start or of a told event printed for the harness, and what they said was wrong with
+	// the event.
 	Printed   []string `json:"printed,omitempty"`
 	Complaint string   `json:"complaint,omitempty"`
 }
@@ -350,8 +351,18 @@ func (self *rec6Session) open(ctx context.Context) (*rec6Reply, error) {
 		reply.Hooked = append(reply.Hooked, hook.event+" "+hook.file)
 	}
 	reply.Server = self.report.Server
-	if _, err := self.fire(ctx, self.harness.wire.start, "", nil); err != nil {
+	started, err := self.fire(ctx, self.harness.wire.start, "", nil)
+	if err != nil {
 		return reply, err
+	}
+	for _, hook := range started {
+		if hook.Printed == "" {
+			continue
+		}
+		if !userRecordOpenThreads([]byte(hook.Printed)) {
+			return reply, fmt.Errorf("the %s hook of %s answered %q", hook.Event, hook.File, hook.Printed)
+		}
+		reply.Printed = append(reply.Printed, hook.Printed)
 	}
 	if self.server == nil {
 		return reply, nil
