@@ -404,14 +404,14 @@ func answerUserTool4AtDesk(ctx context.Context, t testing.TB, world *userToolWor
 	const ask = "Look for the supplier's note in my mail account."
 	desk := world.desk
 	agent := desk.newAgent(ctx, "planner", sidecar.ServiceToolConnectionRequest)
-	desk.script(userToolPlanned(t,
+	desk.script(
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: ask}, ToolCalls: []*computetest.ScriptedToolCall{
 			userToolScriptedCall(t, "ask-microsoft", sidecar.ServiceToolConnectionRequest, map[string]any{
 				"service": "microsoft", "features": []string{"notes"}, "reason": "The supplier wrote to that account.",
 			}),
 		}},
 		userTool4Answered("ask-microsoft", "connected", "I can read it now."),
-	)...)
+	)
 	from := desk.send(ctx, agent, ask)
 	next := from
 	card := &sidecar.ConnectionRequestCard{}
