@@ -269,6 +269,12 @@ func open6Row(t testing.TB, review *sidecar.ThreadReview, kind, title string) *s
 func (self *open6Files) awaitWork(ctx context.Context, t testing.TB, stack *userParStack, work int) *sidecar.ThreadReview {
 	t.Helper()
 	var review *sidecar.ThreadReview
+	counted := false
+	defer func() {
+		if !counted {
+			t.Logf("the %s counts, want %d: %s", self.device, work, userProgramJson(t, review))
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the count of open work on the "+self.device, func(ctx context.Context) (bool, error) {
 		if err := errors.Join(stack.writer.Flush(ctx), stack.phoneRecord.Flush(ctx)); err != nil {
 			return false, err
@@ -276,6 +282,7 @@ func (self *open6Files) awaitWork(ctx context.Context, t testing.TB, stack *user
 		review = self.review(t)
 		return review.Work == work, nil
 	})
+	counted = true
 	for _, group := range review.Groups {
 		for _, row := range group.Rows {
 			open6Showed(self.device, open6WorkShown, group.Kind, row.Title, row.State)

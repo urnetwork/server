@@ -1368,6 +1368,7 @@ func TestE2eUserOpen11(t *testing.T) {
 		defer stack.harness.Subscribe(events.take)()
 		console := stack.openConsole(ctx, t, open11Agent)
 		agent := stack.consoleAgent(ctx, t, open11Agent)
+		place.started(open6Laptop)
 
 		// a run is at work all the while
 		const count = "Count the chairs in the plan."
@@ -1583,6 +1584,9 @@ func TestE2eUserOpen8(t *testing.T) {
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
 		other := stack.agent(ctx, t, open8Other, sidecar.HarnessToolEvsRead)
+		for range []string{open8Strong, open8Other, open8Weak} {
+			place.started(open6Laptop)
+		}
 		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{"tools_load", sidecar.HarnessToolEvsRead}})
 		if err != nil {
 			t.Fatal(err)
@@ -1722,6 +1726,7 @@ func TestE2eUserOpen7(t *testing.T) {
 		address := notes.address(open6Path)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite)
+		place.started(open6Laptop)
 		history := &open7History{place: place, notes: notes}
 		history.add(notes.write(ctx, t, open6Path, open7Text), "", open7Text)
 		agentWrites := func(text string) {
@@ -1890,6 +1895,7 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 	ahead := func(world *WorldSettings) { world.EvsTimeBound = 20 * time.Minute }
 	place.run(t, "dana-open-7-parked", nil, ahead, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, "read", "write", "edit")
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		file := sidecar.FileOpenArgs{Path: open6Path, AgentId: agent.Id().String()}
 		call := func(id, tool string, args map[string]any) *computetest.ScriptedToolCall {
@@ -2066,6 +2072,7 @@ func TestE2eUserOpen10(t *testing.T) {
 			t.Fatal(err)
 		}
 		session := userBot4Agent(t, phoneHarness, opened)
+		place.started(open6Phone)
 		stack.model.onText("Which notes are for the studio?", userParText("Your notes 123."))
 		userBot4Prompt(ctx, t, session, "Which notes are for the studio?")
 		sheet := &open10Picker{}
@@ -2091,6 +2098,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		// 2: on the laptop's app she saves a copy to a folder she picks
 		defer stack.harness.Subscribe(lines.take)()
 		agent := stack.agent(ctx, t, open10Agent, sidecar.HarnessToolEvsRead)
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		studio := filepath.Join(t.TempDir(), "Studio")
 		if err := os.Mkdir(studio, 0o700); err != nil {
@@ -2137,6 +2145,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		place.qualification.at(t, stack.world, open10BeforeConsole)
 		console := stack.openConsole(ctx, t, open10Console)
 		consoleAgent := stack.consoleAgent(ctx, t, open10Console)
+		place.started(open6Laptop)
 		run = consoleAgent.Run().Id()
 		home, err := filepath.EvalSymlinks(stack.terminal.home)
 		if err != nil {

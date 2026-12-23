@@ -75,6 +75,9 @@ func (self *open6Case) signed(statements ...string) {
 	self.statements = append(self.statements, statements...)
 }
 
+// An agent of Dana's is open on device, which makes its own repo.
+func (self *open6Case) started(device string) { self.signed("repo_create(agent) by " + device) }
+
 // One more device of Dana's, which her laptop admitted.
 func (self *open6Case) admitted(core *sidecar.Sidecar, device string) {
 	self.deviceNames[core.Identity().SidecarId] = device
