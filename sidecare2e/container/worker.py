@@ -628,6 +628,12 @@ def cgroup_rights(files):
     return ["--security-opt", "writable-cgroups=true"] if "cgroup/unit" in files else []
 
 
+def sysctls(phases):
+    """The kernel setting a shard's container starts with, where all its phases ask for one (run.py's SYSCTLS)."""
+    wanted = {phase.get("sysctl") for phase in phases}
+    return ["--sysctl", wanted.pop()] if len(wanted) == 1 and None not in wanted else []
+
+
 def free_memory_percent():
     if sys.platform == "darwin":
         match = re.search(r"free percentage: ([0-9]+)%", output(["memory_pressure"]))
@@ -672,7 +678,8 @@ def run_shard(settings, campaign, index, count, stopping):
     started = time.monotonic()
     command = [
         "docker", "run", "-i", "--name", name, "--label", f"sidecar-e2e-worker={campaign['folder'].name}", "--init",
-        "--network", "none", *network_rights(files), *cgroup_rights(files), "--memory", settings.memory, "--memory-swap", settings.memory,
+        "--network", "none", *network_rights(files), *cgroup_rights(files), *sysctls(phases),
+        "--memory", settings.memory, "--memory-swap", settings.memory,
         "--shm-size", "512m", "--ulimit", "nofile=262144:262144", "--tmpfs", f"/data:size={settings.data_size},mode=755",
         "--tmpfs", f"/work:exec,size={settings.work_size},mode=755", "--entrypoint", "/bin/bash", campaign["image"],
         "-c", "tar -xf - -C / --no-same-owner && exec /bin/bash /work/entry.sh"]
@@ -757,8 +764,8 @@ def summary(rows, shards):
 
 
 def shard_count(plan, mode):
-    """The fewest shards whose phases fit the mode's wall at their own time limits."""
-    count = 1
+    """The fewest shards whose phases fit the mode's wall at their own time limits, one of them for a kernel setting."""
+    count = 1 + (len({"sysctl" in phase for phase in plan}) == 2)
     while max(sum(map(runner.phase_minutes, runner.shard_plan(plan, (index, count))))
               for index in range(1, count + 1)) > runner.WALL_MINUTES[mode]:
         count += 1
@@ -799,6 +806,8 @@ def main(settings):
     if not plan:
         raise ValueError("the selection has no tests")
     count = settings.shards or shard_count(plan, settings.mode)
+    if count == 1 and len({"sysctl" in phase for phase in plan}) == 2:
+        raise ValueError("a test of this selection needs a container of its own: give --shards 2 or more")
     shards = [index for index in range(1, count + 1) if runner.shard_plan(plan, (index, count))]
     if settings.plan_only:
         for index in shards:
