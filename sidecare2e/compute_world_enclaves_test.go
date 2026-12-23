@@ -586,9 +586,10 @@ type enclaveRoom struct {
 	stateLock sync.Mutex
 	status    string
 	deletes   int
-	// The incarnation the room enrolled, and whether its network's log showed it revoked when the provider was first
-	// asked to delete the room: a stop destroys it no sooner (DESIGN-COMPUTE §11.4's End row).
+	// The incarnation the room enrolled, when the provider was first asked to delete the room, and whether its network's
+	// log showed that incarnation revoked by then: a stop destroys the room no sooner (DESIGN-COMPUTE §11.4's End row).
 	sidecarId    sidecar.Id
+	deletedAt    time.Time
 	revokedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
@@ -830,7 +831,7 @@ func (self *enclaveRoom) delete(ctx context.Context) {
 		defer self.stateLock.Unlock()
 		self.deletes += 1
 		if self.deletes == 1 {
-			self.revokedFirst = revoked
+			self.deletedAt, self.revokedFirst = time.Now(), revoked
 		}
 		self.status = "deleted"
 	}()
