@@ -212,11 +212,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
 		touches := []string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline}
 		slices.Sort(touches)
-		named, err := json.Marshal(touches)
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireTmplInstallSays(t, "the update on the phone", shown.Text, string(named))
+		requireTmplInstallSays(t, "the update on the phone", shown.Text, "| 4 files:\n    |   "+strings.Join(touches, "\n    |   ")+"\n")
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		moved := world.installed(ctx, t, filed, "guardrails", tmplInstallApi, "ur/guardrails/update", 2)
 		pull := world.installPull(t, tmplInstallApi, moved)
