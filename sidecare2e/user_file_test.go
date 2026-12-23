@@ -1458,8 +1458,82 @@ func checkUserFile5Deleted(ctx context.Context, t testing.TB, reach *userFileRea
 // Steps 1 and 2 on the phone, which has no worktree: the mention of the repo's docs/a.md, and a find by the turn that says
 // it, give docs/guide.md once the agent's git push renamed it.
 func TestE2eUserFile5PhoneRename(t *testing.T) {
-	t.Skip("not run: a git ref's renames reach the names index by the committer's companion push (DESIGN-COMPUTE §39.5), " +
-		"which nothing outside tests builds (sidecar newIndexCompanion), so a phone takes the renamed file for a deleted one")
+	runUserFileReach(t, &userFileReachArgs{caseId: "FILE-5", name: "dana-renames",
+		leftOut: map[sidecartest.CaseCheck]string{
+			sidecartest.CaseCheckOnce:   "the case compares the run's links before and after the push, and the repo counts its versions",
+			sidecartest.CaseCheckRecord: "the case reads the run on the phone as a signed session",
+		},
+		configure: func(world *userToolWorldSettings) { world.ComputerCount, world.Timeout = 2, 8*time.Minute },
+	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
+		desk := reach.desk
+		reach.keepHistory(t)
+		// ur daemon pushes a git repo's index files after each push of its agents
+		desk.core.KeepRepoIndexesForTest(t, reach.writer)
+		app := reach.addRepo(ctx, t, "app")
+		reach.openGit(ctx, t, app, map[string]string{"docs/a.md": "# Parking\nBy the harbor.\n", "README.md": "The app.\n"})
+		agent := desk.newAgent(ctx, "dana-renames", userBot1Tools()...)
+		prompt := func(text string) {
+			t.Helper()
+			turn := desk.prompt(ctx, agent, text)
+			for _, id := range turn.order {
+				if turn.call(t, id).failed {
+					t.Fatalf("%s failed: %s", id, turn.call(t, id).text)
+				}
+			}
+		}
+
+		const open, answer = "Open the app repo.", "The harbor garage is the nearest."
+		first := "Where do we park for the tasting evening? See docs/a.md and " + app.url("docs/a.md") + "."
+		desk.script(userToolPlanned(t, userFileStep(&computetest.ScriptedMatch{UserText: open}, userFileClone(t, "clone", reach.gitRemote(app))), userFileSays(userFileAfter("clone"), "It is open."))...)
+		// no read of the file its prompt names: a grader would read the plan and the file beside the answer
+		desk.script(userFileSays(&computetest.ScriptedMatch{UserText: first}, answer))
+		prompt(open)
+		prompt(first)
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		runId := agent.Run().Id()
+		awaitUserFileMessages(ctx, t, reach.phoneRecord, reach.vaultId, runId, answer)
+		phone := reach.phone.app
+		held := userFile5Mentions(t, reach, "phone", phone, runId)
+		inRepo := userFile5Mention(t, held, app.url("docs/a.md"))
+		old, renamed := reach.phoneUrl(ctx, t, app, "docs/a.md"), reach.phoneUrl(ctx, t, app, "docs/guide.md")
+		if card := userFile5Card(t, reach, "phone", phone, inRepo); card.Path != old || strings.Contains(card.Why, "renamed") {
+			t.Errorf("before the rename a tap on %s opens %+v on the phone", inRepo.Written, card)
+		}
+		if found := userFoundPaths(findUserFiles(t, phone, map[string]any{"query": "tasting evening"})); !slices.Contains(found, old) {
+			t.Errorf("before the rename the phone's find by the turn's words gave %v, without %s", found, old)
+		}
+
+		// 1. The agent renames the file and pushes.
+		const rename, done = "Call that page guide.md.", "It is docs/guide.md now."
+		desk.script(userToolPlanned(t,
+			userFileStep(&computetest.ScriptedMatch{UserText: rename}, userFileGit(t, "move", "mv", "docs/a.md", "docs/guide.md")),
+			userFileStep(userFileAfter("move"), userFileGit(t, "commit", "commit", "-m", "Rename the page")),
+			userFileStep(userFileAfter("commit"), userFileGit(t, "push", "push")),
+			userFileStep(userFileAfter("push"), userToolScriptedCall(t, "recall", "find", map[string]any{"query": "tasting evening", "path": "."})),
+			userFileSays(userFileAfter("recall"), done))...)
+		prompt(rename)
+
+		// 2. On the phone the old turn's words find the file under its new name, and its mention opens it there.
+		var found []string
+		awaitPassiveVaultT3(t, ctx, "the phone to find the file by the turn's words under its new name", func(context.Context) (bool, error) {
+			found = userFoundPaths(findUserFiles(t, phone, map[string]any{"query": "tasting evening"}))
+			return slices.Contains(found, renamed), nil
+		})
+		if slices.Contains(found, old) {
+			t.Errorf("the phone's find gives the old name too: %v", found)
+		}
+		if card := userFile5Card(t, reach, "phone", phone, inRepo); card.Path != renamed || card.Why != "renamed from docs/a.md" || !strings.Contains(card.Preview, "By the harbor.") {
+			t.Errorf("a tap on %s opens %+v on the phone", inRepo.Written, card)
+		}
+		closing := reach.closing
+		closing.Plant(closing.currentCapture(), "a file's text", "By the harbor.")
+		closing.Screens().Says("phone", "a mention's card", "renamed from docs/a.md")
+		if now := userFile5Mentions(t, reach, "phone", phone, runId); len(now) < len(held) || !slices.EqualFunc(now[:len(held)], held, sameUserFile5Mention) {
+			t.Errorf("the run's mentions changed under the rename: %d before, %d now", len(held), len(now))
+		}
+	})
 }
 
 // Also: the session keeps a stub in a web search's place, and the stub links nothing, though what it stands for named
