@@ -410,6 +410,7 @@ type userImportRepositoryWorld struct {
 
 // Runs one part of IMP-9, whose cards wait approvalTimeout for Dana, and ends it with the close.
 func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, run func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld)) {
+	qualification := readUserToolQualification(t, "IMP-9")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, approvalTimeout, 7*time.Minute
 	closing := newCaseClose(t, "IMP-9", nil)
@@ -418,7 +419,7 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 		rooms.public.expectImportWindows(closing)
 		world := &userImportRepositoryWorld{userImportRoomWorld: rooms, closing: closing, repository: rooms.publishRepository(ctx, t)}
 		world.connectHost(ctx, t)
-		world.room = world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		world.room = world.getWithFault(ctx, t, qualification, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 		world.applyEgress(ctx, t, world.room)
 		world.showsImport(ctx, t, closing, computetest.FakePackStack, world.room)
 		world.main = world.repository.tip("main")
@@ -432,12 +433,13 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 		}
 		world.requirePrivate(t, tokens)
 		world.finishClose(ctx, t, closing, world.room)
+		qualification.hold()
 	})
 }
 
 // IMP-9: the repository Dana names reaches the import through the git pipe, its work comes back on branches of its own
 // in her store alone, and one yes on her phone is all that opens a pull request, from her desk and with her connection.
-func TestE2eUserImp9Repository(t *testing.T) {
+func TestE2eUserImp9(t *testing.T) {
 	// the desk asks for the import's standing before each step of a delivery, which has to end inside the card's limit
 	runUserImportRepositoryWorld(t, 3*time.Minute, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
 		closing, repository, room, main := world.closing, world.repository, world.room, world.main
