@@ -345,7 +345,7 @@ func TestE2eUserImp5(t *testing.T) {
 		}
 		first := world.getWithFault(ctx, t, qualification, skills.Name, skills.Repo, "--harness", "claude", "--idle", fmt.Sprint(idleMinutes))
 		world.takeCards(t, userImportAction)
-		installed := world.installed(t, skills.Name)
+		installed, placed := world.installed(t, skills.Name), first.skills(t)
 		world.showsImport(ctx, t, closing, skills.Name, first)
 		world.talks(ctx, t, closing, first)
 		quietAt := time.Now()
@@ -385,7 +385,7 @@ func TestE2eUserImp5(t *testing.T) {
 		if second == first {
 			t.Fatal("the import woke in no new room")
 		}
-		requireUserImportSkills(t, second, first.skills(t))
+		requireUserImportSkills(t, second, placed)
 		world.expectRoomEnds(closing, second)
 		world.talks(ctx, t, closing, second)
 
@@ -434,7 +434,7 @@ func TestE2eUserImp5(t *testing.T) {
 		}
 		world.expectRoomEnds(closing, third)
 		reply, err := third.turn(ctx, &userFlHarnessCall{Op: "tool", Tool: "agent_inbox", Args: map[string]any{"unread_only": true}})
-		if err != nil || reply.Refusal != "" || !strings.Contains(fmt.Sprintf("%+v", *reply), asked) {
+		if err != nil || reply.Refusal != "" || !strings.Contains(string(reply.Result), asked) {
 			t.Fatalf("the woken import's inbox: %+v, %v", reply, err)
 		}
 		if name := string(world.importAgent(ctx, t, client, third)); name != importAgent {
@@ -447,6 +447,7 @@ func TestE2eUserImp5(t *testing.T) {
 		onDocs := world.getMore(ctx, t, docs.Name, docs.Repo, "--harness", "claude")
 		onStack := world.getMore(ctx, t, stack.Name, stack.Repo, "--harness", "claude")
 		world.takeCards(t, userImportAction, userImportAction)
+		docsPlaced := onDocs.skills(t)
 		world.expectRoomEnds(closing, onDocs, onStack)
 		world.talks(ctx, t, closing, onStack)
 		rooms = len(world.enclaves.rooms.all())
@@ -515,7 +516,7 @@ func TestE2eUserImp5(t *testing.T) {
 		world.requireSnapshot(ctx, t, again)
 		anew := world.newestRoom(t, again.Reference.Enclave)
 		world.expectRoomEnds(closing, anew)
-		requireUserImportSkills(t, anew, onDocs.skills(t))
+		requireUserImportSkills(t, anew, docsPlaced)
 		world.talks(ctx, t, closing, anew)
 
 		world.finishClose(ctx, t, closing, first, second, third, onDocs, onStack, fourth, refused, anew)
