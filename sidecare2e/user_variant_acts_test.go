@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -32,32 +33,63 @@ import (
 // login printed. Its world needs installSite1DeviceGrant.
 func (self *userVariantWorld) LoginNative(ctx context.Context, t testing.TB, native *userVariantNative) string {
 	t.Helper()
-	// the login is an OAuth client of its own, which trusts Go's system roots alone
-	native.profile.env = append(slices.Clone(native.profile.env), "SSL_CERT_FILE="+self.Ingress.RootPath)
-	native.env = native.profile.env
-	terminal := native.Terminal(ctx, t, "login", "--device")
-	prompt := userVariantLoginPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
-	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
-		t.Fatalf("%s's login shows no page and codes: %q", native.Name, terminal.screen())
-	}
-	self.ConsentLogin(ctx, t, native.Name, prompt[2], prompt[3])
+	terminal, userCode, shown := self.deviceTerminal(ctx, t, native, "login")
+	self.ConsentLogin(ctx, t, native.Name, userCode, shown)
 	words := terminal.FinishDeclining(userOffLoginOffers...)
 	native.Binding = readUserStartSelectionBinding(ctx, t, native.s5NativeUr, self.Network.NetworkId, native.Name)
 	requireCaseAuthKeys(ctx, t, self.World.T3().Net().Capture())
 	return words
 }
 
+// `ur <arguments> --device` on the device, waiting for Dana's yes, with the code she types on the page and the one she
+// matches there.
+func (self *userVariantWorld) deviceTerminal(ctx context.Context, t testing.TB, native *userVariantNative, arguments ...string) (terminal *userVariantTerminal, userCode string, shown string) {
+	t.Helper()
+	// ur is an OAuth client of its own here, which trusts Go's system roots alone
+	if root := "SSL_CERT_FILE=" + self.Ingress.RootPath; !slices.Contains(native.profile.env, root) {
+		native.profile.env = append(slices.Clone(native.profile.env), root)
+		native.env = native.profile.env
+	}
+	terminal = native.Terminal(ctx, t, append(slices.Clone(arguments), "--device")...)
+	prompt := userVariantLoginPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
+	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
+		t.Fatalf("ur %s on the %s shows no page and codes: %q", strings.Join(arguments, " "), native.Name, terminal.screen())
+	}
+	return terminal, prompt[2], prompt[3]
+}
+
+// `ur <arguments>` on the device, which runs one command with Dana's own sign-in: GET of path for her network, with
+// query. She allows it in her browser. Answers what ur printed after it.
+func (self *userVariantWorld) RunConsented(ctx context.Context, t testing.TB, native *userVariantNative, path string, query map[string]string, arguments ...string) string {
+	t.Helper()
+	terminal, userCode, shown := self.deviceTerminal(ctx, t, native, arguments...)
+	want := maps.Clone(query)
+	want["network"] = self.Network.NetworkId.String()
+	self.consentDevice(ctx, t, native.Name, userCode, shown, func(command *oauth.UrcliConsent) bool {
+		body := map[string]string{}
+		return command.Method == http.MethodGet && command.Path == path && json.Unmarshal(command.Body, &body) == nil && maps.Equal(body, want)
+	})
+	return terminal.Finish()
+}
+
 // Dana's yes in her browser to the login whose terminal shows both codes: the one she types there and the one she matches.
 func (self *userVariantWorld) ConsentLogin(ctx context.Context, t testing.TB, name string, userCode string, shown string) {
+	t.Helper()
+	self.consentDevice(ctx, t, name, userCode, shown, func(command *oauth.UrcliConsent) bool {
+		var key model.CreateAuthKeyArgs
+		return command.Path == "/network/auth-keys" && json.Unmarshal(command.Body, &key) == nil && key.MaxUses == 1 && key.DurationSeconds == 300
+	})
+}
+
+// Dana's yes in her browser to the command name's terminal shows both codes of, once the page shows the one she expects.
+func (self *userVariantWorld) consentDevice(ctx context.Context, t testing.TB, name string, userCode string, shown string, expected func(command *oauth.UrcliConsent) bool) {
 	t.Helper()
 	api, credential := self.World.T3().Api(), "Bearer "+self.Credential
 	request := &oauth.DeviceConsentRequest{UserCode: userCode}
 	var consent oauth.DeviceConsentResult
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_consent", credential, request, &consent)
-	var key model.CreateAuthKeyArgs
 	command := consent.AdminCommand
-	if consent.ReauthenticationRequired || command == nil || command.ConsentCode != shown || command.Path != "/network/auth-keys" ||
-		json.Unmarshal(command.Body, &key) != nil || key.MaxUses != 1 || key.DurationSeconds != 300 {
+	if consent.ReauthenticationRequired || command == nil || command.ConsentCode != shown || !expected(command) {
 		t.Fatalf("Dana's browser shows another command than %s's: %+v", name, command)
 	}
 	request.ConsentReceipt, request.Approve = command.Receipt, true

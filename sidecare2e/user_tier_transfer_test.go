@@ -559,15 +559,15 @@ func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *
 	}
 }
 
-// Her account's own spend, for a person whose network keeps its log at home: api knows none of its devices, and its
-// spend answers its owner's sign-in alone (DESIGN-COMPUTE 14). It shows amount of storage and no other charge.
-func (self *userTierStorageWorld) checkSignedInStorageSpend(ctx context.Context, signIn string, amount int64) {
+// `ur compute spend` for a person whose network is on Community: api knows none of its devices, so ur reads the spend
+// with its owner's own sign-in, which Dana allows for that one read (DESIGN-COMPUTE 14). It shows amount of storage and
+// no other charge.
+func (self *userTierStorageWorld) checkSignedInStorageSpend(ctx context.Context, owner *userVariantWorld, amount int64) {
 	self.t.Helper()
-	status, body, err := self.T3().Api().Call(ctx, http.MethodGet, "/compute/spend", signIn, nil)
-	spend := &sidecar.ComputeSpend{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, spend) != nil || len(spend.Lines) != 1 ||
-		spend.Lines[0].Kind != sidecar.ComputeChargeKindStorage || spend.Lines[0].Total == nil || spend.Lines[0].Total.AmountNanoUsd != amount || spend.HeldNanoUsd != 0 {
-		self.t.Fatalf("the account's spend is not %d nano-USD of storage: HTTP %d, %v, %s", amount, status, err, body)
+	words := owner.RunConsented(ctx, self.t, owner.Laptop, "/compute/spend", map[string]string{"days": "30"}, "compute", "spend")
+	shown := sidecar.ComputeMoneyText(amount) + " in all"
+	if !strings.Contains(words, "all        "+shown) || !strings.Contains(words, "storage (storage)  "+shown) || strings.Count(words, " in all") != 2 {
+		self.t.Fatalf("ur compute spend with Dana's sign-in does not show %s of storage alone: %q", shown, words)
 	}
 }
 
