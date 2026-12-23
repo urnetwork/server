@@ -80,6 +80,8 @@ func TestE2eUserEnc3(t *testing.T) {
 		link := calendar.awaitLink(ctx, guest, userTool3Label)
 		world.shareLink(ctx, t, guest, link.RepoId)
 		world.measure(ctx, t, room)
+		// the desk sends its run there over the overlay, as the phone manages the agents
+		world.reach(ctx, t, room, desk.core)
 		phone := world.manage(ctx, t, room, name)
 		think := func(turns ...*computetest.ScriptedTurn) {
 			t.Helper()

@@ -362,7 +362,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			t.Fatal(err)
 		}
 		registered := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "sh work/register")
-		if registered.err != nil || !strings.Contains(registered.output, "You are registered as ") {
+		if registered.err != nil || strings.Contains(registered.output, `"isError":true`) || !strings.Contains(registered.output, `"agent_repo":"`) {
 			t.Fatalf("the enclave's shell takes an inbox: %v\n%s", registered.err, registered.output)
 		}
 		if _, err := desk.core.ConfigFollower().Client().WaitFor(ctx, room.room.guest.Sidecar().ConfigFollower().Client().Pin().GetVersion()); err != nil {
