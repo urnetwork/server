@@ -361,7 +361,7 @@ func (self *himp7Suite) report(t testing.TB, program sidecar.Id, ref *sidecar.Pr
 
 // See TestE2eUserHimp7.
 func testHimp7(t *testing.T) {
-	defer watchTmplHeap(t, "harnessAgent")()
+	defer watchTmplHeap(t, "templateEval", "harnessAgent", "privacyMatcher", "CaseClose", "foldRun", "Folder")()
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
