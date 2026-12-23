@@ -518,6 +518,7 @@ func TestE2eUserImp5(t *testing.T) {
 		requireUserImportSkills(t, anew, docsPlaced)
 		world.talks(ctx, t, closing, anew)
 
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, onStack, anew)
 		world.finishClose(ctx, t, closing, first, second, third, onDocs, onStack, fourth, refused, anew)
 		qualification.hold()
 	})
