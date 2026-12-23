@@ -5,8 +5,9 @@
 #   build.sh OUTPUT MMM_CHECKOUT SDK_CHECKOUT SIDECAR_CHECKOUT GO...
 #
 # OUTPUT/sidecar.wasm is the Worker as a release builds it. OUTPUT/test/sidecar.wasm is the same build with the files
-# beside this script laid over it: the case's authorities, and a local model the case scripts. GO is the go command, with
-# the tracks' own tool before it (`e2e go LANE/sdk/js`). SDK_CHECKOUT/../sidecar is the module it builds with.
+# beside this script laid over it: the case's authorities, a local model the case scripts, and the policy and featured
+# skills of a release the case signs, whose seams only a sidecar_testhooks build has. GO is the go command, with the
+# tracks' own tool before it (`e2e go LANE/sdk/js`). SDK_CHECKOUT/../sidecar is the module it builds with.
 set -eu
 [ $# -ge 5 ] || { printf '%s\n' 'build.sh OUTPUT MMM_CHECKOUT SDK_CHECKOUT SIDECAR_CHECKOUT GO...' >&2; exit 64; }
 recipe=$(cd -- "$(dirname -- "$0")" && pwd -P)
@@ -25,9 +26,10 @@ cat > "$output/test/overlay.json" <<JSON
 {"Replace": {
   "$sdk/js/cmd/sidecarwasm/roots_js.go": "$recipe/roots_js.go",
   "$sdk/js/cmd/sidecarwasm/testmodel_js.go": "$recipe/model_js.go",
+  "$sdk/js/cmd/sidecarwasm/testrelease_js.go": "$recipe/release_js.go",
   "$sidecar/infer_manifest.json": "$recipe/infer_manifest.json"
 }}
 JSON
 export GOOS=js GOARCH=wasm CGO_ENABLED=0
 "$@" build -trimpath -tags sidecar_page -ldflags "-s -w" -o "$output/sidecar.wasm" ./cmd/sidecarwasm
-"$@" build -trimpath -tags sidecar_page -ldflags "-s -w" -overlay "$output/test/overlay.json" -o "$output/test/sidecar.wasm" ./cmd/sidecarwasm
+"$@" build -trimpath -tags sidecar_page,sidecar_testhooks -ldflags "-s -w" -overlay "$output/test/overlay.json" -o "$output/test/sidecar.wasm" ./cmd/sidecarwasm
