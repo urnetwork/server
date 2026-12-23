@@ -88,7 +88,7 @@ func runRec5(t *testing.T, run func(ctx context.Context, t testing.TB, world *re
 		home := &computetest.FakeHomeArgs{Person: "ben", Path: []string{"/usr/bin", "/bin"}, Harnesses: []*computetest.FakeHomeHarness{
 			{Name: "claude", Form: computetest.FakeHomeNative, Version: "2.1.40", Configured: true},
 		}}
-		world := &rec5World{rec6World: &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, home, binary, rec5TeamDevices),
+		world := &rec5World{rec6World: &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, home, binary),
 			settings: defaultRec6Settings(), harness: rec6Harnesses()}, limits: defaultRec5Settings()}
 		ctx, cancel := world.World.StepContext(t.Context(), world.limits.CaseTimeout)
 		defer cancel()
@@ -100,22 +100,8 @@ func runRec5(t *testing.T, run func(ctx context.Context, t testing.TB, world *re
 	qualification.Complete()
 }
 
-// Ben's devices read his network's plan each second, so the one that files the team's repos sees the team tier at once.
-func rec5TeamDevices(settings *userVariantSettings) {
-	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
-		configure := settings.T3.DeviceSettings
-		settings.T3.DeviceSettings = func(name string, device *sidecar.SidecarSettings) {
-			if configure != nil {
-				configure(name, device)
-			}
-			device.Storage.Device.LimitsRefreshInterval = time.Second
-		}
-	})
-}
-
 // The network's team record, which its first device files with the directory once the network is on the team tier (§7.5),
-// administered by Ben's laptop too, its verifiable log turned on there. The auditor gets the log's
-// published key.
+// administered by Ben's laptop too, its verifiable log turned on there. The auditor gets the log's published key.
 func (self *rec5World) openTeamRecord(ctx context.Context, t testing.TB) {
 	t.Helper()
 	team := DefaultWorldTeamSettings()
@@ -125,6 +111,13 @@ func (self *rec5World) openTeamRecord(ctx context.Context, t testing.TB) {
 	}
 	wait, cancel := context.WithTimeout(ctx, team.RepoFilingTimeout)
 	defer cancel()
+	// a device asks for its network's plan when it starts, and then each 15 minutes
+	if err := self.Owner.Restart(wait); err != nil {
+		t.Fatalf("restart the first device: %v", err)
+	}
+	if _, err := self.Owner.EvsClient(); err != nil {
+		t.Fatal(err)
+	}
 	config := self.Owner.Follower().Client()
 	for _, kind := range []protocol.RepoKind{protocol.RepoKind_REPO_KIND_DIRECTORY, protocol.RepoKind_REPO_KIND_TEAM_RECORD} {
 		repoId, err := worldAwaitTeamRepo(wait, self.World, config, kind, team.RepoPollInterval)
