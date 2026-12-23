@@ -79,6 +79,16 @@ type userImportRoomWorldSettings struct {
 	Commands bool
 	// The egress of a room the person launches for their own agents, empty for the launch's default.
 	Egress string
+	// The rooms of imports are the product's own (user_import_product_world_test.go), in place of this world's.
+	Product bool
+	// Drives such a room's harness in place of the stand-in, as the product's (*Sidecar).ProgramImportDriver does.
+	ProductDriver func(*userImportRoom) sidecar.ProgramImportDriver
+	// The signed policy says what a room's image holds for imports and the catalog lists its machine, so a device with a
+	// release's own launch source offers imports too, as the phone's app then does.
+	Shipped bool
+	// The world also signs its networks' names and certificates and serves their shared programs' pages, so an import that
+	// Dana got can be shared (user_import_shared_test.go). It needs a process of its own.
+	Shares bool
 	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
 	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
 	// Adjusts the broker's enclave settings before it starts.
@@ -126,6 +136,8 @@ type userImportRoomWorld struct {
 	t        testing.TB
 	settings *userImportRoomWorldSettings
 	compute  *directComputeWorld
+	// What signs the world's names and certificates, nil but in one that shares.
+	certs    *dnsCertsStack
 	plan     *cache21DeskPlan
 	enclaves *computeEnclaveWorld
 	sponsor  *enclaveSponsor
@@ -160,6 +172,9 @@ type userImportRoomWorld struct {
 	whileAsked func() error
 	// The verified policy of Dana's desk, her phone and then each further computer.
 	policies []*computetest.FakePolicyDevice
+	// What each device launches from and each import's folder, where the rooms are the product's.
+	provisions     map[*sidecar.Sidecar]*userImportProvision
+	productFolders map[sidecar.Id]string
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.
 	host   *userImportRoomWorld
 	people []*userImportRoomWorld
@@ -186,6 +201,11 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Presence = settings.Presence
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
+		// a long case ends by its own time, and not by the world's before it
+		world.Hosts.CaseTimeout = max(world.Hosts.CaseTimeout, settings.Timeout+time.Minute)
+		if settings.Shares {
+			configureUserImportShares(t, world)
+		}
 		if settings.ConfigureWorld != nil {
 			settings.ConfigureWorld(world)
 		}
@@ -266,6 +286,13 @@ func logToolFailures(t testing.TB) {
 
 func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
 	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+	if self.settings.Shares {
+		device.UserRoot = userStoreLabelRoot
+		device.Tls.CertsResource = self.certs.World.T3().Api().ServiceOrigin("certs")
+	}
+	if self.settings.Product {
+		device.Enclave.Client.Provision = self.provision
+	}
 	if self.settings.SignsAgents {
 		device.AgentSubkeys.SignRecordEntries = true
 	}
@@ -320,6 +347,9 @@ func (self *userImportRoomWorld) awaitPhoneHarnesses(ctx context.Context, t test
 // The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
 func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB, world *computeLedgerWorld, _ *userPublicNet) {
 	t.Helper()
+	if self.settings.Shares {
+		self.certs = startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world.World)
+	}
 	if interval := self.settings.ChargeInterval; 0 < interval {
 		// the meter looks back over half an hour of slots, all in one pass
 		world.settings.EnclaveInterval, world.settings.OpReleaseAfter = interval, 30*time.Minute
@@ -358,6 +388,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	extension := &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			self.enclaves.pinRooms(policy)
+			if self.settings.Shipped {
+				self.pinImports(policy)
+			}
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
 			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
@@ -388,6 +421,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			}
 		},
 		deps: self.installEnclaveRoutes,
+	}
+	if self.settings.Shipped {
+		extension.sections = self.enclaveSections
 	}
 	self.widenRemoteModel(extension)
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, extension)
@@ -467,6 +503,10 @@ func (self userImportRoomTransport) RoundTrip(request *http.Request) (*http.Resp
 }
 
 func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *enclaveWorldExtension {
+	var install func(*sidecar.Sidecar, sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle) (func(), error)
+	if self.settings.Product {
+		install = self.holdProvision
+	}
 	return &enclaveWorldExtension{
 		policyHeld: true,
 		client:     world.apiClient,
@@ -505,9 +545,23 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 		},
 		startHarness: func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
 			read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
-			return self.roomOf(room).serve(ctx, binding, address, read)
+			made := self.roomOf(room)
+			if made.product != nil {
+				settings, err := read(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if sidecar.ProgramImportEnclaveSettings(settings.Enclave) {
+					return made.hostProduct(ctx, binding, address, settings.Enclave, read)
+				}
+				made.product.writes.Release()
+			}
+			return made.serve(ctx, binding, address, read)
 		},
-		takeOverCards: func(ctx context.Context, _ *enclaveRoom, binding *sidecar.EnclaveSshBinding) error {
+		takeOverCards: func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding) error {
+			if made := self.roomOf(room); made.product != nil && made.product.hosted {
+				return binding.TakeOverImportCards(ctx)
+			}
 			return binding.TakeOverCards(ctx)
 		},
 		startIndexer: self.settings.StartIndexer,
@@ -517,8 +571,12 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			if self.settings.Source != nil {
 				return self.settings.Source(source)
 			}
+			if self.settings.Product {
+				return &userImportProductSource{userImportRoomSource: source}
+			}
 			return sidecar.NewProgramImportSourceForTest(world.t, source, person)
 		},
+		install: install,
 	}
 }
 
