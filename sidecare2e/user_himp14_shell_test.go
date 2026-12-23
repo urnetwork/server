@@ -87,7 +87,7 @@ func TestE2eUserHimp14Shell(t *testing.T) {
 			if !slices.ContainsFunc(room.system.started(), func(run *userParRun) bool { return strings.Contains(run.command, command) }) {
 				t.Errorf("the container never ran %s", command)
 			}
-			t.Logf("%s: exit %v, %s", command, shell.ExitCode, strings.TrimSpace(shell.Stderr))
+			t.Logf("%s: %s", command, strings.TrimSpace(shell.Stderr))
 		}
 		if turn.answer != answer {
 			t.Errorf("the agent answered %q", turn.answer)

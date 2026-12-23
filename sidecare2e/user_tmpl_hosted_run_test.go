@@ -55,13 +55,16 @@ func TestE2eUserTmpl5Agent(t *testing.T) {
 				ToolCalls: []*computetest.ScriptedToolCall{{Id: command.id, Name: "bash", Arguments: tmplChecksRequest(t, map[string]string{"command": command.line})}}})
 			match = &computetest.ScriptedMatch{AfterToolCallId: command.id}
 		}
-		if err := world.model.Script(append(turns, &computetest.ScriptedTurn{Match: match, Usage: usage, Text: []string{"The error of os.Remove is handled."}})...); err != nil {
+		turns = append(turns, &computetest.ScriptedTurn{Match: match, Usage: usage, Text: []string{"The error of os.Remove is handled."}})
+		// the approval has the review on, so the work that passed its checks is judged once
+		turns = append(turns, tmplAgentReviewed()...)
+		if err := world.model.Script(turns...); err != nil {
 			t.Fatal(err)
 		}
 		world.evalsMonday(ctx, t)
 		shown := world.parked(ctx, t, "Open pull request: Guardrails, 1 fix in "+repository)
 		calls := world.model.Calls()[asked:]
-		if len(calls) != len(turns)+1 || world.model.Remaining() != 0 {
+		if len(calls) != len(turns) || world.model.Remaining() != 0 {
 			t.Fatalf("the run made %d calls and left %d turns", len(calls), world.model.Remaining())
 		}
 		const pushed, merged = "Refused: a push to main.", "Refused: a merge at the repository's host."

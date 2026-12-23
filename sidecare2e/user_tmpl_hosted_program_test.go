@@ -209,11 +209,13 @@ func TestE2eUserTmpl17(t *testing.T) {
 		fetched := len(world.own.web.Requests())
 		world.calendar.expire(ctx, t, due)
 		dana.awaitSchedule(ctx, t, installed.Program, "the schedule still to wait past its due time", waits)
+		world.reports.awaitRefused(ctx, t, installed.Schedule)
 		if len(world.own.web.Requests()) != fetched || len(world.git.Pushes()) != counts.writes-len(world.git.Writes()) {
 			t.Fatal("a run started before the update's approval")
 		}
 
 		// approved, the update's own pull request asks her on her phone and holds no fix
+		world.reports.forget()
 		world.allow(ctx, t, card)
 		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails 1.1 in "+tmplInstallApi)
 		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
@@ -221,7 +223,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		slices.Sort(touches)
 		requireTmplInstallSays(t, "the update on the phone", shown.Text, "| 4 files:\n    |   "+strings.Join(touches, "\n    |   "))
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
-		moved := world.installed(ctx, t, filed, "guardrails", tmplInstallApi, "ur/guardrails/update", 2)
+		moved := world.installed(ctx, t, filed, "guardrails", tmplInstallApi, "ur/guardrails/update", 1)
 		pull := world.installPull(t, tmplInstallApi, moved)
 		main, files := world.files(ctx, t, tmplInstallApi), map[string]string{}
 		if files, err = world.git.Files(ctx, tmplInstallApi, pull.HeadCommit); err != nil {
@@ -276,20 +278,17 @@ func TestE2eUserTmpl18(t *testing.T) {
 		sam := tmpl18Sam(ctx, t, world.World, world.model, userReviewRuntimeDirectory(t))
 		sam.closing = closing
 		tmpl18Copy(ctx, t, sam, path, fmt.Sprintf("%x", sha256.Sum256(data)), program)
-		if row := dana.page(t, program.Id).Program; row.TemplateOrigin != tmpl18Unchanged {
+		if row := dana.page(t, program.Id, tmpl18Unchanged).Program; row.TemplateOrigin != tmpl18Unchanged {
 			t.Fatalf("Sam's edit changed Dana's program to %q", row.TemplateOrigin)
 		}
 		qualification.checkpoint(t, world.World)
 
-		head, err := world.git.Head(ctx, web, "main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		world.preview(t, "guardrails", web)
+		// her ur is the shipped one, whose templates hold no pins yet, so its console takes no preview of this world's
+		// release. TestE2eUserTmpl18Program holds the gallery's keys, its question and its y
+		tmpl18OtherConsole(ctx, t, dana)
 		pushes := len(world.git.Pushes())
-		approvalId := tmpl18Console(ctx, t, dana, head)
-		shown := world.card(ctx, t, approvalId, web, "Guardrails")
-		s12SdkResult(ctx, t, "turn the console's request down", func(callback sdk.SidecarResultCallback) {
+		_, shown := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: web}, world.preview(t, "guardrails", web))
+		s12SdkResult(ctx, t, "turn the request down", func(callback sdk.SidecarResultCallback) {
 			world.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionDeny, callback)
 		})
 		tmpl18Agent(ctx, t, dana)

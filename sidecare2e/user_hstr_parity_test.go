@@ -104,6 +104,7 @@ func openHstr17(ctx context.Context, t testing.TB, world *userToolWorld, files m
 	self := &hstr17World{userToolWorld: world, services: openUserTool4(ctx, t, world), versions: map[string]uint64{}, taintPrivate: true}
 	evs := world.phone.app.GetEvs()
 	self.repo = userStoreCreateRepo(ctx, t, world.network, evs, "acme")
+	world.closing.signed("repo_create by "+userToolPhone, "repo_grant by "+userToolLaptop)
 	userStoreCatchUp(ctx, t, world.phone)
 	self.repoId = userDayRepoId(t, self.repo)
 	awaitWorldRepoKeys(t, ctx, world.World, world.network, self.repoId)
@@ -120,7 +121,7 @@ func openHstr17(ctx context.Context, t testing.TB, world *userToolWorld, files m
 	letter := world.mail.deliver(ctx, t, &userToolLetter{From: "studio@courtyard.example", Subject: "The courtyard", Body: hstr17Letter})
 	self.values = map[string]string{"repo": self.repoId.String(), "url": url, "mail": letter}
 	self.taint = &hstr17Step{command: "mail read {mail}", name: "mail_read", args: map[string]any{"id": "{mail}"}}
-	self.room = openHstr16Room(t, world.desk, sidecar.HarnessProfileLocal)
+	self.room = openHstr16Room(t, world, world.desk, sidecar.HarnessProfileLocal)
 	return self
 }
 

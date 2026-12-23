@@ -28,7 +28,7 @@ const hstr18Ran = "ran"
 
 // Puts a program of every command's name first on PATH, each of which marks that it ran. It answers the folder that would
 // hold the mark.
-func plantHstr18Path(t *testing.T) string {
+func plantHstr18Path(t testing.TB) string {
 	t.Helper()
 	folder := t.TempDir()
 	for _, name := range []string{"ur", "rg", "grep", "find", "ls", "open", "xdg-open", "search", "mail", "vi", "nano"} {
@@ -45,10 +45,12 @@ func plantHstr18Path(t *testing.T) string {
 // HSTR-18. Whatever command line the weak agent writes, the laptop starts no program: what looks like a shell's is
 // answered with ur's own grammar, and fifty commands that are ur's run in the Harness. In an enclave, bash runs beside.
 func TestE2eUserHstr18(t *testing.T) {
-	planted := plantHstr18Path(t)
 	settings := hstr17Settings("sam-no-shell")
-	settings.Case = "HSTR-18"
+	settings.Case, settings.Close = "HSTR-18", "HSTR-18"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		planted := plantHstr18Path(t)
+		// Sam's letter comes in, and nothing of his goes out by an exit
+		world.closing.staysHome = true
 		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n"})
 		self.values["own"], self.values["agent"] = "sam-lanterns", hstr16Weak
 		self.search(ctx, t, "app/old.txt", "Ten lanterns.\n", "Ten lanterns")
@@ -277,6 +279,8 @@ func enclaveHstr18(ctx context.Context, t testing.TB, world *userToolWorld, serv
 	agent := build1.start(ctx, hstr16Weak)
 	outside, shell := []*hstr16Call{hstr16Ur("ur skills read sidecar-mail"), hstr16Ur("ur models"), hstr16Ur("ur agents ls"), hstr16Ur("ur bash -c id")}, hstr16Tool("bash", map[string]any{"command": "echo made > here.txt; cat here.txt | tr a-z A-Z"})
 
+	// the Harness itself looks the agents' folder over in the container as a run with bash begins (DESIGN-COMPUTE §31.9)
+	agent.greeted(ctx)
 	quiet := holdUserBot1NoProcess(t)
 	turn := agent.runs(ctx, "What is here?", &hstr16Turn{calls: outside}, &hstr16Turn{text: "A room."})
 	if !quiet.release(t) {

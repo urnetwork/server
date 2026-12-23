@@ -8,10 +8,13 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -24,6 +27,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // HOME-8's "Move everything": Sam cancelled Pro and Dana's card failed, each with a repo and the network's log in the
@@ -53,6 +57,8 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 			defer phone.close(t)
 			phones[network] = phone
 		}
+		// a fallen network's log goes to the store its device holds
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		store := openUserHome8Store(t, world)
 		for _, network := range journey.networks {
 			store.subscribe(ctx, network)
@@ -116,6 +122,21 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 	})
 }
 
+// The types of the statements in the network's log after version, as device holds it.
+func userHome8Statements(t testing.TB, device *sidecart3.T3Device, version uint64) []string {
+	t.Helper()
+	client := device.Follower().Client()
+	types := []string{}
+	for _, read := range client.BridgeEntries(version+1, client.Pin().GetVersion()) {
+		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
+		if err := errors.Join(proto.Unmarshal(read.EntryBytes, entry), proto.Unmarshal(entry.GetBody(), signed)); err != nil {
+			t.Fatalf("entry %d of the log: %v", read.N, err)
+		}
+		types = append(types, bridge.SignedType(signed.GetType()).String())
+	}
+	return types
+}
+
 // Moves the network's hosted copy into the store its owner's phone holds, as he does in the wizard, and holds the phone
 // to what was there: the repo's file under its own version, push and signer, and one log, which goes on at the phone
 // from the position api's stopped at. Answers the network's files for the close.
@@ -128,7 +149,15 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, hosted := core.StorageStoreRefs()
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosted, err := sequencer.Read(ctx, network.NetworkId, 0)
+	if err != nil || len(hosted.SignedGenesis) == 0 {
+		t.Fatalf("read %s's log at api: %v", network.Name, err)
+	}
+	genesis := bridge.GenesisChain(hosted.SignedGenesis)
 	var offered *sdk.SidecarMigration
 	awaitPassiveVaultT3(t, ctx, who+" to offer the move home", func(ctx context.Context) (bool, error) {
 		migrations := home4Migrations(ctx, t, app)
@@ -145,8 +174,8 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	if moved := moveFeatApp(ctx, t, app, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
 		t.Fatalf("%s's move ended as %+v", who, moved)
 	}
-	if _, inUse := core.StorageStoreRefs(); inUse.Mode != sidecar.StorageModeIsland || !bytes.Equal(inUse.GenesisSha256, hosted.GenesisSha256) {
-		t.Fatalf("%s uses %+v after the move, not its own store with the log of %+v", who, inUse, hosted)
+	if _, inUse := core.StorageStoreRefs(); inUse.Mode != sidecar.StorageModeIsland || !bytes.Equal(inUse.GenesisSha256[:], genesis[:]) {
+		t.Fatalf("%s uses %+v after the move, not its own store with the log that began as %x", who, inUse, genesis)
 	}
 	if state := self.jobs.repo(ctx, network).GetState(); slices.Contains([]protocol.EvsRepoState{
 		protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_MOVING,
@@ -402,6 +431,8 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// what the phone files by itself is in the log before the case holds the log to where it stands
+		awaitWorldMemberVault(ctx, t, acme.laptop.Follower(), acme.network.MemberId())
 		tip, err := model.ConfigTip(ctx, networkId)
 		if err != nil || tip == nil {
 			t.Fatalf("api's log of the suspended network: %v, %v", tip, err)
@@ -434,12 +465,11 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 			t.Fatalf("the deletion left the log's head as %+v, %v", head, err)
 		}
 		if kept, err := model.ConfigTip(ctx, networkId); err != nil || kept.GetVersion() != tip.GetVersion() || !bytes.Equal(kept.GetChain(), tip.GetChain()) {
-			t.Fatalf("the signed log stood at %v and stands at %v (%v)", tip, kept, err)
+			t.Fatalf("the signed log stood at %v and stands at %v (%v), with %v since", tip, kept, err, userHome8Statements(t, acme.laptop, tip.GetVersion()))
 		}
 		if after := model.GetNetworkStoragePlan(ctx, networkId); *after != *plan {
 			t.Fatalf("the deletion changed the plan from %+v to %+v", plan, after)
 		}
-		world.passHour(ctx, networkId)
 		if left := world.stored(ctx, networkId); left <= 0 || stored <= left || left != world.count(ctx, networkId) {
 			t.Fatalf("the hosted store counts %d bytes after the deletion, %d before", left, stored)
 		}

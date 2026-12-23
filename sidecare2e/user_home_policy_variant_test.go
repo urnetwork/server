@@ -191,6 +191,10 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 		guest := world.AddPhone(ctx, t)
 		guest.app.SetForwardingDevice(guest.device)
 		settings.PhoneDevice = nil
+		userRecoveryWait(ctx, t, "the guest's phone to delegate to its VPN component", func() (bool, error) {
+			core := guest.app.Core()
+			return core.ConfigFollower().Client().State().ForwardingDelegation(core.Identity().SidecarId) != nil, nil
+		})
 		tablet := world.AddPhone(ctx, t)
 		sam, nasId, laptopId := world.Phone, world.Nas.Binding.SidecarId, world.Laptop.Binding.SidecarId
 		samId, guestId, tabletId := sam.app.Core().Identity().SidecarId, guest.app.Core().Identity().SidecarId, tablet.app.Core().Identity().SidecarId
@@ -402,9 +406,11 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)},
 			}}},
 			statements: []string{
-				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-				// the guest's phone delegates to its VPN component (18.6)
-				"bridge_address by laptop", "bridge_map by laptop", "key_register by phone", "delegation by guest phone", "repo_create by phone", "sidecar_revoke by phone",
+				// Sam's laptop and his phone, which he lets answer its own requests by his face
+				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
+				// the guest's phone, which delegates to its VPN component (18.6), and the tablet
+				"sidecar_admit by nas", "delegation by guest phone", "sidecar_admit by nas",
+				"bridge_address by laptop", "bridge_map by laptop", "repo_create by phone", "sidecar_revoke by phone",
 			},
 		})
 		closing.finish(ctx, t)

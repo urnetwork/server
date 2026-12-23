@@ -327,6 +327,7 @@ user stack store sidecare2e TestE2eUserStart4ClosesWhatThePhoneHadOpen tags=side
 user stack hosted sidecare2e TestE2eUserStart4RemovesTheGeneration
 user stack hosted sidecare2e TestE2eUserStart4ReplacesWhatThePhoneHeld
 user stack hosted sidecare2e TestE2eUserStart4AdminsPhoneNeedsSigners
+user stack hosted sidecare2e TestE2eUserStart4WithheldRemoval
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
@@ -454,6 +455,7 @@ user stack hosted sidecare2e TestE2eUserMaildns12
 user stack hosted sidecare2e TestE2eUserMaildns12RefusedNs
 user stack hosted sidecare2e TestE2eUserMaildns13
 user stack hosted sidecare2e TestE2eUserMaildns14
+user stack hosted sidecare2e TestE2eUserMaildns14Guided
 user stack hosted sidecare2e TestE2eUserMaildns15
 user stack hosted sidecare2e TestE2eUserMaildns16
 user stack hosted sidecare2e TestE2eUserMaildns16Dropped
@@ -575,6 +577,14 @@ user stack default sidecare2e TestE2eUserFile4
 user stack default sidecare2e TestE2eUserFile5
 user stack default sidecare2e TestE2eUserFile5PhoneRename
 user stack default sidecare2e TestE2eUserFile5Search
+user stack default sidecare2e TestE2eUserFile6
+user stack default sidecare2e TestE2eUserFile7
+user stack default sidecare2e TestE2eUserFile8
+user stack default sidecare2e TestE2eUserFile9
+user stack default sidecare2e TestE2eUserFile9Enclave
+user stack default sidecare2e TestE2eUserFile9InTheBrowser tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFile10
+user stack default sidecare2e TestE2eUserFile11
 user stack default sidecare2e TestE2eUserModel10Probe
 user stack default sidecare2e TestE2eUserTool1
 user stack default sidecare2e TestE2eUserTool1ChainSourcesDisagree
@@ -1014,7 +1024,6 @@ user stack default sidecare2e TestE2eUserScrub5Devices
 user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
-user stack default sidecare2e TestE2eUserScrub8Ingest
 user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks

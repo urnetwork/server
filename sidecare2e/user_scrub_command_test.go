@@ -9,12 +9,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -30,18 +33,15 @@ const (
 	scrubDocksFile  = "notes/docks.txt"
 )
 
-// What ur redact says before it asks: how many records and runs of this computer's hold the string.
-var scrubFoundPattern = regexp.MustCompile(`Found in ([0-9]+) local record\(s\) across ([0-9]+) run\(s\)\.`)
-
 // Dana at the terminal of the case, what she typed there and what it showed.
 type scrubTerminal struct {
 	desk  *scrubDesk
 	audit *scrubAudit
 }
 
-// Runs ur redact, answers its questions as they come and answers what the terminal showed. typed is what Dana types at
-// the prompt that shows nothing, empty for a string she gave as the argument.
-func (self *scrubTerminal) redact(ctx context.Context, t testing.TB, typed, argument string) string {
+// Runs ur redact, which says found of where the string stands, answers its questions as they come and answers what the
+// terminal showed. typed is what Dana types at the prompt that shows nothing, empty for a string she gave as the argument.
+func (self *scrubTerminal) redact(ctx context.Context, t testing.TB, typed, argument, found string) string {
 	t.Helper()
 	value, args, prompts := argument, []string{"redact"}, []userHumanPrompt{}
 	if argument != "" {
@@ -49,15 +49,21 @@ func (self *scrubTerminal) redact(ctx context.Context, t testing.TB, typed, argu
 	} else {
 		value, prompts = typed, append(prompts, userHumanPrompt{prompt: "String to redact (not shown): ", answer: typed})
 	}
-	prompts = append(prompts, userHumanPrompt{
-		prompt: fmt.Sprintf("Redact this %d-character string wherever it is met from now on? [y/N] ", utf8.RuneCountInString(value)), answer: "y"})
+	question := "Redact all, and wherever it is met from now on? [y/N] "
+	if found == scrubFoundNowhere {
+		question = fmt.Sprintf("Redact this %d-character string wherever it is met from now on? [y/N] ", utf8.RuneCountInString(value))
+	}
+	prompts = append(prompts, userHumanPrompt{prompt: question, answer: "y"})
 	shown, err := userHumanTerminal(t, self.desk.terminal.command(ctx, self.desk.terminal.executable, args...), prompts...)
 	self.audit.add("Dana's terminal", []byte(shown))
 	if strings.Contains(shown, value) {
 		t.Fatalf("ur redact showed the string:\n%s", strings.ReplaceAll(shown, value, "[the string]"))
 	}
-	if err != nil || !strings.Contains(shown, "Added to the redaction list on this device.") || !strings.Contains(shown, "Earlier history has not been rewritten.") {
+	if err != nil || !strings.Contains(shown, "Added to the redaction list on this device.") || !strings.Contains(shown, "The devices that hold it rewrite it next") {
 		t.Fatalf("ur redact: %v\n%s", err, shown)
+	}
+	if at := strings.Index(shown, found+"\r\n"); at < 0 || strings.Index(shown, question) < at {
+		t.Fatalf("the record holds the string as %q says, and ur redact says:\n%s", found, shown)
 	}
 	if warned := strings.Contains(shown, "Your shell may keep this in its history file."); warned != (argument != "") {
 		t.Fatalf("ur redact warned of the shell's history %t:\n%s", warned, shown)
@@ -65,13 +71,70 @@ func (self *scrubTerminal) redact(ctx context.Context, t testing.TB, typed, argu
 	return shown
 }
 
-// Holds that ur redact found what the record holds: want records in runCount runs.
-func (self *scrubTerminal) found(t testing.TB, shown string, want, runCount int) {
+// What ur redact says of a string that stands nowhere.
+const scrubFoundNowhere = "Found in 0 places."
+
+// What ur redact is to say of the string that holds finds in entries and in noteCount of the memory's notes, by a reading
+// of the record that is not the preview's: each run, note and thread is one place, however many entries hold the string.
+func scrubFound(t testing.TB, entries []*sidecar.RecordReadEntry, noteCount int, holds func(body []byte) bool) string {
 	t.Helper()
-	counts := scrubFoundPattern.FindStringSubmatch(shown)
-	if counts == nil || counts[1] != fmt.Sprint(want) || counts[2] != fmt.Sprint(runCount) || want == 0 {
-		t.Fatalf("the record holds the string in %d entries of %d runs, and ur redact says:\n%s", want, runCount, shown)
+	runs, threads, others := map[string]bool{}, map[string]bool{}, 0
+	for _, entry := range entries {
+		body := scrubEntryBody(entry)
+		if scrubOwnKind(entry) || !holds(body) {
+			continue
+		}
+		thread, runId := &protocol.ThreadBody{}, entry.Header.Header.GetRunId()
+		switch {
+		case entry.Kind() == sidecar.RecordKindThread:
+			if err := proto.Unmarshal(body, thread); err != nil {
+				t.Fatal(err)
+			}
+			threads[string(thread.GetThreadId())] = true
+		case len(runId) != 0:
+			runs[string(runId)] = true
+		default:
+			t.Logf("an entry of kind %v that is of no run holds the string", entry.Kind())
+			others++
+		}
 	}
+	places, total := []string{}, 0
+	for _, place := range []struct {
+		count     int
+		one, many string
+	}{{len(runs), "run", "runs"}, {noteCount, "memory entry", "memory entries"}, {len(threads), "thread", "threads"}, {others, "other record", "other records"}} {
+		if total += place.count; place.count == 1 {
+			places = append(places, "1 "+place.one)
+		} else if place.count != 0 {
+			places = append(places, fmt.Sprintf("%d %s", place.count, place.many))
+		}
+	}
+	switch total {
+	case 0:
+		return scrubFoundNowhere
+	case 1:
+		return "Found in 1 place: " + places[0] + "."
+	}
+	return fmt.Sprintf("Found in %d places: %s.", total, strings.Join(places, ", "))
+}
+
+// Whether entry is the list's or a rewrite's own, which is no place of the string: what a rewrite put in an entry's place
+// is read as that entry's.
+func scrubOwnKind(entry *sidecar.RecordReadEntry) bool {
+	return entry.Kind() == userScrubListKind || entry.Kind() == userScrubBodyKind
+}
+
+// Finds value in a body as it is written.
+func scrubHolds(value string) func(body []byte) bool {
+	return func(body []byte) bool { return bytes.Contains(body, []byte(value)) }
+}
+
+// An entry's body, or what a rewrite of history put in its place.
+func scrubEntryBody(entry *sidecar.RecordReadEntry) []byte {
+	if entry.Redacted != nil {
+		return entry.Redacted.Body
+	}
+	return entry.Body
 }
 
 // Every entry of Dana's vault as her phone reads it, each with its body.
@@ -91,7 +154,7 @@ func (self *scrubDesk) records(ctx context.Context, t testing.TB, runIds ...side
 	}
 	entries := reader.Entries(self.vaultId)
 	for _, entry := range entries {
-		if entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.Body) == 0 {
+		if (entry.State != sidecar.RecordEntryLive && entry.Redacted == nil) || entry.BodyInvalid || len(scrubEntryBody(entry)) == 0 {
 			t.Fatalf("the phone does not read an entry of kind %v: state %v, invalid %t", entry.Kind(), entry.State, entry.BodyInvalid)
 		}
 	}
@@ -102,7 +165,7 @@ func (self *scrubDesk) records(ctx context.Context, t testing.TB, runIds ...side
 func scrubHolding(entries []*sidecar.RecordReadEntry, value string) int {
 	count := 0
 	for _, entry := range entries {
-		if bytes.Contains(entry.Body, []byte(value)) {
+		if bytes.Contains(scrubEntryBody(entry), []byte(value)) {
 			count++
 		}
 	}
@@ -121,7 +184,8 @@ func scrubShows(text string, body []byte) bool {
 // kept nowhere she typed it, and neither a harness's shell nor any tool of an agent's can redact.
 func TestE2eUserScrub9(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-9", "default", 3)
-	withScrubDesk(t, "dana-redact", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubDesk(t, "SCRUB-9", "dana-redact", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+		desk.shareList(t)
 		values := map[string]string{"the password": scrubPassword, "the passphrase": scrubPassphrase, "the console's string": scrubConsoleText}
 		privacy := watchSafePrivacy(t, desk.world, scrubPassword, scrubPassphrase, scrubConsoleText)
 		audit := newScrubAudit(values)
@@ -140,16 +204,28 @@ func TestE2eUserScrub9(t *testing.T) {
 		if notes := agent.ran(t, results, "d-notes"); !strings.Contains(notes.Text, scrubPassword) {
 			t.Fatal("no rule finds the password, and the agent did not read it")
 		}
+		// the prompt that opens a run is saved as a program too, so what Dana says of the strings comes later
 		other := desk.start(t, "dock-helper", computetest.ScriptedModelDefaultName)
+		other.work(ctx, t, "Help me with the docks.", safeUserSay("Help me with the docks", "Gladly."))
 		other.work(ctx, t, "Does "+scrubPassword+" still open the database, and "+scrubPassphrase+" the vault? Crate ab"+scrubShortText+"cd is at dock "+scrubSingleText+".",
 			safeUserSay("still open the database", "I cannot tell."))
+		backup := desk.start(t, "backup-helper", computetest.ScriptedModelDefaultName)
+		backup.write(t, scrubNotesFile, "The staging database opens with "+scrubPassword+".\n")
+		backup.work(ctx, t, "Read "+scrubNotesFile+" and back the database up.",
+			safeUserTurn("back the database up", "b-notes", "read", map[string]any{"path": scrubNotesFile}), safeDeskSay("b-notes", "It is backed up."),
+			scrubGradeTurn(t, "It is backed up.", "The staging database opens with"))
+		keeper := desk.keepPassword(ctx, t)
+		runIds := []sidecar.Id{agent.runId, other.runId, backup.runId, keeper.runId}
 		agent.work(ctx, t, "Is x"+scrubSingleText+"y closed, and crate "+scrubShortText+" there?", safeUserSay("crate "+scrubShortText+" there", "I do not know."))
 
 		run.pass(t, desk.world, 0)
 		// 1. the prompt that shows nothing
-		before := desk.records(ctx, t, agent.runId, other.runId)
+		found := scrubFound(t, desk.records(ctx, t, runIds...), 1, scrubHolds(scrubPassword))
+		if found != "Found in 6 places: 4 runs, 1 memory entry, 1 thread." {
+			t.Fatalf("the record holds the password otherwise than Dana's four agents left it: %s", found)
+		}
 		calls := len(desk.model.Calls())
-		terminal.found(t, terminal.redact(ctx, t, scrubPassword, ""), scrubHolding(before, scrubPassword), 2)
+		terminal.redact(ctx, t, scrubPassword, "", found)
 		desk.checkRedacted(ctx, t, terminal, scrubPassword, 1)
 		results = agent.work(ctx, t, "Read "+scrubNotesFile+" again.",
 			safeUserTurn(scrubNotesFile+" again", "d-again", "read", map[string]any{"path": scrubNotesFile}), safeDeskSay("d-again", "It opens with what you redacted."),
@@ -171,8 +247,7 @@ func TestE2eUserScrub9(t *testing.T) {
 
 		run.pass(t, desk.world, 1)
 		// 2. the argument, with the warning
-		shown := terminal.redact(ctx, t, "", scrubPassphrase)
-		terminal.found(t, shown, scrubHolding(desk.records(ctx, t, agent.runId, other.runId), scrubPassphrase), 1)
+		terminal.redact(ctx, t, "", scrubPassphrase, scrubFound(t, desk.records(ctx, t, runIds...), 0, scrubHolds(scrubPassphrase)))
 		desk.checkRedacted(ctx, t, terminal, scrubPassphrase, 2)
 
 		// 3. the console's masked field
@@ -183,7 +258,7 @@ func TestE2eUserScrub9(t *testing.T) {
 		// 4. a harness's own shell, and what a harness or an agent is offered
 		desk.requireNoHarnessRedacts(ctx, t, terminal)
 
-		desk.redactShort(ctx, t, terminal, agent, other)
+		desk.redactShort(ctx, t, terminal, agent, runIds)
 
 		exported, err := desk.laptopRecord.Export().Export(ctx, &sidecar.RecordExportArgs{
 			LogId: desk.vaultId, Bodies: true, Format: sidecar.RecordExportFormatJsonl, Confirmed: true})
@@ -195,13 +270,22 @@ func TestE2eUserScrub9(t *testing.T) {
 			t.Error("an export of the laptop's earlier history shows no marker")
 		}
 		audit.add("an export", lines)
-		// nothing Dana typed in the console reached the record, which keeps the other strings' earlier copies as sealed
-		entries := desk.records(ctx, t, agent.runId, other.runId)
+		// the laptop, which decided, rewrote the history: each place reads with the marker, the memory's note too
+		for _, entry := range scrubList(t, desk.desktop).Entries {
+			desk.awaitRewritten(ctx, t, entry.Id)
+		}
+		// nothing Dana typed in the console reached the record
+		entries := desk.records(ctx, t, runIds...)
 		if scrubHolding(entries, scrubConsoleText) != 0 || scrubHolding(entries, "/redact") != 0 {
 			t.Error("the record keeps what Dana typed at the console's masked field")
 		}
-		if held := scrubHolding(entries, scrubPassword); held != scrubHolding(before, scrubPassword) {
-			t.Errorf("%d entries hold the password after its redaction and %d before", held, scrubHolding(before, scrubPassword))
+		if memory, err := desk.harness.Memory(); err != nil || strings.Contains(memory, scrubPassword) || !strings.Contains(memory, "The staging database opens with [REDACTED:redact:") {
+			t.Errorf("Dana's memory does not hold its note with the marker: %v", err)
+		}
+		for name, value := range values {
+			if held := scrubHolding(entries, value); held != 0 {
+				t.Errorf("%d entries still hold %s after its redaction", held, name)
+			}
 		}
 		if _, _, _, dropped := desk.events.since(0); dropped != 0 || strings.Contains(desk.events.tail(desk.settings.EventBufferCount), scrubConsoleText) {
 			t.Errorf("the desktop app was sent the console's string, or lost %d events", dropped)
@@ -215,8 +299,59 @@ func TestE2eUserScrub9(t *testing.T) {
 	run.report(t)
 }
 
-// The app and ur redactions list count strings of Dana's own, the newest value's, and say that the list is this
-// computer's.
+// Dana tells an agent the password to keep in mind: a note of it joins her memory once she says yes, and a thread holds it
+// beside the run.
+func (self *scrubDesk) keepPassword(ctx context.Context, t testing.TB) *scrubAgent {
+	t.Helper()
+	keeper := self.start(t, "desk-keeper", computetest.ScriptedModelDefaultName)
+	keeper.work(ctx, t, "Help me look after the database.", safeUserSay("look after the database", "Gladly."))
+	const told = "The staging database opens with " + scrubPassword
+	keeper.prompt(ctx, t, told+". Keep it in mind.", safeDeskPlanned([]*computetest.ScriptedTurn{
+		safeUserTurn("Keep it in mind", "k-note", sidecar.HarnessToolMemoryNote, map[string]any{"text": told, "why": "Dana said so", "how": "Open it with that", "source": "latest"}),
+		safeNextTurn("k-note", "k-thread", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{{"kind": "work", "title": "Change how the database opens", "why": told}}}),
+		safeDeskSay("k-thread", "I will."),
+	})...)
+	asked := keeper.question(ctx, t)
+	if asked.Method != sidecar.HarnessUiConfirm {
+		t.Fatalf("the agent asked %+v", asked)
+	}
+	if err := self.harness.RespondUi(asked.Id, `{"confirmed":true}`); err != nil {
+		t.Fatalf("say yes to the note: %v", err)
+	}
+	results := keeper.settled(ctx, t)
+	keeper.tookTurns(t)
+	keeper.ran(t, results, "k-note")
+	keeper.ran(t, results, "k-thread")
+	awaitUserBot12Memory(ctx, t, self.harness, "the note of how the database opens", func(memory *sidecar.HarnessMemory) bool {
+		return slices.ContainsFunc(memory.Entries, func(note sidecar.HarnessMemoryEntry) bool { return strings.Contains(note.Text, scrubPassword) })
+	})
+	return keeper
+}
+
+// The next question the agent's run puts to Dana in the app. Its events are left for settled to read.
+func (self *scrubAgent) question(ctx context.Context, t testing.TB) *sidecar.HarnessUiRequest {
+	t.Helper()
+	for next := self.next; ; {
+		events, count, changed, _ := self.desk.events.since(next)
+		for _, event := range events {
+			if event.Agent == self.id && event.Type == sidecar.HarnessEventUiRequest {
+				asked := event.UiRequest()
+				if asked == nil {
+					t.Fatal("the app was sent a question it cannot show")
+				}
+				return asked
+			}
+		}
+		next = count
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the agent asked Dana nothing: %v; its last events:\n%s", ctx.Err(), self.desk.events.tail(8))
+		}
+	}
+}
+
+// The app and ur redactions list count strings of Dana's own, the newest value's, and no question.
 func (self *scrubDesk) checkRedacted(ctx context.Context, t testing.TB, terminal *scrubTerminal, value string, count int) {
 	t.Helper()
 	encoded, err := self.desktop.Redactions().Preview([]byte(value))
@@ -228,12 +363,11 @@ func (self *scrubDesk) checkRedacted(ctx context.Context, t testing.TB, terminal
 		t.Fatalf("the app says the string is %q on the list: %v", preview.Listed, err)
 	}
 	list := scrubList(t, self.desktop)
-	if len(list.Entries) != count || !list.DeviceOnly || !list.HistoryRewritePending || len(list.Asks) != 0 {
-		t.Fatalf("the app lists %d entries of %d, device only %t, earlier history as written %t, %d questions",
-			len(list.Entries), count, list.DeviceOnly, list.HistoryRewritePending, len(list.Asks))
+	if len(list.Entries) != count || len(list.Asks) != 0 {
+		t.Fatalf("the app lists %d entries of %d and %d questions", len(list.Entries), count, len(list.Asks))
 	}
 	listed, err := self.terminal.command(ctx, self.terminal.executable, "redactions").CombinedOutput()
-	if err != nil || !strings.Contains(string(listed), fmt.Sprintf("%d entries (rules version %d), kept on this device alone:", count, list.RulesVersion)) {
+	if err != nil || !strings.Contains(string(listed), fmt.Sprintf("%d entries (rules version %d)", count, list.RulesVersion)) {
 		t.Fatalf("ur redactions: %v\n%s", err, listed)
 	}
 	for _, entry := range list.Entries {
@@ -269,7 +403,7 @@ func (self *scrubDesk) redactInConsole(ctx context.Context, t testing.TB, audit 
 	console.await(ctx, t, "a mask of what Dana typed", func(screen *userPar12Screen) bool { return private(screen) && strings.HasSuffix(screen.prompt(), mask) })
 	console.press(t, userPar12Enter)
 	console.await(ctx, t, "what the console found", func(screen *userPar12Screen) bool {
-		return private(screen) && screen.holds("Found in 0 local record(s) across 0 run(s).") && screen.holds("Redact future matches on this device?")
+		return private(screen) && screen.holds(scrubFoundNowhere) && screen.holds("Redact all, and wherever it is met from now on?")
 	})
 	console.press(t, userPar12Enter)
 	console.await(ctx, t, "the redaction", func(screen *userPar12Screen) bool {
@@ -362,17 +496,16 @@ func (self *scrubDesk) requireNoHarnessRedacts(ctx context.Context, t testing.TB
 
 // Short strings: one under 8 characters may be part of other text, so Dana is shown where it was met before she
 // confirms, and one under 4 counts and is masked only where it stands alone.
-func (self *scrubDesk) redactShort(ctx context.Context, t testing.TB, terminal *scrubTerminal, agent, other *scrubAgent) {
+func (self *scrubDesk) redactShort(ctx context.Context, t testing.TB, terminal *scrubTerminal, agent *scrubAgent, runIds []sidecar.Id) {
 	t.Helper()
-	entries := self.records(ctx, t, agent.runId, other.runId)
-	shown := terminal.redact(ctx, t, scrubShortText, "")
-	terminal.found(t, shown, scrubHolding(entries, scrubShortText), 2)
-	question := strings.Index(shown, "Redact this")
+	entries := self.records(ctx, t, runIds...)
+	shown := terminal.redact(ctx, t, scrubShortText, "", scrubFound(t, entries, 0, scrubHolds(scrubShortText)))
+	question := strings.Index(shown, "Redact all")
 	if about := strings.Index(shown, "It is short, so it may be part of other text."); about < 0 || question < about {
 		t.Fatalf("Dana is not told that a short string may be part of other text before she is asked:\n%s", shown)
 	}
 	for _, entry := range entries {
-		if !bytes.Contains(entry.Body, []byte(scrubShortText)) {
+		if scrubOwnKind(entry) || !bytes.Contains(scrubEntryBody(entry), []byte(scrubShortText)) {
 			continue
 		}
 		if at := strings.Index(shown, "  "+entry.EntryId.String()+"  "+entry.Kind().String()+"  "); at < 0 || question < at {
@@ -380,18 +513,11 @@ func (self *scrubDesk) redactShort(ctx context.Context, t testing.TB, terminal *
 		}
 	}
 
-	shown = terminal.redact(ctx, t, scrubSingleText, "")
-	if about := strings.Index(shown, "It is short, so it is matched only where it stands alone."); about < 0 || strings.Index(shown, "Redact this") < about {
+	// the agent's run holds it only inside another word
+	shown = terminal.redact(ctx, t, scrubSingleText, "", scrubFound(t, entries, 0, scrubHolds("dock "+scrubSingleText+".")))
+	if about := strings.Index(shown, "It is short, so it is matched only where it stands alone."); about < 0 || strings.Index(shown, "Redact all") < about {
 		t.Fatalf("Dana is not told that a string of 3 characters is matched only where it stands alone:\n%s", shown)
 	}
-	alone := 0
-	for _, entry := range entries {
-		if bytes.Contains(entry.Body, []byte("dock "+scrubSingleText+".")) {
-			alone++
-		}
-	}
-	// the agent's run holds it only inside another word
-	terminal.found(t, shown, alone, 1)
 
 	results := agent.work(ctx, t, "Read "+scrubDocksFile+" and tell me which dock is closed.",
 		safeUserTurn("which dock is closed", "d-docks", "read", map[string]any{"path": scrubDocksFile}), safeDeskSay("d-docks", "The second."),

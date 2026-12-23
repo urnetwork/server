@@ -49,7 +49,8 @@ func openUserFile6Team(ctx context.Context, t testing.TB, world *computeLedgerWo
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.OwnerDeviceSettings = "acme", 1, nil, configure
 	settings.Grants = []string{
-		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		// no read or write, which would open every general repo to every member
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["dial", "route", "send"]}`,
 		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
 	}
 	settings.SidecarLimits = maps.Clone(settings.SidecarLimits)
@@ -174,6 +175,7 @@ func TestE2eUserFile6(t *testing.T) {
 		if closed.ReadOnly != userFile6Closed || closed.Path != "" || closed.Location != "" || closed.Preview != "" || closed.Why != "" || closed.Size != 0 || closed.Name != userFile6Name {
 			t.Errorf("Dana's mention of a file she can't open shows %+v", closed)
 		}
+		closing.Screens().Says("laptop", "a file's card", userFile6Closed)
 		for _, request := range []map[string]any{{"query": "salaries"}, {"query": "heron budget"}, {"pattern": "**/*.csv"}} {
 			if found := findUserFiles(t, desk.app, request); len(found.Files) != 0 {
 				t.Errorf("Dana's find of %v still gives %v", request, userFoundPaths(found))
@@ -322,6 +324,7 @@ func exportUserFile6Program(t testing.TB, reach *userFileReach, program sidecar.
 	raw, err := programs.ReviewExport(program.String(), `{"history":true}`)
 	review := userReviewJson[sidecar.ProgramExportReview](t, raw, err)
 	reach.closing.Screens().Showed("laptop", "the program's export sheet", raw)
+	reach.closing.Screens().Says("laptop", "the program's export sheet", `"name":"`+userFile6Agent+`"`, `"history":true`)
 	path := filepath.Join(t.TempDir(), userFile6Agent+".agentx")
 	if _, err := programs.Export(review.ReviewId, path); err != nil {
 		t.Fatalf("export the program: %v", err)

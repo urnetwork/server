@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2505,7 +2506,7 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 	for i, call := range calls {
 		digest, err := sidecar.SessionRequestSha256Of(call.Request)
 		if err != nil || digest != rebuilt[i].RequestSha256 {
-			t.Fatalf("signed call %d is not the request the model was sent: %v", i+1, err)
+			t.Fatalf("signed call %d is not the request the model was sent (%v): %s", i+1, err, dueRequestDifference(digest, call.Request, rebuilt, i))
 		}
 		if view.Calls[i].Body.GetReportedMicroUsd() != 0 {
 			t.Fatalf("local call %d was charged", i+1)
@@ -2521,6 +2522,25 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 			t.Fatalf("the signed run never says %q", word)
 		}
 	}
+}
+
+// How a request the model was sent differs from the signed one at index: which
+// signed call holds it instead, or the first place where the two part.
+func dueRequestDifference(digest [sha256.Size]byte, sent *sidecar.InferRequest, rebuilt []*sidecar.SessionRebuilt, index int) string {
+	if other := slices.IndexFunc(rebuilt, func(call *sidecar.SessionRebuilt) bool { return call.RequestSha256 == digest }); 0 <= other {
+		return fmt.Sprintf("it is signed call %d", other+1)
+	}
+	sentText, sentErr := json.Marshal(sent)
+	signedText, signedErr := json.Marshal(rebuilt[index].Request)
+	if err := errors.Join(sentErr, signedErr); err != nil {
+		return err.Error()
+	}
+	at := 0
+	for at < min(len(sentText), len(signedText)) && sentText[at] == signedText[at] {
+		at += 1
+	}
+	around := func(text []byte) []byte { return text[max(at-100, 0):min(at+300, len(text))] }
+	return fmt.Sprintf("no signed call holds it; from byte %d, sent %q, signed %q", at, around(sentText), around(signedText))
 }
 
 // An overrun away from the critical path: the fit holds, so nothing is cut
@@ -3657,8 +3677,8 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 // been full for five seconds. The first pass's serial step goes to the
 // fastest cores, and nothing goes to a host asleep or out of Dana's reach.
 //
-// This holds the placement of the plan's own steps, not the whole case. What is
-// not built is in TestE2eUserDue19Shards and TestE2eUserDue19Proposal.
+// This holds the placement of the plan's own steps. Test shards and the enclave
+// the agent proposes are in TestE2eUserDue19Commands.
 func TestE2eUserDue19(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-19")
 	closing := newDueCaseClose(t, "DUE-19")
@@ -3762,21 +3782,6 @@ func TestE2eUserDue19(t *testing.T) {
 	})
 }
 
-// DUE-19, steps 1 and 3 for test shards: a command of the agent's that runs on
-// build2 while build1 is full, its result back as the others' are.
-func TestE2eUserDue19Shards(t *testing.T) {
-	t.Skip("not run: the Harness runs a bash call, so a build or a test shard, on its own host alone. It places only plan steps " +
-		"whose helper has read tools and an answer schema (sidecar/harness_host_step.go, portableStep); TestE2eUserDue19 holds those")
-}
-
-// DUE-19, step 2: with both hosts full, a new enclave proposed with its cost
-// and the time it would save.
-func TestE2eUserDue19Proposal(t *testing.T) {
-	t.Skip("not run: an agent on build1 has no enclave_create, since an enclave makes no enclaves (DESIGN-COMPUTE section 7.5, " +
-		"sidecar/harness_tool_enclave.go), and nothing computes the time one more enclave would save. That an agent's create on her own " +
-		"computer waits for Dana's kind 19 is held by TestE2eUserEnc1, approved, and TestE2eUserTee6, declined")
-}
-
 // Graham's bounds of a schedule: at least the critical path and the work each
 // core gets, and at most their sum.
 func dueScheduleBounds(critical, work, cores int) (int, int) {
@@ -3789,8 +3794,8 @@ func dueScheduleBounds(critical, work, cores int) (int, int) {
 // built. Three hosts' schedule is shorter and fits all of it. At run time a
 // step goes to whichever host falls idle first.
 //
-// Every step here takes one core. TestE2eUserDue20Builds names what a build that
-// fills a host still lacks.
+// Every step here takes one core. TestE2eUserDue20Commands has builds that fill
+// a host.
 func TestE2eUserDue20(t *testing.T) {
 	const cores, shardCount, shardMinutes, modelMinutes = 16, 48, 20, 30
 	qualification := readDueCapacityQualification(t, "DUE-20")
@@ -3989,14 +3994,6 @@ func TestE2eUserDue20(t *testing.T) {
 		world.finish(ctx, t)
 		qualification.completed = true
 	})
-}
-
-// DUE-20, steps 1 and 2 for builds: one after another on build1 alone, and at
-// the same time on three hosts.
-func TestE2eUserDue20Builds(t *testing.T) {
-	t.Skip("not run: a plan's step has no width (sidecar/agents_work.go, AgentWorkStep), so the simulated schedule gives a build that " +
-		"fills a host one core like any other step (sidecar/harness_host_plan.go), and a build is a shell call, " +
-		"which runs on its own host alone (TestE2eUserDue19Shards)")
 }
 
 // The login bug of DUE-1 to DUE-4, its fix and the test and note beside it.

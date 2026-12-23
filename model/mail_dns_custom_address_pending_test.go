@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // Drive the real copy path with an active router and a provider refusing NS.
@@ -232,5 +233,63 @@ func TestMailDnsDepartureOwnership(t *testing.T) {
 		if _, ok := testDnsSnapshotRows(t, ctx, root)[key]; ok {
 			t.Fatal("failed to withdraw the expired target")
 		}
+	})
+}
+
+// A domain that leaves keeps its managed policy for its own network, which may verify it again, and loses it once
+// another network has verified the domain: the policy and the reports are the new owner's from then on (DESIGN section
+// 15.9.1; MAILDNS-23).
+func TestMailDnsMovedDomainDropsManagedPolicy(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		t.Cleanup(Testing_SetDnsUserRoot(root))
+		domain, kept := "shop-"+server.NewId().String()[:8]+".example", "kept-"+server.NewId().String()[:8]+".example"
+		domains := newTestDomains()
+		networkId, owner, _ := newTestVerifiedDomain(t, ctx, domains, domain)
+		if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		verify := func(name string, by *session.ClientSession) {
+			t.Helper()
+			added, err := domains.add(&NetworkDomainArgs{Domain: name}, by)
+			if err != nil || added.Error != nil {
+				t.Fatalf("add %s: %v %+v", name, err, added)
+			}
+			domains.resolver.set(NetworkDomainChallengeName(name), added.Domain.TxtValue)
+			verified, err := domains.verify(&NetworkDomainArgs{Domain: name}, by)
+			if err != nil || verified.Error != nil || !verified.Domain.Verified {
+				t.Fatalf("verify %s: %v %+v", name, err, verified)
+			}
+		}
+		verify(kept, owner)
+		policyKeys := map[string]dnsservice.DnsRecordKey{}
+		for _, name := range []string{domain, kept} {
+			server.Tx(ctx, func(tx server.PgTx) {
+				custom := mailDnsCustomInTx(ctx, tx, networkId, root, name)
+				policyKeys[name] = dnsservice.DnsRecordKey{Owner: custom.managedOwner(), Type: dns.TypeTXT}
+				server.Raise(custom.writePolicy(ctx, tx, "v=DMARC1; p=quarantine; adkim=s"))
+				row := &mailDnsCheck{domain: name, kind: "custom", lastCheck: domains.nowTime(), MailRecord: MailRecord{
+					Owner: "_dmarc." + name + ".", Type: "CNAME", State: "ok", Want: custom.managedOwner(),
+				}}
+				row.store(ctx, tx, networkId)
+			}, server.TxReadCommitted)
+			if removed, err := domains.remove(&NetworkDomainArgs{Domain: name}, owner); err != nil || !removed.Removed {
+				t.Fatalf("remove %s: %v %+v", name, err, removed)
+			}
+		}
+		answers := func(what string, name string, want bool) {
+			t.Helper()
+			if _, ok := testDnsSnapshotRows(t, ctx, root)[policyKeys[name]]; ok != want {
+				t.Fatalf("%s: the managed policy of %s is there: %v", what, name, ok)
+			}
+		}
+		answers("removed", domain, true)
+		// its own network's return is no move
+		verify(kept, owner)
+		answers("verified by its own network again", kept, true)
+		newTestVerifiedDomain(t, ctx, domains, domain)
+		answers("verified by another network", domain, false)
+		answers("another domain moved", kept, true)
 	})
 }

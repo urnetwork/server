@@ -442,9 +442,9 @@ func TestE2eUserNet1(t *testing.T) {
 	run.Complete()
 }
 
-// Accounts for another device that still had something to send gone, which no contract is made with any more: at most
-// once a session from each of the other two.
-func expectNet1Unsent(t testing.TB, closing *caseClose, who string, gone *userVariantNative) {
+// Accounts for the devices that still had something to send gone, with which no contract is made any more: a session or
+// two from each.
+func expectUserNetUnsent(t testing.TB, closing *caseClose, who string, gone *userVariantNative) {
 	t.Helper()
 	if err := closing.Surprises().Expect("there was still something to send "+who, sidecartest.CaseSurpriseError,
 		`\[s\]`+caseRedisId+`->\[\]\.\.\.`+gone.Binding.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 4); err != nil {
@@ -566,7 +566,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	}
 
 	// The server sleeps and wakes at the address it had.
-	expectNet1Unsent(t, closing, "the server while it slept", server)
+	expectUserNetUnsent(t, closing, "the server while it slept", server)
 	server.Stop()
 	if err := served.open(ctx, web, settings.DialTimeout); err == nil {
 		t.Fatal("a server that sleeps answers")
@@ -614,7 +614,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	}
 	awaitUserNetListing(ctx, t, laptop, []string{"  name       " + joined.String() + " tablet"})
 	hearUserNetLog(ctx, t, closing, reader)
-	expectNet1Unsent(t, closing, "the tablet that left", tablet)
+	expectUserNetUnsent(t, closing, "the tablet that left", tablet)
 	leaving := tablet.Terminal(ctx, t, "logout")
 	leaving.Await("delete its keys for the network?")
 	leaving.Answer("y")

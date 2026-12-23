@@ -144,12 +144,13 @@ func runUserMail7LargeMailbox(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		home := openUserMail7Home(t, run, closing, privacy)
-		ctx, cancel := home.World.StepContext(t.Context(), 8*time.Minute)
-		defer cancel()
+		// two years of mail, which came a message at a time, is put there first
+		filling, filled := home.World.StepContext(t.Context(), 8*time.Minute)
+		defer filled()
 		const newest, news = "First of the new year", "While it downloads"
-		home.send(ctx, t, newest, "The newest message there is.")
+		home.send(filling, t, newest, "The newest message there is.")
 		var messages []*sidecar.MailInboxMessage
-		userRecoveryWait(ctx, t, "the phone's inbox to show the newest message", func() (bool, error) {
+		userRecoveryWait(filling, t, "the phone's inbox to show the newest message", func() (bool, error) {
 			var err error
 			messages, err = home.onPhone("INBOX")
 			if err != nil || len(messages) != 1 {
@@ -159,8 +160,10 @@ func runUserMail7LargeMailbox(t *testing.T) {
 		})
 		extra := privacy.Canary("message Dana's mail app reads")
 		start := time.Now()
-		home.fillMailbox(ctx, t, messages[0].RepoId, extra)
+		home.fillMailbox(filling, t, messages[0].RepoId, extra)
 		t.Logf("the mailbox took %s to fill", time.Since(start).Round(time.Second))
+		ctx, cancel := home.World.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
 		home.makeCredential(ctx, t)
 
 		// the folder opens whole, each message with the UID of its age

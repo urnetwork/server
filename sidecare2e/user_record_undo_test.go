@@ -308,9 +308,9 @@ func (self *userRec3) undoEdits(ctx context.Context, t testing.TB) string {
 	asked, undo := "Tidy up the season's files. "+self.canary("season prompt"), "Put it all back as it was before you started. "+self.canary("undo prompt")
 	session := self.laptop.open(ctx, t, userFlClaude, sessionId, self.folder)
 	session.prompt(t, asked)
-	now := map[string]string{}
+	now, words := map[string]string{}, self.canary("agent edit")
 	for _, path := range edited {
-		now[path] = "The agent's " + path + ". " + self.canary("agent edit") + "\n"
+		now[path] = "The agent's " + path + ". " + words + "\n"
 		if path == userRec3Dirty {
 			// the record's copy of this one is redacted, so nothing can be put back from there
 			now[path] = "The agent moved the token " + userRecSecret + "\n"

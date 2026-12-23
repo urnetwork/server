@@ -83,12 +83,8 @@ func TestE2eUserCache19(t *testing.T) {
 	path := &cache19Path{}
 	runCacheTeeCase(t, executable, &cacheTeeArgs{
 		agent: "dana-inventory", lifetime: cache19Lifetime,
-		// A model measured weak starts with a small set of tools and loads the others as it needs them.
-		policyModel: func(row *sidecar.ComputePolicyModel) {
-			row.Amplifiers.WorkingBudget = cache18WorkingBudget
-			row.HarnessStrength, row.Measured = sidecar.HarnessStrengthWeak, true
-			row.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", TypedTools: sidecar.HarnessSwitchOn}
-		},
+		// CACHE-18's model, which loads the tools its small set leaves out.
+		policyModel: cache18Model,
 		path: func(next sidecar.InferRemotePath) sidecar.InferRemotePath {
 			path.next = next
 			return path

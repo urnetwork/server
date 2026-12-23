@@ -215,7 +215,8 @@ func TestE2eUserTmpl19(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 		userEncShowed(closing, "laptop", "ur program new", asked, map[string]string{"the repository": repository})
-		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": name})
+		// the scan for what no service may hold takes eight bytes or more, and the name alone has six
+		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": "enclave " + name})
 		world.finishClose(ctx, t, closing, room)
 		qualification.finish(t)
 	})

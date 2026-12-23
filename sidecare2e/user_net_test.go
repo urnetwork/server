@@ -59,7 +59,7 @@ func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, cl
 	world.NameDevice(ctx, t, self.target.Binding.SidecarId, self.target.Name)
 	hearUserNetLog(ctx, t, closing, self.reader)
 	self.approver, self.phone = newCasePerson(closing, "dana", nil), world.Phone
-	self.recordId = openUserNetVault(ctx, t, "dana", world.Phone, world.Network.MemberId())
+	self.recordId = awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 	return self
 }
 
@@ -142,6 +142,7 @@ func TestE2eUserNet3(t *testing.T) {
 		}
 		asked := time.Now()
 		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), local))
+		closing.Screens().Says("phone", "approval", case3.card(database.Port(), local).Reads...)
 		words := asking.Finish()
 		forward := readUserNetForward(t, words)
 		// her daemon listens on this host alone, which a forward that names no address keeps to
@@ -291,9 +292,15 @@ func TestE2eUserNet3(t *testing.T) {
 		// apart by no grant (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: her client connects
 		// again through the forward she has, and nobody is asked.
 		dana = awaitUserNetReach(ctx, t, database, loopback(local), "select 6", timeout)
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s\n%s", userNetSignals(target), target.recentLogs())
+			}
+		}()
 		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, laptop.Binding.SidecarId, grants[answer.ForwardId])
-		if receipt.GetStreamCount() == 0 || receipt.GetByteCount() == 0 {
-			t.Fatalf("the receipt counts %d connections and %d bytes", receipt.GetStreamCount(), receipt.GetByteCount())
+		// it counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
+		if receipt.GetStreamCount() == 0 {
+			t.Fatalf("the receipt counts no connection: %+v", receipt)
 		}
 
 		// Dana gives the hour back early: her connection ends with the grant, and the page Ben exposed stays.
@@ -303,7 +310,8 @@ func TestE2eUserNet3(t *testing.T) {
 		if _, err := dana.awaitEnd(timeout); err != nil {
 			t.Fatalf("the revoked grant: %v", err)
 		}
-		if err := userNetClosed(ctx, local, timeout); err != nil {
+		// Ben's laptop ends the connection and Dana's its port, each as the revocation reaches it
+		if err := s5Wait(ctx, func() error { return userNetClosed(ctx, local, timeout) }); err != nil {
 			t.Fatalf("after the revocation: %v", err)
 		}
 		database.awaitIdle(ctx, t)
@@ -340,7 +348,7 @@ func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClo
 			self.target.Binding.SidecarId: "ben-laptop", self.phone.app.Core().Identity().SidecarId: "phone",
 		},
 		statements: append([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
-			"sidecar_admit by nas", "repo_create(vault) by phone"}, asks...),
+			"sidecar_admit by nas"}, asks...),
 	})
 	closing.finish(ctx, t)
 }
@@ -414,6 +422,7 @@ func TestE2eUserNet2(t *testing.T) {
 				t.Fatalf("before Ana's yes Cleo's laptop lists %s's network: %v %q", office.Name, err, listing)
 			}
 			ana.approve(ctx, t, "phone", ana.Phone.app, net2Card(office, prefix))
+			closing.Screens().Says("phone", "approval", net2Card(office, prefix).Reads...)
 			words := asking.Finish()
 			exposed := net2ExposedLine.FindStringSubmatch(words)
 			if exposed == nil || exposed[1] != prefix || !strings.Contains(words, "ur bridge close "+exposed[2]+" withdraws it") {
@@ -462,6 +471,7 @@ func TestE2eUserNet2(t *testing.T) {
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + third, route(lan, office2, "active") + second})
 
 		// office2 sleeps and wakes: its rules are the log's, and it serves them again.
+		expectUserNetUnsent(t, closing, "office2 while it slept", office2)
 		office2.Stop()
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second})
 		office2.Start(ctx, t)
@@ -482,6 +492,7 @@ func TestE2eUserNet2(t *testing.T) {
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(wing, office2, "active"), "192.168.60.0/24")
 
 		// Ana revokes office1: its rule goes with the device, on every other one.
+		expectUserNetUnsent(t, closing, "office1 once revoked", office1)
 		revokeUserNetDevice(ctx, t, ana, office1.Binding.SidecarId)
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(lan, office1, "active"))
 		awaitUserNetListing(ctx, t, office2, []string{second}, route(lan, office1, "active"))
@@ -558,7 +569,7 @@ func TestE2eUserNet4(t *testing.T) {
 		laptop, build := ana.computer(ctx, t, "ana-laptop"), ana.computer(ctx, t, "build")
 		hals, lost, peters := hal.computer(ctx, t, "hal-laptop"), hal.computer(ctx, t, "lost-laptop"), peter.computer(ctx, t, "peter-laptop")
 		acme.nameDevices(ctx, t, laptop, build)
-		globex.nameDevices(ctx, t, hals)
+		globex.nameDevices(ctx, t, hals, lost)
 		initech.nameDevices(ctx, t, peters)
 		// a Team shares nothing until its policy says who may grant it: here the policy of a network without one, whose last
 		// word on network:* a Team's starting document leaves out
@@ -640,6 +651,7 @@ func TestE2eUserNet4(t *testing.T) {
 			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
 				"Share with another network", "asked by sidecar " + laptop.Binding.SidecarId.String(),
 			}})
+			closing.Screens().Says("phone", "approval", "asked by sidecar "+laptop.Binding.SidecarId.String())
 		}
 		words, err = activating.End()
 		activated := net4GrantLine.FindStringSubmatch(words)
@@ -653,9 +665,11 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatalf("Hal accepted a spent invite: %q", words)
 		}
 
-		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration takes a new
-		// key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy ends with the key.
+		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, which drops
+		// its name, takes a new key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy
+		// ends with the key.
 		first := globex.shareSigner(ctx, t, shareId, 0)
+		expectUserNetUnsent(t, closing, "the lost laptop once revoked", lost)
 		revokeUserNetDevice(ctx, t, hal, lost.Binding.SidecarId)
 		globex.nameDevices(ctx, t, hals)
 		if renewed := globex.shareSigner(ctx, t, shareId, first.Generation); bytes.Equal(renewed.CertSigned, first.CertSigned) {

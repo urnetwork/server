@@ -62,6 +62,26 @@ type hstr12Agent struct {
 	during func()
 }
 
+// Has the laptop's daemon answer ur agents ls, as every daemon does.
+func (self *hstr12Desk) listAgents(t testing.TB) {
+	t.Helper()
+	underHarness := func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return call.Sidecar == nil || call.Hello == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	}
+	for _, method := range sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{UnderHarness: underHarness,
+		TaintAncestors: func(ctx context.Context, call *sidecar.DaemonCall) error {
+			if underHarness(ctx, call) {
+				return errors.New("the list is Dana's to read, and an agent asked for it")
+			}
+			return nil
+		},
+	}) {
+		if err := self.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Opens an agent on model with the shop's notes in its folder.
 func (self *hstr12Desk) start(t testing.TB, name, model string) *hstr12Agent {
 	t.Helper()
@@ -164,6 +184,7 @@ func TestE2eUserHstr12(t *testing.T) {
 	withDueDesk(t, options, func(t testing.TB, ctx context.Context, opened *dueDesk) {
 		opened.refusals = refused
 		desk := &hstr12Desk{dueDesk: opened, status: statusClock}
+		desk.listAgents(t)
 		runHstr12Strong(t, ctx, desk)
 		runHstr12Weak(t, ctx, desk, closing)
 		closing.transferLedger(desk.network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+desk.network.Name, desk.network.Name, 1)
@@ -270,8 +291,8 @@ func runHstr12Weak(t testing.TB, ctx context.Context, desk *hstr12Desk, closing 
 		t.Errorf("the weak agent's own summary is kept as\n%s", kept.Summary.Text)
 	}
 	// Dana reads it at her terminal as she reads any agent's
-	closing.Screens().Showed("laptop", "ur agents", desk.ur(ctx, t, "agents", string(agent.name)))
-	closing.Screens().Says("laptop", "ur agents", own)
+	closing.Screens().Showed("laptop", "ur agents ls", desk.ur(ctx, t, "agents", "ls"))
+	closing.Screens().Says("laptop", "ur agents ls", own)
 	if agent.worked != 40*time.Minute {
 		t.Errorf("the weak agent worked %s", agent.worked)
 	}

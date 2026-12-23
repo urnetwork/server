@@ -160,8 +160,13 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 	prevPackageName := playPackageNameFunc
 	prevSkus := playSkusFunc
 	prevAuthorization := playAuthorizationFunc
+	prevComputeStore := computePlayStoreProcess
 
 	playPublisherApiBaseUrl = env.testServer.URL
+	// a voided order is asked of compute first, whose ledger needs the operator's
+	// environment, which these tests of Pro's paths install none of
+	computePlayStore := NewComputePlayStore(nil, &ComputeStoreDeps{Active: func() bool { return false }}, nil)
+	computePlayStoreProcess = func() *ComputePlayStore { return computePlayStore }
 	playPackageNameFunc = func() string { return env.packageName }
 	playSkusFunc = func() map[string]*Sku { return skus }
 	playAuthorizationFunc = func(ctx context.Context) (string, error) {
@@ -173,6 +178,7 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 		playPackageNameFunc = prevPackageName
 		playSkusFunc = prevSkus
 		playAuthorizationFunc = prevAuthorization
+		computePlayStoreProcess = prevComputeStore
 		env.testServer.Close()
 	})
 

@@ -44,7 +44,7 @@ var userScrub17Hex = regexp.MustCompile(`\b[0-9a-f]{32,}\b`)
 func TestE2eUserScrub17Coverage(t *testing.T) {
 	const deploy = "app/deploy.txt"
 	run := newSafeQualification(t, "SCRUB-17", "default", 2)
-	withScrubSellerDesk(t, "dana-counts", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubSellerDesk(t, "", "dana-counts", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		git := desk.addGit(ctx, t, false)
 		urKey, jwt := "urn_"+userScrubListText("counted key", userScrubListLetters, 32), userScrubListJwt("counted session")
 		password := userScrubListText("counted password", userScrubListLetters, 24)
