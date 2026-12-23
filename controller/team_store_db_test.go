@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -224,6 +225,47 @@ func TestTeamStorePlay(t *testing.T) {
 		connect.AssertEqual(t, voided("order-pro"), false)
 		connect.AssertEqual(t, voided("order-year"), true)
 		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+	})
+}
+
+// A refunded year ends every month's data at once, and the reversed refund gives each month back to the end it had.
+func TestTeamStoreAppleYearRefundReversed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		start := self.now.Add(-time.Hour)
+		claims := self.apple("team-year", start)
+		claims["productId"] = testTeamStoreYear
+		claims["expiresDate"] = float64(start.AddDate(1, 0, 0).UnixMilli())
+		claims["price"] = float64(80000)
+		months := func() (endTimes []time.Time, liveCount int) {
+			for _, balance := range testTeamBalances(t, ctx, self.networkId) {
+				if balance.grantKind == string(model.GrantKindTeam) {
+					endTimes = append(endTimes, balance.endTime)
+					if self.now.Before(balance.endTime) {
+						liveCount += 1
+					}
+				}
+			}
+			slices.SortFunc(endTimes, time.Time.Compare)
+			return
+		}
+
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusCredited)
+		endTimes, liveCount := months()
+		connect.AssertEqual(t, []int{len(endTimes), liveCount}, []int{12, 12})
+
+		self.now = self.now.Add(time.Hour)
+		self.notifyApple(t, ctx, "REFUND", "", claims)
+		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+		_, liveCount = months()
+		connect.AssertEqual(t, liveCount, 0)
+
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), true)
+		connect.AssertEqual(t, self.paid(ctx), []int64{5, 0})
+		restoredEndTimes, _ := months()
+		connect.AssertEqual(t, restoredEndTimes, endTimes)
 	})
 }
 
