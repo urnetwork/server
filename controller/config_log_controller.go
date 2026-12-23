@@ -394,9 +394,11 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 	}
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	// a Community network's log stays with its local store; api adopts it at a paid tier only
-	if model.NetworkTierOfFresh(ctx, networkId) == model.NetworkTierFree {
-		return nil, model.NewConfigLogLocalStoreError("a Community network's log stays with its local store")
+	// the log of a network whose store is its own devices' stays there, Community's or a Pro network's with no compute
+	// plan (owner, 2026-12-22); api adopts it where the plan hosts the store
+	if model.NetworkTierOfFresh(ctx, networkId) == model.NetworkTierFree ||
+		(model.GetNetworkLogLocalSettings().CommunityLocal && !model.GetNetworkStoragePlan(ctx, networkId).Hosted) {
+		return nil, model.NewConfigLogLocalStoreError("the network's log stays with its local store, since its plan hosts none")
 	}
 	sidecarId := configClientSidecar(clientSession)
 	if sidecarId == (server.Id{}) {
@@ -432,5 +434,35 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 		return nil, err
 	}
 	model.SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
+	return configPinResult(pin), nil
+}
+
+// POST /network/config/release: an Owner's device, whose store takes a Community network's hosted log over, has api
+// stop it at its tip {n, A_n}, which it answers; from then on api appends nothing until the log is handed back by
+// POST /network/config/adopt (§7.9's downgrade row). The caller is an untagged, lasting client whose sidecar the log
+// admits as an Owner's at that tip.
+func NetworkConfigRelease(args *NetworkConfigPinResult, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
+	if args == nil || args.N == 0 || len(args.Chain) != sha256.Size {
+		return nil, fmt.Errorf("%d A release names the log's position and chain digest.", http.StatusBadRequest)
+	}
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		return nil, err
+	}
+	sidecarId := configClientSidecar(clientSession)
+	if sidecarId == (server.Id{}) {
+		return nil, configUnadmitted("a release comes from a bound device")
+	}
+	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(clientSession.Ctx, *clientSession.ByJwt.ClientId)
+	if err != nil {
+		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	}
+	if taggedOrEphemeral {
+		return nil, configUnadmitted("a release comes from an untagged device that is not ephemeral")
+	}
+	pin, err := sequencer.Release(clientSession.Ctx, clientSession.ByJwt.NetworkId, &bridge.AuthPin{Version: args.N, Chain: args.Chain}, sidecar.Id(sidecarId))
+	if err != nil {
+		return nil, err
+	}
 	return configPinResult(pin), nil
 }

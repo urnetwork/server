@@ -922,7 +922,7 @@ func TestE2eUserHstr3(t *testing.T) {
 		timed := userHstr3Rereads(t, "short-read", "", 1)
 		short.script.then(timed...)
 		short.script.then(&userBot7Step{after: last(timed), text: "The notes are tidy."})
-		// the Harness may name the agent its own plan's next step, between the markers (35.4); nothing of it is from outside
+		// the Harness may name the agent its own plan's next step, between the markers (35.8); nothing of it is from outside
 		sam.desk.model.own = []string{"the plan"}
 		meters = sam.limited(ctx, t, short, tidy(short, " within 30 minutes"), sidecar.HarnessStopEnded, "")
 		if text, clock := meters[0].Text(), meters[0].Clock; !strings.HasPrefix(text, "[sidecar] turn 1 of 40 | ") || clock == nil || clock.Window != 30 ||

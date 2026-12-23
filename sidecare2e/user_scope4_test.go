@@ -91,6 +91,12 @@ func (self *userScope4) run(ctx context.Context, name string, answers ...userFlA
 	return self.desk.cli.converse(ctx, answers, "ssh", name, "echo visit >>visits; echo orchid-$((40+2))")
 }
 
+// Why Dana's terminal says a session was refused, after the enclave's name.
+const (
+	userScope4AnotherKey = ": its host key is not the one registered for it"
+	userScope4NoEvidence = ": it gave no valid evidence for this session"
+)
+
 func userScope4Connect() userFlAnswer {
 	return userFlAnswer{question: "Connect as agent to", reply: "y"}
 }
@@ -191,9 +197,12 @@ func (self *userScope4) takeReports(ctx context.Context, t testing.TB) {
 func userScope4Profile(id string) string { return "cathedral-" + id }
 
 // Moves the room to a machine that gives reports, with the desk's record as a
-// create that verified one there leaves it.
-func (self *userScope4) report(ctx context.Context, t testing.TB, room *userImportRoom) *userScope4Quoter {
+// create that verified one there would leave it. No Cathedral room gives one
+// yet, so the desk removes none by such a record: the answer has it back as the
+// room's own create left it.
+func (self *userScope4) report(ctx context.Context, t testing.TB, room *userImportRoom) (*userScope4Quoter, func()) {
 	t.Helper()
+	restore := self.edit(ctx, t, room, func(*sidecar.EnclaveSettingsFile, *sidecar.EnclaveProvisionState) {})
 	measured := self.settings.Measured
 	measured.measure(ctx, t, self.userImportRoomWorld, room)
 	self.edit(ctx, t, room, func(file *sidecar.EnclaveSettingsFile, state *sidecar.EnclaveProvisionState) {
@@ -217,7 +226,7 @@ func (self *userScope4) report(ctx context.Context, t testing.TB, room *userImpo
 	}
 	quoter := &userScope4Quoter{EnclaveGuestQuoter: userTeeEnclaveQuoter{machine: machine}}
 	room.room.booted.UseQuoterForTest(quoter)
-	return quoter
+	return quoter, restore
 }
 
 // Has the desk's record say the room is a machine in Dana's Google Cloud, as
@@ -274,7 +283,9 @@ func requireUserScope4Reads(t testing.TB, what string, shown string, question st
 // See INTEGRATION.md, SCOPE-4, steps 2 and 3, and step 1's session.
 func TestE2eUserScope4(t *testing.T) {
 	qualification := newUserVariantRun(t, "SCOPE-4", "default")
+	closing := newCaseClose(t, "SCOPE-4", nil)
 	settings, source := newUserEncSettings("dana-scope4"), &userScope4Source{}
+	settings.ConfigureWorld = closing.join
 	source.held.Store(true)
 	settings.DeskPolicySource = func(host sidecar.ComputePolicySource) sidecar.ComputePolicySource {
 		source.ComputePolicySource = host
@@ -289,6 +300,7 @@ func TestE2eUserScope4(t *testing.T) {
 		const name, second, held, ask = "harbor-bench", "tide-bench", "night-bench", "Request approval for this launch?"
 		self := &userScope4{userEncWorld: world, relays: map[sidecar.Id]*userTeeRelay{}}
 		desk, rooms, meter := world.desk, world.enclaves.rooms, newUserImportMeter(t, world.userImportRoomWorld)
+		world.public.expectImportWindows(closing)
 		create := func(name, provider string) []string {
 			return []string{"enclave", "create", name, "--shape=" + enclaveWorldShape, "--provider=" + provider}
 		}
@@ -337,7 +349,9 @@ func TestE2eUserScope4(t *testing.T) {
 		}
 		first, _ := world.create(ctx, t, name, true)
 		other, _ := world.create(ctx, t, second, true)
-		world.takeCards(t, userImportCreateCard, userImportCreateCard)
+		world.expectRoomEnds(closing, first, other)
+		cards := world.takeCards(t, userImportCreateCard, userImportCreateCard)
+		userEncShowed(closing, "phone", "the creates' cards", cards[0].Text+"\n"+cards[1].Text, map[string]string{"first enclave's name": name, "second enclave's name": second})
 		par15RegisterSsh(t, ctx, desk.core)
 		for _, room := range []*userImportRoom{first, other} {
 			world.requireHostKey(ctx, t, room)
@@ -368,6 +382,7 @@ func TestE2eUserScope4(t *testing.T) {
 		if opened.err != nil || !strings.Contains(opened.output, "orchid-42") || !strings.Contains(opened.output, ssh.FingerprintSHA256(public)) {
 			t.Errorf("Dana's command in a room that gives no report: %v, its host key %s\n%s", opened.err, ssh.FingerprintSHA256(public), opened.output)
 		}
+		userEncShowed(closing, "laptop", "ur ssh", opened.output, map[string]string{"command Dana confirmed": "echo visit", "command's answer": "orchid-42"})
 		visits += 1
 
 		// Another key in the desk's own record than in the configuration, and a room that proves another than both.
@@ -383,10 +398,10 @@ func TestE2eUserScope4(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		self.requireRefuses(ctx, t, "a record with another host key", name, "host key")
+		self.requireRefuses(ctx, t, "a record with another host key", name, userScope4AnotherKey)
 		restore()
 		self.relays[target.SidecarId].binding = other.binding
-		self.requireRefuses(ctx, t, "a room that proves another host key", name, "host key", userScope4Connect())
+		self.requireRefuses(ctx, t, "a room that proves another host key", name, userScope4AnotherKey, userScope4Connect())
 		self.relays[target.SidecarId].binding = first.binding
 		self.requireOpens(ctx, t, "Dana's command in her room again", name)
 		visits += 1
@@ -394,8 +409,8 @@ func TestE2eUserScope4(t *testing.T) {
 		// Once the policy takes the rooms' reports, a room that proves nothing opens no session, one with a report opens
 		// each on a fresh one, and one that stops giving them opens none.
 		self.takeReports(ctx, t)
-		self.requireRefuses(ctx, t, "a room made before reports", name, "enclave", userScope4Connect())
-		quoter := self.report(ctx, t, first)
+		self.requireRefuses(ctx, t, "a room made before reports", name, userScope4NoEvidence, userScope4Connect())
+		quoter, unreport := self.report(ctx, t, first)
 		for opened := range int64(2) {
 			self.requireOpens(ctx, t, "Dana's command in a room that reports", name)
 			visits += 1
@@ -404,25 +419,26 @@ func TestE2eUserScope4(t *testing.T) {
 			}
 		}
 		quoter.silent.Store(true)
-		self.requireRefuses(ctx, t, "a room that stopped reporting", name, "enclave", userScope4Connect())
+		self.requireRefuses(ctx, t, "a room that stopped reporting", name, userScope4NoEvidence, userScope4Connect())
 		if asked := quoter.asked.Load(); asked != 3 {
 			t.Errorf("the room that stopped reporting was asked %d times in all, wanted 3", asked)
 		}
+		unreport()
 
 		// A machine in her own cloud is asked for none under that same policy: this one has none to give.
-		self.requireRefuses(ctx, t, "the second room before reports", second, "enclave", userScope4Connect())
+		self.requireRefuses(ctx, t, "the second room before reports", second, userScope4NoEvidence, userScope4Connect())
 		restore = self.ownCloud(ctx, t, other)
 		self.requireOpens(ctx, t, "Dana's command on a machine in her own cloud", second)
 		restore()
 		for room, count := range map[*userImportRoom]int{first: visits, other: 1} {
-			if text, err := os.ReadFile(room.path("work/visits")); err != nil || strings.Count(string(text), "visit\n") != count {
+			if text, err := os.ReadFile(room.path("visits")); err != nil || strings.Count(string(text), "visit\n") != count {
 				t.Errorf("%s ran %q, %v, wanted %d commands", room.room.id, text, err, count)
 			}
 		}
 
 		// Every other provider is held: her desk offers none, and the broker takes no request for one, though it names an
 		// approved create.
-		made := userImportCreates(t, world.T3().Net().Capture())[other.at().EnclaveId]
+		made := userImportCreates(t, closing.currentCapture())[other.at().EnclaveId]
 		if made == nil {
 			t.Fatal("the recorder holds no create of the second room")
 		}
@@ -476,14 +492,15 @@ func TestE2eUserScope4(t *testing.T) {
 			meter.requireBills(ctx, t, bills...)
 		}
 		world.requirePrivate(t, map[string]string{"SCOPE-4 command": "echo visit", "SCOPE-4 enclave name": name, "SCOPE-4 second name": second, "SCOPE-4 held name": held})
+		world.finishClose(ctx, t, closing, first, other)
 		qualification.Complete()
 	})
 }
 
-// See INTEGRATION.md, SCOPE-4, step 1: Dana's machines on Google Cloud's TDX
-// and on AWS, with no ticket. She restarts none, since a second incarnation on
-// the same disk is not built, and Google's SEV-SNP is no path yet.
-func TestE2eUserScope4OwnCloud(t *testing.T) {
+// Runs schedule, SCOPE-4's step 1 on one cloud path, on the T3 fixture. Under chaos her daemon restarts before one of its
+// three checkpoints.
+func runUserScope4OwnCloud(t *testing.T, schedule func(net *fault.Net, restartAt int) *fault.Schedule) {
+	t.Helper()
 	const checkpointCount = 3
 	qualification := readUserTeeQualification(t, "SCOPE-4")
 	restartAt := -1
@@ -493,26 +510,34 @@ func TestE2eUserScope4OwnCloud(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			restartAt = int(seed % checkpointCount)
+			restartAt = int(seed % uint64(checkpointCount))
 			qualification.faults = 1
 		}
 		qualification.completed = true
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return fault.Scope4OwnCloudPolicy(net, restartAt) }, nil)
+		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return schedule(net, restartAt) }, nil)
 	})
 	qualification.report(t)
 }
 
-// Step 1 on Google Cloud's other chip.
-func TestE2eUserScope4GoogleSnp(t *testing.T) {
-	t.Skip("not run: no enclave is made on Google Cloud's AMD SEV-SNP machines. Their report comes through the Shielded VM's vTPM, whose check " +
-		"(sidecar/cloud_release.go VerifyCloudEnclaveEvidence) nothing but its own tests calls, and no release carries the manifest of " +
-		"measurements it needs (sidecar/cloud_enclave.go)")
+// See INTEGRATION.md, SCOPE-4, step 1: Dana's machines on Google Cloud's TDX and on AWS, with no ticket.
+// TestE2eUserScope4OwnCloudRestart restarts them; Google's SEV-SNP is TestE2eUserScope4GoogleSnp's.
+func TestE2eUserScope4OwnCloud(t *testing.T) {
+	runUserScope4OwnCloud(t, fault.Scope4OwnCloudPolicy)
 }
 
-// Step 1's restart.
+// Step 1 on Google Cloud's other chip, SEV-SNP: with a signed policy and no ticket her enclaves there are made and
+// admitted by AMD's report, the Shielded VM's vTPM quote beside it and the release's signed measurements, and restarted as
+// the next incarnation by the same. Firmware that Google did not endorse and another image are refused, and nothing is
+// made or restarted once the policy expired.
+func TestE2eUserScope4GoogleSnp(t *testing.T) {
+	runUserScope4OwnCloud(t, fault.Scope4GoogleSnpPolicy)
+}
+
+// Step 1's restart, with no ticket either. Each is a new incarnation whose evidence her device checks again under the
+// policy in force: one that boots another image is refused and loses its machine alone, and once the policy ended
+// nothing restarts and what runs is left alone.
 func TestE2eUserScope4OwnCloudRestart(t *testing.T) {
-	t.Skip("not run: a restart of an enclave in a person's own cloud is not built. sidecar/cloud_enclave_create.go makes a first incarnation alone, " +
-		"and the wizard's start (sidecar/cloud_wizard.go) only turns the VM on, with no policy, measurement or new incarnation in it")
+	runUserScope4OwnCloud(t, fault.Scope4OwnCloudRestart)
 }

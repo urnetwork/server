@@ -722,10 +722,13 @@ func (self *userStore2StockRun) report(t *testing.T) {
 }
 
 // Dana already has a paid network at the start of both scenarios.
-func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices int) *WorldNetwork {
+func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices int, adjust ...func(*sidecar.SidecarSettings)) *WorldNetwork {
 	t.Helper()
 	network, err := world.AddNetwork(ctx, "dana", devices, func(_ string, settings *sidecar.SidecarSettings) {
 		settings.UserRoot = userStoreLabelRoot
+		for _, change := range adjust {
+			change(settings)
+		}
 	})
 	if err != nil {
 		t.Fatalf("open Dana's existing network: %v", err)

@@ -324,6 +324,7 @@ func openUserHome1Desktop(ctx context.Context, t testing.TB, space *sdk.NetworkS
 	if err != nil {
 		t.Fatalf("open Sam's desktop profile: %v", err)
 	}
+	hearCaseApp(t, laptop.app)
 	if state := laptop.app.GetState(); state != string(sidecar.SidecarStateLocked) {
 		t.Fatalf("the SDK's automatic unlock left a new desktop with state %q, want locked", state)
 	}

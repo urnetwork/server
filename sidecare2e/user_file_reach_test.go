@@ -17,6 +17,7 @@ import (
 	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
@@ -54,6 +55,10 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	closing.leaveOut("the case's models are the laptop's own and no step of it spends", sidecartest.CaseCheckMoney)
 	for check, reason := range args.leftOut {
 		closing.leaveOut(reason, check)
+	}
+	if err := closing.Surprises().Expect("a device ends a session it turns out not to need, one that was still opening logs so", sidecartest.CaseSurpriseError,
+		`\] \[tls\]`+caseRedisId+` client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2); err != nil {
+		t.Fatal(err)
 	}
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.ConfigureWorld, settings.DeskMethods = args.name, closing.join, userFileReachMethods
@@ -138,6 +143,14 @@ func userFileRemote(t testing.TB, core *sidecar.Sidecar, client *sidecar.EvsClie
 		t.Fatal("the laptop names no address for its repo")
 	}
 	return remote.Url
+}
+
+// What the phone calls a file of the repo, by the label its app has read.
+func (self *userFileReach) phoneUrl(ctx context.Context, t testing.TB, repo *userFileRepo, path string) string {
+	t.Helper()
+	core := self.phone.app.Core()
+	awaitUserFilePhoneLabel(ctx, t, core)
+	return userFileRemote(t, core, core.EvsClient(), repo.id) + "/" + path
 }
 
 // Waits for the label a phone's app reads from api at its first client generation: from then on it names each repo by it,
@@ -283,6 +296,45 @@ func userFileLinks(nodes []*sidecar.SessionReadNode) []*protocol.FileLink {
 	for _, node := range nodes {
 		links = append(links, node.Body.GetLinks()...)
 	}
+	return links
+}
+
+// The links of the files that calls of a run touched, by the call: the record's own entry of each call holds them
+// (§39.8), and this is how the phone reads it.
+func (self *userFileReach) awaitCallLinks(ctx context.Context, t testing.TB, runId sidecar.Id, callIds ...string) map[string][]*protocol.FileLink {
+	t.Helper()
+	links := map[string][]*protocol.FileLink{}
+	awaitPassiveVaultT3(t, ctx, "the phone to read what the run's calls touched", func(step context.Context) (bool, error) {
+		reader := self.phoneRecord.Reader()
+		if err := reader.Sync(step, self.vaultId); err != nil {
+			if churnLoadTransient(err) != "" {
+				return false, nil
+			}
+			return false, err
+		}
+		clear(links)
+		rows, _ := reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindToolCall)
+		for _, callId := range callIds {
+			actionId, err := sidecar.RecordToolActionId(runId, callId)
+			if err != nil {
+				return false, err
+			}
+			for _, row := range rows {
+				if row.State != sidecar.RecordEntryLive || !bytes.Equal(row.Header.Header.GetActionId(), actionId[:]) {
+					continue
+				}
+				body := &protocol.ToolCallBody{}
+				if err := proto.Unmarshal(row.Body, body); err != nil {
+					return false, err
+				}
+				if links[callId] != nil {
+					t.Fatalf("the record holds the call %s twice", callId)
+				}
+				links[callId] = append([]*protocol.FileLink{}, body.GetLinks()...)
+			}
+		}
+		return len(links) == len(callIds), nil
+	})
 	return links
 }
 

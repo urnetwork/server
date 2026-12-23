@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -114,14 +113,17 @@ func due25Start(ctx context.Context, t testing.TB, app *dueHostView, agentId, pr
 // of the skeleton. Minutes count from nine.
 func TestE2eUserDue25(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-25")
-	runDueHostWorld(t, defaultDueHostWorldSettings("dana-due25"), func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
+	closing := newDueCaseClose(t, "DUE-25")
+	settings := defaultDueHostWorldSettings("dana-due25")
+	settings.Closing = closing
+	settings.Configure = func(_ string, settings *sidecar.SidecarSettings) {
+		// Twice ten hours pass in seconds, and this test looks at no host.
+		// Reports five seconds apart would reach Dana's screens by the thousand.
+		settings.Harness.Hosts.SampleInterval = settings.Harness.Hosts.WriteInterval
+		settings.Harness.Hosts.MaximumAge = 2 * settings.Harness.Hosts.SampleInterval
+	}
+	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
+		private := world.private
 		laptop := world.hosts["laptop"]
 		desk := laptop.openDesk(ctx, t, "due25")
 		app := newDueHostView(t, "laptop", desk.app)
@@ -257,7 +259,9 @@ func TestE2eUserDue25(t *testing.T) {
 		}
 		world.checkRecord(ctx, t, phone.record, laptop, agent, calls, "start the skeleton first", "Put the newest note first.")
 		checkDue25Late(ctx, t, world, desk, app)
-		world.checkPrivacy(t, authorization)
+		app.says(t, closing, prompt, steer)
+		phone.says(t, closing, prompt, steer)
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }

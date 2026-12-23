@@ -480,11 +480,17 @@ func awaitUserRecoveryJoining(ctx context.Context, t testing.TB, core *sidecar.S
 	t.Helper()
 	userRecoveryWait(ctx, t, "the replacement's joining follower", func() (bool, error) {
 		follower := core.ConfigFollower()
-		if follower == nil || core.MemberReplica() == nil {
-			return false, nil
+		if follower == nil {
+			return false, errors.New("it follows no config log")
 		}
 		status := follower.Status()
-		return status.State == sidecar.SidecarConfigFollowerCatchingUp && strings.Contains(status.Reason, "joining: the log applied rows-only"), nil
+		if core.MemberReplica() == nil {
+			return false, fmt.Errorf("it has no copy of its member's repos, and its follower is %s (%s)", status.State, status.Reason)
+		}
+		if status.State == sidecar.SidecarConfigFollowerCatchingUp && strings.Contains(status.Reason, "joining: the log applied rows-only") {
+			return true, nil
+		}
+		return false, fmt.Errorf("the follower is %s (%s)", status.State, status.Reason)
 	})
 }
 

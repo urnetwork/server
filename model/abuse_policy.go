@@ -87,7 +87,9 @@ const (
 	// abuse@ and postmaster@
 	AbuseReporterClassRoleMail AbuseReporterClass = "role_mail"
 	// §14.8's feedback and aggregate reports
-	AbuseReporterClassMailReport     AbuseReporterClass = "mail_report"
+	AbuseReporterClassMailReport AbuseReporterClass = "mail_report"
+	// a person's Report spam on a message URnetwork carried (§21.8's Burner's reports): who reported is kept nowhere
+	AbuseReporterClassBurner         AbuseReporterClass = "burner"
 	AbuseReporterClassWebRisk        AbuseReporterClass = "web_risk"
 	AbuseReporterClassFeed           AbuseReporterClass = "feed"
 	AbuseReporterClassCtWatch        AbuseReporterClass = "ct_watch"

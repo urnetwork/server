@@ -57,6 +57,8 @@ func sidecarPendingMigrations() []any {
 		sidecarMailPolicyMigrations(),
 		sidecarMailObservationMigrations(),
 		sidecarInviteJoinMigrations(),
+		sidecarTeamSeatMigrations(),
+		sidecarMemberInviteMigrations(),
 	)
 }
 
@@ -571,6 +573,12 @@ func sidecarMg2GraceWarningMigrations() []any {
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL
+		`),
+		// Why a lapse's paid tier ended, kept only for a failed payment, so the apps can name it (§20.7's grace_reason).
+		// NULL is every other reason and one not known.
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_reason varchar(16) NULL
 		`),
 	}
 }
@@ -2576,5 +2584,104 @@ func sidecarInviteJoinMigrations() []any {
 				ADD COLUMN invite_join_mac bytea NULL
 		`),
 		newCodeMigration(sidecarInviteJoinMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// §20.9's seats on GitHub's model (owner decisions 911, 922, 929, 930): a Team buys its seats, and a join past them
+// waits. The running release neither reads nor writes any of this.
+func sidecarTeamSeatMigrations() []any {
+	return []any{
+		// The further seats Stripe bills a Team, a row a subscription that ever sold one. seat_count is paid to
+		// period_end_time and renew_seat_count is what renews then, so a removed seat stays paid until the period
+		// ends (§20.9) and Stripe's cycle invoice raises neither. item_id is Stripe's id of the seats' item.
+		// seats_only is a subscription that sells further seats alone, for a Team whose included seats a store bills;
+		// one that bills the base too is a team_subscription's. end_time is when the subscription ended
+		newSqlMigration(`
+			CREATE TABLE team_seat_subscription (
+				network_id uuid NOT NULL,
+				subscription_id varchar(256) NOT NULL,
+				item_id varchar(256) NULL,
+				seat_count bigint NOT NULL CHECK (0 <= seat_count),
+				renew_seat_count bigint NOT NULL CHECK (0 <= renew_seat_count AND renew_seat_count <= seat_count),
+				period_end_time timestamp NOT NULL,
+				seats_only bool NOT NULL DEFAULT false,
+				end_time timestamp NULL,
+				update_time timestamp NOT NULL,
+
+				PRIMARY KEY (network_id, subscription_id)
+			)
+		`),
+		// One quote of further seats, or one removal, and what became of it. An approval names the quote, so it buys
+		// what the person read, once: Stripe's idempotency key is the order's id. from and to are Stripe's quantity
+		// before and after
+		newSqlMigration(`
+			CREATE TABLE team_seat_order (
+				order_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				subscription_id varchar(256) NOT NULL,
+				quote_user_id uuid NOT NULL,
+				approve_user_id uuid NULL,
+				from_seat_count bigint NOT NULL CHECK (0 <= from_seat_count),
+				to_seat_count bigint NOT NULL CHECK (0 <= to_seat_count AND from_seat_count <> to_seat_count),
+				paid_seat_count bigint NOT NULL CHECK (0 <= paid_seat_count),
+				amount_cents bigint NOT NULL CHECK (0 <= amount_cents),
+				proration_time timestamp NOT NULL,
+				period_end_time timestamp NOT NULL,
+				state varchar(16) NOT NULL CHECK (state IN ('quoted', 'pending', 'done', 'declined', 'stale')),
+				create_time timestamp NOT NULL,
+				update_time timestamp NOT NULL,
+
+				PRIMARY KEY (order_id)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX team_seat_order_network_id ON team_seat_order (network_id, create_time)
+		`),
+		// one order at Stripe a network
+		newSqlMigration(`
+			CREATE UNIQUE INDEX team_seat_order_pending ON team_seat_order (network_id) WHERE state = 'pending'
+		`),
+		// A join that waits for a seat: its network_member row is pending, so it reaches nothing, and goes with it.
+		// admitted is that a seat is all it waits for: a first IdP sign-in no admin has invited waits for that too
+		// (§7.6), and a seat alone never admits it
+		newSqlMigration(`
+			CREATE TABLE team_seat_wait (
+				member_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				admitted bool NOT NULL,
+				inviter_user_id uuid NULL,
+				create_time timestamp NOT NULL,
+
+				PRIMARY KEY (member_id),
+				FOREIGN KEY (member_id) REFERENCES network_member (member_id) ON DELETE CASCADE
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX team_seat_wait_network_id ON team_seat_wait (network_id, create_time)
+		`),
+		// The role the invitation named, until the config repo signs one: an invited Auditor or Billing admin takes no
+		// seat from the start. And who invited, whom the waiting join is shown to
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_member ADD COLUMN invited_role varchar(32) NULL
+		`),
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_invite ADD COLUMN inviter_user_id uuid NULL
+		`),
+		newCodeMigration(sidecarTeamSeatMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The invite a member accepted, or showed again as one already in the team (§7.5's invite block; INST-9): the accept is
+// answered again to the person whose first answer was lost, and api takes the join of a device by its member's own invite
+// alone. Null for a member who came by none, and for every row written before the column.
+func sidecarMemberInviteMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_member ADD COLUMN invite_id uuid NULL
+		`),
+		newCodeMigration(sidecarMemberInviteMigrationId, func(ctx context.Context) {}),
 	}
 }

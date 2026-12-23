@@ -78,12 +78,14 @@ func TestE2eUserHome8Mail(t *testing.T) {
 		journey.requireGrace(ctx, sam.userHome8Network, model.NetworkDowngradeGraceKindChosen, sam.fell.AddDate(0, 0, 30))
 
 		// 2. Dana's mail keeps arriving. Mail for Sam is answered to come back later and stays with who sent it.
+		capture := closing.currentCapture()
+		inTheLapse := capture.CanaryText("the letter to Dana in her lapse")
 		requireHome5HostedMailStatus(ctx, t, dana.api, false)
 		requireHome5HostedMailStatus(ctx, t, sam.api, true)
-		mail.sent(ctx, dana, "home8-in-the-lapse")
-		mail.requireWaiting(ctx, dana, mail.awaitEntries(ctx, dana, 1)[0], "home8-in-the-lapse")
+		mail.sent(ctx, dana, inTheLapse)
+		mail.requireWaiting(ctx, dana, mail.awaitEntries(ctx, dana, 1)[0], inTheLapse)
 		mail.awaitRefused(ctx, sam)
-		toSam := mail.deferred(ctx, sam, "home8-after-the-cancellation")
+		toSam := mail.deferred(ctx, sam, capture.CanaryText("the letter to Sam after he cancelled"))
 		mail.awaitEntries(ctx, sam, 0)
 
 		// 3. Dana's mailbox reaches what her old plan allowed.
@@ -98,7 +100,7 @@ func TestE2eUserHome8Mail(t *testing.T) {
 		}
 		mail.awaitRefused(ctx, dana)
 		requireHome5HostedMailStatus(ctx, t, dana.api, true)
-		toDana := mail.deferred(ctx, dana, "home8-at-the-old-limit")
+		toDana := mail.deferred(ctx, dana, capture.CanaryText("the letter to Dana at the old limit"))
 		mail.awaitEntries(ctx, dana, 1)
 		if run.Chaos {
 			// the senders keep what waits while the edge that takes it goes
@@ -367,18 +369,4 @@ func userHome8SdkId(t testing.TB, id sidecar.Id) *sdk.Id {
 		t.Fatal(err)
 	}
 	return sdkId
-}
-
-// HOME-8's moves home: the hosted copy, its mail first and its signed log, moves to Sam's NAS before a window ends, and
-// a network that had a compute plan does the same.
-func TestE2eUserHome8MoveDown(t *testing.T) {
-	t.Skip("HOME-8's move from the hosted store to a local one is not built: sidecar/storage_migrate_whole.go refuses a whole move " +
-		"(errStorageMigrateWholeIncomplete: its log handover, config and repo copy are not wired), the core proposes no migration for a downgrade or a lapse " +
-		"(sdk/sidecar_storage_bar.go), so ST14 leads to no Move, and the sdk answers Migrate as not built (sdk/sidecar_storage_migrations.go)")
-}
-
-// HOME-8's ST14 line after a failed card: "Your Pro payment didn't go through", beside Update payment.
-func TestE2eUserHome8PaymentNamed(t *testing.T) {
-	t.Skip("ST14 cannot tell a known failed payment from an unknown reason: GET /sidecar/limits gives a device the window's kind and end alone " +
-		"(sidecar.QuotaLimits.GraceKind and GraceEndTime), and network_quota_state keeps no reason beside the kind, so no app can name the payment")
 }
