@@ -2,14 +2,14 @@ package api
 
 // The compute acts an owner makes from a terminal (DESIGN-COMPUTE §14.3; D-CACL-9, D-TEAM-7). On Community, and on a
 // Pro network whose log is on its own devices, api holds no projection that names the owner's devices, so a purchase, a
-// redemption and a refund take the owner's own sign-in. `ur` keeps none: it asks the person to allow the one act, and
+// redemption, a refund and an acceptance of the web search clause take the owner's own sign-in. `ur` keeps none: it asks the person to allow the one act, and
 // presents an admin token bound to it (sidecar's compute_act_command.go).
 //
 // The token reads as its person's sign-in for that act alone, and only as the personal owner of the network the command
 // names. Its use is claimed in a transaction the act runs inside: a repeat waits for the first and gets its answer, and
 // runs nothing. A refused act gives the use back. Where the process dies between the act and the claim's commit, a
 // repeat runs the act again, which charges nothing twice: a refund is once a lot, a redemption once a code and network, a
-// tier's change goes to Stripe under one key a change, an open invoice is handed out again, and a Checkout takes no money
+// tier's change goes to Stripe under one key a change, an acceptance stands once at its version, an open invoice is handed out again, and a Checkout takes no money
 // until the person pays it.
 
 import (

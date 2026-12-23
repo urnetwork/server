@@ -1,7 +1,7 @@
 package api
 
 // The compute views an owner reads from a terminal (DESIGN-COMPUTE §14; D-CACL-9, D-TEAM-7). On Community, and on a Pro
-// network whose log is on its own devices, api holds no projection that names the owner's devices, so /compute/charges, /compute/statement and /compute/spend take the owner's
+// network whose log is on its own devices, api holds no projection that names the owner's devices, so /compute/charges, /compute/statement, /compute/spend and /compute/terms take the owner's
 // own sign-in. `ur` keeps none: it asks the person to allow the one read, and presents an admin token bound to it, whose
 // command's body names the network and the query (sidecar's compute_view_command.go).
 //
