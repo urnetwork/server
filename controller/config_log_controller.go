@@ -57,6 +57,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
@@ -431,6 +432,10 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 		},
 	})
 	if err != nil {
+		// the caller reads only that the log is unavailable, and tries again: why stands here
+		if status := (&model.ConfigLogError{}); errors.As(err, &status) && status.Status == http.StatusServiceUnavailable {
+			glog.Warningf("[config]%s's log was not adopted: %v\n", networkId, status.Unwrap())
+		}
 		return nil, err
 	}
 	model.SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
