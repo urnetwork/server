@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -252,9 +253,40 @@ func TestE2eUserNet7Tun(t *testing.T) {
 // decision 479). No container may write the filter, so one that starts strict runs it (`e2e run`'s UR_E2E_TUN=strict).
 func TestE2eUserNet7TunStrict(t *testing.T) {
 	runNet7Tun(t, true, func(ctx context.Context, t testing.TB, home *net7Home) {
-		words, _ := home.laptop.run(ctx, "tun")
-		if !strings.Contains(words, "rp_filter") {
-			t.Fatalf("under a strict reverse path filter ur tun says %q", words)
+		// the laptop reaches the internet by an interface of its own, whose way back the host filters
+		const uplink = "net7-uplink"
+		ip := func(arguments ...string) string {
+			t.Helper()
+			output, err := exec.CommandContext(ctx, "ip", arguments...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("ip %s: %v %s", strings.Join(arguments, " "), err, output)
+			}
+			return string(output)
+		}
+		ip("tuntap", "add", "dev", uplink, "mode", "tun")
+		defer func() {
+			if output, err := exec.Command("ip", "link", "del", uplink).CombinedOutput(); err != nil {
+				t.Errorf("ip link del %s: %v %s", uplink, err, output)
+			}
+		}()
+		ip("addr", "add", "192.0.2.10/24", "dev", uplink)
+		ip("link", "set", uplink, "up")
+		ip("route", "add", "default", "via", "192.0.2.1", "dev", uplink)
+		rules := ip("rule", "show")
+		words, err := home.laptop.run(ctx, "tun")
+		if err != nil || !strings.Contains(words, "exits      held: the reverse path filter is strict (rp_filter 1)") || !strings.Contains(words, uplink) ||
+			!strings.Contains(words, "to 2, loose") {
+			t.Fatalf("under a strict reverse path filter ur tun says %v %q", err, words)
+		}
+		showUserNet(home.team.closing, home.laptop.Name, "tun", words, "exits      held", "rp_filter")
+		if route := ip("route", "get", "198.51.100.7"); !strings.Contains(route, uplink) {
+			t.Errorf("under a strict reverse path filter the internet's route is %q, not the laptop's own", route)
+		}
+		if after := ip("rule", "show"); after != rules {
+			t.Errorf("under a strict reverse path filter ur tun left the policy rules %q, and they were %q", after, rules)
+		}
+		if words, err := home.laptop.run(ctx, "tun", "down"); err != nil {
+			t.Fatalf("ur tun down: %v %q", err, words)
 		}
 	})
 }
