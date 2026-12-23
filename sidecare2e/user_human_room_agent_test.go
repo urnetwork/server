@@ -13,10 +13,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -418,6 +422,143 @@ func TestE2eUserHuman4(t *testing.T) {
 		}
 		dana.dialog.requireNone(t)
 		dana.dana.captureAgent(t, agent)
+		stock.pass()
+	})
+}
+
+// The release program of build1's image, whose log is careless: it prints each value it was given in every form of
+// userHumanLogForms, a form to a line.
+const userHumanRelease = `#!/bin/sh
+hexed() { od -An -v -tx1 | tr -d ' \n'; }
+one=$(cat "$1") two=$(cat "$2") three=$(cat "$3") four=$(cat "$4")
+for form in basic hex percent unicode html wide nested; do
+  line="login ok"
+  for value in "$one" "$two" "$three" "$four"; do
+    case $form in
+    basic) text=$(printf 'dana:%s' "$value" | base64 -w0) ;;
+    hex) text=$(printf %s "$value" | hexed) ;;
+    percent) text=$(printf %s "$value" | hexed | tr a-f A-F | sed 's/../%&/g') ;;
+    unicode) text=$(printf %s "$value" | hexed | sed 's/../\\u00&/g') ;;
+    html) text=$(printf %s "$value" | hexed | sed 's/../\&#x&;/g') ;;
+    wide) text=$(printf %s "$value" | sed 's/./&\x00/g' | base64 -w0) ;;
+    nested) text=$(printf %s "$value" | hexed | base64 -w0) ;;
+    esac
+    line="$line field=$text;"
+  done
+  printf '%s\n' "$line"
+done
+`
+
+// The audit for the tools that reach build1: Dana answers one dialog of an agent's ssh_exec, one of her own ur bash and
+// one of an attached session's enclave_exec with a value of every kind, a careless program there prints them back in
+// every form the redactor decodes, and no model call, event, terminal, tool result, log line or record entry, nor
+// anything URnetwork stores or serves, holds one.
+func TestE2eUserHuman10Enclave(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-10")
+	t.Cleanup(func() { stock.report(t) })
+	runUserHumanRoom(t, "dana-human10", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
+		const command = "release ⟦ask:password:Registry⟧ ⟦ask:token:Push token⟧ ⟦ask:code:One-time code⟧ ⟦ask:text:Release name⟧"
+		privacy, typed := dana.dana.privacy, map[string]string{}
+		for label, kind := range map[string]string{"Registry": "password", "Push token": "token", "One-time code": "code", "Release name": "text"} {
+			typed[label] = privacy.CanaryText("typed " + kind)
+			userHumanSeek(t, privacy, label, typed[label])
+		}
+		dana.program(t, "release", userHumanRelease)
+		// Dana answers tool's dialog, each field by its label.
+		submit := func(tool string, before int) {
+			t.Helper()
+			shown := dana.dialog.await(ctx, t)
+			if shown.Tool != tool || shown.Call != command || shown.Fields.Len() != len(typed) || len(dana.room.system.privates()) != before {
+				t.Fatalf("the dialog of %s shows %+v, %d ran before it", tool, shown, len(dana.room.system.privates()))
+			}
+			input := sdk.NewSidecarPrivateInputs()
+			defer input.Close()
+			for index := range shown.Fields.Len() {
+				if err := input.Add([]byte(typed[shown.Fields.Get(index).Label]), false, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := dana.dialog.view.Submit(shown.Version, input); err != nil {
+				t.Fatalf("submit the %d private fields of %s: %v", shown.Fields.Len(), tool, err)
+			}
+		}
+		// What tool answered holds a marker for every value in every form.
+		requireMarked := func(tool, answer string, before int) {
+			t.Helper()
+			if marked := strings.Count(answer, userHumanRoomMarker); marked < len(userHumanLogForms)*len(typed) {
+				t.Errorf("%s answered with %d markers, want one for each of %d values in %d forms:\n%s", tool, marked, len(typed), len(userHumanLogForms), answer)
+			}
+			dana.requireRan(t, before, "release /dev/fd/3 /dev/fd/4 /dev/fd/5 /dev/fd/6", typed["Registry"])
+			privacy.Add(sidecartest.PrivacyClassMcp, "what "+tool+" answered", []byte(answer))
+		}
+
+		agent := dana.newAgent(ctx, t, "release-helper", []string{"ssh_exec"}, []*computetest.ScriptedTurn{
+			userHumanToolTurn(&computetest.ScriptedMatch{UserText: "Release the image"}, "release", "ssh_exec", userHumanRoomCall(t, command)),
+			userHumanTextTurn(&computetest.ScriptedMatch{ToolCallId: "release"}, "I wait for Dana."),
+			userHumanTextTurn(&computetest.ScriptedMatch{UserText: "Your call release"}, "The release is out."),
+		})
+		if err := agent.view.Prompt(agent.agentId, "Release the image."); err != nil {
+			t.Fatal(err)
+		}
+		waiting := dana.dialog.await(ctx, t)
+		agent.awaitCalls(ctx, t, 2)
+		stock.outage(ctx, t, dana.dana, func() {
+			if still := dana.dialog.await(ctx, t); still.Version != waiting.Version {
+				t.Fatalf("the waiting dialog moved without Dana: %+v", still)
+			}
+		})
+		submit("ssh_exec", 0)
+		if outcome := agent.awaitResumed(ctx, t, "release"); outcome != sidecar.HarnessParkedRan {
+			t.Fatalf("the approved release ended %q", outcome)
+		}
+		requireMarked("ssh_exec", userHumanLastMessage(t, agent.awaitCalls(ctx, t, 3)[2]), 0)
+
+		typedAtTerminal := dana.start(ctx, nil, "bash", command)
+		submit("ur bash", 1)
+		terminal := <-typedAtTerminal
+		if terminal.err != nil {
+			t.Fatalf("ur bash ended with %v\n%s", terminal.err, terminal.output)
+		}
+		requireMarked("ur bash", terminal.output, 1)
+
+		_, relay := dana.openSession(ctx, t, "dana-release-session", "Release the image.")
+		type called struct {
+			result *mcpclient.CallToolResult
+			err    error
+		}
+		answered := make(chan called, 1)
+		go func() {
+			result, err := relay.CallTool(ctx, &mcpclient.CallToolParams{Name: "enclave_exec", Arguments: map[string]any{"enclave": userHumanRoomName, "command": command}})
+			answered <- called{result: result, err: err}
+		}()
+		submit("enclave_exec", 2)
+		attached := <-answered
+		if attached.err != nil || attached.result.IsError {
+			t.Fatalf("enclave_exec: %v, %s", attached.err, userHumanRoomJson(t, attached.result))
+		}
+		requireMarked("enclave_exec", userHumanRoomJson(t, attached.result), 2)
+		dana.dialog.requireNone(t)
+
+		text, inputs := dana.dana.recorded(ctx, t, agent)
+		if len(inputs) != 1 || inputs[0].State != sidecar.HarnessHumanInputAnswered || len(inputs[0].Fields) != len(typed) || !strings.Contains(text, command) {
+			t.Errorf("the record of the agent's run keeps %d stand-ins:\n%s", len(inputs), text)
+		}
+		privacy.Add(sidecartest.PrivacyClassMcp, "the run as ur harness show prints it", []byte(text))
+		dana.dana.captureAgent(t, agent)
+		reader := dana.phoneRecord.Reader()
+		if err := reader.Sync(ctx, dana.vaultId); err != nil {
+			t.Fatalf("read the record: %v", err)
+		}
+		opened := 0
+		for _, entry := range reader.Entries(dana.vaultId) {
+			if len(entry.Body) != 0 {
+				opened += 1
+			}
+			privacy.Add(sidecartest.PrivacyClassStore, "record "+string(entry.Kind()), slices.Concat(entry.Body, entry.Sealed, entry.SignedBytes))
+		}
+		if opened == 0 {
+			t.Fatal("the phone's record opened none of its entries")
+		}
 		stock.pass()
 	})
 }
