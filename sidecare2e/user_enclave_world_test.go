@@ -272,6 +272,13 @@ type userEncNamed struct {
 	Name    string `json:"name"`
 }
 
+type userEncAgentAct struct {
+	Agent      sidecar.Id       `json:"agent"`
+	Act        sidecar.AgentAct `json:"act"`
+	Compromise bool             `json:"compromise"`
+	SinceN     uint64           `json:"since_n"`
+}
+
 type userEncListed struct {
 	Network string `json:"network"`
 	Enclave string `json:"enclave"`
@@ -332,7 +339,7 @@ type userEncReleased struct {
 	Refs      []string                    `json:"refs"`
 }
 
-// Answers `ur enclave` and `ur ssh` at a desk.
+// Answers `ur enclave`, `ur ssh` and `ur admin agents` at a desk.
 func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 	t.Helper()
 	core := desk.core
@@ -343,6 +350,17 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 				return nil, err
 			}
 			return launcher.Machines(ctx)
+		}),
+		userTeeOfferMethod("admin.agents.plan", false, func(ctx context.Context, params *userEncAgentAct) (any, error) {
+			plan, err := core.PlanAgentAct(params.Agent, params.Act, params.Compromise, params.SinceN)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"act": plan.Act, "agent_id": plan.AgentId, "tag_ids": plan.TagIds, "revoked": plan.Revoked, "since_n": plan.SinceN}, nil
+		}),
+		userTeeOfferMethod("admin.agents.act", true, func(ctx context.Context, params *userEncAgentAct) (any, error) {
+			_, _, err := core.SignAgentAct(ctx, params.Agent, params.Act, params.Compromise, params.SinceN, sidecar.SidecarActConfirmed, nil)
+			return nil, err
 		}),
 		userTeeOfferMethod("harness.list", false, func(ctx context.Context, params *userEncListed) (any, error) {
 			return core.RemoteHarnessSnapshot(ctx, params.Enclave, params.Live)
