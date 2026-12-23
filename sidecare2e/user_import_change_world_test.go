@@ -33,6 +33,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -383,12 +384,58 @@ func (self *userImportRoomWorld) personOf(device *sidecart3.T3Device) *userImpor
 	return self
 }
 
-// Waits for the first status the desk's app reads of its daemon. Until then a real app has no network to show anything of.
-func awaitUserImportDesk(ctx context.Context, t testing.TB, desk *userToolDesk) {
+// Signs the person's desktop app in and opens it on her network at the desk's daemon, as the installed one finds it. Her
+// harnesses and her approvals' settings are her network's: an app nobody signed in on shows neither. The desk's own list
+// then holds her enclaves as well, over the overlay's dial that ur daemon's bridge gives it.
+func (self *userImportRoomWorld) signInDesk(ctx context.Context, t testing.TB) {
 	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "the desk's app to be online with its daemon", func(context.Context) (bool, error) {
-		return desk.app.GetState() == string(sidecar.SidecarStateOnline), nil
-	})
+	desk := self.desk
+	for _, method := range []*sidecar.DaemonMethod{sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod()} {
+		if err := desk.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("answer %s at the desk: %v", method.Name, err)
+		}
+	}
+	desk.core.UseEnclaveSshDialForTest(t, self.roomDial(desk.core))
+	index := slices.IndexFunc(desk.cli.env, func(entry string) bool { return strings.HasPrefix(entry, "XDG_RUNTIME_DIR=") })
+	_, directory, _ := strings.Cut(desk.cli.env[index], "=")
+	// the installed app looks for the daemon of the default instance
+	if err := os.Symlink(desk.cli.instance+".sock", filepath.Join(directory, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	api := self.space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, self.network.Name, false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "a laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign the desk's app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("the signed-in app does not open the desk's daemon, whose device is %+v and enrolled as %+v", desk.core.Status(), desk.core.Enrollment())
+	}
+	t.Cleanup(app.Close)
+	desk.app.Close()
+	desk.show(app)
+}
+
+// The overlay's dial from a device of the person's to an enclave of hers: its room's SSH server, once it serves one.
+func (self *userImportRoomWorld) roomDial(core *sidecar.Sidecar) sidecar.SshDeviceDial {
+	return func(ctx context.Context, networkId sidecar.Id, sidecarId sidecar.Id) (net.Conn, error) {
+		room := self.enclaves.rooms.of(sidecarId)
+		if room == nil || networkId != core.Identity().NetworkId {
+			return nil, errors.New("no such room on this overlay")
+		}
+		room.stateLock.Lock()
+		address := room.sshAddress
+		room.stateLock.Unlock()
+		if address == "" {
+			return nil, errors.New("the room serves no ssh yet")
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	}
 }
 
 // Adds a person with a network, a desk, a phone and credits of their own, whose imports run at the same provider. Close
@@ -420,7 +467,6 @@ func (self *userImportRoomWorld) addPerson(ctx context.Context, t testing.TB, na
 		self.public.awaitPolicy(ctx, core)
 	}
 	tool.desk = openUserToolDesk(ctx, t, self.World, computer, self.executable)
-	awaitUserImportDesk(ctx, t, tool.desk)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
