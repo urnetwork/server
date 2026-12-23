@@ -269,6 +269,9 @@ func (self *userDocWorld) expectHosted(ctx context.Context, t testing.TB) {
 	names[core.Identity().SidecarId] = userDocPhone
 	self.closing.expect(append([]*caseNetwork{{
 		network: self.Network, client: self.Owner.Follower().Client(), deviceNames: names, files: files,
+		// a computer's daemon compares log heads with Dana's phone whenever it starts or its keychain opens, over a relay
+		// (DESIGN §6.4, owner decision 129)
+		reached:    0 < len(self.names),
 		statements: append([]string{"sidecar_admit by " + userDocFirst}, self.statements...),
 	}}, self.others...)...)
 }
