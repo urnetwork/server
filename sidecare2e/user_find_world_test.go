@@ -74,9 +74,13 @@ func (self *userFindOpened) mark() int { return len(self.keysAt(userFindOpenedBa
 
 // Whether core's device opened content since mark.
 func (self *userFindOpened) has(core *sidecar.Sidecar, mark int, content string) bool {
-	header := fmt.Sprintf("blob %d\x00", len(content))
-	oid := sha1.Sum([]byte(header + content))
-	return slices.Contains(self.keysAt(userFindOpenedBarrier)[mark:], core.Identity().SidecarId.String()+":"+hex.EncodeToString(oid[:]))
+	return slices.Contains(self.keysAt(userFindOpenedBarrier)[mark:], core.Identity().SidecarId.String()+":"+userFindBlobOid(content))
+}
+
+// The git blob id of content.
+func userFindBlobOid(content string) string {
+	oid := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00", len(content)) + content))
+	return hex.EncodeToString(oid[:])
 }
 
 // Dana's devices for a case where an agent on each searches.
