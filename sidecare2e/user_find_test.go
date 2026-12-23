@@ -128,11 +128,10 @@ func TestE2eUserFind3(t *testing.T) {
 	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
 }
 
-// Also in FIND-3: rg over a worktree cloned sparse, which has to search the paths the clone left unfetched and fetch the
+// Also in FIND-3: rg over a worktree cloned sparse searches the paths the clone left unfetched too, and fetches the
 // candidates among them alone.
 func TestE2eUserFind3SparseWorktree(t *testing.T) {
-	t.Skip("ur rg over a workspace walks the files on disk alone: nothing in it reads a sparse clone's index for the paths " +
-		"not fetched, asks the ref's index about them or fetches a candidate (DESIGN-COMPUTE §32.4, Worktrees)")
+	runUserFind3SparseWorktree(t, newUserVariantRun(t, "FIND-3", "default"))
 }
 
 // FIND-4: agents change files on Dana's laptop, and the next search on each of her devices shows every change and
