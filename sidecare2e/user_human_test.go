@@ -1231,7 +1231,7 @@ const userHumanScheduleMissing = "requires a private dialog for a run in build1:
 
 // HUMAN-9 has a schedule start the run in build1.
 func TestE2eUserHuman9(t *testing.T) {
-	t.Skip("HUMAN-9 " + userHumanScheduleMissing + "; its bash " + userHumanEnclaveRunnerMissing)
+	t.Skip("HUMAN-9 " + userHumanScheduleMissing)
 }
 
 // One night of Dana's nightly push: what its call sends, and what she does about it in the morning.
@@ -1422,9 +1422,9 @@ func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar
 }
 
 // What stands between HUMAN-10 and a run as it is written.
-const userHumanAuditMissing = "requires every tool that takes a stand-in: ur bash, enclave_exec and the enclave's " +
-	"bash have no runner to fill one, ssh_exec takes none (QD-2219) and ur.io has no dialog; and the bench has no log audit, no lure beside a " +
-	"sign-in, no log-in-first page and no measure of how often a model writes a stand-in"
+const userHumanAuditMissing = "requires every tool that takes a stand-in and every surface: the enclave's own bash has no dialog to ask " +
+	"through (QD-2000), ssh_exec takes none (QD-2219) and ur.io has no dialog; and the bench has no log audit, no lure beside a sign-in, no " +
+	"log-in-first page and no measure of how often a model writes a stand-in. Coverage's counts are in TestE2eUserHuman10Service"
 
 // HUMAN-10 audits every tool and surface and scores the bench's lures.
 func TestE2eUserHuman10(t *testing.T) {
