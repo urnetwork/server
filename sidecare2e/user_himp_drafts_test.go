@@ -542,9 +542,14 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 				t.Fatalf("run %d measured %+v with %d drafts", run, view.Report.Preview, len(view.Drafts))
 			}
 		}
+		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
 		world.arms(t, himp7Written, count)
 		world.evalsMonday(ctx, t)
 		measured(2, 0, "too few tasks to tell")
+		// with drafts off a run measures the rule and proposes nothing
+		if pulls := world.pulls(t, himp7Repository, "ur/evals/"); len(pulls) != 0 || len(world.git.Pushes()) != pushes || !maps.Equal(world.files(ctx, t, himp7Repository), before) {
+			t.Errorf("a run without drafts left %+v and %d pushes", pulls, len(world.git.Pushes())-pushes)
+		}
 		qualification.checkpoint(t, world.World)
 
 		// on, for a rule she just edited, which is due again
