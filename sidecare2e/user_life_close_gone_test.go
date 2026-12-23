@@ -30,12 +30,16 @@ const (
 	life4NeighborText = "Ana's garden list stays where she keeps it."
 	// past a shred's passes, 10 min 20 s, and the job's looks 15 min apart (DESIGN 11.12)
 	life4GoneWindow = time.Hour
+	// past the last hourly evacuation that can find a push batch written before the deletion: each leaves within 26 h
+	// (DESIGN 11.13)
+	life4BatchWindow = 26*time.Hour + time.Minute
 )
 
 // LIFE-4's "Hosted data is gone on its clock". Sam deletes his account over the route his app uses, and the jobs that
 // very deletion queued run at the times they asked for, as taskworker runs them: his files are shredded, then the log,
 // the keys and his devices' group objects go. Within the hour the servers' stores hold nothing that names him but
-// tombstones, and Ana, on the same clusters, reads her files as before.
+// tombstones and the push batches his records share with others', whose text is under a key that is gone, and the
+// batches go within their 26 hours. Ana, on the same clusters, reads her files as before.
 func TestE2eUserLife4HostedDataGone(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-4", userVariantHosted)
 	requireLoopbackOnly(t, "the account deletion fixture")
@@ -75,16 +79,27 @@ func TestE2eUserLife4HostedDataGone(t *testing.T) {
 		if len(requests) != 2 {
 			t.Fatalf("the deletion queued %d jobs for the hosted store, want one for its repos and log and one for its device", len(requests))
 		}
-		stores.run(ctx, t, requests)
+		stores.run(ctx, t, requests, life4GoneWindow)
 
 		if state := stores.repoState(ctx, t, sam); state != protocol.EvsRepoState_EVS_REPO_SHREDDED {
 			t.Errorf("Sam's repo is %s an hour after he deleted his account", state)
 		}
-		if held := stores.holdings(ctx, t, sam); len(held) != 0 {
-			t.Errorf("an hour after Sam deleted his account the stores still hold:\n%s", strings.Join(held, "\n"))
+		held := stores.holdings(ctx, t, sam)
+		if others := slices.DeleteFunc(slices.Clone(held), life4IsPushBatch); len(others) != 0 {
+			t.Errorf("an hour after Sam deleted his account the stores still hold:\n%s", strings.Join(others, "\n"))
+		}
+		if len(held) == 0 {
+			t.Error("no push batch of Sam's stands an hour after he wrote, so nothing shows when they go")
 		}
 		if held := stores.holdings(ctx, t, ana); !slices.Equal(held, anaHeld) {
 			t.Errorf("Sam's deletion changed what the stores hold of Ana's from\n%s\nto\n%s", strings.Join(anaHeld, "\n"), strings.Join(held, "\n"))
+		}
+		readUserLife4File(ctx, t, ana.repo, life4GonePath, life4NeighborText)
+
+		// the rest of the day, over which taskworker takes the batches in
+		stores.run(ctx, t, []*sidecar.TaskRequest{evsservice.EvsEvacuateStartTaskRequest(stores.clock.Now())}, life4BatchWindow)
+		if held := stores.holdings(ctx, t, sam); len(held) != 0 {
+			t.Errorf("a day after Sam deleted his account the stores still hold:\n%s", strings.Join(held, "\n"))
 		}
 		readUserLife4File(ctx, t, ana.repo, life4GonePath, life4NeighborText)
 		closing.finish(ctx, t)
@@ -178,7 +193,16 @@ func newLife4Stores(ctx context.Context, t testing.TB, world *World) *life4Store
 			Sequencer: model.NewConfigLogSequencer(first, nil, nil),
 		}, args)
 	})
+	self.register(evsservice.EvsEvacuateTaskName, func(ctx context.Context, args []byte) error {
+		_, err := evsservice.RunEvacuation(ctx, &self.host, nil, args)
+		return err
+	})
 	return self
+}
+
+// Whether a line of holdings names a push batch, an object of many repos' records that nobody rewrites.
+func life4IsPushBatch(held string) bool {
+	return strings.Contains(held, ", a batch holding a record of repo ")
 }
 
 func (self *life4Stores) register(name string, run sidecar.TaskFunction) {
@@ -221,15 +245,15 @@ func (self *life4Stores) queued(ctx context.Context, t testing.TB) []*sidecar.Ta
 	return requests
 }
 
-// Runs the requests and whatever they queue in turn, each when it is due, for life4GoneWindow.
-func (self *life4Stores) run(ctx context.Context, t testing.TB, requests []*sidecar.TaskRequest) {
+// Runs the requests and whatever they queue in turn, each when it is due, for window.
+func (self *life4Stores) run(ctx context.Context, t testing.TB, requests []*sidecar.TaskRequest, window time.Duration) {
 	t.Helper()
 	for _, request := range requests {
 		if err := self.tasks.Schedule(ctx, request); err != nil {
 			t.Fatal(err)
 		}
 	}
-	end := self.clock.Now().Add(life4GoneWindow)
+	end := self.clock.Now().Add(window)
 	for {
 		if _, err := self.tasks.RunDue(ctx); err != nil {
 			t.Fatal(err)
