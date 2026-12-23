@@ -444,9 +444,9 @@ func checkUserEnc4Scopes(ctx context.Context, t testing.TB, world *World, team *
 	}
 	cleoRights := worldEvsAccess(indexer, cleoRepoId).Rights
 	benRights := worldEvsAccess(indexer, benRepoId).Rights
-	if cleoRights.Has(sidecar.AclEvsRead) != wantCleo || cleoRights.Has(sidecar.AclEvsDeposit) != wantCleo ||
-		cleoRights.Has(sidecar.AclEvsWrite) || benRights.Has(sidecar.AclEvsRead) || benRights.Has(sidecar.AclEvsDeposit) {
-		t.Fatal("the tag's verified ACL differs from the allowed mailbox scope")
+	if cleoRights.Has(sidecar.AclEvsRead) != wantCleo || !cleoRights.Has(sidecar.AclEvsDeposit) ||
+		cleoRights.Has(sidecar.AclEvsWrite) || benRights.Has(sidecar.AclEvsRead) || !benRights.Has(sidecar.AclEvsDeposit) {
+		t.Fatalf("the tag's verified ACL gives it %v on Cleo's mailbox, which it may read %t, and %v on Ben's", cleoRights, wantCleo, benRights)
 	}
 }
 
