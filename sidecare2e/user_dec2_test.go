@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -20,12 +19,8 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 )
-
-// How long a failed run waits for a read of its own before it asks the daemon what that read waits for.
-const userDecReadWait = 10 * time.Second
 
 // What the app shows on the device's own row before it asks for the confirmation.
 type userDecSignOut struct {
@@ -336,33 +331,9 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		world.SignUp(ctx, t)
 		openHome3Islands(ctx, t, world)
 		laptop, phone := world.Laptop, world.Phone
-		var store *home3Store
 		defer func() {
 			if t.Failed() {
-				for _, native := range []*userVariantNative{laptop, world.Nas} {
-					if native == nil {
-						continue
-					}
-					t.Logf("the %s's daemon:\n%s", native.Name, native.recentLog())
-				}
-				// what a read of the note waits for on the laptop, asked again past the test's own time
-				if store != nil {
-					readCtx, readCancel := context.WithTimeout(context.Background(), 2*userDecReadWait)
-					defer readCancel()
-					answers := make(chan string, 1)
-					go func() {
-						file := &home3File{}
-						refusal, err := callUserStartSelectionMcp(readCtx, laptop.s5NativeUr, laptop.dir, "evs_read",
-							map[string]any{"repo": store.repoId.String(), "path": userDecNotePath}, file)
-						answers <- fmt.Sprintf("%+v, %+v, %v", file, refusal, err)
-					}()
-					select {
-					case answer := <-answers:
-						t.Logf("the laptop's read now answers %s", answer)
-					case <-time.After(userDecReadWait):
-					}
-				}
-				logFeatStacks(t, laptop, "sidecar/mcp.", "sidecar.(*Evs", "sidecar.(*Gkm")
+				t.Logf("%s", laptop.recentLogs())
 			}
 		}()
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
@@ -372,7 +343,7 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-		store = &home3Store{world: world, laptop: laptop, repoId: repoId}
+		store := &home3Store{world: world, laptop: laptop, repoId: repoId}
 		first := privacy.Capture.CanaryText("the phone's first note") + "\n"
 		store.save(ctx, t, userDecNotePath, first)
 		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
@@ -435,7 +406,9 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 			t.Errorf("a change on the laptop answered %q", answer)
 		}
 		// an agent wrote it, so an agent reads it as data
-		store.awaitRead(ctx, t, laptop, userDecNotePath, mcp.McpUntrustedBegin+"\n"+third+"\n"+mcp.McpUntrustedEnd)
+		if file := store.awaitRead(ctx, t, laptop, userDecNotePath, third); !file.fenced {
+			t.Errorf("the agent's own change reads as a person's: %+v", file)
+		}
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		qualification.finish(t)
