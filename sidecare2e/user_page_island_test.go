@@ -107,7 +107,14 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 func (self *pageIsland) enroll(ctx context.Context, t testing.TB, tab string, state string) *sitePageAdmission {
 	t.Helper()
 	self.page.Enroll(ctx, t, tab)
-	admission := self.page.AwaitAdmission(ctx, t, tab, state)
+	// the page waits from the first tap, and names its device once the device has its keys
+	var admission *sitePageAdmission
+	if err := self.page.await(ctx, func() bool {
+		admission = self.page.AwaitAdmission(ctx, t, tab, state)
+		return admission.SidecarId != ""
+	}); err != nil {
+		t.Fatalf("the page names no device: %v %+v\n%s", err, admission, self.page.diagnosis())
+	}
 	id, err := sidecar.ParseId(admission.SidecarId)
 	if err != nil {
 		t.Fatalf("the page names itself %+v: %v", admission, err)
