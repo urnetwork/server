@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -247,7 +248,12 @@ func TestE2eUserMerge16(t *testing.T) {
 			t.Fatalf("ur enclave held shows %q", lines)
 		}
 
-		// The enclave cannot release it to itself, through its settings or beside them.
+		// The enclave cannot release it to itself, through its settings or beside them. Each reader of the file it wrote
+		// passes over it and says so.
+		if err := closing.Surprises().Expect("Dana's desk, her phone and the enclave's own readers pass over the settings the enclave wrote in her place",
+			sidecartest.CaseSurpriseAlarm, string(sidecar.SidecarEventRecordAlarm), 1, 8); err != nil {
+			t.Fatal(err)
+		}
 		world.requireSettingsKept(ctx, t, room, &sidecar.EnclaveReleasedVersion{RepoId: agentsRepoId, Path: path, Version: second, EffectKey: "the enclave's own"})
 		if read := look(sidecar.AgentToolList, include); strings.Contains(read.text, "lovage") {
 			t.Errorf("the enclave released a version to itself: %s", read.text)
@@ -264,7 +270,7 @@ func TestE2eUserMerge16(t *testing.T) {
 		if approved := desk.cli.converse(ctx, []userFlAnswer{{question: "approve it?", reply: "y"}}, "approve", asked.ApprovalId.String()); approved.err != nil {
 			t.Fatalf("approve the release at the desk: %v\n%s", approved.err, approved.output)
 		}
-		if released := <-releasing; released.err != nil || !strings.Contains(released.output, "Release submitted for enclave") {
+		if released := world.endedAtDesk(ctx, t, releasing); released.err != nil || !strings.Contains(released.output, "Release submitted for enclave") {
 			t.Fatalf("release the summary: %v\n%s", released.err, released.output)
 		}
 		if count := touch.AssertCount(); count != 1 {
