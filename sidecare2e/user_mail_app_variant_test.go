@@ -1017,6 +1017,9 @@ func runUserMail7WrongPasswords(t *testing.T) {
 		body := privacy.Canary("message Dana's mail app reads")
 		home.send(ctx, t, subject, body)
 		home.makeCredential(ctx, t)
+		before := home.open(ctx, t, "Apple Mail", userMail7AppleTag)
+		home.agree(ctx, t, "before the guesses", map[string][]string{"INBOX": {subject}, "Sent": {subject}}, before)
+		before.do("LOGOUT")
 
 		// every guess begins alike, so one look finds any of them in a log
 		guess := strings.Repeat("guessed-", 4)
