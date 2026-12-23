@@ -116,6 +116,12 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	t.Helper()
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agent(t, "release", due6ModelName("thr-strong"))
+	defer func() {
+		// what the run was asked and did is what tells why it did not go on
+		if t.Failed() {
+			t.Log(run.trace())
+		}
+	}()
 	run.seed(t, "BUILD.md", "The release build takes ten minutes.\n")
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
 	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask", question))})
