@@ -750,7 +750,7 @@ func (self *userScrubListDana) export(ctx context.Context, t testing.TB, runId s
 }
 
 // ur run by a process of a harness on Dana's desk, which neither reads her list nor answers for her.
-func (self *userScrubListDana) harnessRefused(ctx context.Context, t testing.TB, args ...string) {
+func (self *userScrubListDana) harnessRefused(ctx context.Context, t testing.TB, answers []userHumanPrompt, args ...string) {
 	t.Helper()
 	runs := self.desk.model.runs
 	runId := newUserSafeRun(ctx, t, runs)
@@ -763,7 +763,7 @@ func (self *userScrubListDana) harnessRefused(ctx context.Context, t testing.TB,
 		if err := runs.SetProcess(ctx, runId, process.Identity); err != nil {
 			t.Fatalf("record the harness's process: %v", err)
 		}
-	}, userHumanPrompt{prompt: "ready", answer: "go"})
+	}, append([]userHumanPrompt{{prompt: "ready", answer: "go"}}, answers...)...)
 	if err != nil || !strings.Contains(output, "no harness process among its ancestors") || strings.Contains(output, "ur ended 0") {
 		t.Errorf("ur %s in a harness answered %v: %s", strings.Join(args, " "), err, output)
 	}
