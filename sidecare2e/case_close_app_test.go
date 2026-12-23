@@ -20,6 +20,9 @@ func hearCaseApp(t testing.TB, app *sdk.Sidecar) {
 	if closing == nil {
 		return
 	}
+	if _, heard := closing.heardApps.LoadOrStore(app, true); heard {
+		return
+	}
 	name := fmt.Sprintf("app %d", closing.appCount.Add(1))
 	surprises := closing.Surprises()
 	surprises.Listen(name, false)

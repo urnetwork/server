@@ -493,7 +493,7 @@ func runUserScope4OwnCloud(t *testing.T, schedule func(net *fault.Net, restartAt
 			if err != nil {
 				t.Fatal(err)
 			}
-			restartAt = int(seed % checkpointCount)
+			restartAt = int(seed % uint64(checkpointCount))
 			qualification.faults = 1
 		}
 		qualification.completed = true
@@ -504,8 +504,8 @@ func runUserScope4OwnCloud(t *testing.T, schedule func(net *fault.Net, restartAt
 	qualification.report(t)
 }
 
-// See INTEGRATION.md, SCOPE-4, step 1: Dana's machines on Google Cloud's TDX and on AWS, with no ticket. She restarts
-// none here; Google's SEV-SNP is TestE2eUserScope4GoogleSnp's.
+// See INTEGRATION.md, SCOPE-4, step 1: Dana's machines on Google Cloud's TDX and on AWS, with no ticket.
+// TestE2eUserScope4OwnCloudRestart restarts them; Google's SEV-SNP is TestE2eUserScope4GoogleSnp's.
 func TestE2eUserScope4OwnCloud(t *testing.T) {
 	runUserScope4OwnCloud(t, fault.Scope4OwnCloudPolicy)
 }
@@ -517,8 +517,9 @@ func TestE2eUserScope4GoogleSnp(t *testing.T) {
 	runUserScope4OwnCloud(t, fault.Scope4GoogleSnpPolicy)
 }
 
-// Step 1's restart.
+// Step 1's restart, with no ticket either. Each is a new incarnation whose evidence her device checks again under the
+// policy in force: one that boots another image is refused and loses its machine alone, and once the policy ended
+// nothing restarts and what runs is left alone.
 func TestE2eUserScope4OwnCloudRestart(t *testing.T) {
-	t.Skip("not run: a restart of an enclave in a person's own cloud is not built. sidecar/cloud_enclave_create.go makes a first incarnation alone, " +
-		"and the wizard's start (sidecar/cloud_wizard.go) only turns the VM on, with no policy, measurement or new incarnation in it")
+	runUserScope4OwnCloud(t, fault.Scope4OwnCloudRestart)
 }

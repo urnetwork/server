@@ -1,5 +1,6 @@
 # What a test needs in the worker beyond its build tags: exact Go test, need, value, build tags (tab-separated).
 # host-table: build the test and `ur` with testdata/<value>/api_hosts_v1.json over Sidecar's, and add that table's hosts.
+#   A test off the hosted variant whose source asks for a host table gets store5 without a row. Name any other table here.
 # js-program: VARIABLE=package. The case runs that main package, built for a page with these tags, in Node by its path.
 # module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
 # release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
@@ -172,6 +173,9 @@ TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
 TestE2eUserSite5	host-table	store5
 TestE2eUserSite6	host-table	store5
+TestE2eUserHuman10Page	host-table	store5
+TestE2eUserImp1Page	host-table	store5
+TestE2eUserSafe2Page	host-table	store5
 TestE2eUserSite7	host-table	store5
 TestE2eUserSite7	release-ur	store5
 TestE2eUserDay3	host-table	store5
