@@ -226,11 +226,10 @@ func (self *pageIsland) sealedFiles(t testing.TB, folder string) map[string][]by
 	return files
 }
 
-// HOME-1's browser and HOME-2's: Sam uses ur.io on Community beside a phone and a laptop. The browser holds an island of
-// its own, with a chat in it that is there after the tab was lost, says that it may clear it, and gives it to her as an
-// export. Neither other device is offered it, and no server holds anything of it. Once she clears the site's data
-// nothing is left.
-func TestE2eUserPageIsland(t *testing.T) {
+// HOME-1's browser: Sam uses ur.io on Community beside a phone and a laptop. The browser holds an island of its own, with
+// a chat in it that is there after the tab was lost, says that it may clear it, and gives it to her as an export. Neither
+// other device admits it, and no server holds anything of it. Once she clears the site's data nothing is left.
+func TestE2eUserHome1BrowserIsland(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-1", userVariantIsland)
 	closing := newCaseClose(t, "HOME-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -291,7 +290,12 @@ func TestE2eUserPageIsland(t *testing.T) {
 			t.Errorf("a changed export is taken: %s", checked.raw)
 		}
 
-		self.staysApart(ctx, t)
+		if self.world.Phone.app.Core().ConfigFollower().Client().VerifiedState().SidecarRow(self.id) != nil {
+			t.Error("the phone's island admits the browser")
+		}
+		if listed, err := world.Laptop.run(ctx, "devices"); err != nil || strings.Contains(listed, self.id.String()) {
+			t.Errorf("the laptop's island lists the browser: %q, %v", listed, err)
+		}
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Errorf("an island's content went to the hosted services: %+v", calls)
 		}
@@ -350,34 +354,80 @@ func (self *pageIsland) damage(t testing.TB, folder string, files map[string][]b
 	}
 }
 
-// Sam opens "Pair a device" on her phone and laptop. Each lists the other and neither lists the browser, which has no
-// address there and no act for it on its page (D-SDK-40).
-func (self *pageIsland) staysApart(ctx context.Context, t testing.TB) {
-	t.Helper()
-	islands := newHome2Islands(t, self.world)
-	islands.open(ctx, t)
-	listed, err := islands.laptop.run(ctx, "pair", "ls")
-	if err != nil || strings.Contains(listed, self.id.String()) {
-		t.Errorf("the laptop lists the browser to pair with: %q, %v", listed, err)
-	}
-	if candidates := islands.candidates(ctx, t); slices.Contains(candidates, self.id.String()) {
-		t.Errorf("the phone lists the browser to pair with: %v", candidates)
-	}
-	if reply := self.page.Request(ctx, t, "again", "app_storage_pair", nil); reply.Ok {
-		t.Errorf("ur.io pairs a browser: %s", reply.raw)
-	}
-	for name, client := range map[string]*sidecar.ConfigState{"phone": self.world.Phone.app.Core().ConfigFollower().Client().VerifiedState()} {
-		if client.SidecarRow(self.id) != nil {
-			t.Errorf("the %s's island admits the browser", name)
+// HOME-2's "a browser is not offered pairing": Sam opens "Pair a device" on her phone and laptop while ur.io is open with
+// an island of its own. Each lists the other and neither lists the browser, which has no address there and no act for it
+// on its page (D-SDK-40).
+func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-2", userVariantIsland)
+	closing := newCaseClose(t, "HOME-2", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		self, ctx := openPageIsland(t, closing, userVariantIsland, true)
+		page, world := self.page, self.world
+		self.enroll(ctx, t, "first", "admitted")
+		phone := world.Phone.app.Core()
+		phoneId, laptopId := phone.Identity().SidecarId, world.Laptop.Binding.SidecarId
+
+		islands := newHome2Islands(t, world)
+		islands.open(ctx, t)
+		shown := ""
+		userRecoveryWait(ctx, t, "the laptop to list the phone", func() (_ bool, err error) {
+			shown, err = world.Laptop.run(ctx, "pair", "ls")
+			return strings.Contains(shown, phoneId.String()), errors.Join(err, errors.New(shown))
+		})
+		if strings.Contains(shown, self.id.String()) {
+			t.Errorf("the laptop lists the browser to pair with: %q", shown)
 		}
-	}
+		candidates := islands.candidates(ctx, t)
+		if !slices.Contains(candidates, laptopId.String()) || slices.Contains(candidates, self.id.String()) {
+			t.Errorf("the phone lists %v to pair with", candidates)
+		}
+		// asked for by its id all the same, it is no device to pair with
+		adding := world.Laptop.Terminal(ctx, t, "pair", "add", self.id.String())
+		adding.Await("[y/N] ")
+		adding.Answer("yes")
+		if said, err := adding.End(); err == nil || strings.Contains(said, home2Question) {
+			t.Errorf("the laptop offers to pair the browser: %q %v", said, err)
+		}
+		for _, operation := range []string{"app_storage_pair", "app_storage_pairings"} {
+			if reply := page.Request(ctx, t, "first", operation, nil); reply.Ok {
+				t.Errorf("ur.io answers %s: %s", operation, reply.raw)
+			}
+		}
+		if run.Chaos {
+			// the browser is lost and comes back to the same island, which neither device lists then either
+			page.Close(ctx, t, "first", true)
+			page.Open(ctx, t, "again")
+			page.AwaitAdmission(ctx, t, "again", "admitted")
+			run.AddFaults(1)
+			if candidates := islands.candidates(ctx, t); slices.Contains(candidates, self.id.String()) {
+				t.Errorf("the phone lists the browser that came back: %v", candidates)
+			}
+		}
+		if phone.ConfigFollower().Client().VerifiedState().SidecarRow(self.id) != nil {
+			t.Error("the phone's island admits the browser")
+		}
+		self.privacy.Check(ctx, t)
+		self.keep(page)
+		page.RequireNoKey(ctx, t)
+
+		closing.Screens().Showed(world.Laptop.Name, "the devices to pair with", shown)
+		closing.Screens().Says(world.Laptop.Name, "the devices to pair with", phoneId.String())
+		closing.leaveOut("nobody pairs and no file changes: the case counts what each screen lists", sidecartest.CaseCheckOnce)
+		closing.leaveOut("each island's log is on the device that holds it, which verified it, and the case holds each to its own", sidecartest.CaseCheckRecord)
+		closing.keepsItsOwnStore(world.Network, []sidecar.Id{self.id, phoneId, laptopId})
+		ledger := closing.transferLedger(world.Network)
+		ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+world.Network.Name, world.Network.Name, closing.settings.RelayMostByteCount)
+		closing.finish(ctx, t)
+		run.Complete()
+	})
 }
 
 // SITE-3 on Community: Sam's NAS holds the network's store. ur.io shows the store by a number, which is the one the NAS
 // shows for the browser; with her yes on each the browser is a device of hers on that store. Its chat is in the store
 // where her laptop reads it, and nothing of it is with URnetwork. Revoked, it has nothing.
-func TestE2eUserPageStore(t *testing.T) {
-	run := newUserVariantRun(t, "SITE-3", userVariantStore)
+func TestE2eUserSite3Community(t *testing.T) {
+	run := newUserVariantRun(t, "SITE-3", "node")
 	closing := newCaseClose(t, "SITE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		self, ctx := openPageIsland(t, closing, userVariantStore, false)

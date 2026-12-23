@@ -227,7 +227,7 @@ func TestE2eUserSite6(t *testing.T) {
 // number; with his yes on his laptop, which shows the same one, and his word on the page, the burner reads the site's
 // code there. With the NAS away a page finds no mail, and nothing of it is with URnetwork or in the browser.
 func TestE2eUserSite6Community(t *testing.T) {
-	run := newUserVariantRun(t, "SITE-6", userVariantStore)
+	run := newUserVariantRun(t, "SITE-6", "node")
 	closing := newCaseClose(t, "SITE-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)

@@ -586,8 +586,3 @@ func TestE2eUserHome2PhoneTalksToAgent(t *testing.T) {
 	t.Skip("a phone finds no harness of a paired laptop yet: a remote harness is listed from the device's own store (sidecar/harness_remote_roster.go), and " +
 		"no harness file reads a paired island's peers or admits one, while sdk/sidecar_remote_harnesses_paired.go reads a roster over a desktop's own daemon")
 }
-
-// HOME-2's "a browser is not offered pairing".
-func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
-	t.Skip("a browser holds no Community island yet, so none can be left out of the list: the page's Worker becomes a member device with a store of its own in M13a (DESIGN.md §18, D-SDK-36 and D-SDK-40)")
-}
