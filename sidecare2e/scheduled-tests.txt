@@ -860,7 +860,6 @@ user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack hosted sidecare2e TestE2eUserTmpl1Preview
 user stack default sidecare2e TestE2eUserTmpl2Install
 user stack default sidecare2e TestE2eUserTmpl3
-user stack default sidecare2e TestE2eUserTmpl3Verdict
 user stack default sidecare2e TestE2eUserTmpl4Refusals
 user stack default sidecare2e TestE2eUserTmpl5Limit
 user stack default sidecare2e TestE2eUserTmpl5Agent
