@@ -46,7 +46,7 @@ Two differences from `go test` remain. The binaries are built with `-vet=off` an
 
 Each shard is sent only the binaries its own phases use.
 
-SITE-3's desktop is the `ur` of `UR_SITE3_UR`, another of those inputs, whose local model the case scripts. `testdata/native_model/build.sh` builds it.
+SITE-3's desktop, and HOME-2's paired laptop, are the `ur` of `UR_SITE3_UR`, another of those inputs, whose local model the case scripts. `testdata/native_model/build.sh` builds it.
 
 A phase tagged `sidecar_page_console` imports the SDK's nested `sdk/js` module, which the server's `go.mod` does not require. The driver builds it with `-modfile` and a copy of `go.mod` that adds the module and what only it requires.
 
