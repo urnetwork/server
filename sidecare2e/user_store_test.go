@@ -81,7 +81,7 @@ func TestE2eUserStore1(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.CaseClose = closing })
+		world, space := newUserSdkWorld(t, closing.join, userStoreSetUpInSeconds)
 		defer world.Close()
 		defer space.Close()
 		if stock != nil {
@@ -748,6 +748,13 @@ func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices i
 		t.Fatalf("prepare Dana's hosted plan: %v", err)
 	}
 	return network
+}
+
+// A hosted network's config takes one base a minute (§20.4's config_bases_per_min). A case stands Dana's network seconds
+// before she names her repo, which writes a base as standing it did, so its world takes them that close together.
+func userStoreSetUpInSeconds(settings *WorldSettings) {
+	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	settings.ProSidecarLimits["config_bases_per_min"] = 6000
 }
 
 // The app creates the repo and its owner shares write access with Dana's devices.
