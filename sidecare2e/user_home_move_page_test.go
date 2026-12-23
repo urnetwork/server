@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,7 +94,12 @@ func TestE2eUserHome4Page(t *testing.T) {
 			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		}
 
-		// one move on both screens, hers on ur.io the one she had open
+		// she opens ur.io again with the plan on and the store still on her NAS
+		page.Close(ctx, t, "first", true)
+		page.Open(ctx, t, "planned")
+		page.AwaitAdmission(ctx, t, "planned", "admitted")
+
+		// one move on both screens
 		app := openHomeDesktop(ctx, t, laptop)
 		var waits *sdk.SidecarMigration
 		var move *home4PageMove
@@ -106,12 +110,15 @@ func TestE2eUserHome4Page(t *testing.T) {
 			}
 			waits = migrations.Get(0)
 			listed := ""
-			move, listed = home4PageMoveOf(ctx, t, page, "first", waits.MigrationId.String())
+			move, listed = home4PageMoveOf(ctx, t, page, "planned", waits.MigrationId.String())
 			return move != nil && 0 < move.Repos && move.Bytes == waits.ByteCount, fmt.Errorf("the laptop lists %+v and ur.io %s", waits, listed)
 		})
 		if move.State != waits.State || move.Repos != waits.Repos.Len() || move.Room != waits.RoomByteCount || move.Moved != 0 ||
 			move.Running || move.Failed || move.Source.Mode != string(sidecar.StorageModeNetwork) {
 			t.Errorf("ur.io shows the NAS's move as %+v and the laptop as %+v", move, waits)
+		}
+		if len(home4HolderJoins(waits)) == 0 {
+			t.Errorf("the laptop does not say that the NAS joins the admins of what the browser made: %+v", waits)
 		}
 		if len(move.Choices) != 1 || move.Choices[0].Store != sidecar.StorageDestinationHosted {
 			t.Fatalf("ur.io offers the move %+v", move.Choices)
@@ -119,36 +126,22 @@ func TestE2eUserHome4Page(t *testing.T) {
 
 		// she starts it there and shuts the tab
 		start := map[string]any{"migration": move.Migration, "destination": move.Choices[0].Store}
-		if reply := page.Request(ctx, t, "first", "app_storage_migrate", start); reply.Ok {
+		if reply := page.Request(ctx, t, "planned", "app_storage_migrate", start); reply.Ok {
 			t.Errorf("ur.io moves a store nobody confirmed: %s", reply.raw)
 		}
 		start["confirmed"] = true
-		page.Do(ctx, t, "first", "app_storage_migrate", start, nil)
+		page.Do(ctx, t, "planned", "app_storage_migrate", start, nil)
 
-		// ur.io asks about what the browser made, as the laptop does, and she answers there
+		// ur.io shows what moves, what the browser made with it, and she starts it again with that read
 		wizard := newHome4Walk(ctx, t, "laptop", func() *sdk.Sidecar { return app })
-		left := wizard.letHolderIn(ctx, t, world, nas.Binding.SidecarId, func(clashId *sdk.Id, choice sidecar.SidecarMigrationResolution) {
-			answer := map[string]any{"migration": move.Migration, "clash": clashId.String(), "choice": string(choice)}
-			asked, listed := home4PageMoveOf(ctx, t, page, "first", move.Migration)
-			if asked == nil || asked.State != string(sidecar.SidecarMigrationClashed) || !slices.ContainsFunc(asked.Clashes, func(clash *home4PageClash) bool {
-				return clash.Clash == clashId.String() && clash.Reason == sidecar.SidecarMigrationClashNoAdmin && slices.Contains(clash.Choices, string(choice))
-			}) {
-				t.Fatalf("ur.io does not ask what the laptop asks about %s: %s", clashId, listed)
-			}
-			if reply := page.Request(ctx, t, "first", "app_storage_answer", answer); reply.Ok {
-				t.Errorf("ur.io takes an answer nobody confirmed: %s", reply.raw)
-			}
-			answer["confirmed"] = true
-			page.Do(ctx, t, "first", "app_storage_answer", answer, nil)
-		})
-		// ur.io shows what moves, and she starts it again with that read
 		review := wizard.settles(ctx, t, "the review of what moves", sidecar.SidecarMigrationPaused)
-		move, listed := home4PageMoveOf(ctx, t, page, "first", move.Migration)
-		if move == nil || !move.Review || !review.NeedsReview || move.State != review.State || move.Repos != review.Repos.Len() || move.Bytes != review.ByteCount {
+		move, listed := home4PageMoveOf(ctx, t, page, "planned", move.Migration)
+		if move == nil || !move.Review || 0 < len(move.Clashes) || !review.NeedsReview || move.State != review.State || move.Repos != review.Repos.Len() || move.Bytes != review.ByteCount {
 			t.Fatalf("ur.io shows the review as %s and the laptop as %+v", listed, review)
 		}
-		page.Do(ctx, t, "first", "app_storage_migrate", start, nil)
-		page.Close(ctx, t, "first", true)
+		wizard.requireNoQuestion(t, review)
+		page.Do(ctx, t, "planned", "app_storage_migrate", start, nil)
+		page.Close(ctx, t, "planned", true)
 		awaitHome4NasMove(ctx, t, nas, 2*time.Minute, "the NAS's store to be moved", func(state *sidecar.DaemonStorageState) bool {
 			if state.Migration == string(sidecar.SidecarMigrationPaused) {
 				wizard.read(ctx, t)
@@ -157,7 +150,7 @@ func TestE2eUserHome4Page(t *testing.T) {
 			}
 			return state.Migration == string(sidecar.SidecarMigrationDone)
 		})
-		if state, words := userHome5NasStatus(ctx, t, nas); left == 0 && 0 < state.MigrationBytes {
+		if state, words := userHome5NasStatus(ctx, t, nas); 0 < state.MigrationBytes {
 			t.Errorf("with nothing left on the NAS its storage status says %s", words)
 		}
 		if tip := world.HostedTip(ctx, t); tip == 0 {
