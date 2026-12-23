@@ -67,7 +67,7 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 			rounds = 2
 		}
 		for round := 1; round <= rounds; round++ {
-			path, text := fmt.Sprintf("note-%d.md", round), privacy.Capture.CanaryText(fmt.Sprintf("what Dana's phone wrote %d", round))
+			path, text := fmt.Sprintf("note-%d.md", round), privacy.Canary(fmt.Sprintf("what Dana's phone wrote %d", round))
 			userVariantResult(ctx, t, "write a note on the phone", func(callback sdk.SidecarResultCallback) {
 				phone.GetEvs().Write(notesId, path, []byte(text+"\n"), "", callback)
 			})
