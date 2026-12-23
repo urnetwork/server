@@ -104,6 +104,7 @@ func scrubFetch(address string) map[string]any { return map[string]any{"url": ad
 func TestE2eUserScrub6(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-6", "default", 3)
 	withScrubSellerDesk(t, "dana-fill", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+		desk.shareList(t)
 		git := desk.addGit(ctx, t, true)
 		privacy, audit := watchSafePrivacy(t, desk.world, git.token), newScrubAudit(map[string]string{"the token": git.token})
 		desk.outside.addSite(t, scrubOtherHost, safeDeskPages(map[string]string{"/look": "The other site knows nothing of the app."}))

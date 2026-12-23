@@ -94,6 +94,13 @@ func withScrubSellerDesk(t *testing.T, name string, attested bool, run func(t te
 func runScrubDesk(t *testing.T, scrub *scrubDesk, args *safeDeskArgs, run func(t testing.TB, ctx context.Context, desk *scrubDesk)) {
 	t.Helper()
 	args.Methods = scrubDaemonMethods
+	device := args.Device
+	args.Device = func(name string, settings *sidecar.SidecarSettings) {
+		userRedactSharing(settings)
+		if device != nil {
+			device(name, settings)
+		}
+	}
 	withSafeDesk(t, args, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		scrub.safeDesk, scrub.workspaces = desk, map[*sidecart3.T3Device]string{}
 		for _, computer := range []*sidecart3.T3Device{desk.laptop, desk.spare} {
@@ -197,6 +204,29 @@ type scrubAgent struct {
 	*safeDeskAgent
 	desk      *scrubDesk
 	workspace string
+}
+
+// Runs the record's component on both of Dana's computers, as ur's daemon does: it shares her redaction list among her
+// devices and rewrites the history behind a redaction.
+func (self *scrubDesk) shareList(t testing.TB) {
+	t.Helper()
+	for computer, record := range map[*sidecart3.T3Device]*sidecar.SidecarRecord{self.laptop: self.laptopRecord, self.spare: self.spareRecord} {
+		if _, err := computer.Sidecar().AddComponent(sidecar.NewRecordComponent(record)); err != nil {
+			t.Fatalf("run the record's component: %v", err)
+		}
+	}
+}
+
+// Waits until both of Dana's computers have the redaction of entryId and hold no history without it. Her phone keeps no
+// record of its own here, and may be waited for.
+func (self *scrubDesk) awaitRewritten(ctx context.Context, t testing.TB, entryId string) {
+	t.Helper()
+	computers := []sidecar.Id{self.laptop.Sidecar().Identity().SidecarId, self.spare.Sidecar().Identity().SidecarId}
+	awaitUserRedactProgress(ctx, t, self.desktop, "both computers", entryId, func(progress *sidecar.RedactionProgress) bool {
+		return progress.LeftCount == 0 && (progress.Done || len(progress.WaitingFor) != 0 && !slices.ContainsFunc(progress.WaitingFor, func(holder sidecar.RedactionHolder) bool {
+			return slices.Contains(computers, holder.SidecarId)
+		}))
+	})
 }
 
 // Starts an agent on model from the desktop app.

@@ -81,7 +81,7 @@ func scrubFound(t testing.TB, entries []*sidecar.RecordReadEntry, noteCount int,
 	runs, threads, others := map[string]bool{}, map[string]bool{}, 0
 	for _, entry := range entries {
 		body := scrubEntryBody(entry)
-		if !holds(body) {
+		if scrubOwnKind(entry) || !holds(body) {
 			continue
 		}
 		thread, runId := &protocol.ThreadBody{}, entry.Header.Header.GetRunId()
@@ -116,6 +116,12 @@ func scrubFound(t testing.TB, entries []*sidecar.RecordReadEntry, noteCount int,
 		return "Found in 1 place: " + places[0] + "."
 	}
 	return fmt.Sprintf("Found in %d places: %s.", total, strings.Join(places, ", "))
+}
+
+// Whether entry is the list's or a rewrite's own, which is no place of the string: what a rewrite put in an entry's place
+// is read as that entry's.
+func scrubOwnKind(entry *sidecar.RecordReadEntry) bool {
+	return entry.Kind() == userScrubListKind || entry.Kind() == userScrubBodyKind
 }
 
 // Finds value in a body as it is written.
@@ -179,6 +185,7 @@ func scrubShows(text string, body []byte) bool {
 func TestE2eUserScrub9(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-9", "default", 3)
 	withScrubDesk(t, "dana-redact", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+		desk.shareList(t)
 		values := map[string]string{"the password": scrubPassword, "the passphrase": scrubPassphrase, "the console's string": scrubConsoleText}
 		privacy := watchSafePrivacy(t, desk.world, scrubPassword, scrubPassphrase, scrubConsoleText)
 		audit := newScrubAudit(values)
@@ -263,18 +270,17 @@ func TestE2eUserScrub9(t *testing.T) {
 			t.Error("an export of the laptop's earlier history shows no marker")
 		}
 		audit.add("an export", lines)
-		// the laptop, which decided, rewrote its history: each place reads with the marker
+		// the laptop, which decided, rewrote the history: each place reads with the marker, the memory's note too
 		for _, entry := range scrubList(t, desk.desktop).Entries {
-			awaitUserRedactProgress(ctx, t, desk.desktop, "the laptop", entry.Id, func(progress *sidecar.RedactionProgress) bool {
-				return progress.Done || len(progress.WaitingFor) != 0 && !slices.ContainsFunc(progress.WaitingFor, func(holder sidecar.RedactionHolder) bool {
-					return holder.SidecarId == desk.laptop.Sidecar().Identity().SidecarId
-				})
-			})
+			desk.awaitRewritten(ctx, t, entry.Id)
 		}
 		// nothing Dana typed in the console reached the record
 		entries := desk.records(ctx, t, runIds...)
 		if scrubHolding(entries, scrubConsoleText) != 0 || scrubHolding(entries, "/redact") != 0 {
 			t.Error("the record keeps what Dana typed at the console's masked field")
+		}
+		if memory, err := desk.harness.Memory(); err != nil || strings.Contains(memory, scrubPassword) || !strings.Contains(memory, "The staging database opens with [REDACTED:redact:") {
+			t.Errorf("Dana's memory does not hold its note with the marker: %v", err)
 		}
 		for name, value := range values {
 			if held := scrubHolding(entries, value); held != 0 {
@@ -499,7 +505,7 @@ func (self *scrubDesk) redactShort(ctx context.Context, t testing.TB, terminal *
 		t.Fatalf("Dana is not told that a short string may be part of other text before she is asked:\n%s", shown)
 	}
 	for _, entry := range entries {
-		if !bytes.Contains(scrubEntryBody(entry), []byte(scrubShortText)) {
+		if scrubOwnKind(entry) || !bytes.Contains(scrubEntryBody(entry), []byte(scrubShortText)) {
 			continue
 		}
 		if at := strings.Index(shown, "  "+entry.EntryId.String()+"  "+entry.Kind().String()+"  "); at < 0 || question < at {
