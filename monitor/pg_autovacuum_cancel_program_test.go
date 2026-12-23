@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,9 +46,11 @@ func pgAutovacuumCancelCollect(t *testing.T, now time.Time, body, harness string
 		}
 	}
 	// The deadline only keeps a hung child finite. At the row ceiling the
-	// collector spends about three seconds of CPU, which a loaded test host
-	// stretched past a 25 s deadline. Its CPU time, not the host's wall time,
-	// must fit the production command's 20 s timeout (pgAutovacuumCancelCommand).
+	// collector spends 9 to 13 seconds of CPU with Python 3.14.7 on a 2.7 GHz
+	// Xeon of 2013, and another host or Python version takes its own time. A
+	// loaded test host stretched it past a 25 s deadline. Its CPU time, not the
+	// host's wall time, must fit the production command's 20 s timeout
+	// (pgAutovacuumCancelCommand).
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, "python3", "-c", harness, program, cluster, bootPath, fmt.Sprint(now.UnixMicro()), replacement, logPath, indexPath)
@@ -353,6 +356,44 @@ func TestPgAutovacuumCancelStructuredRecordBounds(t *testing.T) {
 				t.Fatalf("%s extra=%d: structured record bound changed event or coverage authority", limit, extra)
 			}
 			pgAutovacuumCancelRequirePrivate(t, alerts)
+		}
+	}
+}
+
+// Counts the Python calls outside the json package that one more record costs.
+const pgAutovacuumCancelCallsHarness = `import runpy,sys
+namespace=runpy.run_path(sys.argv[1])
+clock=lambda: int(sys.argv[4])*1000
+calls=0
+def count(frame,event,arg):
+    global calls
+    if event=="call" and "/json/" not in frame.f_code.co_filename: calls+=1
+sys.setprofile(count)
+output=namespace["observe"](sys.argv[2],"pg-1",sys.argv[3],clock,lambda: 0)
+sys.setprofile(None)
+print(calls if '"flags":[]' in output else "incomplete")
+`
+
+// The row ceiling times the cost of a record must fit the command's 20 s. A
+// record runs its own function, the duplicate-key check and two timestamps, and
+// no Python step per character or inside strptime, whatever its message holds.
+func TestPgAutovacuumCancelStructuredRecordCostIsFixed(t *testing.T) {
+	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
+	for _, message := range []string{"checkpoint complete", strings.Repeat("checkpoint complete ", 100)} {
+		calls := func(records int) int {
+			var body strings.Builder
+			for index := range records {
+				body.WriteString(pgAutovacuumCancelJsonLine(t, pgAutovacuumCancelNativeRecord(now.Add(-time.Minute), index+1, "checkpointer", "LOG", "", message)))
+			}
+			output := strings.TrimSpace(pgAutovacuumCancelCollect(t, now, body.String(), pgAutovacuumCancelCallsHarness))
+			count, err := strconv.Atoi(output)
+			if err != nil {
+				t.Fatalf("collector did not accept %d records", records)
+			}
+			return count
+		}
+		if added := calls(20) - calls(10); added != 10*4 {
+			t.Fatalf("ten more records with a message of %d characters cost %d Python calls, want 40", len(message), added)
 		}
 	}
 }
