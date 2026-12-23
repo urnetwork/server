@@ -5,7 +5,7 @@
 // a list's mail or spam, that only its protection keeps it from her cards; and beside each stands a sender like it with
 // no protection, which shows. The days pass for her devices' mail alone (moveBw13Mail).
 //
-// The contacts are what an app hands the wizard (MailClient.SetContactAddresses). No app reads the phone's own contacts
+// The contacts are what an app hands the wizard (GetMail.SetContactAddresses). No app reads the phone's own contacts
 // yet, so the case hands them over itself.
 
 package sidecare2e
@@ -223,6 +223,21 @@ func (self *userBw13Inbox) review(ctx context.Context, t testing.TB, when string
 	return cards
 }
 
+// Has the device's app hand the wizard the addresses in its contacts, none once she no longer lets it read them.
+func (self *bwApp) takeBw13Contacts(ctx context.Context, t testing.TB, contacts []string) {
+	t.Helper()
+	addresses := sdk.NewStringList()
+	for _, contact := range contacts {
+		addresses.Add(contact)
+	}
+	result := bwAnswer(ctx, t, "hand the "+self.Name+"'s contacts to the wizard", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+		self.app.GetMail().SetContactAddresses(addresses, callback)
+	})
+	if result == nil || !result.Ok {
+		t.Fatalf("the %s's wizard did not take the contacts: %+v", self.Name, result)
+	}
+}
+
 // Dana writes to address from the device, and says yes to that one message there.
 func sendBw13FromApp(ctx context.Context, t testing.TB, bw *bwCase, device *bwApp, address string, subject string, body string) {
 	t.Helper()
@@ -348,7 +363,7 @@ func TestE2eUserBw13(t *testing.T) {
 		// She lets the app read her contacts, and Vera is one.
 		contacts := []string{"Vera@Choir.Example", "someone.else@elsewhere.example"}
 		screens.Showed("phone", "contacts", strings.ToLower(strings.Join(contacts, "\n")))
-		phone.Mail(ctx, t).SetContactAddresses(contacts)
+		phone.takeBw13Contacts(ctx, t, contacts)
 
 		spam, own := inbox.deliver(ctx, t, 1, userBw13ColleagueCount)
 		inbox.receive(ctx, t, 1, spam, own)
@@ -387,9 +402,9 @@ func TestE2eUserBw13(t *testing.T) {
 		// Without her contacts every other rule still protects: of everybody, only Vera's list is offered now.
 		withVera := append(inbox.keys(), "list:"+inbox.choir.Id)
 		slices.Sort(withVera)
-		phone.Mail(ctx, t).SetContactAddresses(nil)
+		phone.takeBw13Contacts(ctx, t, nil)
 		inbox.review(ctx, t, "without her contacts", withVera)
-		phone.Mail(ctx, t).SetContactAddresses(contacts)
+		phone.takeBw13Contacts(ctx, t, contacts)
 
 		// The rest of the sixty days: the second month's mail, and what the wizard makes of it when the first month's is
 		// out of its window of sixty days, and with it all that Dana ever wrote to Robin.
