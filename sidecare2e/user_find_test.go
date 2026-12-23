@@ -574,6 +574,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	if err := record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
+	settleUserFindRecord(ctx, t, record)
 	note := func(text string) *sidecar.RecordEntryRef {
 		t.Helper()
 		refs, err := record.Writer().Append(&sidecar.RecordDraft{
@@ -581,7 +582,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 			Body: &protocol.CoordinationBody{Text: text},
 		})
 		if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultId || refs[0].Spooled {
-			t.Fatalf("file the signed vault note: %v", err)
+			t.Fatalf("file the signed vault note: %+v, %v", refs, err)
 		}
 		if err := record.Land(ctx, refs); err != nil {
 			t.Fatal(err)
@@ -714,6 +715,15 @@ func awaitUserFindVaultPage(ctx context.Context, t testing.TB, search *sdk.Sidec
 		}
 	})
 	return result, pages, handle
+}
+
+// A device keeps the entries it makes before its person has a vault, and any newer one waits behind them for the time of
+// its next try. They are filed now.
+func settleUserFindRecord(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error { return record.Flush(ctx) }); err != nil {
+		t.Fatalf("file the entries the device kept: %v", err)
+	}
 }
 
 // The member's vault, made here where none of their devices has made one. A device files it by itself once it has
