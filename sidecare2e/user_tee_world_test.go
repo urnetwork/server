@@ -1294,7 +1294,7 @@ func (self *userTeePerson) open(ctx context.Context) {
 		}}}, nil
 	}}
 	self.cli = newUserModelPolicyCli(world.t, ctx, executable, self.running,
-		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil))...)
+		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil))...)
 	for _, line := range self.cli.env {
 		if directory, ok := strings.CutPrefix(line, "XDG_RUNTIME_DIR="); ok {
 			world.t.Setenv("XDG_RUNTIME_DIR", directory)
