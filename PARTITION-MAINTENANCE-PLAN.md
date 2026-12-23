@@ -1131,6 +1131,15 @@ partitioned, `maintain_contract_partitions` starts retiring weeks by itself
     inserts and an EXCLUSIVE lock upgraded at the rename would deadlock with it.
   - **Monitor:** `monitor/migration_fp2.go` accepts the partitioned shape
     (leaves, indexes read without ONLY, key `(run_id, measured_at)`).
+  - **Vacuum (2026-12-23):** a day vacuums every 50,000 new rows
+    (`VacuumInsertThreshold`), about 130 times at 6.5 million rows a day,
+    instead of after a fifth of the day. The URL probe census reads the last
+    four hours through an index only, and fetches from the heap each row that
+    no vacuum has seen; late in the day that could be every row it reads.
+    Only days made after the change have the setting. An older one takes it
+    with `ALTER TABLE <day> SET (autovacuum_vacuum_insert_scale_factor = 0,
+    autovacuum_vacuum_insert_threshold = 50000)`, a catalog change under SHARE
+    UPDATE EXCLUSIVE, which blocks no read or write.
 
 ### C3. `finished_task`: daily partitions kept 8 days (decided 2026-10-24)
 
