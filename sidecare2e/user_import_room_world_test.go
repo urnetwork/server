@@ -5,9 +5,9 @@
 // (compute_world_enclaves_test.go), and in each room the stock guest with the agents' container of
 // user_import_room_container_test.go. Dana types `ur import` at her desk and decides on her phone.
 //
-// Three parts have interfaces and no implementation in the product, and this world fills them: the import provider, the
-// broker's enclave authority, and an enclave's own inference at the broker, in whose place a room runs its host's
-// local model (user_import_room_test.go). A case over this world is no evidence of those three.
+// This world fills three parts, and a case over it is no evidence of them: the import provider, the broker's enclave
+// authority unless a case installs the deployment's own (installDeployment), and an enclave's own inference at the
+// broker, in whose place a room runs its host's local model (user_import_room_test.go).
 package sidecare2e
 
 import (

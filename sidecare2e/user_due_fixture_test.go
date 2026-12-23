@@ -409,6 +409,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			if err != nil {
 				t.Fatalf("open Dana's phone on the test clock: %v", err)
 			}
+			hearCaseApp(t, app)
 			return app
 		}
 		phone := openUserSdkPhoneWithApp(ctx, t, space, root, openPhone, sdk.SidecarComponentEvs)
