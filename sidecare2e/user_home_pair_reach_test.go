@@ -66,13 +66,13 @@ func (self *home2Islands) unpair(ctx context.Context, t testing.TB) {
 	})
 }
 
-// Waits home2ReachNotice at most until check passes.
-func awaitHome2Reach(ctx context.Context, t testing.TB, what string, check func(ctx context.Context) error) {
+// Waits home2ReachNotice at most until check passes. A failure shows what the laptop's daemon said.
+func awaitHome2Reach(ctx context.Context, t testing.TB, islands *home2Islands, what string, check func(ctx context.Context) error) {
 	t.Helper()
 	wait, cancel := context.WithTimeout(ctx, home2ReachNotice)
 	defer cancel()
 	if err := s5Wait(wait, func() error { return check(wait) }); err != nil {
-		t.Fatalf("%s: %v", what, err)
+		t.Fatalf("%s: %v\n%s", what, err, islands.laptop.recentLogs())
 	}
 }
 
@@ -121,13 +121,13 @@ func TestE2eUserHome2PairedService(t *testing.T) {
 		requireUserHome10Denied(t, "a dial of a laptop the phone is not paired with", stream, err)
 
 		islands.pair(ctx, t)
-		awaitHome2Reach(ctx, t, "the paired phone opens the laptop's page", func(ctx context.Context) error {
+		awaitHome2Reach(ctx, t, islands, "the paired phone opens the laptop's page", func(ctx context.Context) error {
 			if err := open(ctx, defaultUserNetSettings().DialTimeout); err != nil {
 				return fmt.Errorf("%w; the phone's VPN component: %+v", err, path.status(world.NetworkId()))
 			}
 			return nil
 		})
-		awaitHome2Reach(ctx, t, "the paired phone opens the laptop's service", func(ctx context.Context) error {
+		awaitHome2Reach(ctx, t, islands, "the paired phone opens the laptop's service", func(ctx context.Context) error {
 			dialed, err := dial()
 			if err != nil {
 				return err
@@ -146,7 +146,7 @@ func TestE2eUserHome2PairedService(t *testing.T) {
 			// the phone loses its network and gets it back, and the page opens again on what the laptop signed before
 			world.Ingress.SetOffline(userVariantPhone, true)
 			world.Ingress.SetOffline(userVariantPhone, false)
-			awaitHome2Reach(ctx, t, "the phone opens the page after its network came back", func(ctx context.Context) error {
+			awaitHome2Reach(ctx, t, islands, "the phone opens the page after its network came back", func(ctx context.Context) error {
 				return open(ctx, defaultUserNetSettings().DialTimeout)
 			})
 			run.AddFaults(1)
@@ -154,7 +154,7 @@ func TestE2eUserHome2PairedService(t *testing.T) {
 
 		// one unpairing ends both ways in
 		islands.unpair(ctx, t)
-		awaitHome2Reach(ctx, t, "the unpaired phone's route to end", func(ctx context.Context) error {
+		awaitHome2Reach(ctx, t, islands, "the unpaired phone's route to end", func(ctx context.Context) error {
 			if err := open(ctx, home2ClosedDial); err == nil {
 				return errors.New("it still opens the laptop's page")
 			}
@@ -234,7 +234,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 
 		agentId := ""
-		awaitHome2Reach(ctx, t, "the paired phone reaches the laptop's bot", func(ctx context.Context) error {
+		awaitHome2Reach(ctx, t, islands, "the paired phone reaches the laptop's bot", func(ctx context.Context) error {
 			entry := listed()
 			if entry == nil {
 				return errors.New("its list does not name the laptop")
