@@ -23,8 +23,18 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Private diagnostic only: real, separately owned Redis; no database fixture,
-// shared resource, fake Redis, replaced model method, or production endpoint.
+// Runs a test with a real Redis; nothing in it is fake, replaced, shared or
+// production. PRIVATE_REGISTRATION_REDIS names a disposable one. Without it, the
+// test runs in the package's test environment if that is on a throwaway pair of
+// services, as the suite's is, and skips otherwise.
+func runPrivateRegistration(t *testing.T, run func(t testing.TB, r server.RedisClient)) {
+	if os.Getenv("PRIVATE_REGISTRATION_REDIS") != "" || os.Getenv("WARP_TEST_ENV_THROWAWAY_SERVICES") == "" {
+		run(t, privateRegistrationRedis(t))
+		return
+	}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) { run(t, privateRedisClient(t)) })
+}
+
 func privateRegistrationRedis(t *testing.T) server.RedisClient {
 	t.Helper()
 	authority := os.Getenv("PRIVATE_REGISTRATION_REDIS")
@@ -43,6 +53,11 @@ func privateRegistrationRedis(t *testing.T) server.RedisClient {
 	popVault := server.Vault.PushSimpleResource("redis.yml", []byte(fmt.Sprintf("authority: %q\npassword: \"\"\ndb: 0\ncluster: false\n", authority)))
 	popConfig := server.Config.PushSimpleResource("redis.yml", []byte("min_connections: 0\nmax_connections: 4\nmax_retries: -1\n"))
 	t.Cleanup(func() { server.RedisReset(); popConfig(); popVault() })
+	return privateRedisClient(t)
+}
+
+func privateRedisClient(t testing.TB) server.RedisClient {
+	t.Helper()
 	var r server.RedisClient
 	server.Redis(context.Background(), func(client server.RedisClient) { r = client })
 	if err := r.Ping(context.Background()).Err(); err != nil {
@@ -57,7 +72,7 @@ func privateRegistrationNominee() *model.NetworkClientResident {
 	return &model.NetworkClientResident{ClientId: server.NewId(), InstanceId: server.NewId(), ResidentId: server.NewId(), ResidentHost: "127.0.0.1", ResidentService: "connect", ResidentBlock: "private-ttl"}
 }
 
-func privateNominate(t *testing.T, r server.RedisClient, nominee *model.NetworkClientResident, replace *server.Id, ttl time.Duration) {
+func privateNominate(t testing.TB, r server.RedisClient, nominee *model.NetworkClientResident, replace *server.Id, ttl time.Duration) {
 	t.Helper()
 	if !model.NominateResident(context.Background(), replace, nominee, ttl) {
 		t.Fatal("private nominee was refused")
@@ -65,7 +80,7 @@ func privateNominate(t *testing.T, r server.RedisClient, nominee *model.NetworkC
 	t.Cleanup(func() { r.Del(context.Background(), privateRegistrationKey(nominee.ClientId)) })
 }
 
-func privateWait(t *testing.T, budget time.Duration, condition func() bool, message string) {
+func privateWait(t testing.TB, budget time.Duration, condition func() bool, message string) {
 	t.Helper()
 	deadline := time.Now().Add(budget)
 	for !condition() {
@@ -76,7 +91,7 @@ func privateWait(t *testing.T, budget time.Duration, condition func() bool, mess
 	}
 }
 
-func privateJoin(t *testing.T, done <-chan struct{}, owner string) {
+func privateJoin(t testing.TB, done <-chan struct{}, owner string) {
 	t.Helper()
 	select {
 	case <-done:
@@ -88,7 +103,7 @@ func privateJoin(t *testing.T, done <-chan struct{}, owner string) {
 // Production runs forwards inside server.HandleError. Keep the private
 // boundary narrower: only the exact expected cancellation errors are benign,
 // and only after this forward's own context has actually been canceled.
-func privateRunResidentForward(t *testing.T, f *ResidentForward) (canceled bool) {
+func privateRunResidentForward(t testing.TB, f *ResidentForward) (canceled bool) {
 	t.Helper()
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -129,7 +144,10 @@ func (h *privateRegistrationCancelBarrier) ProcessHook(next redis.ProcessHook) r
 // A forward canceled inside its lookup's Redis command joins, and gives back
 // the message it held for the lookup and the one still queued.
 func TestPrivateResidentRegistrationForwardCancellationAtLookupJoins(t *testing.T) {
-	r := privateRegistrationRedis(t)
+	runPrivateRegistration(t, testPrivateResidentRegistrationForwardCancellationAtLookupJoins)
+}
+
+func testPrivateResidentRegistrationForwardCancellationAtLookupJoins(t testing.TB, r server.RedisClient) {
 	n := privateRegistrationNominee()
 	privateNominate(t, r, n, nil, time.Second)
 	barrier := &privateRegistrationCancelBarrier{key: privateRegistrationKey(n.ClientId), command: "get", entered: make(chan struct{}), release: make(chan struct{})}
@@ -191,7 +209,7 @@ func (h *privateRegistrationHook) ProcessHook(next redis.ProcessHook) redis.Proc
 
 // A bound, non-listening socket owns this port for the entire control. The
 // kernel refuses TCP there; another local task cannot steal a released port.
-func privateRefusedPort(t *testing.T) int {
+func privateRefusedPort(t testing.TB) int {
 	t.Helper()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_TCP)
 	if err != nil {
@@ -225,7 +243,10 @@ func privateTTLSettings() *ExchangeSettings {
 }
 
 func TestPrivateResidentRegistrationOwnerHeartbeatAndHandoff(t *testing.T) {
-	r := privateRegistrationRedis(t)
+	runPrivateRegistration(t, testPrivateResidentRegistrationOwnerHeartbeatAndHandoff)
+}
+
+func testPrivateResidentRegistrationOwnerHeartbeatAndHandoff(t testing.TB, r server.RedisClient) {
 	ctx := context.Background()
 	n := privateRegistrationNominee()
 	privateNominate(t, r, n, nil, time.Second)
@@ -273,7 +294,10 @@ func TestPrivateResidentRegistrationOwnerHeartbeatAndHandoff(t *testing.T) {
 }
 
 func TestPrivateResidentRegistrationForwardReadsMustNotRenewOrphan(t *testing.T) {
-	r := privateRegistrationRedis(t)
+	runPrivateRegistration(t, testPrivateResidentRegistrationForwardReadsMustNotRenewOrphan)
+}
+
+func testPrivateResidentRegistrationForwardReadsMustNotRenewOrphan(t testing.TB, r server.RedisClient) {
 	n := privateRegistrationNominee()
 	n.ResidentInternalPorts = []int{privateRefusedPort(t)}
 	privateNominate(t, r, n, nil, time.Second)
@@ -318,7 +342,10 @@ func TestPrivateResidentRegistrationForwardReadsMustNotRenewOrphan(t *testing.T)
 }
 
 func TestPrivateResidentRegistrationTransportReadMustNotRenewOrphan(t *testing.T) {
-	r := privateRegistrationRedis(t)
+	runPrivateRegistration(t, testPrivateResidentRegistrationTransportReadMustNotRenewOrphan)
+}
+
+func testPrivateResidentRegistrationTransportReadMustNotRenewOrphan(t testing.TB, r server.RedisClient) {
 	n := privateRegistrationNominee()
 	n.ResidentInternalPorts = []int{privateRefusedPort(t)}
 	privateNominate(t, r, n, nil, time.Second)
@@ -364,7 +391,10 @@ func TestPrivateResidentRegistrationTransportReadMustNotRenewOrphan(t *testing.T
 }
 
 func TestPrivateResidentRegistrationForwardReplacementDeliversPendingFIFO(t *testing.T) {
-	r := privateRegistrationRedis(t)
+	runPrivateRegistration(t, testPrivateResidentRegistrationForwardReplacementDeliversPendingFIFO)
+}
+
+func testPrivateResidentRegistrationForwardReplacementDeliversPendingFIFO(t testing.TB, r server.RedisClient) {
 	n := privateRegistrationNominee()
 	n.ResidentInternalPorts = []int{privateRefusedPort(t)}
 	privateNominate(t, r, n, nil, time.Second)

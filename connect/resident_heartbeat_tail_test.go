@@ -17,11 +17,13 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// This opt-in local control holds a real PostgreSQL relation lock while the
-// production resident heartbeat owns a real Redis lease and attached route.
-// Neither endpoint is accepted without an exact loopback authority.
+// This control holds a real PostgreSQL relation lock while the production
+// resident heartbeat owns a real Redis lease and attached route.
 func TestResidentMetadataTailCannotStarveOwnerHeartbeat(t *testing.T) {
-	ctx, pg := privateResidentHeartbeatResources(t)
+	runPrivateHeartbeat(t, testResidentMetadataTailCannotStarveOwnerHeartbeat)
+}
+
+func testResidentMetadataTailCannotStarveOwnerHeartbeat(t testing.TB, ctx context.Context, pg *pgx.Conn) {
 	lock, err := pg.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -83,11 +85,15 @@ func TestResidentMetadataTailCannotStarveOwnerHeartbeat(t *testing.T) {
 			}
 		}
 	}()
-	// This connection owns the lock and can inspect the blocked peer query.
+	// This connection owns the lock and can inspect the blocked peer query. A
+	// transaction keeps the first pg_stat_activity it reads until it clears it.
 	observed := false
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if _, err := lock.Exec(ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
+			t.Fatal(err)
+		}
 		var blocked int
-		if err := lock.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND position('network_client.network_id' in query) > 0`).Scan(&blocked); err != nil {
+		if err := lock.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND position('network_client.network_id' in query) > 0`).Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
 		if blocked > 0 {
@@ -123,7 +129,10 @@ func TestResidentMetadataTailCannotStarveOwnerHeartbeat(t *testing.T) {
 // A completed or expired metadata child must never become the resident's
 // transport/SDK lifetime. A fresh metadata child must still restore peer state.
 func TestResidentMetadataDeadlinePreservesHealthyPeerAndNativeACK(t *testing.T) {
-	ctx, pg := privateResidentHeartbeatResources(t)
+	runPrivateHeartbeat(t, testResidentMetadataDeadlinePreservesHealthyPeerAndNativeACK)
+}
+
+func testResidentMetadataDeadlinePreservesHealthyPeerAndNativeACK(t testing.TB, ctx context.Context, pg *pgx.Conn) {
 	settings := DefaultExchangeSettingsWithBufferSize(4)
 	settings.ExchangeResidentTtl = 2 * time.Second
 	settings.EnableNetworkPeers = true
@@ -220,7 +229,36 @@ func TestResidentMetadataDeadlinePreservesHealthyPeerAndNativeACK(t *testing.T) 
 	t.Log("healthy_profile_readd=true native_delivery_and_ACK_after_metadata_budget=true resident_transport_retained=true payload_owner_returned=true")
 }
 
-func privateResidentHeartbeatResources(t *testing.T) (context.Context, *pgx.Conn) {
+// Runs a test with a real Redis and a migrated PostgreSQL, and with a connection
+// of its own that the application pool cannot take. PRIVATE_HEARTBEAT_REDIS and
+// PRIVATE_HEARTBEAT_POSTGRES name disposable ones. Without them, the test runs in
+// the package's test environment if that is on a throwaway pair of services, as
+// the suite's is, and skips otherwise.
+func runPrivateHeartbeat(t *testing.T, run func(t testing.TB, ctx context.Context, pg *pgx.Conn)) {
+	runConnected := func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		// This also opens the application pool before a test takes its lock, so
+		// that the test measures the metadata query's wait and not a constructor.
+		var pgConfig *pgx.ConnConfig
+		server.Db(ctx, func(conn server.PgConn) { pgConfig = conn.Conn().Config().Copy() })
+		pg, err := pgx.ConnectConfig(ctx, pgConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pg.Close(context.Background())
+		run(t, ctx, pg)
+	}
+	named := os.Getenv("PRIVATE_HEARTBEAT_REDIS") != "" || os.Getenv("PRIVATE_HEARTBEAT_POSTGRES") != ""
+	if !named && os.Getenv("WARP_TEST_ENV_THROWAWAY_SERVICES") != "" {
+		server.DefaultTestEnv().Run(t, runConnected)
+		return
+	}
+	usePrivateHeartbeatServices(t)
+	runConnected(t)
+}
+
+func usePrivateHeartbeatServices(t *testing.T) {
 	t.Helper()
 	redisAddress, pgAddress := os.Getenv("PRIVATE_HEARTBEAT_REDIS"), os.Getenv("PRIVATE_HEARTBEAT_POSTGRES")
 	if redisAddress == "" || pgAddress == "" {
@@ -236,51 +274,24 @@ func privateResidentHeartbeatResources(t *testing.T) (context.Context, *pgx.Conn
 			t.Fatalf("heartbeat fixture %s is on a production data tunnel port; use a disposable resource on another port", address)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	t.Cleanup(cancel)
 	server.RedisReset()
 	server.PgReset()
 	popRedis := server.Vault.PushSimpleResource("redis.yml", []byte(fmt.Sprintf("authority: %q\npassword: \"\"\ndb: 0\ncluster: false\n", redisAddress)))
 	popRedisConfig := server.Config.PushSimpleResource("redis.yml", []byte("min_connections: 0\nmax_connections: 4\nmax_retries: -1\n"))
-	popPg := server.Vault.PushSimpleResource("pg.yml", []byte(fmt.Sprintf("authority: %q\nuser: postgres\npassword: urnetwork-local-test\ndb: postgres\n", pgAddress)))
+	pgResource := []byte(fmt.Sprintf("authority: %q\nuser: postgres\npassword: urnetwork-local-test\ndb: postgres\n", pgAddress))
+	popPg := server.Vault.PushSimpleResource("pg.yml", pgResource)
+	popMaintenancePg := server.Vault.PushSimpleResource(server.MaintenancePgVaultResourceName, pgResource)
 	popPgConfig := server.Config.PushSimpleResource("db.yml", []byte("min_connections: 0\nmax_connections: 4\n"))
 	t.Cleanup(func() {
 		server.PgReset()
 		server.RedisReset()
 		popPgConfig()
+		popMaintenancePg()
 		popPg()
 		popRedisConfig()
 		popRedis()
 	})
-	// The fixture's own connection dials only attested endpoints, as its pools do.
-	pgConfig, err := pgx.ParseConfig("postgres://postgres:urnetwork-local-test@" + pgAddress + "/postgres?sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.ConfigureLocalPgDial(pgConfig)
-	pg, err := pgx.ConnectConfig(ctx, pgConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pg.Close(context.Background()) })
-	for _, query := range []string{
-		`CREATE TABLE IF NOT EXISTS network_client (client_id uuid PRIMARY KEY, network_id uuid, source_client_id uuid, principal text, device_id uuid, active boolean, auth_time timestamptz)`,
-		`CREATE TABLE IF NOT EXISTS device (device_id uuid PRIMARY KEY, device_name text, device_spec text)`,
-		`CREATE TABLE IF NOT EXISTS proxy_device_config (client_id uuid PRIMARY KEY)`,
-		`CREATE TABLE IF NOT EXISTS network_client_role (client_id uuid, role text)`,
-		`CREATE TABLE IF NOT EXISTS provide_key (client_id uuid, provide_mode integer)`,
-	} {
-		if _, err := pg.Exec(ctx, query); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Establish the application pool before taking the lock, so this measures
-	// the metadata query wait rather than constructor or DNS behavior.
-	server.Db(ctx, func(conn server.PgConn) {
-		var one int
-		if err := conn.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
-			t.Fatalf("private pool warmup: %d %v", one, err)
-		}
-	})
-	return ctx, pg
+	migrateCtx, migrateCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer migrateCancel()
+	server.ApplyDbMigrations(migrateCtx)
 }
