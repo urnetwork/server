@@ -183,6 +183,10 @@ func TestHostedProxiesAreAsBeforeWithoutALaunchTime(t *testing.T) {
 
 					func() {
 						defer Testing_LiftProxyClientLimits()()
+						if network.embed {
+							// an allowance's own limit is not lifted with the plans'
+							server.Raise(SetNetworkTopLevelClientLimit(ctx, networkId, 100))
+						}
 						hostedProxyTestCheck(t, ctx, name, userSession, proxy, "", time.Time{})
 					}()
 					listed, err := GetNetworkProxies(userSession)
