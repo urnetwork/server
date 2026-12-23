@@ -48,6 +48,7 @@ func TestE2eUserMaildns8(t *testing.T) {
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		fix := newMaildnsFix(t, run, closing, nil, WorldBlockSmtpedge, WorldBlockMxedge)
+		fix.refusesContracts(t, 1)
 		world := fix.world
 		defer world.Close()
 		defer fix.space.Close()
@@ -182,6 +183,8 @@ func TestE2eUserMaildns8(t *testing.T) {
 		if section := maildnsFixDeskDomain(t, cleo, maildns8Domain); section.Prompt != "ask_admin" || len(cleo.Fixes) != 0 || cleo.Preview != "" || section.Device != "" {
 			t.Errorf("Cleo, a member, is prompted %q with the fixes %q", section.Prompt, cleo.Fixes)
 		}
+		closing.Screens().Says("ana", "Burner settings' mail records", missing.Owner, "fix")
+		closing.Screens().Says("cleo", "Burner settings' mail records", missing.Owner, "ask_admin")
 		if _, err := acme.mail["cleo"].MailRecords(ctx, &sidecar.MailRecordsRequest{Action: "apply", Preview: ana.Preview}); err == nil {
 			t.Error("Cleo applied the fix Ana was shown")
 		}

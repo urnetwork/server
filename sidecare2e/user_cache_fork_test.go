@@ -32,6 +32,15 @@ const (
 	cacheTeeMergeInstruction = "Fold the summaries above into this one"
 )
 
+// The signed row of a cheap open model, which such a working budget is for (§31.8). One measured weak starts with a small
+// set of tools and loads the others as it needs them: a head of about 8,000 tokens, which §50.4's 60% and 83% are worked
+// out for. The whole set's is nearly twice that, and moves with every tool the product gains.
+func cache18Model(row *sidecar.ComputePolicyModel) {
+	row.Amplifiers.WorkingBudget = cache18WorkingBudget
+	row.HarnessStrength, row.Measured = sidecar.HarnessStrengthWeak, true
+	row.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", TypedTools: sidecar.HarnessSwitchOn}
+}
+
 // Whether request asks for a compaction's summary: the instruction is its last message.
 func (self *cacheTeeRequest) summary() bool {
 	return strings.HasPrefix(self.text(-1), cacheTeeInstruction)
@@ -179,7 +188,7 @@ func TestE2eUserCache18(t *testing.T) {
 	executable := cache21DeskUr(t)
 	runCacheTeeCase(t, executable, &cacheTeeArgs{
 		agent: "dana-archive", lifetime: 30 * 24 * time.Hour,
-		policyModel: func(row *sidecar.ComputePolicyModel) { row.Amplifiers.WorkingBudget = cache18WorkingBudget },
+		policyModel: cache18Model,
 	}, func(ctx context.Context, self *cacheTeeWorld) {
 		t := self.t
 		self.answer = self.answerRun(cache18AnswerByteCount, cache18SummaryByteCount)

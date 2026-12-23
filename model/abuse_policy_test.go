@@ -146,6 +146,7 @@ func TestAbuseReportNeverReachesAKillOrAPage(t *testing.T) {
 		AbuseReporterClassPublic,
 		AbuseReporterClassRoleMail,
 		AbuseReporterClassMailReport,
+		AbuseReporterClassBurner,
 		AbuseReporterClassCtWatch,
 		AbuseReporterClassSearchConsole,
 		AbuseReporterClassRegistrar,

@@ -121,6 +121,7 @@ func (self *userDay3Month) awaitShown(ctx context.Context, t testing.TB, device 
 		t.Fatalf("the %s does not read %q at %s: %v", device.Name, delivery.Message.Subject, delivery.To[0], err)
 	}
 	self.closing.Screens().Showed(device.Name, folder, message.Subject+"\n"+read.Text)
+	self.closing.Screens().Says(device.Name, folder, delivery.Message.Subject)
 	return message
 }
 
@@ -321,7 +322,7 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 		}
 		return nil
 	})
-	self.schedule.away(ctx, t)
+	self.schedule.away(ctx, t, true)
 	if got, err := self.open(ctx, t, self.Handset, userDay3NotePath); err != nil || got != self.note {
 		t.Fatalf("the phone does not show the notebook it had opened: %v", err)
 	}
@@ -422,16 +423,18 @@ func (self *userDay3Month) recoverPhone(ctx context.Context, t testing.TB, words
 	self.clock.advanceTo(deadline)
 	self.Receiver.Stop(ctx, t)
 	self.Receiver.Start(ctx, t)
-	joined, cancel := context.WithTimeout(ctx, userDay3RecoverStep)
+	joining, cancel := context.WithTimeout(ctx, userDay3RecoverStep)
 	defer cancel()
-	if err := s5Wait(joined, func() error {
+	// the admission moves the phone to the NAS's store, and only the words, typed again, open that store's keys to it
+	// (sidecar/storage_join_recover.go's anchor row): the phone stands in the store after that and not before
+	if err := s5Wait(joining, func() error {
 		core.RefreshStoreJoin()
-		listCtx, cancel := context.WithTimeout(joined, 10*time.Second)
-		defer cancel()
-		_, err := core.WaitStoreJoin(listCtx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil })
-		return err
+		if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
+			return fmt.Errorf("the new phone uses the store of mode %q", mode)
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("the new phone did not join the store its words opened: %v (%+v)", err, core.StoreJoinStatus())
+		t.Fatalf("the new phone did not move to the store its words opened: %v (%+v)", err, core.StoreJoinStatus())
 	}
 	var anchored *sdk.SidecarRecoveryResult
 	self.await(ctx, t, "the new phone's recovery to end", func() error {
@@ -440,6 +443,13 @@ func (self *userDay3Month) recoverPhone(ctx context.Context, t testing.TB, words
 			return fmt.Errorf("it stands at %q (%s)", anchored.Phase, anchored.Code)
 		}
 		return nil
+	})
+	self.await(ctx, t, "the new phone to stand in the store its words opened", func() error {
+		core.RefreshStoreJoin()
+		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, err := core.WaitStoreJoin(listCtx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil })
+		return err
 	})
 	self.closing.Screens().Showed("new phone", "recovery", anchored.Phase)
 	self.closing.Screens().Says("new phone", "recovery", sdk.SidecarRecoveryPhaseAnchored)
@@ -477,6 +487,7 @@ func TestE2eUserDay3(t *testing.T) {
 			t.Fatal(err)
 		}
 		phone, nas := month.Handset, month.Receiver
+		phone.awaitMailKeys(ctx, t)
 		words := readUserStart5PrivateBindingInput(ctx, t, phone.app)
 		defer clear(words)
 		world.World.T3().Net().Capture().Forbid("recovery words", words)

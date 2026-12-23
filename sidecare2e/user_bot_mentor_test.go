@@ -168,7 +168,14 @@ func userBot11Rows(policy *sidecar.ComputePolicy) []*protocol.InferCatalogModel 
 // Runs one case at Sam's desk, with her enclave where build says so.
 func withUserBot11Desk(t *testing.T, build bool, run func(ctx context.Context, t testing.TB, sam *userBot11Desk)) {
 	t.Helper()
-	withUserBot11Args(t, &userBot11Args{Case: "BOT-11", Who: "sam", Variant: userVariantHosted, Build: build, Policy: userBot11Policy}, run)
+	closing := newUserParDeskClose(t, "BOT-11", userVariantHosted, &userParDeskReads{
+		Once: "the paid models' script holds each turn to one request, and a turn left over fails the desk (withUserBot11Args)",
+		Money: "the paid models answer behind parTeeModels at a scripted charge no ledger books; the case holds the app's meter and the signed " +
+			"consults' costs to it (checkUserBot11Consults, checkSigned)",
+		Record: "Sam's second device opens the signed runs and reads each consult's evidence and cost (checkSigned)",
+		Screen: "each step compares the phone's picker, the app's cards and meter and the terminal's output with what was asked and answered",
+	})
+	withUserBot11Args(t, &userBot11Args{Case: "BOT-11", Who: "sam", Variant: userVariantHosted, Build: build, Policy: userBot11Policy, Close: closing}, run)
 }
 
 // A case on paid models, at a desk like BOT-11's.
@@ -180,11 +187,13 @@ type userBot11Args struct {
 	Build bool
 	// The policy's models.
 	Policy func(policy *sidecar.ComputePolicy)
+	// The case's shared close; nil for one without.
+	Close *userParDeskClose
 }
 
 func withUserBot11Args(t *testing.T, which *userBot11Args, run func(ctx context.Context, t testing.TB, sam *userBot11Desk)) {
 	t.Helper()
-	args := &userParDeskArgs{Who: which.Who, Variant: which.Variant, Compute: true, Device: func(settings *sidecar.SidecarSettings) {
+	args := &userParDeskArgs{Who: which.Who, Variant: which.Variant, Compute: true, Close: which.Close, Device: func(settings *sidecar.SidecarSettings) {
 		settings.Infer.ComputeServiceRetryCount, settings.Infer.ComputeServiceRetryAfterMaxDuration = 1, time.Millisecond
 		settings.Attest.FetchBaseUrls = nil
 	}}
@@ -481,6 +490,7 @@ func (self *userBot11Desk) testPicks(ctx context.Context, t testing.TB, phone *u
 		if 0 <= userParIndex(events, 0, sidecar.HarnessEventUiRequest, "") {
 			t.Fatalf("%s asked Sam again about a pair she already took\n%s", row.name, userParShown(events))
 		}
+		self.desk.showedRun(t, "phone", agent)
 		listener.Close()
 		if err := view.Close(id); err != nil {
 			t.Fatalf("close %s on the phone: %v", row.name, err)

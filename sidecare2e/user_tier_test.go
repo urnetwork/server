@@ -1434,12 +1434,6 @@ func TestE2eUserTier19Team(t *testing.T) {
 	qualification.report(t)
 }
 
-// TIER-19, the wizard. A network moves its hosted store to its own islands, and the charges stop. The wizard names the
-// move and cannot make it yet, so this reports that it did not run.
-func TestE2eUserTier19Wizard(t *testing.T) {
-	t.Skip("no hosted store can move to local islands yet: sidecar/storage_migrate_whole.go refuses a whole move before anything moves (errStorageMigrateWholeIncomplete), since its log handover, config and repo copy are not wired")
-}
-
 // TIER-22's routing: Sam's home server routes his LAN on his Community network exactly as on his Pro one, each route
 // after his approval and for the device his policy names alone, and the Pro network's route outlives its plan.
 func TestE2eUserTier22Routes(t *testing.T) {
@@ -2125,10 +2119,4 @@ func TestE2eUserTier22Mail(t *testing.T) {
 		runUserTier22Mail(t, closing, run)
 	})
 	run.report(t)
-}
-
-// TIER-21's move: Dana takes a repo from the hosted store to a local island with the migration wizard. The copy is one
-// crossing of evs on her transfer balance, and the next hour's storage charge falls by the bytes that left.
-func TestE2eUserTier21Migration(t *testing.T) {
-	t.Skip("the wizard moves no repo off the hosted store: Sidecar.StorageMigrations gives its engine neither Groups, which a move within one Genesis needs, nor MergeAccess, which a move into an island of its own Genesis needs, so each ends with ErrStorageMigrationIncomplete")
 }

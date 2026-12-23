@@ -28,8 +28,11 @@ func (self *testPricesEnv) Metrics() (operator.Metrics, error) {
 	return nil, operator.ErrNotGranted
 }
 
+// Embedded under this name, since a field named Db would hide the interface's own method Db.
+type testPricesNoDb = operator.Db
+
 type testPricesDb struct {
-	operator.Db
+	testPricesNoDb
 }
 
 func TestComputeProviderPricesIsInstalledInTaskworker(t *testing.T) {

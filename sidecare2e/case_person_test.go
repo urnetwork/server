@@ -101,7 +101,12 @@ func (self *casePerson) awaitCard(ctx context.Context, app *sdk.Sidecar, card *c
 			return theirs[0], nil
 		}
 		if 1 < len(theirs) {
-			return nil, fmt.Errorf("%d cards of %s say %q, so the person cannot tell which is theirs", len(theirs), card.Kind, card.Reads)
+			cards := []string{}
+			for _, item := range theirs {
+				text, _ := casePersonCardText(item)
+				cards = append(cards, fmt.Sprintf("%v: %s", item.ApprovalId, text))
+			}
+			return nil, fmt.Errorf("%d cards of %s say %q, so the person cannot tell which is theirs: %q", len(theirs), card.Kind, card.Reads, cards)
 		}
 		select {
 		case <-poll.C:

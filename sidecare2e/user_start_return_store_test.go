@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -14,8 +15,10 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"google.golang.org/protobuf/proto"
 )
 
 // Cleo's own network, which a store on her NAS holds, with her phone and her laptop in it and a repo of notes.
@@ -26,7 +29,8 @@ type userStart6Store struct {
 	repo   *sidecar.EvsRepo
 	on     *userStart6Laptop
 	// what the store held at the last mark
-	marked string
+	markedPosition uint64
+	markedRefs     []string
 }
 
 // Opens the world of a Community account on release: a NAS that holds the network, a phone, and a laptop with a clone.
@@ -85,16 +89,35 @@ func (self *userStart6Store) holds(ctx context.Context, t testing.TB) (uint64, [
 // Remembers what the store holds, for quiet. What the laptop sends it is sealed on the way, so its sends show only here.
 func (self *userStart6Store) mark(ctx context.Context, t testing.TB) {
 	t.Helper()
-	position, refs := self.holds(ctx, t)
-	self.marked = fmt.Sprint(position, refs)
+	self.markedPosition, self.markedRefs = self.holds(ctx, t)
 }
 
-// Holds that nothing has reached the store since the mark.
+// Holds that the laptop has pushed nothing and signed nothing in the log since the mark. Another device may write to the
+// log meanwhile, as the phone does when its app makes Cleo's vault.
 func (self *userStart6Store) quiet(ctx context.Context, t testing.TB, when string) {
 	t.Helper()
 	position, refs := self.holds(ctx, t)
-	if now := fmt.Sprint(position, refs); now != self.marked {
-		t.Errorf("%s the store holds %s, and held %s", when, now, self.marked)
+	if !slices.Equal(refs, self.markedRefs) {
+		t.Errorf("%s the store holds the refs %s, and held %s", when, refs, self.markedRefs)
+	}
+	entries := self.config.BridgeEntries(self.markedPosition+1, position)
+	if uint64(len(entries)) != position-self.markedPosition {
+		t.Fatalf("%s the phone keeps %d entries of the log from %d to %d", when, len(entries), self.markedPosition+1, position)
+	}
+	for _, each := range entries {
+		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
+		if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.GetKind() != bridge.AuthEntryKindStatement {
+			continue
+		}
+		if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(signed.GetSignerId(), self.on.Binding.SidecarId.Bytes()) {
+			t.Errorf("%s the laptop signed the log's entry %d", when, each.N)
+		}
 	}
 }
 

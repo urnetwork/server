@@ -25,10 +25,15 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		const childPrompt = "Review the synthetic migration output."
 		entryStall, childStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 		entryTurn := userProgramTurn(entryPrompt, "The inventory is ready for review.")
-		childTurn := userProgramTurn(childPrompt, "The migration output matches the inventory.")
+		const childAnswer = "The migration output matches the inventory."
+		childTurn := userProgramTurn(childPrompt, childAnswer)
+		// the Harness's own note of the child's time follows what it was asked
+		childTurn.Match = &computetest.ScriptedMatch{AfterUserText: childPrompt}
 		entryTurn.Stall, childTurn.Stall = entryStall, childStall
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
-			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn},
+			// the child's answer reaches the entry agent as a message, which it takes up in a turn of its own
+			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn, {
+				Match: &computetest.ScriptedMatch{AfterUserText: "Child answer\n"}, Text: []string{"The review agrees with the inventory."}}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -196,6 +201,8 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		checkStatus(entry, sidecar.AgentStateIdle, "idle", "", entryWorking)
 		t.Log("the SDK phone opened the exact signed working and idle statuses emitted by the native entry agent")
 
+		// an independent reviewer checks a child's answer before it goes to the agent that launched it
+		prog1Reviews(t, model, 1)
 		child, err := harness.Launch(ctx, entry.Id(), &sidecar.HarnessLaunchSpec{
 			Name: "migration-reviewer", Model: modelName, Instructions: childPrompt, Tools: []string{"read"},
 		})
@@ -210,15 +217,16 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		select {
 		case <-childStall.Reached():
 		case <-ctx.Done():
-			t.Fatalf("the review child did not reach its scripted engine barrier: %v", ctx.Err())
+			t.Fatalf("the review child did not reach its scripted engine barrier: %v\n%s", ctx.Err(), dueModelTrail(model))
 		}
 		childWorking := checkStatus(child, sidecar.AgentStateWorking, "working on a turn", entry.Name(), 0)
 		checkUserProg3SdkStatus(t, phone.app.Agents(), entry, sidecar.AgentStateIdle, "idle", "")
 		childStall.Release()
 		userProgramIdle(ctx, t, child)
 		checkStatus(child, sidecar.AgentStateIdle, "idle", entry.Name(), childWorking)
-		if model.Remaining() != 0 || len(model.Calls()) != 2 {
-			t.Fatal("the entry and review child did not complete one real Harness turn each")
+		awaitUserDirectEvent(t, ctx, entryEvents, sidecar.HarnessEventAgentSettled)
+		if model.Remaining() != 0 || len(model.Calls()) != 4 {
+			t.Fatalf("the entry agent, its review child, that one's reviewer and the entry agent told of the answer did not make one call each:\n%s", dueModelTrail(model))
 		}
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatal(err)

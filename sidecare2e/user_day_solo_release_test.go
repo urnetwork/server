@@ -38,6 +38,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -136,7 +137,7 @@ func enrollUserDay1ReleaseReader(ctx context.Context, t testing.TB, world *World
 // separately enrolled Team member. The desktop's approval gate serves the night too.
 func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsStack, team *WorldTeam, desktop *sidecart3.T3Device,
 	member *WorldTeamMember, cleo *sidecart3.T3Device, checkout *userStoreGitDevice, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
-	vaultId sidecar.Id, commit, period, mailCanary string) (*userDay1ReleaseDigest, *sidecar.ApprovalGate) {
+	vaultId sidecar.Id, commit, period, mailCanary string, screens *sidecartest.CaseScreens) (*userDay1ReleaseDigest, *sidecar.ApprovalGate) {
 	t.Helper()
 	world := stack.World
 	if key, err := desktop.Follower().Client().WaitFor(ctx, cleo.Follower().Client().Pin().GetVersion()); err != nil || key == nil {
@@ -199,7 +200,7 @@ func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsS
 		}
 	}()
 	link := publication.Url + "/refresh"
-	receiptId, sentId, receivedLink := mailUserDay1Release(ctx, t, world, desktop, cleo, phone, writer, gate, vaultId, link, mailCanary)
+	receiptId, sentId, receivedLink := mailUserDay1Release(ctx, t, world, desktop, cleo, phone, writer, gate, vaultId, link, mailCanary, screens)
 	verifyUserDay1MemberVisit(ctx, t, stack, desktop, member, leaf, receivedLink, commit, period)
 	leafHash := sha256.Sum256(leaf.Raw)
 	t.Log("Cleo received the published link in the hosted mailbox and authenticated to the reviewed app over the real TLS edge")
@@ -580,7 +581,7 @@ func createUserDay1SenderAlias(ctx context.Context, t testing.TB, client *sideca
 // Checks both the local sender's accepted copy and the other member's
 // independently verified mailbox. The same-network delivery uses no SMTP queue.
 func mailUserDay1Release(ctx context.Context, t testing.TB, world *World, desktop, cleo *sidecart3.T3Device, phone *sdk.Sidecar,
-	writer *sidecar.SidecarRecord, gate *sidecar.ApprovalGate, vaultId sidecar.Id, link, canary string) (sidecar.Id, sidecar.Id, string) {
+	writer *sidecar.SidecarRecord, gate *sidecar.ApprovalGate, vaultId sidecar.Id, link, canary string, screens *sidecartest.CaseScreens) (sidecar.Id, sidecar.Id, string) {
 	t.Helper()
 	settings := DefaultWorldMailSettings()
 	fromMail, err := world.StartMail(ctx, desktop, false, settings)
@@ -723,6 +724,8 @@ func mailUserDay1Release(ctx context.Context, t testing.TB, world *World, deskto
 	if err != nil || id == (sidecar.Id{}) {
 		t.Fatal("the received link lacked a verified mailbox entry ID")
 	}
+	screens.Showed("Cleo", "the mailed release", received.Read.Text)
+	screens.Says("Cleo", "the mailed release", link)
 	line, _, _ := strings.Cut(received.Read.Text, "\n")
 	receivedLink, ok := strings.CutPrefix(line, "Open the private release ")
 	if !ok || receivedLink != link {

@@ -33,8 +33,9 @@ type net3World struct {
 	phone    *userSdkPhone
 	// the record that takes the receipts of who reached a device: the Team's, or the one member's own
 	recordId sidecar.Id
-	// nil on Community
-	team *userNetTeam
+	// nil on Community, whose log the close reads as the phone's reader holds it
+	team   *userNetTeam
+	reader *sidecar.ConfigClient
 }
 
 func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose) *net3World {
@@ -53,21 +54,26 @@ func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, cl
 	world.OpenDevices(ctx, t)
 	world.AllowPhoneApprovals(ctx, t)
 	self.laptop, self.target = world.Laptop, world.AddNative(ctx, t, "ben-laptop")
+	self.reader = world.Phone.app.Core().ConfigFollower().Client()
+	hearUserNetLog(ctx, t, closing, self.reader)
 	world.NameDevice(ctx, t, self.target.Binding.SidecarId, self.target.Name)
+	hearUserNetLog(ctx, t, closing, self.reader)
 	self.approver, self.phone = newCasePerson(closing, "dana", nil), world.Phone
-	self.recordId = openUserNetVault(ctx, t, "dana", world.Phone, world.Network.MemberId())
+	self.recordId = awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 	return self
 }
 
 // Puts the network under a policy whose people reach only port open of each other's devices without asking.
-func (self *net3World) openOnly(ctx context.Context, t testing.TB, open int) {
+func (self *net3World) openOnly(ctx context.Context, t testing.TB, closing *caseClose, open int) {
 	t.Helper()
 	reach := []string{fmt.Sprintf(`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"], "ip": ["tcp:%d"] }`, open)}
 	if self.team != nil {
 		self.team.savePolicy(ctx, t, userNetPolicy(t, false, reach), self.laptop, self.target)
 		return
 	}
+	hearUserNetLog(ctx, t, closing, self.reader)
 	version := self.world.savePolicy(ctx, t, []byte(userNetPolicy(t, true, reach)))
+	hearUserNetLog(ctx, t, closing, self.reader)
 	self.laptop.AwaitConfig(ctx, t, version)
 	self.target.AwaitConfig(ctx, t, version)
 }
@@ -99,7 +105,7 @@ func TestE2eUserNet3(t *testing.T) {
 		loopback := func(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 
 		// With a network's first bridge each device's own listing says it stands before anybody asks for anything.
-		case3.openOnly(ctx, t, open)
+		case3.openOnly(ctx, t, closing, open)
 		for _, native := range []*userVariantNative{laptop, target} {
 			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
@@ -136,6 +142,7 @@ func TestE2eUserNet3(t *testing.T) {
 		}
 		asked := time.Now()
 		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), local))
+		closing.Screens().Says("phone", "approval", case3.card(database.Port(), local).Reads...)
 		words := asking.Finish()
 		forward := readUserNetForward(t, words)
 		// her daemon listens on this host alone, which a forward that names no address keeps to
@@ -146,8 +153,9 @@ func TestE2eUserNet3(t *testing.T) {
 		if length := forward.Until.Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
 			t.Fatalf("the grant ends %s after it was asked, not an hour", length)
 		}
-		client := userNetReach(ctx, t, database, loopback(local), "select 1", timeout)
-		closing.Screens().Showed("laptop", "forward", words)
+		client := awaitUserNetReach(ctx, t, database, loopback(local), "select 1", timeout)
+		showUserNet(closing, laptop.Name, "forward", words, target.Binding.SidecarId.String(), "loopback only")
+		showUserNet(closing, laptop.Name, "the database's answer", row, row)
 
 		// Ben's laptop drops off its network and comes back at another address. The forward goes on.
 		world.Ingress.SetOffline(target.Name, true)
@@ -178,7 +186,7 @@ func TestE2eUserNet3(t *testing.T) {
 			!strings.Contains(shown, "warning: this forward serves every host that reaches the listener") {
 			t.Fatalf("the exposed port asked for a yes, or is open to her LAN unsaid: %q", shown)
 		}
-		userNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
+		awaitUserNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
 
 		// A port Ben says no to stays shut on both sides.
 		other := newUserNetService(t, "ben's notes", "notes")
@@ -221,15 +229,29 @@ func TestE2eUserNet3(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the agent's forward after the yes: %v\n%s", err, laptop.recentLogs())
 		}
-		agentConn := userNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
+		agentConn := awaitUserNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
 
-		// Also: Dana and her agent hold the same forward at once, on the grant she has, each on its own port.
+		// Also: Dana and her agent hold the same forward at once, each on its own port. No hook binds this agent's session to
+		// a run, so it counts as tainted and Dana's own grant is not its to use: a person answers it too, for a grant of
+		// its own.
 		sharedLocal := userNetFreePort(t)
-		shared := callUserNetMcp(ctx, t, session, "bridge_forward", map[string]any{
-			"target": target.Name, "port": database.Port(), "local_port": sharedLocal,
-		})
-		if shared.Status != "forwarding" {
-			t.Fatalf("the agent's forward of a port Dana holds: %+v", shared)
+		sharedAsks := map[string]any{"target": target.Name, "port": database.Port(), "local_port": sharedLocal}
+		shared := callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+		if shared.Status != "approval_pending" || shared.ApprovalId == "" || shared.ApprovalId == answer.ApprovalId {
+			t.Fatalf("the agent's forward of a port Dana holds did not wait for a person: %+v", shared)
+		}
+		if err := userNetClosed(ctx, sharedLocal, timeout); err != nil {
+			t.Fatalf("before anybody's yes to the agent's second forward: %v", err)
+		}
+		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), sharedLocal))
+		if err := s5Wait(ctx, func() error {
+			shared = callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+			if shared.Status != "forwarding" {
+				return fmt.Errorf("the agent's second forward is %s", shared.Status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the agent's forward of a port Dana holds, after the yes: %v\n%s", err, laptop.recentLogs())
 		}
 		listed := listUserNetMcp(ctx, t, session)
 		grants := map[string]string{}
@@ -239,11 +261,11 @@ func TestE2eUserNet3(t *testing.T) {
 				t.Errorf("the list names a forward to %s", each.Target)
 			}
 		}
-		if len(grants) != 4 || grants[forward.Id] == "" || grants[forward.Id] != grants[shared.ForwardId] ||
-			grants[answer.ForwardId] == "" || grants[answer.ForwardId] == grants[forward.Id] {
-			t.Fatalf("the agent's list is not the four forwards and their grants: %+v", listed.Forwards)
+		held := map[string]bool{grants[forward.Id]: true, grants[shared.ForwardId]: true, grants[answer.ForwardId]: true}
+		if len(grants) != 4 || len(held) != 3 || held[""] {
+			t.Fatalf("the agent's list is not the four forwards, three on a grant each: %+v", listed.Forwards)
 		}
-		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), userNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
+		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), awaitUserNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
 		if closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": shared.ForwardId}); closed.Status != "forward_closed" {
 			t.Fatalf("the agent ends its forward: %+v", closed)
 		}
@@ -254,7 +276,7 @@ func TestE2eUserNet3(t *testing.T) {
 			t.Fatalf("Dana's forward ended with her agent's: %v", err)
 		}
 
-		// The agent's grant, minutes here for its hour, ends with the connection it carries; Dana's goes on.
+		// The agent's grant, minutes here for its hour, ends with the connection it carries.
 		ended, err := agentConn.awaitEnd(time.Until(ends) + case3.settings.DialTimeout)
 		if err != nil {
 			t.Fatalf("the agent's grant ended: %v", err)
@@ -266,12 +288,19 @@ func TestE2eUserNet3(t *testing.T) {
 			t.Fatalf("after the agent's grant: %v", err)
 		}
 		logs.awaitIdle(ctx, t)
-		if err := dana.ask(database, "select 6"); err != nil {
-			t.Fatalf("Dana's forward ended with the agent's grant: %v", err)
-		}
+		// Dana's own grant and forward stand. Ben's laptop tells the connections of one computer to one address of its
+		// apart by no grant (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: her client connects
+		// again through the forward she has, and nobody is asked.
+		dana = awaitUserNetReach(ctx, t, database, loopback(local), "select 6", timeout)
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s\n%s", userNetSignals(target), target.recentLogs())
+			}
+		}()
 		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, laptop.Binding.SidecarId, grants[answer.ForwardId])
-		if receipt.GetStreamCount() == 0 || receipt.GetByteCount() == 0 {
-			t.Fatalf("the receipt counts %d connections and %d bytes", receipt.GetStreamCount(), receipt.GetByteCount())
+		// it counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
+		if receipt.GetStreamCount() == 0 {
+			t.Fatalf("the receipt counts no connection: %+v", receipt)
 		}
 
 		// Dana gives the hour back early: her connection ends with the grant, and the page Ben exposed stays.
@@ -281,7 +310,8 @@ func TestE2eUserNet3(t *testing.T) {
 		if _, err := dana.awaitEnd(timeout); err != nil {
 			t.Fatalf("the revoked grant: %v", err)
 		}
-		if err := userNetClosed(ctx, local, timeout); err != nil {
+		// Ben's laptop ends the connection and Dana's its port, each as the revocation reaches it
+		if err := s5Wait(ctx, func() error { return userNetClosed(ctx, local, timeout) }); err != nil {
 			t.Fatalf("after the revocation: %v", err)
 		}
 		database.awaitIdle(ctx, t)
@@ -289,7 +319,7 @@ func TestE2eUserNet3(t *testing.T) {
 		if forwards := readUserNetForwards(t, listing); len(forwards) != 1 {
 			t.Fatalf("the laptop still lists %d forwards: %q", len(forwards), listing)
 		}
-		closing.Screens().Showed("laptop", "bridge", listing)
+		showUserNet(closing, laptop.Name, "bridge", listing, target.Binding.SidecarId.String())
 		if fault != nil {
 			acted := fault.Stop()
 			if acted == 0 {
@@ -305,20 +335,20 @@ func TestE2eUserNet3(t *testing.T) {
 // The case's end: each device admitted once and the network's log as its people wrote it.
 func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
-	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
+	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
 	if self.team != nil {
 		closing.expect(self.team.expected(asks...))
 		closing.finish(ctx, t)
 		return
 	}
 	closing.expect(&caseNetwork{
-		network: self.world.Network, client: self.phone.app.Core().ConfigFollower().Client(), community: true,
+		network: self.world.Network, client: self.reader, community: true,
 		deviceNames: map[sidecar.Id]string{
 			self.world.Nas.Binding.SidecarId: "nas", self.laptop.Binding.SidecarId: "laptop",
 			self.target.Binding.SidecarId: "ben-laptop", self.phone.app.Core().Identity().SidecarId: "phone",
 		},
 		statements: append([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
-			"sidecar_admit by nas", "repo_create(vault) by phone"}, asks...),
+			"sidecar_admit by nas"}, asks...),
 	})
 	closing.finish(ctx, t)
 }
@@ -392,6 +422,7 @@ func TestE2eUserNet2(t *testing.T) {
 				t.Fatalf("before Ana's yes Cleo's laptop lists %s's network: %v %q", office.Name, err, listing)
 			}
 			ana.approve(ctx, t, "phone", ana.Phone.app, net2Card(office, prefix))
+			closing.Screens().Says("phone", "approval", net2Card(office, prefix).Reads...)
 			words := asking.Finish()
 			exposed := net2ExposedLine.FindStringSubmatch(words)
 			if exposed == nil || exposed[1] != prefix || !strings.Contains(words, "ur bridge close "+exposed[2]+" withdraws it") {
@@ -411,7 +442,7 @@ func TestE2eUserNet2(t *testing.T) {
 		if strings.Count(listing, route(lan, office1, "active")) != 1 {
 			t.Fatalf("one yes filed more than one rule: %q", listing)
 		}
-		closing.Screens().Showed("home", "bridge", listing)
+		showUserNet(closing, home.Name, "bridge", listing, first)
 
 		// 2. office2 serves the same network. Also: as another site it may not, which it is told before anybody is asked,
 		// while a wing of the network overlaps freely, the longer range winning.
@@ -440,6 +471,7 @@ func TestE2eUserNet2(t *testing.T) {
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + third, route(lan, office2, "active") + second})
 
 		// office2 sleeps and wakes: its rules are the log's, and it serves them again.
+		expectUserNetUnsent(t, closing, "office2 while it slept", office2)
 		office2.Stop()
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second})
 		office2.Start(ctx, t)
@@ -460,6 +492,7 @@ func TestE2eUserNet2(t *testing.T) {
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(wing, office2, "active"), "192.168.60.0/24")
 
 		// Ana revokes office1: its rule goes with the device, on every other one.
+		expectUserNetUnsent(t, closing, "office1 once revoked", office1)
 		revokeUserNetDevice(ctx, t, ana, office1.Binding.SidecarId)
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(lan, office1, "active"))
 		awaitUserNetListing(ctx, t, office2, []string{second}, route(lan, office1, "active"))
@@ -536,8 +569,11 @@ func TestE2eUserNet4(t *testing.T) {
 		laptop, build := ana.computer(ctx, t, "ana-laptop"), ana.computer(ctx, t, "build")
 		hals, lost, peters := hal.computer(ctx, t, "hal-laptop"), hal.computer(ctx, t, "lost-laptop"), peter.computer(ctx, t, "peter-laptop")
 		acme.nameDevices(ctx, t, laptop, build)
-		globex.nameDevices(ctx, t, hals)
+		globex.nameDevices(ctx, t, hals, lost)
 		initech.nameDevices(ctx, t, peters)
+		// a Team shares nothing until its policy says who may grant it: here the policy of a network without one, whose last
+		// word on network:* a Team's starting document leaves out
+		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}), laptop, build)
 		page := newUserNetService(t, "build", "page")
 		served, err := build.run(ctx, "bridge", "expose", fmt.Sprintf(":443=127.0.0.1:%d", page.Port()))
 		if err != nil {
@@ -578,7 +614,7 @@ func TestE2eUserNet4(t *testing.T) {
 			!strings.Contains(words, "from       network "+acme.networkId().String()) || strings.Contains(words, address[1]) {
 			t.Fatalf("Hal accepts: %v %q\n%s", err, words, hals.recentLogs())
 		}
-		closing.Screens().Showed("hal-laptop", "accept", words)
+		showUserNet(closing, hals.Name, "accept", words, shareId, alias[1])
 
 		// Also: a third network has the code, which Globex used.
 		if words, err := net4Yes(ctx, t, peters, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
@@ -598,33 +634,42 @@ func TestE2eUserNet4(t *testing.T) {
 		}
 		activating.Answer("yes")
 		if err := s5Wait(ctx, func() error {
-			if screen := activating.screen(); !strings.Contains(screen, "activated  share ") && !strings.Contains(screen, "; waiting") && !strings.Contains(screen, "ur: ") {
+			select {
+			case <-activating.done:
+				// what it said is judged below
+				return nil
+			default:
+			}
+			if screen := activating.screen(); !strings.Contains(screen, "; waiting") {
 				return fmt.Errorf("the activation says %q", screen)
 			}
 			return nil
 		}); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v\n%s", err, laptop.recentLogs())
 		}
 		if strings.Contains(activating.screen(), "; waiting") {
 			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
 				"Share with another network", "asked by sidecar " + laptop.Binding.SidecarId.String(),
 			}})
+			closing.Screens().Says("phone", "approval", "asked by sidecar "+laptop.Binding.SidecarId.String())
 		}
 		words, err = activating.End()
 		activated := net4GrantLine.FindStringSubmatch(words)
 		if err != nil || activated == nil || activated[1] != shareId || activated[2] != globex.networkId().String() {
 			t.Fatalf("Ana activates: %v %q\n%s", err, words, laptop.recentLogs())
 		}
-		closing.Screens().Showed("ana-laptop", "activate", words)
+		showUserNet(closing, laptop.Name, "activate", words, shareId, globex.networkId().String())
 
-		// Asked again, neither act does anything twice.
-		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err != nil || !strings.Contains(words, alias[1]) {
-			t.Fatalf("Hal's second accept: %v %q", err, words)
+		// The code was for one use, which Hal's was: he can do nothing more with it either, and his share stands.
+		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
+			t.Fatalf("Hal accepted a spent invite: %q", words)
 		}
 
-		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration takes a new
-		// key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy ends with the key.
+		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, which drops
+		// its name, takes a new key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy
+		// ends with the key.
 		first := globex.shareSigner(ctx, t, shareId, 0)
+		expectUserNetUnsent(t, closing, "the lost laptop once revoked", lost)
 		revokeUserNetDevice(ctx, t, hal, lost.Binding.SidecarId)
 		globex.nameDevices(ctx, t, hals)
 		if renewed := globex.shareSigner(ctx, t, shareId, first.Generation); bytes.Equal(renewed.CertSigned, first.CertSigned) {

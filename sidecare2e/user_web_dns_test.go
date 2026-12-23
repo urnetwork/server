@@ -687,10 +687,12 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 		if _, err := follower.WaitStanding(ctx); err != nil {
 			t.Fatalf("follow the anchored configuration on Dana's phone: %v", err)
 		}
-		vault, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatalf("open Dana's approval vault: %v", err)
+		approvals := phone.app.GetApprovals()
+		if approvals == nil {
+			t.Fatal("Dana's phone has no approvals view")
 		}
+		// Dana's app makes her vault, for the requests it decides, and the desktop's agent asks in it
+		vault := awaitWorldMemberVault(ctx, t, requester.Follower(), network.MemberId())
 		requestRecord := userWebDnsApprovalRecord(t, requester)
 		approveRecord, err := phone.app.Core().Record()
 		if err != nil {
@@ -706,10 +708,6 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 		}
 		removeLookups := sidecar.RegisterDnsEffectLookups(requester.Sidecar(), client)
 		defer removeLookups()
-		approvals := phone.app.GetApprovals()
-		if approvals == nil {
-			t.Fatal("Dana's phone has no approvals view")
-		}
 		mcpSession, closeMcp, err := openAgentsMcp(ctx, requester, "zone-editor")
 		if err != nil {
 			t.Fatal(err)
@@ -927,7 +925,7 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			requesterId: "desktop", identity.SidecarId: "phone",
 		})
 		log.Holds("sidecar_admit", "by desktop")
-		log.Holds("repo_create(vault)", "by desktop")
+		log.Holds("repo_create(vault)", "by phone")
 		held := &web6Vault{
 			record: requestRecord, vaultId: vault, follower: requester.Follower(), requesterId: requesterId, phoneId: identity.SidecarId,
 			name: name, tools: map[sidecar.Id]string{setApproval: "dns_set", deleteApproval: "dns_delete"},

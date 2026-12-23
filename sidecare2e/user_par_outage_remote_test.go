@@ -117,8 +117,10 @@ func par15RegisterSsh(t testing.TB, ctx context.Context, cores ...*sidecar.Sidec
 
 // Dana writes to her desktop's agent from her laptop and follows its run there, and the desktop drops off the overlay
 // mid-run.
-func runPar15Remote(t *testing.T) {
+func runPar15Remote(t *testing.T, stock *parDeskStock) {
 	t.Helper()
+	closing := openParClose(t, "PAR-15", "the desktop's model is its own, which nothing charges for",
+		"the case reads the agent's one signed answer in Dana's thread, and TestE2eUserPar15 a run's signed record")
 	requireUserSdkFixture(t)
 	executable := parDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -131,7 +133,7 @@ func runPar15Remote(t *testing.T) {
 		}
 		parDeskExplain(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -189,6 +191,8 @@ func runPar15Remote(t *testing.T) {
 		}
 		defer remove()
 
+		closing.Plant(closing.currentCapture(), "a message to the agent", par15RemotePrompt)
+		closing.Plant(closing.currentCapture(), "the agent's report", par15RemoteReport)
 		opened, err := person.SendAsPerson(ctx, &sidecar.AgentPersonSendArgs{To: par15Desktop, Subject: "Crate count", Body: par15RemotePrompt})
 		if err != nil {
 			t.Fatalf("open the thread to the desktop's agent: %v", err)
@@ -232,6 +236,13 @@ func runPar15Remote(t *testing.T) {
 		if err := view.Command(ctx, agent.Id(), sidecar.HarnessRpcPrompt, par15RemoteDropped); err == nil {
 			t.Fatal("a prompt to a desktop that is away was taken")
 		}
+		if stock.cutsAt(0, 1) {
+			// the store restarts while the desktop works on alone
+			if err := world.Restart(WorldBlockEvs); err != nil {
+				t.Fatal(err)
+			}
+			stock.faults++
+		}
 		gate.Release()
 		if reason, message := shown.settled(t); reason != sidecar.HarnessStopEnded {
 			t.Fatalf("the desktop's run ended as %q: %s", reason, message)
@@ -246,6 +257,7 @@ func runPar15Remote(t *testing.T) {
 				messages[1].Trust != string(sidecar.AgentMessageTrustMemberRun) {
 				return false, errors.New("the thread does not hold the desktop's one signed answer")
 			}
+			closing.Screens().Showed("laptop", "the thread", messages[0].Body+"\n"+messages[1].Body)
 			return true, nil
 		})
 
@@ -263,7 +275,12 @@ func runPar15Remote(t *testing.T) {
 		if calls := model.Calls(); len(calls) != 3 || model.Remaining() != 0 || strings.Contains(par17Text(calls[2]), par15RemoteDropped) {
 			t.Fatalf("the desktop's model was called %d times with %d turns left", len(calls), model.Remaining())
 		}
+		closing.Screens().Says("laptop", "the thread", par15RemotePrompt, par15RemoteReport)
+		closing.parRunShown(t, "desktop", "the agent's run", shown.seen, par15RemoteAnswer)
+		closing.Screens().Showed("laptop", "the desktop's run", strings.Join(seen, "\n"))
+		closing.Screens().Says("laptop", "the desktop's run", par15RemoteFinal)
 		desk.close(t, agent, workspace)
+		closing.finish(ctx, t)
 	})
 }
 

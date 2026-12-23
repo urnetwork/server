@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +34,16 @@ type programWorld struct {
 	core *sidecar.Sidecar
 	// Every event of the desktop's Harness the tests read, in order.
 	events chan *sidecar.HarnessEvent
+	// How the desktop's scheduled runs ended, in words no view shows, for a failure's text.
+	endsLock sync.Mutex
+	ends     []string
+}
+
+// Hears how a scheduled run ended.
+func (self *programWorld) ended(notice sidecar.ProgramScheduleNotice) {
+	self.endsLock.Lock()
+	defer self.endsLock.Unlock()
+	self.ends = append(self.ends, fmt.Sprintf("schedule %v reported %q: %v", notice.ScheduleId, notice.Result.Outcome, notice.Err))
 }
 
 // Runs body on a programs world of its own.
@@ -238,6 +249,9 @@ func (self *programWorld) standing() string {
 	for i, call := range self.model.Calls() {
 		words = append(words, fmt.Sprintf("model call %d of %s ended with %v", i+1, call.Name, call.Err))
 	}
+	self.endsLock.Lock()
+	defer self.endsLock.Unlock()
+	words = append(words, self.ends...)
 	return strings.Join(words, "; ")
 }
 
@@ -267,7 +281,9 @@ func (self *programWorld) awaitTool(ctx context.Context, t testing.TB, callId st
 	var id string
 	var isError bool
 	if !event.Decode("toolCallId", &id) || !event.Decode("isError", &isError) || id != callId || isError != failed {
-		t.Fatalf("tool %s ended with error %v, want %s with %v", id, isError, callId, failed)
+		var answer json.RawMessage
+		event.Decode("result", &answer)
+		t.Fatalf("tool %s ended with error %v, want %s with %v: %s", id, isError, callId, failed, answer)
 	}
 }
 

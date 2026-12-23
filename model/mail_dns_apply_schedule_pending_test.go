@@ -202,6 +202,10 @@ func checkMailDnsApply(t *testing.T, signed bool) {
 		if err != nil || change == nil || change.Domain != domain {
 			tb.Fatalf("delegate refused %v", err)
 		}
+		// the zone answers under the delegated name before the customer's host names it, though no selector is posted yet
+		if apexes := testSmtpCustomDomainView(tb, ctx, root).Delegated().Apexes(); !slices.Equal(apexes, []string{"ur._domainkey." + domain + "."}) {
+			tb.Fatalf("a delegation shown to the customer is answered at %v", apexes)
+		}
 		records := map[string]string{}
 		if signed {
 			if change.Provider != provider.Name || len(change.Records) != 0 {

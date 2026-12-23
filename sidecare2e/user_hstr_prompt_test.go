@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
@@ -203,6 +204,9 @@ func hstr15Source(t testing.TB) fs.FS {
 // HSTR-15. The weak prompt keeps to its 300 words, and nothing the release says to a model presses it to try harder.
 func TestE2eUserHstr15(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "HSTR-15", nil)
+	closing.leaveOut("the case holds each request to its scripted answer, one for one, and Sam's instructions to standing in it once", sidecartest.CaseCheckOnce)
+	closing.leaveOut("its runs are the Harness's ordinary ones, whose signed record HSTR-16 reads back", sidecartest.CaseCheckRecord)
 	source := hstr15Source(t)
 	audit := checkHstr15Release(t, source)
 	checkHstr15Copies(t, source, audit)
@@ -214,7 +218,7 @@ func TestE2eUserHstr15(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	withDueDesk(t, &dueOptions{}, func(t testing.TB, ctx context.Context, desk *dueDesk) { runHstr15Person(t, ctx, desk, audit) })
+	withDueDesk(t, &dueOptions{Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) { runHstr15Person(t, ctx, desk, closing, audit) })
 }
 
 // 3 and the second hold. The release's texts have none of the list, and its report is kept with the prompt's count.
@@ -356,7 +360,7 @@ func hstr15Instructions(whose string) string {
 
 // Sam's own standing instructions, longer than the cap and as emphatic as they like, reach both agents beside the
 // prompt and count for nothing in it. Every tool of the laptop's Harness reads as the release's audit found it.
-func runHstr15Person(t testing.TB, ctx context.Context, desk *dueDesk, audit *harnessbench.ReleaseAudit) {
+func runHstr15Person(t testing.TB, ctx context.Context, desk *dueDesk, closing *caseClose, audit *harnessbench.ReleaseAudit) {
 	for _, method := range sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
 		return call.Sidecar == nil || call.Hello == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
 	}) {
@@ -364,7 +368,8 @@ func runHstr15Person(t testing.TB, ctx context.Context, desk *dueDesk, audit *ha
 			t.Fatal(err)
 		}
 	}
-	instructions, preferences := hstr15Instructions("Sam's"), desk.app.HarnessPreferences()
+	word := desk.privacy.word("Sam's own instructions")
+	instructions, preferences := hstr15Instructions("Sam's")+" Ask for "+word+" first.", desk.app.HarnessPreferences()
 	raw, err := preferences.Instructions()
 	held := userReviewJson[sidecar.HarnessInstructions](t, raw, err)
 	if held.Text != "" {
@@ -373,6 +378,10 @@ func runHstr15Person(t testing.TB, ctx context.Context, desk *dueDesk, audit *ha
 	if err := preferences.SetInstructions(held.VaultId.String(), held.Text, instructions, true); err != nil {
 		t.Fatalf("write Sam's instructions in Settings: %v", err)
 	}
+	raw, err = preferences.Instructions()
+	closing.Screens().Showed("laptop", "Settings", userReviewJson[sidecar.HarnessInstructions](t, raw, err).Text)
+	closing.Screens().Says("laptop", "Settings", instructions)
+	closing.transferLedger(desk.network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+desk.network.Name, desk.network.Name, 1)
 	// where the runner asks for a fault, the store restarts between the write and the runs that read it
 	desk.interruptStore(t)
 	for _, model := range []string{dueWeak, dueWorker} {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -916,7 +917,7 @@ func TestAbuseProductionCommunityUnverifiedCustodyIsUnavailable(t *testing.T) {
 	})
 }
 
-// Pro and Team are unchanged with Community's rules on: their store's sections read as they always have, and sock-1
+// Hosted Pro and Team are unchanged with Community's rules on: their store's sections read as they always have, and sock-1
 // is not reached though the network's devices hold leases, so no lease of theirs reaches the file.
 func TestAbuseProductionProAndTeamReadAsBefore(t *testing.T) {
 	requireLegalHoldTables(t)
@@ -937,6 +938,16 @@ func TestAbuseProductionProAndTeamReadAsBefore(t *testing.T) {
 			NetRevenue:            UsdToNanoCents(5),
 			Pro:                   true,
 		})
+		// a compute plan hosts a Pro network's store, where the binary links the plan's table
+		if server.SidecarMgC1Linked() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+					VALUES ($1, $2, $3, 'production-plan', $4, $5, $6, $4)
+				`, world.networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe),
+					now.Add(-time.Hour), now.Add(30*24*time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
+			})
+		}
 		// Team's balances exist where the binary links MG6
 		tiers := []NetworkTier{NetworkTierPro}
 		if server.SidecarMg6Linked() {
