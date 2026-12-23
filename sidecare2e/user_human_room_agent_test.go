@@ -554,7 +554,7 @@ func TestE2eUserHuman10Enclave(t *testing.T) {
 			if len(entry.Body) != 0 {
 				opened += 1
 			}
-			privacy.Add(sidecartest.PrivacyClassStore, "record "+string(entry.Kind()), slices.Concat(entry.Body, entry.Sealed, entry.SignedBytes))
+			privacy.Add(sidecartest.PrivacyClassStore, fmt.Sprintf("record %s", entry.Kind()), slices.Concat(entry.Body, entry.Sealed, entry.SignedBytes))
 		}
 		if opened == 0 {
 			t.Fatal("the phone's record opened none of its entries")
