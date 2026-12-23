@@ -569,7 +569,7 @@ func runUserTeep6(t *testing.T) {
 		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
 		dana := world.addPerson(ctx, "user-teep-6-dana")
-		// her call to the other seller leaves by an exit of her network, which it opens before it asks the broker
+		// her call to the other seller leaves by an exit of her network and reaches its host before it asks the broker
 		exit := &directFixtureEgress{provider: world.provider, exitId: sidecar.NewId()}
 		if err := dana.running.InstallServiceEgressForTest(exit, world.provider.RootCAs()); err != nil {
 			t.Fatal(err)

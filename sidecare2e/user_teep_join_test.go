@@ -854,7 +854,9 @@ func TestE2eUserTeep11Beacon(t *testing.T) {
 func TestE2eUserTeep11Unpaid(t *testing.T) {
 	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
 	const unresolved = 48 * time.Hour
-	treasury := &userTeepTreasury{behind: unresolved - time.Hour}
+	// what is left passes in one step, within her laptop's claim on its run
+	const left = 30 * time.Minute
+	treasury := &userTeepTreasury{behind: unresolved - left}
 	runUserTeeCaseOf(t, "TEEP-11", treasury.args(t, answer, "Credited at last."), func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
@@ -904,7 +906,7 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 		world.cutAt(ctx, 0, 1, dana)
 
 		// The spend has stood uncredited for 48 hours: the broker's next check takes Chutes out, and names it.
-		treasury.pass(time.Hour)
+		treasury.pass(left)
 		payments, err := computemodel.ComputePaymentsSince(world.env, ctx, time.Unix(0, 0), 100)
 		if err != nil || len(payments) != 2 || payments[0].PaymentId != lost.PaymentId || payments[0].Credited() || !payments[1].Credited() ||
 			world.clock.Now().Sub(payments[0].PaidTime) < unresolved {
