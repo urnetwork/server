@@ -238,7 +238,8 @@ func (self *userEncWorld) tellLogs(t testing.TB) {
 		lines := []string{}
 		for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+device) {
 			line := strings.TrimSpace(string(body))
-			if strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") || strings.Contains(line, "[enclave") {
+			if strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") || strings.Contains(line, "[enclave") ||
+				strings.Contains(line, "[search]") {
 				lines = append(lines, line)
 			}
 		}

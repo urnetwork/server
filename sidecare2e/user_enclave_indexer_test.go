@@ -460,7 +460,20 @@ func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sideca
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
 	rounds, last := 0, ""
-	defer func() { t.Logf("the indexer's index: %s", last) }()
+	defer func() {
+		t.Logf("the indexer's index: %s", last)
+		if !t.Failed() {
+			return
+		}
+		status, statusErr := guest.GetSearchStatus(&mailbox)
+		t.Logf("the indexer says of the mailbox %+v, %v, and holds its first key: %t", status, statusErr, guest.GkmHeldKey(mailbox, 1) != nil)
+		if acl, err := guest.ConfigFollower().Client().State().Acl(); err != nil {
+			t.Logf("the indexer's rules: %v", err)
+		} else {
+			access := acl.EvsAccess(sidecar.AclSidecarSubject(guest.Identity().SidecarId), mailbox, sidecar.AclTokenAudienceEvs, time.Now())
+			t.Logf("the indexer's rules let it at the mailbox as %+v; its row is %+v", access, acl.Repo(mailbox))
+		}
+	}()
 	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the indexer to hold the index of the mailbox", func(step context.Context) (bool, error) {
 		window, cancel := context.WithTimeout(step, 20*time.Second)
 		defer cancel()
