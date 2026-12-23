@@ -431,6 +431,15 @@ func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 		}
 		return nil
 	})
+	if self.home.settings.Variant == userVariantStore {
+		// the device knows the network's store again once it has read its log up to the entry that names the holder
+		self.home.await(ctx, t, "the network's store on the "+self.Name+" that started again", func() error {
+			if mode := self.app.Core().StorageMode(); mode != sidecar.StorageModeNetwork {
+				return fmt.Errorf("its storage is %s", mode)
+			}
+			return nil
+		})
+	}
 	self.home.standApp(ctx, t, self.userSdkPhone)
 	self.takeActs(ctx, t)
 	self.Mail(ctx, t)
