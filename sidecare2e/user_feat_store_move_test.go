@@ -303,10 +303,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		}
 
 		// she moves it
-		awaitPassiveVaultT3(t, ctx, "the NAS to offer its store's move", func(ctx context.Context) (bool, error) {
-			words, err := nas.run(ctx, "storage", "status")
-			return strings.Contains(words, "migrations: 1, the newest pending"), err
-		})
+		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
 		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
 			t.Fatalf("ur storage migrate ended with %q\n%s", words, nas.recentLog())
 		}
@@ -387,6 +384,30 @@ func forgetFeatLog(t testing.TB, native *userVariantNative) {
 		if err := os.RemoveAll(path); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Waits until the device's storage status reads offer, the move it proposes by itself. A failure tells the status it last
+// printed and its daemon's own lines, which say what the proposal waits for.
+func awaitFeatOffer(ctx context.Context, t testing.TB, native *userVariantNative, what string, offer string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, home3Redial)
+	defer cancel()
+	said := ""
+	if err := s5Wait(ctx, func() error {
+		words, err := native.run(ctx, "storage", "status")
+		if words != "" {
+			said = words
+		}
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(words, offer) {
+			return errors.New("no move is offered")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s does not offer %s: %v; its status last read %q\n%s", native.Name, what, err, said, native.recentLogs())
 	}
 }
 
@@ -525,10 +546,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		}
 		move := func(what string, to sidecar.StorageMode) {
 			t.Helper()
-			awaitPassiveVaultT3(t, ctx, "the NAS to offer "+what, func(ctx context.Context) (bool, error) {
-				words, err := nas.run(ctx, "storage", "status")
-				return strings.Contains(words, "the newest pending"), err
-			})
+			awaitFeatOffer(ctx, t, nas, what, "the newest pending")
 			if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
 				t.Fatalf("%s ended with %q\n%s", what, words, nas.recentLog())
 			}
