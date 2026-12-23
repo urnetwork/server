@@ -9,6 +9,22 @@ mkdir -p /receipts/stores
 chown worker:worker /receipts
 chown -R worker:worker /work
 
+# A case that bounds a program by a cgroup has the worker run in a unit's, delegated as systemd delegates a daemon's
+# (needs.tsv). A group whose children have controllers holds no process of its own, so all of them move into the unit, and
+# this comes first, while nothing here starts another.
+if [[ -f /binaries/cgroup/unit ]]; then
+    unit=/sys/fs/cgroup/$(< /binaries/cgroup/unit)
+    mkdir -p "$unit/daemon" || exit 68
+    # read whole before the first moves: the list shifts under a reader as its entries leave
+    mapfile -t pids < /sys/fs/cgroup/cgroup.procs
+    for pid in "${pids[@]}"; do
+        echo "$pid" > "$unit/daemon/cgroup.procs" || exit 68
+    done
+    echo '+cpu +memory' > /sys/fs/cgroup/cgroup.subtree_control || exit 68
+    chown worker:worker "$unit" "$unit"/cgroup.{procs,subtree_control,threads} "$unit/daemon/cgroup.procs" &&
+        python3 -c 'import os, sys; os.setxattr(sys.argv[1], "user.delegate", b"1")' "$unit" || exit 68
+fi
+
 # The kernel lists its tunnel devices in every namespace. They are down, and only loopback may be up.
 if [[ "$(ip -o link show up | awk -F': ' '{print $2}')" != lo || -n "$(ip route show; ip -6 route show)" ]]; then
     printf 'worker: expected a network namespace with loopback alone and no routes\n'
