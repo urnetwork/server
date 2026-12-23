@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -44,6 +45,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 	if olderDigest == newerDigest {
 		t.Fatal("the EVS process fixture needs two different binaries")
 	}
+	closing := newLife6EvsClose(t)
 	older := copyLife6EvsArtifact(t, olderPath, olderDigest, life6EvsOlderServer)
 	newer := copyLife6EvsArtifact(t, newerPath, newerDigest, life6EvsNewerServer)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -54,6 +56,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -66,6 +69,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 		}
 		world.blocks = append(world.blocks, block)
 
+		var network *WorldNetwork
 		var writerRepo, readerRepo *sidecar.EvsRepo
 		var writer *sidecar.SidecarIdentity
 		var acks []life6EvsAck
@@ -89,7 +93,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 				t.Fatalf("phase %d did not replace exactly one EVS process", index+1)
 			}
 			if index == 0 {
-				writerRepo, readerRepo, writer = openLife6EvsRepos(ctx, t, world)
+				network, writerRepo, readerRepo, writer = openLife6EvsRepos(ctx, t, world)
 			} else {
 				readLife6EvsAcks(ctx, t, readerRepo, writer, acks)
 			}
@@ -110,6 +114,18 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 			t.Logf("Stock EVS revision %.12s, phase %d, acknowledged ref version %d; an independent reader verified all %d writes.",
 				artifact.revision, index+1, got.Version, len(acks))
 		}
+		versions := []*caseFileWrite{}
+		for index, body := range bodies {
+			versions = append(versions, &caseFileWrite{deviceName: "writer", byteCount: len(body)})
+			lifePlant(world, "reader", fmt.Sprintf("the file of phase %d", index+1), body)
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: network.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{writer.SidecarId: "writer", network.Clients[1].Sidecar().Identity().SidecarId: "reader"},
+			files:       []*caseRepoFile{{repo: writerRepo, path: acks[0].path, versions: versions}},
+			statements:  []string{"sidecar_admit by writer", "repo_create by writer", "repo_grant by writer"},
+		})
+		closing.finish(ctx, t)
 		// The last successful child must drain cleanly too.
 		if err := world.Stop(WorldBlockEvs); err != nil {
 			t.Fatalf("drain and reap rolled-back EVS: %v", err)
@@ -124,7 +140,7 @@ type life6EvsAck struct {
 }
 
 // Opens the same repo from two distinct enrolled devices with their own verified keys.
-func openLife6EvsRepos(ctx context.Context, t testing.TB, world *World) (writerRepo, readerRepo *sidecar.EvsRepo, writer *sidecar.SidecarIdentity) {
+func openLife6EvsRepos(ctx context.Context, t testing.TB, world *World) (network *WorldNetwork, writerRepo, readerRepo *sidecar.EvsRepo, writer *sidecar.SidecarIdentity) {
 	t.Helper()
 	network, err := world.AddNetwork(ctx, "life6-evs-rollout", 2, nil)
 	if err != nil {
@@ -152,7 +168,15 @@ func openLife6EvsRepos(ctx context.Context, t testing.TB, world *World) (writerR
 	if err != nil {
 		t.Fatal(err)
 	}
-	return writerEvs.Repo(repoId), readerEvs.Repo(repoId), writer
+	return network, writerEvs.Repo(repoId), readerEvs.Repo(repoId), writer
+}
+
+// The close of a case whose evs is a separate process, stopped and started under the world's devices.
+func newLife6EvsClose(t *testing.T) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, "LIFE-6", nil)
+	closing.leaveOut("the case stops evs under its devices, and both sides say so in their logs", sidecartest.CaseCheckSurprises)
+	return closing
 }
 
 // Reopens every acknowledged version after a process change and verifies the current signed ref and entire history.
@@ -290,6 +314,8 @@ func (self *life6EvsProcessFixture) run(ctx context.Context, artifact life6EvsAr
 	case err := <-proxyDone:
 		return errors.Join(err, stopLife6EvsProcess(command.Process, childDone))
 	case <-ctx.Done():
+		// a push stream stays open until EVS ends it, so EVS drains first, behind the proxy as behind production's lb
+		stopErr := stopLife6EvsProcess(command.Process, childDone)
 		drain, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		drainErr := proxy.Shutdown(drain)
 		cancel()
@@ -297,7 +323,7 @@ func (self *life6EvsProcessFixture) run(ctx context.Context, artifact life6EvsAr
 			proxy.Close()
 		}
 		<-proxyDone
-		return errors.Join(drainErr, stopLife6EvsProcess(command.Process, childDone))
+		return errors.Join(stopErr, drainErr)
 	}
 }
 

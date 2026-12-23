@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -46,6 +47,7 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 	if olderDigest == newerDigest {
 		t.Fatal("the EVS format fixture needs two different binaries")
 	}
+	closing := newLife6EvsClose(t)
 	older := copyLife6EvsArtifact(t, olderPath, olderDigest, life6EvsOlderServer)
 	newer := copyLife6EvsArtifact(t, newerPath, newerDigest, life6EvsNewerServer)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -56,6 +58,7 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -238,6 +241,26 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 		verifyLife6FormatFile(ctx, t, targetReader, writer, activated, next.ack.result.Version)
 		verifyLife6FormatFile(ctx, t, targetReader, writer, next, next.ack.result.Version)
 		readLife6EvsAcks(ctx, t, controlReader, writer, []life6EvsAck{control.ack, controlNext.ack})
+		// The files of the target's named format-2 ref are verified above; the close reads the default refs.
+		once := func(repo *sidecar.EvsRepo, path string, bodies ...string) *caseRepoFile {
+			file := &caseRepoFile{repo: repo, path: path}
+			for index, body := range bodies {
+				file.versions = append(file.versions, &caseFileWrite{deviceName: "writer", byteCount: len(body)})
+				lifePlant(world, "reader", fmt.Sprintf("%s v%d", path, index+1), body)
+			}
+			return file
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: writerDevice.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{writer.SidecarId: "writer", reader.SidecarId: "reader"},
+			files: []*caseRepoFile{
+				once(targetWriter, legacy.ack.path, legacy.ack.content), once(controlWriter, control.ack.path, control.ack.content, controlNext.ack.content),
+			},
+			statements: []string{
+				"sidecar_admit by writer", "repo_create by writer", "repo_grant by writer", "repo_create by writer", "repo_grant by writer",
+			},
+		})
+		closing.finish(ctx, t)
 		if err := world.Stop(WorldBlockEvs); err != nil {
 			t.Fatalf("drain and reap the restored EVS: %v", err)
 		}
