@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
