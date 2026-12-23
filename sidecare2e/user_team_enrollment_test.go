@@ -311,9 +311,9 @@ func TestE2eUserTeam3(t *testing.T) {
 		if err := observer.CatchUp(ctx); err != nil {
 			t.Fatalf("verify the signed role after the refused enrollment: %v", err)
 		}
-		for _, server := range []*sidecart3.T3Sidecar{serverDevice, selfAdmitted} {
-			if row := observer.State().SidecarRow(server.Sidecar().Identity().SidecarId); row == nil || row.GetRevokedAt() != 0 {
-				t.Fatalf("Ben's demotion removed the admitted %s", server.Name)
+		for _, device := range []*sidecart3.T3Sidecar{serverDevice, selfAdmitted} {
+			if row := observer.State().SidecarRow(device.Sidecar().Identity().SidecarId); row == nil || row.GetRevokedAt() != 0 {
+				t.Fatalf("Ben's demotion removed the admitted %s", device.Name)
 			}
 		}
 		userTeam3Addresses(ctx, t, ana, phone, serverDevice, laptops[0], laptops[1], guest, selfAdmitted)

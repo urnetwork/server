@@ -386,10 +386,13 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 		allowed = "local-gemma-4-26b-*"
 	)
 	qualification := readUserToolQualification(t, "PICK-17", "hosted")
+	// before the enclaves' provider, whose connections are the case's to end
+	closing := newCaseClose(t, "PICK-17", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Measured = "dana-pick17", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
-	closing := newCaseClose(t, "PICK-17", nil)
+	// build1 holds the signed policy, so it lists the policy's own models beside its local ones, each with its tag
+	settings.RemoteModel = true
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		// the enclave's build ships the PICK world's models and projections, beside the one local model of Dana's desk
@@ -426,15 +429,16 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 			return readUserBotAgentsJson[sidecar.InferPicker](t, func() (string, error) { return ask(task, all) })
 		}
 
-		// each type opens with build1's own model, which runs there and costs nothing, and each row has its tag
-		locals := []string{userPickGemma26b, userPickGemmaE4b, userPickGemmaE2b, computetest.ScriptedModelDefaultName}
+		// each type opens with build1's own model, which runs there and costs nothing, and each row has its tag, a remote
+		// one's too
+		listed := []string{userPickGemma26b, userPickGemmaE4b, userPickGemmaE2b, computetest.ScriptedModelDefaultName, userPickEngy}
 		for _, task := range sidecar.PickerTasks() {
 			view, where := picker(task, true), name+"'s "+task.Label()
 			checkUserPickRows(t, where, view)
 			if row := view.Rows[0]; row.Id != userPickGemma26b || !row.Own || !row.Free || row.Group != userPickOnDevice || row.Price != userPickLocalPrice || row.Disabled != "" {
 				t.Errorf("%s opens with %+v", where, row)
 			}
-			for _, id := range locals {
+			for _, id := range listed {
 				if view.Entry(id) == nil {
 					t.Errorf("%s lacks %s and lists %v", where, id, userPickIds(view.Rows))
 				}
@@ -501,11 +505,11 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 		capture := closing.currentCapture()
 		closing.Plant(capture, "a prompt", prompt)
 		closing.Plant(capture, "an answer", answer)
-		listed, err := json.Marshal(files)
+		shown, err := json.Marshal(files)
 		if err != nil {
 			t.Fatal(err)
 		}
-		closing.Screens().Showed("phone", name+"'s Files and data", string(listed))
+		closing.Screens().Showed("phone", name+"'s Files and data", string(shown))
 		closing.Screens().Says("phone", name+"'s Files and data", userPickGemma26b, "35×"+userPickProjected)
 		closing.Screens().Showed("phone", "the agent's run", phone.messagesText(t))
 		closing.Screens().Says("phone", "the agent's run", prompt, answer)
