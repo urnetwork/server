@@ -368,7 +368,8 @@ func (self *userStart3World) refuseOauthClient(t testing.TB) {
 	}
 }
 
-// Puts Ana's network on the Team plan, which an OAuth client takes (§7.5), as its first paid month does.
+// Ana makes her network the team acme, whose first Owner she is, and its first paid month starts, which an OAuth client
+// takes (§7.5). She goes on with the sign-in the conversion answers.
 func (self *userStart3World) buyTeam(ctx context.Context, t testing.TB) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -376,9 +377,14 @@ func (self *userStart3World) buyTeam(ctx context.Context, t testing.TB) {
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	userVariantCleanup(t, worldInstallTeamData(settings.GrantDataByteCount))
 	userVariantCleanup(t, worldInstallTeamLimits(settings.SidecarLimits))
-	if err := worldGrantTeamTier(ctx, self.Network.NetworkId, settings.GrantPeriod); err != nil {
-		t.Fatalf("put Ana's network on the Team plan: %v", err)
+	team, err := self.World.createTeam(ctx, &WorldPerson{PersonalRoot: "Bearer " + self.Credential}, self.Network.Name, settings.GrantPeriod)
+	if err != nil {
+		t.Fatalf("make Ana's network a team on the Team plan: %v", err)
 	}
+	if *team.NetworkId != self.Network.NetworkId || sidecar.Id(*team.MemberId) != self.Network.MemberId() || team.ByJwt == "" {
+		t.Fatalf("the team is another network or owner than Ana's, or she is signed out of it: %s", team)
+	}
+	self.Credential = team.ByJwt
 }
 
 // The OAuth client Ana makes in the app, which may only make auth keys.
