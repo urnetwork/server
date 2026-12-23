@@ -737,7 +737,7 @@ func assertUserBot5Replay(t testing.TB, native []json.RawMessage, views ...[]*si
 			}
 			canonical, err := events[n].Json()
 			if err != nil || !bytes.Equal(canonical, one.canonical) {
-				t.Fatalf("view %d differed at native sequence %d: %v", index, events[n].Seq, err)
+				t.Fatalf("view %d differed at native sequence %d: %v\nthe view: %.1500s\nthe desktop: %.1500s", index, events[n].Seq, err, canonical, one.canonical)
 			}
 			n += 1
 		}
