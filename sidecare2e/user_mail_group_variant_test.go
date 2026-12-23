@@ -200,11 +200,13 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverC
 	self.Ana = &userMail5Person{Name: "Ana", Member: team.Owner, Computer: computer}
 	self.named(computer.Sidecar().Identity().SidecarId, "Ana's computer")
 	self.signed("Ana's computer", "repo_create(directory)")
+	self.hear(ctx, t, self.Ana)
 	if err := worldAgeNetwork(ctx, team.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
 
 	self.admitReceivers(ctx, t, receiverCount)
+	self.hear(ctx, t, self.Ana)
 	if _, err := userDecSaveHead(ctx, computer, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
 		return userDecSettingsHead(computer, head, func(settings *protocol.ServiceSettings) {
 			settings.TeamMail = protocol.TeamMailMode_TEAM_MAIL_MODE_INDEXERS
@@ -212,16 +214,20 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverC
 	}); err != nil {
 		t.Fatalf("have the studio's mail taken by its indexers alone: %v", err)
 	}
+	self.hear(ctx, t, self.Ana)
 	for _, receiver := range self.Receivers {
 		designateUserMailIndexer(ctx, t, self.World, team, computer, receiver.Device.Sidecar().Identity().SidecarId)
 		self.signed("Ana's computer", "indexer_set")
+		self.hear(ctx, t, self.Ana)
 	}
 
 	side := self.sideOf(self.Ana)
 	self.Laptop = side.AddNative(ctx, t, "laptop")
 	self.named(self.Laptop.Binding.SidecarId, "Ana's laptop")
 	self.signed("Ana's computer", "sidecar_admit")
+	self.hear(ctx, t, self.Ana)
 	enableUserMailOnLaptop(ctx, t, self.Laptop)
+	self.hear(ctx, t, self.Ana)
 	// the shared close knows the vault a member's app makes by itself, wherever it lands
 	self.signed("Ana's laptop", "repo_create(mailcfg)", "repo_create(mailbox)")
 
@@ -412,6 +418,7 @@ func (self *userMail5Team) askLaptop(ctx context.Context, t testing.TB, card *ca
 	}
 	self.closing.Screens().Showed("Ana's laptop", command, words)
 	self.closing.Screens().Says("Ana's laptop", command, strings.TrimSpace(waits))
+	self.hear(ctx, t, self.Ana)
 	self.Hand.approve(ctx, t, "Ana's phone", self.Ana.Phone.app, card)
 	userRecoveryWait(ctx, t, command+" after Ana's yes", func() (bool, error) {
 		if words, err = run(); err != nil && !strings.Contains(words, waits) {

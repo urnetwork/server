@@ -39,6 +39,10 @@ const (
 	userSite3Unended  = "Write Rosa a long letter about the trip."
 	userSite3Untaken  = "Look at my week again."
 	userSite3Approved = "approve"
+
+	// Sam's account at Microsoft, whose calendar the apps and ur.io read through a connection
+	userSite3Account = "sam"
+	userSite3Outlook = "outlook"
 )
 
 // A waiting request as the page shows it (sidecar's PageApprovalItem).
@@ -252,6 +256,8 @@ type userSite3 struct {
 	phone    *userBot4VariantApp
 	vaultId  sidecar.Id
 	keep     func(page *sitePage)
+	// the connection that carries Sam's calendar at Microsoft
+	connectionId sidecar.Id
 }
 
 // The authorities of the public net, which the page's test build trusts as the devices do by SSL_CERT_FILE.
@@ -308,12 +314,13 @@ func TestE2eUserSite3(t *testing.T) {
 }
 
 func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
-	self, ctx, pageSettings := openUserSite3(t, run, closing)
-	pageSettings.Release = &sitePageRelease{Manifest: newSitePageWideManifest(self.browser)}
-	// Sam's calendar, whose link the phone saves.
+	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
+	// Sam's calendars, whose links the phone saves
 	self.calendar = self.openCalendar(ctx, t, self.public)
+	services := self.calendar.services
+	pageSettings.Release = newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	self.openPage(ctx, t, pageSettings)
-	self.sealCalendarToPage(ctx, t)
+	self.sealToPage(ctx, t, self.connectionId)
 	undisturb := disturbSite(t, run, self.userVariantWorld, pageSettings.Name, "evs")
 	met := self.meet(ctx, t)
 	undisturb()
@@ -325,7 +332,8 @@ func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	closing.Plant(capture, "what Sam asked", userSite3Ask)
 	closing.Plant(capture, "a meeting", userSite3Meeting)
 	capture.Forbid("the calendar's password", []byte(userCalendarPassword))
-	self.finish(ctx, t, "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "repo_create(agents) by browser", "repo_create(agent) by browser",
+	services.requireNoSecret(self.page.Shown()...)
+	self.finish(ctx, t, "repo_create(secret) by phone", "repo_create(secret) by phone", "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "repo_create(agents) by browser", "repo_create(agent) by browser",
 		"repo_create(agent) by phone", "sidecar_revoke by laptop")
 }
 
@@ -381,19 +389,24 @@ func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose, config
 // How many windows the devices of a journey may open to the exits.
 const siteWindowCount = 60
 
-// A calendar at its provider with one appointment of Sam's in the week, and its link saved on the phone.
+// Sam's two calendars at their providers, both linked on the phone: the one at Microsoft, their default, with one
+// appointment in the week, through a connection, and one that an app password opens.
 func (self *userSite3) openCalendar(ctx context.Context, t testing.TB, public *userPublicNet) *userTool3 {
 	t.Helper()
-	public.awaitPolicy(ctx, self.Phone.app.Core())
+	app, core := self.Phone.app, self.Phone.app.Core()
+	public.awaitPolicy(ctx, core)
 	services := startUserToolServices(t, public)
+	services.install(ctx, core)
 	calendar := &userTool3{t: t, services: services, days: newUserTool3Days(t), world: &userToolWorld{phone: self.Phone, public: public},
 		kept: map[string]string{"the app password": userCalendarPassword, "the calendar's address": userTool3Path}}
 	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) {
-		return self.Phone.app.Core().EvsClient().Format2Admitted(), nil
+		return core.EvsClient().Format2Admitted(), nil
 	})
-	if err := services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{
-		Protocol: computetest.FakeCalendarCaldav, Name: userTool3Account, Password: userCalendarPassword,
-	}); err != nil {
+	if err := errors.Join(
+		services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarCaldav, Name: userTool3Account, Password: userCalendarPassword}),
+		services.microsoft.AddUser(&computetest.FakeOauthUserArgs{Name: userSite3Account}),
+		services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarMicrosoft, Name: userSite3Account}),
+	); err != nil {
 		t.Fatal(err)
 	}
 	for _, kept := range []*computetest.FakeCalendarArgs{
@@ -404,12 +417,61 @@ func (self *userSite3) openCalendar(ctx context.Context, t testing.TB, public *u
 			t.Fatal(err)
 		}
 	}
-	days := calendar.days
-	if err := calendar.writeInApp(userTool3Label, "", &userTool3Event{Uid: "dentist@calendar.example", Title: userSite3Busy, Start: days.at(1, 14, 0), End: days.at(1, 15, 0)}); err != nil {
+	calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
+
+	calendarId, err := services.calendar.AddCalendar(userSite3Account, &computetest.FakeCalendarArgs{Name: "Calendar", TimeZone: userCalendarZone, Default: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
+	at := func(hour int) map[string]any {
+		return map[string]any{"dateTime": calendar.days.at(1, hour, 0).Format("2006-01-02T15:04:05"), "timeZone": userCalendarZone}
+	}
+	appointment := userBot4Json(t, map[string]any{"subject": userSite3Busy, "start": at(14), "end": at(15)})
+	if _, _, err := services.calendar.PutGraphEvent(userSite3Account, calendarId, []byte(appointment)); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := services.connectInApp(ctx, app, services.browser(&computetest.FakeOauthConsent{User: userSite3Account}),
+		`{"service":"microsoft","label":"`+userSite3Outlook+`","features":["calendar"]}`, siteDialogDisclosure)
+	if signedIn.Refusal != nil || signedIn.Connection == nil || len(signedIn.FeaturesOff) != 0 {
+		t.Fatalf("Sam's calendar at Microsoft ended as %+v in the app", signedIn)
+	}
+	self.connectionId = signedIn.Connection.RepoId
+	request := map[string]any{"label": userSite3Outlook, "form": sidecar.CalendarLinkFormMicrosoft, "connection": userSite3Outlook, "default": true}
+	shown, err := app.Calendar().CheckLink(userBot4Json(t, request))
+	check := &sidecar.CalendarLinkCheck{}
+	if err != nil || json.Unmarshal([]byte(shown), check) != nil || len(check.Calendars) != 1 || !check.Calendars[0].Writable {
+		t.Fatalf("the phone's calendar settings showed %s: %v", shown, err)
+	}
+	request["calendar"] = check.Calendars[0].Id
+	if err := app.Calendar().SetLink(userBot4Json(t, request)); err != nil {
+		t.Fatalf("link the calendar at Microsoft on the phone: %v", err)
+	}
 	return calendar
+}
+
+// What Sam's calendar at Microsoft was asked to write, as the provider applied it.
+type userSite3Written struct {
+	Subject string `json:"subject"`
+	Start   struct {
+		DateTime string `json:"dateTime"`
+		TimeZone string `json:"timeZone"`
+	} `json:"start"`
+}
+
+func (self *userSite3) written(t testing.TB) []*userSite3Written {
+	t.Helper()
+	applied := []*userSite3Written{}
+	for _, write := range self.calendar.services.calendar.Writes() {
+		if !write.Applied {
+			continue
+		}
+		event := &userSite3Written{}
+		if write.Protocol != computetest.FakeCalendarMicrosoft || write.Account != userSite3Account || json.Unmarshal(write.Body, event) != nil {
+			t.Fatalf("a write reached another calendar: %+v", write)
+		}
+		applied = append(applied, event)
+	}
+	return applied
 }
 
 // Sam signs in at ur.io, admits the browser on the laptop and makes its passkey.
@@ -435,26 +497,6 @@ func (self *userSite3) openPage(ctx context.Context, t testing.TB, settings *sit
 	self.page.EnrollPresence(ctx, t, "chat")
 }
 
-// Waits until the phone has sealed the password of Sam's calendar to the page. Until then the page's bot is told that
-// the calendar is linked and cannot be read there yet.
-func (self *userSite3) sealCalendarToPage(ctx context.Context, t testing.TB) {
-	t.Helper()
-	links, err := self.Phone.app.Core().CalendarLinkStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, err := links.List(ctx)
-	saved := sidecar.CalendarLinkByLabel(entries, userTool3Label)
-	if err != nil || saved == nil {
-		t.Fatalf("the phone lists %d calendars without the one it saved: %v", len(entries), err)
-	}
-	self.awaitSealedToPage(ctx, t, "the password of Sam's calendar", saved.RepoId, func(step context.Context) (bool, error) {
-		entries, err := links.List(step)
-		entry := sidecar.CalendarLinkByLabel(entries, userTool3Label)
-		return entry != nil && slices.Contains(entry.Link.Secret.Holders(), self.pageId), err
-	})
-}
-
 // Sam's chat on the page up to the meeting on the calendar, written once.
 func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 	t.Helper()
@@ -473,7 +515,7 @@ func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 		t.Fatal("the page read the calendar by another way than the network's exits")
 	}
 	card := page.AwaitApproval(ctx, t, "chat", "calendar_write")
-	if card.Presence != sidecar.PagePresenceReady || card.Calendar == nil || card.Calendar.Changed != "" || card.Calendar.Label != userTool3Label ||
+	if card.Presence != sidecar.PagePresenceReady || card.Calendar == nil || card.Calendar.Changed != "" || card.Calendar.Label != userSite3Outlook ||
 		len(card.Calendar.Events) != 1 || card.Calendar.Events[0].Title != userSite3Meeting {
 		t.Fatalf("the page shows Sam %+v, its calendar %+v", card, card.Calendar)
 	}
@@ -487,27 +529,30 @@ func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 	events.Did(added, userSite3Meeting)
 	events.Read(added, func(context.Context) ([]string, error) {
 		titles := []string{}
-		for _, write := range provider.Writes() {
-			if !write.Applied {
-				continue
-			}
-			title := write.Uid
-			for _, event := range self.calendar.events() {
-				if event.Uid == write.Uid {
-					title = event.Title
-				}
-			}
-			titles = append(titles, title)
+		for _, event := range self.written(t) {
+			titles = append(titles, event.Subject)
 		}
 		return titles, nil
 	})
 	page.Decide(ctx, t, "chat", card, userSite3Approved, card.Calendar.Selected())
 	page.AwaitSaid(ctx, t, "chat", bot, userSite3Added)
 	page.AwaitRest(ctx, t, "chat", bot)
-	writes, held := provider.Writes(), self.calendar.events()
-	if len(writes) != 1 || !writes[0].Applied || len(held) != 2 || held[userSite3Meeting] == nil ||
-		!held[userSite3Meeting].Start.Equal(self.calendar.days.at(1, 10, 0)) {
-		t.Fatalf("the calendar took %s and holds %d events", userTool3WritesNamed(writes), len(held))
+	held := self.written(t)
+	if len(provider.Writes()) != 1 || len(held) != 1 || held[0].Subject != userSite3Meeting {
+		t.Fatalf("the calendar took %s", userTool3WritesNamed(provider.Writes()))
+	}
+	if zone, err := time.LoadLocation(held[0].Start.TimeZone); err != nil {
+		t.Fatalf("the meeting starts in the zone %q: %v", held[0].Start.TimeZone, err)
+	} else if start, err := time.ParseInLocation("2006-01-02T15:04:05", strings.SplitN(held[0].Start.DateTime, ".", 2)[0], zone); err != nil || !start.Equal(self.calendar.days.at(1, 10, 0)) {
+		t.Fatalf("the meeting starts at %s %s: %v", held[0].Start.DateTime, held[0].Start.TimeZone, err)
+	}
+	// the browser holds no app password, and its bot is told that the calendar one opens is linked all the same
+	if !slices.ContainsFunc(self.browser.Calls(), func(call *computetest.ScriptedCall) bool {
+		return slices.ContainsFunc(call.Request.Messages, func(message *sidecar.InferMessage) bool {
+			return message.ToolCallId == "agenda" && strings.Contains(message.Text(), `"`+string(sidecar.CalendarCodeLinkNotHere)+`"`)
+		})
+	}) {
+		t.Errorf("the bot at ur.io is not told that Sam's other calendar is linked and read in the apps alone:\n%s", page.told(4))
 	}
 	if left := page.Approvals(ctx, t, "chat"); len(left) != 0 {
 		t.Fatalf("the page still asks for %+v", left[0])
@@ -549,7 +594,7 @@ func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 func (self *userSite3) calendarDials() int {
 	count := 0
 	for _, dial := range self.public.siteDials() {
-		if dial.Address.Addr() == netip.MustParseAddr("203.0.113.120") {
+		if dial.Address.Addr() == netip.MustParseAddr("203.0.113.123") {
 			count += 1
 		}
 	}

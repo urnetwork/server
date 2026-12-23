@@ -257,6 +257,7 @@ func TestE2eUserSite1(t *testing.T) {
 	site, inputs := site1Input(t, "UR_SITE1_SITE"), site1Input(t, sitePageInputEnv)
 	requireLoopbackOnly(t, "SITE-1")
 	closing := newCaseClose(t, "SITE-1", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Sam and Dana sign in, and every byte of the page and the release is public"
 	kit := newReleaseKit(t, 121)
 	staged := filepath.Join(t.TempDir(), "v1")
 	stageSitePage(t.Context(), t, inputs, filepath.Join(inputs, "sidecar.wasm"), staged)

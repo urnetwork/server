@@ -509,7 +509,7 @@ func (self *userBot5Page) requireDecidedOnPage(ctx context.Context, t testing.TB
 	}
 	awaitPassiveVaultT3(t, ctx, "the page's decision on the phone", func(step context.Context) (bool, error) {
 		decision, err := self.phone.record.Approvals().Decision(step, approvalId)
-		if errors.Is(err, sidecar.ErrSidecarApprovalUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
+		if errors.Is(err, sidecar.ErrRecordApprovalPending) || errors.Is(err, sidecar.ErrRecordApprovalUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
 			return false, nil
 		}
 		if err != nil {

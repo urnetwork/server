@@ -68,8 +68,9 @@ func runSiteInstall(ctx context.Context, t testing.TB, world *userOffWorld, comm
 	t.Helper()
 	on := world.LayOut(t, "terminal", computetest.FakeInstallByScript, nil)
 	on.Do(ctx, t, 0, "/bin/sh", "-c", command)
-	if version := on.Do(ctx, t, 0, "ur", "version"); !strings.Contains(version, world.release.Version) {
-		t.Errorf("the page's command installed %q, not %s", version, world.release.Version)
+	// a binary names its release yyyy.m.d+code, whose tag and files are yyyy.m.d-code
+	if version, want := on.Do(ctx, t, 0, "ur", "version"), computetest.FakeReleaseBinaryVersion(world.release.Version); !strings.Contains(version, want) {
+		t.Errorf("the page's command installed %q, not %s", version, want)
 	}
 	_, sums := getSite(ctx, t, address, "ur.io", "/app/ur/"+world.release.Version+"/SHA256SUMS")
 	if !bytes.Equal(sums, world.release.Sums) {
