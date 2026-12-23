@@ -114,7 +114,8 @@ func (self *sitePage) askFiles(ctx context.Context, t testing.TB, tab string, fi
 // The person's act on tab's file screen, which must not fail: a method of fileEditor.js's FileEditor.
 func (self *sitePage) Files(ctx context.Context, t testing.TB, tab string, method string, arguments ...any) *sitePageFileScreen {
 	t.Helper()
-	screen := self.askFiles(ctx, t, tab, map[string]any{"method": method, "args": arguments})
+	// an empty list for an act with nothing to say, which a nil slice is not in JSON
+	screen := self.askFiles(ctx, t, tab, map[string]any{"method": method, "args": append([]any{}, arguments...)})
 	if screen.Failed != "" {
 		t.Fatalf("%s %.200v on %s's file screen: %s\n%s", method, arguments, tab, screen, self.diagnosis())
 	}
