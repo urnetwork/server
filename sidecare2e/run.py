@@ -23,6 +23,11 @@ USER_BUILD_TAGS = ("sidecar_pending", "sidecar_e2e", "sidecar_localstack", "side
 NATIVE_BUILD_TAG = "sidecar_native_s5"
 SEED_LIMIT = 2 ** 64
 NOT_QUALIFIED = "stack variant has not qualified for the schedule"
+# A test whose container must start with a kernel setting that nothing inside may change. It gets a shard of its own, since
+# the other tests want the usual setting.
+SYSCTLS = {"TestE2eUserNet7TunStrict": "net.ipv4.conf.all.rp_filter=1"}
+# These read the release's texts and call no service, so faults would have nothing to cut: `full` runs them once, without.
+WITHOUT_FAULTS = frozenset(("TestE2eUserTee14", "TestE2eUserPick2Strings"))
 # The walls sidecar-e2e.sh puts around one shard.
 WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
 # The suite's own tests run in groups, so that one that hangs costs no other group its result, each test within the time
@@ -349,16 +354,19 @@ def user_plan(options, go, module, users, qualified, base_seed):
             qualifier = (test.name, variant)
             available = leg == "stack" and qualifier in qualified
             minutes = 5 if test.priority == "P0" else 10
-            for seed in seeds:
+            faults = chaos and test.name not in WITHOUT_FAULTS
+            for seed in seeds if faults else seeds[:1]:
                 phase = {"package": module + "/sidecare2e", "required": [test.name], "minutes": minutes,
-                         "case": test.case, "leg": leg, "variant": variant, "seed": str(seed), "chaos": chaos,
+                         "case": test.case, "leg": leg, "variant": variant, "seed": str(seed), "chaos": faults,
                          "required_for_exit": available or explicit}
                 if available:
                     prefix = f"user.{test.name}.{variant}.{seed}"
                     tags = ",".join(dict.fromkeys((*USER_BUILD_TAGS, NATIVE_BUILD_TAG, *qualified[qualifier])))
                     phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes, prefix))
                     phase["environment"] = {"SIDECAR_E2E_LEG": leg, "SIDECAR_E2E_VARIANT": variant,
-                                            "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if chaos else "0"}
+                                            "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if faults else "0"}
+                    if test.name in SYSCTLS:
+                        phase["sysctl"] = SYSCTLS[test.name]
                 else:
                     phase["unavailable"] = ("requires the live runner" if leg == "live" else
                                             NOT_QUALIFIED)
@@ -387,6 +395,10 @@ def phase_minutes(phase):
 
 def shard_plan(plan, shard):
     index, count = shard
+    apart = [phase for phase in plan if "sysctl" in phase]
+    if count > 1 and 0 < len(apart) < len(plan):
+        # Phases whose container starts with another kernel setting take the last shard.
+        return apart if index == count else shard_plan([phase for phase in plan if "sysctl" not in phase], (index, count - 1))
     if count == 1 or not plan or index > len(plan):
         return plan if index == 1 else []
     loads = [0] * min(count, len(plan))

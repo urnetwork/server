@@ -68,7 +68,7 @@ full stack - sidecare2e TestDueClockKeepsWallAndMonotonicTogether TestUserDay3Mx
 full stack - sidecare2e TestCacheRetentionOnAndOff TestCacheRenewalsBeforeExpiry TestCacheFanOutBound TestCacheProgramBurstWindows TestCacheProgramHeadAcrossDays tags=sidecar_testhooks
 
 # The compute ledger under direct, TEE and search calls, and enclaves.
-full stack - sidecare2e TestComputeDirectCallAcknowledgedHeldSignedSettled TestComputeDirectCallThroughTheCodexGateway TestComputeDirectLookupStates TestComputeDirectMismatchFlagged TestComputeDirectPendingWhileTheLookupFails TestComputeDirectSettlementAfterUtcDayRollover tags=sidecar_testhooks
+full stack - sidecare2e TestComputeDirectCallAcknowledgedHeldSignedSettled TestComputeDirectCallThroughTheCodexGateway TestComputeDirectJobAndBrokerSettleOnce TestComputeDirectJobWithoutASigner TestComputeDirectLookupStates TestComputeDirectMismatchFlagged TestComputeDirectPendingWhileTheLookupFails TestComputeDirectSettlementAfterUtcDayRollover tags=sidecar_testhooks
 full stack - sidecare2e TestComputeDirectConcurrencyWithARestart TestComputeDirectOverrunAsksAndPauses TestComputeBudgetsAsCapsUnderParallelCalls TestComputeTwoOwnedDirectCallsSettleSeparately TestComputeMixedLedgerActivityAcrossBrokerRestart tags=sidecar_testhooks
 full stack - sidecare2e TestComputeTeeCallEndToEnd TestComputeTeeChutesPaidInGamma TestComputeTeeAttestationFailureRefuses TestComputeCacheSaltPerMember TestComputeTierPolicyListsPinnedPrivateModels tags=sidecar_testhooks
 full stack - sidecare2e TestComputeTeeFixtureResultRecordedByHarnessAndGateway TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt
@@ -773,7 +773,7 @@ user stack default sidecare2e TestE2eUserIrev4Left
 user stack default sidecare2e TestE2eUserIrev5
 user stack default sidecare2e TestE2eUserIrev6
 user stack default sidecare2e TestE2eUserIrev6Reviewed
-user stack default sidecare2e TestE2eUserTmpl16
+# Not scheduled: TestE2eUserTmpl16, for no release holds a measurement until a bench release has run. TMPL-16's Bench test holds what is built.
 user stack default sidecare2e TestE2eUserTmpl16Bench
 user stack default sidecare2e TestE2eUserTmpl17
 user stack default sidecare2e TestE2eUserTmpl17Update
@@ -841,13 +841,13 @@ user stack default sidecare2e TestE2eUserTee12Custodian
 user stack default sidecare2e TestE2eUserTee13
 user stack default sidecare2e TestE2eUserTee14
 user stack default sidecare2e TestE2eUserTeep1
-user stack default sidecare2e TestE2eUserTeep1PartnerGate
+# Not scheduled: TestE2eUserTeep1PartnerGate, for no build has Partner P (QD-1836).
 user stack default sidecare2e TestE2eUserTeep2
 user stack default sidecare2e TestE2eUserTeep3
 user stack default sidecare2e TestE2eUserTeep4
-user stack default sidecare2e TestE2eUserTeep4Stream
+# Not scheduled: TestE2eUserTeep4Stream, for no build streams a sealed answer (QD-1832).
 user stack default sidecare2e TestE2eUserTeep5
-user stack default sidecare2e TestE2eUserTeep5Canary
+# Not scheduled: TestE2eUserTeep5Canary, for the providers' hourly canary is deferred (D-BAL-11).
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
@@ -1160,7 +1160,8 @@ user stack default sidecare2e TestE2eUserOvr4
 user stack default sidecare2e TestE2eUserOvr4Community tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserOvr5 TestE2eUserOvr5Window
 user stack default sidecare2e TestE2eUserOvr6
-user stack default sidecare2e TestE2eUserOvr7
+# Not scheduled: TestE2eUserOvr7, for its step 3 needs promtool 3.5.0, which the test image has not. The test below holds the rest.
+user stack default sidecare2e TestE2eUserOvr7Counters
 user stack default sidecare2e TestE2eUserOvr8
 user stack default sidecare2e TestE2eUserOvr9
 user stack default sidecare2e TestE2eUserOvr10
@@ -1223,7 +1224,7 @@ user stack default sidecare2e TestE2eUserScope11
 user stack default sidecare2e TestE2eUserScope12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope13
 user stack default sidecare2e TestE2eUserScope14
-user stack default sidecare2e TestE2eUserScope15
+# Not scheduled: TestE2eUserScope15, for the browser's local engine and classifier come after version 1 (CO-145). SCOPE-15's Fixture test holds what is built.
 user stack default sidecare2e TestE2eUserScope15Fixture
 user stack default sidecare2e TestE2eUserHimp1
 user stack default sidecare2e TestE2eUserHimp2
@@ -1334,7 +1335,7 @@ user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 
 # TEEP-6 to TEEP-11: a directly paid TEE provider, its disclosure, its recheck and Chutes joining.
 user stack default sidecare2e TestE2eUserTeep6
-user stack default sidecare2e TestE2eUserTeep6OwnProvider
+# Not scheduled: TestE2eUserTeep6OwnProvider, for no TEE provider but Chutes can be bought from (QD-1836, K-108).
 user stack default sidecare2e TestE2eUserTeep7
 user stack default sidecare2e TestE2eUserTeep8
 user stack default sidecare2e TestE2eUserTeep8FewInstances
