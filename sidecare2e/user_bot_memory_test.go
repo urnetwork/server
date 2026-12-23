@@ -373,7 +373,7 @@ func (self *userBot12Dana) testWeak(ctx context.Context, t testing.TB) {
 		self.desk.script(t, agent.prompted(prompt, userBot9Call(t, writeId, "write", map[string]any{"path": "jars.md", "content": "There are 30 jars.\n"})),
 			agent.after(writeId, userBot12Said("One jar is gone.")))
 		run := self.ask(t, agent, prompt, "files parse (jars.md)")
-		if section := userBot12Section(run.calls[0]); strings.Contains(section, userBot12Jars) != (name == userBot12Gains) {
+		if section := userBot12Section(run.calls[0]); (section != "") != (name == userBot12Gains) || strings.Contains(section, userBot12Jars) != (name == userBot12Gains) {
 			t.Errorf("%s began with the memory %q", name, section)
 		}
 		agent.finish(t)
@@ -405,6 +405,63 @@ func (self *userBot12Dana) testMentor(ctx context.Context, t testing.TB) {
 		self.checkEntry(ctx, t, self.ask(t, agent, job.prompt, job.checked), "success", job.checked, written)
 		agent.finish(t)
 	}
+}
+
+// Where nothing checked a run's answer, what the run noted of Dana's words waits for her: what she turns down is gone, and
+// what she approves is kept until she erases it on the phone.
+func (self *userBot12Dana) testApproved(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const title = "Remember these preferences?"
+	laptop := self.desk.laptop
+	agent := self.open(ctx, t, "dana-frost", userBot12Cheap, nil)
+	for index, job := range []struct {
+		wish     string
+		approves bool
+	}{{"Give each month with its number", false}, {"Give each day with its weekday", true}} {
+		prompt, noteId := job.wish+". Which month has the most frost?", fmt.Sprintf("note-%d", index)
+		before := userBot12Memory(t, laptop.view)
+		self.desk.planned(t, agent.prompted(prompt, userBot9Call(t, noteId, sidecar.HarnessToolMemoryNote, map[string]any{
+			"text": job.wish, "why": "she sorts by it", "how": "Write it beside the name", "source": "latest",
+		})), agent.after(noteId, userBot12Said("January, most years.")))
+		from := agent.prompt(t, prompt)
+		var asked *sidecar.HarnessUiRequest
+		agent.feed.await(t, "the app to ask what may be remembered", func(events []*sidecar.HarnessEvent) bool {
+			for _, event := range events[from:] {
+				if event.Type == sidecar.HarnessEventUiRequest && event.UiRequest().Title == title {
+					asked = event.UiRequest()
+				}
+			}
+			return asked != nil
+		})
+		if asked.Method != sidecar.HarnessUiConfirm || !strings.Contains(asked.Message, job.wish) {
+			t.Fatalf("the app asks %+v", asked)
+		}
+		if waiting := userBot12Memory(t, laptop.view); waiting.Version != before.Version {
+			t.Fatalf("%q was remembered before Dana answered", job.wish)
+		}
+		if err := laptop.view.RespondUi(asked.Id, fmt.Sprintf(`{"confirmed":%t}`, job.approves)); err != nil {
+			t.Fatalf("answer %q in the app: %v", title, err)
+		}
+		checkUserBot10End(t, agent.settled(t, from), from, userBot10Check{Result: "none", Detail: "no independently checkable result"})
+		if !job.approves {
+			if after := userBot12Memory(t, laptop.view); after.Version != before.Version || len(after.Entries) != len(before.Entries) {
+				t.Fatalf("Dana turned %q down, and her memory went from version %d to %d", job.wish, before.Version, after.Version)
+			}
+			continue
+		}
+		ofRun := func(memory *sidecar.HarnessMemory) []sidecar.HarnessMemoryEntry {
+			return slices.DeleteFunc(slices.Clone(memory.Entries), func(entry sidecar.HarnessMemoryEntry) bool { return entry.Run != agent.Run().Id() })
+		}
+		kept := ofRun(awaitUserBot12Memory(ctx, t, self.phone, "the phone to list what Dana approved", func(memory *sidecar.HarnessMemory) bool {
+			return 0 < len(ofRun(memory))
+		}))
+		if len(kept) != 1 || kept[0].Kind != "preference" || kept[0].Text != job.wish || kept[0].PassedCheck != "" {
+			t.Fatalf("the phone lists %+v, want Dana's approved words alone", kept)
+		}
+		self.edit(t, func(edit *sidecar.HarnessMemoryEdit) { edit.Entry = kept[0].Id })
+		awaitUserBot12Memory(ctx, t, laptop.view, "the laptop to lose what Dana erased", func(memory *sidecar.HarnessMemory) bool { return len(ofRun(memory)) == 0 })
+	}
+	agent.finish(t)
 }
 
 // Dana's confirmed change on the phone, to the memory as it stands there.
@@ -474,6 +531,7 @@ func TestE2eUserBot12(t *testing.T) {
 		checkUserBot12Recalled(t, third, second.prompt, first.prompt, userBot12Hours)
 		dana.testWeak(ctx, t)
 		dana.testMentor(ctx, t)
+		dana.testApproved(ctx, t)
 		dana.checkOther(ctx, t)
 
 		// step 3: Dana erases one entry on the phone, and the next run goes without it
