@@ -119,15 +119,15 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 
 		qualification.checkpoint(t, world)
 
-		// 2. The requests reach Ben's phone. Nothing in the team changes before he answers.
+		// 2. Ben's phone lists each device that waits. Nothing in the team changes before he answers.
 		numbers := map[string]string{}
 		for name, device := range waiting {
-			numbers[name] = userTeam3AskBen(ctx, t, phone.app, ben, device.Sidecar().Identity().SidecarId, device.Sidecar().Identity().IdentityPublicKey)
+			numbers[name] = awaitUserTeam3Device(ctx, t, phone.app, device.Sidecar().Identity().SidecarId)
 			if shown, err := device.Sidecar().SafetyNumber(); err != nil || shown != numbers[name] {
 				t.Fatalf("%s shows the safety number %q, %v, and Ben's phone %q", name, shown, err, numbers[name])
 			}
 		}
-		numbers["the server"] = userTeam3AskBen(ctx, t, phone.app, ben, rack.Binding.SidecarId, rack.Binding.IdentityPublicKey)
+		numbers["the server"] = awaitUserTeam3Device(ctx, t, phone.app, rack.Binding.SidecarId)
 		observer := ana.Follower().Client()
 		if err := observer.CatchUp(ctx); err != nil {
 			t.Fatal(err)
@@ -225,21 +225,18 @@ func userTeam3KeyInTheApp(t testing.TB, app *sdk.Sidecar, uses int) model.Create
 	return model.CreateAuthKeyResult{AuthKeyId: &keyId, AuthKey: made.AuthKey}
 }
 
-// A waiting device's request as its own post delivers it to Ben's phone, and the safety number the phone shows for it.
-func userTeam3AskBen(ctx context.Context, t testing.TB, app *sdk.Sidecar, ben *WorldTeamMember, sidecarId sidecar.Id, identityPublicKey []byte) string {
+// The safety number a member's app shows for a device that waits to be let in. The app lists the device by itself, once
+// api names it among the member's.
+func awaitUserTeam3Device(ctx context.Context, t testing.TB, app *sdk.Sidecar, sidecarId sidecar.Id) string {
 	t.Helper()
-	approvalId, err := app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{SidecarId: sidecarId, MemberId: ben.MemberId, IdentityPublicKey: identityPublicKey})
-	if err != nil {
-		t.Fatalf("a waiting device's request at Ben's phone: %v", err)
-	}
 	number := ""
-	userRecoveryWait(ctx, t, "a waiting device on Ben's phone", func() (bool, error) {
+	userRecoveryWait(ctx, t, "the waiting device "+sidecarId.String()+" on the member's phone", func() (bool, error) {
 		pending := app.GetApprovals().GetPending()
 		if pending == nil {
 			return false, nil
 		}
 		for index := range pending.Len() {
-			if item := pending.Get(index); item.ApprovalId != nil && item.ApprovalId.String() == approvalId.String() {
+			if item := pending.Get(index); item.Kind == sdk.SidecarApprovalKindAdmission && item.SidecarId != nil && item.SidecarId.String() == sidecarId.String() {
 				number = item.SafetyNumber
 			}
 		}

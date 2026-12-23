@@ -362,6 +362,9 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		// he unpairs the closed tablet while mail waits to wake it. The phone's push shows that wait is over
 		phone.Stop(ctx, t)
 		phonesBefore, tabletsBefore := len(userHome9Pushes(phonePush, vendor)), len(userHome9Pushes(tabletPush, vendor))
+		if phonesBefore != 2 {
+			t.Errorf("the phone was pushed %d times, want twice: its app read the other letters live", phonesBefore)
+		}
 		peerId, err := sdk.ParseId(tablet.sidecarId.String())
 		if err != nil {
 			t.Fatal(err)
