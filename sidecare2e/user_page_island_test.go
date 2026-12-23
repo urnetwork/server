@@ -83,7 +83,8 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	self := &pageIsland{model: model, privacy: newUserVariantPrivacy(t)}
 	settings := DefaultUserVariantSettings(variant)
 	settings.Phone, settings.Laptop = phone, true
-	settings.Configure = append(settings.Configure, closing.join)
+	// a browser reaches her other devices over its own socket alone
+	settings.Configure = append(settings.Configure, admitSitePageOrigin, closing.join)
 	pageSettings := DefaultSitePageSettings()
 	pageSettings.Model, pageSettings.ReplyTimeout = model, pageIslandFilesTimeout
 	self.keep = pageSettings.keepCredentials(settings)
