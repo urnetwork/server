@@ -17,6 +17,7 @@ import (
 	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
@@ -283,6 +284,45 @@ func userFileLinks(nodes []*sidecar.SessionReadNode) []*protocol.FileLink {
 	for _, node := range nodes {
 		links = append(links, node.Body.GetLinks()...)
 	}
+	return links
+}
+
+// The links of the files that calls of a run touched, by the call: the record's own entry of each call holds them
+// (§39.8), and this is how the phone reads it.
+func (self *userFileReach) awaitCallLinks(ctx context.Context, t testing.TB, runId sidecar.Id, callIds ...string) map[string][]*protocol.FileLink {
+	t.Helper()
+	links := map[string][]*protocol.FileLink{}
+	awaitPassiveVaultT3(t, ctx, "the phone to read what the run's calls touched", func(step context.Context) (bool, error) {
+		reader := self.phoneRecord.Reader()
+		if err := reader.Sync(step, self.vaultId); err != nil {
+			if churnLoadTransient(err) != "" {
+				return false, nil
+			}
+			return false, err
+		}
+		clear(links)
+		rows, _ := reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindToolCall)
+		for _, callId := range callIds {
+			actionId, err := sidecar.RecordToolActionId(runId, callId)
+			if err != nil {
+				return false, err
+			}
+			for _, row := range rows {
+				if row.State != sidecar.RecordEntryLive || !bytes.Equal(row.Header.Header.GetActionId(), actionId[:]) {
+					continue
+				}
+				body := &protocol.ToolCallBody{}
+				if err := proto.Unmarshal(row.Body, body); err != nil {
+					return false, err
+				}
+				if links[callId] != nil {
+					t.Fatalf("the record holds the call %s twice", callId)
+				}
+				links[callId] = append([]*protocol.FileLink{}, body.GetLinks()...)
+			}
+		}
+		return len(links) == len(callIds), nil
+	})
 	return links
 }
 
