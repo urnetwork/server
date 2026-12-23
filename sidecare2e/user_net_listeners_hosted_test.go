@@ -43,6 +43,8 @@ func TestE2eUserNet6(t *testing.T) {
 		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines,
 			"  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		// what the store has yet to purge as it stops is nothing a list's reader sees
+		worldSettings.EvsPurgeDrainTimeout = time.Second
 		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
@@ -106,6 +108,10 @@ func TestE2eUserNet6(t *testing.T) {
 		if err := desktop.app.Listeners().Confirm(); err != nil {
 			t.Fatalf("Dana confirms the desktop's first list: %v", err)
 		}
+		deskShows := phone.watchRow(t, ctx, desktop, "the desktop's dev server", func(device *sidecar.ListenersAppDevice) bool {
+			entry := net6ShownEntry(device, "tcp", net6DevPort)
+			return entry != nil && entry.Badge == "reachable"
+		})
 
 		row, took := phone.awaitRow(t, ctx, laptop, "the laptop's dev server", func(device *sidecar.ListenersAppDevice) bool {
 			entry := net6ShownEntry(device, "tcp", net6DevPort)
@@ -134,10 +140,8 @@ func TestE2eUserNet6(t *testing.T) {
 		}
 
 		// 2. The desktop's port 3000 is another address's.
-		row, _ = phone.awaitRow(t, ctx, desktop, "the desktop's dev server", func(device *sidecar.ListenersAppDevice) bool {
-			entry := net6ShownEntry(device, "tcp", net6DevPort)
-			return entry != nil && entry.Badge == "reachable"
-		})
+		t.Logf("the phone listed the desktop's dev server %v after Dana confirmed", deskShows().Round(time.Second))
+		row = phone.row(t, desktop)
 		deskEntry := net6ShownEntry(row, "tcp", net6DevPort)
 		if deskEntry.Address == entry.Address || len(row.Entries) != 1 {
 			t.Errorf("the two dev servers on port 3000 show as %s and %s", entry.Address, deskEntry.Address)
