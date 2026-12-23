@@ -154,6 +154,10 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		// the phone holds the signed policy too, without which it shows none of its approval settings
 		search.install(ctx, world.phone.app.Core())
+		if world.closing != nil {
+			world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
+				`compute_search_float's pass failed`, 1, 1)
+		}
 		run(ctx, t, world, search)
 	})
 }

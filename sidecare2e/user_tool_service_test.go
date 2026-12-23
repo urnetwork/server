@@ -269,7 +269,9 @@ func runUserTool4(t *testing.T, qualification *userToolQualification) {
 		closing.registered(userToolPhone)
 		closing.sealed(userToolPhone, userToolPhone, userToolLaptop, userToolLaptop, userToolLaptop)
 		closing.registered(userToolLaptop, userToolLaptop, "tablet")
-		closing.signed("sidecar_revoke by "+userToolPhone, "repo_delete by "+userToolLaptop, "repo_delete by "+userToolPhone, "repo_delete by "+userToolLaptop)
+		closing.signed("sidecar_revoke by "+userToolPhone, "repo_delete by "+userToolLaptop, "repo_delete by "+userToolPhone,
+			// Outlook was connected on the phone, so the laptop makes itself an admin of its repo before it deletes it
+			"repo_admin by "+userToolLaptop, "repo_delete by "+userToolLaptop)
 		closing.connections(phone.app, "google-studio", "microsoft")
 		for _, label := range []string{"google", "outlook", userTool4Studio} {
 			closing.disconnected(label)
