@@ -566,7 +566,7 @@ func TestE2eUserNet4(t *testing.T) {
 		laptop, build := ana.computer(ctx, t, "ana-laptop"), ana.computer(ctx, t, "build")
 		hals, lost, peters := hal.computer(ctx, t, "hal-laptop"), hal.computer(ctx, t, "lost-laptop"), peter.computer(ctx, t, "peter-laptop")
 		acme.nameDevices(ctx, t, laptop, build)
-		globex.nameDevices(ctx, t, hals)
+		globex.nameDevices(ctx, t, hals, lost)
 		initech.nameDevices(ctx, t, peters)
 		// a Team shares nothing until its policy says who may grant it: here the policy of a network without one, whose last
 		// word on network:* a Team's starting document leaves out
@@ -661,8 +661,9 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Fatalf("Hal accepted a spent invite: %q", words)
 		}
 
-		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration takes a new
-		// key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy ends with the key.
+		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration, which drops
+		// its name, takes a new key, and his laptop certifies a fresh signer of the share under it, so the lost one's copy
+		// ends with the key.
 		first := globex.shareSigner(ctx, t, shareId, 0)
 		expectUserNetUnsent(t, closing, "the lost laptop once revoked", lost)
 		revokeUserNetDevice(ctx, t, hal, lost.Binding.SidecarId)
