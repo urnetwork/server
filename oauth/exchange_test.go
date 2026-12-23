@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -296,6 +297,18 @@ func TestExchangeRefusesAnInactiveClient(t *testing.T) {
 		if err == nil || errors.Is(err, ErrInvalidGrant) {
 			t.Fatalf("an unavailable store: err = %v", err)
 		}
+
+		// nor is a key that could not be read a proof that does not hold
+		proofKey := exchangeProofKey
+		exchangeProofKey = func(ctx context.Context, clientId server.Id) (ed25519.PublicKey, error) {
+			return nil, fmt.Errorf("%w: store down", model.ErrClientKeyUnread)
+		}
+		_, err = Exchange(t.Context(), self.args("evs", ""))
+		requireExchangeRefused(t, "an unread key", err, ErrExchangeUnavailable)
+		if errors.Is(err, ErrInvalidDpopProof) {
+			t.Fatalf("an unread key: err = %v", err)
+		}
+		exchangeProofKey = proofKey
 
 		exchangeValidateClient = func(ctx context.Context, byJwt *session.ByJwt) error { return nil }
 		exchangeClientSubject = func(ctx context.Context, networkId server.Id, clientId server.Id) (server.Id, error) {

@@ -170,7 +170,9 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(userFindSparseCode))); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a search left %s in the sparse clone: %v", userFindSparseCode, err)
 	}
-	if status := ur("git", "-C", dir, "status", "-s"); status != "" {
+	command := self.Laptop.command(ctx, "git", "status", "-s")
+	command.Dir = dir
+	if status, err := command.CombinedOutput(); err != nil || len(status) != 0 {
 		t.Fatalf("after the searches ur git status in the sparse clone printed %q", status)
 	}
 	// what Dana changed there is found as she left it, beside the files left out

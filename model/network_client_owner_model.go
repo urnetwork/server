@@ -371,25 +371,33 @@ var ErrClientProofKeyNotBound = errors.New("Client has no bound key.")
 //
 // The binding's key is GetClientBindingKey's, which refuses an older
 // generation's. The owner row's column is MG1's, so a binary without MG1 reads
-// the binding alone, and a client with no binding has no key there.
+// the binding alone, and a client with no binding has no key there. A read that
+// fails is ErrClientKeyUnread, never ErrClientProofKeyNotBound: a proof is
+// refused either way, but only the second is the client's fault.
 func ClientProofPublicKey(ctx context.Context, clientId server.Id) (ed25519.PublicKey, error) {
 	clientPublicKey, err := GetClientBindingKey(ctx, clientId)
 	if err == nil && len(clientPublicKey) == ed25519.PublicKeySize {
 		return ed25519.PublicKey(clientPublicKey), nil
 	}
+	if errors.Is(err, ErrClientKeyUnread) {
+		return nil, err
+	}
 	if !server.SidecarMg1Linked() {
 		return nil, ErrClientProofKeyNotBound
 	}
-	enrolledKey, found := getEnrolledClientPublicKey(ctx, clientId)
+	enrolledKey, found, err := getEnrolledClientPublicKey(ctx, clientId)
+	if err != nil {
+		return nil, err
+	}
 	if !found || len(enrolledKey) != ed25519.PublicKeySize {
 		return nil, ErrClientProofKeyNotBound
 	}
 	return ed25519.PublicKey(enrolledKey), nil
 }
 
-// The client_public_key its enrollment stored, false for none or an error.
-func getEnrolledClientPublicKey(ctx context.Context, clientId server.Id) (clientPublicKey []byte, found bool) {
-	server.HandleError(func() {
+// The client_public_key its enrollment stored, false for none, ErrClientKeyUnread where it could not be read.
+func getEnrolledClientPublicKey(ctx context.Context, clientId server.Id) (clientPublicKey []byte, found bool, err error) {
+	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
 				ctx,
@@ -403,7 +411,9 @@ func getEnrolledClientPublicKey(ctx context.Context, clientId server.Id) (client
 				}
 			})
 		})
-	})
+	}); r != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrClientKeyUnread, r)
+	}
 	return
 }
 

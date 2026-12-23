@@ -140,6 +140,12 @@ func TestE2eUserFind4(t *testing.T) {
 	runUserFind4(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
 
+// Also in FIND-4: with the store away the searches answer from the phone's copies and say so, and they catch up once it
+// is back; a 3 MiB log changes in its second MiB; and a text file turns binary.
+func TestE2eUserFind4StoreAway(t *testing.T) {
+	runUserFind4StoreAway(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+}
+
 type userFind1StockRun struct {
 	seed        uint64
 	chaos       bool

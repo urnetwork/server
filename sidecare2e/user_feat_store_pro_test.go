@@ -55,7 +55,9 @@ func TestE2eUserHome8ProMovesHome(t *testing.T) {
 			}
 		}
 
-		// the window of the change to Pro's own storage
+		// Kim pays for Pro in the App Store, and the window of the change to its own storage starts
+		store := openUserHome8Store(t, world)
+		store.subscribe(ctx, kim)
 		journey.count(ctx, kim)
 		journey.pass(ctx)
 		journey.requireGrace(ctx, kim, model.NetworkDowngradeGraceKindChange, journey.looked.AddDate(0, 0, 90))
@@ -93,8 +95,8 @@ func TestE2eUserHome8ProMovesHome(t *testing.T) {
 		requireLog("past the window's old end", true)
 		journey.requireAtHome(ctx, kim, phone.app)
 
-		// the worker finds the fall late, so the first warning gives its whole 30 days
-		journey.endUnexplained(ctx, kim, server.NowUtc().Add(-time.Hour))
+		// the worker finds the fall late, too late to ask the store why, so the first warning gives its whole 30 days
+		store.cancel(ctx, kim, server.NowUtc().Add(-time.Hour))
 		journey.pass(ctx)
 		journey.requireGrace(ctx, kim, model.NetworkDowngradeGraceKindLapse, journey.looked.AddDate(0, 0, 30))
 		journey.requireWarnings(ctx)

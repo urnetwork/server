@@ -43,6 +43,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -237,7 +238,8 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	installUserTeam4SocketKey(ctx, t, team, self.ana)
 	self.openHost(ctx, t)
 	self.openRepos(ctx, t)
-	if err := self.world.VerifyNetwork(ctx, team.WorldNetwork, true, nil); err != nil {
+	// the team is on the Team plan, so the data it bought verifies it and changes no plan
+	if err := self.world.VerifyNetwork(ctx, team.WorldNetwork, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	self.marker = self.ana.Follower().Client().Pin().GetVersion()
@@ -572,7 +574,9 @@ func (self *userTeam4Narrow) checkRuleNamed(ctx context.Context, t testing.TB) {
 // What an agent on device is told by acl_check, and that acl_grants lists the grant it names.
 func (self *userTeam4Narrow) askAgent(ctx context.Context, t testing.TB, device *sidecart3.T3Device, action string, resource string) (string, string) {
 	t.Helper()
-	session, closeSession, err := openAgentsMcp(ctx, device, "rules-reader")
+	// the grants are read from the config the device follows, which ur daemon hands its tools
+	session, closeSession, err := openAgentsMcpOver(ctx, device, "rules-reader",
+		mcp.McpTeamNetworkOf(device.Sidecar(), device.Follower().AclEngine(), device.Follower().Client()))
 	if err != nil {
 		t.Fatal(err)
 	}
