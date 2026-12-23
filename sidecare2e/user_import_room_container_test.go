@@ -225,6 +225,11 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 		}
 	}
 	found, err := userImportRoomProgram(argv[0], command.Env)
+	if sidecar.GitContainerWorkerCommandForTest(argv) {
+		// the image's read-only ur, whose worker this test binary is (user_import_repository_test.go)
+		argv = append([]string{userImportRoomUrName}, argv[1:]...)
+		found, err = filepath.Join(self.bin, userImportRoomUrName), nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -410,6 +415,8 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 		}
 	}()
 
+	// as the image's build opens the container's socket to its git
+	sidecar.OpenGitContainerPipeForTest()
 	dispatch, cancel := context.WithCancel(ctx)
 	closes = append(closes, cancel)
 	daemon, err := binding.ContainerDispatcher(dispatch)
