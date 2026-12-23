@@ -1,4 +1,5 @@
-"""Reads from the suite's Go source, without a build, what a test can reach. test_run.py and container/test_worker.py use it."""
+"""Reads from the suite's Go source, without a build, what a test can reach. test_run.py, container/test_worker.py and
+container/make-inputs.py use it."""
 
 from pathlib import Path
 import re
@@ -8,7 +9,7 @@ class SuiteSource:
     """The package's top-level declarations by name, and its methods by name with the type each belongs to."""
 
     def __init__(self, folder=Path(__file__).resolve().parent):
-        self.declarations, self.methods, self.read = {}, {}, {}
+        self.declarations, self.methods, self.read, self.inputs = {}, {}, {}, None
         for path in sorted(folder.glob("*_test.go")):
             for block in re.split(r"^(?=func |var |const |type )", path.read_text(encoding="utf-8"), flags=re.M):
                 method = re.match(r"func \(\w*\s*\*?(\w+)[^)]*\) (\w+)", block)
@@ -47,6 +48,34 @@ class SuiteSource:
                         taken.add((call, index))
                         waiting.append(block)
         return "".join(blocks)
+
+    def variables(self):
+        """The UR_ variables that the suite reads from its environment and never sets for a process of its own, each with
+        the names its source has for it: what a test is handed by whatever runs it."""
+        if self.inputs is None:
+            code = [re.sub(r"//.*", "", block) for blocks in self.declarations.values() for block in blocks]
+            code += [re.sub(r"//.*", "", block) for blocks in self.methods.values() for _, block in blocks]
+            whole = "".join(code)
+            constants = dict(re.findall(r'\b(\w+)\s*=\s*"(UR_[A-Z0-9_]+)"', whole))
+            # a helper that reads the variable it is given the name of
+            readers = [r"os\.Getenv", r"os\.LookupEnv"]
+            for block in code:
+                function = re.match(r"func (\w+)\(([^)]*)\)", block)
+                if function and any(re.search(rf"os\.(?:Getenv|LookupEnv)\({word}\)", block) for word in re.findall(r"(\w+)(?: string|,)", function[2])):
+                    readers.append(rf"\b{function[1]}")
+            named = r'("UR_[A-Z0-9_]+"|\b\w+)'
+            read = re.findall(rf"(?:{'|'.join(readers)})\((?:\w+, )?{named}\)", whole)
+            put = re.findall(rf"{named}\s*\+\s*\"=", whole) + re.findall(rf"\bSetenv\({named}", whole) + re.findall(r'("UR_[A-Z0-9_]+)=', whole)
+            read, put = ({constants.get(word, word.strip('"')) for word in words} for words in (read, put))
+            self.inputs = {name: {f'"{name}"', *(word for word, value in constants.items() if value == name)}
+                           for name in sorted(read - put) if name.startswith("UR_")}
+        return self.inputs
+
+    def asks(self, test):
+        """The variables() that the test can reach."""
+        code = re.sub(r"//.*", "", self.reach(test))
+        words = set(re.findall(r'"UR_[A-Z0-9_]+"|\b\w+', code))
+        return {name for name, spelled in self.variables().items() if spelled & words}
 
     def always_skips(self, test):
         """Whether the test's first statement reports what it is missing."""
