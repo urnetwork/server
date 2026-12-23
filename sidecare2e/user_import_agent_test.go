@@ -186,8 +186,9 @@ func TestE2eUserImp8(t *testing.T) {
 	settings.ConfigureWorld = closing.join
 	// her network allows automatic approvals; she turns them on herself, last
 	settings.Auto = true
-	// the import's driven harness runs as the container's own user, which is not its root
-	settings.Private = true
+	// the import's driven harness runs as the container's own user, which is not its root, in an enclave that booted
+	// measured: the product starts none in another
+	settings.Measured, settings.Private, settings.Timeout = newUserTeeEnclaves(t), true, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		const declined, broadcast, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "The rate limits are in the notes, marigold."
@@ -196,6 +197,8 @@ func TestE2eUserImp8(t *testing.T) {
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
 		room := world.getWithFault(ctx, t, qualification, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		settings.Measured.measure(ctx, t, world, room)
+		world.moveAtBroker(ctx, t, room)
 		// her second agent works in an agents' enclave of her own, whose provider's notice she read at the import
 		checker, build := world.openAgents(ctx, t, laptop, "build1")
 		world.takeCards(t, userImportAction, userImportAction)
@@ -337,7 +340,11 @@ func TestE2eUserImp8(t *testing.T) {
 
 		// the question reaches the import's own agent too, driven headless as its enclave's Harness does: it starts a turn by
 		// itself, between the markers of untrusted data, and what the import answers in its conversation asks nobody
+		world.applyEgress(ctx, t, room)
 		driven := room.drive(ctx, t, computetest.FakePackStack)
+		if name := driven.Agent().Name; string(name) != computetest.FakePackStack {
+			t.Fatalf("the import's own agent is named %q, and the planner asks %q", name, computetest.FakePackStack)
+		}
 		runId := driven.Agent().Run
 		world.awaitImportAgent(ctx, t, laptop, room, computetest.FakePackStack)
 		world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
