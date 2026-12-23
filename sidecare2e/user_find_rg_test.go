@@ -450,7 +450,8 @@ var userFindStopped = regexp.MustCompile(`^\[sidecar\] rg stopped at its 16 MiB 
 // printed and says how much it left.
 func (self *userFind3Journey) stopAtLimit(ctx context.Context, t testing.TB) {
 	t.Helper()
-	args := []string{"-n", `q[0-9]|00 [h]o`}
+	// a line of each file that has one, so that what it prints is well within a tool call's own limit
+	args := []string{"-n", "-m", "1", `q[0-9]|00 [h]o`}
 	whole := self.ripgrep(ctx, t, args...)
 	text, notices := userFindRgText(self.phone.ask(ctx, t, userFindRg(append(args, self.core.url)...))[0])
 	if len(notices) != 1 {
