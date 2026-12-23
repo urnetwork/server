@@ -45,6 +45,8 @@ var himp12Added = map[string][]string{
 	"message/toolResult":  {"details", "turnMeter"},
 	"entry/session":       {"parentSession"},
 	"entry/model_change":  {"previousModelId", "changedBy", "harnessSource", "harnessStrength"},
+	// who wrote the text of an entry the run did not trust, which an import reads back
+	"entry/message": {"untrusted"},
 }
 
 // The repository's files as this build was made from them.
@@ -355,6 +357,11 @@ func TestE2eUserHimp12(t *testing.T) {
 
 	settings := newUserEncSettings("dana-himp12")
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
+	// a host is asked once an interval, and one asked before the configuration moved reads unknown until the next
+	// (DESIGN-COMPUTE §7.10, QD-1416)
+	settings.Computer = func(settings *sidecar.SidecarSettings) {
+		settings.Ssh.RemoteHarnessProbeInterval = 200 * time.Millisecond
+	}
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name   = "dev"
@@ -410,11 +417,12 @@ func TestE2eUserHimp12(t *testing.T) {
 			t.Errorf("the enclave's agent answered %q after %s", turn.answer, turn.call(t, "where").text)
 		}
 
-		// Its container ran what the agent asked for and nothing else but the Harness's own look at what is there, a fixed
-		// command that lists the programs and starts none (DESIGN-COMPUTE §31.9): no harness is a process there.
+		// Its container ran what the agent asked for and nothing else but the Harness's own looks, which start no program:
+		// a fixed command that lists what is there (DESIGN-COMPUTE §31.9), and bash reading the agent's command for its
+		// grammar (-n). No harness is a process there.
 		commands := []string{}
 		for _, run := range room.system.started() {
-			if !strings.Contains(run.command, "compgen -c | sort -u") {
+			if !strings.Contains(run.command, "compgen -c | sort -u") && !strings.HasPrefix(run.command, "/bin/bash -n -c ") {
 				commands = append(commands, run.command)
 			}
 		}
@@ -531,7 +539,12 @@ func TestE2eUserHimp12(t *testing.T) {
 			t.Errorf("the exported session holds %v:\n%s", kinds, session)
 		}
 
-		// Her bot's list names the ur Harness alone, with its version and whether its link is up, which only a live list asks.
+		// Her bot's list names the ur Harness alone, with its version and whether its link is up, which only a live list
+		// asks. The names of her own hosts stand between the markers and taint no run (DESIGN-COMPUTE §7.10).
+		for _, host := range []*sidecar.Sidecar{room.room.guest.Sidecar(), world.phone.app.Core()} {
+			id := host.Identity().SidecarId.String()
+			desk.model.own = append(desk.model.own, "Harness "+id, "agent card by "+id)
+		}
 		scout := desk.newAgent(ctx, "scout", sidecar.AgentToolWorkPlan, sidecar.HarnessToolList)
 		desk.script(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: hosts}, parDeskCall(t, "hosts", sidecar.HarnessToolList, map[string]any{"live": true})),
