@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,13 @@ const tmplChecksRunnerLife = 60 * 24 * time.Hour
 // hundreds of reads that take turns on one runner, so six schedules due at the same minute take minutes together.
 const tmplChecksRunWait = 5 * time.Minute
 
+// How long a case's world stands.
+const tmplChecksLife = 8 * time.Minute
+
 type tmplChecksWorld struct {
 	*World
+	// tmplChecksLife and tmplChecksRunWait, where a case's runs take longer; 0 for neither.
+	life, runWait   time.Duration
 	network         *WorldNetwork
 	vault           sidecar.Id
 	model           *computetest.ScriptedModel
@@ -226,7 +232,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		}
 		world := NewWorld(t, settings)
 		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), cmp.Or(self.life, tmplChecksLife))
 		defer cancel()
 		self.World = world
 		self.paid.attach(t, self)
