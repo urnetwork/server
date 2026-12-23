@@ -240,6 +240,19 @@ func TestE2eUserEnc3(t *testing.T) {
 		if turn := phone.ask(ctx, t, there, recall); turn.answer != "By two fingers." || !strings.Contains(phone.promptOf("tansy canary"), "two fingers") {
 			t.Errorf("the run continued in the enclave answered %q", turn.answer)
 		}
+		// her desk takes the run back once it reads that the agent there is done, as the command would tell her
+		theirs, err := sidecar.ParseId(runs[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		continues, err := desk.core.SessionContinue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the desk to read that the enclave's agent is done", func(step context.Context) (bool, error) {
+			plan, err := continues.Plan(step, &sidecar.SessionContinueSpec{RunId: theirs})
+			return err == nil && !plan.Live && plan.LiveUnknown == "", err
+		})
 		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2])
 		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
 		if back.err != nil || home == nil {
