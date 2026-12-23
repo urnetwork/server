@@ -721,7 +721,8 @@ func (self *userRec2) sleepPhone(ctx context.Context, t testing.TB) *userLifeWak
 // The request pushed to the sleeping phone, and no push says more than that something changed.
 func (self *userRec2) checkPush(ctx context.Context, t testing.TB, wake *userLifeWakePhone, before int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	// a NAS learns from the phone's silence alone that its stream is gone (§6.7: 45 s), and asks api for the wake then
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := s5Wait(ctx, func() error {
 		if len(wake.vendor.Submissions()) <= before {
