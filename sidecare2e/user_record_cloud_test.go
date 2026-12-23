@@ -733,12 +733,21 @@ func TestE2eUserRec7(t *testing.T) {
 		if err != nil || ended.Before(short.ends) {
 			t.Errorf("the port Dana gave until %s ended at %s: %v", short.ends, ended, err)
 		}
-		world.checkShut(ctx, t, short, "after the grant's end")
+		_, taken := logs.Conns()
+		// Dana's laptop ends the connection and the VM its port, each by its own clock as the grant ends
+		shutCtx, cancel := context.WithTimeout(ctx, world.limits.DialTimeout)
+		defer cancel()
+		if err := s5Wait(shutCtx, func() error { return userNetClosed(ctx, short.local, world.limits.DialTimeout) }); err != nil {
+			t.Errorf("after the grant's end: %v", err)
+		}
 		// the hour's grant and forward stand. The laptop tells the connections of one computer apart by no grant
 		// (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: the preview is reached anew, and nobody is asked
 		awaitUserNetReach(ctx, t, preview, hour.address(), "still here", world.limits.DialTimeout)
 		if _, conns := notes.Conns(); conns != 0 {
 			t.Errorf("Dana's notes took %d connections nobody allowed", conns)
+		}
+		if _, conns := logs.Conns(); conns != taken {
+			t.Errorf("Dana's logs took %d connections after their grant's end", conns-taken)
 		}
 		// a receipt counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
 		for _, port := range []*rec7Port{hour, short} {
