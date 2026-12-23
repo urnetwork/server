@@ -104,7 +104,7 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		}
 		world.finish(ctx, t, closing, &userFindClose{
 			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
-			others: []*caseNetwork{journey.acme},
+			others:     []*caseNetwork{journey.acme},
 			statements: append(statements, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
 		})
 		run.Complete()
