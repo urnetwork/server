@@ -308,6 +308,8 @@ type userPlanWorld struct {
 	localDefaults []*sidecar.InferLocalDefault
 	// What a case changes in a device before it enrolls, by the device's name. Nil changes nothing.
 	adjust func(name string, settings *sidecar.SidecarSettings)
+	// What a case changes in a device's router before it is installed. Nil changes nothing.
+	route func(args *sidecar.EnrolledDirectInferTestArgs)
 }
 
 // Where the people of a case keep their content, which a case takes away once.
@@ -391,6 +393,9 @@ func openUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWo
 		listener("api."+id+".plan.example", companies.browser.DialContext)
 	}
 	listener(world.provider.Host(), world.provider.DialContext)
+	for _, seller := range world.sellers {
+		listener(seller.provider.Host(), seller.provider.DialContext)
+	}
 	for _, country := range []string{"us", "ca", "ca", "us"} {
 		self.providers = append(self.providers, self.newExit(country+"-provider", country))
 	}
@@ -479,12 +484,24 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	if err := policy.Fetcher.Fetch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
+	roots := self.provider.RootCAs()
+	if 0 < len(self.sellers) {
+		providers := []*computetest.FakeInferenceProvider{self.provider}
+		for _, seller := range self.sellers {
+			providers = append(providers, seller.provider)
+		}
+		roots = computetest.FakeProviderRoots(providers...)
+	}
+	args := &sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
-		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core}, TeePath: self.teePath,
+		ProviderRoots: roots, Marks: directFixtureMarks{device: core}, TeePath: self.teePath,
 		// as a device's own daemon does, or every paid call's hold would stay open
 		SettleAtBroker: true,
-	})
+	}
+	if self.route != nil {
+		self.route(args)
+	}
+	infer, err := sidecar.NewEnrolledDirectInferForTest(args)
 	if err != nil {
 		t.Fatal(err)
 	}
