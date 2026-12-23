@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -199,14 +198,12 @@ func (self *thr8Places) countAndColor(ctx context.Context, t testing.TB) {
 	}
 	shown := self.console.openReview(ctx, badge)
 	rows := self.console.rows(shown)
-	aged := slices.IndexFunc(rows, func(row string) bool {
-		return regexp.MustCompile(`^• 8d · ` + thr8Lamp + `: `).MatchString(row)
-	})
+	aged := slices.IndexFunc(rows, func(row string) bool { return strings.HasPrefix(row, "• 8d · "+thr8Lamp+": ") })
 	others := slices.Index(rows, "Waiting on others (1)")
 	if aged < 0 || others < aged || len(rows) <= others+1 || !strings.HasPrefix(rows[others+1], "#1: Paint the garden gate · ") {
 		t.Fatalf("the console's review shows\n%s", shown)
 	}
-	if painted := self.console.painted(); !strings.Contains(painted, thrAmber+"19") || strings.Count(painted, thrAmber) != 2 {
+	if painted := self.console.painted(); !strings.Contains(painted, thrAmber+"8d\x1b[0m") || strings.Count(painted, thrAmber) != 2 {
 		t.Fatalf("the console colors more or less than the number and one age: %q", painted)
 	}
 	self.console.escape(ctx, t)
