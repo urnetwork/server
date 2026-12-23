@@ -147,8 +147,7 @@ func (self *maildnsSet) configureWorld(settings *WorldSettings) {
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 	}
 	hosts := settings.Hosts
-	hosts.DnsRoot = maildnsSetRoot + "."
-	hosts.TlsEdgeRoot, hosts.MxRouteRoot, hosts.MxPlatformRoot, hosts.SmtpRoot = maildnsSetRoot, maildnsSetRoot, maildnsSetRoot, maildnsSetRoot
+	maildnsProductionRoot(hosts)
 	adjust, address := settings.AdjustDns, hosts.SmtpAddress
 	settings.AdjustDns = func(dnsSettings *dnsservice.DnsSettings) {
 		adjust(dnsSettings)
@@ -163,6 +162,13 @@ func (self *maildnsSet) configureWorld(settings *WorldSettings) {
 
 // The root of the people's names. It is as long as ur.network, so an answer here is as many bytes as production's.
 const maildnsSetRoot = "ur.example"
+
+// Puts the people's names under maildnsSetRoot, for a world whose check reads a burner's selector: under a longer root
+// its answer passes the 512 bytes that a burner's label is drawn to fit.
+func maildnsProductionRoot(hosts *e2eHostsSettings) {
+	hosts.DnsRoot = maildnsSetRoot + "."
+	hosts.TlsEdgeRoot, hosts.MxRouteRoot, hosts.MxPlatformRoot, hosts.SmtpRoot = maildnsSetRoot, maildnsSetRoot, maildnsSetRoot, maildnsSetRoot
+}
 
 // the name the platform's sending address greets with
 const maildnsSetHelo = "o1.out.reports.example."

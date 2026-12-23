@@ -37,6 +37,8 @@ func TestE2eUserFile11(t *testing.T) {
 		sidecartest.CaseCheckRecord: "the case reads the run's signed session and its links on the phone, and the save each index file came with",
 	}}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
+		// ur daemon pushes the vault's index files beside its record
+		desk.core.PushRecordIndexForTest(t, desk.record, reach.writer)
 		capture := closing.currentCapture()
 		const nameKind, folderKind, wordsKind = "a file's name", "a name in the laptop's own folder", "a turn's words"
 		for index := 1; index <= userFile11Count; index++ {
@@ -202,36 +204,16 @@ func checkUserFile11Companion(ctx context.Context, t testing.TB, reach *userFile
 		}
 	}
 
-	laptop, padded := reach.desk.core.Identity().SidecarId, 0
-	read := &sidecar.EvsStreamRead{RefName: sidecar.EvsIndexRefName}
-	for more := uint64(1); more != 0; {
-		streams, err := vault.ReadStreams(ctx, []*sidecar.EvsStreamRead{read})
-		if err != nil || len(streams) != 1 || streams[0].Behind != 0 || len(streams[0].Versions) == 0 && read.PinVersion == 0 {
-			t.Fatalf("read the pushes of the vault's index: %v", err)
-		}
-		more = streams[0].More
-		for _, version := range streams[0].Versions {
-			read.PinVersion, read.PinChain = version.Version, version.Statement.Chain
-			if signer := version.Statement.Statement.Push.GetSignerSidecarId(); !bytes.Equal(signer, laptop.Bytes()) {
-				t.Errorf("%x pushed index files to Dana's vault, not her laptop", signer)
-			}
-			for _, file := range version.Files {
-				if file.Erased || file.Content == nil {
-					continue
-				}
-				raw, err := sidecar.RecordStreamBytes(file.Content)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if size := file.Entry.GetPaddedSize(); size < uint64(len(raw)) || !sidecar.EvsIsPadme(size) {
-					t.Errorf("evs is told that an index file of the vault is %d bytes, for %d of its own", size, len(raw))
-				}
-				padded++
-			}
-		}
-		streams[0].Close()
+	stated, err := sidecar.ReadRecordIndexTestFiles(ctx, vault)
+	if err != nil || len(stated) != len(files) || len(stated) == 0 {
+		t.Fatalf("the pushes of the vault's index state %d files of %d: %v", len(stated), len(files), err)
 	}
-	if padded == 0 {
-		t.Error("the pushes of the vault's index created no file")
+	for _, file := range stated {
+		if file.SignerSidecarId != reach.desk.core.Identity().SidecarId {
+			t.Errorf("%s pushed index files to Dana's vault, not her laptop", file.SignerSidecarId)
+		}
+		if file.PaddedSize < uint64(file.ByteCount) || !sidecar.EvsIsPadme(file.PaddedSize) {
+			t.Errorf("evs is told that an index file of the vault is %d bytes, for %d of its own", file.PaddedSize, file.ByteCount)
+		}
 	}
 }

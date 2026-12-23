@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -32,6 +33,13 @@ const (
 	userMail7LargeMonthMessageCount = 2000
 	userMail7LargeCount             = userMail7LargeMonthCount*userMail7LargeMonthMessageCount + 1
 	userMail7LargeSubjectPrefix     = "Log entry "
+	// how many files one push of them holds, a third of a month's with its list
+	userMail7LargePushCount = 667
+	// how many drives' writes the evs block is allotted
+	userMail7LargeDriveCount = 100
+	// what a relay may carry for each message where a home store has no direct path: its entry, record and key slot on
+	// the way there, and the same with their proofs on the way back
+	userMail7LargeRelayByteCount = 16 * 1024
 )
 
 // The numbered old message, oldest first from 1.
@@ -43,9 +51,11 @@ func userMail7LargeBody(number int) string {
 	return fmt.Sprintf("Entry %05d of the reading log.\r\nPages read: %d.", number, number*7%311)
 }
 
-// Puts the old months in Dana's mailbox as ingest leaves mail, each month's messages first and its list after them, so
-// no list names a message that is not there. extra is said by message 1 beside its own body. One push follows another,
-// as one device's ingest pushes: evs merges a push onto a ref that moved under it ten times as slowly.
+// Puts the old months in Dana's mailbox as ingest leaves mail, each month's list with the last of its messages, so no
+// list names a message that is not there. extra is said by message 1 beside its own body. One push follows another, as
+// one device's ingest pushes: evs merges a push onto a ref that moved under it ten times as slowly. Each push is about as
+// large as one part may be, so all of them stay within evs's window: past 128 a push waits for a fold of the oldest 64,
+// which writes one entry at a time.
 func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId sidecar.Id, extra string) {
 	t.Helper()
 	repo := self.Phone.app.Core().EvsClient().Repo(repoId)
@@ -76,15 +86,11 @@ func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId
 		if err != nil {
 			return err
 		}
-		for push := range slices.Chunk(writes, 250) {
+		writes = append(writes, &sidecar.EvsPathWrite{Path: sidecar.MailIndexPath(month, 0), Content: bytes.NewReader(list)})
+		for push := range slices.Chunk(writes, userMail7LargePushCount) {
 			if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: push}); err != nil {
 				return fmt.Errorf("month %s: %w", month, err)
 			}
-		}
-		if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: []*sidecar.EvsPathWrite{
-			{Path: sidecar.MailIndexPath(month, 0), Content: bytes.NewReader(list)},
-		}}); err != nil {
-			return fmt.Errorf("the list of month %s: %w", month, err)
 		}
 		return nil
 	}
@@ -118,8 +124,10 @@ func (self *userMail7App) download(first int, last int, got *userMail7Download) 
 		return fmt.Errorf("messages %d to %d were answered %q: %w", first, last, status, err)
 	}
 	for _, line := range lines {
+		// beside the messages asked for the server tells of flags that another app changed (RFC 9051, 7.5.2), here Apple
+		// Mail's \Seen of the newest one
 		fetched := userMail7Fetched.FindStringSubmatch(line)
-		if fetched == nil {
+		if fetched == nil || !strings.Contains(fetched[1], "BODY[]") {
 			continue
 		}
 		uid := userMail7Uid.FindStringSubmatch(fetched[1])
@@ -141,10 +149,16 @@ func runUserMail7LargeMailbox(t *testing.T) {
 	t.Helper()
 	run := newUserVariantRun(t, "MAIL-7", userVariantHosted, userVariantStore)
 	closing := newCaseClose(t, "MAIL-7", nil)
+	// the mailbox itself goes to the store and comes back
+	closing.settings.RelayMostByteCount = userMail7LargeCount * userMail7LargeRelayByteCount
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		home := openUserMail7Home(t, run, closing, privacy)
-		// two years of mail, which came a message at a time, is put there first
+		// two years of mail, which came a message at a time, is put there first. evs paces its writes for the life of its
+		// drives, at some fifty new files a second, so for this one drive to take them in minutes it is allotted as many
+		allotment := evsservice.DefaultBudgetLoopSettings()
+		allotment.Budget.DriveByteCount *= userMail7LargeDriveCount
+		(&dueStack{world: home.World}).fundWritesOf(t.Context(), t, allotment)
 		filling, filled := home.World.StepContext(t.Context(), 8*time.Minute)
 		defer filled()
 		const newest, news = "First of the new year", "While it downloads"
@@ -210,6 +224,9 @@ func runUserMail7LargeMailbox(t *testing.T) {
 					if err := app.download(first, min(first+rangeCount-1, userMail7LargeCount), got); err != nil {
 						problems <- err
 						return
+					}
+					if done := first + rangeCount - 1; done%5000 == 0 {
+						t.Logf("message %d was down after %s", done, time.Since(start).Round(time.Second))
 					}
 				}
 			})

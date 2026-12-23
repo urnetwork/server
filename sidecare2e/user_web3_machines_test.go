@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,7 @@ func TestE2eUserWeb3Machines(t *testing.T) {
 	settings.Policy = userWeb3Policy(t)
 	runUserWebWorld(t, newUserVariantRun(t, "WEB-3", userVariantHosted), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
 		desktop := world.AddNative(ctx, t, "desktop")
+		world.closing.joined(world, desktop)
 		world.trustIssuer(ctx, t, desktop)
 		desktop.AwaitConfig(ctx, t, world.Phone.app.Core().ConfigFollower().Client().Pin().GetVersion())
 		world.openBridge(ctx, t, desktop)
@@ -170,6 +172,8 @@ func TestE2eUserWeb3Machines(t *testing.T) {
 			world.run.AddFaults(1)
 		}
 		world.Ingress.SetOffline(userVariantPhone, false)
+		// as the phone's system tells the app of a network that came up
+		world.Phone.device.NetworkChanged()
 		world.awaitListeners(ctx, t, site, phoneId)
 		server.shows(ctx, t, reader, site, writer.article)
 		if !slices.ContainsFunc(server.heard(), func(change *sdk.SidecarRepoChange) bool {
@@ -208,7 +212,7 @@ func (self *userWeb1World) visitEach(ctx context.Context, t testing.TB, site *us
 	visitors, streams := map[string]*userWeb1Browser{}, map[string]*websocket.Conn{}
 	for index := 0; len(streams) < count; index++ {
 		if visitorMaxCount <= index {
-			t.Fatalf("%d visitors reached %d servers alone", index, len(streams))
+			t.Fatalf("%d visitors reached %d servers alone: %q", index, len(streams), slices.Sorted(maps.Keys(streams)))
 		}
 		visitor := self.browserAt(t, fmt.Sprintf("visitor %d", index+1), netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0x03, byte(index), 15: 1}))
 		who, stream := visitor.reaches(ctx, t, site)
@@ -335,12 +339,42 @@ func openUserWeb3AppServer(ctx context.Context, t testing.TB, world *userWeb1Wor
 		t.Fatal(err)
 	}
 	self.repoId = repoId
+	world.closing.statements = append(world.closing.statements, "repo_create by phone")
 	userVariantResult(ctx, t, "write the blog's first page", func(callback sdk.SidecarResultCallback) {
 		app.GetEvs().Write(repoId, userWeb3Article, []byte("<!doctype html><title>Dana's blog</title>"), "", callback)
 	})
 	changes := app.GetEvs().AddRepoChangeListener(repoId, self)
 	t.Cleanup(changes.Close)
+	installUserWeb3Gate(ctx, t, app)
 	return self
+}
+
+// Installs §5.4's outward-action gate on the app's core, as `ur daemon` does on its own. The sdk installs none and has
+// no call for an app to do so, so its GetSockets().Listen of a tls/ name is refused on every phone (ErrSidecarGateDenied):
+// this stands in for the missing piece, and only what follows the gate is the app's own.
+func installUserWeb3Gate(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
+	t.Helper()
+	follower := app.Core().ConfigFollower()
+	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
+		t.Fatal("the app's configuration does not stand")
+	}
+	client := follower.Client()
+	gate, remove, err := app.Core().InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
+		Grants: follower.AclEngine(),
+		States: func() (sidecar.ApprovalStates, error) {
+			return follower.ApprovalStates(client)
+		},
+	})
+	if err != nil {
+		t.Fatalf("the app's gate: %v", err)
+	}
+	if gate == nil {
+		t.Fatal("the sdk installs a gate of its own now: this stand-in is to go")
+	}
+	userVariantCleanup(t, remove)
+	if _, err := gate.Reconcile(ctx); err != nil {
+		t.Fatalf("the app's gate: %v", err)
+	}
 }
 
 // sdk.SidecarRepoChangeListener.
@@ -478,6 +512,9 @@ func (self *userWeb3AppServer) shows(ctx context.Context, t testing.TB, reader *
 			t.Fatalf("the blog went back from the newest article (%v)", err)
 		}
 	}
+	const view = "Dana's blog"
+	reader.world.closing.Screens().Showed(reader.name, view, string(article))
+	reader.world.closing.Screens().Says(reader.name, view, self.canary)
 }
 
 // The app's listener as net/http serves one: each Accept is the sdk's.

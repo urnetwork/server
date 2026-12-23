@@ -47,9 +47,11 @@ const (
 	noticeServerFetch   = "fetch"
 	noticeLocationsTool = "providerLocations"
 
-	noticePageHost   = "herbarium.example"
-	noticePagePath   = "/beds/lavender"
-	noticePageUrl    = "https://" + noticePageHost + noticePagePath
+	noticePageHost = "herbarium.example"
+	noticePagePath = "/beds/lavender"
+	noticePageUrl  = "https://" + noticePageHost + noticePagePath
+	// what an agent still asks the retired tool for: another address, since its own server is told it
+	noticeRetiredUrl = "https://seedbank.example/beds/rosemary"
 	noticePageText   = "The lavender bed is cut back in the last week of August."
 	noticePageTitle  = "The lavender bed"
 	noticePageCookie = "herbarium-visitor-5e1f"
@@ -663,9 +665,16 @@ func readNoticePage(ctx context.Context, t testing.TB, world *userToolWorld) {
 	if strings.Contains(tool.Description, "server") || strings.Contains(tool.Description, "cookie") {
 		t.Errorf("web_fetch speaks of a server or of cookies: %s", tool.Description)
 	}
-	world.requirePrivate(t, map[string]string{
-		"the page's host": noticePageHost, "the page's path": noticePagePath, "the page's text": noticePageText, "the page's cookie": noticePageCookie,
-	})
+	private := map[string]string{"the page's host": noticePageHost, "the page's path": noticePagePath, "the page's text": noticePageText}
+	closing := world.closing
+	closing.plant(private)
+	closing.plantUnshown("the page's cookie", noticePageCookie, "a page's cookie is the site's, and the device's fetch keeps none")
+	private["the page's cookie"] = noticePageCookie
+	world.requirePrivate(t, private)
+	closing.registered(userToolLaptop)
+	closing.once("page read", func() []string { return userTool2Reads(world.public, noticePageHost) }, noticePageHost+noticePagePath+" 1", noticePageHost+noticePagePath+" 2")
+	closing.costsNothing(0, sidecar.WebFetchToolName)
+	closing.terminalSays(noticePageText)
 }
 
 // The skill a device's own release installs, which is the published copy from the launch on.
@@ -700,7 +709,7 @@ func TestE2eUserNotice2(t *testing.T) {
 	surfaces := readNoticeSurfaces(t)
 	requireTierSite(t)
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case = "garden-notes", "NOTICE-2"
+	settings.Name, settings.Case, settings.Close = "garden-notes", "NOTICE-2", "NOTICE-2"
 	settings.ConfigureWorld = func(world *WorldSettings) {
 		if !slices.Contains(world.Blocks, WorldBlockMcp) {
 			world.Blocks = append(slices.Clone(world.Blocks), WorldBlockMcp)
@@ -767,7 +776,7 @@ func TestE2eUserNotice2(t *testing.T) {
 		if after.locations != before.locations {
 			t.Errorf("the launch changed the provider locations from %s to %s", before.locations, after.locations)
 		}
-		if _, err := after.session.CallTool(ctx, &mcpclient.CallToolParams{Name: noticeServerFetch, Arguments: map[string]any{"url": noticePageUrl}}); err == nil ||
+		if _, err := after.session.CallTool(ctx, &mcpclient.CallToolParams{Name: noticeServerFetch, Arguments: map[string]any{"url": noticeRetiredUrl}}); err == nil ||
 			!strings.Contains(err.Error(), `unknown tool "fetch"`) {
 			t.Errorf("the retired tool answered %v", err)
 		}

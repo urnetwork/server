@@ -4,8 +4,8 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,14 +23,13 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // DUE-1. A time in the request is the run's deadline, kept from her request to the stop.
 func TestE2eUserDue1(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-1", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		agent, closeAgent := stack.openPhoneAgent(ctx, t, "dana-login", dueWorker, "read", "write", "work_plan")
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
@@ -162,16 +161,19 @@ func TestE2eUserDue1(t *testing.T) {
 			dueBound{Due: due, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 		// Stop now delivers what works, and names what is missing
 		dueWantPartial(t, view, writer, []string{"Test an empty password", "Note the fix"}, map[string]string{dueLoginPath: dueLoginFixed})
+		stack.says(t, due26Phone, due26RunView, word)
+		stack.says(t, due26Phone, dueCardView, "first pass in about 6 min · due 3:20 pm", "due 3:35 pm")
 	})
 }
 
 // DUE-1, also. A wall time is Dana's own, though her phone's process has no zone to read it in, and a model in a
 // weak harness gets the same deadline and meter line.
 func TestE2eUserDue1LocalTime(t *testing.T) {
-	withDueOptions(t, &dueOptions{ProcessZone: time.UTC}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, closeDueCase(t, "DUE-1", &dueOptions{ProcessZone: time.UTC}), func(t testing.TB, ctx context.Context, stack *dueStack) {
 		// 2 pm there, so 5 pm is still ahead
 		name, zone := dueZoneAtHour(t, stack.clock.Now(), 14)
 		stack.space.GetApi().SetMailLocale(name, nil)
+		word := stack.privacy.word("Dana's request")
 		for _, each := range []struct {
 			name, model, prompt string
 			due                 func(requested time.Time) time.Time
@@ -186,7 +188,7 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 			agent, closeAgent := stack.openPhoneAgent(ctx, t, each.name, each.model, "read", "write", "work_plan")
 			script := stack.script(each.model)
 			first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("as asked")))
-			if err := agent.view.Prompt(agent.id, each.prompt); err != nil {
+			if err := agent.view.Prompt(agent.id, each.prompt+" "+word); err != nil {
 				t.Fatal(err)
 			}
 			script.request(ctx, t, first)
@@ -218,13 +220,15 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 				dueBound{Due: due, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 			closeAgent()
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
 // DUE-1, also. `ur harness deadline` shows the run's clock in a terminal and changes it there, at Dana's word.
 func TestE2eUserDue1Terminal(t *testing.T) {
+	options := closeDueCase(t, "DUE-1", &dueOptions{})
 	executable := dueTerminal(t)
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		const name = "dana-terminal"
@@ -232,8 +236,9 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script := stack.script(dueWorker)
+		word := stack.privacy.word("Dana's request")
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("3:20 pm")))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -288,14 +293,17 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 		dueWantBounds(t, view, stack.laptop.Sidecar().Identity().SidecarId, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Source: sidecar.HarnessDeadlineNone}, dueBound{Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, due26TerminalView, "due 3:45 pm", "No deadline")
 	})
 }
 
 // DUE-1, also. The run is on Dana's laptop and she is away from it: her phone shows its clock, and what she taps there
 // is her own word on the laptop.
 func TestE2eUserDue1Phone(t *testing.T) {
+	options := closeDueCase(t, "DUE-1", &dueOptions{})
 	executable := dueTerminal(t)
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		const name = "dana-away"
@@ -303,8 +311,9 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script := stack.script(dueWorker)
+		word := stack.privacy.word("Dana's request")
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("3:20 pm")))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -317,6 +326,7 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		phone := (&due6Desk{core: stack.laptop.Sidecar(), view: agent.view}).reachFrom(ctx, t, stack.device)
 		shown := &dueEvents{changed: make(chan struct{})}
 		subscription := phone.view.AddListener(shown)
+		stack.keeps(due26Phone, due26RunView, shown.shown)
 		defer func() {
 			if received, _, err := shown.read(); t.Failed() {
 				t.Logf("what the phone was shown, %v:\n%s", err, dueTrail(received))
@@ -325,7 +335,9 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		}()
 		phone.open(ctx, t, run)
 		connected := func() { dueConnected(ctx, t, phone, run) }
-		if card := phone.card(t, run); !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
+		card := phone.card(t, run)
+		stack.keepsText(due26Phone, dueCardView, strings.Join(card.Lines(), "\n"))
+		if !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
 			t.Fatalf("the phone's card reads %q", card.Clock.CardLine(card.At))
 		}
 
@@ -373,6 +385,12 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		dueWantBounds(t, view, stack.laptop.Sidecar().Identity().SidecarId, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, dueCardView, "due 3:35 pm")
+		// the phone came to the run after the request, and shows each change of its clock
+		stack.says(t, due26Phone, dueCardView, "first pass in about 9 min · due 3:20 pm")
+		due := func(at time.Time) string { return `"due":"` + at.Local().Format("2006-01-02T15:04") }
+		stack.says(t, due26Phone, due26RunView, `"type":"`+string(sidecar.HarnessEventDeadline)+`"`, due(extended), due(later))
 	})
 }
 
@@ -421,7 +439,7 @@ const (
 // DUE-2. With no time named, the agent proposes twice its corrected estimate before it writes. Sam changes it and
 // removes it, and a scheduled run no one attends gets the same within the cap.
 func TestE2eUserDue2(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-2", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		stack.clock.advanceTo(t, stack.at(10))
 		agent, closeAgent := stack.openPhoneAgent(ctx, t, "sam-notes", dueMeasured, "read", "write", "work_plan")
 		defer closeAgent()
@@ -504,13 +522,15 @@ func TestE2eUserDue2(t *testing.T) {
 		defer closeNight()
 		night.run(ctx, t, "nightly-notes", dueMeasured, 12, 30*time.Minute)
 		night.run(ctx, t, "nightly-archive", dueMeasured, 144, 4*time.Hour)
+		stack.says(t, due26Phone, due26RunView, word)
+		stack.says(t, due26Phone, dueCardView, "first pass in about 15 min · due 3:40 pm", "No deadline")
 	})
 }
 
 // DUE-2, also. A lower cap in Settings › Agents holds the next unattended run, and a model in a weak harness
 // proposes the same way.
 func TestE2eUserDue2Cap(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-2", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		lowered := dueChangeDefaults(t, stack.phone, func(defaults *sidecar.HarnessDeadlineDefaults) { defaults.ProposalCapMinutes = 60 })
 		awaitPassiveVaultT3(t, ctx, "the lower cap on Sam's laptop", func(ctx context.Context) (bool, error) {
 			current, err := stack.laptop.Sidecar().HarnessInstructions(ctx)
@@ -525,8 +545,9 @@ func TestE2eUserDue2Cap(t *testing.T) {
 		agent, closeAgent := stack.openPhoneAgent(ctx, t, "sam-weak", dueWeak, "read", "write", "work_plan")
 		defer closeAgent()
 		script := stack.script(dueWeak)
+		word := stack.privacy.word("Sam's request")
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueNotesPlan(12)))
-		if err := agent.view.Prompt(agent.id, "Sort my notes into folders."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Sort my notes into folders. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -546,6 +567,7 @@ func TestE2eUserDue2Cap(t *testing.T) {
 		if err := agent.agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
@@ -587,15 +609,15 @@ func (self *dueAgent) child(ctx context.Context, t testing.TB, name string) stri
 
 // DUE-3. No later step takes the first pass's place. One beside it runs only in the room the first pass leaves.
 func TestE2eUserDue3(t *testing.T) {
-	executable := dueTerminal(t)
-	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
+	options := closeDueCase(t, "DUE-3", &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
 		// the agent and one child fill the laptop, so a third must wait for room
 		settings.AgentConcurrentCount = 2
 		// its cores are otherwise idle, and an answer here comes as fast as the test gives it: DUE-30 holds the engine's own
 		// speed to its limit
 		settings.SetHostMeterForTest(dueIdleHost{})
 		settings.Hosts.EngineSlowdown = 1000
-	}}
+	}})
+	executable := dueTerminal(t)
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
@@ -734,22 +756,24 @@ func TestE2eUserDue3(t *testing.T) {
 		agent.workspaceHolds(t, dueSessionPath, dueSessionText)
 		view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, agent.agent)
 		dueWantPasses(t, view, stack.laptop.Sidecar().Identity().SidecarId, "delivered", "kept")
+		stack.says(t, due26Laptop, due26RunView, word)
 	})
 }
 
 // DUE-3, also. A weak model keeps its own order until the first pass is past due, unless the bench turned the refusal
 // on for it, and a plan that marks no pass is all first pass.
 func TestE2eUserDue3Weak(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-3", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		stack.clock.advanceTo(t, stack.start)
 		plan := dueOrderPlan("in 40 minutes")
+		word := stack.privacy.word("Dana's request")
 
 		// opens an agent whose first answer is plan and whose next one asks for changed
 		begin := func(name, model string, plan, changed duePlan) (*dueAgent, func(), *dueScript, *dueTurn) {
 			agent, closeAgent := stack.openPhoneAgent(ctx, t, name, model, "read", "write", "work_plan")
 			script := stack.script(model)
 			first := script.turn(t, "", dueCall(t, name+"-plan", "work_plan", plan))
-			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 				t.Fatal(err)
 			}
 			script.request(ctx, t, first)
@@ -845,19 +869,20 @@ func TestE2eUserDue3Weak(t *testing.T) {
 		}
 		stop(agent, last)
 		closeAgent()
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
 // DUE-3, also. A weak model's later step, taken before its first pass, runs only in idle capacity: another first pass that
 // waits for room gets the core once the answer under way ends. A step of its own first pass gives its core to nobody.
 func TestE2eUserDue3Idle(t *testing.T) {
-	executable := dueTerminal(t)
-	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
+	options := closeDueCase(t, "DUE-3", &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
 		// one agent fills the laptop, whose cores and engine are otherwise idle, as in DUE-3
 		settings.AgentConcurrentCount = 1
 		settings.SetHostMeterForTest(dueIdleHost{})
 		settings.Hosts.EngineSlowdown = 1000
-	}}
+	}})
+	executable := dueTerminal(t)
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
@@ -895,7 +920,8 @@ func TestE2eUserDue3Idle(t *testing.T) {
 		// the weak model takes step 4 first and its first pass is still to start
 		plan := dueOrderPlan("in 40 minutes").with(map[string]string{"1": "todo", "4": "doing"})
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-		if err := weak.view.Prompt(weak.id, "Fix the login bug in 40 minutes."); err != nil {
+		word := stack.privacy.word("Dana's request")
+		if err := weak.view.Prompt(weak.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -959,6 +985,7 @@ func TestE2eUserDue3Idle(t *testing.T) {
 		weak.workspaceHolds(t, dueDocsPath, dueDocsText)
 		view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, weak.agent)
 		dueWantPasses(t, view, stack.laptop.Sidecar().Identity().SidecarId, "delivered", "kept")
+		stack.says(t, due26Laptop, due26RunView, word)
 	})
 }
 
@@ -1004,8 +1031,9 @@ func (self *dueAgent) firstPasses(t testing.TB) int {
 // DUE-4. The first pass is delivered as soon as its checks pass, read by the mentor, told to her phone once, and only
 // then does the first later item come. A first pass whose checks fail is none of these.
 func TestE2eUserDue4(t *testing.T) {
+	options := closeDueCase(t, "DUE-4", &dueOptions{Wake: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Wake: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		phone, closePhone := stack.sleepPhone(ctx, t)
@@ -1157,6 +1185,8 @@ func TestE2eUserDue4(t *testing.T) {
 
 		stack.failedFirstPass(ctx, t, desktop, plan)
 		phone.wantSummons(ctx, t)
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, dueCardView, "First pass ready")
 	})
 }
 
@@ -1231,14 +1261,16 @@ func (self *dueStack) failedFirstPass(ctx context.Context, t testing.TB, desktop
 // DUE-4, also. A mentor that never answers holds nothing up: the first pass is delivered on its checks alone and its
 // card says so. With the notice off in Settings the card still shows and the phone sleeps on, until it is on again.
 func TestE2eUserDue4Alone(t *testing.T) {
+	options := closeDueCase(t, "DUE-4", &dueOptions{Wake: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Wake: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
 		phone, closePhone := stack.sleepPhone(ctx, t)
 		defer closePhone()
 		stack.clock.advanceTo(t, stack.start)
 		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		word := stack.privacy.word("Dana's request")
 
 		// runs the login fix to its delivery and end, and returns the result the card shows
 		var runs []sidecar.HarnessAgent
@@ -1252,7 +1284,7 @@ func TestE2eUserDue4Alone(t *testing.T) {
 			plan := dueDeliveryPlan("Fix the login bug")
 			plan.Deadline, plan.Later, plan.Steps = "in 40 minutes", nil, plan.Steps[:3]
 			first := script.turn(t, "", dueCall(t, name+"-plan", "work_plan", plan))
-			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 				t.Fatal(err)
 			}
 			script.request(ctx, t, first)
@@ -1306,18 +1338,21 @@ func TestE2eUserDue4Alone(t *testing.T) {
 		for _, run := range runs {
 			dueWantPasses(t, stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, run), stack.laptop.Sidecar().Identity().SidecarId, "delivered")
 		}
+		stack.says(t, due26Laptop, due26RunView, word)
+		stack.says(t, due26Laptop, dueCardView, "First pass ready")
 	})
 }
 
 // DUE-4, also. A later item that changes the first pass's own work brings the mentor back for the final delivery, but
 // only while the run's cap has a consult left.
 func TestE2eUserDue4FinalReview(t *testing.T) {
-	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) { settings.MentorConsultCount = 2 }}
+	options := closeDueCase(t, "DUE-4", &dueOptions{Harness: func(settings *sidecar.HarnessSettings) { settings.MentorConsultCount = 2 }})
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		agent, closeAgent := stack.openPhoneChoice(ctx, t, &dueChoice{Name: "dana-final", Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}})
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		word := stack.privacy.word("Dana's request")
 		plan := duePlan{Goal: "Fix the login bug", Done: "The right password signs in.", FirstPass: []string{"fix"}, Deadline: "in 40 minutes", Estimate: 9,
 			Later: []dueLater{{Text: "Name the arguments", Why: "Easier to read.", Kind: "do"}, {Text: "Shorten the comment", Why: "Easier to read.", Kind: "do"}},
 			Steps: []dueStep{
@@ -1326,7 +1361,7 @@ func TestE2eUserDue4FinalReview(t *testing.T) {
 				{Id: "comment", Title: "Shorten the comment", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueLoginPath}},
 			}}
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -1378,6 +1413,7 @@ func TestE2eUserDue4FinalReview(t *testing.T) {
 		if !strings.Contains(results[0].Review, opinion) || !strings.Contains(results[1].Review, again) || results[2].Review != "" {
 			t.Fatalf("the run's deliveries carry the reviews %q, %q and %q", results[0].Review, results[1].Review, results[2].Review)
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
@@ -1403,7 +1439,8 @@ func dueBuildPlan() duePlan {
 func (self *dueAgent) beginBuild(ctx context.Context, t testing.TB, script *dueScript, plan duePlan) *dueTurn {
 	t.Helper()
 	first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-	if err := self.view.Prompt(self.id, "Fix the login bug in 40 minutes."); err != nil {
+	self.word = self.stack.privacy.word("Dana's request")
+	if err := self.view.Prompt(self.id, "Fix the login bug in 40 minutes. "+self.word); err != nil {
 		t.Fatal(err)
 	}
 	script.request(ctx, t, first)
@@ -1480,8 +1517,9 @@ func (self *dueAgent) drag(t testing.TB, step, before string) error {
 // DUE-5. Each later item starts from the last checkpoint and stays only if the enclave's own tests still pass. One that
 // breaks them is put back, and the delivery is always the last state that passed.
 func TestE2eUserDue5(t *testing.T) {
+	options := closeDueCase(t, "DUE-5", &dueOptions{Build: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Build: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
 		defer closeMachine()
 		const name = "build-login"
@@ -1571,6 +1609,7 @@ func TestE2eUserDue5(t *testing.T) {
 		if left, err := filepath.Glob(filepath.Join(filepath.Dir(stack.container.Workspace()), "tmp", "*")); err != nil || len(left) != 0 {
 			t.Fatalf("the later items left %q behind: %v", left, err)
 		}
+		stack.says(t, dueBuild1, due26RunView, agent.word)
 	})
 }
 
@@ -1578,8 +1617,9 @@ func TestE2eUserDue5(t *testing.T) {
 // touches, and offered on a branch of its own where they pass without reaching one. An item still open at the deadline
 // is put back.
 func TestE2eUserDue5Offered(t *testing.T) {
+	options := closeDueCase(t, "DUE-5", &dueOptions{Build: true})
 	executable := dueTerminal(t)
-	withDueOptions(t, &dueOptions{Build: true}, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
 		defer closeMachine()
 		agent, closeAgent := machine.openChoice(ctx, t, &dueChoice{Name: "build-names", Model: dueWorker, Tools: []string{"bash", "work_plan"}, Test: dueBuildUnittest})
@@ -1626,6 +1666,7 @@ func TestE2eUserDue5Offered(t *testing.T) {
 			t.Fatalf("the run ended in %s with %d later items kept", clock.Phase, clock.LaterKept)
 		}
 		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+		stack.says(t, dueBuild1, due26RunView, agent.word)
 	})
 }
 
@@ -1633,11 +1674,12 @@ func TestE2eUserDue5Offered(t *testing.T) {
 // the plan view, also once the first pass is ready. The item in hand keeps its place, and the agent's next report in its
 // own order undoes nothing of hers.
 func TestE2eUserDue5Ranked(t *testing.T) {
-	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+	withDueStack(t, "DUE-5", func(t testing.TB, ctx context.Context, stack *dueStack) {
 		agent, closeAgent := stack.openPhoneChoice(ctx, t, &dueChoice{Name: "dana-ranked", Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}})
 		defer closeAgent()
 		stack.clock.advanceTo(t, stack.start)
 		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		word := stack.privacy.word("Dana's request")
 		titles := map[string]string{"signing": "Document signing in", "errors": "List the errors", "tests": "Explain the tests"}
 		page := func(id string) string { return "docs/" + id + ".md" }
 		text := func(id string) string { return "# " + titles[id] + "\n\nWritten for new people.\n" }
@@ -1659,7 +1701,7 @@ func TestE2eUserDue5Ranked(t *testing.T) {
 			return plan
 		}
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan("signing", "errors", "tests")))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -1736,6 +1778,7 @@ func TestE2eUserDue5Ranked(t *testing.T) {
 		for id := range titles {
 			agent.workspaceHolds(t, page(id), text(id))
 		}
+		stack.says(t, due26Phone, due26RunView, word)
 	})
 }
 
@@ -2504,9 +2547,15 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 	}
 	var text strings.Builder
 	for i, call := range calls {
-		digest, err := sidecar.SessionRequestSha256Of(call.Request)
-		if err != nil || digest != rebuilt[i].RequestSha256 {
-			t.Fatalf("signed call %d is not the request the model was sent (%v): %s", i+1, err, dueRequestDifference(digest, call.Request, rebuilt, i))
+		// The signed digest names a large part by its reference. The rebuilt
+		// request has each such part put back and checked, as the model read it.
+		sent, sentErr := json.Marshal(call.Request)
+		signed, signedErr := json.Marshal(rebuilt[i].Request)
+		if err := errors.Join(sentErr, signedErr); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(sent, signed) {
+			t.Fatalf("signed call %d is not the request the model was sent: %s", i+1, dueFirstDifference(sent, signed))
 		}
 		if view.Calls[i].Body.GetReportedMicroUsd() != 0 {
 			t.Fatalf("local call %d was charged", i+1)
@@ -2524,23 +2573,14 @@ func (self *dueHostWorld) checkRecord(ctx context.Context, t testing.TB, reader 
 	}
 }
 
-// How a request the model was sent differs from the signed one at index: which
-// signed call holds it instead, or the first place where the two part.
-func dueRequestDifference(digest [sha256.Size]byte, sent *sidecar.InferRequest, rebuilt []*sidecar.SessionRebuilt, index int) string {
-	if other := slices.IndexFunc(rebuilt, func(call *sidecar.SessionRebuilt) bool { return call.RequestSha256 == digest }); 0 <= other {
-		return fmt.Sprintf("it is signed call %d", other+1)
-	}
-	sentText, sentErr := json.Marshal(sent)
-	signedText, signedErr := json.Marshal(rebuilt[index].Request)
-	if err := errors.Join(sentErr, signedErr); err != nil {
-		return err.Error()
-	}
+// Where the request the model was sent and the signed one first part.
+func dueFirstDifference(sent, signed []byte) string {
 	at := 0
-	for at < min(len(sentText), len(signedText)) && sentText[at] == signedText[at] {
+	for at < min(len(sent), len(signed)) && sent[at] == signed[at] {
 		at += 1
 	}
 	around := func(text []byte) []byte { return text[max(at-100, 0):min(at+300, len(text))] }
-	return fmt.Sprintf("no signed call holds it; from byte %d, sent %q, signed %q", at, around(sentText), around(signedText))
+	return fmt.Sprintf("from byte %d, sent %q, signed %q", at, around(sent), around(signed))
 }
 
 // An overrun away from the critical path: the fit holds, so nothing is cut
@@ -2909,11 +2949,11 @@ func TestE2eUserDue17(t *testing.T) {
 				t.Errorf("the %s was not read again after its first status", host.name)
 			}
 		}
-		// Go to the last of the next writes and no further. A write has one
-		// sample interval, which a jump past it would take away.
-		nextWrite := slices.MaxFunc(slices.Collect(maps.Values(kept)), time.Time.Compare).Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval)
-		world.clock.AdvanceTo(nextWrite)
-		for _, host := range all {
+		// Go to each host's next write and no further, the earliest first. A
+		// write has one sample interval, which a jump past it would take away.
+		byWrite := slices.SortedFunc(slices.Values(all), func(a, b *dueHostDevice) int { return kept[a].Compare(kept[b]) })
+		for _, host := range byWrite {
+			world.clock.AdvanceTo(kept[host].Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval))
 			status := world.awaitHostStatus(ctx, t, laptop, host, kept[host].Add(time.Nanosecond))
 			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval || status.Load != loads[host] {
 				t.Errorf("the %s's status followed after %s at load %v", host.name, since, status.Load)
@@ -3114,31 +3154,21 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 
 // Runs the loops that allot evs its writes, as taskworker does in production.
 // Without them the fold that makes room in a repo is never paid for, and the
-// repo takes 255 pushes and then none: half of what 500 helpers make.
+// repo takes 255 pushes and then none: half of what 500 helpers make. One
+// drive's writes pay for less than 500 helpers' folds, so the store has the
+// drives of a small cluster.
 func (self *dueHostWorld) fundWrites(ctx context.Context, t testing.TB) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(ctx)
-	var loops sync.WaitGroup
-	t.Cleanup(func() {
-		cancel()
-		loops.Wait()
-	})
-	host := self.world.T3().Host()
-	for _, clusterId := range host.Blobs.MetadataClusterIds() {
-		loop, err := evsservice.NewBudgetLoop(host, clusterId, dueDrive{}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		loops.Go(func() { loop.Run(ctx) })
-	}
+	(&dueStack{world: self.world}).fundClusterWrites(ctx, t)
 }
 
-// DUE-18. Dana gives an agent on build1, her 32-core enclave, 200 test shards,
-// a build and 500 helpers. The host's own load, memory and storage decide what
-// starts, each wait says what it is for, and the fixed counts only cap it.
+// DUE-18, steps 1 to 4. Dana gives an agent on build1, her 32-core enclave, 200
+// test shards and a build. The host's own load, memory and storage decide what
+// starts, each wait says what it is for, and the fixed counts only cap it. Its
+// 500 helpers are in TestE2eUserDue18Helpers.
 func TestE2eUserDue18(t *testing.T) {
 	const gib = int64(1) << 30
-	const cores, shardCount, targetCount, helperCount = 32, 200, 64, 500
+	const cores, shardCount, targetCount = 32, 200, 64
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
 	shell := newDueHostShell(t, "link", "tests", "build", "suite", "tools")
@@ -3161,7 +3191,7 @@ func TestE2eUserDue18(t *testing.T) {
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
+		// build1 reads its paths again after hundreds of pushes, and is answered all of them again
 		world.privacy.HoldChunks()
 		worldStart := time.Now()
 		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
@@ -3212,39 +3242,17 @@ func TestE2eUserDue18(t *testing.T) {
 			all = append(all, shardCommand(i))
 		}
 		const link = "cd link && make link"
-		launches := &dueCapacityTurn{}
-		helpers := make([]string, helperCount)
-		for i := range helpers {
-			helpers[i] = fmt.Sprintf("helper-%03d", i)
-			launches.calls = append(launches.calls, &computetest.ScriptedToolCall{Id: "launch-" + helpers[i], Name: sidecar.HarnessToolAgentLaunch,
-				Arguments: fmt.Sprintf(`{"name":%q,"model":%q,"instructions":"Answer as %s."}`, helpers[i], computetest.ScriptedModelDefaultName, helpers[i])})
-		}
-		waitArgs, err := json.Marshal(map[string]any{"agents": helpers, "mode": "all", "timeout_ms": (30 * time.Minute).Milliseconds()})
-		if err != nil {
-			t.Fatal(err)
-		}
 		measured, measuredWait := dueShellTurn(t, "measure", link, shardCommand(shardCount)), dueJobWaitTurn(t, build1.model, 2)
 		tight, tightWait := dueShellTurn(t, "tight", append([]string{link}, first...)...), dueJobWaitTurn(t, build1.model, 1+len(first))
 		shards, shardsWait := dueShellTurn(t, "shard", all...).split(), dueJobWaitTurn(t, build1.model, shardCount)
 		builds, buildsWait := dueShellTurn(t, "build", "cd app && make build", "cd suite && make check", "cd tools && ./plain"), dueJobWaitTurn(t, build1.model, 3)
-		helpersWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: string(waitArgs)}
 		end := &dueCapacityTurn{text: "Every shard passed."}
-		planned := duePlanTurn(t, "Run the checkout suite", "Every shard passes", "Run every shard, the build and the helpers", 40)
-		starts := launches.split()
+		planned := duePlanTurn(t, "Run the checkout suite", "Every shard passes", "Run every shard and the build", 40)
 		turns := slices.Concat([]*dueCapacityTurn{planned, measured, measuredWait, tight, tightWait}, shards,
-			[]*dueCapacityTurn{shardsWait, builds, buildsWait}, starts, []*dueCapacityTurn{helpersWait, end})
+			[]*dueCapacityTurn{shardsWait, builds, buildsWait, end})
 		prompt := "Run the checkout suite. " + world.private("DUE-18 prompt")
 		scriptDueCapacityTurns(t, build1.model, "due18", prompt, turns)
-		var held []*computetest.ScriptedStall
-		for _, helper := range helpers {
-			stall := computetest.NewScriptedStall(0)
-			held = append(held, stall)
-			if err := build1.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Answer as " + helper + "."},
-				Text: []string{helper + " is done."}, Stall: stall}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		agentId := app.launch(ctx, t, build1, "dana-checkout", prompt, sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait)
+		agentId := app.launch(ctx, t, build1, "dana-checkout", prompt, sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait)
 		agent := build1.agent(t, agentId)
 
 		// A link never measured runs alone until its first sample. The shard is
@@ -3399,15 +3407,103 @@ func TestE2eUserDue18(t *testing.T) {
 		shell.release(t, "tools", 1)
 		buildsWait.await(ctx, t, "the wait for the build")
 		buildsWait.release()
-		starts[0].await(ctx, t, "its 500 helpers")
+		end.await(ctx, t, "its last words")
 		if state, _, _ := shell.state(); state.Peak != cores {
 			t.Fatalf("the build, the test runner and the tool ran %d threads at once, want all %d", state.Peak, cores)
 		}
-		if shown := dueCapacityRequest(t, build1.model.Calls()[slices.Index(turns, starts[0])]); !strings.Contains(shown, "threads 1 1 1 1") {
+		if shown := dueCapacityRequest(t, build1.model.Calls()[slices.Index(turns, end)]); !strings.Contains(shown, "threads 1 1 1 1") {
 			t.Fatalf("the tool that can't share tokens did not get one thread:\n%s", shown)
 		}
 
-		// Step 5: 32 helpers work at once, and the others wait for a free agent.
+		end.release()
+		if err := agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		logTime("the agent idle")
+		calls := slices.DeleteFunc(build1.model.Calls(), func(call *computetest.ScriptedCall) bool { return *call.Request.RunId != agent.Run().Id() })
+		if len(calls) != len(turns) {
+			t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
+		}
+		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every shard passed.")
+		logTime("the record read")
+		checkDue18Shells(ctx, t, laptop, build1, app)
+		if build1.model.Remaining() != 0 {
+			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
+		}
+		logTime("the shells checked")
+		app.says(t, closing, prompt, "Every shard passed.", "There is no shell here.")
+		world.finish(ctx, t)
+		logTime("the world scanned")
+		qualification.completed = true
+	})
+}
+
+// DUE-18, step 5. An agent on build1 launches 500 helpers at once. As many work
+// as build1 has cores, and the others wait for a free agent.
+func TestE2eUserDue18Helpers(t *testing.T) {
+	const gib = int64(1) << 30
+	const cores, helperCount = 32, 500
+	qualification := readDueCapacityQualification(t, "DUE-18")
+	closing := newDueCaseClose(t, "DUE-18")
+	build := defaultDueHostSettings("build1")
+	build.Physical, build.Logical = cores, cores
+	build.Memory, build.Available = 256*gib, 240*gib
+	settings := defaultDueHostWorldSettings("dana-due18")
+	settings.Closing = closing
+	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
+	settings.Timeout = 9 * time.Minute
+	settings.Hosts = append(settings.Hosts, build)
+	settings.ContextWindow = 1 << 20
+	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
+		// each helper's device reads its paths again after hundreds of pushes, and is answered all of them again
+		world.privacy.HoldChunks()
+		worldStart := time.Now()
+		logTime := func(step string) { t.Logf("%s by %s", step, time.Since(worldStart).Round(time.Second)) }
+		world.fundWrites(ctx, t)
+		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
+		desk := laptop.openDesk(ctx, t, "due18")
+		app := newDueHostView(t, "laptop", desk.app)
+		app.registerKey(t)
+		desk.skipReview(ctx, t)
+		world.links.join(t, laptop.device.Sidecar())
+		world.links.join(t, build1.device.Sidecar())
+		app.manage(t, build1)
+
+		launches := &dueCapacityTurn{}
+		helpers := make([]string, helperCount)
+		for i := range helpers {
+			helpers[i] = fmt.Sprintf("helper-%03d", i)
+			launches.calls = append(launches.calls, &computetest.ScriptedToolCall{Id: "launch-" + helpers[i], Name: sidecar.HarnessToolAgentLaunch,
+				Arguments: fmt.Sprintf(`{"name":%q,"model":%q,"instructions":"Answer as %s."}`, helpers[i], computetest.ScriptedModelDefaultName, helpers[i])})
+		}
+		waitArgs, err := json.Marshal(map[string]any{"agents": helpers, "mode": "all", "timeout_ms": (30 * time.Minute).Milliseconds()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		helpersWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: string(waitArgs)}
+		end := &dueCapacityTurn{text: "Every helper answered."}
+		planned := duePlanTurn(t, "Ask the helpers", "Every helper answers", "Launch the helpers", 40)
+		starts := launches.split()
+		turns := slices.Concat([]*dueCapacityTurn{planned}, starts, []*dueCapacityTurn{helpersWait, end})
+		prompt := "Ask 500 helpers at once. " + world.private("DUE-18 helpers prompt")
+		scriptDueCapacityTurns(t, build1.model, "due18-helpers", prompt, turns)
+		var held []*computetest.ScriptedStall
+		for _, helper := range helpers {
+			stall := computetest.NewScriptedStall(0)
+			held = append(held, stall)
+			if err := build1.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Answer as " + helper + "."},
+				Text: []string{helper + " is done."}, Stall: stall}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		agentId := app.launch(ctx, t, build1, "dana-helpers", prompt, sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait)
+		agent := build1.agent(t, agentId)
+		planned.await(ctx, t, "its plan")
+		// The laptop loses its link to build1, whose agent works on regardless.
+		qualification.dropLinks(t, world, build1, func() { app.manage(t, build1) })
+		planned.release()
+
+		// 32 helpers work at once, and the others wait for a free agent.
 		reached := make(chan int, helperCount)
 		for i, stall := range held {
 			go func() {
@@ -3463,14 +3559,12 @@ func TestE2eUserDue18(t *testing.T) {
 		if len(calls) != len(turns) {
 			t.Fatalf("Dana's agent made %d model calls, want %d", len(calls), len(turns))
 		}
-		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every shard passed.")
+		world.checkRecord(ctx, t, laptop.record, build1, agent, calls, "Every helper answered.")
 		logTime("the record read")
-		checkDue18Shells(ctx, t, laptop, build1, app)
 		if build1.model.Remaining() != 0 {
 			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
 		}
-		logTime("the shells checked")
-		app.says(t, closing, prompt, "Every shard passed.", "There is no shell here.")
+		app.says(t, closing, prompt, "Every helper answered.")
 		world.finish(ctx, t)
 		logTime("the world scanned")
 		qualification.completed = true
@@ -3554,6 +3648,12 @@ func (self *dueHostView) openScoutsWithin(ctx context.Context, t testing.TB, hos
 // The agent of openScouts, asked with prompt.
 func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, hosts []*dueHostDevice, steps ...dueCapacityStep) *dueScouts {
 	t.Helper()
+	return self.openScoutsAfter(ctx, t, host, name, prompt, nil, hosts, steps...)
+}
+
+// As openScoutsAsked, for an agent that takes the turns of before ahead of its plan.
+func (self *dueHostView) openScoutsAfter(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, before []*dueCapacityTurn, hosts []*dueHostDevice, steps ...dueCapacityStep) *dueScouts {
+	t.Helper()
 	agentId, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, computetest.ScriptedModelDefaultName))
 	if err != nil {
 		t.Fatal(err)
@@ -3563,7 +3663,7 @@ func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host
 	scouts.plan = &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan.json(t)}
 	scouts.started = &dueCapacityTurn{name: "write", args: `{"path":"pages.json","content":"{}\n"}`}
 	scouts.end = &dueCapacityTurn{text: dueScoutGoal + "."}
-	scriptDueCapacityTurns(t, host.model, name, prompt, []*dueCapacityTurn{scouts.plan, scouts.started})
+	scriptDueCapacityTurns(t, host.model, name, prompt, slices.Concat(before, []*dueCapacityTurn{scouts.plan, scouts.started}))
 	// The answers come back as messages of the run, after the write's result.
 	scouts.end.stall = computetest.NewScriptedStall(0)
 	if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Child answer"}, Text: []string{scouts.end.text},
@@ -3586,6 +3686,10 @@ func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host
 	}
 	if err := self.view.Prompt(agentId, prompt); err != nil {
 		t.Fatal(err)
+	}
+	for _, turn := range before {
+		turn.await(ctx, t, "a turn before its plan")
+		turn.release()
 	}
 	scouts.plan.await(ctx, t, "its plan")
 	return scouts
@@ -3675,7 +3779,8 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 // DUE-19. An agent on build1 has steps its Harness may start elsewhere. They
 // stay with their data while build1 has room, and go to build2 once build1 has
 // been full for five seconds. The first pass's serial step goes to the
-// fastest cores, and nothing goes to a host asleep or out of Dana's reach.
+// fastest cores, and nothing goes to a host asleep or out of Dana's reach, nor
+// away from build1 once the agent carries the private mark.
 //
 // This holds the placement of the plan's own steps. Test shards and the enclave
 // the agent proposes are in TestE2eUserDue19Commands.
@@ -3748,6 +3853,31 @@ func TestE2eUserDue19(t *testing.T) {
 		load(build1, .1)
 		second.finish(ctx, t, app, build1)
 
+		// An agent that has looked into Dana's vault carries its private mark.
+		// Its step would take that to build2, so it stays with build1, which is
+		// full past the five seconds while build2 has room.
+		private := app.openScoutsAfter(ctx, t, build1, "private-pages", "Read the pages with private-pages in 2 hours.",
+			[]*dueCapacityTurn{{name: sidecar.HarnessToolEvsList, args: fmt.Sprintf(`{"repo":%q,"path":""}`, world.vaultId)}}, both, dueScoutStep("private", 10))
+		if marks, err := private.agent.Run().Marks(); err != nil || marks&sidecar.HarnessMarkPrivate == 0 {
+			t.Fatalf("the look into the vault left the run the marks %v: %v\n%s", marks, err, dueLastRequest(t, build1.model))
+		}
+		answered := len(build2.model.Calls())
+		load(build1, .95)
+		heldWaits := app.hostWaits(build1, "CPU")
+		private.plan.release()
+		app.awaitHostWaits(ctx, t, build1, "CPU", heldWaits, 2)
+		heldFrom := world.clock.Now()
+		app.awaitWhere(ctx, t, "build1 full past the wait for it", func(event *sidecar.HarnessEvent) bool {
+			sample := dueHostSample(event.Hosts(), build1)
+			return sample != nil && sample.Load == .95 && sample.At.After(heldFrom.Add(hold))
+		}, 1)
+		load(build1, .1)
+		at(private, "private", build1)
+		private.finish(ctx, t, app, build1)
+		if calls := len(build2.model.Calls()); calls != answered {
+			t.Fatalf("build2 was given %d calls of an agent with the private mark", calls-answered)
+		}
+
 		// Also: build2 sleeps. With build1 full again the step waits for it,
 		// and nothing reaches build2.
 		third := app.openScouts(ctx, t, build1, "third-pages", both, dueScoutStep("four", 10))
@@ -3773,10 +3903,10 @@ func TestE2eUserDue19(t *testing.T) {
 				t.Errorf("the %s was given %d calls", name, len(calls))
 			}
 		}
-		for _, scouts := range []*dueScouts{first, second, third} {
+		for _, scouts := range []*dueScouts{first, second, private, third} {
 			world.checkRecord(ctx, t, world.hosts["laptop"].record, build1, scouts.agent, scouts.calls(build1), scouts.end.text)
 		}
-		app.says(t, closing, first.end.text, first.id, second.id, third.id)
+		app.says(t, closing, first.end.text, first.id, second.id, private.id, third.id)
 		world.finish(ctx, t)
 		qualification.completed = true
 	})
@@ -4032,7 +4162,10 @@ func dueLoginPlan(deadline string) duePlan {
 
 // An agent Dana opened in an app of hers, with its private workspace.
 type dueAgent struct {
-	stack     *dueStack
+	stack  *dueStack
+	device string
+	// a private word of the request, where the agent's own steps make it (beginBuild)
+	word      string
 	view      *sdk.SidecarHarness
 	id        string
 	agent     sidecar.HarnessAgent
@@ -4068,6 +4201,15 @@ func (self *dueEvents) read() ([]*sidecar.HarnessEvent, <-chan struct{}, error) 
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.received), self.changed, self.failure
+}
+
+// What the app showed of it all.
+func (self *dueEvents) shown() string {
+	received, _, err := self.read()
+	if err != nil {
+		return err.Error()
+	}
+	return dueShownLines(received)
 }
 
 // What Dana chooses for an agent she opens.
@@ -4121,7 +4263,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened := &dueAgent{stack: self, view: view, id: id, agent: userBotFileAgent(t, core, id)}
+	opened := &dueAgent{stack: self, device: self.deviceName(core), view: view, id: id, agent: userBotFileAgent(t, core, id)}
 	opened.workspace = checkUserBotFileWorkspace(t, parent, true)
 	for path, text := range map[string]string{dueLoginPath: dueLoginBroken, dueNotePath: "# Changes\n"} {
 		file := filepath.Join(opened.workspace, path)
@@ -4134,6 +4276,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	}
 	opened.events = &dueEvents{changed: make(chan struct{})}
 	subscription := view.AddListener(opened.events)
+	self.keeps(opened.device, due26RunView, opened.events.shown)
 	return opened, func() {
 		received, _, err := opened.events.read()
 		if t.Failed() {
@@ -4246,6 +4389,7 @@ func (self *dueAgent) card(t testing.TB) sidecar.HarnessRunCard {
 	if err := json.Unmarshal([]byte(raw), &card); err != nil {
 		t.Fatal(err)
 	}
+	self.stack.keepsText(self.device, dueCardView, strings.Join(card.Lines(), "\n"))
 	return card
 }
 

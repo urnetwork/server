@@ -174,6 +174,14 @@ func (self *userBot6Desk) command(t testing.TB, ctx context.Context, answers []u
 	return ended.output
 }
 
+// Shows a run on the phone as what, and has the case's close hold that screen
+// to each of says.
+func (self *userBot6Desk) shows(t testing.TB, ctx context.Context, what string, run string, says ...string) {
+	t.Helper()
+	self.closing.Screens().Showed("phone", what, self.command(t, ctx, nil, says, "show", run))
+	self.closing.Screens().Says("phone", what, says...)
+}
+
 // Checks each run's signed origin in the record: Dana's own from her phone,
 // and her agent's, which read other writers' words first, from her laptop.
 func (self *userBot6Desk) checkOrigins(t testing.TB, ctx context.Context) {
@@ -243,7 +251,10 @@ func TestE2eUserBot6(t *testing.T) {
 		team := newUserFlTeam(t, ctx, world, executable)
 		team.configure = func(name string, settings *sidecar.SidecarSettings) {
 			if strings.HasPrefix(name, "dana-phone") {
-				settings.Clock = clock
+				if settings.Skill == nil {
+					settings.Skill = sidecar.DefaultSkillSettings()
+				}
+				settings.Skill.SetClockForTest(clock)
 			}
 		}
 		devices := team.join(t, ctx, world, "dana", "dana-phone", "dana-laptop")
@@ -275,7 +286,7 @@ func TestE2eUserBot6(t *testing.T) {
 		userBot6AtTheLaptop(t, ctx, desk, claude, gate)
 		userBot6Ends(t, ctx, desk, claude)
 		schedule.at(ctx, t, world.World, userBot6AfterClosing, reread)
-		userBot6Preview(t, ctx, desk, closeChannel)
+		last := userBot6Preview(t, ctx, desk, closeChannel)
 
 		desk.checkOrigins(t, ctx)
 		requireUserFlBrokerIdle(t, world)
@@ -290,6 +301,8 @@ func TestE2eUserBot6(t *testing.T) {
 		if asleep.err == nil || !strings.Contains(asleep.output, "no open matching session of Claude Code") {
 			t.Errorf("the phone sent a task to a sleeping laptop: %v\n%s", asleep.err, asleep.output)
 		}
+		// awake again, Dana leaves Claude Code
+		last.close(t)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -332,28 +345,41 @@ func userBot6Offered(t testing.TB, ctx context.Context, desk *userBot6Desk, team
 		return userFlOfferOf(t, phone.offers(t), userFlClaudeSession).Disclosure.Acknowledged
 	})
 
-	// Ana owns the network and Dana's sessions are still not hers; a CI runner has no person at all.
+	// Ana owns the network and Dana's sessions are still not hers; a CI runner and the network's indexer have no person.
 	ana := newUserFlPhone(t, ctx, team.anaCli.executable, team.ana)
 	if seen, err := ana.app.HarnessRuns().Offers(); err == nil && strings.TrimSpace(seen) != "[]" && strings.TrimSpace(seen) != "null" {
 		t.Errorf("another member sees Dana's sessions: %s", seen)
 	}
-	tagged, err := team.AddTagged(ctx, team.ana.t3, "ci", 1)
+	tagged, err := team.AddTagged(ctx, team.ana.t3, "ci", 2)
 	if err != nil {
-		t.Fatalf("add the tagged CI runner: %v", err)
+		t.Fatalf("add the tagged CI runner and the indexer: %v", err)
 	}
-	runner := newUserModelPolicyCli(t, ctx, team.anaCli.executable, tagged[0].Sidecar(), userFlPersonMethods()...)
-	for who, cli := range map[string]*userGatewayCli{"another member": ana.cli, "a tagged sidecar": runner} {
+	indexerId := tagged[1].Sidecar().Identity().SidecarId
+	designateUserMailIndexer(ctx, t, desk.world.World, team.WorldTeam, team.ana.t3, indexerId)
+	for _, device := range []*sidecart3.T3Device{tagged[1], laptop.device.t3} {
+		awaitUserHelp(t, ctx, device.Name+" to know the network's indexer", func() bool {
+			if err := device.Follower().Client().CatchUp(ctx); err != nil {
+				return false
+			}
+			return slices.ContainsFunc(device.Follower().VerifiedState().Indexers(), func(indexer sidecar.ConfigIndexer) bool { return indexer.SidecarId == indexerId })
+		})
+	}
+	senders := map[string]*userGatewayCli{"another member": ana.cli}
+	for index, who := range []string{"a tagged sidecar", "the network's indexer"} {
+		senders[who] = newUserModelPolicyCli(t, ctx, team.anaCli.executable, tagged[index].Sidecar(), userFlPersonMethods()...)
+	}
+	for who, cli := range senders {
 		ended := cli.converse(ctx, nil, userFlRunArgs("opus 5.5", userFlFixText)...)
 		if ended.err == nil || strings.Contains(ended.output, "[y/N]") || strings.Contains(ended.output, userFlClaudeSession) ||
 			strings.Contains(ended.output, laptop.device.Name) {
 			t.Errorf("%s's task was not refused at once: %v\n%s", who, ended.err, ended.output)
 		}
-		if who == "a tagged sidecar" && !strings.Contains(ended.output, "not_own_device") {
-			t.Errorf("a tagged sidecar is not told why:\n%s", ended.output)
+		if who != "another member" && !strings.Contains(ended.output, "not_own_device") {
+			t.Errorf("%s is not told why:\n%s", who, ended.output)
 		}
 	}
-	// neither holds the key the sessions' files are sealed under, which is what an indexer would need too
-	for _, device := range []*sidecart3.T3Device{team.ana.t3, tagged[0]} {
+	// none holds the key the sessions' files are sealed under: what the indexer serves is the network's, not a member's vault
+	for _, device := range []*sidecart3.T3Device{team.ana.t3, tagged[0], tagged[1]} {
 		client, err := device.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -454,7 +480,7 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 	if strings.Count(transcript, fix) != 1 || strings.Count(transcript, steer) != 1 {
 		t.Error("the session did not take the task and the steer once each")
 	}
-	desk.closing.Screens().Showed("phone", "ur run show", desk.command(t, ctx, nil, []string{"finished", card.Result}, "show", run))
+	desk.shows(t, ctx, "a finished task", run, "finished", card.Result)
 	claude.show(t, desk.closing, fix, steer)
 }
 
@@ -526,8 +552,7 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	if card.Prompt.Relayed || card.Prompt.Device != laptop.device.Name || !strings.Contains(card.Prompt.Text, "lint.txt") {
 		t.Errorf("Codex's prompt reads %+v on the phone", card.Prompt)
 	}
-	shown := desk.command(t, ctx, nil, []string{"It waits for your answer at " + laptop.device.Name}, "show", run)
-	desk.closing.Screens().Showed("phone", "a prompt at the laptop", shown)
+	desk.shows(t, ctx, "a prompt at the laptop", run, "It waits for your answer at "+laptop.device.Name)
 	if err := phone.app.HarnessRuns().Answer(`{"run":"` + run + `","prompt":"` + card.Prompt.Id + `","allow":true}`); err == nil {
 		t.Error("the phone answered a prompt Codex can't relay")
 	}
@@ -628,7 +653,7 @@ func userBot6Ends(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 	if card := desk.awaitState(t, ctx, limited, "finished"); card.Stopped != "limit" || card.Reason != "rate_limit" || !strings.Contains(card.Result, userBot6LimitText) {
 		t.Errorf("the task the plan's limit ended reads %+v", card)
 	}
-	desk.closing.Screens().Showed("phone", "a task the plan's limit ended", desk.command(t, ctx, nil, []string{"rate_limit", "limit", userBot6LimitText}, "show", limited))
+	desk.shows(t, ctx, "a task the plan's limit ended", limited, "rate_limit", "limit", userBot6LimitText)
 
 	claude.prompt(t, userBot6Text)
 	cut := desk.send(t, ctx, userFlClaudeSession, "rewrite the test")
@@ -649,11 +674,12 @@ func userBot6Ends(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 		t.Errorf("Dana is not told which harness offers the model: %v\n%s", none.err, none.output)
 	}
 	desk.closing.Screens().Showed("phone", "no session offers the model", none.output)
+	desk.closing.Screens().Says("phone", "no session offers the model", "no open matching session of Claude Code")
 }
 
 // Also: Claude Code's channels preview takes a task while the session is idle.
 // Once the preview breaks, the same session takes the next one at its turn's end.
-func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, closeChannel func()) {
+func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, closeChannel func()) *userFlSession {
 	t.Helper()
 	claude := desk.laptop.open(t, ctx, userFlClaude, userBot6Channel, "claude", userBot6ChannelFlag, userBot6ChannelServer)
 	desk.phone.awaitOffers(t, ctx, userBot6Channel)
@@ -674,4 +700,5 @@ func userBot6Preview(t testing.TB, ctx context.Context, desk *userBot6Desk, clos
 	if transcript := claude.transcript(t); strings.Count(transcript, "count the tests") != 1 || strings.Count(transcript, "list the tests") != 1 {
 		t.Error("the session did not take each task once")
 	}
+	return claude
 }

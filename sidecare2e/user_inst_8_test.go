@@ -243,6 +243,8 @@ func TestE2eUserInst8(t *testing.T) {
 			t.Errorf("the setup left Claude Code as it was, with the seals %q: %q", firstSeals, userOffChanges(untouched, first))
 		}
 
+		// Dana's app makes her vault by itself, for the requests it decides
+		awaitWorldMemberVault(ctx, t, world.Owner.Follower(), world.Network.MemberId())
 		record := world.Record(ctx, t, laptop)
 		script := userDocScript(privacy, "what Dana asked Claude Code")
 		laptop.Session(ctx, t, inst1Claude, script)
@@ -317,7 +319,7 @@ func TestE2eUserInst8(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{world.Owner.Sidecar().Identity().SidecarId: "first device", world.Phone.app.Core().Identity().SidecarId: "phone",
 				laptop.Binding.SidecarId: laptop.Name, second.Binding.SidecarId: second.Name},
 			draws:      map[string]int64{sidecar.QuotaMeterEvs: int64(len(script.Prompt))},
-			statements: []string{"sidecar_admit by first device", "sidecar_admit by phone", "repo_create(vault) by first device", "sidecar_admit by phone"},
+			statements: []string{"sidecar_admit by first device", "sidecar_admit by phone", "sidecar_admit by phone"},
 		})
 		expectInst7KeptAuthKeys(ctx, t, 2)
 	})

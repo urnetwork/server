@@ -69,9 +69,7 @@ type userBot13Sam struct {
 func (self *userBot13Sam) writeOnPhone(ctx context.Context, t testing.TB) {
 	t.Helper()
 	phone, record, model := self.desk.team.phone.app, self.desk.team.answers, userParDeskModelName(userBot13Model)
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatalf("prepare the phone's record: %v", err)
-	}
+	awaitUserBotRecordWriter(ctx, t, record)
 	if err := phone.Core().SetInferLocalEngine(self.desk.model); err != nil {
 		t.Fatalf("give the phone its model: %v", err)
 	}

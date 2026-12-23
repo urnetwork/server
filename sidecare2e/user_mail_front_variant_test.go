@@ -230,6 +230,7 @@ func (self *userMail8Team) turnStrictOn(ctx context.Context, t testing.TB) {
 			return nil
 		})
 	}
+	self.hear(ctx, t, self.Ana)
 	self.requireNoSplice(ctx, t, "handshake failure")
 }
 
@@ -412,8 +413,8 @@ func (self *userMail8Team) send(ctx context.Context, t testing.TB, domain string
 var errUserMail8NoServer = errors.New("no server of the domain answered")
 
 // Waits until every server a sender may reach at the domain's MX takes mail for a mailbox, since each hears of a new
-// domain at its own next look: behind the routers both of Ana's, and at her own addresses each that answers, one at
-// least. Nothing is sent.
+// domain at its own next look and refuses none of its mail for good before: behind the routers both of Ana's, and at
+// her own addresses each that answers, one at least. Nothing is sent.
 func (self *userMail8Team) awaitTaken(ctx context.Context, t testing.TB, domain string, to string) {
 	t.Helper()
 	found := self.lookUp(ctx, t, domain)
@@ -432,6 +433,10 @@ func (self *userMail8Team) awaitTaken(ctx context.Context, t testing.TB, domain 
 			replies, err := mta.Begin("sam@"+userMail5Customers, to)
 			if err != nil {
 				return err
+			}
+			if replies[0].Code/100 == 5 {
+				// a sender bounces the letter: a server that did not hear of the domain yet defers it
+				t.Fatalf("%s refuses mail for a domain just verified for good: %s", address, replies[0])
 			}
 			if !replies[0].Is(250) {
 				return fmt.Errorf("%s says %s", address, replies[0])
@@ -625,19 +630,27 @@ func (self *userMail8Team) start(ctx context.Context, t testing.TB, receiver *us
 	if err := receiver.Device.Restart(ctx); err != nil {
 		t.Fatalf("start %s again: %v", receiver.Name, err)
 	}
+	// the new run has no sockets of its own yet
+	func() {
+		self.World.socketsLock.Lock()
+		defer self.World.socketsLock.Unlock()
+		delete(self.World.socketsStarted, receiver.Device)
+	}()
 	self.receive(ctx, t, receiver)
 	if !slices.Equal(receiver.SpkiSha256, before) {
 		t.Errorf("%s came back with another key", receiver.Name)
 	}
 }
 
-// Also: the first server is back, on a line that shares its address now. It answers nowhere on the internet, so it stays
-// failing and the second takes the mail. Ana cannot name it where it is; she names the second alone.
+// Also: the first server is back and verified again. Then its line comes to share its address with others: nothing
+// reaches it from the internet, while the server itself runs on. api finds it failing, and the second takes the mail.
+// Ana cannot name it where it is; she names the second alone.
 func (self *userMail8Team) loseAddress(ctx context.Context, t testing.TB) {
 	t.Helper()
 	first, second := self.front.Addresses[0], self.front.Addresses[1]
-	self.internet.take(first)
 	self.start(ctx, t, self.Receivers[0])
+	self.awaitServers(ctx, t, map[netip.Addr]model.MailDirectMxState{first: model.MailDirectMxStateVerified, second: model.MailDirectMxStateVerified})
+	self.internet.take(first)
 	states := map[netip.Addr]model.MailDirectMxState{first: model.MailDirectMxStateFailing, second: model.MailDirectMxStateVerified}
 	self.awaitServers(ctx, t, states)
 	delivery := self.letter(t, self.address(userMail8Direct), "The keys are with the neighbour", self.Privacy.Canary("a letter past a lost address"))

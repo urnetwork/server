@@ -177,6 +177,21 @@ func TestAcceptAbuseReportWebRiskHitTakesTheLaddersRung(t *testing.T) {
 			if action.Action.Target != zone || action.Action.CaseId != second.CaseId {
 				t.Fatalf("a second-strike action reads %+v", action.Action)
 			}
+			requireAbuseHaltEnds(t, action.Action, before)
+		}
+
+		// the second listing again: its case has taken its rung, and a repeat is no third strike
+		again = testAcceptAbuseReport(t, ctx, hit("pay."+zone))
+		if !again.Joined || again.Opened || again.CaseId != second.CaseId || len(again.Actions) != 0 {
+			t.Fatalf("the second strike's repeat: %+v, kinds %s", again, testAbuseIntakeKinds(again))
+		}
+		// nor once its case is closed, as a review that upholds it closes it, and the repeat opens another
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE abuse_case SET state = 'closed', close_time = $2 WHERE case_id = $1`, second.CaseId, server.NowUtc()))
+		})
+		again = testAcceptAbuseReport(t, ctx, hit("pay."+zone))
+		if !again.Opened || again.CaseId == second.CaseId || len(again.Actions) != 0 {
+			t.Fatalf("the second strike's repeat after its review: %+v, kinds %s", again, testAbuseIntakeKinds(again))
 		}
 
 		// the third: the suspension
@@ -190,6 +205,25 @@ func TestAcceptAbuseReportWebRiskHitTakesTheLaddersRung(t *testing.T) {
 			t.Fatalf("a hit under the suspension: %+v, kinds %s", fourth, testAbuseIntakeKinds(fourth))
 		}
 	})
+}
+
+// Requires that a mail halt taken since then ends SmtpHaltDuration after it began, so that its effect has a halt to write
+// for the edge, and that an action of any other kind names no end.
+func requireAbuseHaltEnds(t testing.TB, action *model.AbuseAction, since time.Time) {
+	t.Helper()
+	if action.Kind != model.AbuseActionKindMailHalt {
+		if action.UntilTime != nil {
+			t.Fatalf("a %s ends by itself at %s", action.Kind, action.UntilTime)
+		}
+		return
+	}
+	halt, err := abuseMailHaltOf(action)
+	if err != nil {
+		t.Fatalf("the halt has no effect at the edge: %v", err)
+	}
+	if now := server.NowUtc(); halt.StartTime.Before(since.Add(-time.Second)) || now.Add(time.Second).Before(halt.StartTime) || !halt.ActiveAt(now) {
+		t.Fatalf("the halt taken since %s starts at %s", since, halt.StartTime)
+	}
 }
 
 // Reporter classes separate a scanner from a stranger: whatever a public

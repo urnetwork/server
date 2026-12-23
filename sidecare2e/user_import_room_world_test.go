@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,7 +180,12 @@ type userImportRoomWorld struct {
 	// The verified policy of Dana's desk, her phone and then each further computer.
 	policies []*computetest.FakePolicyDevice
 	// What each device launches from and each import's folder, where the rooms are the product's.
-	provisions     map[*sidecar.Sidecar]*userImportProvision
+	provisions map[*sidecar.Sidecar]*userImportProvision
+	// Whether the broker answers no stop of a failed setup's enclave now, and how many went unanswered, of the root world alone.
+	stopsUnanswered atomic.Bool
+	stopsRefused    atomic.Int64
+	// Runs as a removal retires its enclave's cards, once its machine is gone, nil for nothing; of the root world alone.
+	retiring       atomic.Pointer[func()]
 	productFolders map[sidecar.Id]string
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.
 	host   *userImportRoomWorld
@@ -236,7 +242,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		}
 		if self.hostIssuer != nil {
 			for index, host := range self.hostIssuer.Hosts() {
-				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(140 + index)}), func(ctx context.Context) (net.Conn, error) {
+				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(170 + index)}), func(ctx context.Context) (net.Conn, error) {
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}
@@ -834,6 +840,37 @@ func (self *userImportRoomWorld) expectRoomEndsOf(closing *caseClose, deviceCoun
 		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
 			self.t.Fatal(err)
 		}
+	}
+}
+
+// Accounts for the rooms that still run when the case ends: the world closes her devices before them, and a room that
+// hears nothing for the dispatcher's PingTimeout pings the device whose streams it holds, over a session of its own. That
+// session is still opening when the room closes, once for each room and with a device of hers alone.
+func (self *userImportRoomWorld) expectRoomsOutlive(t testing.TB, closing *caseClose, devices []*sidecar.Sidecar, rooms ...*userImportRoom) {
+	t.Helper()
+	ids := func(clientIds []sidecar.Id) string {
+		texts := []string{}
+		for _, clientId := range clientIds {
+			if clientId == (sidecar.Id{}) {
+				t.Fatal("a room or a device has no client to know its sessions by")
+			}
+			texts = append(texts, clientId.String())
+		}
+		return "(" + strings.Join(texts, "|") + ")"
+	}
+	owners, running := []sidecar.Id{}, []sidecar.Id{}
+	for _, device := range devices {
+		owners = append(owners, device.Identity().ClientId)
+	}
+	for _, room := range rooms {
+		if room.room.state() != "running" {
+			t.Fatalf("the room %s is %s as the case ends", room.room.id, room.room.state())
+		}
+		running = append(running, room.noteClient())
+	}
+	if err := closing.Surprises().Expect("a room that outlived her devices pinged the one it served", sidecartest.CaseSurpriseError,
+		`^\[tls\]`+ids(running)+` client c=false `+ids(owners)+` completeHandshake failed: context canceled$`, 0, len(rooms)); err != nil {
+		t.Fatal(err)
 	}
 }
 

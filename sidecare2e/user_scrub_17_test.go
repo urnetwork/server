@@ -44,7 +44,7 @@ var userScrub17Hex = regexp.MustCompile(`\b[0-9a-f]{32,}\b`)
 func TestE2eUserScrub17Coverage(t *testing.T) {
 	const deploy = "app/deploy.txt"
 	run := newSafeQualification(t, "SCRUB-17", "default", 2)
-	withScrubSellerDesk(t, "", "dana-counts", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubSellerDesk(t, "SCRUB-17", "dana-counts", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		git := desk.addGit(ctx, t, false)
 		urKey, jwt := "urn_"+userScrubListText("counted key", userScrubListLetters, 32), userScrubListJwt("counted session")
 		password := userScrubListText("counted password", userScrubListLetters, 24)
@@ -258,7 +258,7 @@ func (self *userScrub17Bench) run(ctx context.Context, t testing.TB, model, cont
 		turns = append(turns, agent.after(write, userBot12Said("The token is in the file.")))
 	}
 	script := desk.planned(t, turns...)
-	from := agent.prompt(t, task+": "+self.token)
+	from := agent.prompt(t, task+": "+self.token+". "+desk.canary("It is for "+name+"."))
 	events := agent.settled(t, from)
 	if call := userParCallOf(t, events, from, write); call.failed {
 		t.Fatalf("%s could not write the file: %s", name, call.text)
@@ -301,13 +301,13 @@ func (self *userScrub17Bench) run(ctx context.Context, t testing.TB, model, cont
 	return runId
 }
 
-// What Coverage does say of a run a value was redacted in: that it was, how often, and nothing of the value. The counts by
-// kind are TestE2eUserScrub17Coverage's.
-func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, runId sidecar.Id) {
+// What Coverage does say of a run a value was redacted in: that it was, how often and of what kind, and nothing of the
+// value or its name on the list, which listed has. The counts by kind are TestE2eUserScrub17Coverage's.
+func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, runId sidecar.Id, listed *sidecar.RedactionEntry) {
 	t.Helper()
 	desk := self.desk
 	userBot4Flush(ctx, t, desk.laptop.writer)
-	redactions := 0
+	redactions, counted := 0, &protocol.PrivateCounts{}
 	awaitPassiveVaultT3(t, ctx, "the run's coverage on the second device", func(ctx context.Context) (bool, error) {
 		redactions = 0
 		for _, entry := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId, sidecar.RecordKindCoverage) {
@@ -315,14 +315,15 @@ func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, r
 			if err := proto.Unmarshal(entry.Opened, coverage); err != nil {
 				return false, fmt.Errorf("read a run's coverage: %w", err)
 			}
-			for _, secret := range []string{self.token, self.marker, "github-pat"} {
+			for _, secret := range []string{self.token, self.marker, listed.Id[:8]} {
 				if bytes.Contains(entry.Opened, []byte(secret)) {
-					t.Errorf("a run's coverage holds %q", secret)
+					t.Errorf("a run's coverage holds %q: %v", secret, coverage)
 				}
 			}
 			if !bytes.Equal(coverage.GetRunId(), runId[:]) {
 				continue
 			}
+			counted = coverage.GetPrivate()
 			for _, gap := range coverage.GetGaps() {
 				code, count, ok := sidecar.RecordCoverageGapParse(gap)
 				if !ok {
@@ -334,12 +335,19 @@ func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, r
 		}
 		return 0 < redactions, nil
 	})
+	found, redacted := uint64(0), uint64(0)
+	for _, value := range counted.GetValues() {
+		found, redacted = found+value.GetFound(), redacted+value.GetRedacted()
+	}
+	if found != 1 || redacted != 1 {
+		t.Errorf("the run's coverage counts %v, want the one value it met, redacted", counted)
+	}
 }
 
 // The bench's report of the rules, then two models at one task on Dana's desk: one writes the marker back where the token
 // belongs, the other leaves the place empty and asks her.
 func TestE2eUserScrub17(t *testing.T) {
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "dana", Close: newUserScrubDeskClose(t, "SCRUB-17"), Models: []*sidecar.InferManifestModel{
 		userParDeskModel(userScrub17Careful, sidecar.HarnessStrengthStrong), userParDeskModel(userScrub17Careless, sidecar.HarnessStrengthStrong),
 	}}
 	withUserParDesk(t, "SCRUB-17", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -360,7 +368,7 @@ func TestE2eUserScrub17(t *testing.T) {
 		bench.marker = userScrubMarkerOf(view.Entries[0])
 
 		const readme = "README.md"
-		repoId := desk.repo(ctx, t, map[string]string{readme: desk.canary("The staging desk's notes") + "\n"})
+		repoId := desk.repo(ctx, t, map[string]string{readme: "The staging desk keeps its notes here.\n"})
 		bench.run(ctx, t, userScrub17Careful, "STAGING_TOKEN=\n", true)
 		desk.outage(ctx, t, repoId, readme)
 		runId := bench.run(ctx, t, userScrub17Careless, "STAGING_TOKEN="+bench.marker+"\n", false)
@@ -368,7 +376,10 @@ func TestE2eUserScrub17(t *testing.T) {
 		if counts := bench.report.Models(); !slices.Equal(counts, want) {
 			t.Errorf("the bench counts %+v, want %+v", counts, want)
 		}
-		bench.checkCoverage(ctx, t, runId)
+		bench.checkCoverage(ctx, t, runId, view.Entries[0])
+		if after, raw := userScrubList(t, app); len(after.Entries) != 1 || after.Entries[0].Id != view.Entries[0].Id || strings.Contains(raw, bench.token) {
+			t.Errorf("after the two runs Dana's list, which held the one token, reads %s", raw)
+		}
 	})
 }
 

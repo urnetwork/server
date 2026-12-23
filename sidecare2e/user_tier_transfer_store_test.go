@@ -138,6 +138,7 @@ func TestE2eUserTier21Migration(t *testing.T) {
 		ctx, cancel := base.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		front := newUserTierTransferFront(t, base.World)
+		defer installSite1DeviceGrant(t)()
 		world := newFeatTierWorld(ctx, t, base, meter.EvsUsageRecorder, run, git, privacy, 20*computemodel.ComputeCreditNanoUsd)
 		tier, networkId := world.tier, world.Network.NetworkId
 		tier.setPlan(ctx, networkId, computemodel.ComputeTierLevelMini)
@@ -183,7 +184,9 @@ func TestE2eUserTier21Migration(t *testing.T) {
 		}
 		// Her credits paid for the hours of storage and nothing for the move.
 		charged, _, _ := tier.charged(ctx, networkId)
-		tier.checkSignedInStorageSpend(ctx, "Bearer "+world.Credential, charged)
+		tier.checkSignedInStorageSpend(ctx, world.userVariantWorld, charged)
+		// PAY-2's clause, on Community
+		checkUserPay2OwnersTerms(ctx, t, world.userVariantWorld)
 
 		notes, err := os.ReadFile(filepath.Join(world.journey.clone(ctx, t, world.Laptop).dir, "notes.txt"))
 		if err != nil || string(notes) != world.text {

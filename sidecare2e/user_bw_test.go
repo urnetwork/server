@@ -734,6 +734,7 @@ func TestE2eUserBw2(t *testing.T) {
 		capture := bw.World.T3().Net().Capture()
 		// mxedge carries the session sealed: neither who wrote nor what they were told is in anything a service holds
 		bw.closing.Plant(capture, "blocked address", bw.Domains.Get(t, "shop.example").Address("deals"))
+		capture.Forbid("refusal", []byte(bwReplyBlocked))
 		deposited := bw.deposits(ctx, t)
 		bw.Chaos(t)
 		mta := bw.dial(ctx, t, 0)
@@ -876,7 +877,7 @@ func TestE2eUserBw2FiveThousand(t *testing.T) {
 		look := laptop.holdMailPass(ctx, t)
 		defer look()
 		began := time.Now()
-		if err := laptop.Mail(ctx, t).AddAddressBlocksForTest(ctx, addresses); err != nil {
+		if err := laptop.Mail(ctx, t).AddAddressBlocksForTest(ctx, addresses, 250); err != nil {
 			t.Fatalf("fill Dana's block set: %v", err)
 		}
 		t.Logf("%d blocks were filed in %s", len(addresses), time.Since(began))

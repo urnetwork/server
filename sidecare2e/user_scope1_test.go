@@ -127,6 +127,7 @@ type userScope1 struct {
 func TestE2eUserScope1(t *testing.T) {
 	qualification := readUserToolQualification(t, "SCOPE-1")
 	settings := userTool4Settings("studio")
+	settings.Close = "SCOPE-1"
 	settings.PhonePlatform = sidecar.DeviceSealPlatformAndroid
 	// her desk serves the calendar links beside the connections, as ur daemon does
 	settings.DeskMethods = userTool3Settings(settings.Name).DeskMethods
@@ -146,6 +147,7 @@ func TestE2eUserScope1(t *testing.T) {
 		userFindAdmitPhone(ctx, t, world.desk.device, tablet.app)
 		world.public.awaitPolicy(ctx, tablet.app.Core())
 		self := openUserScope1(ctx, t, world, team, tablet.app)
+		self.closeOpens()
 
 		self.disconnectElsewhere(ctx)
 		world.readLastRun(ctx, t, qualification)
@@ -160,8 +162,49 @@ func TestE2eUserScope1(t *testing.T) {
 		world.requirePrivate(t, private)
 		self.phone.model.check(t)
 		self.tablet.model.check(t)
+		self.closes()
 		qualification.hold()
 	})
+}
+
+const (
+	userScope1Tablet = "tablet"
+	userScope1Old    = "old laptop"
+	userScope1Owner  = "the owner's computer"
+	userScope1Ben    = "Ben's computer"
+	userScope1Admin  = "Ben's phone"
+	userScope1Cleo   = "Cleo's computer"
+	userScope1Joined = "Cleo's phone"
+)
+
+// What the shared close reads of the studio as Dana's devices find it: who let whom in.
+func (self *userScope1) closeOpens() {
+	closing, team := self.world.closing, self.team
+	id := func(device *sidecart3.T3Device) sidecar.Id { return device.Sidecar().Identity().SidecarId }
+	closing.inTeam(map[sidecar.Id]string{id(team.owner): userScope1Owner, id(team.benLaptop): userScope1Ben, id(team.desk): userToolLaptop, id(team.old): userScope1Old},
+		"repo_create(directory) by "+userScope1Owner,
+		"member_admit by "+userScope1Owner, "sidecar_admit by "+userScope1Owner, "admin_set by "+userScope1Owner,
+		"member_admit by "+userScope1Owner, "sidecar_admit by "+userScope1Owner, "sidecar_admit by "+userToolLaptop)
+	closing.admitted(self.tablet.core, userScope1Tablet)
+	// each connection and each calendar link stands once in the phone's list, and none is left at the end
+	closing.connections(self.world.phone.app)
+	closing.reached = true
+}
+
+// What the shared close reads at the end, beyond what each step said.
+func (self *userScope1) closes() {
+	closing := self.world.closing
+	closing.plant(map[string]string{
+		"Google's note": userScope1GoogleNote, "Microsoft's note": userScope1OutlookNote, "Google's event": userScope1GoogleEvent, "Microsoft's event": userScope1OutlookEvent,
+	})
+	closing.shows(userToolPhone, "the phone's own agent", self.phone.events.shown(), "You have phone-outlook.", "You have phone-google.")
+	closing.shows(userScope1Tablet, "the tablet's own agent", self.tablet.events.shown(), "You have tablet-google.", "You have replaced-google.", "You have replaced-outlook.")
+	closing.disconnected(userScope1Google)
+	closing.disconnected(userScope1Outlook)
+	studio := self.team.T3Network
+	// a connection is no compute, and every agent's model is its own device's
+	closing.caseClose.computeLedger(studio).MovesNothing("inference "+studio.Name, studio.Name)
+	closing.asksThePerson(self.t)
 }
 
 // Opens the services to Dana's devices, with an account at each provider that keeps a note and an event.
@@ -236,6 +279,8 @@ func (self *userScope1) disconnectElsewhere(ctx context.Context) {
 	self.connectOnPhone(ctx)
 	self.link(self.tablet.app, userScope1Google, sidecar.CalendarLinkFormGoogle)
 	self.link(self.phone.app, userScope1Outlook, sidecar.CalendarLinkFormMicrosoft)
+	closing := self.world.closing
+	closing.sealed(userScope1Tablet, userToolPhone, userScope1Tablet, userToolPhone)
 
 	self.awaitLinked(ctx, self.phone.core, userScope1Google)
 	here := self.services.signInApp(ctx, self.phone.app, self.phoneGoogle, func(connections *sdk.SidecarConnections, listener sdk.SidecarConnectListener) error {
@@ -251,6 +296,7 @@ func (self *userScope1) disconnectElsewhere(ctx context.Context) {
 
 	tabletAgent := self.tablet.openAgent("slate", userScope1Tools...)
 	phoneAgent := self.phone.openAgent("pocket", userScope1Tools...)
+	closing.registered(userScope1Tablet, userToolPhone, userToolLaptop)
 	self.use(ctx, self.tablet, tabletAgent, userScope1Google, "tablet-google")
 	self.use(ctx, self.phone, phoneAgent, userScope1Outlook, "phone-outlook")
 	self.use(ctx, self.phone, phoneAgent, userScope1Google, "phone-google")
@@ -268,6 +314,8 @@ func (self *userScope1) disconnectElsewhere(ctx context.Context) {
 	}
 	self.requireEnded(google, standing, computetest.FakeOauthGrantRevoked)
 	self.awaitGone(ctx, userScope1Google)
+	// the connection and its calendar link, which the tablet made, so the phone first made itself an admin of each
+	closing.signed("repo_admin by "+userToolPhone, "repo_delete by "+userToolPhone, "repo_admin by "+userToolPhone, "repo_delete by "+userToolPhone)
 	self.refused(ctx, self.tablet, tabletAgent, userScope1Google, "tablet-gone")
 
 	// Microsoft ends no single token, so the terminal sends Dana to the page where she removes the app.
@@ -285,11 +333,14 @@ func (self *userScope1) disconnectElsewhere(ctx context.Context) {
 			t.Errorf("ur disconnect %s does not say %q: %v\n%s", userScope1Outlook, want, err, screen)
 		}
 	}
+	closing.shows(userToolLaptop, "ur disconnect", screen, "disconnected "+userScope1Outlook, "remove the app at "+userScope1ConsentPage)
 	if err := self.phoneMicrosoft.removeApp(userScope1ConsentPage); err != nil {
 		t.Fatal(err)
 	}
 	self.requireEnded(microsoft, standing, computetest.FakeOauthGrantEndedByProvider)
 	self.awaitGone(ctx, userScope1Outlook)
+	// both were the phone's to make
+	closing.signed("repo_admin by "+userToolLaptop, "repo_delete by "+userToolLaptop, "repo_admin by "+userToolLaptop, "repo_delete by "+userToolLaptop)
 	self.refused(ctx, self.phone, phoneAgent, userScope1Outlook, "phone-gone")
 }
 
@@ -315,9 +366,13 @@ func (self *userScope1) replaceElsewhere(ctx context.Context) {
 		self.awaitLinked(ctx, self.tablet.core, label)
 	}
 
+	closing := self.world.closing
+	closing.sealed(userToolLaptop, userToolLaptop, userToolPhone, userToolPhone)
+
 	self.team.Retire(self.team.old)
 	lost := self.team.old.Sidecar().Identity().SidecarId
 	userLifeRevokePhone(ctx, t, self.phone.app, lost)
+	closing.signed("sidecar_revoke by " + userToolPhone)
 	self.awaitOffers(ctx, lost, userScope1Google, userScope1Outlook)
 
 	copied := map[*computetest.FakeOauthIssuer][]*computetest.FakeOauthGrant{
@@ -364,6 +419,7 @@ func (self *userScope1) replaceElsewhere(ctx context.Context) {
 	self.awaitOffers(ctx, lost)
 
 	agent := self.tablet.openAgent("slate-again", userScope1Tools...)
+	closing.registered(userScope1Tablet)
 	self.use(ctx, self.tablet, agent, userScope1Google, "replaced-google")
 	self.use(ctx, self.tablet, agent, userScope1Outlook, "replaced-outlook")
 	// the desk's own platform must sign in once more before its agents use Google again
@@ -413,6 +469,11 @@ func (self *userScope1) leave(ctx context.Context) {
 		}
 	}
 	self.awaitGone(ctx, userScope1Google, userScope1Outlook)
+	closing := self.world.closing
+	closing.shows(userToolLaptop, "ur disconnect --all", screen, "disconnected "+userScope1Google, "You are still a member of this network until an Admin removes you.")
+	// the laptop's own connection and its link, then the phone's, of which it first made itself an admin
+	closing.signed("repo_delete by "+userToolLaptop, "repo_delete by "+userToolLaptop)
+	closing.signed(slices.Repeat([]string{"repo_admin by " + userToolLaptop, "repo_delete by " + userToolLaptop}, 2)...)
 }
 
 // Cleo joins and connects both. Ben, an Admin, reads what a removal leaves and removes her: the providers hear nothing,
@@ -438,6 +499,9 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 	}
 	world.public.awaitPolicy(ctx, phone.app.Core())
 	services.install(ctx, phone.app.Core())
+	closing := world.closing
+	closing.deviceNames[laptop.Sidecar().Identity().SidecarId], closing.deviceNames[phone.app.Core().Identity().SidecarId] = userScope1Cleo, userScope1Joined
+	closing.signed("member_admit by "+userScope1Owner, "sidecar_admit by "+userScope1Owner, "sidecar_admit by "+userScope1Cleo)
 
 	grants, repoIds := map[*computetest.FakeOauthIssuer]*computetest.FakeOauthGrant{}, []sidecar.Id{}
 	for _, issuer := range []*computetest.FakeOauthIssuer{services.google, services.microsoft} {
@@ -457,10 +521,14 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 		}
 		grants[issuer], repoIds = standing[0], append(repoIds, ended.Connection.RepoId)
 	}
+	closing.lostVaults(ctx, t, laptop.Follower().Client(), cleo.MemberId)
 
 	benPhone, closeBen := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(team.ben.Root, "Bearer "))
 	defer closeBen()
 	userFindAdmitPhone(ctx, t, team.benLaptop, benPhone.app)
+	closing.deviceNames[benPhone.app.Core().Identity().SidecarId] = userScope1Admin
+	closing.sealed(userScope1Joined, userScope1Joined)
+	closing.signed("sidecar_admit by " + userScope1Ben)
 	asked := map[*computetest.FakeOauthIssuer]int{}
 	for issuer := range grants {
 		asked[issuer] = len(issuer.Requests())
@@ -482,6 +550,7 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 			t.Errorf("the removal's notice does not say %q: %s", want, planned.Plan.Notice)
 		}
 	}
+	closing.shows(userScope1Admin, "the removal's notice", planned.Plan.Notice, "Google and Microsoft are not told", "Microsoft after 90 days")
 	func() {
 		cleo.stateLock.Lock()
 		defer cleo.stateLock.Unlock()
@@ -499,6 +568,7 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 	if err != nil || json.Unmarshal([]byte(answer), &removed) != nil || !removed.Ok || !removed.Denied || removed.Revocation == nil || removed.Revocation.ProposalId != "" {
 		t.Fatalf("Ben's app removed Cleo as %s: %v", answer, err)
 	}
+	closing.signed("member_revoke by " + userScope1Admin)
 
 	// The network's copy is out of her devices' reach, and nobody else's device has one to act on.
 	for name, core := range map[string]*sidecar.Sidecar{"laptop": laptop.Sidecar(), "phone": phone.app.Core()} {

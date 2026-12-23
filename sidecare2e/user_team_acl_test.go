@@ -692,18 +692,27 @@ func checkUserTeam4HostedLog(ctx context.Context, t testing.TB, team *WorldTeam,
 	}
 }
 
-// Checks the genuine dial refusal against a listener that is otherwise available.
+// Checks the genuine dial refusal against a listener that is otherwise available. A service that has not read the
+// network's log to its end answers unavailable and a time to ask again (§9.10), which is no verdict and is waited out.
 func denyUserTeam4Socket(ctx context.Context, t testing.TB, device *sidecart3.T3Device, name string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	conn, err := device.Sidecar().Dial(ctx, name, nil)
-	if conn != nil {
-		conn.Close()
-	}
-	if !errors.Is(err, sidecar.ErrSocketDenied) && !errors.Is(err, sidecar.ErrSocketNoListener) {
-		t.Fatalf("%s's dial to %s returned a different result from the policy denial: %v", device.Name, name, err)
-	}
+	userRecoveryWait(ctx, t, fmt.Sprintf("the policy's denial of %s's dial to %s", device.Name, name), func() (bool, error) {
+		conn, err := device.Sidecar().Dial(ctx, name, nil)
+		if conn != nil {
+			conn.Close()
+			t.Fatalf("%s reached %s", device.Name, name)
+		}
+		var code *sidecar.SocketCodeError
+		if errors.Is(err, sidecar.ErrSocketUnavailable) && errors.As(err, &code) && 0 < code.RetryAfter {
+			return false, err
+		}
+		if !errors.Is(err, sidecar.ErrSocketDenied) && !errors.Is(err, sidecar.ErrSocketNoListener) {
+			t.Fatalf("%s's dial to %s returned a different result from the policy denial: %v", device.Name, name, err)
+		}
+		return true, nil
+	})
 }
 
 // The two application ends of one admitted socket stream.

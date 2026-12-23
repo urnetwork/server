@@ -7,6 +7,9 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -34,6 +37,12 @@ var featMoveSkipChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) skip: `)
 // The number of the wizard's answer that keeps two repos of one name, the moved one under its device's.
 var featMoveKeepBothChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) keep-both: `)
 
+// Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
+const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
+
+// How long a device's own store takes to delete what it gave away, 20 s after its move, a restart in between.
+const featMoveFreesTimeout = 90 * time.Second
+
 // Which device `ur storage status` says holds the store in use.
 var featStoreHolderLine = regexp.MustCompile(`(?m)^holder:\s+(.*)$`)
 
@@ -44,7 +53,7 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 }
 
 // moveFeatApp, with named answered at a clash of two repos of one name, empty for none expected. Where it is merge, a
-// vault that meets the store's is merged too.
+// vault, a mailbox and the addresses that meet the store's are merged too.
 func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution) *sdk.SidecarMigration {
 	t.Helper()
 	migrations := home4Migrations(ctx, t, app)
@@ -93,7 +102,8 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 			choice := sidecar.SidecarMigrationSkip
 			if clash.Reason == sidecar.SidecarMigrationClashName && named != "" {
 				choice = named
-			} else if clash.Kind == protocol.RepoKind_REPO_KIND_VAULT.String() && named == sidecar.SidecarMigrationMerge {
+			} else if named == sidecar.SidecarMigrationMerge && (clash.Kind == protocol.RepoKind_REPO_KIND_VAULT.String() ||
+				clash.Kind == protocol.RepoKind_REPO_KIND_MAILCFG.String() || clash.Kind == protocol.RepoKind_REPO_KIND_MAILBOX.String()) {
 				choice = named
 			} else if !clash.Detected || clash.Reason != sidecar.SidecarMigrationClashSingleton {
 				t.Fatalf("the %s's move met %+v", device, clash)
@@ -137,8 +147,10 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 		select {
 		case <-terminal.changed:
 		case <-terminal.done:
-			if _, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
+			if words, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
 				logFeatMoveStacks(t, native)
+			} else if err != nil && strings.Contains(words, featMoveStillFreeing) {
+				return terminal.screen()
 			}
 			terminal.Finish()
 			return terminal.screen()
@@ -210,12 +222,22 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		store.save(ctx, t, "note.txt", first)
 		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
 		store.save(ctx, t, "note.txt", second)
+		if bar := home3Bar(ctx, t, app); bar.Kind != "none" {
+			t.Errorf("a phone with no store indexer shows the bar %+v", bar)
+		}
 
 		designateHome3Nas(ctx, t, world)
 		world.JoinNative(ctx, t, laptop)
 		joinHome3Phone(ctx, t, world)
 		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas"))
-		awaitHome3Waiting(ctx, t, app, "phone")
+		bar := awaitHome3Waiting(ctx, t, app, "phone")
+		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "migrations: 1, the newest pending") {
+			t.Errorf("the laptop's storage status for one repo reads %q, %v", words, err)
+		}
+		if migrations := home4Migrations(ctx, t, app); migrations.Len() != 1 || migrations.Get(0).State != "pending" || !home3Waits(migrations.Get(0), phoneRepoId) ||
+			bar.RepoCount != int64(migrations.Get(0).Repos.Len()) || bar.ByteCount != migrations.Get(0).ByteCount {
+			t.Errorf("the phone lists %d migrations under the bar %+v", migrations.Len(), bar)
+		}
 
 		// the phone's, in the app
 		if migration := moveFeatApp(ctx, t, app, "phone"); !featMoved(migration, phoneRepoId) {
@@ -301,10 +323,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		}
 
 		// she moves it
-		awaitPassiveVaultT3(t, ctx, "the NAS to offer its store's move", func(ctx context.Context) (bool, error) {
-			words, err := nas.run(ctx, "storage", "status")
-			return strings.Contains(words, "migrations: 1, the newest pending"), err
-		})
+		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
 		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
 			t.Fatalf("ur storage migrate ended with %q\n%s", words, nas.recentLog())
 		}
@@ -352,9 +371,232 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 			}
 			native.Start(ctx, t)
 			startCtx, cancel := context.WithTimeout(ctx, home3Redial)
-			native.AwaitStorage(startCtx, t, sidecar.StorageModeHosted)
+			awaitFeatStanding(startCtx, t, native, sidecar.StorageModeHosted)
 			cancel()
 			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
+		}
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// Joins a device that kept an island of its own to the network's hosted store, by `ur storage join` on it and
+// `ur approve device` on the NAS, whose store moved there first.
+func joinFeatHosted(ctx context.Context, t testing.TB, world *userVariantWorld, native *userVariantNative) {
+	t.Helper()
+	joining := native.Terminal(ctx, t, "storage", "join")
+	screen := joining.Await("[y/N] ")
+	named := userVariantApproveLine.FindStringSubmatch(screen)
+	if named == nil || named[1] != native.Binding.SidecarId.String() || !strings.Contains(screen, "hosted storage") ||
+		!strings.Contains(screen, world.Nas.Binding.SidecarId.String()) {
+		t.Fatalf("the %s's join does not name the hosted storage, the NAS and the command to run there: %q", native.Name, screen)
+	}
+	approving, number := world.previewAdmission(ctx, t, named[1])
+	if shown := userVariantNumber(t, screen); shown != number {
+		t.Fatalf("the %s shows %s and the NAS %s", native.Name, shown, number)
+	}
+	approving.Answer("yes")
+	approving.Finish()
+	joining.Answer("yes")
+	if words := joining.Finish(); !strings.Contains(words, "uses the network's hosted storage") {
+		t.Fatalf("the %s's join ended with %q\n%s", native.Name, words, native.recentLog())
+	}
+	native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+}
+
+// joinFeatHosted for a phone: the app shows the store and its number, and the person says yes there.
+func joinFeatHostedApp(ctx context.Context, t testing.TB, world *userVariantWorld, app *sdk.Sidecar) {
+	t.Helper()
+	join, holder := &sidecar.StoreJoinReport{}, world.Nas.Binding.SidecarId
+	read := func(refresh bool) *sidecar.StoreJoinReportCandidate {
+		t.Helper()
+		value := userVariantResult(ctx, t, "read the phone's store join", func(callback sdk.SidecarResultCallback) {
+			app.Storage().GetStoreJoin(refresh, callback)
+		})
+		join = &sidecar.StoreJoinReport{}
+		if err := json.Unmarshal([]byte(value), join); err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(join.Candidates, func(candidate *sidecar.StoreJoinReportCandidate) bool { return candidate.Holder == holder })
+		if at < 0 {
+			return nil
+		}
+		return join.Candidates[at]
+	}
+	defer func() {
+		if t.Failed() {
+			t.Logf("the phone's join reads %+v", join)
+		}
+	}()
+	// the open screen looks again every few seconds: the NAS's store may have reached api after the first look
+	candidate, looked := read(true), time.Now()
+	awaitPassiveVaultT3(t, ctx, "the hosted storage in the phone's join", func(context.Context) (bool, error) {
+		look := 5*time.Second < time.Since(looked)
+		if look {
+			looked = time.Now()
+		}
+		candidate = read(look)
+		return candidate != nil && candidate.SafetyNumber != "", nil
+	})
+	if !candidate.Hosted {
+		t.Fatalf("the phone's join names the NAS's old store: %+v", candidate)
+	}
+	approving, number := world.previewAdmission(ctx, t, join.SidecarId.String())
+	if candidate.SafetyNumber != number {
+		t.Fatalf("the phone shows %s and the NAS %s", candidate.SafetyNumber, number)
+	}
+	approving.Answer("yes")
+	approving.Finish()
+	holderId, err := sdk.ParseId(holder.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	userVariantResult(ctx, t, "join the hosted storage", func(callback sdk.SidecarResultCallback) {
+		app.Storage().ConfirmStoreJoin(holderId, number, callback)
+	})
+	awaitPassiveVaultT3(t, ctx, "the phone to use the hosted storage", func(context.Context) (bool, error) {
+		read(false)
+		return join.Joined != nil && join.Hosted, nil
+	})
+}
+
+// HOME-7's "Move the NAS store, then the phone's island". Sam's NAS holds the network's store, and her laptop and phone
+// each keep a repo of their own. On her compute plan the NAS's store moves up first and its log is the hosted one. The
+// laptop and the phone then join that log, each once she compared the number the NAS shows for it, and only then does
+// what they kept move, a merge under its own id with its history and the grant she had made. Until she moves it, it
+// opens where it was, and afterwards all three go on in the hosted store.
+func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := home3Settings()
+		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			t.Helper()
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+				// an app asks for its plan every 15 minutes, and the case for it as the plan starts
+				settings.Storage.Device.LimitsRefreshInterval = time.Second
+			})
+			if err != nil {
+				t.Fatalf("open the app: %v", err)
+			}
+			hearCaseApp(t, app)
+			return app
+		}
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		openHome3Islands(ctx, t, world)
+		laptop, app := world.Laptop, world.Phone.app
+		tools := userStore1Tools(t, world.binary)
+		journeyOn := func(native *userVariantNative) (*userStore1Journey, *userStore1Clone, func(line string)) {
+			t.Helper()
+			journey := &userStore1Journey{world: world, run: run, git: git, tools: tools, author: "Sam", holder: native}
+			journey.repoId = journey.makeRepo(ctx, t, native, privacy.Capture.CanaryText("the "+native.Name+"'s repo name"))
+			clone, text := journey.clone(ctx, t, native), ""
+			write := func(line string) {
+				t.Helper()
+				text += privacy.Capture.CanaryText(line+" on the "+native.Name) + "\n"
+				clone.commit(ctx, t, "notes.txt", text, line)
+				clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+			}
+			write("Start the notes")
+			return journey, clone, write
+		}
+		kept, keptClone, writeKept := journeyOn(laptop)
+		phoneRepoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+			app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.Grant(ctx, t, phoneRepoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		notes := &home3Store{world: world, run: run, laptop: laptop, repoId: phoneRepoId}
+		notes.save(ctx, t, "note.txt", privacy.Capture.CanaryText("the phone's first note")+"\n")
+		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
+		notes.save(ctx, t, "note.txt", second)
+		world.OpenNas(ctx, t)
+		nas := world.Nas
+		_, _, writeNas := journeyOn(nas)
+
+		// the plan starts, and the NAS's store moves up
+		if err := sidecart3.GrantComputePlan(ctx, world.Network.NetworkId, settings.PlanDuration); err != nil {
+			t.Fatal(err)
+		}
+		for _, native := range []*userVariantNative{nas, laptop} {
+			native.Stop()
+			native.Start(ctx, t)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		}
+		if err := s5Wait(ctx, func() error {
+			if mode := app.Core().StorageMode(); mode != sidecar.StorageModeHosted {
+				return fmt.Errorf("the phone's plan keeps new content on %s", mode)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
+		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
+			t.Fatalf("the NAS's move ended with %q\n%s", words, nas.recentLog())
+		}
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		moved := world.HostedTip(ctx, t)
+		if moved == 0 {
+			t.Fatal("api holds no log after the NAS's move")
+		}
+		// what the others kept opens where it was
+		writeKept("Go on at home")
+		notes.awaitOpen(ctx, t, app, "note.txt", second)
+
+		// the laptop joins and moves over in a terminal, its daemon started again in between where the seed says so
+		joinFeatHosted(ctx, t, world, laptop)
+		if run.Chaos {
+			laptop.Stop()
+			laptop.Start(ctx, t)
+			laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			run.AddFaults(1)
+		}
+		awaitFeatOffer(ctx, t, laptop, "what it kept", "migrations: 1, the newest pending")
+		if words := moveFeatNative(ctx, t, laptop); !strings.Contains(words, "done: 1 repos") {
+			t.Fatalf("the laptop's move ended with %q\n%s", words, laptop.recentLog())
+		}
+		writeKept("Go on in the hosted store")
+		fresh := kept.clone(ctx, t, laptop)
+		if have, want := fresh.head(ctx, t), keptClone.head(ctx, t); have != want {
+			t.Errorf("a new clone of the laptop's repo from the hosted store is at %s, not %s", have, want)
+		}
+		if have, want := fresh.run(ctx, t, "rev-list", "--count", "HEAD"), keptClone.run(ctx, t, "rev-list", "--count", "HEAD"); have != want {
+			t.Errorf("a new clone of the laptop's repo holds %s commits, not %s", have, want)
+		}
+
+		// the phone does in its app
+		joinFeatHostedApp(ctx, t, world, app)
+		if migration := moveFeatApp(ctx, t, app, "phone"); !featMoved(migration, phoneRepoId) {
+			t.Errorf("the phone's move ended as %+v", migration)
+		}
+		notes.awaitOpen(ctx, t, app, "note.txt", second)
+		if file := notes.awaitRead(ctx, t, laptop, "note.txt", second); file.Version != 2 {
+			t.Errorf("the phone's note moved at version %d", file.Version)
+		}
+		third := privacy.Capture.CanaryText("the phone's third note") + "\n"
+		notes.save(ctx, t, "note.txt", third)
+		notes.awaitRead(ctx, t, laptop, "note.txt", third)
+
+		// one log names all three repos, and the NAS goes on in its own
+		writeNas("Go on in the hosted store")
+		state := app.Core().ConfigFollower().Client().VerifiedState()
+		for device, repoId := range map[string]*sdk.Id{"phone": phoneRepoId, "laptop": kept.repoId} {
+			if state.Repo(sidecar.Id(repoId.Bytes())) == nil {
+				t.Errorf("the hosted log does not name the %s's repo", device)
+			}
+		}
+		if tip := world.HostedTip(ctx, t); tip <= moved {
+			t.Errorf("the islands' moves left api's log at %d", tip)
 		}
 		privacy.Check(ctx, t)
 		run.Complete()
@@ -386,6 +628,54 @@ func forgetFeatLog(t testing.TB, native *userVariantNative) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// Waits until the device's storage status reads offer, the move it proposes by itself. A failure tells the status it last
+// printed and its daemon's own lines, which say what the proposal waits for.
+func awaitFeatOffer(ctx context.Context, t testing.TB, native *userVariantNative, what string, offer string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, home3Redial)
+	defer cancel()
+	said := ""
+	if err := s5Wait(ctx, func() error {
+		words, err := native.run(ctx, "storage", "status")
+		if words != "" {
+			said = words
+		}
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(words, offer) {
+			return errors.New("no move is offered")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s does not offer %s: %v; its status last read %q\n%s", native.Name, what, err, said, native.recentLogs())
+	}
+}
+
+// Waits until the device stands after its restart, then until its storage shows mode. A failure tells each thing the
+// daemon said of its configuration on the way, which the wait's own end would otherwise hide behind a call it cut off.
+func awaitFeatStanding(ctx context.Context, t testing.TB, native *userVariantNative, mode sidecar.StorageMode) {
+	t.Helper()
+	said := []string{}
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, native.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		words := fmt.Sprintf("%+v", networks)
+		if len(said) == 0 || said[len(said)-1] != words {
+			said = append(said, words)
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) {
+			return errors.New("the configuration does not stand")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s does not stand after its restart: %v; its daemon said\n%s\n%s", native.Name, err, strings.Join(said, "\n"), native.recentLog())
+	}
+	native.AwaitStorage(ctx, t, mode)
 }
 
 // Waits until native reads journey's repo from the store it moved to: a clone there has head, pushed since the move.
@@ -431,6 +721,24 @@ func endFeatPlan(ctx context.Context, t testing.TB, networkId server.Id) {
 	if plan := model.GetNetworkStoragePlan(ctx, networkId); plan.Tier != model.NetworkTierFree || plan.Hosted {
 		t.Fatalf("after its plan the network's storage plan is %+v", plan)
 	}
+}
+
+// The config repo that the network's log at api names.
+func featConfigRepoId(ctx context.Context, t testing.TB, networkId server.Id) sidecar.Id {
+	t.Helper()
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := sequencer.Core().State(ctx, sidecar.Id(networkId))
+	if err != nil || state == nil {
+		t.Fatalf("api's log of the network: %v", err)
+	}
+	repoId, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repoId
 }
 
 // Starts the plan endFeatPlan ended again, as a new purchase of the same plan.
@@ -492,17 +800,29 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			for _, native := range []*userVariantNative{nas, laptop} {
 				native.Stop()
 				native.Start(ctx, t)
-				native.AwaitStorage(ctx, t, mode)
+				startCtx, cancel := context.WithTimeout(ctx, home3Redial)
+				awaitFeatStanding(startCtx, t, native, mode)
+				cancel()
 			}
 		}
 		move := func(what string, to sidecar.StorageMode) {
 			t.Helper()
-			awaitPassiveVaultT3(t, ctx, "the NAS to offer "+what, func(ctx context.Context) (bool, error) {
-				words, err := nas.run(ctx, "storage", "status")
-				return strings.Contains(words, "the newest pending"), err
-			})
-			if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
-				t.Fatalf("%s ended with %q\n%s", what, words, nas.recentLog())
+			awaitFeatOffer(ctx, t, nas, what, "the newest pending")
+			// a store takes back what it gave away once it has deleted its own copy: until then the move pauses and says
+			// so, and she starts it again
+			freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
+			defer cancel()
+			if err := s5WaitEvery(freesCtx, 5*time.Second, func() error {
+				words := moveFeatNative(ctx, t, nas)
+				if strings.Contains(words[max(0, strings.LastIndex(words, "paused: ")):], featMoveStillFreeing) {
+					return errors.New(featMoveStillFreeing)
+				}
+				if !strings.Contains(words, "done: ") {
+					t.Fatalf("%s ended with %q\n%s", what, words, nas.recentLog())
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("%s: %v\n%s", what, err, nas.recentLog())
 			}
 			nas.AwaitStorage(ctx, t, to)
 			if run.Chaos {
@@ -512,8 +832,8 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 				run.AddFaults(1)
 			}
 		}
-		// the repo opens from the store in use with every commit, and the laptop follows and makes a repo there
-		holds := func(where string, mode sidecar.StorageMode) {
+		// the repo opens from the store in use with every commit, and the laptop follows and makes a repo there, answered
+		holds := func(where string, mode sidecar.StorageMode) *sdk.Id {
 			t.Helper()
 			write("Go on " + where)
 			fresh := journey.clone(ctx, t, nas)
@@ -530,6 +850,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			first := own.clone(ctx, t, laptop)
 			first.commit(ctx, t, "list.txt", privacy.Capture.CanaryText("the laptop's file "+where)+"\n", "Start a list")
 			first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+			return own.repoId
 		}
 		write("Start the notes")
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
@@ -537,7 +858,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		}
 		restart(sidecar.StorageModeHosted)
 		move("its store's move up", sidecar.StorageModeHosted)
-		holds("in the hosted store", sidecar.StorageModeHosted)
+		hosted := []*sdk.Id{journey.repoId, holds("in the hosted store", sidecar.StorageModeHosted)}
 
 		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
 		endFeatPlan(ctx, t, networkId)
@@ -550,6 +871,12 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		holds("at home", sidecar.StorageModeNetwork)
 		if tip := world.HostedTip(ctx, t); tip != stopped {
 			t.Fatalf("api's log went on from %d to %d after the store went home", stopped, tip)
+		}
+
+		// evs frees what went home, its config repo too, which taskworker's job does
+		freeFeatMovedRepo(ctx, t, world.World, featConfigRepoId(ctx, t, networkId))
+		for _, repoId := range hosted {
+			freeFeatMovedRepo(ctx, t, world.World, sidecar.Id(repoId.Bytes()))
 		}
 
 		// the plan comes back: api appends nothing until the NAS hands the log over

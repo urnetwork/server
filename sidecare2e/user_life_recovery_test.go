@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // After the private repo restore, its returning mirror appends a signed
@@ -39,12 +40,15 @@ func TestE2eUserLife5HostedRepoReseed(t *testing.T) {
 
 func runUserLife5HostedRepoReseed(t *testing.T, verifyContinuation bool, qualification *userLife5Qualification) {
 	t.Helper()
+	closing := newCaseClose(t, "LIFE-5", nil)
+	closing.leaveOut("the case stops evs and takes the repo's objects away under its devices, and both sides say so in their logs", sidecartest.CaseCheckSurprises)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.EvsInstanceFormat = sidecar.EvsRepoFormat1
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 
@@ -206,7 +210,27 @@ func runUserLife5HostedRepoReseed(t *testing.T, verifyContinuation bool, qualifi
 		}
 		qualification.read(t, ctx, world, life5FirstNewRevision, recovered, resumed, extended, extension, writerID)
 		t.Logf("two mirrors agreed at ref version %d; recovered %d encrypted segments and extended the verified ref to %d", trustedHead.Version, lostSegments, extension.Version)
+		finish := func(journalVersions ...*caseFileWrite) {
+			names := map[sidecar.Id]string{}
+			for index, name := range []string{"writer", "returning device", "verifier"} {
+				names[network.Clients[index].Sidecar().Identity().SidecarId] = name
+			}
+			one := func(path string, content []byte) *caseRepoFile {
+				return &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: "writer", byteCount: len(content)}}}
+			}
+			entries := one(journal, inline)
+			entries.versions = append(entries.versions, journalVersions...)
+			closing.expect(&caseNetwork{
+				network: network.T3Network, client: writer.Follower().Client(), deviceNames: names,
+				files:      []*caseRepoFile{entries, one(attachment, segment), one(resumed, extended)},
+				statements: []string{"sidecar_admit by writer", "sidecar_admit by writer", "repo_create by writer", "repo_grant by writer"},
+			})
+			lifePlant(world, "verifier", "the journal", string(inline))
+			lifePlant(world, "verifier", "the write after the re-seed", string(extended))
+			closing.finish(ctx, t)
+		}
 		if !verifyContinuation {
+			finish()
 			return
 		}
 
@@ -255,6 +279,7 @@ func runUserLife5HostedRepoReseed(t *testing.T, verifyContinuation bool, qualifi
 			t.Fatalf("the independent verifier did not rebuild the complete continued mirror: %+v, %+v", finalHead, synced)
 		}
 		t.Logf("the returning device signed ref version %d; two peers verified both journal versions and the attachment, and the independent verifier mirrored all %d versions", peerAck.Version, synced.VersionCount)
+		finish(&caseFileWrite{deviceName: "returning device", byteCount: len(revision)})
 	})
 }
 

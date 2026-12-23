@@ -209,6 +209,14 @@ func newUserVariantIngress(t testing.TB, client *sidecar.SidecarSettings, settin
 		self.authorities[net.JoinHostPort(parsed.Hostname(), at)] = true
 		names[parsed.Hostname()] = true
 	}
+	// a host of the table no service here answers for has a certificate its callers trust, as the real one has
+	table, err := sidecar.SidecarHostListV1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range table.Hosts {
+		names[entry.Host] = true
+	}
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
 		t.Fatalf("bind the variant world's private TLS port: %v", err)

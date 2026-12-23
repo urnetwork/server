@@ -28,6 +28,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -40,6 +41,7 @@ const (
 	userMail5Customers = "tuning-shop.example"
 	userMail5Bookings  = "bookings"
 	userMail5Backstage = "backstage"
+	userMail5Keepsake  = "keepsake"
 
 	userMail5Question = "Is the larger room free on Friday?"
 	userMail5Booked   = "The room is booked"
@@ -200,11 +202,13 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverC
 	self.Ana = &userMail5Person{Name: "Ana", Member: team.Owner, Computer: computer}
 	self.named(computer.Sidecar().Identity().SidecarId, "Ana's computer")
 	self.signed("Ana's computer", "repo_create(directory)")
+	self.hear(ctx, t, self.Ana)
 	if err := worldAgeNetwork(ctx, team.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
 
 	self.admitReceivers(ctx, t, receiverCount)
+	self.hear(ctx, t, self.Ana)
 	if _, err := userDecSaveHead(ctx, computer, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
 		return userDecSettingsHead(computer, head, func(settings *protocol.ServiceSettings) {
 			settings.TeamMail = protocol.TeamMailMode_TEAM_MAIL_MODE_INDEXERS
@@ -212,16 +216,20 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverC
 	}); err != nil {
 		t.Fatalf("have the studio's mail taken by its indexers alone: %v", err)
 	}
+	self.hear(ctx, t, self.Ana)
 	for _, receiver := range self.Receivers {
 		designateUserMailIndexer(ctx, t, self.World, team, computer, receiver.Device.Sidecar().Identity().SidecarId)
 		self.signed("Ana's computer", "indexer_set")
+		self.hear(ctx, t, self.Ana)
 	}
 
 	side := self.sideOf(self.Ana)
 	self.Laptop = side.AddNative(ctx, t, "laptop")
 	self.named(self.Laptop.Binding.SidecarId, "Ana's laptop")
 	self.signed("Ana's computer", "sidecar_admit")
+	self.hear(ctx, t, self.Ana)
 	enableUserMailOnLaptop(ctx, t, self.Laptop)
+	self.hear(ctx, t, self.Ana)
 	// the shared close knows the vault a member's app makes by itself, wherever it lands
 	self.signed("Ana's laptop", "repo_create(mailcfg)", "repo_create(mailbox)")
 
@@ -350,9 +358,7 @@ func (self *userMail5Team) join(ctx context.Context, t testing.TB, name string) 
 func (self *userMail5Team) follow(ctx context.Context, t testing.TB, people ...*userMail5Person) {
 	t.Helper()
 	config := self.Ana.Computer.Follower().Client()
-	if err := config.CatchUp(ctx); err != nil {
-		t.Fatalf("read the studio's log: %v", err)
-	}
+	self.hear(ctx, t, self.Ana)
 	version := config.Pin().GetVersion()
 	for _, person := range people {
 		for name, client := range map[string]*sidecar.ConfigClient{
@@ -361,6 +367,28 @@ func (self *userMail5Team) follow(ctx context.Context, t testing.TB, people ...*
 			if _, err := client.WaitFor(ctx, version); err != nil {
 				t.Fatalf("%s's %s follows the studio to %d: %v", person.Name, name, version, err)
 			}
+		}
+		self.hear(ctx, t, person)
+	}
+}
+
+// Keeps what the person's computer holds of the Team's log for the close, before a new base lets go of it.
+func (self *userMail5Team) hear(ctx context.Context, t testing.TB, person *userMail5Person) {
+	t.Helper()
+	if err := self.closing.hearLog(ctx, person.Computer.Follower().Client()); err != nil {
+		t.Fatalf("read the studio's log on %s's computer: %v", person.Name, err)
+	}
+}
+
+// Gives the close, which reads the log on Cleo's computer, the entries from before it held any as Ana's laptop held
+// them. The close holds each entry to the chain through to Cleo's own.
+func (self *userMail5Team) shareHeard(cleo *userMail5Person) {
+	self.closing.stateLock.Lock()
+	defer self.closing.stateLock.Unlock()
+	heard := self.closing.heardLogs[cleo.Computer.Follower().Client()]
+	for n, entry := range self.closing.heardLogs[self.Ana.Computer.Follower().Client()] {
+		if heard[n] == nil {
+			heard[n] = entry
 		}
 	}
 }
@@ -391,6 +419,8 @@ func (self *userMail5Team) askLaptop(ctx context.Context, t testing.TB, card *ca
 		t.Fatalf("%s did not wait for Ana's phone: %v\n%s", command, err, words)
 	}
 	self.closing.Screens().Showed("Ana's laptop", command, words)
+	self.closing.Screens().Says("Ana's laptop", command, strings.TrimSpace(waits))
+	self.hear(ctx, t, self.Ana)
 	self.Hand.approve(ctx, t, "Ana's phone", self.Ana.Phone.app, card)
 	userRecoveryWait(ctx, t, command+" after Ana's yes", func() (bool, error) {
 		if words, err = run(); err != nil && !strings.Contains(words, waits) {
@@ -805,8 +835,13 @@ func (self *userMail5Team) removeBen(ctx context.Context, t testing.TB, ben *use
 		t.Error("the removal did not end Ben's way in alone")
 	}
 	groupRead := controlPlaneRepoScope(self.GroupId, "r")
-	if granted, err := controlPlaneGrantedScopes(ctx, self.World, ben.Computer, WorldBlockEvs, []string{groupRead}); err == nil && granted[groupRead] {
-		t.Error("the service still gives Ben's computer the group's repo")
+	if granted, err := controlPlaneGrantedScopes(ctx, self.World, cleo.Computer, WorldBlockEvs, []string{groupRead}); err != nil || !granted[groupRead] {
+		t.Errorf("the service gives Cleo's computer %v of the group's repo: %v", granted, err)
+	}
+	if granted, err := controlPlaneGrantedScopes(ctx, self.World, ben.Computer, WorldBlockEvs, []string{groupRead}); err == nil {
+		t.Errorf("the service still gives Ben's computer %v of the group's repo", granted)
+	} else if _, code := controlPlaneApiRefusal(err); code != "invalid_scope" {
+		t.Errorf("Ben's computer was refused the group's repo as %v, not invalid_scope", err)
 	}
 }
 
@@ -1008,24 +1043,81 @@ func requireUserMail5AdminReserved(t testing.TB, person *userMail5Person) {
 	}
 }
 
+// Ana keeps a group she alone reads. The app Cleo would remove her with names that inbox, and not the one Cleo reads
+// too, and holds the removal with the server asked for nothing, since nobody could read Ana's group again.
+func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, cleo *userMail5Person) {
+	t.Helper()
+	self.makeGroup(ctx, t, userMail5Keepsake, false)
+	keepsakeId, _ := self.group(ctx, t, self.Ana, userMail5Keepsake, self.Ana)
+	self.follow(ctx, t, cleo)
+	// Cleo signs in to the app, which asks the server as her
+	space := newUserStart5EntryPhoneSpace(t, self.World)
+	defer space.Close()
+	space.GetApi().SetByJwt(strings.TrimPrefix(cleo.Member.Root, "Bearer "))
+	cleo.Phone.app.Team().SetApi(space.GetApi())
+	defer cleo.Phone.app.Team().SetApi(nil)
+	answer, err := cleo.Phone.app.Team().RemoveMember(`{"member_id":"` + self.team.Owner.MemberId.String() + `"}`)
+	var held struct {
+		Ok     bool   `json:"ok"`
+		Denied bool   `json:"denied"`
+		Code   string `json:"code"`
+		Plan   struct {
+			Inboxes []struct {
+				RepoId sidecar.Id `json:"repo_id"`
+				Keys   string     `json:"keys"`
+				Holds  bool       `json:"holds"`
+			} `json:"inboxes"`
+		} `json:"plan"`
+	}
+	if err != nil || json.Unmarshal([]byte(answer), &held) != nil || held.Ok || held.Denied || held.Code != "inbox_keys" {
+		t.Fatalf("Cleo's app answered the removal of a group's last reader with %s: %v", answer, err)
+	}
+	named := false
+	for _, inbox := range held.Plan.Inboxes {
+		if inbox.RepoId == self.GroupId {
+			t.Errorf("the removal names the group Cleo reads: %+v", inbox)
+		}
+		named = named || inbox.RepoId == keepsakeId && inbox.Keys == sidecar.InboxKeysNobody && inbox.Holds
+	}
+	if !named {
+		t.Errorf("the removal does not name the group Ana alone reads: %s", answer)
+	}
+	if model.GetNetworkMember(ctx, server.Id(self.team.Owner.MemberId)) == nil {
+		t.Fatal("a held removal ended Ana's membership at the server")
+	}
+}
+
 // Ana, whose laptop made the group, hands the studio to Cleo and leaves it. The group's address was hers to keep, so it
 // takes no more mail, and what it held stays with the people who read it. The admin inbox was the studio's, so Cleo, who
 // owns it now, reads what came to it before her.
 func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *userMail5Person, letters []*userMail5AdminLetter) {
 	t.Helper()
-	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address)
+	adminMail := func() {
+		t.Helper()
+		self.hear(ctx, t, cleo)
+		for _, letter := range letters {
+			self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
+		}
+	}
+	self.holdForLastReader(ctx, t, cleo)
+	// Ana goes once Cleo reads the studio's admin mail: until then Ana's devices alone hold its keys, and nobody could
+	// give them to Cleo after
+	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address, func() {
+		t.Helper()
+		self.follow(ctx, t, cleo)
+		adminMail()
+	})
 	self.signed("Ana's computer", "admin_set")
 	self.signed("Cleo's computer", "admin_set", "member_revoke")
 	self.awaitReply(ctx, t, self.Address, false)
 	self.allRead(ctx, t, self.GroupId, userMail5Question, "sam@"+userMail5Customers, self.openedText(ctx, t, cleo, userMail5Question), cleo)
-	for _, letter := range letters {
-		self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
-	}
+	adminMail()
 }
 
 func (self *userMail5Team) finish(ctx context.Context, t testing.TB, cleo *userMail5Person) {
 	t.Helper()
 	self.Privacy.Check(ctx, t)
+	self.shareHeard(cleo)
 	self.closing.expect(&caseNetwork{
 		network: self.team.T3Network, client: cleo.Computer.Follower().Client(), deviceNames: self.deviceNames,
 		draws:      map[string]int64{sidecar.QuotaMeterMx: self.mailByteCount, sidecar.QuotaMeterEvs: self.mailByteCount},

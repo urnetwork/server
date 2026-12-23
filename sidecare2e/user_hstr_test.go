@@ -625,7 +625,8 @@ const (
 // §42.11's paragraph, which every strong prompt holds, and the weak prompt's own words for the same limits.
 var (
 	userHstr3StrongLimits = strings.Join([]string{"The line after your tool results shows every limit that can end this run: its turns of the cap, its",
-		"budget, its deadline, and its turns without progress once they count. The budget and time shown are", "the run's to use."}, "\n")
+		"budget, its deadline, and its turns without progress once they count. The budget and time shown are", "the run's to use. If the task or environment is broken, use report_problem when available.",
+		"Otherwise explain it in your result."}, "\n")
 	userHstr3WeakLimits = strings.Join([]string{"the Harness adds one line: the turn of the run's cap, the context in use, tokens and cost so far, the",
 		"budget left, the time used of the deadline with its phase, and the turns without progress once they",
 		"count. Those are the limits that can end the run, and the budget and time shown are the run's to use."}, "\n")
@@ -1452,9 +1453,20 @@ func newUserHstr10Close(t *testing.T) *userParDeskClose {
 	return newUserParDeskClose(t, "HSTR-10", "default", &userParDeskReads{
 		Once:   "the model's script holds each turn to one request, and a turn left over fails the desk (withUserParDesk)",
 		Money:  "the model runs on Dana's own machines and the world has no broker, so nothing can be charged",
-		Record: "Dana's other device opens each signed run and rebuilds every request in it (userParMachine.record)",
+		Record: "Dana's other device opens the signed runs: it rebuilds every request of a night, and finds a reported token in none",
 		Screen: "each step reads the problems in Left open, on the program's page, in the run's result and in ur",
 	})
+}
+
+// Has the person's other device read the file, and under chaos read it again across an outage of its store.
+func outageUserHstrFile(ctx context.Context, t testing.TB, desk *userParDesk, repoId sidecar.Id, path string) {
+	t.Helper()
+	held := desk.read(ctx, t, repoId, path)
+	if held.info == nil {
+		t.Fatalf("the person's other device reads no %s", path)
+	}
+	desk.closing.Screens().Showed("second device", path, held.body)
+	desk.outage(ctx, t, repoId, path)
 }
 
 // Dana has a weak and a strong model mend one repo in her enclave. Each switch starts from its model's strength, the one
@@ -1469,6 +1481,13 @@ func TestE2eUserHstr6(t *testing.T) {
 			desk.testGuided(ctx, t)
 			desk.reset(t)
 			desk.testGateOn(ctx, t)
+			desk.reset(t)
+			on, off := sidecar.HarnessSwitchOn, sidecar.HarnessSwitchOff
+			desk.testNeverPasses(ctx, t, "dana-lean-stuck", userHstr6Lean, &sidecar.HarnessModelSettings{MeasuredOn: userHstr6Day, TypedTools: on,
+				StepChecks: on, FreshRetries: on, ParseGates: on, CommandSyntax: on, FreshSessions: on, RefuseLater: on})
+			desk.reset(t)
+			desk.testNeverPasses(ctx, t, "dana-guided-stuck", userHstr6Guided, &sidecar.HarnessModelSettings{MeasuredOn: userHstr6Day,
+				StepChecks: off, FreshRetries: off, ParseGates: off, CommandSyntax: off, FreshSessions: off, RefuseLater: off}, desk.plan(t))
 		})
 }
 
@@ -1478,7 +1497,7 @@ func TestE2eUserHstr6LongRun(t *testing.T) {
 		func(ctx context.Context, t testing.TB, dana *userBot11Desk) {
 			repoId := dana.desk.laptop.source(ctx, t, map[string]string{"crates.md": dana.canary("Every crate is counted twice") + "\n"})
 			testUserHstr6Long(ctx, t, dana)
-			dana.desk.outage(ctx, t, repoId, "crates.md")
+			outageUserHstrFile(ctx, t, dana.desk, repoId, "crates.md")
 		})
 }
 
@@ -1491,7 +1510,7 @@ func TestE2eUserHstr7(t *testing.T) {
 			repoId := sam.desk.laptop.source(ctx, t, map[string]string{"orchards.md": sam.canary("Three orchards were picked") + "\n"})
 			desk.testAlone(ctx, t)
 			desk.testOneCheck(ctx, t)
-			sam.desk.outage(ctx, t, repoId, "orchards.md")
+			outageUserHstrFile(ctx, t, sam.desk, repoId, "orchards.md")
 			desk.testStuck(ctx, t)
 			desk.testStepReviews(ctx, t)
 		})
@@ -1503,7 +1522,7 @@ func TestE2eUserHstr7Later(t *testing.T) {
 		func(ctx context.Context, t testing.TB, sam *userBot11Desk) {
 			repoId := sam.desk.laptop.source(ctx, t, map[string]string{"orchards.md": sam.canary("Two orchards were picked") + "\n"})
 			newUserHstr7Desk(sam).testLater(ctx, t)
-			sam.desk.outage(ctx, t, repoId, "orchards.md")
+			outageUserHstrFile(ctx, t, sam.desk, repoId, "orchards.md")
 		})
 }
 
@@ -1614,6 +1633,6 @@ func TestE2eUserHstr10Limits(t *testing.T) {
 		func(ctx context.Context, t testing.TB, desk *userParDesk) {
 			repoId := desk.laptop.source(ctx, t, map[string]string{"services.md": desk.canary("Five services run in the workshop") + "\n"})
 			testUserHstr10Limits(ctx, t, desk)
-			desk.outage(ctx, t, repoId, "services.md")
+			outageUserHstrFile(ctx, t, desk, repoId, "services.md")
 		})
 }

@@ -324,6 +324,19 @@ func strictExpProofStub(t *testing.T) {
 	t.Cleanup(func() {
 		clientProofPublicKey = previous
 	})
+	setClientRemoved(t, false)
+}
+
+// The bearers of these tests are synthetic, with no client row to look up.
+func setClientRemoved(t *testing.T, removed bool) {
+	t.Helper()
+	previous := clientRemoved
+	clientRemoved = func(ctx context.Context, clientId server.Id) bool {
+		return removed
+	}
+	t.Cleanup(func() {
+		clientRemoved = previous
+	})
 }
 
 // With the allowlist on, a strict_exp bearer reaches exactly §7.4's routes, with
@@ -593,6 +606,7 @@ func newStrictExpProofFixture(t *testing.T) *strictExpProofFixture {
 	t.Cleanup(func() {
 		clientProofPublicKey = previous
 	})
+	setClientRemoved(t, false)
 	return self
 }
 
@@ -661,6 +675,36 @@ func TestACopiedStrictExpTokenFailsWithoutItsKey(t *testing.T) {
 				t.Fatalf("%s: good proof status = %d body = %q, handler ran = %t; want the handler", key, w.Code, w.Body.String(), reached)
 			}
 			requireRefused("replayed proof", good)
+		}
+	})
+}
+
+// A key the database could not give says nothing of the proof: the call is
+// answered 503 and counted as no refusal, and the same device passes once the
+// database answers. Reads Redis for the jti.
+func TestStrictExpProofGateAsksAgainWhereTheKeyIsUnread(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		self := newStrictExpProofFixture(t)
+		ordinaryProofClient(t, self.tokens)
+		authorization := "Bearer " + self.tokens.strictToken
+		bound := clientProofPublicKey
+		for _, route := range proofRoutes() {
+			key := routeAccessKey(route)
+			before := childAdminCallCount(key, p0RefusalProof, p0ResultRefused)
+			clientProofPublicKey = func(ctx context.Context, clientId server.Id) (ed25519.PublicKey, error) {
+				return nil, fmt.Errorf("%w: store down", model.ErrClientKeyUnread)
+			}
+			w, reached := serveStubbed(route, authorization, self.proof(route, self.privateKey))
+			if reached || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s: status = %d body = %q, handler ran = %t; want 503 before the handler", key, w.Code, w.Body.String(), reached)
+			}
+			if after := childAdminCallCount(key, p0RefusalProof, p0ResultRefused); after != before {
+				t.Fatalf("%s: counted %v refusals", key, after-before)
+			}
+			clientProofPublicKey = bound
+			if w, reached := serveStubbed(route, authorization, self.proof(route, self.privateKey)); !reached || w.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d body = %q, handler ran = %t once the key could be read; want the handler", key, w.Code, w.Body.String(), reached)
+			}
 		}
 	})
 }

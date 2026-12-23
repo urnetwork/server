@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// IMP-21: where an import's pack goes and where it doesn't, over the world of user_import_room_world_test.go. Beside the
-// import, Dana's own Claude Code and Codex are attached at her desk, and she has an agents' enclave of her own, build1.
+// IMP-21: where an import's pack goes and where it doesn't, over the world of user_import_room_world_test.go with the
+// product's own rooms, whose setup places the pack (user_import_product_world_test.go). Beside the import, Dana's own Claude Code and Codex are attached at her desk, and she has an agents' enclave of her own, build1.
 // Each harness here is the recorded one of user_fl_harness_process_test.go, on what `ur install` wrote for it.
 package sidecare2e
 
@@ -118,18 +118,39 @@ func (self *userFlHarness) skills() string {
 	return filepath.Join(self.home, ".claude", "skills")
 }
 
+// The files of the skills of that name, or of all for "*", in the harness's own folder and in each plugin that is on.
+func (self *userFlHarness) skillFiles(name string) ([]string, error) {
+	folders, err := self.plugins()
+	if err != nil {
+		return nil, err
+	}
+	found, err := filepath.Glob(filepath.Join(self.skills(), name, "SKILL.md"))
+	for _, folder := range folders {
+		files, globErr := filepath.Glob(filepath.Join(folder, "skills", name, "SKILL.md"))
+		found, err = append(found, files...), errors.Join(err, globErr)
+	}
+	return found, err
+}
+
 // The recorded harness's calls about its skills: "skills" lists them, and "skill" types the one Text names.
 func (self *userFlHarness) serveSkills(ctx context.Context, call *userFlHarnessCall, reply *userFlHarnessReply) error {
 	switch call.Op {
 	case "skills":
-		files, err := filepath.Glob(filepath.Join(self.skills(), "*", "SKILL.md"))
+		files, err := self.skillFiles("*")
 		for _, file := range files {
 			reply.Skills = append(reply.Skills, filepath.Base(filepath.Dir(file)))
 		}
 		return err
 	case "skill":
 		// the harness puts the skill's text in the turn, as a person's /<name> does
-		text, err := os.ReadFile(filepath.Join(self.skills(), call.Text, "SKILL.md"))
+		files, err := self.skillFiles(call.Text)
+		if err != nil {
+			return err
+		}
+		if len(files) != 1 {
+			return fmt.Errorf("the harness has the skill %s in %v", call.Text, files)
+		}
+		text, err := os.ReadFile(files[0])
 		if err != nil {
 			return err
 		}
@@ -265,7 +286,7 @@ func requireNoPackText(t testing.TB, what string, text string, pack *computetest
 func TestE2eUserImp21(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-21")
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Packs = []string{computetest.FakePackMarketplace}
+	settings.Packs, settings.Product = []string{computetest.FakePackMarketplace}, true
 	closing := newCaseClose(t, "IMP-21", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -282,7 +303,7 @@ func TestE2eUserImp21(t *testing.T) {
 			closing.Plant(closing.currentCapture(), userImportPackText, line)
 		}
 		closing.settings.Privacy.UnshownKindReasons[userImportPackText] = "the case proves that no device of Dana's shows or holds it"
-		world.public.expectWindowEnds(closing, 100)
+		world.public.expectImportWindows(closing)
 
 		laptop := attachUserImportHarnesses(ctx, t, world)
 		laptop.install(t, ctx, userFlClaude)
@@ -454,6 +475,7 @@ func TestE2eUserImp21(t *testing.T) {
 		// Dana leaves her two sessions while her desk still runs, whose daemon takes their last hooks
 		beside.close(t)
 		before.close(t)
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, room)
 		world.finishClose(ctx, t, closing, room, build)
 		qualification.hold()
 	})

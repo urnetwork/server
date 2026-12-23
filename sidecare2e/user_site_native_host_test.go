@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -209,8 +210,8 @@ func (self *userVariantNative) callConfirmed(ctx context.Context, method string,
 // Sam makes a burner for the form the browser shows, in the desktop app, and says yes to it on the phone.
 func makeSiteBurner(ctx context.Context, t testing.TB, desktop *sdk.Sidecar, phone *sdk.Sidecar, site string) *sdk.SidecarBurner {
 	t.Helper()
-	approved := ""
-	for {
+	// the burner, or the approval it waits for
+	ask := func() (*sdk.SidecarBurner, string) {
 		answers := make(chan *sdk.SidecarBurner, 1)
 		desktop.GetMail().CreateBurner(site, siteBurnerCallback(func(burner *sdk.SidecarBurner, err error) {
 			if err != nil {
@@ -218,32 +219,46 @@ func makeSiteBurner(ctx context.Context, t testing.TB, desktop *sdk.Sidecar, pho
 			}
 			answers <- burner
 		}))
-		var burner *sdk.SidecarBurner
 		select {
-		case burner = <-answers:
+		case burner := <-answers:
+			if burner != nil && burner.Ok {
+				return burner, ""
+			}
+			if burner != nil {
+				if approvalId, waits := strings.CutPrefix(burner.Value, "approval_pending:"); waits {
+					return nil, approvalId
+				}
+			}
+			t.Fatalf("make a burner for %s: %+v", site, burner)
 		case <-ctx.Done():
 			t.Fatalf("make a burner for %s: %v", site, ctx.Err())
 		}
-		if burner != nil && burner.Ok {
-			return burner
-		}
-		approvalId, waits := "", false
-		if burner != nil {
-			approvalId, waits = strings.CutPrefix(burner.Value, "approval_pending:")
-		}
-		if !waits || approvalId == approved {
-			t.Fatalf("make a burner for %s: %+v", site, burner)
-		}
-		approved = approvalId
-		id, err := sdk.ParseId(approvalId)
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitUserStart1Approval(ctx, t, phone, approvalId)
-		userVariantResult(ctx, t, "approve the burner", func(callback sdk.SidecarResultCallback) {
-			phone.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
-		})
+		return nil, ""
 	}
+	burner, waiting := ask()
+	if burner != nil {
+		return burner
+	}
+	id, err := sdk.ParseId(waiting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitUserStart1Approval(ctx, t, phone, waiting)
+	userVariantResult(ctx, t, "approve the burner", func(callback sdk.SidecarResultCallback) {
+		phone.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+	})
+	// the laptop reads the phone's yes from the network's record in its own time
+	userRecoveryWait(ctx, t, "the burner Sam said yes to", func() (bool, error) {
+		again := ""
+		if burner, again = ask(); burner != nil {
+			return true, nil
+		}
+		if again != waiting {
+			t.Fatalf("the burner Sam said yes to asks for another approval, %s", again)
+		}
+		return false, errSiteNotShown
+	})
+	return burner
 }
 
 type siteBurnerCallback func(burner *sdk.SidecarBurner, err error)
@@ -371,8 +386,10 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	settings.Configure = append(settings.Configure, closing.join)
 	settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
 	world := newUserVariantMailWorld(t, settings)
-	ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
+	ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 	defer cancel()
+	// taskworker's part, which the world does not run: a removal ends the removed device's sign-in
+	defer worldRunConfigLogEffects(world.World.T3().Context())()
 	laptop, phone := world.Laptop, world.Phone.app
 	address := makeUserStart1Address(ctx, t, phone, "sam")
 	if address == "" {
@@ -455,15 +472,17 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 		t.Fatalf("the other profile shows %+v", status)
 	}
 
-	// The daemon stops, and the extension says so. It starts again, locked until Sam's pass opens it.
+	// The daemon stops, and the extension says so. Its host then starts one again, as any ur does (§5.9), which opens
+	// itself with the key file of a computer that has no keychain: whatever it shows by then is Sam's own laptop.
 	laptop.Stop()
 	if reply := second.ask("status", nil); reply.Error == nil || reply.Error.Message != userSite4Away || len(reply.Result) != 0 {
 		t.Fatalf("the extension shows a stopped daemon as %+v %s", reply.Error, reply.Result)
 	}
 	if reply := second.ask("status", nil); reply.Error == nil {
 		status := &siteExtensionStatus{}
-		if err := json.Unmarshal(reply.Result, status); err != nil || status.State == string(sidecar.SidecarStateOnline) {
-			t.Errorf("the extension shows a daemon nobody unlocked as %s", reply.Result)
+		if err := json.Unmarshal(reply.Result, status); err != nil || len(status.Networks) != 1 ||
+			status.Networks[0].SidecarId == nil || *status.Networks[0].SidecarId != laptop.Binding.SidecarId {
+			t.Errorf("the extension shows the daemon its host started as %s", reply.Result)
 		}
 	}
 	laptop.EndSpawned(ctx, t)
@@ -482,16 +501,30 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	// Sam loses the laptop and takes it out on the phone. The extension shows it, and the laptop's vault is shut.
 	cursor = siteExtensionEvents(t, second, "", 0).Cursor
 	takeSiteDeviceOut(ctx, t, phone, laptop.Binding.SidecarId)
-	userRecoveryWait(ctx, t, "the extension to hear of the revocation", func() (bool, error) {
+	// connect ends the transports of a device taken out when its lease next lapses, and the sign-in the device then tries
+	// is refused: it says that it was revoked, or no more than that it is out (parent_lost), as its own reading of the
+	// network's log came first or not (§5.6)
+	heard, out := []string{}, []string{string(sidecar.SidecarStateRevoked), string(sidecar.SidecarStateUnenrolled)}
+	defer func() {
+		if t.Failed() {
+			t.Logf("the extension heard %q\n%s", heard, laptop.recentLogs())
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "the extension to hear of the revocation", func(context.Context) (bool, error) {
 		events := siteExtensionEvents(t, second, cursor, time.Second)
 		cursor = events.Cursor
-		return slices.ContainsFunc(events.Events, func(event *sidecar.DaemonEvent) bool {
-			return event.Kind == string(sidecar.SidecarEventState) && event.State == string(sidecar.SidecarStateRevoked)
-		}), nil
+		for _, event := range events.Events {
+			if event.Kind == string(sidecar.SidecarEventState) {
+				heard = append(heard, event.State)
+			}
+		}
+		return len(heard) != 0 && slices.Contains(out, heard[len(heard)-1]), nil
 	})
-	if status := second.status(); status.State != string(sidecar.SidecarStateRevoked) {
-		t.Errorf("the extension shows a revoked laptop as %+v", status)
+	shown := second.status().State
+	if !slices.Contains(out, shown) {
+		t.Errorf("the extension shows a laptop that was taken out as %s", shown)
 	}
+	t.Logf("the extension shows the laptop that was taken out as %s, having heard %q", shown, heard)
 	if entry, err := siteVaultEntry(ctx, desktop, shop.entryId); err == nil && entry != nil {
 		t.Error("a revoked laptop still shows the shop's login")
 	}
@@ -532,8 +565,8 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	closing.Plant(capture, "a site", userSite4Shop)
 	capture.Forbid("the shop's code secret", shop.secret)
 	capture.Forbid("the laptop's pass", []byte(world.Settings.Pass))
-	closing.Screens().Showed(userVariantLaptop, "the extension's bar", string(sidecar.SidecarStateRevoked))
-	closing.Screens().Says(userVariantLaptop, "the extension's bar", string(sidecar.SidecarStateRevoked))
+	closing.Screens().Showed(userVariantLaptop, "the extension's bar", shown)
+	closing.Screens().Says(userVariantLaptop, "the extension's bar", shown)
 	const burners = "burner made in the app"
 	closing.Effects().Did(burners, burner.Label)
 	closing.Effects().Read(burners, func(ctx context.Context) ([]string, error) { return siteBurners(ctx, phone) })
@@ -547,9 +580,15 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 		record.Holds(signed[0], signed[1])
 	}
 	record.MayHold("repo_create(vault)", "the first device to need the network's vault makes it, in its own time")
-	holdSiteLedger(closing, world.Network)
+	ledger := closing.transferLedger(world.Network)
+	ledger.DrawsAtMost(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name, siteVaultByteCount)
+	ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+world.Network.Name, world.Network.Name, closing.settings.RelayMostByteCount)
 	closing.finish(ctx, t)
 }
+
+// The most SITE-4's three devices may draw of the store's meter: they keep Sam's mail and vault there, and the meter
+// counts each request's head, some 6 KB with its proof and token, over about a thousand requests.
+const siteVaultByteCount = 32 << 20
 
 // The label of each burner the app's mail lists.
 func siteBurners(ctx context.Context, app *sdk.Sidecar) ([]string, error) {

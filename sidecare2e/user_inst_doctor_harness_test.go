@@ -46,8 +46,18 @@ func (self *userDocWorld) NewRecorded(ctx context.Context, t testing.TB, name st
 	return on
 }
 
-// Runs one session of a recorded harness in the person's home.
+// Runs one session of a recorded harness in the person's home, to its end.
 func (self *userOffComputer) Session(ctx context.Context, t testing.TB, harness string, script *inst1Script) *inst1Report {
+	t.Helper()
+	report := self.runSession(ctx, t, harness, script)
+	if report.Error != "" {
+		t.Fatalf("%s: the recorded %s session: %s", self.Name, harness, report.Error)
+	}
+	return report
+}
+
+// The same, whatever it came to.
+func (self *userOffComputer) runSession(ctx context.Context, t testing.TB, harness string, script *inst1Script) *inst1Report {
 	t.Helper()
 	text, err := json.Marshal(script)
 	if err != nil {
@@ -60,8 +70,8 @@ func (self *userOffComputer) Session(ctx context.Context, t testing.TB, harness 
 	if err == nil {
 		err = json.Unmarshal([]byte(result.Stdout), report)
 	}
-	if err != nil || result.Exit != 0 || report.Error != "" {
-		t.Fatalf("%s: the recorded %s session: %v %s\n%+v", self.Name, harness, err, report.Error, result)
+	if err != nil || result.Exit != 0 {
+		t.Fatalf("%s: the recorded %s session: %v\n%+v", self.Name, harness, err, result)
 	}
 	return report
 }
@@ -424,6 +434,17 @@ func TestE2eUserInst22Team(t *testing.T) {
 		}
 		// the hooks run with the daemon up, and stop the session without it
 		on.Session(ctx, t, "codex", &inst1Script{Trust: true})
+		on.Session(ctx, t, "codex", userDocScript(privacy, prompt))
+		daemon := func(verb string) {
+			on.Do(ctx, t, 0, "systemctl", "--user", verb, "ur@default.service")
+		}
+		daemon("stop")
+		if stopped := on.runSession(ctx, t, "codex", userDocScript(privacy, prompt)); !strings.Contains(stopped.Error, " hook of "+hooks) ||
+			!strings.Contains(stopped.Error, "exit status 2") || stopped.Result != nil {
+			t.Errorf("Codex went on with no daemon to record it: %+v", stopped)
+		}
+		daemon("start")
+		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		on.Session(ctx, t, "codex", userDocScript(privacy, prompt))
 	}})
 }

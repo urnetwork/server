@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
@@ -31,8 +32,9 @@ import (
 const (
 	userFindFnPattern = `fn\s+parse_\w+`
 	// the files of a 5,000-file repository that are neither code nor one of the special ones below
-	userFindFilesPerPush = 400
-	userFindRecordCount  = 300
+	userFindRecordCount = 300
+	// the pushes that bring the units in
+	userFindUnitPushCount = 11
 	// One record file is 64 KiB, so the set is past a phone's 16 MiB read limit.
 	userFindRecordByteCount = 64 * 1024
 	userFindTaintedPath     = "src/rs/imported.rs"
@@ -45,18 +47,26 @@ const (
 
 func runUserFind3(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultUserFindSettings()
-		settings.Variant = userVariantHosted
-		ctx, world := newUserFindWorld(t, run, settings)
-		journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
-		journey.seed(ctx, t)
+		ctx, journey := newUserFind3Journey(t, run)
+		world := journey.userFindWorld
 		journey.searchRg(ctx, t)
-		journey.searchTable(ctx, t)
 		away := []string{"-n", "parse_quiet"}
 		world.loseStore(ctx, t, journey.core, func() { journey.core.searchAway(ctx, t, journey.ripgrep(ctx, t, away...), away...) })
 		journey.stopAtLimit(ctx, t)
+		journey.finishSearches(ctx, t, closing)
+		run.Complete()
+	})
+}
+
+func runUserFind3Tools(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, journey := newUserFind3Journey(t, run)
 		journey.searchGrep(ctx, t)
 		journey.searchRegex(ctx, t)
 		journey.refuseFlags(ctx, t)
@@ -64,12 +74,63 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		journey.searchWorkspace(ctx, t)
 		journey.withholdTainted(ctx, t)
 		journey.searchUnindexed(ctx, t)
-
-		world.desk.model.check(t)
-		world.phone.model.check(t)
-		world.privacy.Check(ctx, t)
+		journey.finishSearches(ctx, t, closing)
 		run.Complete()
 	})
+}
+
+func runUserFind3Flags(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, journey := newUserFind3Journey(t, run)
+		journey.searchTable(ctx, t)
+		journey.finishSearches(ctx, t, closing)
+		run.Complete()
+	})
+}
+
+// Opens Sam's devices over his repository of 5,000 files, whose index both hold.
+func newUserFind3Journey(t testing.TB, run *userVariantRun) (context.Context, *userFind3Journey) {
+	t.Helper()
+	settings := DefaultUserFindSettings()
+	settings.Variant = userVariantHosted
+	// hundreds of searches, each held to ripgrep's or GNU grep's own
+	settings.Timeout = 9 * time.Minute
+	settings.OpenApp = openUserFindBusyApp
+	ctx, world := newUserFindWorld(t, run, settings)
+	journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
+	journey.seed(ctx, t)
+	return ctx, journey
+}
+
+// An app whose agent keeps its session while ten searches of a prompt share a loaded machine with both devices and every
+// service: a renewal of the session's claim may take nearly as long as the time to the next one.
+func openUserFindBusyApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+		if settings.Harness == nil {
+			settings.Harness = sidecar.DefaultHarnessSettings()
+		}
+		settings.Harness.SessionClaimTimeout = settings.Harness.SessionClaimRenewAfter - 5*time.Second
+	})
+	if err != nil {
+		t.Fatalf("open the SDK app: %v", err)
+	}
+	hearCaseApp(t, app)
+	return app
+}
+
+// The end of both of FIND-3's tests over the repository: each agent did all that was asked, and the close holds.
+func (self *userFind3Journey) finishSearches(ctx context.Context, t testing.TB, closing *caseClose) {
+	t.Helper()
+	self.desk.checkModel(t)
+	self.phone.checkModel(t)
+	self.privacy.Check(ctx, t)
+	closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
+	closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
+	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.core}, statements: self.statements("core")})
 }
 
 type userFind3Journey struct {
@@ -79,6 +140,8 @@ type userFind3Journey struct {
 	// The files as stock ripgrep and GNU grep read them. The folder is no git work tree, as a repo whose pushes git
 	// never made is none, so .gitignore hides nothing in either.
 	dir string
+	// A file of each push, oldest first.
+	pushed []string
 }
 
 // The repository's files. Code in four languages, where some of the Rust defines a parser; a 3 MiB log; records with
@@ -120,23 +183,39 @@ func userFindCorpus(canary string) map[string]string {
 		files[fmt.Sprintf("records/%04d.txt", index)] = strings.Repeat(line, userFindRecordByteCount/len(line))
 	}
 	for index := 0; len(files) < 5000; index += 1 {
-		dir := fmt.Sprintf("%02d", index%40)
+		dir, remark := fmt.Sprintf("%02d", index%40), userFindRemark(index)
 		switch index % 4 {
 		case 0:
-			files[fmt.Sprintf("src/go/%s/unit%04d.go", dir, index)] = fmt.Sprintf("package unit\n\nfunc Unit%04d() int {\n\treturn %d\n}\n", index, index)
+			files[fmt.Sprintf("src/go/%s/unit%04d.go", dir, index)] = fmt.Sprintf("package unit\n\n// %s\nfunc Unit%04d() int {\n\treturn %d\n}\n", remark, index, index)
 		case 1:
-			body := fmt.Sprintf("pub fn unit_%04d() -> u32 {\n    %d\n}\n", index, index)
+			body := fmt.Sprintf("// %s\npub fn unit_%04d() -> u32 {\n    %d\n}\n", remark, index, index)
 			if index%160 == 1 {
 				body += fmt.Sprintf("\nfn parse_unit_%04d(text: &str) -> u32 {\n    text.len() as u32\n}\n", index)
 			}
 			files[fmt.Sprintf("src/rs/%s/unit%04d.rs", dir, index)] = body
 		case 2:
-			files[fmt.Sprintf("src/py/%s/unit%04d.py", dir, index)] = fmt.Sprintf("def unit_%04d():\n    return %d\n", index, index)
+			files[fmt.Sprintf("src/py/%s/unit%04d.py", dir, index)] = fmt.Sprintf("# %s\ndef unit_%04d():\n    return %d\n", remark, index, index)
 		default:
-			files[fmt.Sprintf("src/ts/%s/unit%04d.ts", dir, index)] = fmt.Sprintf("export const unit%04d = (): number => %d;\n", index, index)
+			files[fmt.Sprintf("src/ts/%s/unit%04d.ts", dir, index)] = fmt.Sprintf("// %s\nexport const unit%04d = (): number => %d;\n", remark, index, index)
 		}
 	}
 	return files
+}
+
+// What a unit says of itself, as long as a small source file is: the same words in every unit, from another one on.
+func userFindRemark(index int) string {
+	words := strings.Fields(`amber barley canyon dolphin ember falcon garnet harvest island jungle kettle lantern meadow nectar orchid pebble
+		quartz ribbon saddle thistle umbrella velvet walnut yonder zephyr anchor bramble cobalt driftwood engine feather glacier hollow
+		indigo jasmine kernel lagoon marble nomad oyster pillow quiver raven sapling timber upland violin willow yellow zenith acorn
+		basket cinder dapple eagle flint grove hazel ivory jigsaw knuckle lichen mosaic nimble otter plume quilt rowan spindle tundra
+		umber valley whistle yarrow zinnia almond breeze copper dusk elbow fern gravel heron inkwell juniper kiln lemon mint nutmeg`)
+	at := index % len(words)
+	return strings.Join(slices.Concat(words[at:], words[:at]), " ")
+}
+
+// Whether path is one of the units, which are most of the repository.
+func userFindUnit(path string) bool {
+	return strings.HasPrefix(path, "src/") && strings.Contains(path, "/unit")
 }
 
 // UTF-16, little end first, with its mark.
@@ -148,7 +227,7 @@ func userFindUtf16(text string) string {
 	return string(encoded)
 }
 
-// Sam's laptop fills the repo a few hundred files a push, and both devices index it.
+// Sam's laptop fills the repo a few hundred files a push, and each push's index comes with it.
 func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 	t.Helper()
 	files := userFindCorpus(self.privacy.Canary("code"))
@@ -156,7 +235,16 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 	self.dir = t.TempDir()
 	// each push a minute after the last, as --sort modified orders the work tree
 	pushed := time.Now().Add(-time.Hour)
-	for paths := range slices.Chunk(slices.Sorted(maps.Keys(files)), userFindFilesPerPush) {
+	paths := slices.Sorted(maps.Keys(files))
+	units := slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return !userFindUnit(path) })
+	others := slices.DeleteFunc(paths, userFindUnit)
+	// A push's index rides it where its entries fit the writer's slots, as the first one's do, or are enough for the push
+	// to merge itself, as each one's of the units are. One in between waits ten minutes for a backfill, and until then
+	// every search reads its files (DESIGN §11.14).
+	pushes := slices.Collect(slices.Chunk(units, (len(units)+userFindUnitPushCount-1)/userFindUnitPushCount))
+	// the last by path first, so that the times' order is not the paths'
+	slices.Reverse(pushes)
+	for _, paths := range append([][]string{others}, pushes...) {
 		writes := []*sidecar.EvsPathWrite{}
 		for _, path := range paths {
 			writes = append(writes, &sidecar.EvsPathWrite{Path: path, Content: bytes.NewReader([]byte(files[path]))})
@@ -166,8 +254,17 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 			t.Fatalf("push %d files: %v", len(paths), err)
 		}
 		pushed = pushed.Add(time.Minute)
+		if len(self.pushed) == 0 {
+			self.pushed = append(self.pushed, "docs/greek.md")
+		} else {
+			self.pushed = append(self.pushed, paths[0])
+		}
 		for index, path := range paths {
 			self.core.files[path], self.core.versions[path] = files[path], written.PathVersions[index]
+			// the close reads back the few files that the searches are about
+			if strings.HasPrefix(path, "docs/") {
+				self.core.took(userFindDeskName, path, files[path], written.PathVersions[index])
+			}
 			writeUserFindFile(t, self.dir, path, files[path])
 			if err := os.Chtimes(filepath.Join(self.dir, filepath.FromSlash(path)), pushed, pushed); err != nil {
 				t.Fatal(err)
@@ -278,9 +375,12 @@ func userFindRgTableSearches(url string) [][]string {
 	}
 }
 
-// The files of four pushes, in the order --sort's times ask for.
-func userFindRgTimeSearches(sort string, by string) [][]string {
-	globs := []string{"-g", "docs/greek.md", "-g", "src/py/02/unit0002.py", "-g", "src/rs/spread.rs", "-g", "vendor/dep/dep.go"}
+// A file of each push, in the order --sort's times ask for.
+func (self *userFind3Journey) timeSearches(sort string, by string) [][]string {
+	globs := []string{}
+	for _, path := range self.pushed {
+		globs = append(globs, "-g", path)
+	}
 	return [][]string{append([]string{sort, by, "--files"}, globs...), append([]string{sort, by, "-l", "e"}, globs...)}
 }
 
@@ -304,9 +404,9 @@ func (self *userFind3Journey) searchTable(ctx context.Context, t testing.TB) {
 	for _, agent := range []*userFindAgent{self.desk, self.phone} {
 		self.compare(ctx, t, agent, sidecar.HarnessToolRg, searches, want)
 		for _, sort := range []string{"--sort", "--sortr"} {
-			self.compare(ctx, t, agent, sidecar.HarnessToolRg, userFindRgTimeSearches(sort, "modified"), want)
+			self.compare(ctx, t, agent, sidecar.HarnessToolRg, self.timeSearches(sort, "modified"), want)
 			// each of these files has one version, so it was created when it was last modified
-			self.compare(ctx, t, agent, sidecar.HarnessToolRg, userFindRgTimeSearches(sort, "created"), func(args []string) string {
+			self.compare(ctx, t, agent, sidecar.HarnessToolRg, self.timeSearches(sort, "created"), func(args []string) string {
 				args = slices.Clone(args)
 				args[1] = "modified"
 				return want(args)
@@ -361,7 +461,8 @@ var userFindStopped = regexp.MustCompile(`^\[sidecar\] rg stopped at its 16 MiB 
 // printed and says how much it left.
 func (self *userFind3Journey) stopAtLimit(ctx context.Context, t testing.TB) {
 	t.Helper()
-	args := []string{"-n", `q[0-9]|00 [h]o`}
+	// a line of every tenth record, past the limit too, so that what it prints is well within a tool call's own limit
+	args := []string{"-n", "-m", "1", `q[0-9]|9 [h]o`}
 	whole := self.ripgrep(ctx, t, args...)
 	text, notices := userFindRgText(self.phone.ask(ctx, t, userFindRg(append(args, self.core.url)...))[0])
 	if len(notices) != 1 {
@@ -371,9 +472,12 @@ func (self *userFind3Journey) stopAtLimit(ctx context.Context, t testing.TB) {
 	if stopped == nil || stopped[1] == "0" || !strings.HasPrefix(whole, strings.TrimSuffix(text, userFindNoMatch)) || text == whole {
 		t.Fatalf("the phone's search of everything said %q after %d bytes of the %d", notices[0], len(text), len(whole))
 	}
-	// the laptop's limit is four times as large
+	// The laptop's limit is four times as large. The records alone are past the phone's, and few enough files that the
+	// call ends within its time.
+	args = append(args, "-g", "records/**")
+	whole = self.ripgrep(ctx, t, args...)
 	if text, notices := userFindRgText(self.desk.ask(ctx, t, userFindRg(append(args, self.core.url)...))[0]); text != whole || len(notices) != 0 {
-		t.Fatalf("the laptop's search of everything printed %d bytes of %d and said %q", len(text), len(whole), notices)
+		t.Fatalf("the laptop's search of the records printed %d bytes of %d and said %q: %.200s", len(text), len(whole), notices, text)
 	}
 }
 
@@ -418,9 +522,16 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 		{"-rn", "-i", "parse_loud"}, {"-rl", "parse_"}, {"-rc", "--include=*.md", "parse_"}, {"-rn", "--include=*.go", "parse_"},
 		{"-rn", `fn \+parse_q`}, {"-rn", "no such word anywhere"},
 	}
-	self.compare(ctx, t, self.desk, "grep", searches, want)
+	// the first searches of a device read every directory's listing, which ten at once over a busy machine would not end
+	// within the time a tool call may take
+	compare := func(agent *userFindAgent) {
+		for searches := range slices.Chunk(searches, 5) {
+			self.compare(ctx, t, agent, "grep", searches, want)
+		}
+	}
+	compare(self.desk)
 	mark := self.opened.mark()
-	self.compare(ctx, t, self.phone, "grep", searches, want)
+	compare(self.phone)
 	self.checkUnread(t, mark)
 }
 
@@ -610,6 +721,8 @@ func (self *userFind3Journey) searchUnindexed(ctx context.Context, t testing.TB)
 	t.Helper()
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.core.id.String(), "off").Finish()
 	// the tainted run's file is held back in every search now, so the searches here leave its folder's level out
-	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") && !slices.Contains(args, "go") })
+	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") })
+	// every file a search leaves in is read now, one after the other, so the code searched is one folder of it
+	searches = append(searches, []string{"-t", "go", "-n", "parse_|Unit", "-g", "src/go/00/**"})
 	self.compare(ctx, t, self.desk, sidecar.HarnessToolRg, searches, func(args []string) string { return self.ripgrep(ctx, t, args...) })
 }

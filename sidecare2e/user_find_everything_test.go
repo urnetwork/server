@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,12 +31,11 @@ const (
 	// How long a claim filed on one device may take to be found on another: the record's push and the index's round,
 	// which a hint starts within Search.HintCoalesce, a minute.
 	userFindIndexBound = 90 * time.Second
-	// longer than the pause between two calls of one round of an app's
-	userFindStill = 2 * time.Second
 )
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-1", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
@@ -64,14 +62,21 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		journey.withholdUntrusted(ctx, t, session)
 		journey.searchUnindexed(ctx, t, session)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		if run.Variant == userVariantStore {
 			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 				t.Fatalf("a Community network's search went to the hosted services: %+v", calls)
 			}
 		}
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
+		closing.Screens().Says(userFindDeskName, "its agent's work", "agents must publish the keys")
+		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
+			// the laptop became an admin of the mailbox as mail was turned on there, and its app one of the vault with the
+			// first erasure Dana confirmed in it (DESIGN §8.8)
+			"repo_admin by "+userVariantLaptop, "repo_admin by "+userFindDeskName)
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: statements})
 		run.Complete()
 	})
 }
@@ -82,6 +87,8 @@ type userFind1Journey struct {
 	code *userFindRepo
 	// Dana's message to herself, its text by its subject
 	mail map[string]string
+	// searches of the phone's that ended because what they searched changed
+	expiredCount int
 }
 
 // A hit of the phone's search box, by what Dana reads there: a file's path, or a message's subject.
@@ -90,17 +97,39 @@ type userFindShown struct {
 	hit  *sdk.SidecarSearchHit
 }
 
+// One search on the phone, whole. An app ends a search whose repos moved under it with "what was searched changed: search
+// again", as a push of the laptop's own session does every so often, and Dana searches again.
+func (self *userFind1Journey) search(ctx context.Context, t testing.TB, query *sdk.SidecarSearchQuery) []*sdk.SidecarSearchHit {
+	t.Helper()
+	for {
+		hits, ended := listUserFindResults(ctx, t, self.phone.app.GetSearch(), query)
+		if ended == nil {
+			return hits
+		}
+		if ended.Code != sdk.SidecarSearchCodeExpired {
+			t.Fatalf("search did not complete: %+v", ended)
+		}
+		self.expiredCount += 1
+	}
+}
+
 // The files and messages the phone's search shows for query, pages of pageSize at a time. An agent's own record of its
 // work is left to findAgents.
 func (self *userFind1Journey) shown(ctx context.Context, t testing.TB, query string, pageSize int32) []*userFindShown {
 	t.Helper()
 	shown := []*userFindShown{}
-	for _, hit := range readUserFindResults(ctx, t, self.phone.app.GetSearch(), &sdk.SidecarSearchQuery{
-		Text: query, PageSize: pageSize, Remote: sdk.SidecarSearchRemoteOff,
-	}) {
-		switch {
-		case hit.RepoId == nil:
+	seen := map[string]bool{}
+	for _, hit := range self.search(ctx, t, &sdk.SidecarSearchQuery{Text: query, PageSize: pageSize, Remote: sdk.SidecarSearchRemoteOff}) {
+		if hit.RepoId == nil {
 			t.Fatalf("a hit for %q names no repo", query)
+		}
+		// two copies of one message have a path each, so one listed twice is no copy
+		document := hit.RepoId.String() + ":" + hit.Path
+		if seen[document] {
+			t.Fatalf("the search for %q shows %q (%q) twice", query, hit.Path, hit.Title)
+		}
+		seen[document] = true
+		switch {
 		case hit.RepoId.String() == self.docs.id.String() || hit.RepoId.String() == self.code.id.String():
 			shown = append(shown, &userFindShown{name: hit.Path, hit: hit})
 		case strings.HasPrefix(hit.Path, "m/"):
@@ -110,10 +139,11 @@ func (self *userFind1Journey) shown(ctx context.Context, t testing.TB, query str
 	return shown
 }
 
-// The oracle: every file and message with each word of query in its name or text.
+// The oracle: every file and message with each word of query in its name or text. A message Dana sends herself stands in
+// her mailbox twice, as the copy she sent and as the one that came.
 func (self *userFind1Journey) scan(query string) []string {
 	names := []string{}
-	for _, held := range []map[string]string{self.docs.files, self.code.files, self.mail} {
+	for _, held := range []map[string]string{self.docs.files, self.code.files, self.mail, self.mail} {
 		for name, text := range held {
 			if !slices.ContainsFunc(strings.Fields(strings.ToLower(query)), func(word string) bool {
 				return !strings.Contains(strings.ToLower(name+"\n"+text), word)
@@ -151,7 +181,7 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 		slices.Sort(listed)
 		return listed
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if listed, want := names(self.shown(ctx, t, "harbo", 50)), self.scan("harbo"); !slices.Equal(listed, want) {
 			return fmt.Errorf("it shows %q, wanted %q", listed, want)
 		}
@@ -180,41 +210,55 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 			t.Fatalf("the typo's hit %q is %s for %q", item.name, item.hit.State, item.hit.Correction)
 		}
 	}
+	folders := []string{}
 	for _, item := range self.shown(ctx, t, "harbo", 50) {
-		self.open(ctx, t, item)
+		if folder := self.open(ctx, t, item); folder != "" {
+			folders = append(folders, folder)
+		}
+	}
+	if slices.Sort(folders); !slices.Equal(folders, []string{sidecar.MailFolderWordInbox, sidecar.MailFolderWordSent}) {
+		t.Fatalf("the message to herself was opened from %q, wanted the one that came and the copy she sent", folders)
 	}
 }
 
-// Dana opens a hit on her phone and reads what was written.
-func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *userFindShown) {
+// Dana opens a hit on her phone and reads what was written. The folder a message is in, "" for a file.
+func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *userFindShown) string {
 	t.Helper()
 	for _, repo := range []*userFindRepo{self.docs, self.code} {
 		if item.hit.RepoId.String() == repo.id.String() {
 			if file := userFindRead(ctx, t, self.phone.app.GetEvs(), repo.sdkId, item.hit.Path, item.hit.Version); string(file.Data) != repo.files[item.name] {
 				t.Fatalf("the phone opened %q as %q", item.name, file.Data)
+			} else {
+				showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 			}
-			return
+			return ""
 		}
+	}
+	month, messageId, ok := sidecar.ParseMailMessagePath(item.hit.Path)
+	if !ok {
+		t.Fatalf("the hit %q is at %q, no message's path", item.name, item.hit.Path)
 	}
 	inbox := self.phone.app.GetMail().Inbox()
-	answer, err := inbox.List(`{"folder":"inbox","limit":10}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := &userDecInbox{}
-	if err := json.Unmarshal([]byte(answer), page); err != nil || !page.Ok {
-		t.Fatalf("the phone's inbox answered %q: %v", answer, err)
-	}
-	for _, message := range page.Messages {
-		if message.Subject != item.name {
-			continue
+	for _, folder := range []string{sidecar.MailFolderWordInbox, sidecar.MailFolderWordSent} {
+		answer, err := inbox.List(fmt.Sprintf(`{"folder":%q,"limit":10}`, folder))
+		page := readUserDecInbox(t, "the phone's list of "+folder, answer, err)
+		if !page.Ok {
+			t.Fatalf("the phone's list of %s answered %q", folder, answer)
 		}
-		if read, err := inbox.Read(message.Id); err != nil || !strings.Contains(read, strings.TrimSpace(self.mail[item.name])) {
-			t.Fatalf("the phone opened the message %q as %q: %v", item.name, read, err)
+		for _, message := range page.Messages {
+			if message.Id != sidecar.MailMessageRefText(month, messageId) {
+				continue
+			}
+			read, err := inbox.Read(message.Id)
+			if err != nil || message.Subject != item.name || !strings.Contains(read, strings.TrimSpace(self.mail[item.name])) {
+				t.Fatalf("the phone opened the message %q, %q in %s, as %q: %v", item.name, message.Subject, folder, read, err)
+			}
+			showUserFind(userVariantPhone, "an opened hit", read)
+			return folder
 		}
-		return
 	}
-	t.Fatalf("the phone's inbox does not hold %q", item.name)
+	t.Fatalf("neither the phone's inbox nor its sent mail holds %q at %q", item.name, item.hit.Path)
+	return ""
 }
 
 // Two searches with different words over one state ask the store the same, which is nothing about either. The apps' own
@@ -232,35 +276,20 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 		}
 		return requests
 	}
+	count := func() int { return len(calls()) }
 	for {
-		self.awaitStill(ctx, t, calls)
+		awaitUserFindStill(ctx, t, userFindStill, count)
+		expired := self.expiredCount
 		first, second := trace("harbor master"), trace("tide")
-		asked := len(calls())
-		if self.awaitStill(ctx, t, calls); len(calls()) != asked {
-			// work that went on past the pair ran beside it
+		asked := count()
+		if awaitUserFindStill(ctx, t, userFindStill, count); count() != asked || self.expiredCount != expired {
+			// work that went on past the pair ran beside it, or moved what it searched
 			continue
 		}
 		if !slices.Equal(first, second) {
 			t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
 		}
 		return
-	}
-}
-
-// Waits until the apps have asked the store nothing for userFindStill.
-func (self *userFind1Journey) awaitStill(ctx context.Context, t testing.TB, calls func() []userVariantCall) {
-	t.Helper()
-	count, since := -1, time.Now()
-	if err := s5Wait(ctx, func() error {
-		if now := len(calls()); now != count {
-			count, since = now, time.Now()
-		}
-		if time.Since(since) < userFindStill {
-			return errors.New("the apps still ask for something")
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("wait for the apps to rest: %v", err)
 	}
 }
 
@@ -331,7 +360,7 @@ func (self *userFind1Journey) findAgents(ctx context.Context, t testing.TB, sess
 		return nil
 	}
 	var result sidecar.SearchAgentsToolResult
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		result = sidecar.SearchAgentsToolResult{}
 		readUserRecordMcp(ctx, t, session, "search_agents", map[string]any{"task": userFindTask}, &result)
 		return check(&result)
@@ -383,13 +412,13 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 	search := self.phone.app.GetSearch()
 	titles := func() []string {
 		listed := []string{}
-		for _, hit := range readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: userFindTask, Remote: sdk.SidecarSearchRemoteOff}) {
+		for _, hit := range self.search(ctx, t, &sdk.SidecarSearchQuery{Text: userFindTask, Remote: sdk.SidecarSearchRemoteOff}) {
 			listed = append(listed, hit.Title)
 		}
 		slices.Sort(listed)
 		return listed
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if listed := titles(); !slices.Equal(listed, []string{userFindClaimText, userFindNoteText}) {
 			return fmt.Errorf("it shows %q", listed)
 		}
@@ -413,7 +442,7 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		entry, found := phoneRecord.Reader().Entry(sidecar.Id(vaultId.Bytes()), claimId)
 		if !found || entry.State != sidecar.RecordEntryErased || len(entry.Body) != 0 {
 			return fmt.Errorf("the phone's record still holds the claim (found %t)", found)
@@ -426,8 +455,42 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 	if stale := awaitUserFindPage(ctx, t, pages, 1); !stale.done || stale.hits.Len() != 0 || stale.progress.Code != sdk.SidecarSearchCodeExpired {
 		t.Fatalf("the search open across the erasure went on: %+v with %d hits", stale.progress, stale.hits.Len())
 	}
-	if listed := titles(); !slices.Equal(listed, []string{userFindNoteText}) {
-		t.Fatalf("after the erasure the phone's search shows %q", listed)
+	// The erasure ends the vault's index too, until a device that writes it lands the next. Meanwhile the note may be
+	// missing, never the claim shown, and the phone knows that its search leaves the vault out.
+	vault := sidecar.Id(vaultId.Bytes())
+	silent := 0
+	if err := waitUserFind(ctx, t, func() error {
+		listed, progress := []string{}, (*sdk.SidecarSearchProgress)(nil)
+		func() {
+			pages, handle := startUserFindSearch(ctx, search, &sdk.SidecarSearchQuery{Text: userFindTask, Remote: sdk.SidecarSearchRemoteOff})
+			defer handle.Cancel()
+			page := awaitUserFindPage(ctx, t, pages, userFindPageSize)
+			progress = page.progress
+			for index := range page.hits.Len() {
+				listed = append(listed, page.hits.Get(index).Title)
+			}
+		}()
+		if slices.Contains(listed, userFindClaimText) {
+			t.Fatalf("after the erasure the phone's search shows %q", listed)
+		}
+		if slices.Equal(listed, []string{userFindNoteText}) {
+			return nil
+		}
+		status, err := self.phone.core.GetSearchStatus(&vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if progress.Code == "" && progress.Waiting == "" && progress.Uncovered == 0 && len(status.Excluded) == 0 {
+			// the next index may have come between the search and the status, but not twice
+			if silent += 1; silent == 2 {
+				t.Fatalf("after the erasure the phone's search shows %q and says nothing is missing: %+v, %+v", listed, progress, status)
+			}
+		} else {
+			silent = 0
+		}
+		return fmt.Errorf("it shows %q, %d changes uncovered (%q %q), %d of the vault's logs left out", listed, progress.Uncovered, progress.Code, progress.Waiting, len(status.Excluded))
+	}); err != nil {
+		t.Fatalf("the note after the erasure: %v", err)
 	}
 }
 
@@ -435,17 +498,19 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 // after the run's taint.
 func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
+	// the app's own index of the repo, which its Harness searches at the end
+	self.docs.awaitWord(ctx, t, self.desk, "harbor")
 	written, err := self.desk.core.EvsClient().Repo(self.docs.id).Write(ctx, &sidecar.EvsWriteArgs{
 		Path: userFindImportPath, Content: strings.NewReader(userFindImportText), Size: int64(len(userFindImportText)), Tainted: true,
 	})
 	if err != nil {
 		t.Fatalf("write the import: %v", err)
 	}
-	self.docs.files[userFindImportPath], self.docs.versions[userFindImportPath] = userFindImportText, written.PathVersion
+	self.docs.took(userFindDeskName, userFindImportPath, userFindImportText, written.PathVersion)
 
 	args := map[string]any{"query": "harbor", "repos": []string{self.docs.id.String()}}
 	var withheld sidecar.SearchToolResult
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		withheld = sidecar.SearchToolResult{}
 		readUserRecordMcp(ctx, t, session, "search", args, &withheld)
 		if withheld.Status.Tainted {
@@ -501,12 +566,10 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 }
 
 // Dana turns a repo's index off at her terminal. A search leaves the repo out and says so; one that names it scans what
-// the device holds of it.
+// the device holds of the ref's newest version, which the push that turned the index off moved: the names of the files
+// it read there, as a device keeps no text to scan (DESIGN §11.14), and the answer says that the index is off.
 func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
-	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
-		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
-	}
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.code.id.String(), "off").Finish()
 	excluded := func(coverage []*sidecar.SearchToolCoverage) bool {
 		return slices.ContainsFunc(coverage, func(row *sidecar.SearchToolCoverage) bool {
@@ -516,7 +579,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	hits := func(result *sidecar.SearchToolResult) []*sidecar.SearchToolHit {
 		return slices.DeleteFunc(slices.Clone(result.Hits), func(hit *sidecar.SearchToolHit) bool { return hit.RepoId != self.code.id.String() })
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		var result sidecar.SearchToolResult
 		readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "harbormaster"}, &result)
 		if !excluded(result.Coverage) || len(hits(&result)) != 0 {
@@ -526,10 +589,13 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	}); err != nil {
 		t.Fatalf("a search of the network after the index went off: %v", err)
 	}
+	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
+		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
+	}
 	var named sidecar.SearchToolResult
-	readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "harbormaster", "repos": []string{self.code.id.String()}}, &named)
-	if scanned := hits(&named); len(scanned) != 1 || scanned[0].Source != "content" || scanned[0].Open == nil || scanned[0].Open.Arguments["path"] != "src/master.go" {
-		t.Fatalf("a search that names the repo shows %+v", scanned)
+	readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "master", "repos": []string{self.code.id.String()}}, &named)
+	if scanned := hits(&named); !excluded(named.Coverage) || len(scanned) != 1 || scanned[0].Source != "content" || scanned[0].Open == nil || scanned[0].Open.Arguments["path"] != "src/master.go" {
+		t.Fatalf("a search that names the repo shows %+v over %+v", scanned, named.Coverage)
 	}
 	var status sidecar.SearchStatusToolResult
 	readUserRecordMcp(ctx, t, session, "search_status", map[string]any{"repos": []string{self.code.id.String()}}, &status)
@@ -539,7 +605,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 		t.Fatalf("search_status does not say the index is off: %+v", status)
 	}
 	// the terminal's search of the named repo shows the same file, and ends as grep does
-	output, err := self.Laptop.command(ctx, "search", "harbormaster", "--repo="+self.code.id.String(), "--format=json").Output()
+	output, err := self.Laptop.command(ctx, "search", "master", "--repo="+self.code.id.String(), "--format=json").Output()
 	if err != nil {
 		t.Fatalf("ur search on the laptop: %v (%s)", err, output)
 	}

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -68,19 +67,7 @@ func (self *userImportRoomWorld) openPhoneRooms(ctx context.Context, t testing.T
 		self.enclaves.authority.members[core.Identity().SidecarId] = self.desk.device.MemberId
 	}()
 	// the app binds its own roster, whose window to a room is the platform's VPN component: only that dial is the case's
-	core.UseEnclaveSshDialForTest(t, func(ctx context.Context, networkId sidecar.Id, sidecarId sidecar.Id) (net.Conn, error) {
-		room := self.enclaves.rooms.of(sidecarId)
-		if room == nil || networkId != core.Identity().NetworkId {
-			return nil, errors.New("no such room on this overlay")
-		}
-		room.stateLock.Lock()
-		address := room.sshAddress
-		room.stateLock.Unlock()
-		if address == "" {
-			return nil, errors.New("the room serves no ssh yet")
-		}
-		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
-	})
+	core.UseEnclaveSshDialForTest(t, self.roomDial(core))
 }
 
 // What app shows of the notice id.
@@ -290,6 +277,7 @@ func TestE2eUserImp1(t *testing.T) {
 			t.Errorf("a featured Get ran its repository's own setup %d times", ran)
 		}
 		closing.Screens().Showed("phone", "Get's card", card.Text)
+		closing.Screens().Says("phone", "Get's card", fields.Source, commit, "$20.00")
 		world.expectRoomEnds(closing, room)
 		room.requireAnswers(ctx, t)
 
@@ -318,6 +306,7 @@ func TestE2eUserImp1(t *testing.T) {
 				t.Errorf("the provider was told %q", value)
 			}
 		}
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{phone.Core(), world.desk.core}, room, docsRoom, infraRoom)
 		world.finishClose(ctx, t, closing, room, docsRoom, infraRoom)
 		qualification.hold()
 	})

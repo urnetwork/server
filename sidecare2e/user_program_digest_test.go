@@ -255,7 +255,7 @@ func (self *prog2Sam) listen(ctx context.Context, t testing.TB) func() {
 // Wakes the desktop, which takes up its schedules as the daemon does at its start.
 func (self *prog2Sam) wake(t testing.TB) {
 	t.Helper()
-	remove, err := self.terminal.daemon.HostLocalProgramSchedules(self.core.Identity().NetworkId)
+	remove, err := self.terminal.daemon.HostReportedProgramSchedulesForTest(self.core.Identity().NetworkId, self.ended)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,6 +436,24 @@ func (self *prog2Sam) requireRead(t testing.TB, call string) {
 		}
 	}
 	t.Errorf("no model read the studio's message in %s:\n%s", call, dueModelTrail(self.engine))
+}
+
+// What `ur program show` prints of program once its page names the goal its agent planned. The agent's status carries the
+// plan and is written at most once a minute, so a first status that went out before the plan is followed within one.
+func (self *prog2Sam) showsGoal(ctx context.Context, t testing.TB, program *sidecar.Program) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	defer cancel()
+	var shown string
+	if err := s5WaitEvery(ctx, time.Second, func() error {
+		if shown = self.terminal.run(t, ctx, "program", "show", program.Id.String()); !strings.Contains(shown, prog2Goal) {
+			return errors.New("the page does not name the goal")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ur program show of %s: %v:\n%s", program.Name, err, shown)
+	}
+	return shown
 }
 
 // Waits until the send of call waits for Sam, and requires his phone to ask for exactly it, by a notice that says nothing

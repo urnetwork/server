@@ -209,6 +209,9 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		ctx, cancel := world.StepContext(t.Context(), 10*time.Minute)
 		defer cancel()
 		defer setup.start(ctx, world)()
+		// a person's export or import is some thirty pushes in a few seconds, more than evs is allotted without the loops, or
+		// with one drive
+		(&dueStack{world: world}).fundClusterWrites(ctx, t)
 		settings := defaultWorldSmokeMailSettings()
 		calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
 		network := setup.network(ctx, t, world, computerCount, func(name string, settings *sidecar.SidecarSettings) {

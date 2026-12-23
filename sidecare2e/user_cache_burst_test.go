@@ -80,6 +80,8 @@ type userCache9Program struct {
 	app     *sdk.Sidecar
 	cli     *userGatewayCli
 	harness *sidecar.Harness
+	// why the schedule's runs did not complete, first first, in the words no view shows
+	unfinished chan error
 }
 
 // Saves a program of one agent on model as Dana confirms it.
@@ -107,7 +109,7 @@ func saveUserCache9Program(ctx context.Context, t testing.TB, running *sidecar.S
 	if err := writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return &userCache9Program{id: program.Id, name: name, app: app, cli: cli, harness: harness}
+	return &userCache9Program{id: program.Id, name: name, app: app, cli: cli, harness: harness, unfinished: make(chan error, 8)}
 }
 
 // Runs start and gives the one agent it added, once its first turn has ended.

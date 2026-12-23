@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -154,7 +155,8 @@ func TestConfigLogAdoptPaidRenewalEmptyPin(t *testing.T) {
 
 // An Owner's device whose store takes the hosted log over has api stop it at its tip: with no grace in between, a
 // payment after that leaves api taking no entry until the log comes back, and a retry after the payment still answers.
-// Nobody else stops it, no other pin does, and no network whose plan keeps its log at api.
+// Nobody else stops it, no other pin does. A Pro network's log goes to its own store the same way (QD-1933), and no
+// network's whose compute plan keeps its store hosted.
 func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -199,6 +201,37 @@ func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 		if pin, err := test.adopt(&model.ConfigLogAdoption{Pin: test.adopted}, test.caller()); err != nil || !proto.Equal(pin, test.adopted) {
 			t.Fatalf("the log handed back answered %v (%v)", pin, err)
 		}
-		refused("a paid network's log", test.adopted, test.caller().SidecarId, http.StatusConflict)
+		standing := func(step string, wantLocal bool, wantFrozen bool) {
+			t.Helper()
+			local, inGrace, err := model.NetworkLogLocal(ctx, test.networkId)
+			if err != nil || local != wantLocal || inGrace != wantLocal {
+				t.Fatalf("%s the log is local %t, in a grace %t, %v", step, local, inGrace, err)
+			}
+			if frozen, err := model.NetworkAclLogFrozenInGrace(ctx, test.networkId); err != nil || frozen != wantFrozen {
+				t.Fatalf("%s the log is frozen %t, %v", step, frozen, err)
+			}
+			if err := model.ConfigLogReadLocalCheck(ctx, test.networkId); err != nil {
+				t.Fatalf("%s api's copy does not read: %v", step, err)
+			}
+		}
+		defer model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return true, nil })()
+		standing("on Pro, before its own store takes it,", false, false)
+		if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
+			t.Fatalf("the release on Pro answered %v (%v)", pin, err)
+		}
+		standing("on Pro, its own store having taken it,", true, true)
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
+			`, test.networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), "release-"+test.networkId.String(),
+				now.Add(-time.Minute), now.Add(time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
+		})
+		standing("on a compute plan that waits for it back,", false, true)
+		if pin, err := test.adopt(&model.ConfigLogAdoption{Pin: test.adopted}, test.caller()); err != nil || !proto.Equal(pin, test.adopted) {
+			t.Fatalf("the log handed back to the compute plan answered %v (%v)", pin, err)
+		}
+		refused("the log of a network on a compute plan", test.adopted, test.caller().SidecarId, http.StatusConflict)
 	})
 }

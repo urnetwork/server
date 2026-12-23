@@ -26,7 +26,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Downloads a recommended local model, interrupts it twice, and runs the
@@ -41,10 +40,11 @@ func TestE2eUserModel1(t *testing.T) {
 		t.Cleanup(func() { qualification.report(t) })
 	}
 	requireUserSdkFixture(t)
+	closing := newUserModelClose(t, "MODEL-1", userModelFree, userModelRebuilt)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  compute: {enabled: true, percent: 100}")
 		})
 		defer world.Close()
@@ -72,7 +72,7 @@ func TestE2eUserModel1(t *testing.T) {
 		if controller.ApiAuthorizationCache() == nil {
 			t.Fatal("the API did not install its verified authorization view")
 		}
-		privacy := sidecartest.NewPrivacyCapture()
+		privacy := closing.currentCapture()
 		mirror := newUserModelMirror(ctx, t, world)
 		gateUserModelStorage(t, world, mirror, privacy)
 
@@ -158,6 +158,7 @@ func TestE2eUserModel1(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(workspace, entries[0].Name(), "note.txt"), []byte(host.note), 0600); err != nil {
 			t.Fatal(err)
 		}
+		closing.hearChat(t, "phone", harness)
 		coreHarness, err := phone.Core().Harness()
 		if err != nil {
 			t.Fatal(err)
@@ -231,12 +232,11 @@ func TestE2eUserModel1(t *testing.T) {
 		}
 		verifyUserModelVault(ctx, t, world, network, vaultId, runId, phone.Core().Identity().SidecarId, host, qualification)
 		t.Log("the independent vault reader verified the full contexts and zero-cost local calls")
-		for _, finding := range privacy.Scan() {
-			t.Errorf("a service exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
-		}
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+		closing.Screens().Says("phone", userModelChatView, "I read the workspace note.", "I can still answer.")
+		closing.finish(ctx, t)
 	})
 }
 

@@ -311,6 +311,7 @@ func (self *userPar12Console) awaitText(ctx context.Context, t testing.TB, what 
 		frame, changed := self.frame, self.changed
 		self.stateLock.Unlock()
 		if !slices.ContainsFunc(texts, func(text string) bool { return !strings.Contains(frame, text) }) {
+			open6Showed(open6Laptop, open6TerminalShown, frame)
 			return frame
 		}
 		select {
@@ -380,4 +381,5 @@ func (self *userPar12Console) ended(ctx context.Context, t testing.TB) {
 	if err := self.command.Wait(); err != nil {
 		t.Fatalf("%s's window ended: %v\n%q", self.agent, err, self.painted())
 	}
+	open6Showed(open6Laptop, open6TerminalShown, self.painted())
 }

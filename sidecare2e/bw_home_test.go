@@ -99,6 +99,8 @@ type bwApp struct {
 	sidecarId sidecar.Id
 	// the disk a Community receiver keeps the network's store on, nil for a device that holds none
 	disk *bwStoreDisk
+	// every act on the device waits for its person's answer, making an address among them, as in an app of its own
+	asks bool
 	// the device's approval gate, and what takes it down again
 	stock  *sidecar.ApprovalGate
 	ungate func()
@@ -124,6 +126,10 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 		userFindAdmitPhone(ctx, t, self.Owner, self.Receiver.app)
 	case userVariantStore:
 		self.Receiver.becomeStore(ctx, t)
+		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
+		// until she turns it on in the storage settings
+		turnOnUserIslandFormat2(ctx, t, self.Receiver.app, false, false)
+		awaitUserFormat2(ctx, t, "the laptop", self.Receiver.app.Core())
 	}
 	self.standApp(ctx, t, self.Receiver.userSdkPhone)
 
@@ -155,6 +161,10 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 		self.Receiver.admit(ctx, t, self.Handset)
 	}
 	self.standApp(ctx, t, self.Handset.userSdkPhone)
+	if settings.Variant == userVariantStore {
+		// what the laptop's store takes, the phone hears from the laptop
+		awaitUserFormat2(ctx, t, "the phone", self.Handset.app.Core())
+	}
 	self.Phone = self.Handset.userSdkPhone
 	version := self.Receiver.app.Core().ConfigFollower().Client().Pin().GetVersion()
 	if _, err := self.Handset.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
@@ -243,11 +253,6 @@ func (self *bwApp) adjustCore(settings *sidecar.SidecarSettings) {
 	if self.disk != nil {
 		settings.Connect.StorageFs = self.disk
 	}
-	if self.home.settings.Variant == userVariantStore {
-		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
-		// until she turns it on
-		settings.Storage.Format2 = true
-	}
 	if self.home.settings.AdjustCore != nil {
 		self.home.settings.AdjustCore(self.Name, settings)
 	}
@@ -319,7 +324,7 @@ func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 }
 
 // Puts the approval gate on the device, as ur daemon does on a computer, with Dana's tap standing for her decision on
-// bwOwnActs alone. Every other act that needs her waits for her answer in an app.
+// bwOwnActs alone, and for none where the device asks. Every other act that needs her waits for her answer in an app.
 func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.app.Core()
@@ -340,7 +345,10 @@ func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	var running sync.WaitGroup
 	running.Go(func() { stock.Inbox().Run(runCtx) })
 	self.stock = stock
-	removeOwn := core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+	removeOwn := func() {}
+	if !self.asks {
+		removeOwn = core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+	}
 	self.ungate = sync.OnceFunc(func() {
 		removeOwn()
 		cancel()
@@ -438,6 +446,15 @@ func (self *bwApp) holdMailPass(ctx context.Context, t testing.TB) (release func
 // Opens the app again on the same disk, and waits until it follows Dana's network, and takes her mail where it did.
 func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.openAgain(ctx, t)
+	if self.receives {
+		self.awaitServing(ctx, t)
+	}
+}
+
+// Opens the app again on the same disk, and waits until it follows Dana's network, whichever device takes her mail now.
+func (self *bwApp) openAgain(ctx context.Context, t testing.TB) {
+	t.Helper()
 	self.app = self.openCore(t, self.userSdkPhone)
 	s12SdkResult(ctx, t, "unlock the "+self.Name, func(callback sdk.SidecarResultCallback) { self.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.app, sidecar.SidecarStateOnline, "")
@@ -459,9 +476,6 @@ func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 	self.home.standApp(ctx, t, self.userSdkPhone)
 	self.takeActs(ctx, t)
 	self.Mail(ctx, t)
-	if self.receives {
-		self.awaitServing(ctx, t)
-	}
 }
 
 // Waits until the device's Inbox and Spam hold inbox and spam messages.

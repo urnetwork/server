@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // A member uses the app while the laptop sleeps past its lease and wakes, its certificate renews and the edge host
@@ -112,6 +114,8 @@ func TestE2eUserWeb1Unverified(t *testing.T) {
 		asking := world.ask(ctx, t, world.Laptop, userWeb1RefuseHost, app.target(), sidecar.TlsPublishAudienceMembers, "--expires=1h")
 		world.approves(ctx, t, userWeb1RefuseHost, sidecar.TlsPublishAudienceMembers)
 		screen := world.publishesNothing(ctx, t, asking, userWeb1RefuseHost)
+		// her yes stands in her own log, which gives no name on the web
+		world.closing.published(world.Laptop.Name)
 		if record, err := world.certificate(ctx, world.Laptop.Name, world.Laptop.Binding.SidecarId); err == nil {
 			t.Fatalf("an account nobody verified has a certificate that is %s: %s", record.State, screen)
 		}
@@ -152,6 +156,7 @@ func TestE2eUserWeb1SecondListener(t *testing.T) {
 		onLaptop := newUserWeb1App(t, "Dana's laptop", canary, world.run.Seed, 1024)
 		onDesktop := newUserWeb1App(t, "Dana's desktop", canary, world.run.Seed, 1024)
 		desktop := world.AddNative(ctx, t, "desktop")
+		world.closing.joined(world, desktop)
 		world.trustIssuer(ctx, t, desktop)
 		desktop.AwaitConfig(ctx, t, world.Phone.app.Core().ConfigFollower().Client().Pin().GetVersion())
 		world.openBridge(ctx, t, desktop)
@@ -413,6 +418,7 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 		}
 		network, err := add(ctx, "dana", 2, func(name string, settings *sidecar.SidecarSettings) {
 			watch := *settings.Tls
+			watch.CertsResource = world.T3().Api().ServiceOrigin("certs")
 			watch.CtWatchInterval, watch.CtWatchJitter = 2*time.Second, 500*time.Millisecond
 			// the laptop itself joined the network a moment ago, which on its first day is a warning of its own
 			watch.CtIdentityPinMinAge = time.Nanosecond
@@ -450,23 +456,39 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 		}
 		grants := sidecar.NewAclGrantFiler(laptop.Sidecar(), laptop.Follower().AclEngine())
 		defer laptop.Sidecar().RegisterEffectLookup(sidecar.SidecarActionPublish, grants.Lookup)()
-		if err := publishUserPay6Host(ctx, t, network, grants, userWeb1AppHost, time.Hour); err != nil {
+		if err := publishUserPay6HostAs(ctx, t, network, grants, userWeb1AppHost, time.Hour, protocol.AclAppMode_ACL_APP_MODE_HTTP); err != nil {
 			t.Fatal(err)
 		}
-		listener, err := world.Listen(ctx, laptop, "tls/443/"+userWeb1AppHost, &sidecar.SocketListenSettings{AppMode: "raw"}, certs.Tls)
-		if err != nil {
+		log := newUserWeb1CtLog(t)
+		log.setDown(true)
+		// a name on the web is served by a device that holds its certificate (§13.9)
+		publisher := certifyUserWeb1Watcher(ctx, t, stack, network, laptop, log)
+		// an app of hers serves it, which is what has the laptop watch the logs for the name (D-TLS-8)
+		var listener *sidecar.TlsListener
+		if err := s5Wait(ctx, func() error {
+			var err error
+			listener, err = laptop.Sidecar().ListenTls(ctx, "tls/443/"+userWeb1AppHost, nil)
+			if err != nil && !errors.Is(err, sidecar.ErrSocketUnavailable) {
+				t.Fatal(err)
+			}
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		defer listener.Close()
 
-		log := newUserWeb1CtLog(t)
-		log.setDown(true)
-		publisher := certifyUserWeb1Watcher(ctx, t, stack, network, laptop, log)
 		if run.Chaos {
 			run.AddFaults(1)
 		}
 		app, closeApp := newUserWeb1DeviceApp(t, ctx, laptop.Sidecar())
 		defer closeApp()
+		// what the laptop itself raised, for the case's failure
+		var raised atomic.Int64
+		defer laptop.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+			if event.Kind == sidecar.SidecarEventCtAlarm {
+				raised.Add(1)
+			}
+		})()
 		alarms := make(chan *sdk.SidecarEvent, 16)
 		sub := app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
 			if event.Kind == string(sidecar.SidecarEventCtAlarm) {
@@ -533,7 +555,7 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 				t.Fatalf("Dana's app was alarmed by %s over %x, not by the certificate nobody ordered", event.CtAlarm, event.FirstEvidence)
 			}
 		case <-ctx.Done():
-			t.Fatalf("a certificate no device ordered alarmed nobody: %v", ctx.Err())
+			t.Fatalf("a certificate no device ordered alarmed nobody: %v; the laptop raised %d alarms and its watch holds %+v", ctx.Err(), raised.Load(), publisher.Component.CtWatchStatus())
 		}
 		// it stands until it expires, and is told once
 		for range 2 {

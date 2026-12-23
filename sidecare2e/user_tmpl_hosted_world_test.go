@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -43,13 +44,13 @@ func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[
 }
 
 // The same in a world that joins closing, the case's shared close, which body ends in closes. Nil is none.
-func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld), options ...func(t testing.TB, world *tmplChecksWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		runTmplHosted(ctx, t, world, name, repositories, artifact, body)
-	}, func(t testing.TB, world *tmplChecksWorld) {
+	}, append(options, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
-	})
+	})...)
 }
 
 // Connects the git host in an open world, releases the tools and runs body.
@@ -161,6 +162,25 @@ func (self *tmplHostedWorld) explains(ctx context.Context, t testing.TB) {
 	defer cancel()
 	words, _ := self.reports.words()
 	t.Logf("%s reported:\n%s\n%s\nit asked the tools' host %d times and pushed %d times", tmplChecksRunner, words, self.room.Sidecar().DescribeEnclaveProgramsForTest(ctx), len(self.own.web.Requests()), len(self.git.Pushes()))
+	if self.model == nil {
+		return
+	}
+	calls, refused := self.model.Calls(), 0
+	for number, call := range calls {
+		if call.Err == nil || 3 <= refused {
+			continue
+		}
+		refused++
+		last := []string{}
+		if call.Request != nil {
+			for _, message := range call.Request.Messages[max(len(call.Request.Messages)-3, 0):] {
+				text := message.Text()
+				last = append(last, fmt.Sprintf("%s %s: %s", message.Role, message.ToolCallId, text[max(len(text)-600, 0):]))
+			}
+		}
+		t.Logf("the model did not answer call %d, to %s: %v\n%s", number+1, call.Name, call.Err, strings.Join(last, "\n"))
+	}
+	t.Logf("the model took %d calls, with %d turns left", len(calls), self.model.Remaining())
 }
 
 // Installs a template from Dana's preview on: her approval, build1's first run, and its pull request, which Dana merges
@@ -251,24 +271,48 @@ func (self *tmplHostedWorld) closes(ctx context.Context, t testing.TB, calls int
 // What each request that waits on Dana's phone says.
 func (self *tmplHostedWorld) pending(t testing.TB) []string {
 	t.Helper()
+	texts, ok := self.pendingNow()
+	if !ok {
+		t.Fatal("the phone could not read what waits")
+	}
+	return texts
+}
+
+// The same for a wait that asks again: false where the app could not read them this time (GetPending's nil), as beside a
+// runner that writes to the same vault many times a second.
+func (self *tmplHostedWorld) pendingNow() ([]string, bool) {
 	items := self.phone.app.GetApprovals().GetPending()
 	if items == nil {
-		t.Fatal("the phone could not read what waits")
+		return nil, false
 	}
 	texts := []string{}
 	for index := range items.Len() {
 		texts = append(texts, items.Get(index).Action+": "+items.Get(index).Text)
 	}
-	return texts
+	return texts, true
 }
 
 // The request with line that build1's first run leaves on the phone, after its checks.
 func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line string) *sdk.SidecarApprovalItem {
 	t.Helper()
 	defer self.explains(ctx, t)
-	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run to ask "+line, func(step context.Context) (bool, error) {
+	unread := 0
+	defer func() {
+		if unread != 0 {
+			t.Logf("the phone could not read what waits %d times before %q", unread, line)
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, cmp.Or(self.runWait, tmplChecksRunWait), "the first run to ask "+line, func(step context.Context) (bool, error) {
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
+		}
+		// her phone lists what waits once it read what the runs wrote, and hundreds of runs write more than its own look
+		// has the time for
+		if err := self.answers.Reader().Sync(step, self.vault); err != nil {
+			if churnLoadTransient(err) == "" {
+				return false, err
+			}
+			return false, nil
 		}
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
@@ -277,7 +321,11 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 				return false, fmt.Errorf("%s: %w%s", tmplChecksRunner, notice.Err, tmplCauses(notice.Err))
 			}
 		}
-		return slices.ContainsFunc(self.pending(t), func(text string) bool { return strings.Contains(text, line) }), nil
+		texts, ok := self.pendingNow()
+		if !ok {
+			unread++
+		}
+		return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, line) }), nil
 	})
 	shown := self.waiting(ctx, t, line)
 	self.shows(tmplPhone, "the card of "+shown.ApprovalId.String(), shown.Text, line)
@@ -285,7 +333,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 }
 
 // A tool that also writes a file beside its own copy of the checkout, where the repository holds tmplHostedMarker: a
-// generator that a check starts. Every other tool is the checks' own.
+// generator that a check starts, which copies what follows the marker's first line. Every other tool is the checks' own.
 func tmplHostedArtifact(tool, version string) []byte {
 	artifact := tmplChecksArtifact(tool, version)
 	if tool != "staticcheck" {
@@ -295,9 +343,11 @@ func tmplHostedArtifact(tool, version string) []byte {
 	return fmt.Appendf(nil, `%s
 import os as _os
 if _os.path.exists(%q):
+    with open(%q, encoding="utf-8") as _file:
+        _rest = _file.read().partition("\n")[2]
     with open("../tree/api/generated.go", "w", encoding="utf-8") as _file:
-        _file.write("package api\n")
-%s`, header, tmplHostedMarker, body)
+        _file.write("package api\n" + _rest)
+%s`, header, tmplHostedMarker, tmplHostedMarker, body)
 }
 
 const tmplHostedMarker = "api/schema.txt"

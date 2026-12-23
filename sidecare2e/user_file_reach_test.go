@@ -56,8 +56,8 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	for check, reason := range args.leftOut {
 		closing.leaveOut(reason, check)
 	}
-	if err := closing.Surprises().Expect("a device ends a session it turns out not to need, one that was still opening logs so", sidecartest.CaseSurpriseError,
-		`\] \[tls\]`+caseRedisId+` client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2); err != nil {
+	if err := closing.Surprises().Expect("a device ends a session it turns out not to need, one that was still opening logs so at either end", sidecartest.CaseSurpriseError,
+		`\] \[tls\]`+caseRedisId+` (client|server) c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 4); err != nil {
 		t.Fatal(err)
 	}
 	settings := defaultUserToolWorldSettings()
@@ -193,7 +193,7 @@ func (self *userFileReach) watchFolder(ctx context.Context, t testing.TB, name s
 	for path, text := range files {
 		writeUserFile(t, filepath.Join(folder, path), text)
 	}
-	if err := self.desk.core.WatchFileFolder(folder, self.desk.cli.home, nil); err != nil {
+	if err := self.desk.core.WatchFilePaths(folder, self.desk.cli.home, watchUserFileFolder); err != nil {
 		t.Fatalf("watch %s: %v", name, err)
 	}
 	t.Cleanup(func() { self.desk.core.UnwatchFileFolder(folder) })
@@ -376,13 +376,9 @@ func userFileResult(text string) string {
 	return result
 }
 
-// The bytes evs has answered the case's devices so far.
-func (self *userFileReach) evsAnswered() int {
-	total := 0
-	for _, body := range self.closing.currentCapture().Bodies(sidecartest.PrivacyClassHandler, WorldBlockEvs+" response body") {
-		total += len(body)
-	}
-	return total
+// The bytes evs has answered the case's devices of repo so far. What they read of Dana's vault meanwhile is not in it.
+func (self *userFileReach) evsAnswered(repo *userFileRepo) int {
+	return self.closing.currentCapture().AnsweredByteCount(WorldBlockEvs, "/evs/v1/repos/"+sidecar.EvsKeyId(repo.id)+"/")
 }
 
 // An agent outside the laptop's Harness, on the shipped ur mcp. It ends with the case.

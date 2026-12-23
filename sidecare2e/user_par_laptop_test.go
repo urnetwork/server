@@ -428,7 +428,7 @@ func newUserParMachine(ctx context.Context, t testing.TB, desk *userParDesk, dev
 func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, executable string) {
 	t.Helper()
 	self.git = newUserStoreGitDevice(ctx, t, self.device, gitBinary, filepath.Dir(executable))
-	for _, method := range self.git.daemon.HarnessMethods() {
+	for _, method := range slices.Concat(self.git.daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(self.git.daemon)) {
 		if err := self.git.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -552,6 +552,7 @@ func (self *userParDesk) finishClose(ctx context.Context, t testing.TB) {
 	}
 	for _, agent := range self.agents {
 		self.showed(t, agent)
+		agent.closeFeed()
 	}
 	if self.build != nil {
 		self.showedFiles(t, "enclave", "the container's files", self.build.container.root)
@@ -637,6 +638,9 @@ func (self *userParDesk) read(ctx context.Context, t testing.TB, repoId sidecar.
 	if err != nil || info == nil {
 		t.Fatalf("the second device could not read %s: %v", path, err)
 	}
+	if self.closing != nil {
+		self.closing.Screens().Showed("second device", path, body.String())
+	}
 	return userParFile{info: info, body: body.String()}
 }
 
@@ -664,9 +668,6 @@ func (self *userParDesk) outage(ctx context.Context, t testing.TB, repoId sideca
 	before := self.read(ctx, t, repoId, path)
 	if before.info == nil {
 		t.Fatalf("the outage needs %s", path)
-	}
-	if self.closing != nil {
-		self.closing.Screens().Showed("second device", path, before.body)
 	}
 	block := self.world.Block(WorldBlockEvs)
 	runCount := block.RunCount()

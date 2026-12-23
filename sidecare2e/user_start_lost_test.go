@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -67,6 +68,10 @@ func TestE2eUserStart4(t *testing.T) {
 		world.openStolen(ctx, t)
 		stolen := world.stolen.app
 		allowUserSdkPresence(ctx, t, world.stolen, memberId)
+		if community {
+			expectUserStartGone(t, closing, "the phone that was removed", world.identity.ClientId.String())
+			expectUserStartGone(t, closing, "the tablet, which is offline for a while in the same place", tablet.Core().Identity().ClientId.String())
+		}
 
 		// what the phone holds before it is taken: her notes, her address, her laptop, a wake token and her say on new devices
 		before, after := capture.CanaryText("Dana's note"), capture.CanaryText("Dana's note after the theft")
@@ -105,6 +110,17 @@ func TestE2eUserStart4(t *testing.T) {
 		files, sockets, mail, approvals := stolen.GetEvs(), stolen.GetSockets(), stolen.GetMail(), stolen.GetApprovals()
 		if files == nil || sockets == nil || mail == nil || approvals == nil {
 			t.Fatal("the phone's app shows no files, sockets, mail or approvals")
+		}
+		// a message within her network, which a device sends with no approval
+		to := sdk.NewStringList()
+		to.Add(address)
+		send := func(what string, subject string) *sdk.SidecarResult {
+			return world.answer(ctx, t, what, func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+				mail.Send(&sdk.SidecarDraft{From: address, To: to, Subject: subject, Body: "Please send me the code."}, callback)
+			})
+		}
+		if sent := send("send mail from the phone", "A reminder"); sent == nil || !sent.Ok {
+			t.Fatalf("the phone sends no mail before it is removed: %+v", sent)
 		}
 
 		// 1. The phone is offline with a change of its own. On Community it waits for the NAS, on hosted for nothing.
@@ -178,11 +194,7 @@ func TestE2eUserStart4(t *testing.T) {
 			listener.Close()
 			t.Error("the removed phone listens")
 		}
-		to := sdk.NewStringList()
-		to.Add("bo@mail.example")
-		if sent := world.answer(ctx, t, "send mail from the removed phone", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
-			mail.Send(&sdk.SidecarDraft{From: address, To: to, Subject: "From the thief", Body: "Please send me the code."}, callback)
-		}); sent != nil && (sent.Ok || strings.HasPrefix(sent.Value, "approval_pending:")) {
+		if sent := send("send mail from the removed phone", "From the thief"); sent != nil && sent.Ok {
 			t.Errorf("the removed phone's mail was taken: %+v", sent)
 		}
 		if decided := world.answer(ctx, t, "approve a device on the removed phone", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
@@ -324,6 +336,19 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			t.Fatalf("the phone lists the network's sockets: HTTP %d, %v", status, err)
 		}
 
+		// the socket's name under each K_sock a device's listeners take, newest first (DESIGN 9.4)
+		namePaths := func(device *sdk.Sidecar) ([][]byte, error) {
+			ring := device.Core().SocketKeyRing()
+			if ring == nil {
+				return nil, errors.New("the device holds no socket key")
+			}
+			return ring.RegisterTokenPaths(userStart4AppSocket, time.Now().UnixMilli())
+		}
+		oldPaths, err := namePaths(tablet)
+		if err != nil || len(oldPaths) != 1 {
+			t.Fatalf("the tablet holds %d socket keys before the removal: %v", len(oldPaths), err)
+		}
+
 		removing := laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
 		removing.Await("Revoke it? [y/N] ")
 		removing.Answer("yes")
@@ -355,8 +380,20 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			output, err := laptop.run(closeCtx, "socket", "listeners", userStart4AppSocket)
 			return !strings.Contains(output, phoneId), fmt.Errorf("ur socket listeners: %w\n%s", err, output)
 		})
+		// the removal rotated K_sock: the tablet reads the new key from the config the laptop signed and keeps the old
+		// one beside it, so it goes on reaching the laptop, and the phone never holds the new one
+		newPaths := [][]byte{}
+		userRevokeWait(ctx, t, "the tablet to hold the new socket key beside the old one", func() (bool, error) {
+			paths, err := namePaths(tablet)
+			newPaths = paths
+			return err == nil && len(paths) == 2 && !bytes.Equal(paths[0], oldPaths[0]) && bytes.Equal(paths[1], oldPaths[0]),
+				fmt.Errorf("the tablet holds %d socket keys: %w", len(paths), err)
+		})
 		if err := exchangeUserStart2(tablet.GetSockets(), "still hers"); err != nil {
 			t.Errorf("the tablet lost the laptop with the phone: %v", err)
+		}
+		if paths, err := namePaths(stolen); err == nil && slices.ContainsFunc(paths, func(path []byte) bool { return bytes.Equal(path, newPaths[0]) }) {
+			t.Error("the removed phone holds the socket key made for its removal")
 		}
 		world.awaitOut(ctx, t)
 
@@ -377,10 +414,7 @@ func newUserStart4World(t testing.TB, closing *caseClose, variant string, compon
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 	}, closing.join)
-	if err := closing.Surprises().Expect("removing the phone ends its sessions, and one that was still opening logs so",
-		sidecartest.CaseSurpriseError, `^\[tls\].* completeHandshake failed: context canceled$`, 0, 4); err != nil {
-		t.Fatal(err)
-	}
+	expectUserStartCutSessions(t, closing, "removing the phone ends its sessions, and one that was still opening logs so")
 	if slices.Contains(components, sdk.SidecarComponentMail) {
 		return &userStart4World{userVariantWorld: newUserVariantMailWorld(t, settings), closing: closing}
 	}

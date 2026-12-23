@@ -33,26 +33,27 @@ func TestE2eUserHimp5(t *testing.T) { testHimp5(t) }
 // in its report (user_himp_search_test.go).
 func TestE2eUserHimp6(t *testing.T) { testHimp6(t) }
 
-// HIMP-7 whole.
-func TestE2eUserHimp7(t *testing.T) {
-	t.Skip("not run. TestE2eUserHimp7Report covers turning drafts on and off with their cost, the draw of 9 and 27 tasks, what the drafting model reads, both verdicts and the helping draft's diff, " +
-		"over a stand-in for the enclave's provider and a scripted agent's runs. " +
-		"Missing in the product: a provider behind the evals template (ProgramTemplateProvider has no implementation outside tests); " +
-		"the miner that makes tasks of merged pull requests; any caller of the drafting phase and the evaluation " +
-		"(NewProgramEvalDraftPlan, Drafts and Compare, and templateEvalPlan's prepare and evaluate, are called by tests alone), so no preview of the rule's tasks and arms, " +
-		"no kind 21 raise, no rule-as-written runs for the drafting model to read and no arms in enclaves without a remote; and the writer that puts a helping draft and its report on the template's branch as a pull request")
-}
+// The eval suite drafts an edit of a rule from a quarter of the history, measures it on the rest, and its pull request
+// waits for Dana's tap (user_himp_drafts_test.go).
+func TestE2eUserHimp7(t *testing.T) { testHimp7(t) }
 
 // A month of Dana's runs changes nothing of hers by itself, and the bench's search holds nothing of hers
 // (user_himp_month_test.go).
 func TestE2eUserHimp8(t *testing.T) {
+	closing := newUserParDeskClose(t, "HIMP-8", "default", &userParDeskReads{
+		Once:   "the models' script holds each turn to one request, and the case counts the month's requests, the memory's entries by their runs and the versions of Dana's files (testHimp8)",
+		Money:  himpNoCharge,
+		Record: "the case reads each entry's runs back from the record, and Dana's settings by the push that wrote them (checkEvidence, testHimp8)",
+		Screen: "the case compares the memory and the instructions in Settings on the laptop and on the phone with what each run left (testHimp8)",
+	})
 	container := newUserParContainer(t)
 	var public *userPublicNet
-	args := &userParDeskArgs{Who: "dana", Models: himp8Models(t), Build: container, World: himpMarket(t, &public, "<p>"+himp8Asked+"</p>"),
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: himp8Models(t), Build: container, World: himpMarket(t, &public, "<p>"+himp8Asked+"</p>"),
 		Device: func(settings *sidecar.SidecarSettings) { settings.Skill.StatusMinInterval = time.Second }}
 	withUserParDesk(t, "HIMP-8", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		public.start(ctx, desk.world)
 		defer public.close()
+		public.expectWindowEnds(closing.caseClose, userBot12Windows)
 		public.awaitPolicy(ctx, desk.laptop.core)
 		testHimp8(ctx, t, desk, container, public)
 	})
@@ -61,11 +62,18 @@ func TestE2eUserHimp8(t *testing.T) {
 // A memory note keeps its cue, its lesson and its evidence, and none is written without a checked repair
 // (user_himp_memory_test.go).
 func TestE2eUserHimp9(t *testing.T) {
+	closing := newUserParDeskClose(t, "HIMP-9", "default", &userParDeskReads{
+		Once:   "the models' script holds each turn to one request, and a turn left over fails the desk; the case counts the memory's entries by their kinds and runs (testHimp9)",
+		Money:  himpNoCharge,
+		Record: "the case reads a note's evidence back from the signed runs it names (checkEvidence)",
+		Screen: "each step compares the memory in Settings on the laptop and on the phone with what the run left",
+	})
 	var public *userPublicNet
-	args := &userParDeskArgs{Who: "dana", Models: userBot12Models()[:1], Team: true, World: himpMarket(t, &public, "")}
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: userBot12Models()[:1], Team: true, World: himpMarket(t, &public, "")}
 	withUserParDesk(t, "HIMP-9", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		public.start(ctx, desk.world)
 		defer public.close()
+		public.expectWindowEnds(closing.caseClose, userBot12Windows)
 		public.awaitPolicy(ctx, desk.laptop.core)
 		testHimp9(ctx, t, desk, public)
 	})
@@ -74,6 +82,9 @@ func TestE2eUserHimp9(t *testing.T) {
 // A pack's skills load by their line, a pack keeps its always-on text small, and a broken one never runs
 // (user_himp_pack_test.go).
 func TestE2eUserHimp10(t *testing.T) { testHimp10(t) }
+
+// Why a case at Dana's desk has no money to read.
+const himpNoCharge = "the models run on Dana's own machines and the world has no broker, so nothing can be charged"
 
 // Puts the market's price page, with more on it, on a public web beside the world.
 func himpMarket(t *testing.T, public **userPublicNet, more string) func(settings *WorldSettings) {

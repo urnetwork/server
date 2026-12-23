@@ -250,6 +250,9 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 	if self.room != nil {
 		inside := *command
 		argv, inside.Env = self.room.enter(argv, command.Env)
+		if self.setup {
+			inside.Stderr = self.rootSaid.beside(command.Stderr)
+		}
 		command = &inside
 		self.room.entered(argv, command.Env, self.setup)
 	}

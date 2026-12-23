@@ -14,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +39,43 @@ func (self *userImportRoom) managedSettings(t testing.TB) *userImportManagedSett
 	t.Helper()
 	data, err := os.ReadFile(self.path("etc/claude-code/managed-settings.json"))
 	return decodeUserImport[userImportManagedSettings](t, "Claude Code's managed settings", string(data), err)
+}
+
+// Requires that Claude Code in a room runs each of sidecar's hooks once, as `ur install` wrote it and before any of the
+// pack's, and the pack's on the named events alone.
+func (self *userImportRoom) requireHooks(t testing.TB, packEvents ...string) {
+	t.Helper()
+	managed := self.managedSettings(t)
+	data, err := os.ReadFile(self.path("home/.claude/settings.json"))
+	installed := decodeUserImport[userImportManagedSettings](t, "the settings `ur install` wrote", string(data), err)
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop"} {
+		if len(installed.Hooks[event]) != 1 {
+			t.Errorf("`ur install` left %d hooks on %s", len(installed.Hooks[event]), event)
+		}
+	}
+	added := []string{}
+	for _, event := range slices.Sorted(maps.Keys(managed.Hooks)) {
+		groups := managed.Hooks[event]
+		own := installed.Hooks[event]
+		if len(groups) < len(own) || !slices.EqualFunc(groups[:len(own)], own, func(got, want json.RawMessage) bool {
+			var gotHook, wantHook any
+			return json.Unmarshal(got, &gotHook) == nil && json.Unmarshal(want, &wantHook) == nil && reflect.DeepEqual(gotHook, wantHook)
+		}) {
+			t.Errorf("the managed settings run %s on %s, and `ur install` wrote %s", groups, event, own)
+			continue
+		}
+		if len(own) < len(groups) {
+			added = append(added, event)
+		}
+	}
+	for event := range installed.Hooks {
+		if managed.Hooks[event] == nil {
+			t.Errorf("sidecar's hook on %s is not in the managed settings", event)
+		}
+	}
+	if !managed.Only || !slices.Equal(added, packEvents) {
+		t.Errorf("the pack has hooks on %q in the managed settings, want %q (managed only: %v)", added, packEvents, managed.Only)
+	}
 }
 
 // The phases an import's page has lines of, in order, and all its lines.
@@ -103,6 +141,7 @@ func TestE2eUserImp4(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-4")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Product, settings.Timeout = "dana-imp4", true, 14*time.Minute
+	settings.Computer = func(device *sidecar.SidecarSettings) { device.Program.ImportKeeper.CheckInterval = 10 * time.Second }
 	settings.Packs = []string{computetest.FakePackProbe, computetest.FakePackHook, computetest.FakePackStack}
 	closing := newCaseClose(t, "IMP-4", nil)
 	settings.ConfigureWorld = closing.join
@@ -167,9 +206,10 @@ func TestE2eUserImp4(t *testing.T) {
 		if !written.Projects["/work"].Accepted || written.Servers["ur"] == nil {
 			t.Errorf("Claude Code trusts %+v and has the servers %q", written.Projects, slices.Collect(maps.Keys(written.Servers)))
 		}
-		if managed := room.managedSettings(t); !managed.Only || len(managed.Hooks) != 0 || !maps.Equal(managed.Attribution, map[string]string{"commit": "", "pr": ""}) {
+		if managed := room.managedSettings(t); !managed.Only || !maps.Equal(managed.Attribution, map[string]string{"commit": "", "pr": ""}) {
 			t.Errorf("the managed settings hold %+v", managed)
 		}
+		room.requireHooks(t)
 		if _, err := os.Stat(room.path("work/pack/hooks/hooks.json")); err != nil {
 			t.Errorf("the setup added no hook of its own: %v", err)
 		}
@@ -183,9 +223,7 @@ func TestE2eUserImp4(t *testing.T) {
 		// 7. a hook Dana turned on, changed after Get, stops the import's next turn
 		hooked := world.getMore(ctx, t, hook.Name, hook.Repo, "--harness", "claude", "--on", "hooks/hooks.json")
 		world.takeCards(t, userImportAction)
-		if managed := hooked.managedSettings(t); !slices.Equal(slices.Collect(maps.Keys(managed.Hooks)), []string{"PreToolUse"}) {
-			t.Errorf("the hook Dana turned on is not in the managed settings: %+v", managed)
-		}
+		hooked.requireHooks(t, "PreToolUse")
 		world.talks(ctx, t, closing, hooked)
 		changeUserImportFile(ctx, t, hooked, "etc/claude-code/managed-settings.json", "bin/before", "bin/after")
 		if live := world.installed(t, hook.Name).Live; live != nil && live.Talk {
@@ -200,6 +238,8 @@ func TestE2eUserImp4(t *testing.T) {
 		})
 		const linked = "stack-link"
 		world.importsNext(linked)
+		// and the broker answers no stop while it fails
+		world.stopsUnanswered.Store(true)
 		changed := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Import " + linked + " into its own enclave?", reply: "y"}},
 			"import", stack.Repo, "--name", linked, "--harness", "claude", "--on", "setup")
 		world.whileCardWaits(nil)
@@ -216,8 +256,16 @@ func TestE2eUserImp4(t *testing.T) {
 			!slices.Equal(userImportActions(failed), []string{"retry"}) {
 			t.Fatalf("the failed setup's page reads %s, %+v", failed.Phase, failed.Live)
 		}
+		if _, log := userImportSetupLog(failed); !strings.Contains(log, "Its enclave could not be ended yet and may still run. This device keeps trying") {
+			t.Errorf("the failed setup's page says nothing of its enclave:\n%s", log)
+		}
 		ended := world.roomBeside(t, room, hooked)
 		world.expectRoomEnds(closing, ended)
+		if state := ended.room.state(); state != "running" || world.stopsRefused.Load() == 0 {
+			t.Errorf("the enclave nobody could stop is %s after %d stops", state, world.stopsRefused.Load())
+		}
+		// once the broker answers, her device's next look ends it
+		world.stopsUnanswered.Store(false)
 		awaitUserImportGone(ctx, t, ended)
 		// Retry, once the forge serves what she reviewed, asks again and installs it
 		if _, err := world.git.ServeOtherBytes(ctx, stack.Repo, commit, nil); err != nil {
@@ -266,9 +314,7 @@ func TestE2eUserImp4(t *testing.T) {
 				t.Errorf("with its setup off the pack holds %s (%v)", added, err)
 			}
 		}
-		if managed := off.managedSettings(t); !managed.Only || len(managed.Hooks) != 0 {
-			t.Errorf("with its setup off the managed settings hold %+v", managed)
-		}
+		off.requireHooks(t)
 
 		// on Codex the trust is the workspace's and the hook's own bytes', and changed it stops the next turn too
 		onCodex := world.getMore(ctx, t, "hook-codex", hook.Repo, "--harness", "codex", "--name", "hook-codex", "--on", "hooks/hooks.json")
@@ -305,28 +351,23 @@ func changeUserImportFile(ctx context.Context, t testing.TB, room *userImportRoo
 	}
 }
 
-// IMP-5: an import stops when idle, costs nothing stopped, and starts again from its snapshot on Dana's word alone.
+// IMP-5's steps 1 to 3: an import stops when idle, costs nothing stopped, and starts again from its snapshot on Dana's
+// word alone, or on a run's once she says yes. Its idle stop takes five of the ten minutes a case has, so the steps with
+// no such wait are TestE2eUserImp5StartsAgain's.
 func TestE2eUserImp5(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-5")
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Name, settings.Product, settings.Timeout = "dana-imp5", true, 22*time.Minute
-	settings.Packs = []string{computetest.FakePackSkills, computetest.FakePackDocs, computetest.FakePackStack}
+	settings.Name, settings.Product, settings.Timeout = "dana-imp5", true, 14*time.Minute
+	settings.Packs = []string{computetest.FakePackSkills}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
-	// a release's own limits on Community, but fewer starts a day than its ten
-	const running, starts, idleMinutes = 2, 4, 5
-	if tiers := sidecar.DefaultEnclaveTierLimits(); tiers.Community.EnclaveMaxCount != running || tiers.Community.IncarnationMaxCountPerDay != 10 {
-		t.Fatalf("a release's limits on Community are %+v", tiers.Community)
-	}
-	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
-		limits := *broker.Enclave.Tiers.Pro
-		limits.EnclaveMaxCount, limits.IncarnationMaxCountPerDay = running, starts
-		broker.Enclave.Tiers.Pro = &limits
-	}
+	const idleMinutes = 5
+	// an idle stop comes at most one look late, and a minute is a tenth of what the case has
+	settings.Computer = func(device *sidecar.SidecarSettings) { device.Program.ImportKeeper.CheckInterval = 10 * time.Second }
 	closing := newCaseClose(t, "IMP-5", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
-		skills, docs, stack := world.pack(t, computetest.FakePackSkills), world.pack(t, computetest.FakePackDocs), world.pack(t, computetest.FakePackStack)
+		skills := world.pack(t, computetest.FakePackSkills)
 		meter := newUserImportMeter(t, world)
 		stopped := func(room *userImportRoom) {
 			t.Helper()
@@ -351,13 +392,17 @@ func TestE2eUserImp5(t *testing.T) {
 
 		// 1. nobody asks it anything: it stops by itself, holds no machine and draws nothing more
 		target := first.at()
-		awaitUserImport(ctx, t, skills.Name+" to stop by itself", (idleMinutes+4)*time.Minute, func() bool { return world.installed(t, skills.Name).Phase == "stopped" })
+		awaitUserImport(ctx, t, skills.Name+" to stop by itself", (idleMinutes+4)*time.Minute, func() bool {
+			// the broker's word, since each look at its page reads the vault a hundred times and the close keeps every read
+			view, err := world.sponsor.view(ctx, target.EnclaveId)
+			return err == nil && view.GetState() == protocol.EnclaveState_ENCLAVE_STATE_STOPPED
+		})
 		if quiet := time.Since(quietAt); quiet < idleMinutes*time.Minute {
 			t.Errorf("the import stopped after %v", quiet)
 		}
 		stopped(first)
 		world.takeCards(t)
-		if page := world.installed(t, skills.Name); page.Live == nil || page.Live.Talk || !slices.Equal(userImportActions(page), []string{"wake"}) {
+		if page := world.installed(t, skills.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Talk || !slices.Equal(userImportActions(page), []string{"wake"}) {
 			t.Errorf("the stopped import's page reads %s, %+v", page.Phase, page.Live)
 		}
 		awaitUserImportGone(ctx, t, first)
@@ -424,7 +469,10 @@ func TestE2eUserImp5(t *testing.T) {
 		}
 		const asked = "Say what the notes hold."
 		sends("approved", asked, sdk.SidecarDecisionApprove, "It is on its way.")
-		awaitUserImport(ctx, t, skills.Name+" to be ready for the run's message", 4*time.Minute, func() bool { return world.installed(t, skills.Name).Phase == "ready" })
+		awaitUserImport(ctx, t, skills.Name+" to be ready for the run's message", 4*time.Minute, func() bool {
+			page := world.installed(t, skills.Name)
+			return page.Phase == "ready" && page.Live != nil && page.Live.Talk
+		})
 		third := world.newestRoom(t, installed.Reference.Enclave)
 		if count := len(world.enclaves.rooms.all()); count != rooms+1 || third == second {
 			t.Fatalf("one approval made %d rooms", count-rooms)
@@ -438,16 +486,53 @@ func TestE2eUserImp5(t *testing.T) {
 			t.Errorf("the woken import's agent is %s, not %s", name, importAgent)
 		}
 
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, third)
+		world.finishClose(ctx, t, closing, first, second, third)
+		qualification.hold()
+	})
+}
+
+// IMP-5's steps 4 to 6: what the plan lets run and start in a day, and a start whose snapshot was changed.
+func TestE2eUserImp5StartsAgain(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-5")
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Name, settings.Product, settings.Timeout = "dana-imp5-again", true, 14*time.Minute
+	settings.Computer = func(device *sidecar.SidecarSettings) { device.Program.ImportKeeper.CheckInterval = 10 * time.Second }
+	settings.Packs = []string{computetest.FakePackSkills, computetest.FakePackDocs, computetest.FakePackStack}
+	// a release's own limits on Community, but fewer starts a day than its ten
+	const running, starts = 2, 2
+	if tiers := sidecar.DefaultEnclaveTierLimits(); tiers.Community.EnclaveMaxCount != running || tiers.Community.IncarnationMaxCountPerDay != 10 {
+		t.Fatalf("a release's limits on Community are %+v", tiers.Community)
+	}
+	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
+		limits := *broker.Enclave.Tiers.Pro
+		limits.EnclaveMaxCount, limits.IncarnationMaxCountPerDay = running, starts
+		broker.Enclave.Tiers.Pro = &limits
+	}
+	closing := newCaseClose(t, "IMP-5", nil)
+	settings.ConfigureWorld = closing.join
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		world.public.expectImportWindows(closing)
+		skills, docs, stack := world.pack(t, computetest.FakePackSkills), world.pack(t, computetest.FakePackDocs), world.pack(t, computetest.FakePackStack)
+		stopped := func(room *userImportRoom) {
+			t.Helper()
+			world.sponsor.awaitState(ctx, room.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+		}
+		first := world.getWithFault(ctx, t, qualification, skills.Name, skills.Repo, "--harness", "claude")
+		world.takeCards(t, userImportAction)
+		installed, placed := world.installed(t, skills.Name), first.skills(t)
+		world.showsImport(ctx, t, closing, skills.Name, first)
+
 		// 4. two others run: Start names the limit and offers to stop the one that has been idle the longest
 		world.mustPress(t, skills.Name, "stop")
-		stopped(third)
+		stopped(first)
 		onDocs := world.getMore(ctx, t, docs.Name, docs.Repo, "--harness", "claude")
 		onStack := world.getMore(ctx, t, stack.Name, stack.Repo, "--harness", "claude")
 		world.takeCards(t, userImportAction, userImportAction)
 		docsPlaced := onDocs.skills(t)
 		world.expectRoomEnds(closing, onDocs, onStack)
 		world.talks(ctx, t, closing, onStack)
-		rooms = len(world.enclaves.rooms.all())
+		rooms := len(world.enclaves.rooms.all())
 		limited := world.mustPress(t, skills.Name, "wake")
 		if limited.Phase != "stopped" || limited.Live == nil || limited.Live.StopFirst == nil || limited.Live.StopFirst.Input != docs.Name ||
 			limited.Live.Log != "enclave limit reached, stop another enclave or an idle import first" {
@@ -463,16 +548,22 @@ func TestE2eUserImp5(t *testing.T) {
 		if page := world.mustPress(t, skills.Name, "wake"); page.Phase != "ready" {
 			t.Fatalf("Start once another import stopped left %s, %+v", page.Phase, page.Live)
 		}
-		fourth := world.newestRoom(t, installed.Reference.Enclave)
-		if incarnation := fourth.at().Incarnation; incarnation != starts {
+		second := world.newestRoom(t, installed.Reference.Enclave)
+		if incarnation := second.at().Incarnation; incarnation != starts {
 			t.Fatalf("the day's last start is incarnation %d of %d", incarnation, starts)
 		}
-		world.expectRoomEnds(closing, fourth)
-		world.talks(ctx, t, closing, fourth)
+		requireUserImportSkills(t, second, placed)
+		world.expectRoomEnds(closing, second)
+		world.talks(ctx, t, closing, second)
 		world.mustPress(t, skills.Name, "stop")
-		stopped(fourth)
+		stopped(second)
 		nextDay := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
-		if err := world.press(t, skills.Name, "wake"); err == nil || !strings.Contains(err.Error(), "daily start limit reached, retry at "+nextDay.Format("2006-01-02T")) {
+		err := world.press(t, skills.Name, "wake")
+		if err == nil {
+			t.Fatal("an import started past the day's limit")
+		}
+		_, said, _ := strings.Cut(err.Error(), "daily start limit reached, retry at ")
+		if again, parseErr := time.Parse(time.RFC3339, said); parseErr != nil || 2*time.Second < again.Sub(nextDay).Abs() {
 			t.Errorf("the start past the day's limit was refused with %v, the next day starting %v", err, nextDay)
 		}
 		if page := world.installed(t, skills.Name); page.Phase != "stopped" {
@@ -518,7 +609,62 @@ func TestE2eUserImp5(t *testing.T) {
 		requireUserImportSkills(t, anew, docsPlaced)
 		world.talks(ctx, t, closing, anew)
 
-		world.finishClose(ctx, t, closing, first, second, third, onDocs, onStack, fourth, refused, anew)
+		// 7. what a change left when her computer went away in the middle of it, that computer's next look ends, asking her
+		// for nothing. An update was signed, and the enclave it replaced had not been cleared yet
+		const settles = 2 * time.Minute
+		phaseOf := func(enclave string) string { return string(world.roomRecord(t, enclave)["phase"]) }
+		old := world.roomRecord(t, page.Reference.Enclave)
+		if phase := string(old["phase"]); phase != `"erased"` {
+			t.Fatalf("the replaced enclave's record reads %s", phase)
+		}
+		old["phase"] = json.RawMessage(`"ready"`)
+		world.keepRoomRecord(t, page.Reference.Enclave, old)
+		awaitUserImport(ctx, t, "the replaced enclave to be cleared", settles, func() bool { return phaseOf(page.Reference.Enclave) == `"erased"` })
+		// every import was signed and no receipt written
+		receipts := world.importStore(t, "program-import")
+		entries, err := receipts.List("")
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("her computer holds the receipts %v, %v", entries, err)
+		}
+		for _, entry := range entries {
+			if err := receipts.Remove(entry.Name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		names := []string{skills.Name, docs.Name, stack.Name}
+		awaitUserImport(ctx, t, "the imports' receipts to be written", settles, func() bool {
+			return !slices.ContainsFunc(names, func(name string) bool { return world.installed(t, name).Phase == "unavailable" })
+		})
+		if after := world.installed(t, docs.Name); after.Phase != "ready" || after.Reference.Snapshot != again.Reference.Snapshot {
+			t.Fatalf("with its receipt back the import's page reads %s, %+v", after.Phase, after.Reference)
+		}
+		// a removal she approved had ended the enclave, and neither its snapshot nor its record
+		kept := world.roomRecord(t, installed.Reference.Enclave)
+		away := func() { world.importStore(t, "program-import-rooms").Remove(installed.Reference.Enclave) }
+		world.retiring.Store(&away)
+		programs := world.desk.app.Programs()
+		raw, err := programs.ReviewPackRemoval(skills.Name)
+		review := decodeUserImport[sidecar.ProgramImportRemoval](t, "the page's removal", raw, err)
+		if err := programs.Remove(fmt.Sprintf(`{"input":%q,"reviewed":%q}`, skills.Name, review.Digest)); err == nil {
+			t.Fatal("a removal that lost its import's record on the way ended")
+		}
+		world.retiring.Store(nil)
+		world.requireRemovalCard(t, closing, skills.Name)
+		if archives, err := world.productArchives(ctx, installed.Reference.Enclave); err != nil || len(archives) != 2 || world.installed(t, skills.Name).Phase != "unavailable" {
+			t.Fatalf("the removal cut off left %d archives, %v, and the page %s", len(archives), err, world.installed(t, skills.Name).Phase)
+		}
+		world.keepRoomRecord(t, installed.Reference.Enclave, kept)
+		awaitUserImport(ctx, t, "the approved removal to be finished", settles, func() bool {
+			row := userImportListed(t, world.desk.app, skills.Name)
+			return row != nil && row.Removed
+		})
+		if archives, err := world.productArchives(ctx, installed.Reference.Enclave); err != nil || len(archives) != 0 || phaseOf(installed.Reference.Enclave) != `"erased"` {
+			t.Fatalf("the finished removal left %d archives, %v, and its enclave's record %s", len(archives), err, phaseOf(installed.Reference.Enclave))
+		}
+		world.takeCards(t)
+
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, onStack, anew)
+		world.finishClose(ctx, t, closing, first, onDocs, onStack, second, refused, anew)
 		qualification.hold()
 	})
 }

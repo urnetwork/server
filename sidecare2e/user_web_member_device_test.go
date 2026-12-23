@@ -129,18 +129,28 @@ func newUserWeb1DeviceApp(t testing.TB, ctx context.Context, device *sidecar.Sid
 			closeApp()
 		}
 	}()
-	for _, method := range sidecar.DaemonTlsEdgeLoginMethods() {
-		if err := daemon.RegisterMethod(method); err != nil {
-			t.Fatal(err)
-		}
-	}
 	identity := device.Identity()
 	if identity == nil {
 		t.Fatal("Cleo's signing device has no enrolled identity")
 	}
+	// what the device tells its person reaches the app as `ur` sends it; the status names the network the app follows,
+	// and it takes no other network's events
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := device.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
+	for _, method := range append(sidecar.DaemonTlsEdgeLoginMethods(), status, sidecar.DaemonEventsMethod(daemon.Events())) {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := daemon.AddSidecar(identity.NetworkId, device); err != nil {
 		t.Fatal(err)
 	}
+	daemon.Events().Attach(device)
 	settings := sdk.DefaultSidecarSettings()
 	settings.Instance = instance
 	settings.DaemonSocketDir = directory

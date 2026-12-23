@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// How long a question of the timeout case waits.
+// How long a question of the timeout case's program waits.
 const userParQuestionTimeout = 45 * time.Minute
 
 const (
@@ -479,23 +480,74 @@ func checkUserParDecided(t testing.TB, events []*sidecar.HarnessEvent, from int,
 	}
 }
 
-// A question past its timeout takes the recommended choice, in a message, and the run lists it. The timeout is the
-// laptop's own setting: no program holds one of its own (§29.4 names no such field).
+// Saves a program of the person's whose one agent has name, model and tools and whose questions wait for timeout, starts
+// it from the app, and opens its run there. started holds its first answer back until the person has the run before her.
+func (self *userParMachine) runProgram(ctx context.Context, t testing.TB, started *computetest.ScriptedStall, spec sidecar.HarnessAgentSpec, timeout time.Duration) *userParAgent {
+	t.Helper()
+	spec.Profile, spec.SingleAttempt, spec.Reviewer = sidecar.HarnessProfileLocal, true, &sidecar.HarnessReviewer{Model: "auto"}
+	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: spec.Name, Description: spec.Instructions,
+		Entry: spec.Name, Trusted: true, QuestionTimeout: timeout, Agents: []sidecar.ProgramAgent{{Role: "Writer", Spec: spec}}}
+	store, err := self.core.ProgramStore()
+	if err != nil {
+		t.Fatalf("open the programs: %v", err)
+	}
+	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
+		t.Fatalf("save the program: %v", err)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatalf("send the program: %v", err)
+	}
+	page := userBot4Decode[sidecar.ProgramPage](t, func() (string, error) { return self.app.Programs().Show(program.Id.String()) })
+	if wait := time.Duration(page.QuestionTimeoutSeconds) * time.Second; wait != timeout {
+		t.Fatalf("the program's page says its questions wait %s", wait)
+	}
+
+	agent := &userParAgent{machine: self, model: spec.Model, parent: t.TempDir()}
+	self.harness.SetHost(userBotFileWorkspace(agent.parent))
+	run := userBot4Decode[sidecar.ProgramRunResult](t, func() (string, error) { return self.app.Programs().Run(program.Id.String(), "{}") })
+	select {
+	case <-started.Reached():
+	case <-ctx.Done():
+		t.Fatalf("the program's run never asked its model: %v", ctx.Err())
+	}
+	id, err := self.view.NewAgent(string(userProgramJson(t, map[string]string{"name": spec.Name})))
+	if err != nil || id != run.Agent.String() {
+		t.Fatalf("open the program's run in the app: %s, %v", id, err)
+	}
+	agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
+	agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
+	agent.feed = newUserParFeed(ctx, self.desk.settings, id)
+	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
+	if self.desk.closing != nil {
+		self.desk.agents = append(self.desk.agents, agent)
+	}
+	awaitPassiveVaultT3(t, ctx, "the person to be at the program's run", func(context.Context) (bool, error) {
+		return self.harness.UiBroker().Attached(agent.Run().Id()), nil
+	})
+	started.Release()
+	return agent
+}
+
+// A question past its program's timeout takes the recommended choice, in a message, and the run lists it.
 func testUserParQuestionTimeout(ctx context.Context, t testing.TB, desk *userParDesk, model string) {
 	t.Helper()
-	const prompt = "Tidy up the release notes by tonight."
-	desk.private(prompt)
-	agent := desk.laptop.open(ctx, t, "dana-notes", model)
-	release := &userParQuestion{header: "Release", text: "Which release?", choices: []string{"2.4", "2.3"}}
-	desk.script(t, agent.prompted(prompt, release.call(t, "ask")),
-		agent.after("ask", &computetest.ScriptedTurn{Text: []string{"I wait for your answer."}}))
-	from := agent.prompt(t, prompt)
+	const task = "Tidy up the release notes by tonight."
+	desk.private(task)
+	release := &userParQuestion{header: "Release", text: desk.canary("Which release?"), choices: []string{"2.4", "2.3"}}
+	started := computetest.NewScriptedStall(0)
+	defer started.Release()
+	asks := &userParAgent{model: model}
+	desk.script(t, asks.next(&computetest.ScriptedTurn{Stall: started, ToolCalls: []*computetest.ScriptedToolCall{release.call(t, "ask")}}),
+		asks.after("ask", &computetest.ScriptedTurn{Text: []string{"I wait for your answer."}}))
+	agent := desk.laptop.runProgram(ctx, t, started, sidecar.HarnessAgentSpec{Name: "dana-notes", Model: model, Instructions: task,
+		Tools: []string{sidecar.HarnessToolAskPerson}}, userParQuestionTimeout)
+	from := 0
 	events := agent.settled(t, from)
 	asked := events[userParIndex(events, from, sidecar.HarnessEventQuestion, "")].Question()
-	if asked == nil || asked.Deadline.Sub(asked.AskedAt) != userParQuestionTimeout {
+	if asked == nil || !asked.Attended || asked.Deadline.Sub(asked.AskedAt) != userParQuestionTimeout {
 		t.Fatalf("the question's deadline: %+v", asked)
 	}
-	text := userParDecided + "Which release?: 2.4"
+	text := userParDecided + release.text + ": 2.4"
 	script := desk.script(t, agent.told(text, &computetest.ScriptedTurn{Text: []string{"No answer came, so I went with 2.4."}}))
 	from = len(agent.feed.shown())
 	desk.calendar.expire(ctx, t, asked.Deadline)
@@ -506,7 +558,7 @@ func testUserParQuestionTimeout(ctx context.Context, t testing.TB, desk *userPar
 	if heard := userParHeard(script.request(t, 0), text); !slices.Equal(heard, []string{text}) {
 		t.Fatalf("the agent heard %q", heard)
 	}
-	checkUserParDecided(t, events, from, "Decided for you: Which release?: 2.4", sidecar.HarnessQuestionTimeout)
+	checkUserParDecided(t, events, from, "Decided for you: "+release.text+": 2.4", sidecar.HarnessQuestionTimeout)
 	if err := answerUserParQuestion(desk.laptop.view, agent, asked, 1); err == nil {
 		t.Fatal("an answer after the timeout counted")
 	}

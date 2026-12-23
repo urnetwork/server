@@ -298,6 +298,8 @@ func TestE2eUserTool3ModelOfEachKind(t *testing.T) {
 			balance, err := client.Balance(ctx)
 			return err == nil && balance.HeldNanoUsd == 0, err
 		})
+		// one charge for each call the seller answered
+		world.book(ctx, world.network.NetworkId, len(models.seller.provider.Calls()))
 		closing.Ledgers().Add("compute", "nanodollars", func(ctx context.Context) (*sidecartest.CaseLedgerState, error) {
 			state, err := userToolComputeState(ctx, client, name, parSellerFunding)
 			if err != nil {

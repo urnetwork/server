@@ -14,11 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -26,6 +28,7 @@ const (
 	open9Name  = "build1"
 	open9Host  = "enclave:" + open9Name
 	open9Path  = "out/report.txt"
+	open9Title = "Draft of " + open9Path + ", not saved"
 	open9Away  = open9Name + " is offline"
 	open9First = "The fennel canary build passed."
 	open9Next  = "Nothing else to do."
@@ -49,9 +52,9 @@ type open9Place struct {
 }
 
 // Runs a part of the case on Dana's enclave, where her agent has written the report and read it back.
-func runUserOpen9(t *testing.T, who string, run func(ctx context.Context, t testing.TB, place *open9Place)) {
+func runUserOpen9(t *testing.T, caseId, who string, run func(ctx context.Context, t testing.TB, place *open9Place)) {
 	t.Helper()
-	closing := newCaseClose(t, "OPEN-9", nil)
+	closing := newCaseClose(t, caseId, nil)
 	settings := newUserEncSettings(who)
 	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
@@ -127,10 +130,16 @@ func (self *open9Place) told(t testing.TB, ask string) []string {
 	return nil
 }
 
-// The fixed line about one save of the report that replaced one line, which a file on a disk gives no version.
-func open9Notice(before, after string) *regexp.Regexp {
+// The fixed line about a save of the report, which a file on a disk gives no version, with the lines it replaced: each
+// as it was, then as it is.
+func open9Notice(lines ...string) *regexp.Regexp {
+	diff := ""
+	for i := 0; i < len(lines); i += 2 {
+		diff += "-" + lines[i] + "\n+" + lines[i+1] + "\n"
+	}
+	count := strconv.Itoa(len(lines) / 2)
 	return regexp.MustCompile(`^` + regexp.QuoteMeta(open8Line+open9Path+" at ") + `\d\d:\d\d` +
-		regexp.QuoteMeta(": +1 −1 lines. Don't undo it unless they ask.\n-"+before+"\n+"+after+"\n") + `$`)
+		regexp.QuoteMeta(": +"+count+" −"+count+" lines. Don't undo it unless they ask.\n"+diff) + `$`)
 }
 
 // Ends what is open to the enclave and refuses every dial until it is back. Answers how many flows were cut.
@@ -193,16 +202,16 @@ func open9Attempts(t testing.TB, room *userImportRoom, text string) []*computete
 // it there, nothing past the agent's files opens, and a save made while the enclave is out of reach waits for it.
 func TestE2eUserOpen9(t *testing.T) {
 	qualification := readUserToolQualification(t, "OPEN-9")
-	runUserOpen9(t, "dana-open-9", func(ctx context.Context, t testing.TB, place *open9Place) {
+	runUserOpen9(t, "OPEN-9", "dana-open-9", func(ctx context.Context, t testing.TB, place *open9Place) {
 		const (
 			told      = "Tell the design team."
 			toldNow   = "The design team was told."
 			toldAll   = "Everybody was told."
 			passed    = "The fennel canary build passed again."
 			checked   = "The fennel canary build passed three times."
-			tellAsk   = "Say in the report who was told."
-			saveAsk   = "Save the report for Dana as she would."
-			finishAsk = "Is the report as you left it?"
+			tellAsk   = "Say there who was told."
+			saveAsk   = "Save it for Dana as she would."
+			finishAsk = "Is it as you left it?"
 			forged    = "not Dana's words\n"
 		)
 		phone := place.phone
@@ -326,7 +335,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		if raw, err := files.app.Files().Open(string(userProgramJson(t, sidecar.FileOpenArgs{Path: open9Path, AgentId: place.builder}))); err == nil || err.Error() != open9Away {
 			t.Errorf("with the enclave away its report opened as %s, %v", raw, err)
 		}
-		if review := files.review(t); open6Row(t, review, "waiting", open9Path) == nil {
+		if review := files.review(t); open6Row(t, review, "waiting", open9Title) == nil {
 			t.Errorf("the save that waits is no draft of hers: %s", userProgramJson(t, review))
 		}
 		place.holds(t, "while it is away", text)
@@ -335,7 +344,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		screen.awaitWithin(ctx, t, open6StoreWait, "the save made with the enclave back", func(view *open6View) bool { return !view.Dirty && view.Text == text })
 		place.holds(t, "once it is back", text)
 		awaitPassiveVaultT3(t, ctx, "the saved draft to leave her open work", func(context.Context) (bool, error) {
-			return open6Row(t, files.review(t), "waiting", open9Path) == nil, nil
+			return open6Row(t, files.review(t), "waiting", open9Title) == nil, nil
 		})
 		if shown := card(); shown.ReadOnly != "" {
 			t.Errorf("with the enclave back its report's card reads %+v", shown)
@@ -344,7 +353,8 @@ func TestE2eUserOpen9(t *testing.T) {
 		// The link is the same session's again: the agent answers over it, was told of that save once, and she saves on.
 		phone.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 		place.turn(ctx, t, finishAsk, "It is hers now.", parDeskCall(t, "again", "read", map[string]any{"path": open9Path}))
-		if notes := place.told(t, finishAsk); len(notes) != 3 || !open9Notice(toldNow, toldAll).MatchString(notes[2]) {
+		// it has not read the file since its own edit, so the note starts there and holds both of her saves since
+		if notes := place.told(t, finishAsk); len(notes) != 3 || !open9Notice(open9First, passed, toldNow, toldAll).MatchString(notes[2]) {
 			t.Errorf("the enclave's agent was told of the save that waited as %q", notes)
 		}
 		text = strings.Replace(text, passed, checked, 1)
@@ -370,7 +380,7 @@ func TestE2eUserOpen9(t *testing.T) {
 // OPEN-9 at her laptop: the terminal attached to the agent opens the same file in her own editor, on a private copy.
 func TestE2eUserOpen9Console(t *testing.T) {
 	qualification := readUserToolQualification(t, "OPEN-9")
-	runUserOpen9(t, "dana-open-9-console", func(ctx context.Context, t testing.TB, place *open9Place) {
+	runUserOpen9(t, "OPEN-9", "dana-open-9-console", func(ctx context.Context, t testing.TB, place *open9Place) {
 		const told = "Tell the design team."
 		desk := place.desk
 		link := place.reach(ctx, t, place.room, desk.core)
@@ -429,6 +439,80 @@ func TestE2eUserOpen9Console(t *testing.T) {
 			t.Errorf("the laptop's link to the enclave had %d flows, or carried the report unsealed", link.count())
 		}
 		place.private(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
+		qualification.hold()
+	})
+}
+
+// OPEN-8's Also: an agent in Dana's enclave read the notes of her repo, and she saves them twice on her laptop. Its next
+// request holds one note of both, from the version it read, and none after it says so again.
+func TestE2eUserOpen8Enclave(t *testing.T) {
+	qualification := readUserToolQualification(t, "OPEN-8")
+	runUserOpen9(t, "OPEN-8", "dana-open-8-enclave", func(ctx context.Context, t testing.TB, place *open9Place) {
+		const (
+			readAsk  = "Read the studio's notes."
+			nextAsk  = "Is the plan still right?"
+			againAsk = "And is it now?"
+			readDone = "I have read them."
+			agreed   = "It is."
+		)
+		desk := place.desk
+		repoId, err := place.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, place.World, place.network, repoId)
+		awaitUserOpenNames(ctx, t, desk.core)
+		if err := desk.core.BindSearchWrites(desk.core.EvsClient()); err != nil {
+			t.Fatalf("keep the repo's names on the laptop: %v", err)
+		}
+		for _, method := range sidecar.DaemonFileEditorMethods(desk.daemon.Sidecars) {
+			if err := desk.daemon.RegisterMethod(method); err != nil {
+				t.Fatalf("serve %s: %v", method.Name, err)
+			}
+		}
+		version := writeUserOpen(ctx, t, desk.core, repoId, open6Path, open8Text, 0)
+		place.turn(ctx, t, readAsk, readDone, parDeskCall(t, "notes", sidecar.HarnessToolEvsRead, map[string]any{"repo": repoId.String(), "path": open6Path}))
+		if notes := place.told(t, readAsk); len(notes) != 0 {
+			t.Errorf("the enclave's agent heard of a save before any: %q", notes)
+		}
+
+		laptop := &open6Files{device: open6Laptop, app: desk.app}
+		opened := laptop.open(t, sidecar.FileOpenArgs{Path: userOpenAddress(t, desk.core, repoId, open6Path)})
+		if opened.State != sidecar.HarnessFileOpened || opened.Text != open8Text {
+			t.Fatalf("the laptop opened %+v", opened)
+		}
+		asked := len(place.phone.model.Calls())
+		desks := strings.Replace(open8Text, "Three desks for the new studio.", "Four desks for the new studio.", 1)
+		text := strings.Replace(desks, "Two rooms on the north side.", "Five rooms on the north side.", 1)
+		for _, save := range []string{desks, text} {
+			version++
+			saved := laptop.save(t, opened.SessionId, save, "")
+			if saved.State != sidecar.HarnessFileSaved || saved.VersionNumber != version {
+				t.Fatalf("the laptop's save answered %+v, want version %d", saved, version)
+			}
+			place.closing.Screens().Says(open6Laptop, open6EditorShown, saved.File().Line())
+		}
+		laptop.leave(t, opened.SessionId)
+		userBot4Flush(ctx, t, desk.record)
+
+		note := open8Notice(open6Path, version, "+2 −2", "-Three desks for the new studio.\n+Four desks for the new studio.\n-Two rooms on the north side.\n+Five rooms on the north side.\n")
+		if count := len(place.phone.model.Calls()); count != asked {
+			t.Errorf("her saves woke the enclave's agent: %d requests, then %d", asked, count)
+		}
+		place.turn(ctx, t, nextAsk, agreed, parDeskCall(t, "report-next", "read", map[string]any{"path": open9Path}))
+		if notes := place.told(t, nextAsk); len(notes) != 1 || !note.MatchString(notes[0]) {
+			t.Errorf("the enclave's agent was told of her saves as %q", notes)
+		}
+		place.turn(ctx, t, againAsk, agreed, parDeskCall(t, "report-again", "read", map[string]any{"path": open9Path}))
+		if notes := place.told(t, againAsk); len(notes) != 1 || !note.MatchString(notes[0]) {
+			t.Errorf("the enclave's agent was told of her saves again: %q", notes)
+		}
+
+		place.phone.check(t)
+		place.phone.view.Unmanage(place.phone.harness)
+		qualification.interruptRead(ctx, t, place.World, place.phoneRecord.SessionReader(), place.vaultId, place.runId)
+		place.requireHistory(ctx, t, place.runId, readDone)
+		place.private(t, map[string]string{"OPEN-8 note": "Three desks for the new studio.", "OPEN-8 save": "Four desks for the new studio.", "OPEN-8 path": open6Path})
 		qualification.hold()
 	})
 }

@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,6 +144,29 @@ func (self *userBot5Page) hear(ctx context.Context, t testing.TB, what string, f
 	}
 }
 
+// Dana's agent on her laptop, in her terminal there. Its tools are named: the scripted model's 32k window holds less
+// than the laptop's whole set, so an agent that names none is given the small one, which has no evs_write (§7.4).
+func (self *userBot5Page) openTerminal(ctx context.Context, t testing.TB) *userVariantTerminal {
+	t.Helper()
+	client, err := self.Laptop.dial(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	opened := &sidecar.HarnessAgentReply{}
+	if err := client.Call(ctx, sidecar.HarnessDaemonMethodAgent, &sidecar.HarnessAgentParams{
+		Network: self.NetworkId().String(), Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName,
+		Tools: []string{"read", sidecar.HarnessToolEvsWrite},
+	}, true, opened); err != nil || !opened.Created {
+		t.Fatalf("open the agent on the laptop: %+v %v\n%s", opened, err, self.Laptop.recentLogs())
+	}
+	terminal := self.Laptop.Terminal(ctx, t, "harness", "--agent="+userBot5AgentName)
+	if shown := terminal.Await("Type to prompt"); !strings.Contains(shown, opened.Run) {
+		t.Fatalf("the terminal opened another run than %s: %s", opened.Run, shown)
+	}
+	return terminal
+}
+
 // Waits for the laptop's model to reach a turn, and says what the laptop did instead.
 func (self *userBot5Page) awaitStall(ctx context.Context, t testing.TB, terminal *userVariantTerminal, desk *computetest.ScriptedModel, stall *computetest.ScriptedStall, label string) {
 	t.Helper()
@@ -219,6 +243,8 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	// the page reaches the laptop over its own socket to the platform, which takes it once an environment names its origin
 	world, ctx, pageSettings := openUserSite3(t, run, closing, func(settings *userVariantSettings) {
 		settings.Configure = append(settings.Configure, admitSitePageOrigin)
+		// the agent's terminal stands open for the whole journey, a minute of which is the page's lost link
+		settings.TerminalTimeout = 8 * time.Minute
 	})
 	laptop := world.Laptop
 	self := &userBot5Page{userSite3: world, target: "device:" + laptop.Binding.SidecarId.String()}
@@ -275,8 +301,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	terminal := laptop.Terminal(ctx, t, "harness", "--agent="+userBot5AgentName, "--model="+computetest.ScriptedModelDefaultName)
-	terminal.Await("Type to prompt")
+	terminal := self.openTerminal(ctx, t)
 
 	// The page finds the laptop and its agent, and attaches to the agent's run.
 	if err := self.page.await(ctx, func() bool { return self.lists(ctx, t) }); err != nil {
@@ -323,8 +348,13 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 
 	// The change is on the page's own card. Over the link nobody can answer it.
 	card := self.page.AwaitApproval(ctx, t, "chat", "agent_config_write")
-	if card.Channel != "device" || !strings.Contains(card.Text, userBot5Path) || !strings.Contains(card.Text, repoId.String()) {
-		t.Fatalf("the page shows Dana another change: %+v", card)
+	for _, line := range []string{
+		fmt.Sprintf("repo_id: %x\n", repoId.Bytes()), "path: " + userBot5Path + "\n",
+		fmt.Sprintf("content_sha256: %x\n", sha256.Sum256([]byte(userBot5After))), fmt.Sprintf("base_version: %d\n", seed.info.Version),
+	} {
+		if card.Channel != "device" || !strings.Contains(card.Text, line) {
+			t.Fatalf("the page shows Dana another change, without %q: %+v", line, card)
+		}
 	}
 	closing.Screens().Showed("browser", "the change to decide", card.Text)
 	closing.Screens().Says("browser", "the change to decide", userBot5Path)
@@ -341,7 +371,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the card offers %v", card.Decisions)
 	}
 	decided := self.page.Call(ctx, t, "chat", "decideApproval", map[string]any{
-		"approvalId": card.Id, "decision": userSite3Approved, "confirmation": card.Confirmation, "selected": []uint32{},
+		"approvalId": card.Id, "decision": userSite3Approved, "confirmation": card.Confirmation,
 	})
 	if !decided.Ok {
 		t.Fatalf("the page's yes was refused: %s\n%s", decided.raw, self.page.diagnosis())
@@ -366,6 +396,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		}
 	}
 	self.hear(ctx, t, "the end of the agent's work", settled(false))
+	terminal.Await(userBot5PageSaved)
 
 	// She stops it from the page.
 	self.command(ctx, t, sidecar.HarnessRpcPrompt, userBot5PageLong)
@@ -379,13 +410,33 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if self.heard[len(self.heard)-1].Seq < last {
 		self.hear(ctx, t, "the run's last event", func(event *sidecar.HarnessEvent, _ bool) bool { return event != nil && last <= event.Seq })
 	}
-	assertUserBot5Replay(t, native.Events, self.heard)
+	said, heard := []json.RawMessage{}, []*sidecar.HarnessEvent{}
+	for _, raw := range native.Events {
+		said = append(said, userBot5PageValue(t, raw))
+	}
+	for _, event := range self.heard {
+		raw, err := event.Json()
+		if err != nil {
+			t.Fatal(err)
+		}
+		same := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal(userBot5PageValue(t, raw), same); err != nil {
+			t.Fatal(err)
+		}
+		// a relayed event names the device it came from, which the laptop's own leave out
+		if same.Enclave != self.target {
+			t.Fatalf("the page has event %d as %q's, not the laptop's", same.Seq, same.Enclave)
+		}
+		same.Enclave = ""
+		heard = append(heard, same)
+	}
+	assertUserBot5Replay(t, said, heard)
 	calls := desk.Calls()
 	if len(calls) != 6 || desk.Remaining() != 0 {
 		t.Fatalf("the laptop's model took %d turns and left %d", len(calls), desk.Remaining())
 	}
 	tools := userBot5ToolNames(calls[0])
-	if !slices.Contains(tools, sidecar.HarnessToolEvsWrite) {
+	if !slices.Equal(tools, []string{sidecar.HarnessToolEvsWrite, "read"}) {
 		t.Fatalf("the laptop's agent has the tools %q", tools)
 	}
 	for index, call := range calls {
@@ -401,9 +452,16 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the page does not reach the laptop again: %s\n%s", self.page.diagnosis(), laptop.recentLogs())
 	}
 	self.scope = map[string]any{"harness": self.target, "view": managed.View}
-	launch := map[string]any{"name": userBot5PageLookout, "model": computetest.ScriptedModelDefaultName, "tools": []string{"read", "page_reads_all"}}
+	launch := map[string]any{"name": userBot5PageLookout, "model": computetest.ScriptedModelDefaultName, "instructions": "Look after the hall.",
+		"tools": []string{"read", "page_reads_all"}}
 	if refused := self.page.Remote(ctx, t, "chat", "launch", self.scope, launch); refused != nil {
 		t.Error("the laptop opened an agent with a tool only the page names")
+	}
+	// the page hears only a refusal, and the laptop's log says it was the agent's own
+	if err := self.page.await(ctx, func() bool {
+		return strings.Contains(laptop.recentLogs(), "an agent launched from another device did not start: ")
+	}); err != nil {
+		t.Errorf("the laptop refused the page's agent for another reason: %v\n%s", err, laptop.recentLogs())
 	}
 	launch["tools"] = []string{"read"}
 	if err := desk.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userBot5PageLook}, Text: []string{userBot5PageLooked}}); err != nil {
@@ -466,7 +524,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	plantUserBotWords(closing, map[string][]string{
 		"a prompt": {userBot5Prompt, userBot5Steer, userBot5Follow}, "an answer": {"Reviewing the saved note."},
 	})
-	self.finish(ctx, t, "repo_create by phone", "repo_grant by phone", "bridge_address by laptop", "sidecar_admit by laptop", "key_register by browser",
+	self.finish(ctx, t, "repo_create by phone", "repo_grant by phone", "bridge_address by laptop", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
 		"key_register by laptop", "key_register by browser", "repo_create(agents) by laptop", "repo_create(agent) by laptop",
 		"repo_create(agent) by laptop", "sidecar_revoke by laptop")
 }
@@ -480,7 +538,7 @@ func (self *userBot5Page) requireDecidedOnPage(ctx context.Context, t testing.TB
 	}
 	awaitPassiveVaultT3(t, ctx, "the page's decision on the phone", func(step context.Context) (bool, error) {
 		decision, err := self.phone.record.Approvals().Decision(step, approvalId)
-		if errors.Is(err, sidecar.ErrSidecarApprovalUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
+		if errors.Is(err, sidecar.ErrRecordApprovalPending) || errors.Is(err, sidecar.ErrRecordApprovalUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
 			return false, nil
 		}
 		if err != nil {
@@ -506,6 +564,23 @@ func (self *userBot5Page) showHeard(t testing.TB, what string, events []*sidecar
 		lines = append(lines, string(line))
 	}
 	showUserBotOutput(self.closing, "browser", what, strings.Join(lines, "\n"), parts...)
+}
+
+// The value of a JSON text in one spelling: a page holds the events as the browser's objects, which keep a string's
+// value and not Go's escapes of it. Numbers keep their digits.
+func userBot5PageValue(t testing.TB, raw []byte) json.RawMessage {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		t.Fatal(err)
+	}
+	spelled, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spelled
 }
 
 // The names of the tools one call of a model was given, sorted.

@@ -37,12 +37,12 @@ func (due21Host) Measure(ctx context.Context, sample *sidecar.HarnessHostSample)
 // their own. The checks decide them: the one that rewrote a test to pass ends first and is not kept, and the other's
 // change is in the files once the build ends. For the other model no attempt runs, and the test's failure alone is told.
 func TestE2eUserDue21Attempts(t *testing.T) {
-	executable := dueTerminal(t)
 	gains := computetest.ScriptedManifestModel("due-gains")
 	gains.Family, gains.HarnessStrength = "synthetic-due-gains", sidecar.HarnessStrengthStrong
 	gains.Measured, gains.MeasuredOn = true, "2026-12-14"
 	gains.Amplifiers.ParallelAttempts = 3
-	options := &dueOptions{Build: true, Models: append(dueModels(), gains), Harness: func(settings *sidecar.HarnessSettings) { settings.SetHostMeterForTest(due21Host{}) }}
+	options := closeDueCase(t, "DUE-21", &dueOptions{Build: true, Models: append(dueModels(), gains), Harness: func(settings *sidecar.HarnessSettings) { settings.SetHostMeterForTest(due21Host{}) }})
+	executable := dueTerminal(t)
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
 		defer closeMachine()
@@ -239,5 +239,6 @@ func TestE2eUserDue21Attempts(t *testing.T) {
 			stack.container.git(ctx, t, "reset", "-q", "--hard", "main")
 			stack.container.git(ctx, t, "clean", "-qfd")
 		}
+		stack.says(t, dueBuild1, due26RunView, "make test passes")
 	})
 }

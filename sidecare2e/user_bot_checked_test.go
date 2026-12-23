@@ -615,7 +615,7 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 		end := desk.events.await(ctx, t, "the end of the run that heard its write", &from, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventAgentEnd
 		})
-		check, want := userBot10Check{}, userBot10Check{Result: "failed", Detail: "1 writes differ on readback. Do not repeat an outward action."}
+		check, want := userBot10Check{}, userBot10Check{Result: "failed", Detail: "1 write differs on readback: the event's start and end. Do not repeat an outward action."}
 		end.Decode("check", &check.Result)
 		end.Decode("checkDetail", &check.Detail)
 		if check != want {
@@ -650,6 +650,8 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 		closing.plant(map[string]string{"what Dana asked": ask, "an event's title": title})
 		closing.once("calendar event", dana.titles, title)
 		closing.costsNothing(0, "the agent's own model")
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
 		closing.Screens().Says(userToolLaptop, userToolAppShown, want.Detail)
 		closing.shows(userToolPhone, "the run's session", signed, title)
 		closing.asksThePerson(t)

@@ -7,12 +7,19 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/sidecar"
 )
@@ -35,6 +42,7 @@ const (
 
 func runUserFind4(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
@@ -43,31 +51,70 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.changeFiles(ctx, t)
 		journey.changeGit(ctx, t)
 		journey.changeWorktree(ctx, t)
+		journey.erase(ctx, t)
+		journey.finishChanges(ctx, t, closing, "docs", "code")
+		run.Complete()
+	})
+}
+
+func runUserFind4Away(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
+		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
+		journey.seed(ctx, t)
+		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
+		journey.changeGit(ctx, t)
 		journey.changeWhileAway(ctx, t)
 		search := []string{"-n", userFindLaunch}
 		journey.docs.searchOn(ctx, t, world.phone, nil, nil, search)
 		older := userFindRipgrep(ctx, t, journey.docs.checkout(ctx, t), journey.docs.url, search...)
 		world.loseStore(ctx, t, journey.docs, func() { journey.docs.searchAway(ctx, t, older, search...) })
-		journey.changeLargeAndBinary(ctx, t)
 		if run.Variant == userVariantStore {
 			journey.searchWithoutHolder(ctx, t)
 		}
-		journey.erase(ctx, t)
-		journey.searchUnindexed(ctx, t)
-
-		world.desk.model.check(t)
-		world.phone.model.check(t)
-		if run.Variant == userVariantStore {
-			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-				t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
-			}
-			if tip := world.HostedTip(ctx, t); tip != 0 {
-				t.Fatalf("api holds a log to %d", tip)
-			}
-		}
-		world.privacy.Check(ctx, t)
+		journey.finishChanges(ctx, t, closing, "docs", "code")
 		run.Complete()
 	})
+}
+
+func runUserFind4Unindexed(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
+		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
+		journey.seed(ctx, t)
+		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
+		journey.changeLargeAndBinary(ctx, t)
+		journey.searchGitIndexed(ctx, t)
+		journey.searchUnindexed(ctx, t)
+		journey.finishChanges(ctx, t, closing, "docs", "code")
+		run.Complete()
+	})
+}
+
+// The end of each of FIND-4's three tests, which share its steps so that each ends within a P0 case's five minutes: both
+// agents did all that was asked, a Community network's repos never reached the hosted services, and the close holds.
+func (self *userFind4Journey) finishChanges(ctx context.Context, t testing.TB, closing *caseClose, repos ...string) {
+	t.Helper()
+	self.desk.checkModel(t)
+	self.phone.checkModel(t)
+	if self.Nas != nil {
+		if calls := append(self.Ingress.Calls("", "evs", ""), self.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+			t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
+		}
+		if tip := self.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api holds a log to %d", tip)
+		}
+	}
+	self.privacy.Check(ctx, t)
+	closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
+	closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
+	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.docs}, statements: self.statements(repos...)})
 }
 
 type userFind4Journey struct {
@@ -81,6 +128,8 @@ type userFind4Journey struct {
 	rolloutVersion uint64
 	// stock git's clone on the laptop
 	clone *userStore1Clone
+	// Claude Code on the laptop, as `ur install` set it up
+	claude *home1Harness
 }
 
 // A guide that none of the searches' words is in, so the index rules it out.
@@ -91,7 +140,7 @@ func userFindGuide(index int) (string, string) {
 // The repo before Dana's agents work, indexed on both devices.
 func (self *userFind4Journey) seed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.planTail = " opens at nine.\nAsk " + self.privacy.Canary("plan") + " first.\n"
+	self.planTail = " opens at nine, says " + self.privacy.Canary("plan") + ".\nAsk her first.\n"
 	for index := range userFindGuideCount {
 		path, content := userFindGuide(index)
 		self.docs.write(ctx, t, path, content)
@@ -108,8 +157,10 @@ func (self *userFind4Journey) seed(ctx context.Context, t testing.TB) {
 func (self *userFind4Journey) change(ctx context.Context, t testing.TB, repo *userFindRepo, writes []*userFindCall, landed func([]*userToolCall),
 	changed []string, searches ...[]string) {
 	t.Helper()
-	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
+	// The phone hears of the push while the laptop's agent still searches, and its index's round may open the changed
+	// file before the phone's own search asks for it.
 	mark := self.opened.mark()
+	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
 	if notices := repo.searchOn(ctx, t, self.phone, nil, nil, searches...); len(notices) != 0 {
 		t.Fatalf("the phone's search held something back: %q", notices)
 	}
@@ -124,10 +175,14 @@ func (self *userFind4Journey) change(ctx context.Context, t testing.TB, repo *us
 // Fails where the phone opened a guide since mark.
 func (self *userFind4Journey) checkRuledOut(t testing.TB, mark int) {
 	t.Helper()
+	read := []string{}
 	for index := range userFindGuideCount {
 		if path, content := userFindGuide(index); self.opened.has(self.phone.core, mark, content) {
-			t.Fatalf("the phone read %s, which its index rules out", path)
+			read = append(read, path)
 		}
+	}
+	if len(read) != 0 {
+		t.Fatalf("the phone read %q, which its index rules out", read)
 	}
 }
 
@@ -139,7 +194,7 @@ func (self *userFind4Journey) changeFiles(ctx context.Context, t testing.TB) {
 	rollout, launch := []string{"-n", userFindRollout}, []string{"-n", userFindLaunch}
 
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindPlanPath, plan(userFindRollout))}, func(shown []*userToolCall) {
-		docs.wrote(t, shown[0], userFindPlanPath, plan(userFindRollout))
+		docs.wrote(ctx, t, shown[0], userFindPlanPath, plan(userFindRollout))
 		self.rolloutVersion = docs.versions[userFindPlanPath]
 	}, []string{plan(userFindRollout)}, rollout)
 
@@ -147,13 +202,13 @@ func (self *userFind4Journey) changeFiles(ctx context.Context, t testing.TB) {
 	// with the push above indexed there the next one is not yet.
 	docs.awaitIndexed(ctx, t, self.phone)
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindPlanPath, plan(userFindLaunch))}, func(shown []*userToolCall) {
-		docs.wrote(t, shown[0], userFindPlanPath, plan(userFindLaunch))
+		docs.wrote(ctx, t, shown[0], userFindPlanPath, plan(userFindLaunch))
 	}, []string{plan(userFindLaunch)}, launch, rollout)
 	self.searchChanged(ctx, t)
 
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindLaunchPath, plan(userFindLaunch)), docs.deleteCall(userFindPlanPath), docs.deleteCall(userFindOldPath)},
 		func(shown []*userToolCall) {
-			docs.wrote(t, shown[0], userFindLaunchPath, plan(userFindLaunch))
+			docs.wrote(ctx, t, shown[0], userFindLaunchPath, plan(userFindLaunch))
 			docs.removed(userFindPlanPath)
 			docs.removed(userFindOldPath)
 		}, []string{plan(userFindLaunch)}, launch, rollout, []string{"--files"})
@@ -189,7 +244,7 @@ func (self *userFind4Journey) searchChanged(ctx context.Context, t testing.TB) {
 func (self *userFind4Journey) awaitSearched(ctx context.Context, t testing.TB, agent *userFindAgent, query string, paths ...string) {
 	t.Helper()
 	slices.Sort(paths)
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		shown, uncovered, err := self.docs.appSearch(ctx, agent, query)
 		if err != nil {
 			return err
@@ -265,6 +320,34 @@ func (self *userFind4Journey) changeWorktree(ctx context.Context, t testing.TB) 
 	check("after the push", shown[2:])
 }
 
+// Step 4's end: once the index of a git push has landed, the phone's search reads its candidates alone again. It opens the
+// pushed file that matches and never the one the index rules out.
+func (self *userFind4Journey) searchGitIndexed(ctx context.Context, t testing.TB) {
+	t.Helper()
+	matching, other := "Its "+userFindLaunch+" is an hour.\n", "Nobody opens this page on a Sunday.\n"
+	files := map[string]string{userFindCodePath: matching, "pages/closed.txt": other}
+	calls := []*userFindCall{userFindGit("init", self.code.remote)}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		calls = append(calls, &userFindCall{name: "write", writes: true, args: map[string]any{"path": userBot1CloneDir + "/" + path, "content": files[path]}},
+			userFindGit("add", "--", path))
+	}
+	calls = append(calls, userFindGit("commit", "-m", "Say when the gate opens"), userFindGit("push", "-u", "origin", "main"))
+	mark := self.opened.mark()
+	shown := self.desk.ask(ctx, t, calls...)
+	if text := shown[len(shown)-1].text; !strings.Contains(text, "main -> main") {
+		t.Fatalf("the agent's push printed %q", text)
+	}
+	maps.Copy(self.code.files, files)
+	self.awaitGitIndex(ctx, t, self.code)
+	if notices := self.code.searchOn(ctx, t, self.phone, nil, nil, []string{"-n", userFindLaunch}); len(notices) != 0 {
+		t.Fatalf("the phone's search of what git pushed held something back: %q", notices)
+	}
+	if !self.opened.has(self.phone.core, mark, matching) || self.opened.has(self.phone.core, mark, other) {
+		t.Fatalf("over an indexed git push the phone read the file that matches %t, and the one ruled out %t",
+			self.opened.has(self.phone.core, mark, matching), self.opened.has(self.phone.core, mark, other))
+	}
+}
+
 // Step 6: the laptop pushes to both repos while the phone is offline. The phone answers from the last heads it has and
 // says how old they are, and the first search back online shows both changes.
 func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB) {
@@ -282,19 +365,27 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 		older[repo] = userFindRipgrep(ctx, t, repo.checkout(ctx, t), repo.url, search...)
 	}
 
+	self.claude = installHome1Harness(ctx, t, self.Laptop)
+
 	self.Ingress.SetOffline(userVariantPhone, true)
 	moved := code.files[userFindCodePath] + "The next " + userFindLaunch + " is in May.\n"
 	self.clone.commit(ctx, t, userFindCodePath, moved, "Add the next window")
 	self.clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 	code.files[userFindCodePath] = moved
-	session, end := openUserBot3LaptopMcp(ctx, t, self.Laptop.s5NativeUr)
+	session, end := self.startClaude(ctx, t)
 	defer end()
 	today := "The " + userFindLaunch + " moved to noon.\n"
-	var written struct{ Version uint64 }
+	var written struct {
+		Status  string
+		Version uint64
+	}
 	readUserRecordMcp(ctx, t, session, sidecar.HarnessToolEvsWrite, map[string]any{
 		"repo": docs.id.String(), "path": userFindTodayPath, "content": today, "base_version": docs.versions[userFindTodayPath],
 	}, &written)
-	docs.files[userFindTodayPath], docs.versions[userFindTodayPath] = today, written.Version
+	if written.Status != "written" || written.Version == 0 {
+		t.Fatalf("Claude Code's evs_write on the laptop answered %+v", written)
+	}
+	docs.took(userVariantLaptop, userFindTodayPath, today, written.Version)
 
 	for _, repo := range []*userFindRepo{docs, code} {
 		repo.searchAway(ctx, t, older[repo], search...)
@@ -308,6 +399,36 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 		}
 	}
 	self.checkTerminal(ctx, t, docs, search)
+}
+
+// Dana starts Claude Code on the laptop, as `ur install` set it up: its hook tells her sidecar of a session that has read
+// nothing yet, and its MCP server is the installed one. A harness with no hook, or one nobody installed, acts in a run
+// that reads tainted, and every search would withhold what it writes (DESIGN §16.6).
+func (self *userFind4Journey) startClaude(ctx context.Context, t testing.TB) (*mcpclient.ClientSession, func()) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(self.claude.home, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installed struct {
+		McpServers map[string]struct {
+			Command string
+			Args    []string
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &installed); err != nil || installed.McpServers["ur"].Command != self.Laptop.binary {
+		t.Fatalf("the installed MCP server is not the laptop's ur: %v\n%s", err, data)
+	}
+	folder := t.TempDir()
+	self.claude.hook(ctx, t, folder, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
+	self.claude.hook(ctx, t, folder, "UserPromptSubmit", map[string]any{"prompt": "Write down that the launch window moved."})
+	command := self.Laptop.command(ctx, installed.McpServers["ur"].Args...)
+	command.Dir = folder
+	session, err := mcpclient.NewClient(&mcpclient.Implementation{Name: "claude", Version: "1"}, nil).Connect(ctx, &mcpclient.CommandTransport{Command: command}, nil)
+	if err != nil {
+		t.Fatalf("open the laptop's installed MCP server: %v", err)
+	}
+	return session, func() { session.Close() }
 }
 
 // `ur rg` in the laptop's terminal prints what ripgrep does over the repo's head.
@@ -386,23 +507,28 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	t.Helper()
 	docs := self.docs
 	repo := self.phone.core.EvsClient().Repo(docs.id)
-	keys, err := repo.SlotKeysOf(ctx, nil, []string{userFindPlanPath, userFindOldPath})
-	if err != nil || len(keys) == 0 {
-		t.Fatalf("name the keys of the plan's old versions: %d, %v", len(keys), err)
-	}
-	args := &sidecar.EvsEraseArgs{ErasureId: sidecar.NewId(), Keys: keys, Note: []byte("Dana's old plan")}
-	if _, err := repo.Erase(ctx, args); err != nil {
-		t.Fatalf("erase the plan's old versions: %v", err)
-	}
-	args.Complete, args.Completion = true, true
-	if _, err := repo.Erase(ctx, args); err != nil {
-		t.Fatalf("complete the erasure: %v", err)
+	// each file is gone since the plan was renamed, and its kept versions go now as the app erases them
+	for _, path := range []string{userFindPlanPath, userFindOldPath} {
+		var preview *sidecar.EvsFileErasePreview
+		var err error
+		self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
+		if err != nil || !preview.Removed || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
+			t.Fatalf("preview the erasure of %s: %+v, %v\n%s", path, preview, err, self.Laptop.recentLogs())
+		}
+		var erased *sidecar.EvsFileErased
+		self.withDryRuns(ctx, t, func() {
+			erased, err = repo.EraseFile(ctx, &sidecar.EvsFileEraseArgs{PreviewId: preview.PreviewId, ConfirmPath: path, ConfirmWord: sidecar.EvsFileEraseConfirmWord})
+		})
+		// the store serves none of the versions from now on, and deletes their segments a day later
+		if err != nil || erased.State != sidecar.SidecarErasureRewriting {
+			t.Fatalf("erase %s: %+v, %v", path, erased, err)
+		}
 	}
 	docs.erased = true
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(docs.id).ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFindPlanPath, Version: self.rolloutVersion}, io.Discard)
-			if !errors.Is(err, sidecar.ErrEvsErased) {
+			if !errors.Is(err, sidecar.ErrEvsDropped) {
 				return fmt.Errorf("it answers %v", err)
 			}
 			return nil
@@ -419,6 +545,31 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Runs act while the store answers the dry runs it files for the docs repo: taskworker's job for the hosted store, and
+// the NAS's own.
+func (self *userFind4Journey) withDryRuns(ctx context.Context, t testing.TB, act func()) {
+	t.Helper()
+	if self.Nas != nil {
+		act()
+		return
+	}
+	worker, err := newEvsConcurrencyWorker(self.World)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	done, finished := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := worker.runDryRuns(ctx, self.docs.id, 50*time.Millisecond, done)
+		finished <- err
+	}()
+	act()
+	close(done)
+	if err := <-finished; err != nil {
+		t.Fatalf("run the dry runs: %v", err)
+	}
+}
+
 // With the repo's index off, each search prints the same and reads every file.
 func (self *userFind4Journey) searchUnindexed(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -430,7 +581,7 @@ func (self *userFind4Journey) searchUnindexed(ctx context.Context, t testing.TB)
 	if _, err := self.phone.core.EvsClient().Repo(docs.id).IndexSettings(ctx, &sidecar.EvsIndexSettingsArgs{Action: sidecar.EvsIndexOff}); err != nil {
 		t.Fatalf("turn the repo's index off: %v", err)
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if status := self.phone.app.GetSearch().GetStatus(docs.sdkId); status != nil && status.IndexOn {
 			return errors.New("the phone still shows the index on")
 		}

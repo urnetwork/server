@@ -326,16 +326,15 @@ func (self *userWeb1World) checkClientCertificate(ctx context.Context, t testing
 	if err != nil {
 		t.Fatalf("read the certificate and key `ur` made for a client: %v", err)
 	}
-	if key, ok := given.PrivateKey.(*ecdsa.PrivateKey); ok {
-		if key.Curve != elliptic.P384() {
-			t.Fatalf("the client's key is on %s", key.Curve.Params().Name)
-		}
-		secret, err := key.Bytes()
-		if err != nil {
-			t.Fatal(err)
-		}
-		self.privacy.Capture.Forbid("the client certificate's key", secret)
+	key, ok := given.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P384() {
+		t.Fatalf("the client's key is a %T, not one on P-384", given.PrivateKey)
 	}
+	secret, err := key.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.privacy.Capture.Forbid("the client certificate's key", secret)
 
 	sensor := self.browser(t, "a sensor")
 	if err := s5Wait(ctx, func() error {
@@ -412,6 +411,8 @@ func (self *userWeb1World) checkRefusedPublishes(ctx context.Context, t testing.
 	_, target, _ := net.SplitHostPort(panel.Listener.Addr().String())
 	asking := self.ask(ctx, t, self.Laptop, userWeb1RefuseHost, target, sidecar.TlsPublishAudienceMembers, "--expires=1h")
 	self.approves(ctx, t, userWeb1RefuseHost, sidecar.TlsPublishAudienceMembers)
+	// the device spends her yes before it looks at the target, so the same publish of a mended one asks her nothing
+	self.closing.published(self.Laptop.Name)
 	if screen := self.publishesNothing(ctx, t, asking, userWeb1RefuseHost); !strings.Contains(screen, "the target is refused") {
 		t.Fatalf("the refusal of an agent's control page does not say why: %s", screen)
 	}
@@ -481,6 +482,7 @@ func (self *userWeb1World) checkAgentPublish(ctx context.Context, t testing.TB, 
 	if published.Status != "published" || published.Audience != sidecar.TlsPublishAudienceMembers || !strings.HasPrefix(site.serverName, userWeb1AgentHost+".") {
 		t.Fatalf("the agent's publish: %+v", published)
 	}
+	self.closing.published(self.Laptop.Name)
 	reader := self.browser(t, "a reader")
 	reader.signIn(ctx, t, site, self.member, "/")
 	reader.opens(ctx, t, site, app, "/")
@@ -491,6 +493,7 @@ func (self *userWeb1World) checkAgentPublish(ctx context.Context, t testing.TB, 
 			t.Fatalf("the agent's end of its publish answered %q, not %q", ended.Status, want)
 		}
 	}
+	self.closing.withdrew(self.Laptop.Name)
 	self.namesNobody(ctx, t, site)
 	self.visited = append(self.visited, &userWeb1Visited{serverName: site.serverName, peerCount: 1})
 }

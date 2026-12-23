@@ -7,12 +7,18 @@ import (
 	"context"
 	"crypto/ed25519"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -51,13 +57,25 @@ const (
 )
 
 // STORE-2's folder on two machines with a stock `ur` and stock git, beside TestE2eUserStore2's two apps on hosted.
+// The laptop is reached over the LAN too, which the container's second address stands for.
 func TestE2eUserStore2Folder(t *testing.T) {
-	runUserStore2Folder(t, newUserVariantRun(t, "STORE-2", userVariantHosted))
+	lan, err := netip.ParseAddr(os.Getenv(userMail7LanAddressEnv))
+	if err != nil || lan.IsLoopback() {
+		t.Skipf("not run: the worker has no address beyond loopback. Its entry has to give lo one (`ip addr add 192.0.2.7/32 dev lo`) and name it in %s", userMail7LanAddressEnv)
+	}
+	runUserStore2FolderAt(t, newUserVariantRun(t, "STORE-2", userVariantHosted), lan)
+}
+
+// The case with the laptop on loopback alone, as `ur daemon --listen=127.0.0.1` keeps it.
+func runUserStore2Folder(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	runUserStore2FolderAt(t, run, netip.Addr{})
 }
 
 // Dana's laptop and desktop keep one folder in step. The folder is a repo that `ur mount add` made and `ur mount share`
-// opened to her other devices; a second repo, the app's own, holds the scratch file with versioning off.
-func runUserStore2Folder(t *testing.T, run *userVariantRun) {
+// opened to her other devices; a second repo, the app's own, holds the scratch file with versioning off. The laptop
+// listens on lan beside loopback, where it is an address.
+func runUserStore2FolderAt(t *testing.T, run *userVariantRun, lan netip.Addr) {
 	t.Helper()
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -85,7 +103,12 @@ func runUserStore2Folder(t *testing.T, run *userVariantRun) {
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		journey := &userStore2Folder{closing: closing, disk: disk, userStore1Journey: &userStore1Journey{world: world, run: run, git: git,
+		if lan.IsValid() {
+			world.Laptop.Stop()
+			world.Laptop.listenOn(ctx, t, "127.0.0.1", lan.String())
+			world.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		}
+		journey := &userStore2Folder{closing: closing, disk: disk, lan: lan, userStore1Journey: &userStore1Journey{world: world, run: run, git: git,
 			tools: userStore1Tools(t, world.binary), holder: world.Nas, author: privacy.Capture.CanaryText("commit author"), fileName: "outline.txt"}}
 		journey.desktop = world.AddNative(ctx, t, userStore1Desktop)
 
@@ -98,6 +121,7 @@ func runUserStore2Folder(t *testing.T, run *userVariantRun) {
 		journey.askThroughMcp(ctx, t, privacy)
 		journey.serveOverHttp(ctx, t)
 		journey.serveOverSsh(ctx, t)
+		journey.serveOverLan(ctx, t)
 		scratch := journey.startScratch(ctx, t)
 		journey.fillTheDisk(ctx, t)
 		journey.checkpoint(ctx, t, 2)
@@ -126,8 +150,11 @@ type userStore2Folder struct {
 	// the folder on each machine
 	onLaptop  *userStore1Clone
 	onDesktop *userStore1Clone
-	// git's http address of the laptop's mount
+	// the laptop's address on the LAN, the zero one where it keeps to loopback
+	lan netip.Addr
+	// git's http address of the laptop's mount, and the pin of its certificate off loopback
 	httpUrl string
+	lanPin  string
 	// the versions of the shared file, oldest first, and which machine each came from
 	outlines []*userStore1Commit
 	// the losing machine's kept copy
@@ -158,8 +185,15 @@ func (self *userStore2Folder) mountOnBoth(ctx context.Context, t testing.TB, nam
 		t.Errorf("ur mount share does not ask what it is about to give: %q", screen)
 	}
 	sharing.Answer("yes")
-	if shared := sharing.Finish(); !strings.Contains(shared, memberId.String()+" may read and write repo "+self.repoId.String()) {
+	shared := sharing.Finish()
+	if !strings.Contains(shared, memberId.String()+" may read and write repo "+self.repoId.String()) {
 		t.Errorf("ur mount share does not say what it gave: %q", shared)
+	}
+	if pin := userStore2LanPin.FindStringSubmatch(shared); pin != nil {
+		self.lanPin = pin[1]
+	}
+	if (self.lanPin != "") != self.lan.IsValid() {
+		t.Errorf("the laptop listens on the LAN: %t. ur mount share says %q", self.lan.IsValid(), shared)
 	}
 
 	self.outlines = append(self.outlines, &userStore1Commit{deviceName: laptop.Name, path: "First outline\n", message: "Start the outline"})
@@ -188,6 +222,9 @@ func (self *userStore2Folder) mountOnBoth(ctx context.Context, t testing.TB, nam
 
 // git's http address as `ur mount add` prints it.
 var userStore2HttpAddress = regexp.MustCompile(`over http on this computer it is (http://\S+), with`)
+
+// The pin `ur mount share` gives for another computer on the LAN.
+var userStore2LanPin = regexp.MustCompile(`another computer reaches it over https on this one's address and the same port and path; its certificate's pin is (sha256//\S+)`)
 
 func (self *userStore2Folder) url() string {
 	return "ur://" + self.world.NetworkId().String() + "/id:" + self.repoId.String()
@@ -492,7 +529,7 @@ func (self *userStore2Folder) serveOverHttp(ctx context.Context, t testing.TB) {
 
 // Where `ur mount add` says git's ssh serves the folder, and the host key it says to expect there.
 var (
-	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@127\.0\.0\.1:(\d+)(/\S+), on this computer alone`)
+	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@(127\.0\.0\.1|<this computer's address>):(\d+)(/\S+), (on this computer alone|for the network's devices whose registered SSH key may use the repo)`)
 	userStore2SshHostKey = regexp.MustCompile(`its ssh host key is (\S+ \S+)`)
 )
 
@@ -548,11 +585,18 @@ func (self *userStore2Folder) serveOverSsh(ctx context.Context, t testing.TB) {
 		address, hostKey = userStore2SshAddress.FindStringSubmatch(words), userStore2SshHostKey.FindStringSubmatch(words)
 		return address != nil && hostKey != nil, errors.New(words)
 	})
+	host := "127.0.0.1"
+	if self.lan.IsValid() {
+		host = self.lan.String()
+	}
+	if exposed := address[1] != "127.0.0.1"; exposed != self.lan.IsValid() || exposed == (address[4] == "on this computer alone") {
+		t.Errorf("the laptop listens on the LAN: %t. ur mount add says git's ssh is at %s, %s", self.lan.IsValid(), address[1], address[4])
+	}
 	knownHosts := filepath.Join(dir, "known_hosts")
-	if err := os.WriteFile(knownHosts, []byte("[127.0.0.1]:"+address[1]+" "+hostKey[1]+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(knownHosts, []byte("["+host+"]:"+address[2]+" "+hostKey[1]+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sshUrl := "ssh://ur@127.0.0.1:" + address[1] + address[2]
+	sshUrl := "ssh://ur@" + host + ":" + address[2] + address[3]
 	gitWith := func(keyPath string, dir string) *userStartReturnGit {
 		return &userStartReturnGit{binary: self.git, dir: dir, env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
 			"GIT_SSH_COMMAND=ssh -F /dev/null -i " + keyPath + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=" + knownHosts}}
@@ -563,9 +607,15 @@ func (self *userStore2Folder) serveOverSsh(ctx context.Context, t testing.TB) {
 	}
 
 	gitWith(registeredPath, dir).run(ctx, t, "clone", "--quiet", sshUrl, "shared")
-	clone := gitWith(registeredPath, filepath.Join(dir, "shared"))
+	self.pushFrom(ctx, t, gitWith(registeredPath, filepath.Join(dir, "shared")), "over-ssh.txt", "Write from a machine on the LAN")
+}
+
+// Another machine's clone stands where the laptop's folder does, and what it commits and pushes lands as the laptop's
+// and reaches the desktop.
+func (self *userStore2Folder) pushFrom(ctx context.Context, t testing.TB, clone *userStartReturnGit, path string, message string) {
+	t.Helper()
 	if head, want := clone.run(ctx, t, "rev-parse", "HEAD"), self.onLaptop.head(ctx, t); head != want {
-		t.Fatalf("the clone over ssh stands at %s, the laptop's folder at %s", head, want)
+		t.Fatalf("the other machine's clone stands at %s, the laptop's folder at %s", head, want)
 	}
 	clone.run(ctx, t, "config", "user.name", self.author)
 	clone.run(ctx, t, "config", "user.email", "dana@people.example")
@@ -573,15 +623,104 @@ func (self *userStore2Folder) serveOverSsh(ctx context.Context, t testing.TB) {
 	for _, name := range []string{"committer.name", "committer.email"} {
 		clone.run(ctx, t, "config", name, self.onLaptop.run(ctx, t, "config", name))
 	}
-	commit := &userStore1Commit{deviceName: laptop.Name, path: "over-ssh.txt", message: "Write from a machine on the LAN"}
+	commit := &userStore1Commit{deviceName: self.world.Laptop.Name, path: path, message: message}
 	clone.commit(ctx, t, commit.path, "notes in "+commit.path+"\n", commit.message)
 	clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 	self.together = append(self.together, commit)
 	self.level(ctx, t)
 	if head, want := self.onDesktop.head(ctx, t), clone.run(ctx, t, "rev-parse", "HEAD"); head != want {
-		t.Errorf("the desktop stands at %s after the push over ssh of %s", head, want)
+		t.Errorf("the desktop stands at %s after the push of %s from another machine", head, want)
 	}
 }
+
+// Another machine on the LAN with stock git and no `ur`, over https by the pin `ur mount share` printed and the secret
+// the laptop's git-credential-ur gives Dana for that address. In plaintext the address serves nothing, even with the
+// secret; over TLS it wants the secret; and git given another pin stops before it sends one.
+func (self *userStore2Folder) serveOverLan(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if !self.lan.IsValid() {
+		return
+	}
+	served, err := url.Parse(self.httpUrl)
+	if err != nil || served.Port() == "" {
+		t.Fatalf("git's http is at %s: %v", self.httpUrl, err)
+	}
+	host := netip.AddrPortFrom(self.lan, netip.MustParseAddrPort(served.Host).Port()).String()
+	asking := self.world.Laptop.command(ctx, "git-credential", "get")
+	asking.Stdin = strings.NewReader("protocol=https\nhost=" + host + "\npath=" + strings.TrimPrefix(served.Path, "/") + "\n\n")
+	answer, err := asking.Output()
+	secret := userStore2Secret.FindSubmatch(answer)
+	if err != nil || secret == nil || !bytes.Contains(answer, []byte("username="+sidecar.EvsGitHttpUser+"\n")) {
+		t.Fatalf("the laptop's git-credential-ur gave no secret for its address on the LAN: %v", err)
+	}
+
+	var leaf *x509.Certificate
+	ask := func(scheme string, password string) (int, string, error) {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+host+served.Path+"/info/refs?service=git-upload-pack", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if password != "" {
+			request.SetBasicAuth(sidecar.EvsGitHttpUser, password)
+		}
+		// the certificate is the laptop's own, which the pin stands for
+		transport := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}}
+		defer transport.CloseIdleConnections()
+		response, err := transport.RoundTrip(request)
+		if err != nil {
+			return 0, "", err
+		}
+		defer response.Body.Close()
+		if response.TLS != nil {
+			leaf = response.TLS.PeerCertificates[0]
+		}
+		body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		return response.StatusCode, string(body), err
+	}
+	head := self.onLaptop.head(ctx, t)
+	if status, body, err := ask("http", string(secret[1])); err == nil && (status != http.StatusBadRequest || strings.Contains(body, head)) {
+		t.Errorf("git's http answers in plaintext on the LAN with %d: %s", status, body)
+	}
+	for _, password := range []string{"", "a guess"} {
+		if status, body, err := ask("https", password); err != nil || status != http.StatusUnauthorized || strings.Contains(body, head) {
+			t.Errorf("git's https on the LAN answered %d to the password %q: %v", status, password, err)
+		}
+	}
+	if status, body, err := ask("https", string(secret[1])); err != nil || status != http.StatusOK || !strings.Contains(body, head) {
+		t.Fatalf("git's https on the LAN answered %d to the mount's secret: %v", status, err)
+	}
+	if pin, err := sidecar.TlsCertificateFingerprint(&tls.Certificate{Leaf: leaf}); err != nil || pin != self.lanPin {
+		t.Errorf("the laptop's certificate has the pin %s, and ur mount share printed %s: %v", pin, self.lanPin, err)
+	}
+	if err := leaf.VerifyHostname(self.lan.String()); err != nil {
+		t.Errorf("the laptop's certificate is not for its address: %v", err)
+	}
+
+	dir := t.TempDir()
+	kept := filepath.Join(dir, "credentials")
+	secretUrl := url.URL{Scheme: "https", User: url.UserPassword(sidecar.EvsGitHttpUser, string(secret[1])), Host: host}
+	if err := os.WriteFile(kept, []byte(secretUrl.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitWith := func(pin string, dir string) *userStartReturnGit {
+		return &userStartReturnGit{binary: self.git, dir: dir, env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_TERMINAL_PROMPT=0",
+			"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=http.pinnedPubkey", "GIT_CONFIG_VALUE_0=" + pin,
+			// git holds the pin still, where the certificate names no authority
+			"GIT_CONFIG_KEY_1=http.sslVerify", "GIT_CONFIG_VALUE_1=false",
+			"GIT_CONFIG_KEY_2=credential.helper", "GIT_CONFIG_VALUE_2=store --file=" + kept}}
+	}
+	address := "https://" + host + served.Path
+	otherKey := sha256.Sum256([]byte("another laptop's key"))
+	stranger := &userStore1Clone{journey: self.userStore1Journey, native: self.world.Laptop, userStartReturnGit: gitWith("sha256//"+base64.StdEncoding.EncodeToString(otherKey[:]), dir)}
+	if said, err := stranger.try(ctx, "ls-remote", address); err == nil || !strings.Contains(said, "pinned public key") {
+		t.Errorf("git with another laptop's pin: %v\n%s", err, said)
+	}
+	gitWith(self.lanPin, dir).run(ctx, t, "clone", "--quiet", address, "shared")
+	self.pushFrom(ctx, t, gitWith(self.lanPin, filepath.Join(dir, "shared")), "over-https.txt", "Write over https from a machine on the LAN")
+}
+
+// The mount's secret as git-credential-ur answers git.
+var userStore2Secret = regexp.MustCompile(`(?m)^password=(\S+)$`)
 
 // The scratch file, its versioning off.
 type userStore2Scratch struct {

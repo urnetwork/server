@@ -22,6 +22,8 @@ type testPageRelease struct {
 	Key       []byte `json:"key"`
 	Policy    []byte `json:"policy"`
 	Signature []byte `json:"signature"`
+	// Whether a person signs in to the plans that policy names, which a release turns on (PlanSettings.SignInOn).
+	PlanSignIn bool `json:"plan_sign_in"`
 	// featured.json, and what its names are reserved for.
 	Featured   []byte                                            `json:"featured"`
 	Identities map[string]sidecar.ProgramFeaturedIdentityForTest `json:"identities"`
@@ -66,5 +68,13 @@ func (self *testPageRelease) configure(settings *sidecar.SidecarSettings) error 
 	attest.FetchBaseUrls = nil
 	attest.SetTestReleaseForTest([]ssh.PublicKey{key}, false, self.Policy, self.Signature)
 	settings.Attest = &attest
+	if self.PlanSignIn {
+		plan := *sidecar.DefaultPlanSettings()
+		if settings.Plan != nil {
+			plan = *settings.Plan
+		}
+		plan.SignInOn = true
+		settings.Plan = &plan
+	}
 	return nil
 }

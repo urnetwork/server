@@ -12,7 +12,8 @@
 //	screen = self.page.Files(ctx, t, "chat", "choose", screen.Cards.Cards[0].Path)
 //
 // Each of the cases' steps on ur.io is one method, which needs none of the others: finds (FILE-9, step 2), edits (OPEN-1,
-// step 4), shares (OPEN-10, step 3, and its Also) and savesLarge (STORE-3's memory of the browser's Worker).
+// step 4), keepsBoth (Take theirs, 39.16), shares (OPEN-10, step 3, and its Also) and savesLarge (STORE-3's memory of
+// the browser's Worker).
 //
 // The run needs UR_E2E_PAGE as testdata/page/testbuild/build.sh fills it (container/README.md).
 
@@ -43,6 +44,8 @@ const (
 	sitePageFilesNote = "notes/123.md"
 	sitePageFilesLog  = "notes/measures.txt"
 	sitePageFilesBig  = "notes/ledger.txt"
+	// An image, which ur's editor can't take: its card alone shows it (DESIGN-COMPUTE 39.14).
+	sitePageFilesChart = "notes/chart.png"
 	// A record's destination of a file a browser downloaded.
 	sitePageToDownload = 3
 	// What a Worker's memory may grow by while it saves one file: its whole heap's budget (DESIGN 18.4), which the
@@ -210,9 +213,10 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	self.openPage(ctx, t, pageSettings)
 
 	self.texts = map[string]string{
-		sitePageFilesNote: strings.Join([]string{"# This week", "Buy oats and coffee", "Water the plants", "Call the printer on Friday.", "Fix the gate", "Oil the hinge"}, "\r\n") + "\r\n",
-		sitePageFilesBig:  strings.Repeat("Paid the ferry, one crossing.\n", 4*1024*1024/30-40),
-		sitePageFilesLog:  strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1),
+		sitePageFilesNote:  strings.Join([]string{"# This week", "Buy oats and coffee", "Water the plants", "Call the printer on Friday.", "Fix the gate", "Oil the hinge"}, "\r\n") + "\r\n",
+		sitePageFilesBig:   strings.Repeat("Paid the ferry, one crossing.\n", 4*1024*1024/30-40),
+		sitePageFilesLog:   strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1),
+		sitePageFilesChart: "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01",
 	}
 	self.app = self.repo(ctx, t, userFile9Launch, nil)
 	self.docs = self.repo(ctx, t, userFile9Handover, nil)
@@ -487,6 +491,52 @@ func (self *sitePageFiles) edits(ctx context.Context, t testing.TB) {
 	page.Files(ctx, t, "chat", "back")
 }
 
+// Take theirs opens the other version and keeps her text as a draft, which nothing she types or saves next in the same
+// editor writes over. She finds it on the note's card and drops it.
+func (self *sitePageFiles) keepsBoth(ctx context.Context, t testing.TB) {
+	t.Helper()
+	page, address := self.page, self.notes.url+"/"+sitePageFilesNote
+	held, info := self.read(ctx, t, self.notes, sitePageFilesNote)
+	mine := strings.Replace(page.OpenFile(ctx, t, "chat", address, "").Text, "Fix the gate", "Fix the north gate", 1)
+	page.Files(ctx, t, "chat", "edit", mine, 0)
+	theirs := strings.Replace(held, "Fix the gate", "Paint the gate", 1)
+	version := writeUserOpen(ctx, t, self.Phone.app.Core(), self.notes.id, sitePageFilesNote, theirs, info.Version)
+	if asked := page.Files(ctx, t, "chat", "save"); asked.Conflict == nil {
+		t.Fatalf("over the phone's change Save answered %s", asked)
+	}
+	took := page.Files(ctx, t, "chat", "save", "theirs")
+	if took.Conflict != nil || took.Dirty || took.Text != strings.ReplaceAll(theirs, "\r\n", "\n") {
+		t.Fatalf("Take theirs answered %s", took)
+	}
+	next := strings.Replace(took.Text, "Buy oats", "Buy rye", 1)
+	page.Files(ctx, t, "chat", "edit", next, 0)
+	page.Files(ctx, t, "chat", "save")
+	wanted := strings.ReplaceAll(next, "\n", "\r\n")
+	if body, info := self.read(ctx, t, self.notes, sitePageFilesNote); body != wanted || info.Version != version+1 {
+		t.Fatalf("after Take theirs and one more edit the store holds %q at %d", body, info.Version)
+	}
+	self.texts[sitePageFilesNote] = wanted
+	page.Files(ctx, t, "chat", "back")
+	drafts := func() []string {
+		t.Helper()
+		shown := page.Files(ctx, t, "chat", "show", address)
+		if shown.Cards == nil || len(shown.Cards.Cards) != 1 {
+			t.Fatalf("the note's card is %s", shown)
+		}
+		return shown.Cards.Cards[0].DraftIds
+	}
+	if left := drafts(); len(left) != 1 {
+		t.Fatalf("Take theirs left her %d drafts, want her own text as one", len(left))
+	}
+	if kept := page.Files(ctx, t, "chat", "choose", address); kept.Text != mine || !kept.Dirty {
+		t.Fatalf("the draft Take theirs kept is %s", kept)
+	}
+	page.Files(ctx, t, "chat", "back", true)
+	if left := drafts(); len(left) != 0 {
+		t.Errorf("the draft she dropped is still on the card: %q", left)
+	}
+}
+
 // What leaves ur.io by her own act: Share opens the browser's sheet where it has one and downloads otherwise, a sheet
 // she closes sends nothing, and a file too large to edit leaves the same way. The record says what the browser did.
 func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
@@ -520,6 +570,22 @@ func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
 	checkSitePageKept(t, "Export of the log", page.Files(ctx, t, "chat", "export", false), "download", "measures.txt", log)
 	self.awaitTold(ctx, t, self.notes, sitePageFilesLog, log, held.Version, sitePageToDownload)
 	page.Files(ctx, t, "chat", "back")
+
+	chart, picture := self.notes.url+"/"+sitePageFilesChart, self.texts[sitePageFilesChart]
+	_, drawn := self.read(ctx, t, self.notes, sitePageFilesChart)
+	shown := page.Files(ctx, t, "chat", "show", chart)
+	if len(shown.Cards.Cards) != 1 || shown.Cards.Cards[0].Path != chart || !shown.Cards.Cards[0].HandOver || shown.Cards.Cards[0].Kind != "image/png" ||
+		shown.Cards.Cards[0].ReadOnly != userOpenNotHere {
+		t.Fatalf("the image's card is %s", shown)
+	}
+	page.ShareSheet(ctx, t, "chat", "share")
+	checkSitePageKept(t, "Share from the card", page.Files(ctx, t, "chat", "handOver", chart, true), "share", "chart.png", picture)
+	left := page.Files(ctx, t, "chat", "handOver", chart, false)
+	checkSitePageKept(t, "Export from the card", left, "download", "chart.png", picture)
+	if left.Revision != nil || left.Handoff {
+		t.Errorf("the image left an editor behind: %s", left)
+	}
+	self.awaitTold(ctx, t, self.notes, sitePageFilesChart, picture, drawn.Version, open10ToSheet, sitePageToDownload)
 }
 
 // ur.io's Worker saves a file as large as its editor takes within its heap's budget (owner decision 815).
@@ -555,6 +621,7 @@ func TestE2eSitePageFiles(t *testing.T) {
 		page, address := self.page, self.notes.url+"/"+sitePageFilesNote
 		self.finds(ctx, t)
 		self.edits(ctx, t)
+		self.keepsBoth(ctx, t)
 		self.shares(ctx, t)
 		self.savesLarge(ctx, t)
 

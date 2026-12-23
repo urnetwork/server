@@ -250,6 +250,8 @@ type churnLoadSettings struct {
 	ChaosDuringRoundCount  int
 	ChaosFreeRoundCount    int
 	ChaosMaxDelay          time.Duration
+	// What goes wrong before each round past the first in place of ChaosBetweenRoundCount restarts, nil for those.
+	BetweenRounds func(churn *churnLoadCase, round int)
 	// How long a step refused for now (a block restarting, gkm's wait, a moved head) is tried again, and how often.
 	RetryTimeout  time.Duration
 	RetryInterval time.Duration
@@ -796,7 +798,11 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	self.blogChaos = &bloggerChaos{completedReads: sidecar.NewMonitorValue(0)}
 	for round := range settings.RoundCount {
 		if 0 < round {
-			self.chaosBetween(round)
+			if settings.BetweenRounds != nil {
+				settings.BetweenRounds(self, round)
+			} else {
+				self.chaosBetween(round)
+			}
 		}
 		roundStartedAt := self.runRound(round)
 		self.checkRound(round, roundStartedAt)
