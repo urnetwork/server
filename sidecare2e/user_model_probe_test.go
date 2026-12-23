@@ -73,7 +73,9 @@ func (self *userModel10Probed) respond(call *computetest.FakeInferenceCall) *com
 	asked := text(last.Content)
 	_, word, _ := strings.Cut(asked, "The word is ")
 	word = strings.TrimSuffix(word, ".")
-	switch head := text(request.Messages[0].Content); {
+	// the run's cache salt is the system text's first line
+	_, head, _ := strings.Cut(text(request.Messages[0].Content), "\n")
+	switch {
 	case strings.HasPrefix(head, "Reply with the word"):
 		turn.Deltas = []string{word}
 	case strings.HasPrefix(head, "Call begin once"):
