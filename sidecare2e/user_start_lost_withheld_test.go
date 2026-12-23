@@ -12,6 +12,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -78,10 +79,24 @@ func (self *userStart4Withholder) counts() (cut int, silent int) {
 	return self.cutCount, self.silentCount
 }
 
-// Whether request is the device's own, by the client its token names.
+// Whether request is the device's own, by the client its token names: api's own token, or the service token it exchanged
+// that for.
 func (self *userStart4Withholder) asks(request *http.Request) bool {
-	bearer := strings.Fields(request.Header.Get("Authorization"))
-	return len(bearer) != 0 && grantLagSubjectClientId(bearer[len(bearer)-1]) == self.clientId
+	_, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
+	_, claims, _ := strings.Cut(token, ".")
+	claims, _, _ = strings.Cut(claims, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(claims)
+	if err != nil {
+		return false
+	}
+	named := struct {
+		ClientId        string `json:"client_id"`
+		ServiceClientId string `json:"ur_client_id"`
+	}{}
+	if json.Unmarshal(payload, &named) != nil {
+		return false
+	}
+	return named.ClientId == self.clientId.String() || named.ServiceClientId == self.clientId.String()
 }
 
 // gkm, which is unavailable to the device while the server withholds.
@@ -383,6 +398,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		closing.Plant(capture, "plan", before)
 		closing.Plant(capture, "plan after a day", second)
 		closing.Plant(capture, "plan at the end", after)
+		closing.Screens().Says("ana's laptop", "plan at the end", after)
 		closing.Screens().Says("ben's phone", "refused change", sidecar.ErrHeadStop.Error(), string(sidecar.HeadStopUnwitnessed))
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: ana.Follower().Client(),

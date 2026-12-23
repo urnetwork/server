@@ -335,6 +335,7 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 
 		closing.Plant(capture, "plan", note)
 		closing.Screens().Says("ana's phone", "approval", number)
+		closing.Screens().Says("ben's laptop", "plan", note)
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: config,
 			deviceNames: map[sidecar.Id]string{
