@@ -80,10 +80,11 @@ func TestE2eUserHstr18(t *testing.T) {
 		host.checkUntouched(t)
 
 		enclaveHstr18(ctx, t, world, self.services)
-		self.services.requireNoSecret(world.desk.events.shown())
-		private := self.services.secrets()
-		private["a letter's text"], private["a page"] = hstr17Letter, strings.TrimSpace(hstr18Page)
+		private := map[string]string{"a letter's text": hstr17Letter, "a page": strings.TrimSpace(hstr18Page)}
 		world.requirePrivate(t, private)
+		world.closing.plant(private)
+		world.closing.costsNothing(0, "the agent's own model")
+		world.closing.asksThePerson(t)
 	})
 }
 
@@ -269,12 +270,14 @@ func boundHstr18(ctx context.Context, t testing.TB, self *hstr17World, host *use
 	}
 }
 
-// Also: in an enclave the weak harness's bash runs in the agents' container, and ur beside it in the Harness.
+// Also: in an enclave the weak harness's bash runs in the agents' container, and ur beside it in the Harness. A listing of
+// threads is left out: like threads_list, it has the daemon's own worker look the container's repositories over
+// (DESIGN-COMPUTE §36.8), which is no command of the agent's.
 func enclaveHstr18(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) {
 	t.Helper()
-	build1 := openHstr16Room(t, openUserTool4Enclave(ctx, t, world, services), sidecar.HarnessProfileEnclave)
+	build1 := openHstr16Enclave(ctx, t, world, services)
 	agent := build1.start(ctx, hstr16Weak)
-	outside, shell := []*hstr16Call{hstr16Ur("ur skills read sidecar-mail"), hstr16Ur("ur models"), hstr16Ur("ur threads"), hstr16Ur("ur bash -c id")}, hstr16Tool("bash", map[string]any{"command": "echo made > here.txt; cat here.txt | tr a-z A-Z"})
+	outside, shell := []*hstr16Call{hstr16Ur("ur skills read sidecar-mail"), hstr16Ur("ur models"), hstr16Ur("ur agents ls"), hstr16Ur("ur bash -c id")}, hstr16Tool("bash", map[string]any{"command": "echo made > here.txt; cat here.txt | tr a-z A-Z"})
 
 	quiet := holdUserBot1NoProcess(t)
 	turn := agent.runs(ctx, "What is here?", &hstr16Turn{calls: outside}, &hstr16Turn{text: "A room."})
@@ -292,4 +295,5 @@ func enclaveHstr18(ctx context.Context, t testing.TB, world *userToolWorld, serv
 		t.Errorf("bash answers %q in the agents' container", result.text)
 	}
 	build1.model.check(t)
+	world.closing.shows(hstr16Enclave, userToolAppShown, build1.events.shown(), "MADE")
 }
