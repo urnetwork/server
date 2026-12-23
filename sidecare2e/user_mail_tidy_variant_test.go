@@ -726,6 +726,12 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 	}
 }
 
+// What Burner answers to making a group.
+type userMail6Group struct {
+	userMail5Answer
+	ApprovalId string `json:"approval_id"`
+}
+
 // The tools run on a group's mail too. The same newsletter at the household's address takes Sam's verdict both ways and
 // a report. Unsubscribe is his own addresses' alone (DESIGN 15.9.2, gate 6): one reader of a group does not leave a list
 // for the others.
@@ -736,10 +742,32 @@ func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	made := &userMail5Answer{}
-	answer, err := self.Receiver.app.GetMail().Book().CreateGroup(string(request))
-	if err != nil || json.Unmarshal([]byte(answer), made) != nil || !made.Ok || made.RepoId == (sidecar.Id{}) || !slices.Equal(made.Added, []sidecar.Id{memberId}) {
-		t.Fatalf("make a group on the laptop: %s: %v", answer, err)
+	makeGroup := func() *userMail6Group {
+		t.Helper()
+		made := &userMail6Group{}
+		answer, err := self.Receiver.app.GetMail().Book().CreateGroup(string(request))
+		if err != nil || json.Unmarshal([]byte(answer), made) != nil || !made.Ok && made.ApprovalId == "" {
+			t.Fatalf("make a group on the laptop: %s: %v", answer, err)
+		}
+		return made
+	}
+	// the address is for Sam to allow, and the laptop makes the group at its next try
+	made := makeGroup()
+	if made.Ok {
+		t.Fatal("the laptop made a group nobody approved")
+	}
+	card := self.Sam.approve(ctx, t, "phone", self.Handset.app, &casePersonCard{
+		Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"household"},
+	})
+	if card.ApprovalId.String() != made.ApprovalId {
+		t.Errorf("Sam approved %s, not the request %s of the group", card.ApprovalId, made.ApprovalId)
+	}
+	userRecoveryWait(ctx, t, "the group Sam allowed", func() (bool, error) {
+		made = makeGroup()
+		return made.Ok, errors.New("the laptop still asks")
+	})
+	if made.RepoId == (sidecar.Id{}) || !slices.Equal(made.Added, []sidecar.Id{memberId}) {
+		t.Fatalf("the laptop made the group as %+v", made)
 	}
 	self.statements = append(self.statements, "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop")
 	_, domain, _ := strings.Cut(self.Address, "@")
