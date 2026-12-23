@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -244,6 +245,106 @@ func TestSubnetLatencyConnectionsReadTheNewestMeasuredConnection(t *testing.T) {
 			}
 			if got.connectMillis == nil || *got.connectMillis != w[0] || got.capacityBytesPerSecond != w[1] {
 				t.Fatalf("provider %d reads %v %f, want %v", i, got.connectMillis, got.capacityBytesPerSecond, w)
+			}
+		}
+	})
+}
+
+// Interrupt the real drain after its first commit. Rows 5,000 and 5,001
+// belong to one subnet, with opposite winners on the two snapshots.
+func TestReliabilityDrainCommitsWholeSubnetsBeforeRetry(t *testing.T) {
+	testEnv := server.DefaultTestEnv()
+	testEnv.RerunCount = 0
+	testEnv.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId := server.NewId()
+		first, second := server.NewId(), server.NewId()
+		if second.Cmp(first) < 0 {
+			first, second = second, first
+		}
+		fields := map[string]string{}
+		add := func(hash byte, clientId server.Id, counter int) {
+			fields[fmt.Sprintf("%s:%s:%s:%d", strings.Repeat(fmt.Sprintf("%02x", hash), 32), networkId, clientId, counter)] = "1"
+		}
+		for range 4999 {
+			add(1, server.NewId(), reliabilityCounterConnectionEstablished)
+		}
+		for _, clientId := range []server.Id{first, second} {
+			add(0x81, clientId, reliabilityCounterConnectionEstablished)
+			add(0x81, clientId, reliabilityCounterProvideEnabled)
+			add(0x81, clientId, reliabilityCounterReceiveMessage)
+		}
+		add(0xff, server.NewId(), reliabilityCounterConnectionEstablished)
+
+		oldCache := subnetLatencySplitSnapshots
+		t.Cleanup(func() { subnetLatencySplitSnapshots = oldCache })
+		useSnapshot := func(latencies map[server.Id]float64) {
+			subnetLatencySplitSnapshots = &subnetLatencySplitSnapshotCache{
+				readUrl: func(context.Context, time.Time, *SubnetLatencySplitSettings) (map[server.Id]float64, error) {
+					if latencies == nil {
+						return nil, fmt.Errorf("synthetic snapshot unavailable")
+					}
+					return latencies, nil
+				},
+				readConnections: func(context.Context, time.Time) (map[subnetLatencyConnectionKey]subnetLatencyConnection, error) {
+					return nil, nil
+				},
+			}
+		}
+		firstWins := map[server.Id]float64{first: 10, second: 20}
+		secondWins := map[server.Id]float64{first: 20, second: 10}
+		for i, c := range []struct {
+			initial       map[server.Id]float64
+			retry         map[server.Id]float64
+			wantFirst     float64
+			legacyPartial bool
+		}{
+			{initial: firstWins, retry: secondWins, wantFirst: 1},
+			{initial: secondWins, retry: firstWins, wantFirst: 0},
+			{initial: firstWins, retry: nil, wantFirst: 1},
+			{initial: nil, retry: secondWins, wantFirst: 0.5},
+			{initial: firstWins, retry: secondWins, wantFirst: 0, legacyPartial: true},
+		} {
+			block := int64(100 + i)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE client_reliability ADD CONSTRAINT synthetic_stop_drain
+					CHECK (get_byte(client_address_hash, 0) <> 255) NOT VALID`))
+			})
+			useSnapshot(c.initial)
+			failure := server.HandleError(func() { upsertClientReliabilityStatsBlock(ctx, block, fields) })
+			if failure == nil || !strings.Contains(fmt.Sprint(failure), "synthetic_stop_drain") {
+				t.Fatalf("expected a synthetic second batch failure, got %v", failure)
+			}
+			var committed int
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE client_reliability DROP CONSTRAINT synthetic_stop_drain`))
+				server.Raise(tx.QueryRow(ctx, `SELECT count(*) FROM client_reliability WHERE block_number = $1 AND valid`, block).Scan(&committed))
+				if c.legacyPartial {
+					// An old worker could have died after committing just the winner.
+					server.RaisePgResult(tx.Exec(ctx, `DELETE FROM client_reliability WHERE block_number = $1 AND client_id = $2`, block, second))
+				}
+			})
+			if committed != 2 {
+				t.Fatalf("block %d committed %d members of the subnet before interruption, want both", block, committed)
+			}
+
+			useSnapshot(c.retry)
+			upsertClientReliabilityStatsBlock(ctx, block, fields)
+			for name, sql := range map[string]string{"running": reliabilityRunningValidReadSql, "award": paymentPlanReliabilityReadSql} {
+				var count int
+				var total, firstWeight float64
+				clientColumn := "a"
+				if name == "award" {
+					clientColumn = "b"
+				}
+				server.Db(ctx, func(conn server.PgConn) {
+					server.Raise(conn.QueryRow(ctx, `
+						SELECT count(*), sum(weight), sum(weight) FILTER (WHERE `+clientColumn+` = $4)
+						FROM (`+sql+`) AS weights(a, b, n, weight)`, block, block+1, []int64{}, first).Scan(&count, &total, &firstWeight))
+				})
+				if count != 2 || total != 1 || firstWeight != c.wantFirst {
+					t.Fatalf("%s block %d got %d members, total %v and first share %v, want 2, 1 and %v", name, block, count, total, firstWeight, c.wantFirst)
+				}
 			}
 		}
 	})

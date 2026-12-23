@@ -103,18 +103,35 @@ type PayinSweepStatus struct {
 	States         map[string]*PayinSweepStateSummary `json:"states,omitempty"`
 }
 
+// The operator can look up the wallet transaction at the venue and check
+// the recorded withdrawal without exposing either wallet address.
+type PayinSweepSwapSummary struct {
+	XmrTxId  string `json:"xmr_tx_id"`
+	XmrBase8 uint64 `json:"xmr_base8"`
+	BtcTxId  string `json:"btc_tx_id,omitempty"`
+	BtcBase8 uint64 `json:"btc_base8,omitempty"`
+	Status   string `json:"status"`
+}
+
+// Per-mode balances and unsettled operations.
 type PayinSweepStateSummary struct {
-	PendingBase8     map[string]uint64 `json:"pending_base8"`
-	WalletBase8      map[string]uint64 `json:"wallet_base8"`
-	UsdcPendingMicro int64             `json:"usdc_pending_micro"`
-	ProceedsMicro    int64             `json:"proceeds_micro"`
-	UsdcPayinMicro   int64             `json:"usdc_payin_micro"`
-	UsdcInPlaceMicro int64             `json:"usdc_in_place_micro"`
-	SentMicro        int64             `json:"sent_micro"`
-	OpenSlices       int               `json:"open_slices"`
-	HeldMicro        map[string]int64  `json:"held_micro"`
-	ReleasedBase8    map[string]uint64 `json:"released_base8,omitempty"`
-	Stopped          map[string]string `json:"stopped,omitempty"`
+	PendingBase8       map[string]uint64 `json:"pending_base8"`
+	WalletBase8        map[string]uint64 `json:"wallet_base8"`
+	UsdcPendingMicro   int64             `json:"usdc_pending_micro"`
+	ProceedsMicro      int64             `json:"proceeds_micro"`
+	UsdcPayinMicro     int64             `json:"usdc_payin_micro"`
+	UsdcInPlaceMicro   int64             `json:"usdc_in_place_micro"`
+	SentMicro          int64             `json:"sent_micro"`
+	OwedMicro          int64             `json:"owed_micro"`
+	CanceledSendsMicro map[string]int64  `json:"canceled_sends_micro,omitempty"`
+	// Xmr wallet send ids and their venue withdrawal status.
+	PendingSwaps   map[string]*PayinSweepSwapSummary `json:"pending_swaps,omitempty"`
+	ReviewBtcBase8 uint64                            `json:"review_btc_base8,omitempty"`
+	ReviewSlices   []string                          `json:"review_slices,omitempty"`
+	OpenSlices     int                               `json:"open_slices"`
+	HeldMicro      map[string]int64                  `json:"held_micro"`
+	ReleasedBase8  map[string]uint64                 `json:"released_base8,omitempty"`
+	Stopped        map[string]string                 `json:"stopped,omitempty"`
 }
 
 // GetPayinSweepStatus is the sweep's state in both modes and what the config
@@ -163,19 +180,45 @@ func GetPayinSweepStatus(ctx context.Context) (*PayinSweepStatus, error) {
 		if err != nil {
 			return nil, err
 		}
-		open := 0
-		for _, slice := range state.Slices {
-			if slice.Stage != payinSweepSliceSold {
-				open += 1
-			}
-		}
-		status.States[m] = &PayinSweepStateSummary{
-			PendingBase8: state.PendingBase8, WalletBase8: state.WalletBase8, UsdcPendingMicro: state.UsdcPendingMicro,
-			ProceedsMicro: state.ProceedsMicro, UsdcPayinMicro: state.UsdcPayinMicro, UsdcInPlaceMicro: state.UsdcInPlaceMicro, SentMicro: state.SentMicro,
-			OpenSlices: open, HeldMicro: state.HeldMicro, ReleasedBase8: state.ReleasedBase8, Stopped: state.Stopped,
-		}
+		status.States[m] = state.summary()
 	}
 	return status, nil
+}
+
+// Keep cancellations and unverified swap proceeds visible after restart.
+func (self *payinSweepState) summary() *PayinSweepStateSummary {
+	summary := &PayinSweepStateSummary{
+		PendingBase8: self.PendingBase8, WalletBase8: self.WalletBase8, UsdcPendingMicro: self.UsdcPendingMicro,
+		ProceedsMicro: self.ProceedsMicro, UsdcPayinMicro: self.UsdcPayinMicro, UsdcInPlaceMicro: self.UsdcInPlaceMicro, SentMicro: self.SentMicro,
+		HeldMicro: self.HeldMicro, ReleasedBase8: self.ReleasedBase8, Stopped: self.Stopped,
+		OwedMicro: (&payinSweepJob{state: self}).owedMicro(), CanceledSendsMicro: map[string]int64{},
+		PendingSwaps: map[string]*PayinSweepSwapSummary{}, ReviewBtcBase8: self.ReviewBtcBase8,
+	}
+	for _, send := range self.Sends {
+		if send.Stage == payinSweepSendCanceled {
+			summary.CanceledSendsMicro[send.Week] = send.Micro
+		}
+	}
+	for _, transfer := range self.Transfers {
+		if transfer.Coin == "xmr" && transfer.Stage == payinSweepTransferSent {
+			swap := &PayinSweepSwapSummary{XmrTxId: transfer.TxId, XmrBase8: transfer.Base8, BtcTxId: transfer.SwapTxId, BtcBase8: transfer.SwapBase8}
+			if transfer.SwapTxId == "" {
+				swap.Status = "verify the venue withdrawal and record it with payins settle-swap"
+			} else {
+				swap.Status = "waiting for the matching btc deposit"
+			}
+			summary.PendingSwaps[transfer.Id] = swap
+		}
+	}
+	for _, slice := range self.Slices {
+		if slice.Review {
+			summary.ReviewSlices = append(summary.ReviewSlices, slice.Id)
+		}
+		if slice.Stage != payinSweepSliceSold && slice.Stage != payinSweepSliceReview {
+			summary.OpenSlices++
+		}
+	}
+	return summary
 }
 
 // The approval of the config as it reads now.
@@ -210,7 +253,22 @@ func GetPayinSweepApproval(ctx context.Context) (*PayinSweepApproval, error) {
 // with the transaction id the wallet shows, or never sent, its amount then
 // going with the next week's transfer.
 func SettlePayinSweepTransfer(ctx context.Context, transferId string, txId string, notSent bool) error {
-	for attempt := 0; attempt < 5; attempt += 1 {
+	return updatePayinSweepSettlement(ctx, func(state *payinSweepState, now time.Time) error {
+		return settlePayinSweepTransferById(state, transferId, txId, notSent, now)
+	}, "transfer_settled", map[string]any{"transfer": transferId, "by": "operator", "sent": !notSent, "tx_id": txId})
+}
+
+// Record the venue withdrawal independently verified for this live send.
+// The sweep checks the deposit at the approved address before any sale.
+func SettlePayinSweepSwap(ctx context.Context, transferId string, txId string, amount string) error {
+	return updatePayinSweepSettlement(ctx, func(state *payinSweepState, now time.Time) error {
+		return settlePayinSweepSwap(state, transferId, txId, amount, now)
+	}, "swap_settled", map[string]any{"transfer": transferId, "by": "operator", "btc_tx_id": txId, "btc": amount})
+}
+
+// Recheck the settlement against each new journal version on contention.
+func updatePayinSweepSettlement(ctx context.Context, update func(*payinSweepState, time.Time) error, kind string, data map[string]any) error {
+	for range defaultPayinSweepSettings().StateWriteAttempts {
 		raw, version := model.GetPayinSweepState(ctx, model.PayinSweepModeLive)
 		if raw == nil {
 			return errors.New("the live sweep has no state yet")
@@ -220,7 +278,7 @@ func SettlePayinSweepTransfer(ctx context.Context, transferId string, txId strin
 			return err
 		}
 		now := server.NowUtc()
-		if err := settlePayinSweepTransferById(state, transferId, txId, notSent, now); err != nil {
+		if err := update(state, now); err != nil {
 			return err
 		}
 		encoded, err := json.Marshal(state)
@@ -228,7 +286,7 @@ func SettlePayinSweepTransfer(ctx context.Context, transferId string, txId strin
 			return err
 		}
 		if _, ok := model.SavePayinSweepState(ctx, model.PayinSweepModeLive, encoded, version); ok {
-			model.AddPayinSweepEvent(ctx, model.PayinSweepModeLive, now, "transfer_settled", map[string]any{"transfer": transferId, "by": "operator", "sent": !notSent, "tx_id": txId})
+			model.AddPayinSweepEvent(ctx, model.PayinSweepModeLive, now, kind, data)
 			return nil
 		}
 	}
@@ -245,7 +303,7 @@ func ReleasePayinSweepHeld(ctx context.Context, week string, coin string) (int64
 	if start, err := time.Parse("2006-01-02", week); err != nil || start.Weekday() != time.Monday {
 		return 0, errors.New("the week is its Monday, as YYYY-MM-DD")
 	}
-	for attempt := 0; attempt < 5; attempt += 1 {
+	for range defaultPayinSweepSettings().StateWriteAttempts {
 		raw, version := model.GetPayinSweepState(ctx, model.PayinSweepModeLive)
 		if raw == nil {
 			return 0, errors.New("the live sweep has no state yet")

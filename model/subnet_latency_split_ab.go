@@ -125,6 +125,9 @@ type subnetLatencySplitSnapshot struct {
 // The tunables of the stored split.
 type SubnetLatencySplitAbSettings struct {
 	Split *SubnetLatencySplitSettings
+	// Target rows per drain transaction. Always finish the last subnet
+	// in the batch, even when that subnet alone exceeds the target.
+	DrainBatchRows int
 	// How long a process uses its snapshot before reading a new one.
 	SnapshotMaxAge time.Duration
 	// How long a process keeps using its snapshot when a read fails; past it
@@ -142,6 +145,7 @@ type SubnetLatencySplitAbSettings struct {
 func DefaultSubnetLatencySplitAbSettings() *SubnetLatencySplitAbSettings {
 	return &SubnetLatencySplitAbSettings{
 		Split:                  DefaultSubnetLatencySplitSettings(),
+		DrainBatchRows:         5000,
 		SnapshotMaxAge:         10 * time.Minute,
 		SnapshotMaxStale:       30 * time.Minute,
 		SnapshotReadTimeout:    30 * time.Second,
