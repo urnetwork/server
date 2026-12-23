@@ -357,8 +357,13 @@ func compareUserMail3Correspondents(t testing.TB, home *userMailHome, first, sec
 	if !slices.Equal(names(firstHeader), names(secondHeader)) {
 		t.Errorf("the replies carry different headers: %q and %q", names(firstHeader), names(secondHeader))
 	}
-	// what any two messages of the service may share: the recipient, the minute, and the form
-	shared := []string{"To", "Date", "Mime-Version", "Content-Type", "Content-Transfer-Encoding"}
+	// what any two messages of the service may share: the recipient, the minute, and the form. A provider's feedback goes
+	// by the network's report token, which its public _dmarc record names too (section 14.8): its name for the network,
+	// and nothing of an address.
+	shared := []string{"To", "Date", "Mime-Version", "Content-Type", "Content-Transfer-Encoding", "Feedback-Id"}
+	if first, second := firstHeader.Get("Feedback-Id"), secondHeader.Get("Feedback-Id"); first == "" || first != second {
+		t.Errorf("one network's replies carry the feedback names %q and %q", first, second)
+	}
 	for name, values := range firstHeader {
 		if slices.Contains(shared, name) {
 			continue
