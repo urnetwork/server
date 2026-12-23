@@ -92,8 +92,9 @@ func TestE2eUserHstr16(t *testing.T) {
 		if screen, err := services.signInAtDesk(ctx, world.desk, services.browser(&computetest.FakeOauthConsent{User: "dana"}), userTool4ConnectStudio(services)...); err != nil {
 			t.Fatalf("connect the studio: %v\n%s", err, screen)
 		}
+		world.closing.sealed(userToolLaptop)
 		build1 := openHstr16Enclave(ctx, t, world, services)
-		laptop := openHstr16Room(t, world.desk, sidecar.HarnessProfileLocal)
+		laptop := openHstr16Room(t, world, world.desk, sidecar.HarnessProfileLocal)
 
 		// 1, 2 and 4. What each first request lists
 		weak, strong := laptop.start(ctx, hstr16Weak), laptop.start(ctx, hstr16Strong)
