@@ -538,6 +538,10 @@ func (self *userImportRoom) outside(text string) string {
 
 // The same for a program that knows the container's root alone.
 func userImportOutside(root string, text string) string {
+	// the runner's own folder for a test can begin with /work too
+	if strings.HasPrefix(text, root+"/") {
+		return text
+	}
 	for _, folder := range userImportContainerFolders {
 		if text == folder || strings.HasPrefix(text, folder+"/") {
 			return filepath.Join(root, text)
