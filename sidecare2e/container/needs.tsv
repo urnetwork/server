@@ -42,6 +42,7 @@ TestE2eUserWeb2LiveChange	host-table	store5
 TestE2eUserWeb2ChargesEnd	host-table	store5
 TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
+TestE2eUserStart3PreApprovedKeyAdmitsItsDevice	host-table	store5
 TestE2eUserStart5Thief	host-table	store5
 TestE2eUserStart6	release-ur	store5
 TestE2eUserStart6	host-table	store5
@@ -298,3 +299,5 @@ TestE2eUserTeam5AppAndTerminal	host-table	store5
 TestE2eUserTeam8GilReadsEveryAct	host-table	store5
 TestE2eUserDec5Review	host-table	store5
 TestE2eUserPar11	host-table	store5
+TestE2eUserHome2PairedService	host-table	store5
+TestE2eUserHome2PairedAgent	host-table	store5
