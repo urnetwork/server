@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,13 +23,25 @@ const (
 	tmplHeapStacksInterval = 40 * time.Second
 )
 
-// A profile's blocks, the largest first, in text.
+// A profile's blocks, the largest first, in text. The heap's are written the smallest first, below its head.
 func tmplProfileBlocks(name string) []string {
 	var profile bytes.Buffer
 	if err := pprof.Lookup(name).WriteTo(&profile, 1); err != nil {
 		return []string{name + ": " + err.Error()}
 	}
-	return strings.Split(profile.String(), "\n\n")
+	if name != "heap" {
+		return strings.Split(profile.String(), "\n\n")
+	}
+	var blocks []string
+	for line := range strings.Lines(profile.String()) {
+		if strings.HasPrefix(line, "#\t0x") && 0 < len(blocks) {
+			blocks[len(blocks)-1] += line
+		} else {
+			blocks = append(blocks, line)
+		}
+	}
+	slices.Reverse(blocks)
+	return blocks
 }
 
 // Ends the test binary with the largest holders' stacks once its heap passes the limit, until the answer is called.
