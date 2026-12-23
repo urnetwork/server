@@ -417,6 +417,23 @@ func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) 
 	if err != nil || strings.Contains(string(shown), secret) || !strings.Contains(string(shown), "Problem: the label service refuses [REDACTED:") {
 		t.Fatalf("ur threads does not show the marker: %v", err)
 	}
-	desk.laptop.record(ctx, t, agent.Run().Id(), agent.model)
+	// Dana's other device opens the signed run, which holds each call and the marker where the token stood
+	userBot4Flush(ctx, t, desk.laptop.writer)
+	view, err := desk.reader.SessionReader().Open(ctx, desk.vaultId, agent.Run().Id())
+	if err != nil {
+		t.Fatalf("open the signed run: %v", err)
+	}
+	if len(view.Calls) != 3 {
+		t.Fatalf("the signed run holds %d calls, want 3", len(view.Calls))
+	}
+	var signed strings.Builder
+	for _, node := range view.Nodes {
+		if node.Body != nil {
+			signed.Write(node.Body.GetItem())
+		}
+	}
+	if strings.Contains(signed.String(), secret) || !strings.Contains(signed.String(), "the label service refuses [REDACTED:") {
+		t.Fatal("the signed run does not hold the marker in the token's place")
+	}
 	agent.finish(t)
 }
