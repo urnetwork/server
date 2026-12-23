@@ -69,6 +69,8 @@ func TestAbuseMailReportRoute(t *testing.T) {
 
 		for name, body := range map[string]string{
 			"a body past the headers": testAbuseMailReportBody(t, headers+"the text of the message"),
+			"text past a bare line":   testAbuseMailReportBody(t, "From: a@spam.example\n\nthe text of the message"+"\r\n\r\n"),
+			"text past a mixed line":  testAbuseMailReportBody(t, "From: a@spam.example\n\r\nthe text of the message"+"\r\n\r\n"),
 			"no blank line":           testAbuseMailReportBody(t, "From: a@spam.example\r\n"),
 			"a bare blank line":       testAbuseMailReportBody(t, "\r\n\r\n"),
 			"nothing":                 testAbuseMailReportBody(t, ""),
