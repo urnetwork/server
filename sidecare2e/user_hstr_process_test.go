@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urnetwork/sidecar"
 )
 
 const (
