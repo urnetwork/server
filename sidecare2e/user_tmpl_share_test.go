@@ -433,6 +433,39 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld, base stri
 	return approvalId
 }
 
+// The console of an ur whose own release is not the one behind its daemon: the gallery opens, and Enter on Guardrails
+// shows no preview, asks nothing and files nothing.
+func tmpl18OtherConsole(ctx context.Context, t testing.TB, dana *tmplWorld) {
+	t.Helper()
+	agent := dana.laptop.open(t, "floor", tmplModel)
+	terminal := openTmplTerminal(ctx, t, dana.laptop.terminal.command(ctx, dana.laptop.terminal.executable, "harness", "--agent="+agent.Name()))
+	terminal.awaits(t, "the console to open", agent.Name())
+	rows := sidecar.ProgramTemplates()
+	at := slices.IndexFunc(rows, func(row sidecar.ProgramTemplateRow) bool { return row.Id == "guardrails" })
+	before := len(dana.pending(ctx, t))
+	terminal.keys(t, "/templates acme/web"+userParKeyEnter)
+	terminal.awaits(t, "the gallery", "Templates", tmpl18Marked(rows[0].Name), rows[len(rows)-1].Name)
+	for index := range at {
+		terminal.keys(t, userParKeyDown)
+		terminal.awaits(t, "Guardrails", tmpl18Marked(rows[index+1].Name))
+	}
+	terminal.keys(t, userParKeyEnter)
+	if shown := terminal.awaits(t, "the refusal", "The selection changed. No approval filed."); strings.Contains(shown, tmpl18Question) {
+		t.Fatalf("the console asked about another release's template:\n%s", shown)
+	}
+	terminal.keys(t, userParKeyEscape)
+	terminal.awaitShown(t, "the prompt again", func(shown string) bool {
+		return !strings.Contains(shown, "Templates · Esc back") && strings.Contains(shown, agent.Name())
+	})
+	terminal.keys(t, userParKeyDetach)
+	if code, shown := terminal.end(t); code != 0 {
+		t.Fatalf("the console left with %d:\n%s", code, shown)
+	}
+	if pending := dana.pending(ctx, t); len(pending) != before {
+		t.Fatalf("the console filed an approval of another release's template: %v", pending)
+	}
+}
+
 // The approvals that wait for the person, once whatever the laptop filed is pushed: before that no reader sees one, and
 // an empty list would prove nothing.
 func (self *tmplWorld) pending(ctx context.Context, t testing.TB) []sidecar.Id {
