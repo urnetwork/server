@@ -280,6 +280,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		})
 		terminal.Await(home2Steered)
 		closing.Screens().Showed("laptop", "Sam's session", terminal.screen())
+		closing.Screens().Says("laptop", "Sam's session", home2Ask, home2Steer, home2Steered)
 		closing.Screens().Showed("phone", "the laptop's bot", heard)
 		closing.Screens().Says("phone", "the laptop's bot", home2Steered)
 		if left := model.Remaining(); left != 0 {
