@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -25,6 +26,9 @@ import (
 func TestE2eUserDec15(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "DEC-15", 4, "default")
+	closing := newCaseClose(t, "DEC-15", nil)
+	closing.leaveOut("a plan's call is no charge, and the case ends with none at URnetwork's provider or broker (requireUserDirectCalls)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads each removal, Leave, Disconnect and Replace where it ends: on both devices and at the company", sidecartest.CaseCheckRecord)
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -41,7 +45,17 @@ func TestE2eUserDec15(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ending := &userDec15{plans: plans, team: team, ben: ben, dana: dana, executable: executable}
+		ending := &userDec15{plans: plans, team: team, ben: ben, dana: dana, executable: executable, closing: closing}
+		// Each login the company ended, once for each revocation it took.
+		closing.Effects().Read(userDec15Ended, func(context.Context) ([]string, error) {
+			ended := []string{}
+			for _, presented := range ending.presentations() {
+				if presented.Endpoint == computetest.FakeOauthEndpointRevocation && presented.Accepted {
+					ended = append(ended, presented.GrantId)
+				}
+			}
+			return ended, nil
+		})
 
 		// 1. Ben removes her.
 		member := ending.join(t, ctx, "dana-removed")
@@ -49,6 +63,7 @@ func TestE2eUserDec15(t *testing.T) {
 		shared := userPlanLogin(t, ctx, member.devices[1], sidecar.PlanIdChatGpt)
 		qualification.at(t, ctx, plans, 0, member.devices[1])
 		asked := ending.requests()
+		closing.Effects().Refused(userDec15Ended, removed.Id)
 		ending.remove(t, ctx, member)
 		for _, device := range member.devices {
 			var body bytes.Buffer
@@ -78,11 +93,13 @@ func TestE2eUserDec15(t *testing.T) {
 		if now := len(ending.presentations()); now != since || ending.grant(t, old.Id).Ended {
 			t.Fatalf("the app told the company %d times of Dana's Leave before she said yes", now-since)
 		}
+		sayUserReview("laptop", "what leaving ends", shown, sidecar.PlanIdChatGpt, string(sidecar.PlanEndRevoked))
 		answer, err := leaving.Leave(shown, false)
 		left := &sidecar.ConnectionLeaving{}
 		if err != nil || json.Unmarshal([]byte(answer), left) != nil || len(left.Plans) != 1 || !left.Plans[0].Revoked || !left.Plans[0].Deleted {
 			t.Fatalf("Dana's Leave: %s, %v", answer, err)
 		}
+		sayUserReview("laptop", "what leaving ended", answer, sidecar.PlanIdChatGpt)
 		ending.awaitGone(t, ctx, member)
 		ending.requireUnused(t, ctx, member)
 		ending.requireEnded(t, old, since)
@@ -142,9 +159,14 @@ func TestE2eUserDec15(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t)
+		requireUserDirectCalls(t, world, 0)
+		closing.finish(ctx, t)
 		qualification.complete()
-	})
+	}, closing.join)
 }
+
+// An effect of the case, by the company's id of the login.
+const userDec15Ended = "a login ended at the company"
 
 // Dana's memberships in Ben's team and her account at the company.
 type userDec15 struct {
@@ -153,6 +175,7 @@ type userDec15 struct {
 	ben        *userPlanPerson
 	dana       *WorldPerson
 	executable string
+	closing    *caseClose
 }
 
 // A fresh membership of Dana's, with two new devices.
@@ -188,13 +211,20 @@ func (self *userDec15) connect(t testing.TB, ctx context.Context, member *userPl
 func (self *userDec15) use(t testing.TB, ctx context.Context, member *userPlanPerson) {
 	t.Helper()
 	for i, device := range member.devices {
-		if err := self.plans.companies.chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
+		if err := self.plans.companies.chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two boxes, on two shelves."},
 			Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
 			t.Fatal(err)
 		}
-		if answer, err := device.ask(ctx, userPlanChatGptModel, fmt.Sprintf("How many boxes are in room %d?", i+1)); err != nil || answer != "Forty-two." {
+		const question, reply = "a question", "Forty-two boxes, on two shelves."
+		text := fmt.Sprintf("How many boxes are in room %d?", i+1)
+		self.closing.Plant(self.closing.currentCapture(), question, text)
+		self.closing.Plant(self.closing.currentCapture(), "an answer", reply)
+		self.closing.settings.Privacy.UnshownKindReasons[question] = "the case asks at the device's core, which gives back the answer alone"
+		answer, err := device.ask(ctx, userPlanChatGptModel, text)
+		if err != nil || answer != reply {
 			t.Fatalf("%s's answer: %q, %v", device.Name, answer, err)
 		}
+		sayUserReview(device.Name, "the answer", answer, reply)
 	}
 }
 
@@ -259,6 +289,7 @@ func (self *userDec15) requireEnded(t testing.TB, old *computetest.FakeOauthGran
 	if revoked != 1 {
 		t.Fatalf("the old login was revoked %d times, not once", revoked)
 	}
+	self.closing.Effects().Did(userDec15Ended, old.Id)
 }
 
 // The company's login id.

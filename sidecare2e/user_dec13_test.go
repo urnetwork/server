@@ -32,8 +32,27 @@ const (
 func TestE2eUserDec13(t *testing.T) {
 	requireLoopbackOnly(t, "DEC-13's payment stop")
 	reportUserCase(t, "DEC-13", "default")
+	closing := newCaseClose(t, "DEC-13", nil)
+	closing.leaveOut("the case counts each payment signed and made for Dana's searches after every step (requirePaid)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case holds what Dana is charged to her answered searches (requireCharged)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the operators' acts stand in the stop's own two states, which the case reads after each, and Dana signs nothing but searches", sidecartest.CaseCheckRecord)
+	const query = "what Dana searched for"
+	closing.settings.Privacy.UnshownKindReasons[query] = "an answer lists what was found and not what was asked"
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
+		// the broker counts it at each read of the signer while a stop stands, so how often is the clock's
+		if err := closing.Surprises().Expect("each strange payment stops them all until two operators clear it", sidecartest.CaseSurpriseAlarm,
+			`\{kind=`+computeservice.ComputeAlarmChainStopped+`\} rose by [0-9]+$`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		// each pass with the signer's link down pages that the signer has not heard the decision
+		if err := closing.Surprises().Expect("the case takes the signer's link down while a stop stands", sidecartest.CaseSurpriseAlarm,
+			`\{kind=compute_chain_stop_delivery\} rose by [0-9]+$`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range append(userPay7Query().Queries, userPay7Query().Objective) {
+			closing.Plant(closing.currentCapture(), query, text)
+		}
 		payer := newUserPay7Payer(ctx, world)
 		caller := world.addCallers(ctx, "dana-payment-stop", 1)[0]
 		db, err := world.env.Db()
@@ -45,7 +64,7 @@ func TestE2eUserDec13(t *testing.T) {
 		ledger.clock = sidecartest.NewFakeClock(world.clock.Now())
 		treasury, removeTreasury := newUserPay5Treasury(ctx, t, &ledger, computemodel.ComputeUtcDay(ledger.clock.Now()).AddDate(0, 0, 1))
 		defer removeTreasury()
-		stopped := &userDec13Stop{t: t, world: world, caller: caller, db: db, payer: payer, treasury: treasury,
+		stopped := &userDec13Stop{t: t, closing: closing, world: world, caller: caller, db: db, payer: payer, treasury: treasury,
 			stop: computeservice.NewComputeChainStop(db), search: payer.admitSearch(ctx, caller)}
 
 		stopped.replenish(ctx)
@@ -144,12 +163,14 @@ func TestE2eUserDec13(t *testing.T) {
 		}
 		stopped.requireSearch(ctx)
 		stopped.requireCharged(ctx)
+		closing.finish(ctx, t)
 	})
 }
 
 // Dana's searches, the treasury and the stop over both: the platform's row and the isolated signer's.
 type userDec13Stop struct {
 	t        testing.TB
+	closing  *caseClose
 	world    *directComputeWorld
 	caller   *directComputeCaller
 	db       operator.Db
@@ -267,9 +288,14 @@ func (self *userDec13Stop) status(ctx context.Context) *computemodel.ComputeChai
 func (self *userDec13Stop) requireSearch(ctx context.Context) {
 	t := self.t
 	t.Helper()
-	if answer, err := self.search.Search(ctx, userPay7Query()); err != nil || answer == nil || len(answer.Results) == 0 {
+	answer, err := self.search.Search(ctx, userPay7Query())
+	if err != nil || answer == nil || len(answer.Results) == 0 {
 		t.Fatalf("Dana's search %d with payments running: %+v, %v", self.paid+1, answer, err)
 	}
+	for _, result := range answer.Results {
+		self.closing.Screens().Showed("laptop", "a search", result.Title+" "+result.Url)
+	}
+	self.closing.Screens().Says("laptop", "a search", answer.Results[0].Url)
 	self.paid++
 	self.payer.requirePaid(ctx, self.paid)
 	self.payer.settle(ctx, 1)
@@ -279,9 +305,12 @@ func (self *userDec13Stop) requireSearch(ctx context.Context) {
 func (self *userDec13Stop) requirePaused(ctx context.Context, phase string, incident *computemodel.ComputeChainStopState) {
 	t := self.t
 	t.Helper()
-	if answer, err := self.search.Search(ctx, userPay7Query()); answer != nil || sidecar.WebSearchErrorCode(err) != sidecar.WebSearchCodePaused {
+	answer, err := self.search.Search(ctx, userPay7Query())
+	if answer != nil || sidecar.WebSearchErrorCode(err) != sidecar.WebSearchCodePaused {
 		t.Fatalf("%s: a search answered %+v, %v, want paused", phase, answer, err)
 	}
+	self.closing.Screens().Showed("laptop", "a search with payments stopped", err.Error())
+	self.closing.Screens().Says("laptop", "a search with payments stopped", string(sidecar.WebSearchCodePaused))
 	self.payer.requirePaid(ctx, self.paid)
 	requireUserPayStopped(ctx, t, self.stop, self.treasury.config, incident)
 }
