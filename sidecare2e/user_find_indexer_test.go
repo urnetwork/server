@@ -95,11 +95,17 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", userFindOldTitle)
 		closing.Screens().Says(userFindSamDevice, "an opened hit", userFindOldTitle)
+		statements := append(world.statements("farm"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone")
+		if run.Variant == userVariantStore {
+			// her NAS gives search up before it admits the attic
+			statements = append(statements, "indexer_set by nas", "sidecar_admit by nas")
+		} else {
+			statements = append(statements, "sidecar_admit by "+userStore1Owner)
+		}
 		world.finish(ctx, t, closing, &userFindClose{
 			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
-			others: []*caseNetwork{journey.acme},
-			statements: append(world.statements("farm"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
-				"sidecar_admit by "+userStore1Owner, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
+			others:     []*caseNetwork{journey.acme},
+			statements: append(statements, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
 		})
 		run.Complete()
 	})
