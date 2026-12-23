@@ -26,13 +26,14 @@ const (
 	tmplAgentRepair = `s/^\tos\.Remove(\(.*\))$/\tif err := os.Remove(\1); err != nil {\n\t\treturn\n\t}/`
 )
 
-// Runs body as withTmplHostedClose does, with these local models and every language's tools released.
-func withTmplAgentWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, models []*sidecar.InferManifestModel, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+// Runs body as withTmplHostedClose does, with these local models and every language's tools released. The enclave's image
+// lacks the command lacks, "" for none.
+func withTmplAgentWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, lacks string, models []*sidecar.InferManifestModel, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		runTmplHosted(ctx, t, world, name, repositories, nil, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
-		world.link = newTmplDeliveryLink(t)
+		world.link, world.lacks = newTmplDeliveryLink(t), lacks
 		if models == nil {
 			return
 		}
@@ -77,7 +78,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-8", 2)
 	closing := closeTmpl(t, "TMPL-8", nil)
 	const pipeline = "acme/pipeline"
-	withTmplAgentWorld(t, closing, "dana-agent-run", map[string]map[string]string{"api": tmplInstallGo(1), "pipeline": tmplChecksPipeline()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplAgentWorld(t, closing, "dana-agent-run", map[string]map[string]string{"api": tmplInstallGo(1), "pipeline": tmplChecksPipeline()}, "uv", nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		installed := world.installs(ctx, t, preview)
 		if installed.Findings != 1 {
@@ -119,8 +120,8 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if tools := calls[0].Request.Tools; len(tools) == 0 || !slices.ContainsFunc(tools, func(tool *sidecar.InferTool) bool { return tool.Name == "bash" }) {
 			t.Fatalf("the agent holds the tools %+v", tools)
 		}
-		// what it heard of its turns and of its failure
-		for number, words := range [][]string{1: {"[sidecar] turn 1 of "}, 2: {"[sidecar] turn 2 of ", tmplAgentAgain, "Error return value of `os.Remove` is not checked", "I said what it does."}, 3: {"[sidecar] turn 3 of "}} {
+		// what it heard of its turns and of its failure: an attempt counts its own, of those the run has left
+		for number, words := range [][]string{1: {"[sidecar] turn 1 of 100 "}, 2: {tmplAgentAgain, "Error return value of `os.Remove` is not checked", "I said what it does."}, 3: {"[sidecar] turn 1 of 98 "}} {
 			for _, text := range words {
 				if !strings.Contains(tmplAgentTold(calls[number]), text) {
 					t.Errorf("call %d lacks %q:\n%s", number+1, text, tmplAgentTold(calls[number]))
@@ -176,7 +177,7 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 	t.Helper()
 	worker, judge := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("grader")
 	worker.Family, judge.Family = "synthetic-writer", "synthetic-grader"
-	withTmplAgentWorld(t, nil, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplAgentWorld(t, nil, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, "", []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		reviewer := sidecar.ProgramStandingReviewer{}
 		for _, named := range preview.Reviewers {

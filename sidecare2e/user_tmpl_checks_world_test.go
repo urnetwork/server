@@ -64,6 +64,8 @@ type tmplChecksWorld struct {
 	reports tmplChecksReports
 	// Dana's own connection to the git host (user_tmpl_delivery_world_test.go). Nil is none.
 	link *tmplDeliveryLink
+	// The command that build1's image lacks and no pinned tool brings, "" for none (user_tmpl_own_world_test.go).
+	lacks string
 	// The model Dana pays for (user_tmpl_paid_world_test.go). Nil is none, and her agents have the local one alone.
 	paid *tmplPaidModel
 	// The case's shared close, which its world joins. Nil for a case that checks its end by itself.
