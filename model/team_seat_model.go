@@ -859,7 +859,8 @@ func ReconcileTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, read
 		if !lockTeamSeatsInTx(ctx, tx, reading.NetworkId) {
 			return
 		}
-		if reading.SeatsOnly && reading.Current && now.Before(reading.PeriodEndTime) {
+		// with every seat removed nothing is due, and a subscription of $0 keeps no Team
+		if reading.SeatsOnly && reading.Current && 0 < reading.Quantity && now.Before(reading.PeriodEndTime) {
 			held = holdTeamOnSeatsInTx(ctx, tx, reading.NetworkId, reading.SubscriptionId, now)
 		}
 		order := getPendingTeamSeatOrderWithQuery(ctx, tx, reading.NetworkId)

@@ -567,6 +567,13 @@ func TestTeamSeatsSoldAlone(t *testing.T) {
 		connect.AssertEqual(t, keep(end, next), true)
 		connect.AssertEqual(t, grants()[2:], []grant{{true, next.Add(ProGrantGrace)}})
 
+		// every seat removed: the subscription stands at $0, and once its paid period ends it keeps no Team
+		self.now = next.Add(ProGrantGrace - time.Hour)
+		reconcile(alone(0, next.AddDate(0, 1, 0), true))
+		connect.AssertEqual(t, len(grants()), 3)
+		reconcile(alone(1, next.AddDate(0, 1, 0), true))
+		connect.AssertEqual(t, len(grants()), 4)
+
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			EndTeamSubscriptionInTx(self.ctx, tx, self.teamNetworkId, aloneId, self.now)
 		})
