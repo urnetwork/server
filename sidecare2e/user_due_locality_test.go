@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The K-98 waits of one run that a surface showed, starts or ends.
