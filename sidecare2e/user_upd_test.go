@@ -94,6 +94,7 @@ func TestE2eUserUpd1(t *testing.T) {
 		updSaysNot(tb, "the console, opened again", updConsole(ctx, tb, on, "Ctrl-D leave"), hint)
 		// the console's session stays open when its window closes, through a restart of the daemon too, so she closes it
 		updCloseSession(ctx, tb, on)
+		world.Opened()
 		// its agent has a repo of its own, in a network where no agent worked before
 		world.statements = append(world.statements, "repo_create(agents) by "+on.Name, "repo_create(agent) by "+on.Name)
 		updAs(ctx, tb, on, "sam", 0, "ur", "install-daemon")
