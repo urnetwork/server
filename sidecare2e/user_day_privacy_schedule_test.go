@@ -160,15 +160,23 @@ func (self *userDay3MailSchedule) start(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The caller has withdrawn the real NAS file listener before advancing time.
-func (self *userDay3MailSchedule) away(ctx context.Context, t testing.TB) {
+// The caller has withdrawn the real NAS file listener before advancing time. holdsRecord says that the NAS holds the
+// record's store too, so the witness is refused its sync and reads what it had.
+func (self *userDay3MailSchedule) away(ctx context.Context, t testing.TB, holdsRecord bool) {
 	t.Helper()
 	review := self.reviews[1]
 	self.clock.AdvanceTo(review.due())
-	if self.dispatch(ctx, t, review, false) || self.readReview(ctx, t, self.witness, review) != nil {
+	read := self.readReview
+	if holdsRecord {
+		if err := self.witness.Sync(ctx, self.vaultId); !errors.Is(err, sidecar.ErrEvsHolderOffline) {
+			t.Fatalf("the review vault's sync while its holder was away answered %v, want %v", err, sidecar.ErrEvsHolderOffline)
+		}
+		read = self.heldReview
+	}
+	if self.dispatch(ctx, t, review, false) || read(ctx, t, self.witness, review) != nil {
 		t.Fatal("a review landed while the NAS holder was away")
 	}
-	self.requireSameReview(ctx, t, self.witness, self.reviews[0])
+	self.requireSameEntry(t, self.reviews[0], read(ctx, t, self.witness, self.reviews[0]))
 }
 
 func (self *userDay3MailSchedule) resume(ctx context.Context, t testing.TB, phone, runner *sidecar.MailClient) {
@@ -350,8 +358,13 @@ func (self *userDay3MailSchedule) dispatch(ctx context.Context, t testing.TB, re
 
 func (self *userDay3MailSchedule) requireSameReview(ctx context.Context, t testing.TB, reader *sidecar.RecordReader, review *userDay3Review) {
 	t.Helper()
+	self.requireSameEntry(t, review, self.readReview(ctx, t, reader, review))
+}
+
+// Checks that after is the entry first verified for the review.
+func (self *userDay3MailSchedule) requireSameEntry(t testing.TB, review *userDay3Review, after *sidecar.RecordReadEntry) {
+	t.Helper()
 	before := self.proved[review.day]
-	after := self.readReview(ctx, t, reader, review)
 	if before == nil || after == nil || before.EntryId != after.EntryId || before.Leaf != after.Leaf || !bytes.Equal(before.SignedBytes, after.SignedBytes) {
 		t.Fatalf("day %d's review did not retain its exact verified entry", review.day)
 	}
@@ -365,6 +378,12 @@ func (self *userDay3MailSchedule) readReview(ctx context.Context, t testing.TB, 
 	if _, complete := reader.Streams(self.vaultId); !complete {
 		t.Fatal("the independent reader could not verify the complete review vault")
 	}
+	return self.heldReview(ctx, t, reader, review)
+}
+
+// The review among the entries the reader holds, with no sync, so with no word on whether they are all there are.
+func (self *userDay3MailSchedule) heldReview(_ context.Context, t testing.TB, reader *sidecar.RecordReader, review *userDay3Review) *sidecar.RecordReadEntry {
+	t.Helper()
 	entries, _ := reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindNote, sidecar.RecordKindModelCall)
 	var found *sidecar.RecordReadEntry
 	for _, entry := range entries {

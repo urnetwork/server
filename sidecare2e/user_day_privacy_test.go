@@ -295,7 +295,7 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 		mailingSubject := "The seed shelf's next mailing " + private("resumed burner subject")
 		mailRetry := deferUserDay3Mail(ctx, t, world, mailbox, nas, oldMail, nasMail, keeperRoute, mxDialer,
 			keeper.Address, mailingSubject, schedule.reviews[1].body, mailSettings)
-		schedule.away(ctx, t)
+		schedule.away(ctx, t, false)
 		requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
 		mailRetry.restartReceiver(ctx, t, world, mailbox, nas, keeper.Info)
 		laptopSocket.CloseIdleConnections()
