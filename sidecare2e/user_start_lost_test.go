@@ -110,6 +110,17 @@ func TestE2eUserStart4(t *testing.T) {
 		if files == nil || sockets == nil || mail == nil || approvals == nil {
 			t.Fatal("the phone's app shows no files, sockets, mail or approvals")
 		}
+		// a message within her network, which a device sends with no approval
+		to := sdk.NewStringList()
+		to.Add(address)
+		send := func(what string, subject string) *sdk.SidecarResult {
+			return world.answer(ctx, t, what, func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+				mail.Send(&sdk.SidecarDraft{From: address, To: to, Subject: subject, Body: "Please send me the code."}, callback)
+			})
+		}
+		if sent := send("send mail from the phone", "A reminder"); sent == nil || !sent.Ok {
+			t.Fatalf("the phone sends no mail before it is removed: %+v", sent)
+		}
 
 		// 1. The phone is offline with a change of its own. On Community it waits for the NAS, on hosted for nothing.
 		world.Ingress.SetOffline(userVariantPhone, true)
@@ -182,11 +193,7 @@ func TestE2eUserStart4(t *testing.T) {
 			listener.Close()
 			t.Error("the removed phone listens")
 		}
-		to := sdk.NewStringList()
-		to.Add("bo@mail.example")
-		if sent := world.answer(ctx, t, "send mail from the removed phone", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
-			mail.Send(&sdk.SidecarDraft{From: address, To: to, Subject: "From the thief", Body: "Please send me the code."}, callback)
-		}); sent != nil && (sent.Ok || strings.HasPrefix(sent.Value, "approval_pending:")) {
+		if sent := send("send mail from the removed phone", "From the thief"); sent != nil && sent.Ok {
 			t.Errorf("the removed phone's mail was taken: %+v", sent)
 		}
 		if decided := world.answer(ctx, t, "approve a device on the removed phone", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
