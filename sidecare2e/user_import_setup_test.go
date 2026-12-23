@@ -342,6 +342,7 @@ func TestE2eUserImp4Phases(t *testing.T) {
 func TestE2eUserImp3Export(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Packs, settings.Timeout = "dana-export", []string{computetest.FakePackSkills}, 8*time.Minute
+	settings.Product = true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const question = "What does the greeting skill say, saffron?"
 		pack := world.pack(t, computetest.FakePackSkills)
