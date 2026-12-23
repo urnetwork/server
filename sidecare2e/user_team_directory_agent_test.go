@@ -440,6 +440,16 @@ func (self *userTeam6Agents) endorsed(ctx context.Context, t testing.TB, session
 func (self *userTeam6Agents) decide(ctx context.Context, t testing.TB, requestId sidecar.Id, check func(asked *sdk.SidecarAccessRequest) bool, decision string) {
 	t.Helper()
 	approvals := self.anaPhone.app.GetApprovals()
+	// her app reads the directory at most every 30 seconds, however often she looks
+	awaitPassiveVaultWithinT3(t, ctx, userTeam6DecideTimeout, "the agent's request on Ana's phone", func(context.Context) (bool, error) {
+		items := approvals.GetPending()
+		for i := 0; items != nil && i < items.Len(); i += 1 {
+			if id := items.Get(i).ApprovalId; id != nil && id.String() == requestId.String() {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
 	item := awaitUserRecordApprovalItem(ctx, t, approvals, requestId)
 	if item.Kind != sdk.SidecarApprovalKindAccessRequest || item.AccessRequest == nil || !check(item.AccessRequest) {
 		t.Fatalf("Ana's phone shows the request as %+v", item.AccessRequest)
