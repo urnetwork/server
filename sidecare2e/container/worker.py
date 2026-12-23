@@ -126,6 +126,7 @@ NEED_VALUES = {
     "variable": r"[A-Z][A-Z0-9_]*=.+",
     "lan-address": r"[0-9]{1,3}(\.[0-9]{1,3}){3}",
     "tun": r"/dev/net/tun",
+    "cgroup": r"[a-z][a-z0-9-]*\.service",
 }
 
 
@@ -459,6 +460,14 @@ class Build:
                 self.files[served].write_text(value + "\n", encoding="utf-8")
                 names.add(served)
                 continue
+            if need == "cgroup":
+                # entry.sh runs the worker in this unit of the shard's own cgroups and delegates it, as systemd does
+                served = "cgroup/unit"
+                self.files[served] = self.folder / served
+                self.files[served].parent.mkdir(exist_ok=True)
+                self.files[served].write_text(value + "\n", encoding="utf-8")
+                names.add(served)
+                continue
             if need == "source":
                 repository, checkout, path = self.sibling(value)
                 if not (checkout / path).is_file():
@@ -613,6 +622,11 @@ def network_rights(files):
     return rights + (["--device", "/dev/net/tun"] if tun else [])
 
 
+def cgroup_rights(files):
+    """What `docker run` needs for entry.sh to delegate a unit of the shard's own cgroups to the tests' user."""
+    return ["--security-opt", "writable-cgroups=true"] if "cgroup/unit" in files else []
+
+
 def free_memory_percent():
     if sys.platform == "darwin":
         match = re.search(r"free percentage: ([0-9]+)%", output(["memory_pressure"]))
@@ -657,7 +671,7 @@ def run_shard(settings, campaign, index, count, stopping):
     started = time.monotonic()
     command = [
         "docker", "run", "-i", "--name", name, "--label", f"sidecar-e2e-worker={campaign['folder'].name}", "--init",
-        "--network", "none", *network_rights(files), "--memory", settings.memory, "--memory-swap", settings.memory,
+        "--network", "none", *network_rights(files), *cgroup_rights(files), "--memory", settings.memory, "--memory-swap", settings.memory,
         "--shm-size", "512m", "--ulimit", "nofile=262144:262144", "--tmpfs", f"/data:size={settings.data_size},mode=755",
         "--tmpfs", f"/work:exec,size={settings.work_size},mode=755", "--entrypoint", "/bin/bash", campaign["image"],
         "-c", "tar -xf - -C / --no-same-owner && exec /bin/bash /work/entry.sh"]

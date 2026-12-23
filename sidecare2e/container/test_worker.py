@@ -368,6 +368,20 @@ class BuildTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker.read_needs(table)
 
+    def test_a_case_that_bounds_a_program_by_a_cgroup_has_its_shard_run_in_a_delegated_unit(self):
+        self.build.needs["TestE2eUserIrev12"] = [("cgroup", "ur.service", "")]
+        plain, unit = self.phases("TestE2eUserStart2", "TestE2eUserIrev12")
+        served = set(self.build.shard_files([unit])) - set(self.build.shard_files([plain]))
+        self.assertEqual({"cgroup/unit"}, served)
+        self.assertEqual(["--security-opt", "writable-cgroups=true"], worker.cgroup_rights(self.build.shard_files([unit])))
+        self.assertEqual([], worker.cgroup_rights(self.build.shard_files([plain])))
+        self.assertEqual([], worker.network_rights(self.build.shard_files([unit])))
+        table = self.folder / "needs.tsv"
+        for value in ("../ur.service", "ur", "/ur.service", "ur.service x"):
+            table.write_text(f"TestE2eUserIrev12\tcgroup\t{value}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.read_needs(table)
+
     def test_a_case_gets_the_sources_values_and_artifacts_it_needs_alone(self):
         given = self.folder / "given"
         (given / "site").mkdir(parents=True)
