@@ -441,3 +441,11 @@ func TestE2eUserOpen9Console(t *testing.T) {
 		qualification.hold()
 	})
 }
+
+// OPEN-8's Also: an agent in Dana's enclave whose run read a file of her repo gets the note of a save she makes on her
+// laptop. An agent is told so far by the device that makes the save, as TestE2eUserOpen9 shows of the enclave's own files.
+func TestE2eUserOpen8Enclave(t *testing.T) {
+	t.Skip("a save of a repo's file is told to the agents of the device that made it alone: Sidecar.fileSaveNotice " +
+		"(sidecar/file_open_notice.go) walks this device's agents, and no daemon reads a save of another device's, " +
+		"though DESIGN-COMPUTE 39.17 has each live agent in the person's enclaves told")
+}
