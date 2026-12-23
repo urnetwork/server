@@ -285,6 +285,13 @@ func HandleError(do func(), handlers ...any) (r any) {
 // raise as an error. Any other handler, a named function type included, is
 // reported as an unexpected error, and a nil handler is skipped.
 func HandleError1[R any](do func() R, handlers ...any) (result R) {
+	return handleError1(do, handlers)
+}
+
+// HandleError1 with its handlers as a list, for a helper that passes on its own
+// caller's handlers. Every other caller writes its handlers at HandleError1,
+// where each can be checked against the helper's result.
+func handleError1[R any](do func() R, handlers []any) (result R) {
 	HandleError(func() {
 		result = do()
 	}, func(err error) {
@@ -310,7 +317,7 @@ func HandleError1[R any](do func() R, handlers ...any) (result R) {
 // raise, a timeout before the request's deadline included, is reported as
 // HandleError1 reports it.
 func HandleRequestError1[R any](ctx context.Context, do func() R, handlers ...any) R {
-	return HandleError1(func() R {
+	return handleError1(func() R {
 		defer func() {
 			if r := recover(); r != nil {
 				if isRequestDeadline(ctx, r) {
@@ -322,7 +329,7 @@ func HandleRequestError1[R any](ctx context.Context, do func() R, handlers ...an
 			}
 		}()
 		return do()
-	}, handlers...)
+	}, handlers)
 }
 
 // HandleError1 for a pair of results: handlers are func() (R1, R2) and
