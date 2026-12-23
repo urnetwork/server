@@ -417,8 +417,9 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			closing.join(settings)
 		})
-		defer world.Close()
-		defer space.Close()
+		// after the phones, which close first
+		userVariantCleanup(t, world.Close)
+		userVariantCleanup(t, space.Close)
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		mailSettings := DefaultWorldMailSettings()
@@ -470,7 +471,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		openPhone := func(name string, platform string) *life7Phone {
 			t.Helper()
 			device := openCasePhone(ctx, t, world, closing, team.T3Network, name, nil, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
-			t.Cleanup(func() { device.close(t) })
+			userVariantCleanup(t, func() { device.close(t) })
 			userFindAdmitPhone(ctx, t, laptop, device.app)
 			awaitUserMailShopSdkMail(t, ctx, device.app.Core())
 			return openLife7Phone(ctx, t, world, device, name, platform)

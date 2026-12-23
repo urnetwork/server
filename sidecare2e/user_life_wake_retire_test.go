@@ -224,7 +224,7 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		survivor.read(ctx, t, sdkRepoId, signer, path, updated, latest)
 		t.Log("the quiet DNS hint queued no wake, and the survivor verified the newer report after its second EVS wake hit the real FCM cap")
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: config,
+			network: network.T3Network, client: config, reached: true,
 			deviceNames: map[sidecar.Id]string{
 				signer: "laptop", survivor.sidecarId: "surviving phone", lost.sidecarId: "lost phone", departing.sidecarId: "signed-out phone",
 			},

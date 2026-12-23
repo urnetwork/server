@@ -390,7 +390,7 @@ func runUserLife7HostedWake(t *testing.T, qualification *userLife7Qualification,
 			qualification.verified = true
 		}
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: laptop.Follower().Client(),
+			network: network.T3Network, client: laptop.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{owner.Identity().SidecarId: "laptop", apple.sidecarId: "iphone", android.sidecarId: "android phone"},
 			files:       []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(firstBody)}}}},
 			statements: []string{

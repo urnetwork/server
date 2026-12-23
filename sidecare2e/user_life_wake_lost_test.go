@@ -52,7 +52,7 @@ func openLife7Network(ctx context.Context, t testing.TB, world *World, name stri
 func (self *life7Network) addPhone(ctx context.Context, t testing.TB, world *World, name string, platform string) *life7Phone {
 	t.Helper()
 	device := openCasePhone(ctx, t, world, nil, self.network.T3Network, name, nil, sdk.SidecarComponentEvs)
-	t.Cleanup(func() { device.close(t) })
+	userVariantCleanup(t, func() { device.close(t) })
 	userFindAdmitPhone(ctx, t, self.network.Owner(), device.app)
 	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(ctx, self.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
@@ -78,6 +78,8 @@ func (self *life7Network) forClose(t testing.TB, phones []*life7Phone, versions 
 		deviceNames: map[sidecar.Id]string{self.network.Owner().Sidecar().Identity().SidecarId: "laptop"},
 		files:       []*caseRepoFile{{repo: evs.Repo(self.repoId), path: life7ReportPath, versions: versions}},
 		statements:  []string{"repo_create by laptop", "repo_grant by laptop"},
+		// the phones may ask the laptop for a session
+		reached: true,
 	}
 	for _, phone := range phones {
 		record.deviceNames[phone.sidecarId] = phone.name
@@ -150,8 +152,9 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			closing.join(settings)
 		})
-		defer world.Close()
-		defer space.Close()
+		// after the phones, which close first
+		userVariantCleanup(t, world.Close)
+		userVariantCleanup(t, space.Close)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		home := openLife7Network(ctx, t, world, "sam-home", "sam's phone at home", sdk.SidecarPushPlatformApns)
@@ -273,8 +276,9 @@ func TestE2eUserLife7WrongClock(t *testing.T) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			closing.join(settings)
 		})
-		defer world.Close()
-		defer space.Close()
+		// after the phones, which close first
+		userVariantCleanup(t, world.Close)
+		userVariantCleanup(t, space.Close)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		network := openLife7Network(ctx, t, world, "sam-clocks", "the iphone", sdk.SidecarPushPlatformApns)
