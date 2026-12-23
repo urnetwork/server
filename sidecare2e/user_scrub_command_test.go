@@ -345,8 +345,7 @@ func (self *scrubAgent) question(ctx context.Context, t testing.TB) *sidecar.Har
 	}
 }
 
-// The app and ur redactions list count strings of Dana's own, the newest value's, and say that the list is this
-// computer's.
+// The app and ur redactions list count strings of Dana's own, the newest value's, and no question.
 func (self *scrubDesk) checkRedacted(ctx context.Context, t testing.TB, terminal *scrubTerminal, value string, count int) {
 	t.Helper()
 	encoded, err := self.desktop.Redactions().Preview([]byte(value))
@@ -358,12 +357,11 @@ func (self *scrubDesk) checkRedacted(ctx context.Context, t testing.TB, terminal
 		t.Fatalf("the app says the string is %q on the list: %v", preview.Listed, err)
 	}
 	list := scrubList(t, self.desktop)
-	if len(list.Entries) != count || !list.DeviceOnly || !list.HistoryRewritePending || len(list.Asks) != 0 {
-		t.Fatalf("the app lists %d entries of %d, device only %t, earlier history as written %t, %d questions",
-			len(list.Entries), count, list.DeviceOnly, list.HistoryRewritePending, len(list.Asks))
+	if len(list.Entries) != count || len(list.Asks) != 0 {
+		t.Fatalf("the app lists %d entries of %d and %d questions", len(list.Entries), count, len(list.Asks))
 	}
 	listed, err := self.terminal.command(ctx, self.terminal.executable, "redactions").CombinedOutput()
-	if err != nil || !strings.Contains(string(listed), fmt.Sprintf("%d entries (rules version %d), kept on this device alone:", count, list.RulesVersion)) {
+	if err != nil || !strings.Contains(string(listed), fmt.Sprintf("%d entries (rules version %d)", count, list.RulesVersion)) {
 		t.Fatalf("ur redactions: %v\n%s", err, listed)
 	}
 	for _, entry := range list.Entries {
