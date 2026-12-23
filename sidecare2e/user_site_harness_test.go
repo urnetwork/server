@@ -681,11 +681,3 @@ func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
 		t.Errorf("a revoked browser reached the calendar: %d writes and %d dials more", len(provider.Writes())-writes, self.calendarDials()-dialed)
 	}
 }
-
-// What SITE-3 asks of ur.io's page on Community: an island of the page's own, and the person's devices reached through a
-// network store alone.
-func TestE2eUserSite3Community(t *testing.T) {
-	t.Skip("not run: on Community ur.io's page holds no island and reaches no network store. The page's build leaves the storage component and " +
-		"the store's dial out (sidecar/storage_component.go and storage_dial.go, !sidecar_page), its js file system is not built " +
-		"(sidecar/storage_fs_other.go), and sdk/js/cmd/sidecarwasm gives it no StorageFs (DESIGN.md 18.8 Islands, D-SDK-36, D-SOCK-18)")
-}
