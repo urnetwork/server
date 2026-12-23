@@ -145,7 +145,7 @@ func openThr16Enclave(ctx context.Context, t testing.TB, world *userImportRoomWo
 		t.Fatalf("manage %s from the phone: %v, link states %v, relayed %s", self.phone.harness, err, self.phone.shown(), relay.told())
 	}
 	self.agentId, err = self.phone.view.Launch(self.phone.harness, userBot4Json(t, map[string]any{
-		"name": "gardener", "model": userImportRoomModelName, "instructions": "Look after the garden's repository.", "tools": []string{"bash", sidecar.HarnessToolGit},
+		"name": "gardener", "model": userImportRoomModelName, "instructions": "Look after the garden's repository.", "tools": []string{"bash", sidecar.HarnessToolGit, sidecar.AgentToolWorkPlan},
 	}))
 	if err != nil {
 		t.Fatalf("start an agent in %s from the phone: %v, relayed %s\nthe enclave logged:\n%s", self.phone.harness, err, relay.told(), userTeeHarnessLog(world, self.room))
@@ -174,11 +174,15 @@ func (self *thr16Enclave) git(t testing.TB, args ...string) string {
 	return strings.TrimSpace(string(output))
 }
 
-// One prompt from Dana's phone, whose agent makes the calls one after another and then says last, to the end of its run.
+// One prompt from Dana's phone, whose agent makes the calls one after another and then says last, to the end of its run. An
+// agent files its plan before its first write (DESIGN-COMPUTE §35.6), so one that makes calls does that first.
 func (self *thr16Enclave) ask(ctx context.Context, t testing.TB, prompt string, last string, calls ...*computetest.ScriptedToolCall) {
 	t.Helper()
 	turns := []*computetest.ScriptedTurn{}
 	match := &computetest.ScriptedMatch{AfterUserText: prompt}
+	if 0 < len(calls) {
+		calls = append([]*computetest.ScriptedToolCall{userParPlan(t, "plan-"+calls[0].Id, prompt)}, calls...)
+	}
 	for _, call := range calls {
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{call}})
 		match = &computetest.ScriptedMatch{AfterToolCallId: call.Id}

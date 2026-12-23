@@ -43,6 +43,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -179,6 +180,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
 	}
 	requireLoopbackOnly(t, "the variant world")
+	// api's one long poll of the process, which a phone reads its hints by while its tunnel is down
+	userVariantCleanup(t, controller.Testing_CloseSidecarSyncLongPoll)
 
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -757,13 +760,19 @@ func (self *userVariantNative) recentLogs() string {
 	return strings.Join(lines, "\n")
 }
 
-// The last lines its daemon logged, for a failure's message.
+// The last lines its daemon logged, or where it crashed, for a failure's message.
 func (self *userVariantNative) recentLog() string {
 	kept, err := os.ReadFile(self.profile.log)
 	if err != nil {
 		return err.Error()
 	}
 	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
+	// a crash says what it is at its head, above every goroutine's stack
+	if crash := slices.IndexFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ")
+	}); 0 <= crash {
+		return strings.Join(lines[max(0, crash-20):min(len(lines), crash+60)], "\n")
+	}
 	return strings.Join(lines[max(0, len(lines)-60):], "\n")
 }
 

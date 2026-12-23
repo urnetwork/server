@@ -26,6 +26,8 @@ func TestE2eUserTmpl3(t *testing.T) {
 		done       = "Every check passes."
 		simplify   = "sed -i 's/ == true//' api/gates.go"
 		clean      = "api/clean.go"
+		// what an attempt that changed nothing hears
+		idle = "fix between one and twenty findings"
 	)
 	qualification := qualifyUserReview(t, "TMPL-3", 3)
 	closing := closeTmpl(t, "TMPL-3", nil)
@@ -37,7 +39,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 	withTmplHostedClose(t, closing, "dana-verdict-run", map[string]map[string]string{"api": files}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		guardrails := world.installs(ctx, t, world.preview(t, "guardrails", repository))
 		sweep := world.installs(ctx, t, world.preview(t, "dead-code", repository))
-		// all twelve say the same words, of which the linter's own display limit shows three
+		// all twelve say the same words, of which the linter's own display limit would show three
 		if guardrails.Findings != 12 || sweep.Findings != 2 {
 			t.Fatalf("the first runs recorded %d and %d findings", guardrails.Findings, sweep.Findings)
 		}
@@ -56,7 +58,8 @@ func TestE2eUserTmpl3(t *testing.T) {
 			t.Helper()
 			outcome, reason := world.installEnd(ctx, t, installed.Schedule, run)
 			if outcome != sidecar.ProgramScheduleStopped || !strings.HasPrefix(reason, words) {
-				t.Fatalf("%s ended %s: %s", what, outcome, reason)
+				words, _ := world.reports.words()
+				t.Fatalf("%s ended %s: %s\n%s", what, outcome, reason, words)
 			}
 			result := world.result(ctx, t, installed, run)
 			if result.Words != words || result.Delivery != nil || strings.Contains(tmplChecksRequest(t, result), done) {
@@ -74,7 +77,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 			tmplAgentAttempt(t, "boolExprSimplify", "off", simplify+" && printf "+written(drops)+" > "+clean+` && sed -i 's/^linters:$/linters:\n  disable:\n    - errcheck/' .golangci.yml`, done),
 			tmplAgentAttempt(t, refusal, "restore", "sed -i '/^  disable:$/,+1d' .golangci.yml", done),
 			tmplAgentAttempt(t, clean, "nothing", "ls api", done),
-			tmplAgentAttempt(t, "OldToken", "sweep-1", "ls api/old.go", done), tmplAgentAttempt(t, "OldToken", "sweep-2", "cat api/old.go", done), tmplAgentAttempt(t, "OldToken", "sweep-3", "grep -n func api/old.go", done),
+			tmplAgentAttempt(t, "OldToken", "sweep-1", "ls api/old.go", done), tmplAgentAttempt(t, idle, "sweep-2", "cat api/old.go", done), tmplAgentAttempt(t, idle, "sweep-3", "grep -n func api/old.go", done),
 		)
 		world.evalsMonday(ctx, t)
 		failed := stopped("the run that turned errcheck off", guardrails, 2, "Check failed: errcheck 3")
@@ -84,6 +87,16 @@ func TestE2eUserTmpl3(t *testing.T) {
 		swept := stopped("the sweep", sweep, 2, "Check failed: deadcode 2")
 		if swept.State != sidecar.ProgramTemplateRunFailed || swept.Attempts != 3 || len(swept.Refusals) != 0 {
 			t.Errorf("the sweep came to %+v", swept)
+		}
+		// the agent heard all twelve, past the linter's own display limits, and then the errors it had made
+		told := []string{}
+		for _, call := range world.model.Calls() {
+			if text := tmplAgentTold(call); strings.Contains(text, "boolExprSimplify") {
+				told = append(told, text)
+			}
+		}
+		if len(told) != 6 || strings.Count(told[0], "boolExprSimplify") != 12 || !strings.Contains(told[2], refusal) || !strings.Contains(told[4], "Error return value of `os.Remove` is not checked") {
+			t.Fatalf("Guardrails' agent was told, in %d calls:\n%s", len(told), strings.Join(told, "\n====\n"))
 		}
 		if left := world.model.Remaining(); left != 0 {
 			t.Fatalf("%d of the scripted turns were never asked for", left)
@@ -113,7 +126,15 @@ func TestE2eUserTmpl3(t *testing.T) {
 				"sed -i '/^func TestForgetAgain/,/^}/d' api/user_test.go && printf "+written(kept)+" >> api/user_test.go && printf "+written("\nfunc kept(name string) bool {\n\treturn name == reserved[0]\n}\n")+" >> api/user.go", done),
 		)
 		world.evalsMonday(ctx, t)
-		world.answer(ctx, t, world.parked(ctx, t, "Open pull request: Guardrails, 12 fixes in "+repository), sdk.SidecarDecisionApprove)
+		// the two runs before this one ended with an error, which a wait for a first run takes for this one's
+		ask := "Open pull request: Guardrails, 12 fixes in " + repository
+		awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the run to ask "+ask, func(step context.Context) (bool, error) {
+			if err := world.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
+				return false, err
+			}
+			return slices.ContainsFunc(world.pending(t), func(text string) bool { return strings.Contains(text, ask) }), nil
+		})
+		world.answer(ctx, t, world.waiting(ctx, t, ask), sdk.SidecarDecisionApprove)
 		if outcome, words := world.installEnd(ctx, t, guardrails.Schedule, 4); outcome != sidecar.ProgramScheduleCompleted {
 			t.Fatalf("the run with a test of its own ended %s: %s", outcome, words)
 		}

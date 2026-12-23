@@ -270,15 +270,20 @@ func (self *inst7Gateway) finish(t testing.TB, ctx context.Context) {
 	self.checkDirectLog(map[string]string{"what Dana asked": self.question, "what her model answered": inst7Answer})
 	runs := self.runs(t, ctx)
 	self.closing.Effects().Read(inst7CallEffect, func(ctx context.Context) ([]string, error) {
-		sessionIds := []string{}
+		calls := []string{}
 		for sessionId, run := range runs {
-			for range run.Calls {
-				sessionIds = append(sessionIds, sessionId)
+			for at := range run.Calls {
+				calls = append(calls, inst7CallKey(sessionId, at))
 			}
 		}
-		return sessionIds, nil
+		return calls, nil
 	})
 	self.closing.finish(ctx, t)
+}
+
+// A recorded call in the close's count: its session and its place in the session's run.
+func inst7CallKey(sessionId string, at int) string {
+	return fmt.Sprintf("%s %d", sessionId, at)
 }
 
 // One whole session of a turn or more, whose model answers through the provider.
@@ -294,8 +299,8 @@ func (self *inst7Gateway) converseThroughGateway(t testing.TB, ctx context.Conte
 	self.closing.Screens().Says("laptop", "its harness's answer", inst7Answer)
 	session.finish(t)
 	session.close(t)
-	for range session.asks {
-		self.closing.Effects().Did(inst7CallEffect, sessionId)
+	for at := range session.asks {
+		self.closing.Effects().Did(inst7CallEffect, inst7CallKey(sessionId, at))
 	}
 	if got := self.callCount() - calls; got != session.asks || self.laptop.vendor.count() != vendor {
 		t.Fatalf("%s %v sent the provider %d calls of its %d, and its vendor %d", binary, command, got, session.asks, self.laptop.vendor.count()-vendor)
@@ -315,16 +320,25 @@ func (self *inst7Gateway) requireCalls(t testing.TB, ctx context.Context, models
 		if len(run.Calls) != 1 || run.Calls[0].Body.GetModel() != model || run.Calls[0].Body.GetRoute() != sidecar.RecordModelCallRouteDirect {
 			t.Fatalf("the run of session %s holds %d calls, not its one to %s", sessionId, len(run.Calls), model)
 		}
-		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: run.Calls[0]})
+		self.showCalls(t, ctx, sessionId, run)
+	}
+}
+
+// Dana's other device reads each call of the session's run whole, with what she asked in it.
+func (self *inst7Gateway) showCalls(t testing.TB, ctx context.Context, sessionId string, run *sidecar.SessionRunView) {
+	t.Helper()
+	for at, call := range run.Calls {
+		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: call})
 		if err != nil || rebuilt.Check != sidecar.SessionCheckVerified || rebuilt.Request == nil {
-			t.Fatalf("the call of session %s does not rebuild: %+v, %v", sessionId, rebuilt, err)
+			t.Fatalf("call %d of session %s does not rebuild: %+v, %v", at, sessionId, rebuilt, err)
 		}
 		request, err := json.Marshal(rebuilt.Request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		self.closing.Screens().Showed("phone", "the call of "+sessionId, string(request))
-		self.closing.Screens().Says("phone", "the call of "+sessionId, self.question)
+		screen := "call " + inst7CallKey(sessionId, at)
+		self.closing.Screens().Showed("phone", screen, string(request))
+		self.closing.Screens().Says("phone", screen, self.question)
 	}
 }
 

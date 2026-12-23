@@ -24,7 +24,7 @@ const (
 func approveAttachRun(ctx context.Context, t testing.TB, phone *userFlPhone, member *userFlMember, gate *sidecar.ApprovalGate, approval string,
 	check func(item *sdk.SidecarApprovalItem)) {
 	t.Helper()
-	if err := member.records[1].Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, member.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	id, err := sidecar.ParseId(approval)
@@ -204,7 +204,7 @@ func TestE2eUserAttach6(t *testing.T) {
 				t.Fatalf("a refused call added %d messages to run %s", now-count, run)
 			}
 		}
-		if err := bob.records[1].Flush(ctx); err != nil {
+		if err := flushAttachRecord(ctx, bob.records[1]); err != nil {
 			t.Fatal(err)
 		}
 		if pending, err := bob.records[0].Approvals().Pending(ctx); err != nil || len(pending) != 0 || userFlRunThreads(t, ctx, phone.device) != 2 {
@@ -272,7 +272,7 @@ func attachSessionRun(ctx context.Context, t testing.TB, laptop *userFlLaptop, s
 // tainted says.
 func requireAttachOrigins(t testing.TB, ctx context.Context, member *userFlMember, device *userFlDevice, tainted map[string]bool) {
 	t.Helper()
-	if err := member.records[1].Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, member.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	origins, err := member.attachedOrigins(ctx, member.records[0])

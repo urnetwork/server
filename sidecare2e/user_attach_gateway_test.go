@@ -332,8 +332,8 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 		t.Fatalf("the phone reads the note's versions %+v: %v", history, err)
 	}
 	// one for the broken stream with its resend, one for the turn after the tool
-	world.closing.Effects().Did(inst7CallEffect, attach3Session)
-	world.closing.Effects().Did(inst7CallEffect, attach3Session)
+	world.closing.Effects().Did(inst7CallEffect, inst7CallKey(attach3Session, 0))
+	world.closing.Effects().Did(inst7CallEffect, inst7CallKey(attach3Session, 1))
 	world.closing.Screens().Showed("laptop", "the answer after the broken stream", ended.Answer)
 	world.closing.Screens().Says("laptop", "the answer after the broken stream", attach3Closing)
 	run := world.runs(t, ctx)[attach3Session]
@@ -345,6 +345,7 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 			t.Errorf("the run records a call to %s by %s", call.Body.GetModel(), call.Body.GetRoute())
 		}
 	}
+	world.showCalls(t, ctx, attach3Session, run)
 	world.requireCharged(t, ctx)
 	return version
 }
