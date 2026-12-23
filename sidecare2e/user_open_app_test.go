@@ -478,11 +478,18 @@ func (self *userParStack) reopenPhone(ctx context.Context, t testing.TB, between
 		t.Fatalf("end the phone's app: %v", err)
 	}
 	between()
-	self.phone.app = openUserSdkApp(t, self.phone)
-	s12SdkResult(ctx, t, "unlock the phone's app again", func(callback sdk.SidecarResultCallback) { self.phone.app.Unlock("", callback) })
-	awaitUserSdkState(ctx, t, self.phone.app, sidecar.SidecarStateOnline, "")
+	openOpen6App(ctx, t, self.phone)
+	self.phoneRecord = userBot5ApprovalReplica(ctx, t, self.phone.app, self.laptop, self.vaultId)
+}
+
+// Opens an enrolled phone's app on what the phone kept, and waits until it reads and writes the network's files.
+func openOpen6App(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	phone.app = openUserSdkApp(t, phone)
+	s12SdkResult(ctx, t, "unlock the phone's app again", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
+	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 	awaitPassiveVaultT3(t, ctx, "EVS and the network's policy on the phone's reopened app", func(context.Context) (bool, error) {
-		core := self.phone.app.Core()
+		core := phone.app.Core()
 		evs, follower := core.EvsClient(), core.ConfigFollower()
 		if evs == nil || !evs.Format2Admitted() || follower == nil {
 			return false, nil
@@ -490,5 +497,4 @@ func (self *userParStack) reopenPhone(ctx context.Context, t testing.TB, between
 		engine, _ := follower.StandingPolicy()
 		return engine != nil && engine.State() != nil, nil
 	})
-	self.phoneRecord = userBot5ApprovalReplica(ctx, t, self.phone.app, self.laptop, self.vaultId)
 }
