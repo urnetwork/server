@@ -240,7 +240,12 @@ func TestE2eUserEnc3(t *testing.T) {
 		if turn := phone.ask(ctx, t, there, recall); turn.answer != "By two fingers." || !strings.Contains(phone.promptOf("tansy canary"), "two fingers") {
 			t.Errorf("the run continued in the enclave answered %q", turn.answer)
 		}
-		// her desk takes the run back once it reads that the agent there is done, as the command would tell her
+		// The enclave holds the run while its agent is open, idle or not (QD-2094). So her desk names the holder, and she
+		// takes the run on from its last turn, a fork.
+		held := desk.cli.converse(ctx, nil, "harness", "continue", runs[2])
+		if want := "is live: device:" + target.SidecarId.String() + " holds it; fork it with --at"; held.err == nil || !strings.Contains(held.output, want) {
+			t.Errorf("the desk continued a run the enclave holds: %v\n%s", held.err, held.output)
+		}
 		theirs, err := sidecar.ParseId(runs[2])
 		if err != nil {
 			t.Fatal(err)
@@ -249,16 +254,11 @@ func TestE2eUserEnc3(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		unread := ""
-		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the desk to read that the enclave's agent is done", func(step context.Context) (bool, error) {
-			plan, err := continues.Plan(step, &sidecar.SessionContinueSpec{RunId: theirs})
-			if told := fmt.Sprint(err); err != nil && told != unread {
-				unread = told
-				t.Logf("the desk cannot read the enclave's run yet: %s", told)
-			}
-			return err == nil && !plan.Live && plan.LiveUnknown == "", nil
-		})
-		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2])
+		last, err := continues.Plan(ctx, &sidecar.SessionContinueSpec{RunId: theirs})
+		if err != nil {
+			t.Fatalf("read the enclave's run at the desk: %v", err)
+		}
+		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2], "--at="+last.NodeId.String())
 		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
 		if back.err != nil || home == nil {
 			t.Fatalf("continue the enclave's run at the desk: %v\n%s", back.err, back.output)
@@ -296,6 +296,20 @@ func TestE2eUserEnc3(t *testing.T) {
 			}
 		})
 		stopped := time.Now()
+		// the enclave's hold on the run ends with it, and then her desk may simply go on
+		unread := ""
+		awaitPassiveVaultWithinT3(t, ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+30*time.Second, "the stopped enclave's run to be free", func(step context.Context) (bool, error) {
+			plan, err := continues.Plan(step, &sidecar.SessionContinueSpec{RunId: theirs})
+			if told := fmt.Sprint(err); err != nil && told != unread {
+				unread = told
+				t.Logf("the desk cannot read the stopped enclave's run yet: %s", told)
+			}
+			return err == nil && !plan.Live && plan.LiveUnknown == "", nil
+		})
+		free := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "n"}}, "harness", "continue", runs[2])
+		if free.err != nil || !strings.Contains(free.output, "nothing was started") {
+			t.Errorf("continue the stopped enclave's run at the desk: %v\n%s", free.err, free.output)
+		}
 		offered := func(app *sdk.Sidecar) []string {
 			t.Helper()
 			shown, err := app.Calendar().LinksToReplace(fmt.Sprintf(`{"revoked_sidecar_id":%q,"revoked_at_ms":%d}`, target.SidecarId, stopped.UnixMilli()))
