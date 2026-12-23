@@ -250,7 +250,7 @@ func TestFeedbackAutoTierClosedSchemaAndDedupe(t *testing.T) {
 		if member := testFeedbackColumn(t, world.ctx, answered.entry(t).Id, "member_id"); member != "" {
 			t.Fatalf("the indexer's report is in %s's thread", member)
 		}
-		events, _ := world.events(device, "member", "", "")
+		events, _ = world.events(device, "member", "", "")
 		for _, event := range events {
 			if event.Event.Entry == answered.entry(t).Id {
 				t.Fatal("a member reads the indexer's report")

@@ -24,36 +24,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
-// The cases whole. A shipped build can neither install nor run a template yet, so none of them is a pass, and each names
-// what it waits on beside that. What the product does today is held by the part tests below, on a deployment's half that
-// is the test's own (user_tmpl_checks_host_test.go).
-const tmplChecksNoProvider = "nothing implements sidecar.ProgramTemplateProvider, the reader of a repository, the fetching of tools and the checkout in the agents' enclave, so no shipped build installs or runs a template"
-
-// TMPL-6: a colleague's pull request, the required gate and the program's own red one.
-func TestE2eUserTmpl6(t *testing.T) {
-	t.Skip("TMPL-6 waits on a provider: " + tmplChecksNoProvider + "; and on a scheduled run's delivery for step 3: its branch and draft pull request, and the reading of that request's CI, the row's \"CI failing: 1\". TestE2eUserTmpl6Notes holds steps 1 and 2")
-}
-
-// TMPL-7: tools held to the lockfile, and no telemetry.
-func TestE2eUserTmpl7(t *testing.T) {
-	t.Skip("TMPL-7 waits on a provider: " + tmplChecksNoProvider + "; it is what would run cargo install --locked --version and check a signature. TestE2eUserTmpl7Pins holds the rest")
-}
-
-// TMPL-8: what the agent is given, and its three attempts.
-func TestE2eUserTmpl8(t *testing.T) {
-	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; on the agent a run starts, with its situation note and the meter's line each turn; and on the open thread of a run that could not run, which an agents' enclave may not write into its sponsor's vault (sidecar.recordRoutesFor), report_problem's included. TestE2eUserTmpl8Attempts holds the instructions, the three attempts and the run and the install stopped by the missing uv")
-}
-
-// TMPL-9: checks people act on.
-func TestE2eUserTmpl9(t *testing.T) {
-	t.Skip("TMPL-9 waits on a provider: " + tmplChecksNoProvider + "; and on a scheduled run's delivery: the \"Changes checks:\" pull request a pause proposes, and a closed one counted as not acted on. TestE2eUserTmpl9Marks holds the marks, the pause and the resume")
-}
-
-// TMPL-10: Guardrails in six repositories.
-func TestE2eUserTmpl10(t *testing.T) {
-	t.Skip("TMPL-10 waits on a provider: " + tmplChecksNoProvider + "; it is also what would push the fix of a scheduled run, whose smaller baseline is its own pull request. TestE2eUserTmpl10Guardrails holds the six installs, their baselines, the notes on a change and a scheduled run in each language")
-}
-
 const (
 	tmplChecksTrigger = "weekly mon 06:00"
 	// Text of Dana's repositories, which no hosted service may hold.
@@ -227,7 +197,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		"src/lib.rs": "// " + tmplChecksCanary + "\npub fn double(value: u32) -> u32 {\n    value * 2\n}\n\n#[test]\nfn doubles() {}\n",
 	}}
 	withTmplChecksWorld(t, "dana-pins", repositories, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		request, preview := world.approve(ctx, t, "guardrails", "acme/web")
+		preview := world.preview(t, "guardrails", "acme/web")
 		index := slices.IndexFunc(preview.Checks, func(check sidecar.ProgramTemplateCheck) bool { return check.Tool == "Biome" })
 		if index < 0 {
 			t.Fatalf("Guardrails runs no Biome on acme/web: %+v", preview.Checks)
@@ -239,6 +209,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 
 		// the first run stops at the tampered build
 		world.host.serve(biome.Tool, biome.Version, tampered)
+		request := world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/web"}, preview)
 		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), mismatch) {
 			t.Fatalf("a tampered Biome's install answered %s: %v", answer, err)
 		}
@@ -247,8 +218,9 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 
-		// with the lockfile's own build the same approval goes on, each tool verified before the first command
+		// with the lockfile's own build Dana installs it again, each tool verified before the first command
 		world.host.serve(biome.Tool, biome.Version, genuine)
+		request, preview = world.again(ctx, t, "guardrails", "acme/web")
 		web := world.finish(ctx, t, request, preview)
 		_, engine := world.install(ctx, t, "guardrails", "acme/engine")
 		for repository, preview := range map[string]*sidecar.ProgramTemplatePreview{"acme/web": preview, "acme/engine": engine} {
@@ -286,16 +258,17 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		}
 		world.host.serve(biome.Tool, biome.Version, genuine)
 
-		// the eval suite's Inspect starts with the template's env file; the proxy sees nobody but the git host
+		// the eval suite's Vitest starts with the template's env file; the proxy sees nobody but the git host
+		guarded := len(world.host.ran("acme/web", "install"))
 		_, evals := world.install(ctx, t, "evals", "acme/web")
 		env := map[string]string{}
 		for line := range strings.Lines(world.files(ctx, t, "acme/web")[".ur/evals/env"]) {
 			name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
 			env[name] = value
 		}
-		inspected := slices.DeleteFunc(world.host.ran("acme/web", "install"), func(command *tmplChecksCommand) bool { return command.Check.Tool != "Inspect" })
-		if len(evals.Checks) != 1 || len(inspected) != 1 || env["DO_NOT_TRACK"] != "1" || !maps.Equal(inspected[0].Env, env) {
-			t.Fatalf("Inspect ran %d times, under another environment than the env file's %v", len(inspected), env)
+		suites := world.host.ran("acme/web", "install")[guarded:]
+		if len(evals.Checks) != 1 || len(suites) != 1 || suites[0].Check.Tool != "Vitest" || env["DO_NOT_TRACK"] != "1" || !maps.Equal(suites[0].Env, env) {
+			t.Fatalf("Vitest ran %d times, under another environment than the env file's %v", len(suites), env)
 		}
 		if strangers := world.host.strangers(); len(strangers) != 0 {
 			t.Fatalf("the tools called %v", strangers)
@@ -312,7 +285,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 				t.Fatalf("%s with no switches: %v %s", check.Tool, err, out)
 			}
 		}
-		if strangers := world.host.strangers(); len(strangers) != 2 || !strings.HasPrefix(strangers[0], "telemetry.biome.example") || !strings.HasPrefix(strangers[1], "analytics.eval.example") {
+		if strangers := world.host.strangers(); len(strangers) != 2 || !strings.HasPrefix(strangers[0], "telemetry.biome.example") || !strings.HasPrefix(strangers[1], "telemetry.vite.example") {
 			t.Fatalf("with no switches the proxy saw %v", strangers)
 		}
 		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "Unexpected any. Specify", "command": "cargo clippy --locked"})
@@ -440,7 +413,11 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		if len(world.host.asked()) != 5 || len(world.host.kept()) != 1 {
 			t.Fatal("a run with no uv still asked for a fix or kept a result")
 		}
-		// and an install's first run tells Dana why, changing nothing until uv is there
+		// the enclave may not write in her vault, so her own device files it from the run's result
+		if row := world.thread(ctx, t, "problem", reason); row.State != "open" || row.WaitsOn != "person" || !row.Blocks {
+			t.Fatalf("Dana's threads show the run that couldn't run as %+v", row)
+		}
+		// and an install's first run tells Dana why, changing nothing until uv is there and she installs it again
 		request, gate := world.approve(ctx, t, "ci-gate", repository)
 		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("a first run with no uv answered %s: %v", answer, err)
@@ -449,6 +426,7 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			t.Fatal("a run with no uv pushed something")
 		}
 		without(false)
+		request, gate = world.again(ctx, t, "ci-gate", repository)
 		world.finish(ctx, t, request, gate)
 		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "is assigned to but never used", "reason": "isn't installed in"})
 		qualification.checkpoint(t, world.World)
@@ -721,6 +699,83 @@ func tmplChecksGuardedRepositories() []*tmplChecksGuarded {
 	}
 }
 
+// Installs Guardrails on one of the six by install and holds what it did there: the previewed files alone, the
+// repository's own tools and settings, each finding recorded once, and notes on what a change adds.
+func guardTmplRepository(ctx context.Context, t testing.TB, world *tmplChecksWorld, row *tmplChecksGuarded, install func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult) *sidecar.ProgramTemplateResult {
+	t.Helper()
+	const baseline = ".ur/guardrails/baseline.json"
+	repository := "acme/" + row.name
+	// the terminal's dry run is the app's plan, and writes nothing
+	plan := world.preview(t, "guardrails", repository)
+	dry := userReviewJson[sidecar.ProgramTemplatePreview](t, world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo="+repository, "--dry-run", "--json"), nil)
+	if dry.PreviewSha256 != plan.PreviewSha256 || len(dry.Files) == 0 || len(tmplChecksPulls(t, world, repository)) != 0 {
+		t.Fatalf("the terminal plans another install of %s than the app, or its dry run wrote something", repository)
+	}
+	result, preview := install(plan), plan
+	tools := []string{}
+	for _, check := range preview.Checks {
+		tools = append(tools, check.Tool)
+	}
+	if !slices.Equal(tools, row.tools) || result.Findings != row.findings {
+		t.Fatalf("Guardrails on %s runs %v and found %d", repository, tools, result.Findings)
+	}
+	files := world.files(ctx, t, repository)
+	written := ""
+	for _, change := range preview.Files {
+		if change.Action != "adopt" && files[change.Path] != change.After {
+			t.Fatalf("%s's %s is not the previewed one", repository, change.Path)
+		}
+		written += change.After
+	}
+	for name, words := range row.installs {
+		for _, word := range words {
+			if !strings.Contains(files[name], word) {
+				t.Fatalf("%s's %s lacks %q:\n%s", repository, name, word, files[name])
+			}
+		}
+	}
+	for name, text := range row.files {
+		if row.installs[name] == nil && files[name] != text {
+			t.Fatalf("the install changed %s's own %s", repository, name)
+		}
+	}
+	for _, check := range preview.Checks {
+		written += strings.Join(check.Command, " ") + "\n"
+	}
+	if groups := regexp.MustCompile(`"ALL"|clippy::(restriction|nursery)|(?m)^(restriction|nursery) =`).FindAllString(written, -1); len(groups) != 0 {
+		t.Fatalf("Guardrails turns on %v whole on %s", groups, repository)
+	}
+	recorded := map[string][]string{}
+	if err := json.Unmarshal([]byte(files[baseline]), &recorded); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, tool := range row.tools {
+		if _, ok := recorded[tool]; !ok {
+			t.Fatalf("%s's baseline leaves out %s", repository, tool)
+		}
+	}
+	for _, findings := range recorded {
+		count += len(findings)
+	}
+	if count != row.findings {
+		t.Fatalf("%s's baseline records %d findings of %d", repository, count, row.findings)
+	}
+
+	// a change's own findings on its lines, one it records in the baseline instead among them
+	tool := row.tools[len(row.tools)-1]
+	recorded[tool] = append(recorded[tool], "another")
+	change := maps.Clone(row.change)
+	change[baseline] = tmplChecksRequest(t, recorded) + "\n"
+	pull := world.propose(ctx, t, repository, "Something new", change)
+	job := world.pullJobs(ctx, t, pull)["ur-guardrails"]
+	want := append([]string{"failure " + baseline + ":0 Guardrails: The baseline of " + tool + " may only fall"}, row.notes...)
+	if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, want) {
+		t.Fatalf("the change to %s: %s with\n%s\n%s", repository, job.Conclusion, strings.Join(notes, "\n"), job.Log)
+	}
+	return result
+}
+
 // TMPL-10, the part the product can do. Guardrails takes each repository's own tools and configuration, records what it finds there once, and notes
 // only what a change adds, an export nothing uses among it. The record never grows and can't be removed.
 func TestE2eUserTmpl10Guardrails(t *testing.T) {
@@ -738,75 +793,9 @@ func TestE2eUserTmpl10Guardrails(t *testing.T) {
 				qualification.checkpoint(t, world.World)
 			}
 			repository := "acme/" + row.name
-			// the terminal's dry run is the app's plan, and writes nothing
-			plan := world.preview(t, "guardrails", repository)
-			dry := userReviewJson[sidecar.ProgramTemplatePreview](t, world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo="+repository, "--dry-run", "--json"), nil)
-			if dry.PreviewSha256 != plan.PreviewSha256 || len(dry.Files) == 0 || len(tmplChecksPulls(t, world, repository)) != 0 {
-				t.Fatalf("the terminal plans another install of %s than the app, or its dry run wrote something", repository)
-			}
-			result, preview := world.install(ctx, t, "guardrails", repository)
-			programs[repository] = result.Program
-			tools := []string{}
-			for _, check := range preview.Checks {
-				tools = append(tools, check.Tool)
-			}
-			if !slices.Equal(tools, row.tools) || result.Findings != row.findings {
-				t.Fatalf("Guardrails on %s runs %v and found %d", repository, tools, result.Findings)
-			}
-			files := world.files(ctx, t, repository)
-			written := ""
-			for _, change := range preview.Files {
-				if change.Action != "adopt" && files[change.Path] != change.After {
-					t.Fatalf("%s's %s is not the previewed one", repository, change.Path)
-				}
-				written += change.After
-			}
-			for name, words := range row.installs {
-				for _, word := range words {
-					if !strings.Contains(files[name], word) {
-						t.Fatalf("%s's %s lacks %q:\n%s", repository, name, word, files[name])
-					}
-				}
-			}
-			for name, text := range row.files {
-				if row.installs[name] == nil && files[name] != text {
-					t.Fatalf("the install changed %s's own %s", repository, name)
-				}
-			}
-			for _, check := range preview.Checks {
-				written += strings.Join(check.Command, " ") + "\n"
-			}
-			if groups := regexp.MustCompile(`"ALL"|clippy::(restriction|nursery)|(?m)^(restriction|nursery) =`).FindAllString(written, -1); len(groups) != 0 {
-				t.Fatalf("Guardrails turns on %v whole on %s", groups, repository)
-			}
-			recorded := map[string][]string{}
-			if err := json.Unmarshal([]byte(files[baseline]), &recorded); err != nil {
-				t.Fatal(err)
-			}
-			count := 0
-			for _, tool := range row.tools {
-				if _, ok := recorded[tool]; !ok {
-					t.Fatalf("%s's baseline leaves out %s", repository, tool)
-				}
-			}
-			for _, findings := range recorded {
-				count += len(findings)
-			}
-			if count != row.findings {
-				t.Fatalf("%s's baseline records %d findings of %d", repository, count, row.findings)
-			}
-
-			// a change's own findings on its lines, one it records in the baseline instead among them
-			tool := row.tools[len(row.tools)-1]
-			recorded[tool] = append(recorded[tool], "another")
-			change := maps.Clone(row.change)
-			change[baseline] = tmplChecksRequest(t, recorded) + "\n"
-			pull := world.propose(ctx, t, repository, "Something new", change)
-			job := world.pullJobs(ctx, t, pull)["ur-guardrails"]
-			want := append([]string{"failure " + baseline + ":0 Guardrails: The baseline of " + tool + " may only fall"}, row.notes...)
-			if notes := tmplChecksNotes(job); job.Conclusion != computetest.FakeGitCiFailure || !slices.Equal(notes, want) {
-				t.Fatalf("the change to %s: %s with\n%s\n%s", repository, job.Conclusion, strings.Join(notes, "\n"), job.Log)
-			}
+			programs[repository] = guardTmplRepository(ctx, t, world, row, func(preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
+				return world.finish(ctx, t, world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: repository}, preview), preview)
+			}).Program
 		}
 
 		// cargo-deny names no line, so what it bans fails the whole job

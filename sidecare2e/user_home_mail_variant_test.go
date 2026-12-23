@@ -438,6 +438,8 @@ func (self *userHome9) openRosa(t testing.TB) {
 	ctx, smoke := self.ctx, defaultWorldSmokeMailSettings()
 	network, err := self.World.AddNetworkBeforeMove(ctx, "rosa", 1, func(_ string, device *sidecar.SidecarSettings) { userHome9Prove(device) })
 	check(err)
+	// Rosa pays for a plan of her own, so evs holds her store for the whole case
+	check(worldNameHostedStore(ctx, network.NetworkId, true))
 	rosa := &userHome9Friend{home: self, network: network}
 	laptop := network.Owner()
 	check(worldAgeNetwork(ctx, network.NetworkId, smoke.SenderNetworkAge))
