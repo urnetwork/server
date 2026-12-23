@@ -29,6 +29,7 @@ import (
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
@@ -891,8 +892,9 @@ func (self *thr17Dana) at(t testing.TB, start time.Time, after time.Duration) {
 	self.desk.clock.advanceTo(t, start.Add(after))
 }
 
-// Dana's own runs. Each model leaves two questions, and she deals with one after the other over the day.
-func (self *thr17Dana) use(ctx context.Context, t testing.TB) {
+// Dana's own runs. Each model leaves two questions, and she deals with one after the other over the day. Returns the question she
+// answered.
+func (self *thr17Dana) use(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	desk := self.desk
 	word := desk.privacy.word
@@ -969,6 +971,7 @@ func (self *thr17Dana) use(ctx context.Context, t testing.TB) {
 	desk.thrFolderDrop(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: found[asks[1]]}, asks[1])
 	self.at(t, start, 5*time.Hour)
 	desk.thrFolderDrop(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: found[fits], NotOpen: true}, fits)
+	return region
 }
 
 // Her vault, read on her phone, keeps each model's threads for her own history.
@@ -1041,7 +1044,9 @@ func TestE2eUserThr17(t *testing.T) {
 		model, name := measured.ship(t, style)
 		models, dana.models[style] = append(models, model), name
 	}
-	withDueDesk(t, &dueOptions{Models: models, StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-17", nil)
+	closing.leaveOut("the case reads what Dana's own record keeps of each thread, by model and harness", sidecartest.CaseCheckRecord)
+	withDueDesk(t, &dueOptions{Models: models, StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		dana.desk = desk
 		desk.clock.advanceTo(t, desk.start)
 		for _, method := range sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}) {
@@ -1050,11 +1055,12 @@ func TestE2eUserThr17(t *testing.T) {
 			}
 		}
 		dana.catalog(ctx, t)
-		dana.use(ctx, t)
+		question := dana.use(ctx, t)
 		desk.interruptStore(t)
 		dana.history(ctx, t)
 		// what she dropped, and why, changed nothing the bench measures
 		dana.catalog(ctx, t)
+		desk.closesThr(ctx, t, closing, map[string]string{"a question": question})
 	})
 }
 
@@ -1109,7 +1115,9 @@ type thr17Session struct {
 // relay and all they reach are ur's own.
 func TestE2eUserThr17Attached(t *testing.T) {
 	pulls := openThr17Pulls(t)
-	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-17", nil)
+	closing.leaveOut("the case reads the threads each session left, by harness and model, once all have ended", sidecartest.CaseCheckRecord)
+	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		git, err := exec.LookPath("git")
 		if err != nil {
@@ -1232,5 +1240,7 @@ func TestE2eUserThr17Attached(t *testing.T) {
 				}
 			}
 		}
+		left := sessions[slices.IndexFunc(sessions, func(session *thr17Session) bool { return session.left.branch })]
+		desk.closesThr(ctx, t, closing, map[string]string{"a repository's folder": filepath.Join(left.folder, thr17Shop)})
 	})
 }

@@ -75,6 +75,12 @@ func (self *dueDesk) urYes(ctx context.Context, t testing.TB, args ...string) st
 // Dana reads the approval on her phone and gives it.
 func (self *dueDesk) approve(ctx context.Context, t testing.TB, text string) {
 	t.Helper()
+	self.decide(ctx, t, text, sdk.SidecarDecisionApprove)
+}
+
+// Gives Dana's answer to what her phone shows of an approval, and returns what it showed.
+func (self *dueDesk) decide(ctx context.Context, t testing.TB, text, decision string) *sdk.SidecarApprovalItem {
+	t.Helper()
 	id, err := sidecar.ParseId(text)
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +93,8 @@ func (self *dueDesk) approve(ctx context.Context, t testing.TB, text string) {
 	if shown.Channel != "device" || shown.ApprovalId == nil {
 		t.Fatalf("Dana's phone shows %+v", shown)
 	}
-	s12SdkResult(ctx, t, "approve on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+	s12SdkResult(ctx, t, decision+" on Dana's phone", func(callback sdk.SidecarResultCallback) {
+		approvals.Decide(shown.ApprovalId, decision, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -96,6 +102,7 @@ func (self *dueDesk) approve(ctx context.Context, t testing.TB, text string) {
 	if err := self.gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
+	return shown
 }
 
 // Dana's laptop as her programs' runner, with her phone for its approvals.
