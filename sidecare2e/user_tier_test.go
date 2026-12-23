@@ -694,7 +694,7 @@ func TestE2eUserTier17(t *testing.T) {
 			t.Fatalf("after Ana's change the compute item is on %s with %d seats, %d blocks and %d uninvoiced", meter.Subscription(), seats, blocks, uninvoiced)
 		}
 
-		// acme's log holds its people, their devices and its repo, and nothing of its bill.
+		// acme's log holds its people, their devices, its own repos and the one it made, and nothing of its bill.
 		world.closing.expect(&caseNetwork{
 			network: team.T3Network, client: team.Owner.Devices()[0].Follower().Client(), files: []*caseRepoFile{note},
 			deviceNames: tierDeviceNames(team.Owner.Devices()[0], map[string]*sidecar.Sidecar{
@@ -702,9 +702,9 @@ func TestE2eUserTier17(t *testing.T) {
 				"Ben's laptop": ben.Devices()[0].Sidecar(), "Cleo's laptop": cleo.Devices()[0].Sidecar(), "Dee's laptop": deeDevices[0].Sidecar(),
 			}),
 			statements: []string{
-				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop",
-				"member_admit by laptop", "sidecar_admit by laptop", "member_admit by laptop", "sidecar_admit by laptop",
-				"member_admit by laptop", "sidecar_admit by laptop",
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(directory) by laptop", "repo_create by laptop",
+				"repo_grant by laptop", "member_admit by laptop", "sidecar_admit by laptop", "member_admit by laptop",
+				"sidecar_admit by laptop", "member_admit by laptop", "sidecar_admit by laptop",
 			},
 		})
 		for name, laptop := range map[string]*tierLaptop{"Dee's laptop": deeLaptop, "Cleo's laptop": cleoLaptop} {
