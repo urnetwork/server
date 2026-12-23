@@ -230,7 +230,8 @@ func (self *userTierSearchEgress) DialContext(ctx context.Context, network, addr
 func (self *userTierSearchEgress) Close() error { return nil }
 
 // Dana's enclaves: the Mac asks, her phone approves, and the broker's own routes keep the month and make the machine
-// at the stand-in provider. It is the Mac's launch host, since no build ships one that offers a shape.
+// at the stand-in provider. It is the Mac's launch host here, since a stand-in machine has no room for a build's own
+// source to check: TestComputeEnclaveShippedSource starts, stops and removes one with that source.
 type userTierEnclaves struct {
 	*payEnclaves
 	sheets *userTierSheets

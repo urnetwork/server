@@ -215,8 +215,9 @@ var sidecarAllowlist = []string{
 	"POST /smtp/dkim-keys",
 	"GET /smtp/status",
 	"GET /smtp/reports",
-	// §21.16's status, the one /abuse/ route on the list (ABUSE-M5-11)
+	// §21.16's status (ABUSE-M5-11) and a person's mail report (§21.8), the two /abuse/ routes on the list
 	"GET /abuse/status",
+	"POST /abuse/mail-report",
 	// §13.15's certificate routes (TLS-M5-16)
 	"POST /tls/cert-order",
 	"GET /tls/cert-order/([^/]+)",
@@ -259,6 +260,8 @@ var sidecarAllowlist = []string{
 	"POST /network/config/reseed",
 	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 	"POST /network/config/adopt",
+	// §7.9's downgrade: the hosted log stopped for the store that takes it over
+	"POST /network/config/release",
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04)
 	"GET /compute/balance",
 	"POST /compute/checkout",
@@ -297,6 +300,7 @@ var sidecarRouteFamilies = []string{
 	"/socket/",
 	"/dns/",
 	"/abuse/status",
+	"/abuse/mail-report",
 	"/compute/",
 }
 

@@ -264,8 +264,8 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		<-room.room.done
-		if row := world.sponsor.row(ctx, target.SidecarId); row.GetRevokedAt() == 0 || room.room.state() != "deleted" || !room.room.endedFirst {
-			t.Errorf("the stopped room is %s, ended first %t, its device revoked at %d", room.room.state(), room.room.endedFirst, row.GetRevokedAt())
+		if row := world.sponsor.row(ctx, target.SidecarId); row.GetRevokedAt() == 0 || room.room.state() != "deleted" || !room.room.revokedFirst {
+			t.Errorf("the stopped room is %s, revoked first %t, its device revoked at %d", room.room.state(), room.room.revokedFirst, row.GetRevokedAt())
 		}
 		if card := world.awaitShown(ctx, t, name, "stopped"); card.Incarnation != 1 {
 			t.Errorf("the stopped enclave shows as %+v", card)

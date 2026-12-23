@@ -95,15 +95,16 @@ type due26Home struct {
 	writer      *sidecar.SidecarRecord
 	gate        *sidecar.ApprovalGate
 	model       *computetest.ScriptedModel
-	privacy     *due26Privacy
+	closing     *caseClose
 	shared      *sidecar.EvsRepo
 	seed        *sidecar.EvsWriteResult
+	// the questions her laptop's app showed, by agent
+	asked []string
 }
 
 // Opens the signed world, both devices and the laptop's daemon.
-func openDue26Home(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, model *computetest.ScriptedModel, zone string) *due26Home {
+func openDue26Home(ctx context.Context, t testing.TB, closing *caseClose, world *World, space *sdk.NetworkSpace, model *computetest.ScriptedModel, zone string) *due26Home {
 	t.Helper()
-	privacy := openDue26Privacy(t, world)
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "dana-questions"
 	settings.OwnerDeviceCount = 1
@@ -122,9 +123,9 @@ func openDue26Home(ctx context.Context, t testing.TB, world *World, space *sdk.N
 	if _, err := team.SaveAclPolicy(ctx, laptop, `{"evidenceDefault":["device"]}`); err != nil {
 		t.Fatal(err)
 	}
-	home := &due26Home{world: world, model: model, privacy: privacy}
+	home := &due26Home{world: world, model: model, closing: closing}
 	home.phone = openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
-	t.Cleanup(func() { home.phone.close(t) })
+	userVariantCleanup(t, func() { home.phone.close(t) })
 	userFindAdmitPhone(ctx, t, laptop, home.phone.app)
 	registration, err := userBotAgentsClient(t, laptop).RegisterMe(ctx, nil)
 	if err != nil || registration == nil {
@@ -156,8 +157,9 @@ func openDue26Home(ctx context.Context, t testing.TB, world *World, space *sdk.N
 }
 
 // Starts the device's daemon with the shipped Harness methods and its local
-// engine. The app and the terminal look for the same socket under their own names.
-func openDue26Desk(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device, engine sidecar.InferLocalEngine, zone string) *due26Desk {
+// engine, and with any methods more. The app and the terminal look for the same
+// socket under their own names.
+func openDue26Desk(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device, engine sidecar.InferLocalEngine, zone string, more ...*sidecar.DaemonMethod) *due26Desk {
 	t.Helper()
 	core := laptop.Sidecar()
 	if err := core.SetInferLocalEngine(engine); err != nil {
@@ -174,7 +176,7 @@ func openDue26Desk(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(directory) })
+	userVariantCleanup(t, func() { os.RemoveAll(directory) })
 	home := filepath.Join(directory, "home")
 	for _, path := range []string{home, filepath.Join(directory, "ur")} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
@@ -194,6 +196,7 @@ func openDue26Desk(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device
 		Network: func(*sidecar.DaemonCall, string) (sidecar.DaemonGitNetwork, error) { return core, nil },
 	})...)
 	methods = append(methods, sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})...)
+	methods = append(methods, more...)
 	for _, method := range methods {
 		if err := daemon.RegisterMethod(method); err != nil {
 			daemon.Close()
@@ -206,7 +209,7 @@ func openDue26Desk(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device
 	}
 	finished := make(chan error, 1)
 	go func() { finished <- daemon.Run() }()
-	t.Cleanup(func() {
+	userVariantCleanup(t, func() {
 		daemon.Close()
 		if err := <-finished; err != nil {
 			t.Errorf("close the laptop's daemon: %v", err)
@@ -221,7 +224,8 @@ func openDue26Desk(ctx context.Context, t testing.TB, laptop *sidecart3.T3Device
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(self.app.Close)
+	userVariantCleanup(t, self.app.Close)
+	hearCaseApp(t, self.app)
 	self.view, err = self.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
@@ -262,17 +266,17 @@ func (self *due26Home) open(ctx context.Context, t testing.TB, name, model strin
 		t.Fatalf("open %s from the laptop's app: %v", name, err)
 	}
 	agent := userBotFileAgent(t, self.laptop.Sidecar(), id)
-	t.Cleanup(func() { agent.Close() })
+	userVariantCleanup(t, func() { agent.Close() })
 	logDue26Answers(t, self.harness, name)
 	run := &due26Run{home: self, agent: agent, id: id, run: agent.Run().Id().String(), phone: &userBot5Cursor{}}
 	events, stop := watchUserBotFileEvents(ctx, self.view)
-	t.Cleanup(stop)
+	userVariantCleanup(t, stop)
 	run.events = events
 	readUserBot5OwnDesktop(ctx, t, self.phone.app, self.laptop, agent.Name())
 	daemon := &userBot5Daemon{path: self.socket, desktop: self.laptop, agent: agent,
 		network: self.laptop.Sidecar().Identity().NetworkId.String()}
 	run.link = requireUserBot5Attach(ctx, t, daemon, self.phone.app.Core())
-	t.Cleanup(func() { run.link.close(t) })
+	userVariantCleanup(t, func() { run.link.close(t) })
 	return run
 }
 
