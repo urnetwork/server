@@ -189,6 +189,8 @@ func TestE2eUserImp1(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-1")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Product, settings.Shipped, settings.Timeout = "dana-imp1", true, true, 14*time.Minute
+	face := newUserHumanAuthenticator(t)
+	settings.Presence = face
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
 	closing := newCaseClose(t, "IMP-1", nil)
 	settings.ConfigureWorld = closing.join
@@ -247,6 +249,8 @@ func TestE2eUserImp1(t *testing.T) {
 		// the rest is with a gate the fixture puts on the phone, as ur daemon does on a computer
 		_, ungate := gateUserDecPhone(ctx, t, phone.Core())
 		defer ungate()
+		// the phone approves its own request, so it asks for her face or fingerprint (DESIGN 16.6)
+		(&userHumanWorld{phone: world.phone, owner: world.network.Owner(), person: face}).registerPresence(ctx, t)
 
 		world.whileCardWaits(func() error {
 			if rooms := len(world.enclaves.rooms.all()); rooms != 0 {
