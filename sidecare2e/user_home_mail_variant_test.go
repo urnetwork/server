@@ -714,6 +714,27 @@ func (self *userHome9) press(t testing.TB, device *bwApp, draft *sdk.SidecarDraf
 	return sidecarMailResult(self.ctx, t, func(callback sdk.SidecarResultCallback) { device.app.GetMail().Send(draft, callback) })
 }
 
+// Sam presses Send, and the lid of the laptop that holds the store closes between the message's sent copy and its
+// delivery.
+func (self *userHome9) pressAsleep(t testing.TB, device *bwApp, draft *sdk.SidecarDraft, holder *bwApp) *sdk.SidecarResult {
+	t.Helper()
+	const copied = "mail.send.copy.after"
+	barriers := self.World.T3().Net().Barriers()
+	if err := barriers.Arm(copied, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	return sidecarMailResult(self.ctx, t, func(callback sdk.SidecarResultCallback) {
+		device.app.GetMail().Send(draft, callback)
+		if err := barriers.AwaitHeld(self.ctx, copied, ""); err != nil {
+			t.Fatalf("the %s's message has no sent copy: %v", device.Name, err)
+		}
+		self.sleep(t, holder)
+		if err := barriers.Release(copied); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // Sam presses Send, reads what the app asks him about the message, says yes there and presses Send again. Answers the
 // send's id. A message to somebody he has already said yes to goes at the first press.
 func (self *userHome9) sends(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) string {
@@ -1162,8 +1183,19 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		// his mail is open on the desktop too
 		home.requireInbox(t, desktop)
 
-		// the laptop sleeps, and with it the store
-		home.sleep(t, laptop)
+		// the laptop sleeps, and with it the store, as a note to himself from the desktop has its sent copy there and not
+		// yet its delivery: a deposit in his mailbox, which waits for the holder
+		note := home.letter("a note from the desktop", home.Address)
+		home.keep(note)
+		noteDraft := home.draft("", home.Address)
+		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
+		noted := home.pressAsleep(t, desktop, noteDraft, laptop)
+		if !noted.Ok {
+			t.Fatalf("the desktop's note as the store fell asleep: %+v", noted)
+		}
+		if waiting, err := desktop.app.Core().EvsClient().QueueWaiting(false); err != nil || len(waiting) != 1 {
+			t.Errorf("the desktop's note is not the one change waiting for the store: %d, %v", len(waiting), err)
+		}
 		late := home.shopWrites(t, "the late letter", home.Address)
 		lateNote, lateNoteId := home.rosa.writes(t, "Rosa's late note")
 		home.shopKeeps(t, late)
@@ -1172,17 +1204,6 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		draft := home.draft("Sam's draft", home.World.dnssec.sender.Address("returns"))
 		if result := home.press(t, phone, draft); result.Ok {
 			t.Errorf("Sam's draft to somebody new went with the laptop asleep: %+v", result)
-		}
-		// a note to himself from another of his devices is a deposit in his mailbox, which waits there for the holder
-		note := home.letter("a note from the desktop", home.Address)
-		home.keep(note)
-		noteDraft := home.draft("", home.Address)
-		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
-		if result := home.press(t, desktop, noteDraft); !result.Ok {
-			t.Fatalf("the desktop's note with the store asleep: %+v", result)
-		}
-		if waiting, err := desktop.app.Core().EvsClient().QueueWaiting(false); err != nil || len(waiting) != 1 {
-			t.Errorf("the desktop's note is not the one change waiting for the store: %d, %v", len(waiting), err)
 		}
 		restartBwEdge(t, run, home.World)
 		home.shopKeeps(t, late)
