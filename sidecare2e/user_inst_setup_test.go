@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -81,8 +82,20 @@ func inst9Invited(ctx context.Context, t testing.TB, world *inst7World, team *Wo
 	return member, invite
 }
 
+// Sam's Team, acme, whose Admin Ben has a phone. Answers Sam's own side of the world: his session in the Team's network.
+func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam, *WorldTeamMember, *userSdkPhone, *userVariantWorld) {
+	t.Helper()
+	team, phone := inst9Team(ctx, t, world, func(root string) *userSdkPhone {
+		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, root, sdk.SidecarComponentEvs)
+		t.Cleanup(func() { phone.close(t) })
+		return phone
+	})
+	sam, _ := inst9Invited(ctx, t, world, team, "sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	return team, sam, phone, inst9Side(world, team, sam.Root)
+}
+
 // The Team acme and its Admin Ben, with a computer and the phone openPhone opens on his sign-in.
-func inst9Acme(ctx context.Context, t testing.TB, world *inst7World, openPhone func(root string) *userSdkPhone) (*WorldTeam, *userSdkPhone) {
+func inst9Team(ctx context.Context, t testing.TB, world *inst7World, openPhone func(root string) *userSdkPhone) (*WorldTeam, *userSdkPhone) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "acme", 1, nil
@@ -137,13 +150,7 @@ func TestE2eUserInst9(t *testing.T) {
 
 		// 2 and 3. Sam's new desktop, which has OpenCode alone. He accepted acme's invitation; ur setup --invite, which
 		// does that too, has a case of its own below.
-		team, ben := inst9Acme(ctx, t, world, func(root string) *userSdkPhone {
-			phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, root, sdk.SidecarComponentEvs)
-			t.Cleanup(func() { phone.close(t) })
-			return phone
-		})
-		sam, _ := inst9Invited(ctx, t, world, team, "sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-		side := inst9Side(world, team, sam.Root)
+		team, sam, ben, side := inst9Acme(ctx, t, world)
 		desktop := newInst7Laptop(t, side, "desktop", &computetest.FakeHomeHarness{Name: "opencode", Form: computetest.FakeHomeOnPath, Version: "1.9.0", Configured: true})
 		files := desktop.harnessFiles(t)
 		terminal = desktop.Terminal(ctx, t, "setup")
@@ -256,6 +263,12 @@ func acceptInst9Invitation(ctx context.Context, t testing.TB, world *inst7World,
 		t.Fatalf("the browser is opened on %q after the #, not on the invitation's bearer alone", shown)
 	}
 	api := world.World.T3().Api()
+	// the page first reads what is asked, as the person it finds signed in, and offers the invitation beside it
+	var asked oauth.ConsentResult
+	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/consent", person.PersonalRoot, userCommandConsentRequest(t, page), &asked)
+	if asked.AdminCommand == nil || asked.AdminCommand.Path != "/network/auth-keys" {
+		t.Fatalf("the page is asked for another command than ur login's: %+v", asked.AdminCommand)
+	}
 	accepted := &model.AcceptNetworkMemberInviteResult{}
 	site1LoginCall(t, ctx, api, http.MethodPost, "/network/member-invite-accept", person.PersonalRoot, &model.AcceptNetworkMemberInviteArgs{InviteBearer: bearer}, accepted)
 	if accepted.Error != nil || accepted.NetworkId == nil || *accepted.NetworkId != team.NetworkId || accepted.MemberId == nil {
@@ -291,7 +304,7 @@ func awaitInst9Request(ctx context.Context, t testing.TB, app *sdk.Sidecar, side
 // member admit their own.
 func TestE2eUserInst9Invite(t *testing.T) {
 	runInst7World(t, "INST-9", func(ctx context.Context, t testing.TB, world *inst7World) {
-		team, ben := inst9Acme(ctx, t, world, func(root string) *userSdkPhone {
+		team, ben := inst9Team(ctx, t, world, func(root string) *userSdkPhone {
 			phone, closePhone := openUserDecTeamPhone(ctx, t, world.World, root)
 			t.Cleanup(closePhone)
 			return phone

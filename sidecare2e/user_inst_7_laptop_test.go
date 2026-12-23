@@ -353,21 +353,27 @@ func answerInst7Consent(ctx context.Context, t testing.TB, world *userVariantWor
 	return answerUserCommandConsent(ctx, t, world, name, address, credential, "/network/auth-keys", approve)
 }
 
-// Answers the consent page `ur` opened at address on the computer called name for its one command at path, signed in
-// there as credential's person, and follows its redirect back. Answers the code the page shows.
-func answerUserCommandConsent(ctx context.Context, t testing.TB, world *userVariantWorld, name string, address string, credential string, path string, approve bool) string {
+// What the consent page opened at address asks api about.
+func userCommandConsentRequest(t testing.TB, address string) *oauth.ConsentRequest {
 	t.Helper()
 	page, err := url.Parse(address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	query := page.Query()
-	request := &oauth.ConsentRequest{
+	return &oauth.ConsentRequest{
 		ClientId: query.Get("client_id"), RedirectUri: query.Get("redirect_uri"), ResponseType: query.Get("response_type"),
 		Scope: query.Get("scope"), State: query.Get("state"), Resource: query.Get("resource"),
 		CodeChallenge: query.Get("code_challenge"), CodeChallengeMethod: query.Get("code_challenge_method"),
 		DpopJkt: query.Get("dpop_jkt"), AuthorizationDetails: query.Get("authorization_details"),
 	}
+}
+
+// Answers the consent page `ur` opened at address on the computer called name for its one command at path, signed in
+// there as credential's person, and follows its redirect back. Answers the code the page shows.
+func answerUserCommandConsent(ctx context.Context, t testing.TB, world *userVariantWorld, name string, address string, credential string, path string, approve bool) string {
+	t.Helper()
+	request := userCommandConsentRequest(t, address)
 	api := world.World.T3().Api()
 	var consent oauth.ConsentResult
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/consent", "Bearer "+credential, request, &consent)
