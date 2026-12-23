@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -165,6 +166,7 @@ func TestE2eUserImp8(t *testing.T) {
 		world.public.expectImportWindows(closing)
 		const declined, broadcast, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "The rate limits are in the notes, marigold."
 		const question, answered = "Which limit holds for the search page, speedwell?", "Forty a minute on the search page, tamarisk."
+		const first, replied = "Is the export page limited too, foxglove?", "It is, ten a minute, gentian."
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
@@ -237,7 +239,7 @@ func TestE2eUserImp8(t *testing.T) {
 		// 3. the laptop's agent asks it a question there, in the thread the import opened: it is delivered with no card, and
 		// the import's answer, a message of its own that Dana approves as any other, comes back tainted
 		thread := arrived[0].Message.Message.Thread
-		world.asksImport(ctx, t, "planner", thread, question)
+		world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{Thread: thread.String(), Body: question})
 		awaitPassiveVaultT3(t, ctx, "the question to reach the import", func(ctx context.Context) (bool, error) {
 			room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
 			return strings.Contains(string(room.requireAnswered(ctx, t).Result), question), nil
@@ -260,6 +262,36 @@ func TestE2eUserImp8(t *testing.T) {
 			t.Fatalf("%d cards still wait", len(pending))
 		}
 
+		// the laptop's agent also asks first, in a thread of its own: the import has an inbox, a repo of Dana's that its
+		// enclave created and one of her devices formed the group of (DESIGN-COMPUTE 16.6)
+		inbox, err := laptop.AgentRepo(ctx, sidecar.AgentName(importAgent))
+		if err != nil {
+			t.Fatalf("the import has no inbox of its own: %v", err)
+		}
+		awaitWorldRepoKeys(t, ctx, world.World, world.network, inbox)
+		opened := world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: string(importAgent), Subject: "Notes", Body: first})
+		if opened.Repo != hex.EncodeToString(inbox[:]) || opened.Thread == thread.String() {
+			t.Fatalf("the question that opens a thread went to %+v, not to the import's inbox %v", opened, inbox)
+		}
+		awaitPassiveVaultT3(t, ctx, "the first question to reach the import", func(ctx context.Context) (bool, error) {
+			room.tool(ctx, t, "agent_inbox", map[string]any{"unread_only": true})
+			return strings.Contains(string(room.requireAnswered(ctx, t).Result), first), nil
+		})
+		if pending := world.importCards(); len(pending) != 0 {
+			t.Fatalf("a question in the import's inbox left %d cards", len(pending))
+		}
+		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "thread": opened.Thread, "body": replied})
+		card = world.importCard(ctx, t, "agent_send", "planner", replied)
+		closing.showsImportCard(card, replied)
+		requireNotDelivered(ctx, t, laptop, "planner", replied)
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
+		room.requireAnswered(ctx, t)
+		arrived = awaitImportMessages(ctx, t, laptop, "planner", 1)
+		if message := arrived[0].Message.Message; message.Body != replied || message.Thread.String() != opened.Thread || message.From.Name != importAgent || !arrived[0].Taints {
+			t.Fatalf("the import's answer in its own inbox arrived as %+v (taints %t)", message, arrived[0].Taints)
+		}
+		requireNoMessages(ctx, t, laptop, checker)
+
 		// Also: with automatic approvals on, an import's message is hers to decide all the same, and no classifier reads it
 		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
 		classifier.installCheck(ctx, t)
@@ -278,10 +310,9 @@ func TestE2eUserImp8(t *testing.T) {
 		world.finishClose(ctx, t, closing, room, build)
 		reporter.checked = true
 	})
-	endUserImportPart(t, "IMP-8", "an agent in an enclave has no inbox of its own, since the network's log takes no agent repo from an enclave "+
-		"(AclState.checkRepoCreate), so another agent asks an import only in a thread the import opened, which step 3 does here, and never first; "+
-		"and the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so no delivery starts a turn, its questions and "+
-		"results reach nobody but by its history, and agent_launch and agent_prompt, tools of the Harness alone, are not among an import's tools to ask for (step 2)")
+	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so no delivery "+
+		"starts a turn, its questions and results reach nobody but by its history, and agent_launch and agent_prompt, tools of the Harness alone, are "+
+		"not among an import's tools to ask for (step 2)")
 }
 
 // How many agents Dana's agents repo has, as her desk reads it.
@@ -294,22 +325,28 @@ func (self *userImportRoomWorld) agentCount(ctx context.Context, t testing.TB, c
 	return len(read.Agents)
 }
 
-// An agent of Dana's laptop goes on in a thread an import opened, with its own agent_send, in a run that read nothing
-// from outside. It names nobody: the answer goes to whoever wrote.
-func (self *userImportRoomWorld) asksImport(ctx context.Context, t testing.TB, agent string, thread sidecar.AgentThreadId, question string) {
+// An agent of Dana's laptop writes to an import with its own agent_send, in a run that read nothing from outside: in a
+// thread the import opened it names nobody, since the answer goes to whoever wrote, and to the import by name it opens one.
+func (self *userImportRoomWorld) asksImport(ctx context.Context, t testing.TB, agent string, send *sidecar.AgentSendToolArgs) *sidecar.AgentSendToolResult {
 	t.Helper()
 	tools, err := self.desk.core.AgentsTools()
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := json.Marshal(&sidecar.AgentSendToolArgs{Thread: thread.String(), Body: question})
+	args, err := json.Marshal(send)
 	if err != nil {
 		t.Fatal(err)
 	}
 	caller := &sidecar.AgentsToolCaller{Agent: agent, RunId: sidecar.NewId(), ToolCallId: "question", Tainted: func() bool { return false }}
-	if _, err := tools.Call(ctx, sidecar.AgentToolSend, caller, args, sidecar.HarnessUntrustedText); err != nil {
+	answer, err := tools.Call(ctx, sidecar.AgentToolSend, caller, args, sidecar.HarnessUntrustedText)
+	if err != nil {
 		t.Fatalf("%s asks the import: %v", agent, err)
 	}
+	sent, ok := answer.Data.(*sidecar.AgentSendToolResult)
+	if !ok {
+		t.Fatalf("%s's send answered %T: %s", agent, answer.Data, answer.Text)
+	}
+	return sent
 }
 
 // Dana writes to somebody from her own address. She says yes to it on her phone, which keeps them as somebody her agents
