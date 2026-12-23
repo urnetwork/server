@@ -180,6 +180,20 @@ func TestAcceptAbuseReportWebRiskHitTakesTheLaddersRung(t *testing.T) {
 			requireAbuseHaltEnds(t, action.Action, before)
 		}
 
+		// the second listing again: its case has taken its rung, and a repeat is no third strike
+		again = testAcceptAbuseReport(t, ctx, hit("pay."+zone))
+		if !again.Joined || again.Opened || again.CaseId != second.CaseId || len(again.Actions) != 0 {
+			t.Fatalf("the second strike's repeat: %+v, kinds %s", again, testAbuseIntakeKinds(again))
+		}
+		// nor once its case is closed, as a review that upholds it closes it, and the repeat opens another
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE abuse_case SET state = 'closed', close_time = $2 WHERE case_id = $1`, second.CaseId, server.NowUtc()))
+		})
+		again = testAcceptAbuseReport(t, ctx, hit("pay."+zone))
+		if !again.Opened || again.CaseId == second.CaseId || len(again.Actions) != 0 {
+			t.Fatalf("the second strike's repeat after its review: %+v, kinds %s", again, testAbuseIntakeKinds(again))
+		}
+
 		// the third: the suspension
 		third := testAcceptAbuseReport(t, ctx, hit("bank."+zone))
 		if !third.Opened || testAbuseIntakeKinds(third) != "network_suspend" || third.Actions[0].Action.Target != zone {

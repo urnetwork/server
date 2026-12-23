@@ -604,6 +604,34 @@ func OpenAbuseReportCase(
 	return reportCase, nil
 }
 
+// The cases of a network's history, open or closed, that a report of target opened. Nothing in a binary that does not
+// link MG5.
+func GetAbuseTargetCaseIds(ctx context.Context, history []AbuseHistoryAction, target AbuseTarget) (caseIds []server.Id) {
+	if !server.SidecarMg5Linked() || len(history) == 0 {
+		return
+	}
+	actedCaseIds := make([]server.Id, 0, len(history))
+	for _, action := range history {
+		actedCaseIds = append(actedCaseIds, action.CaseId)
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`SELECT case_id FROM abuse_case WHERE case_id = ANY($1) AND target = $2`,
+			actedCaseIds,
+			abuseName(target.Name),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var caseId server.Id
+				server.Raise(result.Scan(&caseId))
+				caseIds = append(caseIds, caseId)
+			}
+		})
+	})
+	return
+}
+
 // One network's recorded actions as the ladders read them (NextAbuseStep),
 // oldest first. Nothing in a binary that does not link MG5.
 func GetNetworkAbuseHistory(ctx context.Context, networkId server.Id) (history []AbuseHistoryAction) {

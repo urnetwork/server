@@ -105,6 +105,8 @@ func runUserLife4Store(t *testing.T, run *userVariantRun) {
 			nas.Stop()
 			run.AddFaults(1)
 		}
+		// the NAS hears of the end after the phone's account is gone, and may still ask the phone
+		expectLife4UnansweredSessions(t, closing, "the closed account", phone.app.Core().Identity().ClientId)
 		journey.deleteAccount(ctx, t)
 		if !model.IsNetworkDeleted(ctx, networkId) || model.GetNetworkUser(ctx, userId) != nil {
 			t.Fatal("the deletion left the account or its user")

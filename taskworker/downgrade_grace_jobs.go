@@ -24,10 +24,8 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecarrestore"
-	"github.com/urnetwork/server/task"
 )
 
 func init() {
@@ -88,16 +86,5 @@ func firstDowngradeGraceDelete(host *sidecar.ServiceHost) *sidecar.TaskRequest {
 // under the sidecar registry's own once key, so it coalesces with every other start and the pass's hourly repeats.
 // The start names no network: each chain finds the due networks itself.
 func queueDowngradeGraceDeleteInTx(ctx context.Context, tx server.PgTx, networkId server.Id, grace *model.NetworkDowngradeGrace) error {
-	request := sidecarrestore.DowngradeGraceDeleteStartRequest(server.NowUtc())
-	clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
-	defer clientSession.Cancel()
-	task.ScheduleTaskInTx(
-		tx,
-		sidecarhost.RunSidecarTask,
-		&sidecarhost.SidecarTaskArgs{Name: request.Name, Args: request.Args},
-		clientSession,
-		task.RunOnce("sidecar", request.Name, request.OnceKey),
-		task.RunAt(request.RunAt),
-	)
-	return nil
+	return sidecarhost.ScheduleInTx(ctx, tx, sidecarrestore.DowngradeGraceDeleteStartRequest(server.NowUtc()))
 }

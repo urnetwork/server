@@ -417,8 +417,9 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			closing.join(settings)
 		})
-		defer world.Close()
-		defer space.Close()
+		// after the phones, which close first
+		userVariantCleanup(t, world.Close)
+		userVariantCleanup(t, space.Close)
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		mailSettings := DefaultWorldMailSettings()
@@ -470,7 +471,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 		openPhone := func(name string, platform string) *life7Phone {
 			t.Helper()
 			device := openCasePhone(ctx, t, world, closing, team.T3Network, name, nil, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
-			t.Cleanup(func() { device.close(t) })
+			userVariantCleanup(t, func() { device.close(t) })
 			userFindAdmitPhone(ctx, t, laptop, device.app)
 			awaitUserMailShopSdkMail(t, ctx, device.app.Core())
 			return openLife7Phone(ctx, t, world, device, name, platform)
@@ -645,7 +646,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 				t.Fatalf("%s's app was given %s to notify from", phone.name, notification)
 			}
 			closing.Screens().Reads(phone.name, "support", func(context.Context) (string, error) {
-				return phone.phone.app.Support().Conversation(`{"limit":10}`)
+				return phone.phone.app.Support().Conversation("")
 			})
 			closing.Screens().Says(phone.name, "support", life7HelpReply)
 		}
@@ -655,6 +656,9 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 
 		for _, phone := range phones {
 			phone.checkMessages(t, sdk.SidecarWakeClassEvs, sidecar.PushTopicTeam, sdk.SidecarWakeClassSupport)
+			// the app has started again since it showed the mail, and shows it as before once its mailbox is up
+			awaitUserMailShopSdkMail(t, ctx, phone.phone.app.Core())
+			awaitUserDecMessage(ctx, t, phone.phone.app, "inbox", life7MailSubject)
 		}
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "mail", life7MailBody)
