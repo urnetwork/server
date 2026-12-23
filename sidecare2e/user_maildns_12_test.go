@@ -321,8 +321,6 @@ func TestE2eUserMaildns12RefusedNs(t *testing.T) {
 		if state := applied.state("NS ur._domainkey." + userMaildnsDomain); state != "none" {
 			t.Errorf("the app still asks for the NS record the host refuses: %q", state)
 		}
-		closing.Screens().Showed("Ana's phone", "mail records", applied.String())
-		closing.Screens().Says("Ana's phone", "mail records", userMaildnsDomain, "by_design")
 		run.pass(t, world.World, 0)
 
 		// The first message makes the first selector, which the app asks the Team for, and nothing is signed without it.
@@ -345,6 +343,8 @@ func TestE2eUserMaildns12RefusedNs(t *testing.T) {
 			if lines := slices.DeleteFunc(slices.Clone(view.fixes), func(line string) bool { return !strings.Contains(line, selector) }); len(lines) != 1 {
 				t.Errorf("the owed selector %s is in %d prompts of %v", selector, len(lines), view.fixes)
 			}
+			closing.Screens().Showed("Ana's phone", "mail records", view.String())
+			closing.Screens().Says("Ana's phone", "mail records", userMaildnsDomain, "missing", selector)
 			if err := host.AddRecord(userMaildnsDomain, selector+".ur._domainkey", "CNAME", record.Want); err != nil {
 				t.Fatal(err)
 			}
