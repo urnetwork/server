@@ -62,7 +62,13 @@ func (self *bwCase) restartsBw9(t testing.TB) {
 func (self *bwCase) mailBw9(ctx context.Context, t testing.TB, deliveries ...*bwDelivery) {
 	t.Helper()
 	if err := deliverBwMail(ctx, self.World, self.Dns, self.settings.Sender, deliveries...); err != nil {
-		t.Fatal(err)
+		// the edge tells a sender nothing of why it found no receiver: its own count and the laptop's status do
+		status, statusErr := self.Receiver.Mail(ctx, t).Status(ctx)
+		receiver := fmt.Sprintf("no status: %v", statusErr)
+		if statusErr == nil {
+			receiver = fmt.Sprintf("running %t, listening %t, serving %t, %q", status.Receiver.Running, status.Receiver.Listening, status.Receiver.Serving, status.Receiver.Problem)
+		}
+		t.Fatalf("%v\nthe laptop's receiver: %s\nthe edge's sessions: %v", err, receiver, offlineMailWakeCounters())
 	}
 	for _, delivery := range deliveries {
 		self.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
