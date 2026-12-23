@@ -14,9 +14,11 @@ import (
 )
 
 // What of <state> a fix of ur doctor's may differ in: the harness's own seal and its record of the skills, which are the
-// fix, and what the daemon writes while it runs.
+// fix, and what the daemon writes while it runs: how far it has read a repo's log among it, since ur doctor asks it for
+// the sessions of the person's record. The case holds the repo with the person's own file to no change at all.
 var userDocStateChange = regexp.MustCompile(`^changed harness/([a-z]+/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|` +
-	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$`)
+	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|` +
+	`^(changed|new) net/[0-9a-f-]+/(evs/pins|record/read)/[0-9a-f-]+$`)
 
 // The notes of a report that leave data to a command of its own.
 func userDocData(screen string) []string {
@@ -51,13 +53,17 @@ func TestE2eUserInst26(t *testing.T) {
 		network := world.NetworkId().String()
 		// a network has no indexer until somebody makes a device one, so nothing of it is mirrored
 		unmirrored := "No indexer mirrors all of network " + network + ". Data, not doctor's: ur indexer add --network=" + network
-		waits := []string{unmirrored}
+		// the computer whose store it is keeps no mirror of it
+		holds := unmirrored + " on another computer"
+		waits := []string{holds}
+		repoId, shared := address[strings.LastIndex(address, ":")+1:], ""
 		if world.Settings.Variant == userVariantIsland {
 			requireUserDocFails(t, laptop, laptop.DoctorIdle(ctx, t, 0))
 		} else {
 			desktop := island("desktop")
 			desktop.At(ctx, t, 0, []string{"ur", "indexer", "add", "--store"}, userOffAnswer{"[y/N] ", "yes"})
 			desktop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+			shared = world.Push(ctx, t, desktop, privacy.Canary("a file of the network's store")+"\n")
 			if data := userDocData(laptop.DoctorIdle(ctx, t, 0)); !slices.Equal(data, waits) {
 				t.Errorf("before it joins, ur doctor names the laptop's data %q, want %q", data, waits)
 			}
@@ -67,8 +73,8 @@ func TestE2eUserInst26(t *testing.T) {
 			screen := desktop.DoctorIdle(ctx, t, 0)
 			requireUserDocFails(t, desktop, screen)
 			requireUserDocSays(t, desktop, screen, "✓ Sign-in and keys")
-			if data := userDocData(screen); !slices.Equal(data, []string{unmirrored}) {
-				t.Errorf("ur doctor names the desktop's data %q, want %q", data, unmirrored)
+			if data := userDocData(screen); !slices.Equal(data, []string{holds}) {
+				t.Errorf("ur doctor names the desktop's data %q, want %q", data, holds)
 			}
 		}
 
@@ -111,7 +117,7 @@ func TestE2eUserInst26(t *testing.T) {
 			return named
 		}
 		for _, change := range userOffChanges(relative(before), relative(userOffFiles(t, laptop, laptop.State(), nil))) {
-			if !userDocStateChange.MatchString(change) {
+			if !userDocStateChange.MatchString(change) || strings.Contains(strings.ReplaceAll(change, "-", ""), strings.ReplaceAll(repoId, "-", "")) {
 				t.Errorf("ur doctor's fix changed the data: %s", change)
 			}
 		}
@@ -122,12 +128,11 @@ func TestE2eUserInst26(t *testing.T) {
 		}
 
 		// a repair of a path is his command alone, which this release turns down until it has the prefix write rules
-		repoId := address[strings.LastIndex(address, ":")+1:]
 		if words := laptop.Do(ctx, t, 1, "ur", "evs", "repair", repoId); !strings.Contains(words, "prefix write rules are deferred past launch") {
 			t.Errorf("ur evs repair says %q", words)
 		}
 		if world.Settings.Variant == userVariantStore {
-			laptop.Mirror(ctx, t, network, repoId, unmirrored)
+			laptop.Mirror(ctx, t, network, shared, unmirrored)
 		}
 		laptop.AwaitListed(ctx, t, true)
 	}})
@@ -135,8 +140,16 @@ func TestE2eUserInst26(t *testing.T) {
 
 // The command ur doctor names for a network no indexer mirrors is the person's to run. It clears that line alone, once
 // the device keeps the network's repos, and the line comes back with the designation retired.
-func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network string, repoId string, unmirrored string) {
+func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network string, address string, unmirrored string) {
 	t.Helper()
+	clone := self.Home() + "/shared"
+	self.Do(ctx, t, 0, "git", "clone", "--quiet", address, clone)
+	data, err := self.ReadFile(clone + "/plan.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userDocShowed(self, "a clone of the network's store", string(data))
+	repoId := address[strings.LastIndex(address, ":")+1:]
 	others := slices.DeleteFunc(userDocData(self.DoctorIdle(ctx, t, 0)), func(line string) bool { return line == unmirrored })
 	alone := "unmirrored: network " + network + ": no indexer is designated for mirror"
 	self.awaitStatus(ctx, t, "no indexer mirrors its network", func(screen string) bool { return strings.Contains(screen, alone) })
