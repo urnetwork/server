@@ -558,6 +558,9 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		home.sent(t, desktop, again.Value, sdk.SidecarSendOutcomeSent)
 		home.requireTaken(t, second)
 		home.answered = append(home.answered, second.Subject)
+		// he looks at what he sent, so the desktop has the mailbox as the laptop leaves it, and the next message waits in
+		// the segment the laptop is about to change
+		home.requireCopies(t, desktop, second, 1)
 
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }

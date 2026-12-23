@@ -133,16 +133,22 @@ func (self *open6Case) end(ctx context.Context, t testing.TB) {
 			self.Effects().Did(open6SaveEffect, open6SaveKey(path, index))
 		}
 	}
-	self.Effects().Read(open6SaveEffect, func(ctx context.Context) ([]string, error) {
-		changes, err := stack.everyPersonChange(ctx, t)
-		keys, pathCounts := []string{}, map[string]int{}
-		for _, change := range changes {
-			path := change.path.GetPath()
-			keys = append(keys, open6SaveKey(path, pathCounts[path]))
-			pathCounts[path] += 1
+	if len(self.saves) == 0 {
+		if changes, err := stack.everyPersonChange(ctx, t); err != nil || len(changes) != 0 {
+			t.Errorf("a case that saves nothing left %d of Dana's saves in her record: %v", len(changes), err)
 		}
-		return keys, err
-	})
+	} else {
+		self.Effects().Read(open6SaveEffect, func(ctx context.Context) ([]string, error) {
+			changes, err := stack.everyPersonChange(ctx, t)
+			keys, pathCounts := []string{}, map[string]int{}
+			for _, change := range changes {
+				path := change.path.GetPath()
+				keys = append(keys, open6SaveKey(path, pathCounts[path]))
+				pathCounts[path] += 1
+			}
+			return keys, err
+		})
+	}
 	self.expect(&caseNetwork{
 		network: stack.team.T3Network, client: stack.laptop.Follower().Client(), deviceNames: self.deviceNames, files: self.files,
 		// her record is written on every case, whatever files it has in a repo

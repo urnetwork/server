@@ -106,6 +106,15 @@ func (self *himp7Dana) review(t testing.TB, model string) (*sidecar.ProgramTempl
 // pull request and starts no run.
 func (self *himp7Dana) choose(ctx context.Context, t testing.TB, model string, words ...string) *sidecar.ProgramTemplatePreview {
 	t.Helper()
+	// her phone first reads what each agent of the suite's last run left in the vault
+	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "Dana's phone to read what the suite's runs left", func(step context.Context) (bool, error) {
+		if err := self.answers.Reader().Sync(step, self.vault); err != nil && churnLoadTransient(err) == "" {
+			return false, err
+		} else if err != nil {
+			return false, nil
+		}
+		return true, nil
+	})
 	asked, raw, err := self.review(t, model)
 	preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
 	if !preview.CanInstall || !preview.DraftChange || len(preview.Files) != 0 || preview.Repository != himp7Repository || (preview.Drafts != nil) != (model != "") {

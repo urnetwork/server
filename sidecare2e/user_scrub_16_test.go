@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // SCRUB-16 on Dana's laptop: what her agents remember, her open threads, her history's search and rg never show a value she
-// didn't keep. QD-2021 and QD-2033 set the rule the case holds: the list is this device's own, the sealed history stays as
-// it was written, and each view of it on the device is a detached copy with the marker in the value's place.
+// didn't keep. Her redaction is shared with her second device and rewrites her history behind it (DESIGN-COMPUTE 37.6 and
+// 37.9): each entry that held the word is replaced, the old one erased, and only the file she keeps in EVS stays.
 package sidecare2e
 
 import (
@@ -35,6 +35,7 @@ const (
 	// what a marker starts with: one for the token's rule, one for a value no rule finds
 	userScrub16TokenMarker = "[REDACTED:github-pat:"
 	userScrub16Marker      = "[REDACTED:"
+	userScrub16Agent       = "dana-notes"
 )
 
 // Dana's side of the case.
@@ -47,6 +48,8 @@ type userScrub16Dana struct {
 	remote string
 	// a synthetic token a run asks about
 	token string
+	// the run that asked where it stands, whose prompt holds the word
+	runId sidecar.Id
 	// how many looks the agents took
 	lookCount int
 }
@@ -77,7 +80,9 @@ func newUserScrub16Dana(ctx context.Context, t testing.TB, desk *userParDesk) *u
 		desk.stores.Forbid(label, []byte(value))
 		desk.unreadable.Forbid(label, []byte(value))
 	}
+	serveUserBotShow(t, desk.laptop)
 	dana.app = serveUserScrub(ctx, t, desk.laptop, sidecar.DaemonRgMethod())
+	confirmUserScrub(t, desk)
 	// what ur daemon binds as it starts: the index each write brings, and the search over it
 	core, client := desk.laptop.core, desk.laptop.core.EvsClient()
 	if err := core.BindSearchWrites(client); err != nil {
@@ -86,7 +91,7 @@ func newUserScrub16Dana(ctx context.Context, t testing.TB, desk *userParDesk) *u
 	core.BindMemberSearch(ctx, desk.laptop.device.EvsClient)
 	core.SetSearchConditions(true, true, false)
 	core.SetSearchForeground(true)
-	dana.repoId = desk.repo(ctx, t, map[string]string{userScrub16Path: userScrub16Text + "\n"})
+	dana.repoId = desk.repo(ctx, t, map[string]string{userScrub16Path: desk.canary(userScrub16Text) + "\n"})
 	dana.sync(ctx, t)
 	awaitPassiveVaultT3(t, ctx, "the shared repo's index", func(context.Context) (bool, error) {
 		status, err := core.GetSearchStatus(&dana.repoId)
@@ -132,11 +137,15 @@ func (self *userScrub16Dana) openRuns(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Serves a person's redaction list, and more, over the machine's daemon, and opens her app there: every caller here is
-// the person's own app or terminal.
+// Serves a person's redaction list, and more, over the machine's daemon, runs the record's component that shares the list
+// and rewrites history behind it, as ur's daemon does, and opens her app there: every caller here is the person's own app
+// or terminal.
 func serveUserScrub(ctx context.Context, t testing.TB, machine *userParMachine, more ...*sidecar.DaemonMethod) *sdk.Sidecar {
 	t.Helper()
 	desk, daemon := machine.desk, machine.git.daemon
+	if _, err := machine.core.AddComponent(sidecar.NewRecordComponent(machine.writer)); err != nil {
+		t.Fatalf("run the record's component: %v", err)
+	}
 	methods := append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }),
 		safeDeskStatusMethod(machine.core), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonEventsMethod(daemon.Events()))
 	for _, method := range append(methods, more...) {
@@ -151,6 +160,14 @@ func serveUserScrub(ctx context.Context, t testing.TB, machine *userParMachine, 
 		jwt = session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "dana", false, false).Testing_Sign()
 	}
 	return openUserScrubApp(ctx, t, desk.space.GetApi(), jwt, machine.core, machine.cli.home, machine.cli.instance)
+}
+
+// Runs the record's component on Dana's second device, which takes her list and confirms each redaction there.
+func confirmUserScrub(t testing.TB, desk *userParDesk) {
+	t.Helper()
+	if _, err := desk.witness.Sidecar().AddComponent(sidecar.NewRecordComponent(desk.reader)); err != nil {
+		t.Fatalf("run the record's component on the second device: %v", err)
+	}
 }
 
 // The person's app as her desktop has it: signed in by jwt, and opened on her network at running's daemon, whose socket
@@ -187,17 +204,6 @@ func userScrubList(t testing.TB, app *sdk.Sidecar) (*sidecar.RedactionListView, 
 	return userReviewJson[sidecar.RedactionListView](t, raw, err), raw
 }
 
-// The vault holds none of the reserved kinds: no list entry and no replacement body leaves the device (QD-2021).
-func checkUserScrubReserved(ctx context.Context, t testing.TB, desk *userParDesk) {
-	t.Helper()
-	if err := desk.reader.Reader().Sync(ctx, desk.vaultId); err != nil {
-		t.Fatalf("read the vault on the second device: %v", err)
-	}
-	if entries, count := desk.reader.Reader().EntriesOfKinds(desk.vaultId, 0, userScrubListKind, userScrubBodyKind); len(entries) != 0 || count == 0 {
-		t.Errorf("the vault holds %d entries of the reserved kinds among %d", len(entries), count)
-	}
-}
-
 // One entry of a log with its whole body, opened.
 type userScrubEntry struct {
 	*sidecar.RecordReadEntry
@@ -230,7 +236,7 @@ func userScrubEntries(ctx context.Context, t testing.TB, reader *sidecar.RecordR
 }
 
 const (
-	// RECORD.md section 6.3's numbers for a list entry and a replacement body, reserved with no writer
+	// RECORD.md section 6.3's numbers for a list entry and a replacement body
 	userScrubListKind sidecar.RecordKind = 62
 	userScrubBodyKind sidecar.RecordKind = 63
 )
@@ -238,7 +244,7 @@ const (
 // Dana asks where it stands. Her agent reads the file and leaves her a question whose title holds the word.
 func (self *userScrub16Dana) testThread(ctx context.Context, t testing.TB) {
 	t.Helper()
-	agent := self.desk.laptop.open(ctx, t, "dana-notes", userParDeskModelName(userBot12Cheap))
+	agent := self.desk.laptop.open(ctx, t, userScrub16Agent, userParDeskModelName(userBot12Cheap))
 	filing := userBot9Call(t, "file-door", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{{
 		"kind": "question", "title": userScrub16Title, "why": "It stands in the way of the " + userScrub16Beside + " door", "next": "Say where it goes", "default": "It stays",
 	}}})
@@ -252,6 +258,7 @@ func (self *userScrub16Dana) testThread(ctx context.Context, t testing.TB) {
 	if filed := userParCallOf(t, events, from, "file-door"); filed.failed {
 		t.Fatalf("the question was not filed: %s", filed.text)
 	}
+	self.runId = agent.Run().Id()
 	agent.finish(t)
 	awaitPassiveVaultT3(t, ctx, "the question in Dana's open threads", func(context.Context) (bool, error) {
 		row, _ := self.thread(t)
@@ -418,22 +425,45 @@ func (self *userScrub16Dana) checkBefore(t testing.TB, look *userScrub16Look) {
 	}
 }
 
-// Dana's redaction of the word on her laptop: the thread, the run's card and the search show the marker, rg prints it, and
-// the file that holds the word is named and stays as it is.
+// Dana's redaction of the word on her laptop: each entry that held it is replaced and erased on both her devices, the
+// thread, the run and the search show the marker, rg prints it, and the file that holds the word is named and stays as it is.
 func (self *userScrub16Dana) testRedacted(ctx context.Context, t testing.TB) {
 	t.Helper()
 	desk := self.desk
-	file := desk.read(ctx, t, self.repoId, userScrub16Path)
+	file, forms := desk.read(ctx, t, self.repoId, userScrub16Path), newUserRedactForms(t, userScrub16Word)
+	userBot4Flush(ctx, t, desk.laptop.writer)
+	signed := forms.held(ctx, t, desk.reader, desk.vaultId)
+	kinds := map[sidecar.RecordKind]int{}
+	for _, entry := range userRedactEntries(ctx, t, desk.reader.Reader(), desk.vaultId) {
+		if signed[entry.EntryId] != nil {
+			kinds[entry.Kind()]++
+		}
+	}
+	if kinds[sidecar.RecordKindThread] == 0 || kinds[sidecar.RecordKindSessionEntry] == 0 {
+		t.Fatalf("before the redaction the word stands in %v, want the thread and the runs' own words among them", kinds)
+	}
+
 	raw, err := self.app.Redactions().Redact([]byte(userScrub16Word))
 	decided := userReviewJson[sidecar.RedactionDecided](t, raw, err)
 	if len(decided.EntryIds) != 1 || !decided.HistoryRewritePending || strings.Contains(raw, userScrub16Word) {
-		t.Errorf("the redaction answers %s", raw)
+		t.Fatalf("the redaction answers %s", raw)
 	}
 	// Also: the file in EVS is named by its repository
 	if !slices.Equal(decided.FileRepositories, []string{self.remote}) {
 		t.Errorf("the redaction names %q for the files, want %s", decided.FileRepositories, self.remote)
 	}
 	desk.outage(ctx, t, self.repoId, userScrub16Path)
+
+	entryId := decided.EntryIds[0]
+	progress := awaitUserRedactProgress(ctx, t, self.app, "the laptop", entryId, func(progress *sidecar.RedactionProgress) bool { return progress.Done })
+	if want := fmt.Sprintf("Redacted from %d places on 2 devices", len(signed)); progress.Text() != want {
+		t.Errorf("the laptop says %q, want %q", progress.Text(), want)
+	}
+	marker := "[REDACTED:redact:" + entryId[:8] + "]"
+	for where, record := range map[string]*sidecar.SidecarRecord{"the laptop": desk.laptop.writer, "the second device": desk.reader} {
+		forms.checkReplaced(ctx, t, where, record, desk.vaultId, signed, marker, file.body)
+	}
+	forms.checkMasked(t, "the run at the terminal", userRedactTerminal(ctx, t, desk.laptop.cli, "harness", "show", self.runId.String()))
 
 	row, threads := self.thread(t)
 	if row == nil || !strings.Contains(row.Title, userScrub16Marker) || strings.Contains(threads, userScrub16Word) {
@@ -457,15 +487,31 @@ func (self *userScrub16Dana) testRedacted(ctx context.Context, t testing.TB) {
 		t.Errorf("the redaction changed the file: %+v holds %q", after.info, after.body)
 	}
 	view, list := userScrubList(t, self.app)
-	if !view.DeviceOnly || !view.HistoryRewritePending || strings.Contains(list, userScrub16Word) {
+	if view.DeviceOnly || view.HistoryRewritePending || strings.Contains(list, userScrub16Word) {
 		t.Errorf("the list after the redaction: %s", list)
+	}
+	// what the last look wrote holds none of it either
+	userBot4Flush(ctx, t, desk.laptop.writer)
+	if held := forms.held(ctx, t, desk.reader, desk.vaultId); len(held) != 0 {
+		t.Errorf("%d entries of the vault hold the word after the redaction", len(held))
 	}
 }
 
+// The shared close of one of these cases at the desk.
+func newUserScrubDeskClose(t *testing.T, name string) *userParDeskClose {
+	t.Helper()
+	return newUserParDeskClose(t, name, "default", &userParDeskReads{
+		Once:   "the models' script holds each turn to one request, and a turn left over fails the desk (withUserParDesk)",
+		Money:  "the models run on Dana's own machines and the world has no broker, so nothing can be charged",
+		Record: "Dana's second device opens the vault and checks every entry the case speaks of, by its writer's signed bytes",
+		Screen: "each step compares the app's list, the search or the terminal with what Dana decided",
+	})
+}
+
 // Dana's checked run remembers its approach with the token as a marker. She then redacts a word that an open thread, a
-// run's card and a file hold, and nothing on her laptop shows it to her or to an agent again.
+// run's card and a file hold, and nothing on her devices shows it to her or to an agent again.
 func TestE2eUserScrub16(t *testing.T) {
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{
+	args := &userParDeskArgs{Who: "dana", Close: newUserScrubDeskClose(t, "SCRUB-16"), Device: userRedactSharing, Models: []*sidecar.InferManifestModel{
 		userParDeskModel(userBot12Cheap, sidecar.HarnessStrengthStrong), userParDeskModel(userBot12Mentor, sidecar.HarnessStrengthStrong),
 	}}
 	withUserParDesk(t, "SCRUB-16", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -474,6 +520,5 @@ func TestE2eUserScrub16(t *testing.T) {
 		dana.checkBefore(t, dana.look(ctx, t))
 		dana.testMemory(ctx, t)
 		dana.testRedacted(ctx, t)
-		checkUserScrubReserved(ctx, t, desk)
 	})
 }

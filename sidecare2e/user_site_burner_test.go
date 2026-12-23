@@ -805,18 +805,18 @@ func (self *site6Sam) requireGrant(ctx context.Context, t testing.TB, shown stri
 	if err != nil || shares != 1 {
 		t.Fatalf("%d shares open the mailbox to the page: %v", shares, err)
 	}
-	// an ephemeral device's ceiling (D-ACL-19): the config, which every admitted device reads, the listeners' repo, where
-	// each also writes its own file (DESIGN-COMPUTE 26.6), and what its member's own repos let any device of theirs drop
-	// there. The share adds the mailbox's read, and nothing else adds a write
+	// an ephemeral device's ceiling (D-ACL-19): the config, which every admitted device reads, and what its member's own
+	// repos let any device of theirs drop there, and its own file among the network's listed services, which every device
+	// reads (DESIGN-COMPUTE 26.6). The share adds the mailbox's read, and nothing adds a write of Sam's content
 	for _, repoId := range acl.RepoIds() {
 		want := sidecar.AclEvsRights(0)
 		switch acl.Repo(repoId).GetKind() {
 		case protocol.RepoKind_REPO_KIND_CONFIG:
 			want = sidecar.AclEvsRead
-		case protocol.RepoKind_REPO_KIND_LISTENERS:
-			want = sidecar.AclEvsRead | sidecar.AclEvsWrite
 		case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
 			want = sidecar.AclEvsDeposit
+		case protocol.RepoKind_REPO_KIND_LISTENERS:
+			want = sidecar.AclEvsRead | sidecar.AclEvsWrite
 		}
 		if repoId == self.mailbox {
 			want |= sidecar.AclEvsRead

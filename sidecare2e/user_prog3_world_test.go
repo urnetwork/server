@@ -252,6 +252,9 @@ func (self *prog3World) openDevices(ctx context.Context, t testing.TB, directory
 	self.NameDevice(ctx, t, laptop.Identity().SidecarId, prog3LaptopName)
 	self.NameDevice(ctx, t, build.Identity().SidecarId, prog3BuildName)
 	if self.run.Variant == userVariantHosted {
+		// every look at a program is answered its entries again, and both scans still read each answer whole
+		self.privacy.Capture.HoldChunks()
+		self.closing.currentCapture().HoldChunks()
 		userFindCaptureEvs(t, self.World, self.privacy.Capture)
 	}
 
@@ -586,8 +589,13 @@ func (self *prog3World) sleepTablet(ctx context.Context, t testing.TB) *userLife
 func (self *prog3World) checkWake(ctx context.Context, t testing.TB, tablet *userLifeWakePhone, approvalId sidecar.Id) {
 	t.Helper()
 	notice := readUserRecordApprovalNotice(ctx, t, self.laptopCore().EvsClient().Repo(self.vault), approvalId)
-	hintId, version := tablet.awaitHint(ctx, t, self.vault, "the hint of the migration's approval for the tablet", func(changed *protocol.EvsHeadChanged) bool {
-		return bytes.Equal(changed.GetPushId(), notice.PushId.Bytes()) && changed.GetVersion() == notice.CommitVersion
+	// a repo's hints a tenth of a second apart go out as one, the newest commit's, so what the laptop records right after
+	// the notice may stand for it: any news of the vault from after the notice has the tablet read it
+	hintId, version := tablet.awaitTimedHint(ctx, t, self.vault, "the hint of the migration's approval for the tablet", func(entered time.Time, changed *protocol.EvsHeadChanged) bool {
+		if bytes.Equal(changed.GetRefId(), notice.RefId.Bytes()) {
+			return notice.CommitVersion <= changed.GetVersion()
+		}
+		return entered.After(notice.Time)
 	})
 	// a wake sent moments before stands for this one too
 	settled := tablet.awaitSettlement(ctx, t, hintId, version)

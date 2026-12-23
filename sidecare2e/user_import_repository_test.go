@@ -8,6 +8,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
@@ -370,6 +373,31 @@ func (self *userImportRoomWorld) awaitBranchLeft(ctx context.Context, t testing.
 	return found
 }
 
+// Prints the process's heap every 20 s, and its largest holders each time it has grown past another 2 GB, until ctx ends.
+func logUserImportHeap(ctx context.Context) {
+	go func() {
+		next := uint64(2 << 30)
+		for ctx.Err() == nil {
+			var stats runtime.MemStats
+			runtime.ReadMemStats(&stats)
+			fmt.Fprintf(os.Stderr, "HEAP alloc %d MB sys %d MB released %d MB goroutines %d\n", stats.HeapAlloc>>20, stats.Sys>>20, stats.HeapReleased>>20, runtime.NumGoroutine())
+			if next < stats.HeapAlloc {
+				next = stats.HeapAlloc + 2<<30
+				var profile bytes.Buffer
+				pprof.Lookup("heap").WriteTo(&profile, 1)
+				for index, holder := range strings.SplitN(profile.String(), "\n\n", 16) {
+					lines := strings.Split(holder, "\n")
+					fmt.Fprintf(os.Stderr, "HEAP %d %s\n", index, strings.Join(lines[:min(len(lines), 14)], "\nHEAP "))
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(20 * time.Second):
+			}
+		}
+	}()
+}
+
 // IMP-9: the repository Dana names reaches the import through the git pipe, its work comes back on branches of its own
 // in her store alone, and one yes on her phone is all that opens a pull request, from her desk and with her connection.
 func TestE2eUserImp9Repository(t *testing.T) {
@@ -380,6 +408,7 @@ func TestE2eUserImp9Repository(t *testing.T) {
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
+		logUserImportHeap(ctx)
 		repository := world.publishRepository(ctx, t)
 		world.connectHost(ctx, t)
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")

@@ -12,10 +12,10 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -199,6 +199,9 @@ func (self *userFind2Journey) fillArchive(ctx context.Context, t testing.TB) {
 	}
 }
 
+// What ur search status says of an index whose older part a device holds whole.
+var userFindAllHeld = regexp.MustCompile(`  all [1-9][0-9]* B cached, 0 B missing  `)
+
 // Dana makes her laptop and a second computer her indexers, each at its own terminal.
 func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -224,16 +227,13 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 				}
 			}
 			for _, repoId := range []sidecar.Id{self.farm.id, self.mailboxId} {
-				output, err := native.command(ctx, "search", "status", "--repo="+repoId.String(), "--format=json").Output()
+				words, err := native.run(ctx, "search", "status", "--repo="+repoId.String())
 				if err != nil {
-					return fmt.Errorf("ur search status: %w (%s)", err, output)
+					return fmt.Errorf("ur search status: %w", err)
 				}
-				status := &sidecar.SearchStatusToolResult{}
-				if err := json.Unmarshal(output, status); err != nil {
-					return fmt.Errorf("ur search status printed %q: %w", output, err)
-				}
-				if len(status.Repos) != 1 || !status.Repos[0].IndexOn || status.Repos[0].AllCachedByteCount == 0 || status.Repos[0].AllMissingByteCount != 0 {
-					return fmt.Errorf("its index of %s shows %s", repoId, output)
+				// the older index whole: some of it held, none of it missing
+				if !strings.Contains(words, repoId.String()+"  index on") || !userFindAllHeld.MatchString(words) {
+					return fmt.Errorf("its index of %s shows %q", repoId, words)
 				}
 			}
 			return nil
@@ -473,8 +473,20 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	defer phone.close(t)
 	config, _ := admitUserTeam1Phone(ctx, t, team, sam, invite, received, phone, nil)
 	// acme's policy names its owner, so its config holds the address the notice shows
-	if _, err := team.SaveAclPolicy(ctx, desktop, fmt.Sprintf(`{"groups": {"group:farm": [%q]}, "grants": []}`, team.Owner.Email)); err != nil {
+	policy := fmt.Appendf(nil, `{"groups": {"group:farm": [%q]}, "grants": []}`, team.Owner.Email)
+	subjects := &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{team.Owner.Email: team.Owner.MemberId}}
+	pin, err := saveWorldBase(ctx, team.world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		plan, err := desktop.Sidecar().PlanAclPolicyWithSubjects(ctx, policy, subjects)
+		if err != nil {
+			return nil, err
+		}
+		return desktop.Sidecar().SaveAclPolicyWithSubjects(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed, subjects)
+	})
+	if err != nil {
 		t.Fatalf("save acme's policy: %v", err)
+	}
+	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
 	}
 
 	repo, err := team.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
@@ -664,12 +676,13 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		} else {
 			showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 		}
+		// as many words as a search may have
+		look(sdk.SidecarSearchScopeAll, userFindWord+strings.Repeat(" "+userFindWord, 15))
 		select {
 		case event := <-alarms:
 			t.Fatalf("an honest answer raised %+v", event)
 		default:
 		}
-		look(sdk.SidecarSearchScopeAll, userFindWord+" "+strings.Repeat("gate ", 40))
 		indexer.checkSizes(t)
 
 		named := func(alarm sidecar.SidecarSearchAlarm) {

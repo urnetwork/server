@@ -60,13 +60,7 @@ func newUserBot4CliWorld(t testing.TB) (*World, *sidecar.SidecarSettings) {
 }
 
 // Dana's laptop: stock ur's own daemon, unlocked at its terminal, enrolled with a one-use key and approved from her desk.
-func enrollUserBot4Laptop(ctx context.Context, t testing.TB, world *World, client *sidecar.SidecarSettings, network *WorldNetwork, binary string) *s5NativeUr {
-	t.Helper()
-	laptop, _ := bindUserBot4Laptop(ctx, t, world, client, network, binary)
-	return laptop
-}
-
-// The same, with the identity the laptop enrolled as.
+// Answers the identity it enrolled as too.
 func bindUserBot4Laptop(ctx context.Context, t testing.TB, world *World, client *sidecar.SidecarSettings, network *WorldNetwork,
 	binary string) (*s5NativeUr, *sidecar.SidecarIdentityBinding) {
 	t.Helper()
