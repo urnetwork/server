@@ -39,6 +39,8 @@ type due14Dana struct {
 	record *sidecar.SidecarRecord
 	canary string
 	runs   int
+	// takes what her laptop showed (README.md)
+	closing *caseClose
 }
 
 // Signs previous with the bench's rows and has the laptop fetch it.
@@ -97,6 +99,7 @@ func (self *due14Dana) catalog(ctx context.Context, t testing.TB, measuredOn str
 		if percent := change.HarnessSettings.DeadlineEstimatePercent; percent != 0 {
 			lines = append(lines, fmt.Sprintf("deadline_estimate_percent=%d", percent))
 		}
+		due26Showed(self.closing, due26Laptop, "ur models show "+change.Model, string(output), lines...)
 		for _, line := range lines {
 			if !strings.Contains(string(output), line) {
 				t.Errorf("ur models show lacks %q for %s:\n%s", line, change.Model, output)
@@ -191,9 +194,11 @@ func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, wan
 	if clock.RemainingMinutes != want.minutes || clock.Due.Sub(clock.Requested) != time.Hour || clock.Due.Sub(clock.WrapAt) != 6*time.Minute {
 		t.Fatalf("%s's run counts %d minutes for its 10, want %d, and wraps up at %s, due %s", name, clock.RemainingMinutes, want.minutes, clock.WrapAt, clock.Due)
 	}
-	if shown := dueTyped(ctx, t, self.cli, "harness", "deadline", agent.Name()); !strings.Contains(shown, fmt.Sprintf("about %d min", want.minutes)) {
+	shown := dueTyped(ctx, t, self.cli, "harness", "deadline", agent.Name())
+	if !strings.Contains(shown, fmt.Sprintf("about %d min", want.minutes)) {
 		t.Fatalf("the terminal doesn't show about %d min:\n%s", want.minutes, shown)
 	}
+	due26Showed(self.closing, due26Laptop, "ur harness deadline of "+agent.Name(), shown, fmt.Sprintf("about %d min", want.minutes))
 	for i := range polished {
 		turns[1+i].stall.Release()
 		if reminded := strings.Contains(heard(2+i), due14DriftWords); reminded != (i+1 == want.drift) {
@@ -262,6 +267,8 @@ func TestE2eUserDue14(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := openParClose(t, "DUE-14", "the case is about which deadline settings a policy sets, and the close holds the compute accounts to their own lots and charges",
+		"each run's signed record is read back as it ends (due14Dana.works)")
 	executable := parDeskExecutable(t)
 	// each model's bench has a clock of its own, so the two run side by side
 	version := sidecar.NewId().String()
@@ -298,7 +305,10 @@ func TestE2eUserDue14(t *testing.T) {
 		caller := parPaidLaptop(t, ctx, world, "dana-deadlines", &parTeeModels{clock: world.clock, model: model})
 		privacy := world.T3().Net().Capture()
 		dana := &due14Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model,
-			record: userProgramWriter(ctx, t, caller.device), canary: privacy.CanaryText("DUE-14 private report")}
+			record: userProgramWriter(ctx, t, caller.device), canary: privacy.CanaryText("DUE-14 private report"), closing: closing}
+		heard := &dueEvents{changed: make(chan struct{})}
+		subscription := dana.view.AddListener(heard)
+		defer subscription.Close()
 		checkpoint := func(index uint64) {
 			if stock.cutsAt(index, 2) {
 				// the broker restarts between two runs: the settings are the policy's, which the laptop holds
@@ -354,6 +364,8 @@ func TestE2eUserDue14(t *testing.T) {
 		if left := model.Remaining(); left != 0 {
 			t.Errorf("%d scripted answers were never asked for", left)
 		}
+		due26Showed(closing, due26Laptop, due26RunView, heard.shown(), dana.canary, "The report is written.")
+		closing.finish(ctx, t)
 	})
 	if stock != nil {
 		stock.completed = !t.Failed()
