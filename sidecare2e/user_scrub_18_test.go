@@ -343,17 +343,19 @@ func TestE2eUserScrub18(t *testing.T) {
 	})
 }
 
-// Also: Dana's enclave masks what its own tools read, with the key it reads from her vault. What she redacts on her
-// laptop her enclave's model never reads, and what the enclave asks about she answers on the laptop. The enclave seals none
-// of it while the question waits.
+// Also: Dana's agents' enclave masks what its own tools read, with the key it reads from her vault, and decides nothing.
+// What she redacts on her laptop its model never reads. What nobody was asked about yet it seals as a marker under the
+// same key: the one her laptop gives that token once she redacts it too.
 func TestE2eUserScrub18Enclave(t *testing.T) {
 	const path, readme = "staging.txt", "README.md"
 	closing := newUserScrubDeskClose(t, "SCRUB-18")
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Build: container, Close: closing, Device: userRedactSharing,
+	args := &userParDeskArgs{Who: "dana", Close: closing, Device: userRedactSharing,
 		Models: []*sidecar.InferManifestModel{userParDeskModel(userScrub18Model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "SCRUB-18", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
-		laptop, enclave := serveUserScrub(ctx, t, desk.laptop), serveUserScrub(ctx, t, desk.build)
+		room := openUserRedactEnclave(ctx, t, desk, args, container)
+		laptop := serveUserScrub(ctx, t, desk.laptop)
+		shareUserRedact(t, room)
 		confirmUserScrub(t, desk)
 		repoId := desk.repo(ctx, t, map[string]string{readme: "The staging desk keeps its notes here.\n"})
 		known, met := userScrub18Token("Hy9Ro2Vt6Ek3"), userScrub18Token("Bd8Nc5Wr0Lq7")
@@ -361,72 +363,55 @@ func TestE2eUserScrub18Enclave(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(container.root, path), []byte(line+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-
-		// Dana redacts the first on her laptop, and the enclave has it by the same name, so under the same key
-		raw, err := laptop.Redactions().Redact([]byte(known))
-		decided := userReviewJson[sidecar.RedactionDecided](t, raw, err)
-		if len(decided.EntryIds) != 1 {
-			t.Fatalf("the redaction on the laptop answers %s", raw)
-		}
-		first := userRedactEntry(awaitUserRedactList(ctx, t, enclave, "what Dana redacted, on the enclave", func(listed *sidecar.RedactionListView) bool {
-			entry := userRedactEntry(listed, decided.EntryIds[0])
-			return entry != nil && entry.State == sidecar.RedactionStateRedact && !listed.DeviceOnly
-		}), decided.EntryIds[0])
-		secrets := forbidUserScrub18Entry(desk, t, known, first)
-
-		agent := desk.build.open(ctx, t, "dana-build", userParDeskModelName(userScrub18Model))
-		read := func(id, prompt string) string {
+		desk.private(met)
+		// Dana redacts on her laptop, and the redaction is done once the enclave, which needs the key for it, confirmed
+		redact := func(token string) *sidecar.RedactionEntry {
 			t.Helper()
-			script := desk.script(t, agent.told(prompt, userBot12Does(userParRead(id, path))), agent.then(id, userBot12Said(userScrub18Said)))
-			from := agent.prompt(t, prompt)
-			agent.settled(t, from)
-			results := userParResults(t, script.request(t, 1), id)
-			return results[0].Text()
+			raw, err := laptop.Redactions().Redact([]byte(token))
+			decided := userReviewJson[sidecar.RedactionDecided](t, raw, err)
+			if len(decided.EntryIds) != 1 {
+				t.Fatalf("the redaction on the laptop answers %s", raw)
+			}
+			progress := awaitUserRedactProgress(ctx, t, laptop, "the laptop", decided.EntryIds[0], func(progress *sidecar.RedactionProgress) bool { return progress.Done })
+			if progress.DeviceCount != 3 || progress.LeftCount != 0 {
+				t.Errorf("the redaction ended as %q, want the laptop, the second device and the enclave", progress.Text())
+			}
+			listed, _ := userScrubList(t, laptop)
+			return userRedactEntry(listed, decided.EntryIds[0])
 		}
-		// the enclave masks the one before its model reads it, and asks about the other, which is new to it
-		masked := strings.ReplaceAll(line, known, userScrubMarkerOf(first))
-		if text := read("read-first", "Read what the staging desk takes."); !strings.Contains(text, masked) || strings.Contains(text, known) {
-			t.Errorf("the enclave's model read %q, want %q", text, masked)
-		}
-		asked := func(listed *sidecar.RedactionListView) bool { return len(userRedactOpen(listed)) == 1 }
-		second := userRedactAsked(t, enclave)
-		if view := awaitUserRedactList(ctx, t, laptop, "the enclave's question, on the laptop", asked); userRedactEntry(view, second.Id) == nil {
-			t.Fatalf("the laptop asks about %+v, want the enclave's %s", view.Asks, second.Id)
-		}
-		for label, value := range forbidUserScrub18Entry(desk, t, met, second) {
-			secrets["the second one's "+strings.TrimPrefix(label, "the ")] = value
-		}
-		userBot4Flush(ctx, t, desk.build.writer)
-		forms := newUserRedactForms(t, met)
-		if held := forms.held(ctx, t, desk.reader, desk.vaultId); len(held) != 0 {
-			t.Errorf("%d entries of the vault hold the token the enclave asks about", len(held))
-		}
-
-		// she answers on the laptop
-		redactUserScrub18(t, laptop, second, met, 1)
+		first := redact(known)
+		secrets := forbidUserScrub18Entry(desk, t, known, first)
 		desk.outage(ctx, t, repoId, readme)
-		for where, app := range map[string]*sdk.Sidecar{"the laptop": laptop, "the enclave": enclave} {
-			awaitUserRedactProgress(ctx, t, app, where, second.Id, func(progress *sidecar.RedactionProgress) bool { return progress.Done })
-		}
 
-		// from then on the enclave masks both, before its model and in the record
-		masked = strings.ReplaceAll(masked, met, userScrubMarkerOf(second))
-		if text := read("read-again", "Read it once more."); !strings.Contains(text, masked) || strings.Contains(text, met) {
-			t.Errorf("after her answer the enclave's model read %q, want %q", text, masked)
+		const prompt = "Read what the staging desk takes."
+		agent := room.open(ctx, t, "dana-room", userParDeskModelName(userScrub18Model))
+		script := desk.script(t, agent.told(prompt, userBot12Does(userParRead("read-staging", path))), agent.then("read-staging", userBot12Said(userScrub18Said)))
+		agent.settled(t, agent.prompt(t, prompt))
+		if text := userParResults(t, script.request(t, 1), "read-staging")[0].Text(); !strings.Contains(text, "takes "+userScrubMarkerOf(first)+" at the door") || strings.Contains(text, known) {
+			t.Errorf("the enclave's model read %q, want the marker %s", text, userScrubMarkerOf(first))
 		}
 		runId := agent.Run().Id()
 		agent.finish(t)
-		userBot4Flush(ctx, t, desk.build.writer)
+		userBot4Flush(ctx, t, room.writer)
 		view, err := desk.reader.SessionReader().Open(ctx, desk.vaultId, runId)
 		if err != nil {
 			t.Fatalf("open the enclave's run on the second device: %v", err)
 		}
-		results := desk.recorded(ctx, t, runId, view).results
-		for _, id := range []string{"read-first", "read-again"} {
-			if !strings.Contains(results[id], userScrubMarkerOf(first)) || !strings.Contains(results[id], userScrubMarkerOf(second)) ||
-				strings.Contains(results[id], known) || strings.Contains(results[id], met) {
-				t.Errorf("the record holds the result of %s as %q", id, results[id])
-			}
+		result := desk.recorded(ctx, t, runId, view).results["read-staging"]
+		if !strings.Contains(result, userScrubMarkerOf(first)) || strings.Contains(result, known) || strings.Contains(result, met) {
+			t.Errorf("the record holds what the enclave read as %q", result)
+		}
+		if listed, raw := userScrubList(t, laptop); len(listed.Entries) != 1 || len(listed.Asks) != 0 {
+			t.Errorf("the enclave asked Dana about what it read: %s", raw)
+		}
+
+		// the other token's marker was made with the laptop's key
+		second := redact(met)
+		if marker := userScrubMarkerOf(second); !strings.Contains(result, "at the door and "+marker+" at the gate") {
+			t.Errorf("the enclave sealed %q, want the laptop's marker %s for the token it had no answer for", result, marker)
+		}
+		for label, value := range forbidUserScrub18Entry(desk, t, met, second) {
+			secrets["the second one's "+strings.TrimPrefix(label, "the ")] = value
 		}
 		// no entry of the vault opens to either token or its hash
 		for _, held := range userRedactEntries(ctx, t, desk.reader.Reader(), desk.vaultId) {
