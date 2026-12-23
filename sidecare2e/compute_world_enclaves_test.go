@@ -174,6 +174,8 @@ type enclaveWorldExtension struct {
 	client func() *http.Client
 	// Runs once a room's Sidecar is enrolled, before its daemon joins.
 	enrolled func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id) error
+	// Adds to a room's daemon what the image's own has and the fixture's leaves out, before it joins.
+	daemon func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id, args *sidecar.EnclaveDaemonArgs) error
 	// Starts a room's agents' role, in place of a service that only stays up, and takes over its cards after.
 	startHarness func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
 		read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error)
@@ -182,6 +184,8 @@ type enclaveWorldExtension struct {
 	startIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// The provision source a sponsor's device installs, over the world's own.
 	source func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource
+	// Gives a sponsor's device its source and controls, in place of installing them on it. Nil installs them.
+	install func(device *sidecar.Sidecar, source sidecar.EnclaveProvisionSource, controls *sidecar.EnclaveLifecycle) (func(), error)
 	// The sponsors' devices hold the world's policy already, with their models' own gate over it.
 	policyHeld bool
 }
@@ -930,6 +934,11 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 			return err
 		}
 	}
+	if self.extension != nil && self.extension.daemon != nil {
+		if err := self.extension.daemon(ctx, self, enclaveId, args); err != nil {
+			return err
+		}
+	}
 	daemon, err := sidecar.NewEnclaveDaemon(args)
 	if err != nil {
 		return err
@@ -1201,7 +1210,11 @@ func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approve
 	if self.extension != nil && self.extension.source != nil {
 		source = self.extension.source(result)
 	}
-	uninstall, err := core.InstallEnclaveProvisioner(source, &sidecar.EnclaveLifecycle{
+	install := (*sidecar.Sidecar).InstallEnclaveProvisioner
+	if self.extension != nil && self.extension.install != nil {
+		install = self.extension.install
+	}
+	uninstall, err := install(core, source, &sidecar.EnclaveLifecycle{
 		Sidecar: core, Store: store,
 		Keeper:        &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: result.observe},
 		DecideRemoval: source.Decide, Status: result.status, Revoke: result.revoke, Retire: result.retire,

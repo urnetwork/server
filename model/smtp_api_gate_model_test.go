@@ -11,6 +11,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"slices"
 	"strings"
@@ -235,6 +236,45 @@ func TestSmtpApiGateReportsReadIsTheMailKeyReposReaders(t *testing.T) {
 		}
 		if allowed, err := SmtpApiGateOf(nil).MayReadReports(ctx, team, reader, now); allowed || !errors.Is(err, ErrSmtpApiUnavailable) {
 			t.Fatalf("no gate cache: %t, %v", allowed, err)
+		}
+	})
+}
+
+// A Community network has no rows at api, so both checks answer its clients on membership, in a downgrade's grace too,
+// and a suspension still holds its mail.
+func TestSmtpApiGateAnswersACommunityNetworkOnMembership(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		ctx := context.Background()
+		now := server.NowUtc()
+		networkId, sidecarId := testSmtpGateNetwork(t, ctx), server.NewId()
+		states := sidecartest.NewFakeAclContractStates()
+		gate := SmtpApiGateOf(states)
+		requireBoth := func(when string) {
+			if allowed, err := gate.MaySendMail(ctx, networkId, sidecarId, now); !allowed || err != nil {
+				t.Fatalf("mail_send %s: %t, %v", when, allowed, err)
+			}
+			if allowed, err := gate.MayReadReports(ctx, networkId, sidecarId, now); !allowed || err != nil {
+				t.Fatalf("the reports %s: %t, %v", when, allowed, err)
+			}
+		}
+		requireBoth("with no log at api")
+		if changed := states.ChangedNetworks(); len(changed) != 0 {
+			t.Fatalf("the cache was asked to load a local network: %v", changed)
+		}
+		// a downgrade's grace: api's last state stands and holds none of the devices enrolled since
+		chain := sha256.Sum256([]byte("head"))
+		if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, chain[:], false); err != nil {
+			t.Fatal(err)
+		}
+		if err := states.Install(sidecar.Id(networkId), &sidecarprotocol.AclRows{HasDocument: true}, sidecartest.NewFakeAclView()); err != nil {
+			t.Fatal(err)
+		}
+		requireBoth("in a downgrade's grace")
+
+		testSmtpGateSuspend(t, ctx, networkId)
+		if allowed, err := gate.MaySendMail(ctx, networkId, sidecarId, now); allowed || err != nil {
+			t.Fatalf("a suspended network's mail_send: %t, %v", allowed, err)
 		}
 	})
 }

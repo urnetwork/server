@@ -29,6 +29,7 @@ import (
 //	  acl_contract_gate: {enabled: false}
 //	  certs: {enabled: false}
 //	  dnsedge: {enabled: false}
+//	  community_local: {enabled: false}
 //	  reseed: false
 //	  place_new: meta-1
 //	  drained: []
@@ -67,6 +68,14 @@ import (
 // UDP 53, only when it reads on as a block starts; a block reads it at start
 // alone, so a change reaches a block at its next start. It is the server's own,
 // never listed to a client.
+// community_local is owner decision 816's production switch: whether Community's
+// networks keep their logs and stores on their own devices, as api, taskworker,
+// the compute block and the edges' blocks each read it here
+// (model.GetNetworkLogLocalSettings), so every process turns with one push. Off,
+// absent or never named, every network's log is api's, as before that decision.
+// The operator turns it on once, when the devices' storage service is released,
+// and not off again: a Community network's log would then have a second home at
+// api. It is the server's own, never listed to a client.
 // evs's blocks is QD-639's (question quota-m2-10-evs-block-count), which §19.4's
 // evs row carries (owner decision 500): how many evs blocks serve the env,
 // set by the operator with services.yml's evs block count, as tlsedge.yml's
@@ -113,6 +122,16 @@ const SidecarSwitchAvailability = "availability"
 // §12.6's edge role in connect's blocks (owner decision 808; QD-1458's eighth
 // answer), read at a block's start; the other switches are sidecar_gates.go's.
 const SidecarSwitchDnsedge = "dnsedge"
+
+// Community's networks keep their logs and stores on their own devices (owner
+// decision 816; model.NetworkLogLocalSettings).
+const SidecarSwitchCommunityLocal = "community_local"
+
+// Whether Community's local rules hold. FailedFirstRead says when a false is
+// only a file this process has not read once, which no reader may take for off.
+func (self *SidecarConfig) CommunityLocal() bool {
+	return self.Switch(SidecarSwitchCommunityLocal)
+}
 
 // Whether connect's blocks run dnsedge: read as a block starts, off, absent or
 // unreadable on a first read running none.
@@ -183,6 +202,7 @@ type sidecarConfigYaml struct {
 		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
 		Certs             *sidecarSwitchYaml `yaml:"certs"`
 		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
+		CommunityLocal    *sidecarSwitchYaml `yaml:"community_local"`
 		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
@@ -369,6 +389,7 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		SidecarSwitchAclContractGate: y.Sidecar.AclContractGate,
 		SidecarSwitchCerts:           y.Sidecar.Certs,
 		SidecarSwitchDnsedge:         y.Sidecar.Dnsedge,
+		SidecarSwitchCommunityLocal:  y.Sidecar.CommunityLocal,
 	} {
 		config.switches[name] = value != nil && value.Enabled
 	}
