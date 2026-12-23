@@ -72,11 +72,9 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 	clock := newDueClock()
 	settings.Name, settings.Timeout = login+"-left-open", 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
-	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
-		device.Harness.SetClockForTest(clock)
-		device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = thrClaim, thrClaim
-		device.Harness.SessionClaimRenewAfter = thrClaim / 2
-	}
+	// the case's days pass on the phone too
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { moveThrHarness(device, clock) }
+	settings.OpenPhone = openThrPhone(clock)
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		folder, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
@@ -92,6 +90,30 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 		installThrPolicy(t, world.desk.core, world.phone.app.Core())
 		run(ctx, t, desk)
 	})
+}
+
+// Puts a device's Harness on the case's clock. A run's claim outlives the days a case moves it by.
+func moveThrHarness(device *sidecar.SidecarSettings, clock *dueClock) {
+	if device.Harness == nil {
+		device.Harness = sidecar.DefaultHarnessSettings()
+	}
+	device.Harness.SetClockForTest(clock)
+	device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = thrClaim, thrClaim
+	device.Harness.SessionClaimRenewAfter = thrClaim / 2
+}
+
+// Opens a phone's app with its Harness on the case's clock.
+func openThrPhone(clock *dueClock) func(testing.TB, *userSdkPhone) *sdk.Sidecar {
+	return func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		t.Helper()
+		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
+			func(settings *sidecar.SidecarSettings) { moveThrHarness(settings, clock) })
+		if err != nil {
+			t.Fatalf("open the phone's app: %v", err)
+		}
+		hearCaseApp(t, app)
+		return app
+	}
 }
 
 // How long evs may take over one short read of a desk's before the desk shows what is under way. A read of it takes

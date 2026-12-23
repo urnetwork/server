@@ -108,7 +108,7 @@ func AddTeamGrantInTx(
 		NetworkId:      networkId,
 		StartTime:      startTime,
 		EndTime:        endTime,
-		GrantBalanceId: addTeamGrantBalanceInTx(ctx, tx, networkId, startTime, endTime, config, subsidyNetRevenue),
+		GrantBalanceId: addTeamGrantBalanceInTx(ctx, tx, networkId, startTime, endTime, config.TierFor(NetworkTierTeam).Data, subsidyNetRevenue),
 	}
 
 	lineRevenue, withheld := teamCreditLineRevenue(config)
@@ -179,7 +179,7 @@ func teamGrantCheckInTx(
 	return config, nil
 }
 
-// Writes a period's team grant over [startTime, endTime): Pro's data with pro = true and tier
+// Writes a period's team grant of byteCount over [startTime, endTime), with pro = true and tier
 // 'team'. Its id.
 func addTeamGrantBalanceInTx(
 	ctx context.Context,
@@ -187,7 +187,7 @@ func addTeamGrantBalanceInTx(
 	networkId server.Id,
 	startTime time.Time,
 	endTime time.Time,
-	config *ProConfig,
+	byteCount ByteCount,
 	subsidyNetRevenue NanoCents,
 ) server.Id {
 	balanceId := server.NewId()
@@ -213,7 +213,7 @@ func addTeamGrantBalanceInTx(
 		networkId,
 		startTime,
 		endTime,
-		config.TierFor(NetworkTierTeam).Data,
+		byteCount,
 		subsidyNetRevenue,
 		GrantKindTeam,
 		string(NetworkTierTeam),
@@ -246,9 +246,34 @@ func AddTeamPrepaidGrantInTx(
 		NetworkId:      networkId,
 		StartTime:      startTime,
 		EndTime:        endTime,
-		GrantBalanceId: addTeamGrantBalanceInTx(ctx, tx, networkId, startTime, endTime, config, subsidyNetRevenue),
+		GrantBalanceId: addTeamGrantBalanceInTx(ctx, tx, networkId, startTime, endTime, config.TierFor(NetworkTierTeam).Data, subsidyNetRevenue),
 		LineWithheld:   TeamCreditLineWithheldPrepaid,
 	}, nil
+}
+
+// Keeps the network a Team over exactly [periodStart, periodEnd) with no data and no revenue: while a
+// store retries a failed renewal (team_store_model.go), and beside the seats bought for a Team whose
+// base a store bills (KeepTeamOnSeatsInTx). The caller refreshes the tier after commit
+// (UpdateProNetwork).
+func AddTeamKeepGrantInTx(ctx context.Context, tx server.PgTx, networkId server.Id, periodStart time.Time, periodEnd time.Time) (*TeamGrant, error) {
+	if _, err := teamGrantCheckInTx(ctx, tx, networkId, periodStart, periodEnd, 0); err != nil {
+		return nil, err
+	}
+	startTime := periodStart.UTC()
+	endTime := periodEnd.UTC()
+	return &TeamGrant{
+		NetworkId:      networkId,
+		StartTime:      startTime,
+		EndTime:        endTime,
+		GrantBalanceId: addTeamGrantBalanceInTx(ctx, tx, networkId, startTime, endTime, 0, 0),
+		LineWithheld:   TeamCreditLineWithheldPrepaid,
+	}, nil
+}
+
+// Names the payment a grant came from, as its purchase token, so what ends the payment ends exactly
+// its grants.
+func setTeamGrantTokenInTx(ctx context.Context, tx server.PgTx, balanceId server.Id, token string) {
+	server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET purchase_token = $2 WHERE balance_id = $1`, balanceId, token))
 }
 
 // The line's revenue at overage_usd.transfer_tib, or why no line is written. The revenue is the
@@ -328,8 +353,9 @@ func RefreshTeamTransferBalances(ctx context.Context, now time.Time, runIds ...s
 						subscription_renewal.network_id = network_team.network_id AND
 						subscription_renewal.subscription_type = $1 AND
 						-- a prepaid month bought by x402 is no period of the subscription
-						-- (team_x402_model.go)
-						subscription_renewal.market <> $4 AND
+						-- (team_x402_model.go), and neither is one a store sold
+						-- (team_store_model.go)
+						NOT (subscription_renewal.market = ANY($4::varchar[])) AND
 						subscription.start_time <= subscription_renewal.start_time
 					ORDER BY end_time DESC, start_time DESC
 					LIMIT 1
@@ -350,7 +376,7 @@ func RefreshTeamTransferBalances(ctx context.Context, now time.Time, runIds ...s
 			SubscriptionTypeTeam,
 			now,
 			teamBalanceSettings.MaxTeamsPerRun,
-			SubscriptionMarketX402,
+			append(teamStoreMarkets(), SubscriptionMarketX402),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

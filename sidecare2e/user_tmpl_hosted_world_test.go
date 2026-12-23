@@ -33,6 +33,8 @@ func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[
 		if artifact != nil {
 			self.own.artifact = artifact
 		}
+		// Dana's repositories are of every language
+		self.own.language = ""
 		self.connect(ctx, t)
 		self.addPhone(ctx, t)
 		var err error

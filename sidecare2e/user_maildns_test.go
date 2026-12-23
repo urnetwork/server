@@ -10,7 +10,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base32"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -595,10 +597,16 @@ func (self *maildnsSetNetwork) publishSelector(ctx context.Context, t testing.TB
 	return key, record
 }
 
+// A selector as a device draws one, 16 bytes in base32, and the same one for name each time.
+func maildnsSetSelector(name string) string {
+	drawn := sha256.Sum256([]byte("selector of " + name))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(drawn[:16]))
+}
+
 // message signed with a selector that the network's laptop publishes at the network's own domain.
 func (self *maildnsSetNetwork) sign(ctx context.Context, t testing.TB, message []byte) []byte {
 	t.Helper()
-	text := strings.Repeat("k", sidecar.SmtpDkimSelectorLength)
+	text := maildnsSetSelector("kim")
 	key, _ := self.publishSelector(ctx, t, text)
 	domain, err := moxdns.ParseDomain(self.domain)
 	if err != nil {
@@ -1041,7 +1049,7 @@ func TestE2eUserMaildns6(t *testing.T) {
 
 		// 2. ns2 stays a serial behind while a new selector of Sam's is written, and answers as before it: the selector
 		// settles for the zone's negative TTL. Then ns2 fails every question for five hours, which is no fault of a record.
-		selector := strings.Repeat("s", sidecar.SmtpDkimSelectorLength)
+		selector := maildnsSetSelector("sam")
 		owner, ns2 := selector+"._domainkey."+sam.apex, internet.Relay("ns2")
 		question := new(dns.Msg)
 		question.SetQuestion(owner, dns.TypeTXT)
