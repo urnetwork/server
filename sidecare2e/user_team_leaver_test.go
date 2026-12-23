@@ -11,6 +11,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -22,6 +24,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -41,7 +44,7 @@ const (
 // Ana connects the provider on her phone and may require it only once she herself comes in through it. Dee's first
 // sign-in leaves her waiting; Ana invites the email the provider vouched for, reads Dee's safety number and admits her.
 // The directory moves Dee between two groups, and Ana's signature changes the role. It deletes Ed, and his sign-in,
-// client, listener and reads end, and his laptop knows it was signed out.
+// client, listener and reads end, and his laptop says that it is out.
 func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserTeam(t, "TEAM-2", 2, "")
@@ -163,7 +166,12 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 		t.Fatalf("Ana connects the provider: %q, %s", added.Code, added.Message)
 	}
 	self.oidc.verifyDomain(ctx, t, self.team)
-	self.closing.currentCapture().Forbid("the provider's client secret", []byte(self.oidc.secret))
+	// Ana hands api the secret in this one request, and nothing else may hold it
+	capture := self.closing.currentCapture()
+	capture.AddSecret("team_idp_client_secret", []byte(self.oidc.secret))
+	if err := capture.ExpectCredential("team_idp_client_secret", sidecartest.PrivacyClassHandler, "api request body"); err != nil {
+		t.Fatal(err)
+	}
 
 	// she would lock herself out of her own team
 	if early := require(); early.Ok || early.Message != "Sign in to this team through its IdP once before you require it." {
@@ -427,6 +435,7 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *Wo
 	t.Helper()
 	identity := ed.device.Sidecar().Identity()
 	self.team.Retire(ed.device)
+	self.expectEdGone(t, ed)
 	if err := self.scim.DeleteUser(ctx, ed.member.MemberId.String()); err != nil {
 		t.Fatalf("the directory deletes Ed: %v", err)
 	}
@@ -460,14 +469,17 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *Wo
 		t.Error("Dee's laptop still counts Ed's laptop in the team")
 	}
 
-	// his open stream ends for Ana, nothing reaches his listener again, and he cannot open another
-	if err := ed.flow.dialer.SetReadDeadline(signedAt.Add(5 * time.Second)); err != nil {
+	// his open stream ends for Ana, whose laptop reads a peer's standing again each PingTimeout while streams run (§6.7)
+	bound := sidecar.DefaultSidecarProtocolSettings().PingTimeout + 5*time.Second
+	if err := ed.flow.dialer.SetReadDeadline(signedAt.Add(bound)); err != nil {
 		t.Fatal(err)
 	}
 	var data [1]byte
-	if count, err := ed.flow.dialer.Read(data[:]); err == nil || count != 0 || isUserTeam2Timeout(err) {
-		t.Errorf("Ana's open stream to Ed's laptop did not end within 5 s of the signature: %d bytes, %v", count, err)
+	var reset *sidecar.SocketCodeError
+	if count, err := ed.flow.dialer.Read(data[:]); count != 0 || !errors.As(err, &reset) || reset.ResetCode != protocol.StreamResetCode_RST_REVOKED {
+		t.Errorf("Ana's open stream to Ed's laptop did not end as revoked within %s of the signature: %d bytes, %v", bound, count, err)
 	}
+	// nothing reaches his listener again, and he cannot open another
 	denyUserTeam4Socket(ctx, t, self.ana, userTeam2NotesSocket)
 	listenCtx, cancelListen := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelListen()
@@ -481,18 +493,41 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *Wo
 		t.Error("Ed's laptop reads the handbook again after his deletion")
 	}
 
-	// his laptop hears it from the log, never from the server's word alone
-	if verified, err := ed.device.Sidecar().VerifyRevocationClaim(ctx); err != nil || !verified {
-		t.Errorf("Ed's laptop did not verify that it was signed out: %v", err)
+	// The directory's removal ended his laptop's client before Ana signed, so it cannot read her signature: once connect's
+	// lease lapses it says by itself that it is out, and never that a signature it did not read says so (§5.6)
+	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "Ed's laptop to say that it is out", func(context.Context) (bool, error) {
+		status := ed.device.Sidecar().Status()
+		return status.State == sidecar.SidecarStateUnenrolled || status.State == sidecar.SidecarStateRevoked, fmt.Errorf("it stands at %s (%s)", status.State, status.Reason)
+	})
+	verified, err := ed.device.Sidecar().VerifyRevocationClaim(ctx)
+	status := ed.device.Sidecar().Status()
+	t.Logf("Ed's laptop stands at %s (%s), its removal verified: %t, %v", status.State, status.Reason, verified, err)
+	if err != nil || verified != (status.State == sidecar.SidecarStateRevoked) || (verified && status.Reason != sidecar.SidecarReasonSigned) {
+		t.Errorf("Ed's laptop stands at %s (%s) with its removal verified: %t, %v", status.State, status.Reason, verified, err)
 	}
-	if status := ed.device.Sidecar().Status(); status.State != sidecar.SidecarStateRevoked || status.Reason != sidecar.SidecarReasonSigned {
-		t.Errorf("Ed's laptop stands at %s (%s), want %s (%s)", status.State, status.Reason, sidecar.SidecarStateRevoked, sidecar.SidecarReasonSigned)
+	if row := ed.device.Follower().VerifiedState().SidecarRow(identity.SidecarId); verified != (row.GetRevokedAt() != 0) {
+		t.Errorf("Ed's laptop says %t of a signed removal that its log puts at %d", verified, row.GetRevokedAt())
 	}
 }
 
-func isUserTeam2Timeout(err error) bool {
-	timeout, ok := err.(interface{ Timeout() bool })
-	return ok && timeout.Timeout()
+// What a leaver's laptop raises and connect logs of it once its client is gone.
+func (self *userTeam2Leaver) expectEdGone(t testing.TB, ed *userTeam2Ed) {
+	t.Helper()
+	clientId := ed.device.Sidecar().Identity().ClientId.String()
+	expectUserStartGone(t, self.closing, "Ed's laptop", clientId)
+	for _, surprise := range []struct {
+		reason  string
+		kind    sidecartest.CaseSurpriseKind
+		pattern string
+	}{
+		{"Ed's laptop is refused and has no signature that says why", sidecartest.CaseSurpriseAlarm, "^" + string(sidecar.SidecarEventRefused) + "$"},
+		{"Ana's laptop drops what it was opening to Ed's as his removal reaches it", sidecartest.CaseSurpriseError,
+			`^\[tls\]` + self.ana.Sidecar().Identity().ClientId.String() + ` client c=false ` + clientId + ` completeHandshake failed: context canceled$`},
+	} {
+		if err := self.closing.Surprises().Expect(surprise.reason, surprise.kind, surprise.pattern, 0, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Also: Ana makes a new bearer, and the old one is refused from that answer on.
