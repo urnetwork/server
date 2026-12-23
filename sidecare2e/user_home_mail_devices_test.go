@@ -562,6 +562,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		// the segment the laptop is about to change
 		home.requireCopies(t, desktop, second, 1)
 
+		home.expectSleep(t, laptop, desktop)
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }
 		waiting := func() []*sidecar.EvsQueueEntry {
