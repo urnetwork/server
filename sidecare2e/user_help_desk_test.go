@@ -141,6 +141,8 @@ func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx
 			t.Cleanup(ring.Close)
 			settings.SupportLog, desk.rings[name] = ring, ring
 			settings.Skill.MaxWakesPerSender = help1WakeMaxCount
+			// what an agent waits for shows in its status at once, not a minute after the last
+			settings.Skill.StatusMinInterval = time.Second
 		},
 	}, func(t testing.TB, ctx context.Context, opened *safeDesk) {
 		desk.safeDesk = opened
