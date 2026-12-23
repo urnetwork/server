@@ -21,7 +21,7 @@ import (
 // HOME-7's move. Sam's NAS holds the network's store, and Pro from the App Store offers no move of it. His compute plan
 // does. He stops `ur storage migrate` at its question, and everything stays at the NAS with the move still waiting. He
 // starts it again, the App Store refunds his Pro under it, and the NAS goes off once the hosted service has its log.
-// Back on, it says where the move stands and finishes it. The hosted store then goes on with the NAS's own log: the
+// Back on, it shows the move and finishes it once he resumes it. The hosted store then goes on with the NAS's log: the
 // laptop admitted at home works on in it, a new desktop is refused the repo, and opens it once the NAS admits it.
 func TestE2eUserHome7Move(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
