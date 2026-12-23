@@ -196,6 +196,24 @@ func (self *userMail6Home) allowOutside(ctx context.Context, t testing.TB) {
 		if err := sidecar.InstallComputePolicyForTest(core, held.Store, held.Gate); err != nil {
 			t.Fatalf("give the %s the signed compute policy: %v", device.Name, err)
 		}
+		// a device lets nothing out until it knows its network's own addresses and names, which one just opened reads
+		// after its first settings
+		egress, err := core.SidecarEgress()
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := ""
+		userRecoveryWait(ctx, t, "the way out of the "+device.Name, func() (bool, error) {
+			session, err := egress.Session(ctx, &sidecar.SidecarEgressSessionArgs{Egress: sidecar.AclComputeEgressExits, Exit: worldOutsideExit})
+			if err != nil {
+				if refused != err.Error() {
+					refused = err.Error()
+					t.Logf("the %s has no way out yet: %v", device.Name, err)
+				}
+				return false, err
+			}
+			return true, session.Close()
+		})
 	}
 	self.Outside.addSite(t, userMail6Leave, self.Leaving)
 }
@@ -237,7 +255,7 @@ func (self *userMail6Home) linkCalendar(ctx context.Context, t testing.TB) {
 	shown, err := calendars.CheckLink(encode())
 	check := &sidecar.CalendarLinkCheck{}
 	if err != nil || json.Unmarshal([]byte(shown), check) != nil || len(check.Calendars) != 1 || strings.Contains(shown, userCalendarPassword) {
-		t.Fatalf("the phone's calendar settings showed %s: %v", shown, err)
+		t.Fatalf("the phone's calendar settings showed %s: %v (the outside internet took %q and refused %q)", shown, err, self.Outside.siteRequests(), self.Outside.refusedDials())
 	}
 	request["calendar"] = check.Calendars[0].Url
 	if err := calendars.SetLink(encode()); err != nil {
