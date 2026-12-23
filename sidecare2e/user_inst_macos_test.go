@@ -33,12 +33,12 @@ const (
 	userOffMacReceipt = "network.ur.cli.pkg"
 	userOffMacProduct = "network.ur.cli"
 	// The Installer's work for the release's .pkg, $2 its receipt and $1 the bundle's archive: the bundle, its
-	// postinstall's two links, and the receipt with every folder and file of its own payload.
+	// postinstall's three links, and the receipt with every folder and file of its own payload.
 	userOffMacPackage = `set -e
 curl -fsSLo /tmp/ur.tar.gz "$1"
 sudo mkdir -p /usr/local/lib/ur /usr/local/bin /var/db/receipts
 sudo tar --no-same-owner -xzf /tmp/ur.tar.gz -C /usr/local/lib/ur ur.app
-for name in ur git-remote-ur; do sudo ln -sfn /usr/local/lib/ur/ur.app/Contents/MacOS/ur /usr/local/bin/$name; done
+for name in ur git-remote-ur git-credential-ur; do sudo ln -sfn /usr/local/lib/ur/ur.app/Contents/MacOS/ur /usr/local/bin/$name; done
 cd /
 { printf '%s\n' usr usr/local usr/local/lib; find usr/local/lib/ur; } | sudo tee "/var/db/receipts/$2.files" > /dev/null
 rm /tmp/ur.tar.gz`
@@ -161,10 +161,10 @@ func TestE2eUserInst15(t *testing.T) {
 			{
 				name: "mac with the .pkg", receipt: userOffMacReceipt, plan: "Remove /usr/local/bin/ur (installed by the .pkg " + userOffMacReceipt + ") under " + userOffMacLib + ".",
 				first: []string{"pkgutil --files " + userOffMacReceipt, "codesign " + userOffMacLib + "/ur.app", "pkgutil --files " + userOffMacReceipt, "codesign " + userOffMacLib + "/ur.app"},
-				after: []string{"codesign " + userOffMacLib + "/ur.app", "sudo " + remote, "codesign " + userOffMacLib + "/ur.app", "sudo " + command, "codesign " + userOffMacLib + "/ur.app",
+				after: []string{"codesign " + userOffMacLib + "/ur.app", "sudo " + remote, "codesign " + userOffMacLib + "/ur.app", "sudo " + credential, "codesign " + userOffMacLib + "/ur.app", "sudo " + command, "codesign " + userOffMacLib + "/ur.app",
 					"sudo rm -rf " + userOffMacLib + "/ur.app", "pkgutil --files " + userOffMacReceipt, "sudo pkgutil --forget " + userOffMacReceipt, "sudo rmdir " + userOffMacLib},
-				root: []string{remote, command, "rm -rf " + userOffMacLib + "/ur.app", "pkgutil --forget " + userOffMacReceipt, "rmdir " + userOffMacLib},
-				gone: []string{"network.ur.ur.default", "/usr/local/bin/git-remote-ur", "/usr/local/bin/ur", userOffMacLib + "/ur.app", "The package receipt " + userOffMacReceipt},
+				root: []string{remote, credential, command, "rm -rf " + userOffMacLib + "/ur.app", "pkgutil --forget " + userOffMacReceipt, "rmdir " + userOffMacLib},
+				gone: []string{"network.ur.ur.default", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/bin/ur", userOffMacLib + "/ur.app", "The package receipt " + userOffMacReceipt},
 			},
 		} {
 			on, bundle := world.NewMac(ctx, tb, test.name, test.receipt)
@@ -302,7 +302,7 @@ func requireUserOffMacChanged(ctx context.Context, t testing.TB, world *userOffW
 			t.Errorf("%s: the script does not say %q", on.Name, words)
 		}
 	}
-	want := []string{"rm -f /usr/local/bin/ur", "rm -rf " + bundle, "rm -f " + notice, "pkgutil --forget " + userOffMacProduct, "rmdir " + userOffMacLib}
+	want := []string{"rm -f /usr/local/bin/git-credential-ur", "rm -f /usr/local/bin/ur", "rm -rf " + bundle, "rm -f " + notice, "pkgutil --forget " + userOffMacProduct, "rmdir " + userOffMacLib}
 	if removals := on.RootSteps()[steps:]; !slices.Equal(removals, want) {
 		t.Errorf("%s: sudo ran %q, want %q", on.Name, removals, want)
 	}
