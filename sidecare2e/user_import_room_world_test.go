@@ -181,8 +181,9 @@ type userImportRoomWorld struct {
 	policies []*computetest.FakePolicyDevice
 	// What each device launches from and each import's folder, where the rooms are the product's.
 	provisions map[*sidecar.Sidecar]*userImportProvision
-	// Whether the broker answers no stop of an enclave now, of the root world alone.
+	// Whether the broker answers no stop of a failed setup's enclave now, and how many went unanswered, of the root world alone.
 	stopsUnanswered atomic.Bool
+	stopsRefused    atomic.Int64
 	// Runs as a removal retires its enclave's cards, once its machine is gone, nil for nothing; of the root world alone.
 	retiring       atomic.Pointer[func()]
 	productFolders map[sidecar.Id]string
