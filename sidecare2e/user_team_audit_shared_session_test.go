@@ -56,9 +56,7 @@ func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*W
 	}
 	ana := team.Owner.Devices()[0]
 	gil := joinTeamAuditMember(ctx, t, world, team, ana, "gil", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-	if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-		MemberId: gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_AUDITOR,
-	}); err != nil {
+	if _, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_AUDITOR); err != nil {
 		t.Fatal(err)
 	}
 	if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleAuditor); err != nil {
@@ -505,9 +503,7 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			t.Fatal("Gil's two export pages did not join along the verified chain")
 		}
 		qualification.checkpoint(t, world)
-		pin, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-			MemberId: gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
-		})
+		pin, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		if err != nil {
 			t.Fatal(err)
 		}

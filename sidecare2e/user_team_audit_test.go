@@ -79,7 +79,7 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 		ana := team.Owner.Devices()[0]
 		anaId := server.Id(ana.Sidecar().Identity().SidecarId)
 		ben := joinTeamAuditMember(ctx, t, world, team, ana, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 2)
-		if _, err := team.SetAdmins(ctx, ana, []*WorldTeamMember{ben}); err != nil {
+		if _, err := team.ChangeRole(ctx, ana, ben, bridge.MemberRole_MEMBER_ROLE_ADMIN); err != nil {
 			t.Fatal(err)
 		}
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
@@ -89,9 +89,7 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 		member := joinTeamAuditMember(ctx, t, world, team, ana, "ordinary", bridge.MemberRole_MEMBER_ROLE_MEMBER, 0)
 		gilDevice := gil.Devices()[0]
 		gilId := gilDevice.Sidecar().Identity().SidecarId
-		if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-			MemberId: gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_AUDITOR,
-		}); err != nil {
+		if _, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_AUDITOR); err != nil {
 			t.Fatal(err)
 		}
 		if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleAuditor); err != nil {
@@ -258,9 +256,7 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			if len(page.Events) != 1 || !page.More {
 				t.Fatal("the Auditor did not obtain a continuation cursor")
 			}
-			if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-				MemberId: gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
-			}); err != nil {
+			if _, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER); err != nil {
 				t.Fatal(err)
 			}
 			if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleMember); err != nil {
