@@ -154,7 +154,7 @@ type validatedAppleTransaction struct {
 	// the purchaser's subscription (inAppOwnershipType FAMILY_SHARED), not a
 	// purchase of the account's own
 	familyShared bool
-	// movedFromNetworkId is the deleted network the appAccountToken names when
+	// movedFromNetworkId is the network the appAccountToken names when
 	// networkId is the network the subscription moved to
 	// (apple_subscription_move_controller.go); nil otherwise
 	movedFromNetworkId *server.Id
@@ -711,9 +711,10 @@ func appleHoldGraceEntitlementInTx(
 
 // appleTransactionCreditedBeforeLedgerInTx reports whether the notification
 // handler from before the apple_subscription_transaction ledger already
-// credited this transaction's paid window (model.HasPreLedgerAppleRenewalInTx).
-// Such a credit has no ledger row, so the ledger gate alone would credit the
-// window again.
+// credited this transaction's paid window (model.HasPreLedgerAppleRenewalInTx),
+// or may have credited it to an account it moved from since
+// (appleMovedCreditUnknownInTx). Such a credit has no ledger row, so the ledger
+// gate alone would credit the window again.
 func appleTransactionCreditedBeforeLedgerInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -724,7 +725,34 @@ func appleTransactionCreditedBeforeLedgerInTx(
 		ctx,
 		transaction.networkId,
 		transaction.expiresTime.Add(SubscriptionGracePeriod),
-	)
+	) || appleMovedCreditUnknownInTx(tx, ctx, transaction)
+}
+
+// appleMovedCreditUnknownInTx reports whether a restore moved the transaction from
+// one account to another (apple_subscription_move_controller.go) and it was bought
+// before the ledger was kept. A credit of it is then on record only as a window of
+// the account it moved from, and that window may have ended, so the account it is on
+// now tells nothing. The restore gave that account what was left, or recorded for
+// support that the credit is unknown; a credit here could be the second one for one
+// payment. A renewal bought since the ledger began is credited as any other, and so
+// is every transaction that never moved, however old.
+func appleMovedCreditUnknownInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	transaction *validatedAppleTransaction,
+) bool {
+	if transaction.originalTransactionId == "" {
+		return false
+	}
+	move := model.GetAppleSubscriptionMoveInTx(tx, ctx, transaction.originalTransactionId)
+	if move == nil {
+		return false
+	}
+	if transaction.movedFromNetworkId == nil && move.FromNetworkId != transaction.networkId {
+		// a purchase of the same subscription that names this account itself
+		return false
+	}
+	return !model.AppleLedgerKeptAtInTx(tx, ctx, transaction.purchaseTime)
 }
 
 func validateAppleTransaction(

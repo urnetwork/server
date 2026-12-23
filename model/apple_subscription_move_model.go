@@ -1,24 +1,27 @@
 package model
 
-// App Store subscriptions moved from a deleted account (owner 2026-11-17,
+// App Store subscriptions moved from an account that is gone (owner 2026-11-17,
 // "Restore moves it."; support inbox 2489). An App Store purchase names the
 // network it was bought for in its appAccountToken, for the life of the
-// subscription. When that account is deleted, Apple keeps billing a customer
-// who renews or re-enables the subscription, its renewals name a network that
-// is gone, and a restore from the account the customer signs in to now was
+// subscription. When that account is deleted, or is a guest that nobody can
+// reach (LockUnreachableGuestInTx), Apple keeps billing a customer who renews
+// or re-enables the subscription, its renewals name a network the customer
+// cannot open, and a restore from the account the customer signs in to now was
 // refused as another account's purchase. A verified restore of an active
-// subscription whose account is deleted (deleted_network) now moves it to the
-// restoring account (controller/apple_subscription_move_controller.go): this
-// table records the move, keyed by the subscription's original transaction
-// id, and the notification webhook and the reconciler resolve a renewal that
-// names the deleted network to the account it moved to. A move is never made
-// away from a network that exists. The row is the move's audit record, with a
-// subscription_moved event beside it, and it is kept when either account is
-// deleted.
+// subscription of such an account now moves it to the restoring account
+// (controller/apple_subscription_move_controller.go): this table records the
+// move, keyed by the subscription's original transaction id, and the
+// notification webhook and the reconciler resolve a renewal that names the
+// account it moved from to the account it moved to. A move is never made away
+// from an account that can be reached. from_network_id is the network the
+// purchases name, and it stays so when the subscription moves again; each
+// move's subscription_moved event names the account it took the subscription
+// from. The row is kept when either account is deleted.
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,34 +29,44 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The network an App Store subscription was moved to, if it was moved.
+// An App Store subscription's move.
+type AppleSubscriptionMove struct {
+	// the network its purchases name
+	FromNetworkId server.Id
+	// the network that holds it
+	ToNetworkId server.Id
+}
+
+// The App Store subscription's move, or nil when it never moved.
 func GetAppleSubscriptionMoveInTx(
 	tx server.PgTx,
 	ctx context.Context,
 	originalTransactionId string,
-) (toNetworkId server.Id, ok bool) {
+) *AppleSubscriptionMove {
+	move := &AppleSubscriptionMove{}
 	err := tx.QueryRow(
 		ctx,
 		`
-			SELECT to_network_id
+			SELECT from_network_id, to_network_id
 			FROM apple_subscription_move
 			WHERE original_transaction_id = $1
 		`,
 		originalTransactionId,
-	).Scan(&toNetworkId)
+	).Scan(&move.FromNetworkId, &move.ToNetworkId)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return
+		return nil
 	}
 	server.Raise(err)
-	ok = true
-	return
+	return move
 }
 
-// The network a renewal of the subscription is credited to when its
-// appAccountToken names tokenNetworkId: the network the subscription moved
-// to, while tokenNetworkId no longer exists. ok is false when the
-// subscription never moved, or its token's network exists (a token that
-// names a live network is that network's purchase, whatever moved before).
+// The network a purchase of the subscription is credited to when its
+// appAccountToken names tokenNetworkId: the network the subscription moved to,
+// when it moved from tokenNetworkId, or when tokenNetworkId no longer exists.
+// ok is false when the subscription never moved, or when its token names another
+// network that exists: a customer who subscribes again keeps the original
+// transaction id, and that purchase is the network's it names, whatever moved
+// before.
 func GetAppleSubscriptionMoveTargetInConn(
 	connOwner server.PgConn,
 	ctx context.Context,
@@ -70,10 +83,13 @@ func GetAppleSubscriptionMoveTargetInConn(
 				SELECT move.to_network_id
 				FROM apple_subscription_move move
 				WHERE move.original_transaction_id = $1
-				  AND NOT EXISTS (
-					SELECT 1
-					FROM network
-					WHERE network.network_id = $2
+				  AND (
+					move.from_network_id = $2
+					OR NOT EXISTS (
+						SELECT 1
+						FROM network
+						WHERE network.network_id = $2
+					)
 				  )
 			`,
 			originalTransactionId,
@@ -89,12 +105,11 @@ func GetAppleSubscriptionMoveTargetInConn(
 	return
 }
 
-// Records the subscription's move from fromNetworkId to toNetworkId, made by
-// the restore of transactionId. With replaceToNetworkId nil the subscription
-// must not have moved before; otherwise it must still be held by
-// replaceToNetworkId (a network the subscription moved to that was deleted
-// too). moved is false when another move got there first: the caller reads
-// the move again.
+// Records the move of the subscription whose purchases name fromNetworkId to
+// toNetworkId, made by the restore of transactionId. With replaceToNetworkId nil
+// the subscription must not have moved before; otherwise it must still be held
+// by replaceToNetworkId, the network an earlier move gave it to. moved is false
+// when another move got there first: the caller reads the move again.
 func MoveAppleSubscriptionInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -173,46 +188,170 @@ func GetAppleTransactionNetworkIdInTx(
 	return
 }
 
-// Gives toNetworkId the rest of a paid App Store window that the ledger
-// credited to a network that is deleted: the transaction's windows still open
-// on any network end now (endReconciledEntitlementInTx, with the Pro cycle
-// they carried), and toNetworkId gets the transaction's renewal from now to
-// endTime (paidEndTime and its grace), a zero-byte Pro marker over the same
-// window and the Pro grant of its cycle. Nothing is paid twice: the renewal
-// and the marker record no revenue, which the original credit recorded, and
-// the ledger row stays as the history of that credit. The caller has checked
-// that toNetworkId exists and holds no window of the transaction, and
-// refreshes the Pro cache after the commit. The tx must be ReadCommitted (the
-// cycle grant) and use OptNoRetry (an ownership refusal aborts it).
-// rehomed is false when the window is already over.
+// An App Store window, as its subscription_renewal row names it.
+type AppleTransactionWindow struct {
+	NetworkId server.Id
+	// the row's transaction id: the transaction's own, or the app transaction id
+	// the handler from before the ledger wrote
+	TransactionId string
+}
+
+// The windows of networkIds that an App Store transaction paid for and that have
+// not ended at now: the transaction's own, and one the notification handler from
+// before the apple_subscription_transaction ledger credited, which is known by
+// its end alone (HasPreLedgerAppleRenewalInTx). windowEndTime is the
+// transaction's expiry and its grace.
+func GetOpenAppleTransactionWindowsInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkIds []server.Id,
+	transactionId string,
+	windowEndTime time.Time,
+	now time.Time,
+) []*AppleTransactionWindow {
+	windows := []*AppleTransactionWindow{}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT DISTINCT
+				renewal.network_id,
+				renewal.transaction_id
+			FROM subscription_renewal renewal
+			WHERE
+				renewal.network_id = ANY($1) AND
+				renewal.subscription_type = $2 AND
+				renewal.market = $3 AND
+				renewal.transaction_id IS NOT NULL AND
+				$4 < renewal.end_time AND
+				(
+					renewal.transaction_id = $5 OR
+					$6 < renewal.end_time AND
+					renewal.end_time <= $7 AND
+					NOT EXISTS (
+						SELECT 1
+						FROM apple_subscription_transaction ledger
+						WHERE ledger.transaction_id = renewal.transaction_id
+					)
+				)
+			ORDER BY renewal.network_id, renewal.transaction_id
+		`,
+		networkIds,
+		SubscriptionTypeSupporter,
+		SubscriptionMarketApple,
+		now.UTC(),
+		transactionId,
+		windowEndTime.Add(-1*time.Second).UTC(),
+		windowEndTime.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			window := &AppleTransactionWindow{}
+			server.Raise(result.Scan(&window.NetworkId, &window.TransactionId))
+			windows = append(windows, window)
+		}
+	})
+	return windows
+}
+
+// A verified App Store transaction, for the move of the window it paid for.
+type AppleTransactionPurchase struct {
+	TransactionId   string
+	ProductId       string
+	PriceMilliunits int64
+	Currency        string
+	PaidEndTime     time.Time
+	// PaidEndTime and its grace
+	EndTime time.Time
+}
+
+// The window of an account that is gone did not end, so it cannot move.
+var errAppleWindowNotReleased = errors.New("the App Store window could not be ended on the account it is on")
+
+// Gives toNetworkId the rest of a paid App Store window that is open on accounts
+// that are gone: the windows of fromNetworkIds that the transaction paid for end
+// now (endReconciledEntitlementInTx, with the Pro cycle they carried), and
+// toNetworkId gets the transaction's renewal from now to the window's end, a
+// zero-byte Pro marker over the same window and the Pro grant of its cycle.
+// Nothing is paid twice: the renewal and the marker record no revenue, which the
+// original credit recorded, and the ledger row stays as the history of that
+// credit. A credit from before the ledger gets its row here, naming the account
+// it went to, so the transaction cannot be credited again. A goodwill marker that
+// keeps the window goes with it (movePaymentGoodwillsInTx). A window that did not
+// end raises, and nothing moves. The caller has checked
+// that toNetworkId exists and holds no window of the transaction, and refreshes
+// the Pro cache after the commit. The tx must be ReadCommitted (the cycle grant)
+// and use OptNoRetry (an ownership refusal aborts it). It returns the networks a
+// window was taken from: none when no window is open, as after a refund, and then
+// it writes nothing.
 func RehomeAppleTransactionEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
+	purchase *AppleTransactionPurchase,
+	fromNetworkIds []server.Id,
 	toNetworkId server.Id,
-	transactionId string,
-	paidEndTime time.Time,
-	endTime time.Time,
 	now time.Time,
-) (rehomed bool) {
-	if !now.Before(endTime) {
-		return false
+) (releasedNetworkIds []server.Id) {
+	transactionIds := map[server.Id][]string{}
+	for _, window := range GetOpenAppleTransactionWindowsInTx(tx, ctx, fromNetworkIds, purchase.TransactionId, purchase.EndTime, now) {
+		if _, ok := transactionIds[window.NetworkId]; !ok {
+			releasedNetworkIds = append(releasedNetworkIds, window.NetworkId)
+		}
+		transactionIds[window.NetworkId] = append(transactionIds[window.NetworkId], window.TransactionId)
 	}
-	endReconciledEntitlementInTx(tx, ctx, nil, SubscriptionMarketApple, []string{transactionId}, "", now)
-	paidEnd := paidEndTime.UTC()
+	if len(releasedNetworkIds) == 0 || !now.Before(purchase.EndTime) {
+		return nil
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO apple_subscription_transaction (
+				transaction_id,
+				notification_uuid,
+				network_id,
+				product_id,
+				price_milliunits,
+				currency
+			)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''))
+			ON CONFLICT DO NOTHING
+		`,
+		purchase.TransactionId,
+		// there is no notification: the column only points at a provenance
+		server.NewId(),
+		releasedNetworkIds[0],
+		purchase.ProductId,
+		purchase.PriceMilliunits,
+		purchase.Currency,
+	))
+	for _, networkId := range releasedNetworkIds {
+		movePaymentGoodwillsInTx(
+			tx,
+			ctx,
+			GetPaymentGoodwillsInTx(tx, ctx, SubscriptionMarketApple, &networkId, transactionIds[networkId]),
+			toNetworkId,
+			purchase.TransactionId,
+			now,
+		)
+		// the window opens on toNetworkId only because it ended here
+		if ended := endReconciledEntitlementInTx(tx, ctx, &networkId, SubscriptionMarketApple, transactionIds[networkId], "", now); !slices.Contains(ended, networkId) {
+			server.Raise(errAppleWindowNotReleased)
+		}
+	}
+	paidEnd := purchase.PaidEndTime.UTC()
 	server.Raise(AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
 		NetworkId:          toNetworkId,
 		SubscriptionType:   SubscriptionTypeSupporter,
 		StartTime:          now.UTC(),
-		EndTime:            endTime.UTC(),
+		EndTime:            purchase.EndTime.UTC(),
 		NetRevenue:         0,
 		SubscriptionMarket: SubscriptionMarketApple,
-		TransactionId:      transactionId,
+		TransactionId:      purchase.TransactionId,
 		PaidEndTime:        &paidEnd,
 	}))
 	AddTransferBalanceInTx(ctx, tx, &TransferBalance{
 		NetworkId:             toNetworkId,
 		StartTime:             now.UTC(),
-		EndTime:               endTime.UTC(),
+		EndTime:               purchase.EndTime.UTC(),
 		StartBalanceByteCount: 0,
 		NetRevenue:            0,
 		SubsidyNetRevenue:     0,
@@ -220,5 +359,5 @@ func RehomeAppleTransactionEntitlementInTx(
 		Pro:                   true,
 	})
 	GrantProCycleInTx(tx, ctx, toNetworkId)
-	return true
+	return releasedNetworkIds
 }
