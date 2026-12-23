@@ -54,8 +54,8 @@ type tmplChecksWorld struct {
 	changes int
 	// The installs' pull requests that finish has taken, by repository and number.
 	merged map[string]bool
-	// The program of each template asked for, by its repository and template.
-	programs map[[2]string]sidecar.Id
+	// The first answer to each install asked for, by its repository and template.
+	asked map[[2]string]*sidecar.ProgramTemplateResult
 	// The repositories whose suite's tools were released.
 	suites map[string]bool
 	// What build1's schedules came to, or why one was refused, which no view says.
@@ -143,7 +143,7 @@ func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[s
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, programs: map[[2]string]sidecar.Id{},
+		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, asked: map[[2]string]*sidecar.ProgramTemplateResult{},
 			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		for _, option := range options {
 			option(t, self)
@@ -386,7 +386,7 @@ func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *side
 // is as approve's.
 func (self *tmplChecksWorld) again(ctx context.Context, t testing.TB, template, repository string) (string, *sidecar.ProgramTemplatePreview) {
 	t.Helper()
-	self.awaitOutcome(ctx, t, self.programs[[2]string{repository, template}], sidecar.ProgramScheduleStopped)
+	self.awaitOutcome(ctx, t, self.asked[[2]string{repository, template}].Program, sidecar.ProgramScheduleStopped)
 	preview := self.preview(t, template, repository)
 	return self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, Again: true}, preview), preview
 }
@@ -402,7 +402,7 @@ func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidec
 	if err != nil {
 		t.Fatalf("the install of %s did not wait for Dana: %+v", asked.Template, waiting)
 	}
-	self.programs[[2]string{asked.Repository, asked.Template}] = waiting.Program
+	self.asked[[2]string{asked.Repository, asked.Template}] = waiting
 	return request, self.card(ctx, t, approvalId, asked.Repository, preview.Name)
 }
 
