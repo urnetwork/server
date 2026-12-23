@@ -335,8 +335,9 @@ func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	closing.Plant(capture, "a meeting", userSite3Meeting)
 	capture.Forbid("the calendar's password", []byte(userCalendarPassword))
 	services.requireNoSecret(self.page.Shown()...)
+	// each bot has a repo of its own: the page's first, the one that goes on with its chat on the phone, and the page's second
 	self.finish(ctx, t, "repo_create(secret) by phone", "repo_create(secret) by phone", "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "repo_create(agents) by browser", "repo_create(agent) by browser",
-		"repo_create(agent) by phone", "sidecar_revoke by laptop")
+		"repo_create(agent) by phone", "repo_create(agent) by browser", "sidecar_revoke by laptop")
 }
 
 // The journey's end: each device was admitted once, and Sam's log holds what each signed after the vault's first.
