@@ -4,7 +4,10 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -17,13 +20,19 @@ import (
 // enclave's own daemon files the repo's creation and places it, her desk or her phone forms its group, and the repo is
 // hers: her devices administer it, and the enclave only reads and writes it (DESIGN-COMPUTE §16.6, §20.5).
 func TestE2eUserEnc2AgentRepo(t *testing.T) {
+	qualification := readUserToolQualification(t, "ENC-2")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Egress = "dana-enc2-repo", string(sidecar.EnclaveEgressNone)
+	closing := newCaseClose(t, "ENC-2", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const question, answer = "Marjoram-canary: does the parser build there?", "Tarragon-canary: it builds, two warnings."
+		const typed = "Chervil-canary: leave the warnings for tomorrow."
+		world.public.expectImportWindows(closing)
 		world.readsNotice(t, userImportRoomProviderText)
 		desk := world.registerAgents(ctx, t, "planner")
 		room := world.launchAgents(ctx, t, "build1")
+		world.expectRoomEnds(closing, room)
 		core := room.room.guest.Sidecar()
 		enclaveId := core.Identity().SidecarId
 		agents, err := core.AgentsClient()
@@ -90,18 +99,38 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 			t.Fatalf("the desk's agent got %+v", back)
 		}
 
+		// Dana writes to it from her phone, and her laptop shows the thread. What she says lands in its own inbox too
+		awaitWorldRepoKeys(t, ctx, world.World, world.network, repoId)
+		opened := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
+			return world.phone.app.Agents().Send(fmt.Sprintf(`{"to":"builder","subject":"Parser","body":%q}`, typed))
+		})
+		if !opened.Person || opened.AgentSendToolResult == nil || opened.To != "builder" || opened.Repo != hex.EncodeToString(repoId[:]) {
+			t.Fatalf("Dana's message went to %+v", opened)
+		}
+		if message := awaitImportMessages(ctx, t, agents, "builder", 1)[0].Message.Message; message.Body != typed || !message.From.Person || message.Thread.String() != opened.Thread {
+			t.Fatalf("the enclave's agent got %+v from Dana", message)
+		}
+		userEncShowed(closing, "laptop", "ur agents inbox", world.desk.mustRun(ctx, "agents", "inbox", "--thread="+opened.Thread, "--json"),
+			map[string]string{"message Dana typed": typed})
+		closing.Plant(closing.currentCapture(), "question to the enclave's agent", question)
+		closing.Plant(closing.currentCapture(), "answer of the enclave's agent", answer)
+
 		// the enclave makes no other repo, and its agent keeps the one it has
 		client := core.EvsClient()
 		if client == nil {
 			t.Fatal("the enclave has no EVS client")
 		}
-		if _, err := client.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_GENERAL}); !errors.Is(err, sidecar.ErrEvsNoStatementPoster) {
+		// this world's client files any statement, so api's own verifier refuses it here
+		var refused *sidecar.SidecarApiError
+		if _, err := client.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_GENERAL}); !errors.As(err, &refused) ||
+			refused.Status != http.StatusForbidden || refused.Code != "config_refused" {
 			t.Errorf("the enclave made a repo of another kind: %v", err)
 		}
 		again, err := agents.Register(ctx, &sidecar.AgentRegisterArgs{Name: "builder", Harness: "fixture", Model: "fixture", Host: "enclave:build1"})
 		if err != nil || again.Card.AgentRepo != repoId || again.Created {
 			t.Errorf("the agent's next registration: %+v, %v", again, err)
 		}
-		world.requirePrivate(t, map[string]string{"ENC-2 question": "Marjoram-canary", "ENC-2 answer": "Tarragon-canary"})
+		world.finishClose(ctx, t, closing, room)
+		qualification.hold()
 	})
 }
