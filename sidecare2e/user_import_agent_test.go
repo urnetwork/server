@@ -347,8 +347,8 @@ func TestE2eUserImp8(t *testing.T) {
 		}
 		runId := driven.Agent().Run
 		world.awaitImportAgent(ctx, t, laptop, room, computetest.FakePackStack)
-		sent := world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
-		room.noticesChange(t, sent.Repo)
+		delivered := world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
+		room.noticesChange(t, delivered.Repo)
 		world.requireHistory(ctx, t, runId, userImportDrivenReply)
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Errorf("the import's answer in its own conversation left %d cards", len(pending))
