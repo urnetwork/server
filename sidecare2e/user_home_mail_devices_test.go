@@ -561,6 +561,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		// he looks at what he sent, so the desktop has the mailbox as the laptop leaves it, and the next message waits in
 		// the segment the laptop is about to change
 		home.requireCopies(t, desktop, second, 1)
+		home.readsSent(t, desktop, second)
 
 		home.expectSleep(t, laptop, desktop)
 		home.sleep(t, laptop)
@@ -601,6 +602,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 			t.Fatalf("a message no prover has taken: %+v, %v", queued, err)
 		}
 		home.requireCopies(t, desktop, late, 1)
+		home.readsSent(t, desktop, late)
 		home.requireCopies(t, desktop, first, 1)
 		home.row(t, desktop, userHome9Inbox, letter.Subject)
 
@@ -658,6 +660,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 			home.requireCopies(t, device, late, 1)
 			home.requireCopies(t, device, first, 1)
 		}
+		home.readsSent(t, laptop, late)
 		if count := envelopes(); count > 1 {
 			t.Errorf("the store has %d envelopes of one message", count)
 		}
@@ -677,6 +680,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		for _, device := range []*bwApp{laptop, desktop} {
 			home.requireInbox(t, device)
 			home.requireCopies(t, device, both, 1)
+			home.readsSent(t, device, both)
 		}
 		home.closes(t, laptop, desktop)
 		home.finish(t, []*bwApp{laptop, desktop}, home.storeLog(laptop, desktop))
