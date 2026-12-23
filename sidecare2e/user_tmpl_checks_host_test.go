@@ -190,7 +190,8 @@ func (self *tmplChecksHost) offer(ctx context.Context, owner sidecar.ProgramTemp
 	defer self.stateLock.Unlock()
 	offer := &sidecar.ProgramTemplateOffer{Owner: owner, Repository: repository, Task: task, RunnerId: self.runner, Runner: tmplChecksRunner,
 		Base: head, Files: files, Model: self.model, Cell: self.cell, Zone: "UTC", CreatePriceNanoUsd: 24_000_000, Hosted: true, Actions: true,
-		ToolPins: maps.Clone(self.pins), Connection: self.link.id()}
+		ToolPins: maps.Clone(self.pins)}
+	self.link.offer(offer)
 	raw, err := json.Marshal(offer)
 	if err != nil {
 		return nil, err
@@ -611,6 +612,10 @@ func (self *tmplChecksInstaller) Commit(ctx context.Context, target sidecar.Prog
 		self.host.stateLock.Lock()
 		defer self.host.stateLock.Unlock()
 		self.host.parked = append(self.host.parked, delivery)
+	} else if link := self.host.link; link != nil && target.Scope.Repository == link.unhosted {
+		self.host.stateLock.Lock()
+		defer self.host.stateLock.Unlock()
+		link.installs = append(link.installs, delivery)
 	} else {
 		if err := self.host.push(ctx, target.Scope.Repository, target.Scope.Base, delivery); err != nil {
 			return err

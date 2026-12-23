@@ -43,7 +43,7 @@ const (
 )
 
 // The names the checks call their tools by.
-var tmplCiPrograms = []string{"uv", "cargo", "gremlins", "go", "deadcode", "knip", "vitest", "stryker", "gradle"}
+var tmplCiPrograms = []string{"uv", "cargo", "gremlins", "go", "deadcode", "knip", "vitest", "stryker", "gradle", "staticcheck", "golangci-lint", "date"}
 
 // The tools the deployment holds, at the versions whose licences and checksums it verified. A release that names
 // another can't be installed from here.
@@ -52,6 +52,7 @@ var tmplCiInventory = []string{
 	"Gremlins@0.8.0", "StrykerJS@10.1.1", "Cosmic Ray@8.9.0", "cargo-mutants@27.1.0", "PIT@1.30.2",
 	"rapid@1.3.0", "fast-check@4.11.0", "Hypothesis@6.170.35", "proptest@1.12.0", "Kotest@6.2.7",
 	"deadcode@0.53.0", "go fix@1.27.5", "knip@6.54.0", "vulture@2.16", "cargo-shear@1.14.1",
+	"go fuzz@1.27.5", "Atheris@3.1.0", "staticcheck@2026.2.2", "unparam@2.15.0", "go mod tidy@1.27.5",
 }
 
 // Where a tool leaves its report, for those that print none.
@@ -132,6 +133,10 @@ func newTmplCiWorld(ctx context.Context, enclaves *computeEnclaveWorld, director
 		t.Fatalf("a CI runner has Node.js: %v", err)
 	}
 	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
+		t.Fatal(err)
+	}
+	// what a template's own script runs in
+	if err := os.Symlink("/bin/sh", filepath.Join(tools, "sh")); err != nil {
 		t.Fatal(err)
 	}
 	self.path = tools + ":/usr/local/bin:/usr/bin:/bin"

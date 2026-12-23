@@ -45,6 +45,10 @@ type tmplDeliveryLink struct {
 	kept string
 	// How long a run waits for CI.
 	ciWait time.Duration
+	// A repository whose host no signed policy defines, so Dana has no connection to it.
+	unhosted string
+	// The installs of that repository, whose branches stay in EVS.
+	installs []*sidecar.ProgramTemplateDelivery
 }
 
 // The issuer that signs Dana in, made before the host, which asks it whose each token is.
@@ -118,12 +122,15 @@ func (self *tmplDeliveryLink) reach(t testing.TB, core *sidecar.Sidecar, git *co
 	}
 }
 
-// The connection an offer names.
-func (self *tmplDeliveryLink) id() sidecar.Id {
-	if self == nil {
-		return sidecar.Id{}
+// Says in an offer whose host the repository has: Dana's connection, or none.
+func (self *tmplDeliveryLink) offer(offer *sidecar.ProgramTemplateOffer) {
+	switch {
+	case self == nil:
+	case offer.Repository == self.unhosted:
+		offer.Hosted, offer.Actions = false, false
+	default:
+		offer.Connection = self.connection
 	}
-	return self.connection
 }
 
 // A run whose checkout has its repository beside it.
@@ -138,6 +145,8 @@ func (self *tmplDeliveryLink) checker(checker *tmplChecksChecker) sidecar.Progra
 type tmplDeliveryChecker struct {
 	*tmplChecksChecker
 	link *tmplDeliveryLink
+	// The member's own copy, once this run fetched main into it.
+	objects string
 }
 
 // The member's own copy of a repository, with everything main has.
@@ -176,10 +185,14 @@ func (self *tmplDeliveryChecker) TemplateObject(ctx context.Context, checkout si
 	if self.closed || checkout != self.target {
 		return "", nil, sidecar.ErrProgramStandingNotCovered
 	}
-	dir, err := self.link.repository(ctx, self.host.person, checkout.Scope.Repository)
-	if err != nil {
-		return "", nil, err
+	if self.objects == "" {
+		dir, err := self.link.repository(ctx, self.host.person, checkout.Scope.Repository)
+		if err != nil {
+			return "", nil, err
+		}
+		self.objects = dir
 	}
+	dir := self.objects
 	kind, err := tmplDeliveryGit(ctx, dir, nil, "cat-file", "-t", oid)
 	if err != nil {
 		return "", nil, err
