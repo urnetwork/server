@@ -20,7 +20,14 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// What Dana's laptop shows at the close.
+const (
+	userAttach11Laptop = "Dana's laptop"
+	userAttach11Sheet  = "the schedule sheet"
 )
 
 // A share id: 16 random bytes in lowercase base32 with no padding.
@@ -28,15 +35,26 @@ var userAttach11ShareId = regexp.MustCompile(`^[a-z2-7]{25}[aeimquy4]$`)
 
 func TestE2eUserAttach11(t *testing.T) {
 	qualification := qualifyUserReview(t, "ATTACH-11", 3)
-	ran := false
+	requireUserSdkFixture(t)
+	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			qualification.ranInChild()
+		}
+		return
+	}
+	closing := closeTmpl(t, "ATTACH-11", defaultPebbleCaseCloseSettings("ATTACH-11"))
+	closing.leaveOut("the case sends nothing out, and each approval is used once, as the vault's record reads", sidecartest.CaseCheckOnce)
 	var engine *computetest.ScriptedModel
 	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t, "") }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
-		ran = true
+		// the edge and the certs worker each carry their own key at the dns API
+		if err := closing.currentCapture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+			t.Fatal(err)
+		}
 		core := shares.desktops[0].device.Sidecar()
 		userProgramHarness(t, core, engine)
 		laptop := newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "laptop", core)
 		laptop.serve(t, sidecar.ProgramShareDaemonMethods(laptop.daemon))
-		dana := &userAttach11{t: t, shares: shares, laptop: laptop, programId: sidecar.NewId()}
+		dana := &userAttach11{t: t, closing: closing, shares: shares, laptop: laptop, programId: sidecar.NewId()}
 
 		reviewed := dana.program()
 		dana.save(ctx, reviewed)
@@ -135,17 +153,26 @@ func TestE2eUserAttach11(t *testing.T) {
 			t.Errorf("two sheets nobody confirmed left %d shares", len(page.Shares))
 		}
 		qualification.checkpoint(t, world)
+
+		// she approved the reviewed program, and once more after each edit but the last
+		approvals := slices.Repeat(tmplApproved, len(seen)-1)
+		names := map[sidecar.Id]string{core.Identity().SidecarId: tmplLaptop, shares.desk.app.Core().Identity().SidecarId: tmplPhone}
+		tmplRecord(closing, "Dana's vault", shares.desk.vault, names, approvals, shares.desk.writer, shares.desk.answers)
+		const instructions = "the program's instructions"
+		closing.settings.Privacy.UnshownKindReasons[instructions] = "she edits them in the store that the app's calls end in, and opens no page of an agent"
+		closing.Plant(closing.currentCapture(), instructions, "Count the synthetic shelf and hand the count over.")
+		closing.Plant(closing.currentCapture(), "the program's new name", "Evening shelf count")
+		closing.Screens().Says(userAttach11Laptop, userAttach11Sheet, "Evening shelf count")
+		closing.finish(ctx, t)
 		qualification.finish(t)
-	})
-	if !ran && !t.Failed() {
-		qualification.ranInChild()
-	}
+	}, closing.join)
 }
 
 // Dana at her laptop, whose program her other desktop reads and her phone
 // approves.
 type userAttach11 struct {
 	t         testing.TB
+	closing   *caseClose
 	shares    *programShareWorld
 	laptop    *userReviewTerminal
 	programId sidecar.Id
@@ -224,6 +251,7 @@ func (self *userAttach11) review(ctx context.Context) *sidecar.ProgramPageSchedu
 		self.t.Fatal(err)
 	}
 	raw, err := self.laptop.app.Programs().ReviewSchedule(self.programId.String(), string(draft))
+	self.closing.Screens().Showed(userAttach11Laptop, userAttach11Sheet, raw)
 	return userReviewJson[sidecar.ProgramPageScheduleReview](self.t, raw, err)
 }
 
@@ -252,6 +280,8 @@ func (self *userAttach11) schedule(ctx context.Context, manifest string) {
 	if !strings.Contains(card.Text, manifest) {
 		self.t.Errorf("the phone's card names no manifest %s:\n%s", manifest, card.Text)
 	}
+	self.closing.Screens().Showed("Dana's phone", "the schedule's card", card.Text)
+	self.closing.Screens().Says("Dana's phone", "the schedule's card", manifest)
 	self.scheduleId = *file(sidecar.ProgramPageStateFiled).ScheduleId
 	self.push(ctx)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Dana sends a task from her phone and answers its first permission there. The
@@ -399,6 +400,13 @@ type userAttach8Wait struct {
 // then ask Dana at the same time. She answers one. The other passes the relay's
 // time, and every wait still open ends with its session.
 func TestE2eUserAttach8Waits(t *testing.T) {
+	qualification := userParQualificationFor(t, "ATTACH-8", []string{"default"}, userPar12BeforeSessions)
+	// the line follows what the close finds, and is withheld by any of it
+	t.Cleanup(func() { qualification.report(t) })
+	closing := newCaseClose(t, "ATTACH-8", nil)
+	closing.leaveOut("the case gives each session its task once, asks every waiter for it again, and counts the App's commands", sidecartest.CaseCheckOnce)
+	closing.leaveOut("each session's own plan pays for its tasks, and the case reads that the managed plan was asked for nothing", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case follows each task on the asking phone to its end; ATTACH-9 reads such a task's signed entries", sidecartest.CaseCheckRecord)
 	ran := trapUserAttach8Programs(t, "agy", "agentapi")
 	clock := newParClock()
 	commit := strings.Repeat("a8", 20)
@@ -410,7 +418,6 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 	}
 	extension := &directComputeExtension{device: func(core *sidecar.SidecarSettings) { userAttachClock(core, clock) }}
 	withUserPar12Harnesses(t, "dana-attach-8", extension, userAttach8Harnesses, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "ATTACH-8", []string{"default"}, userPar12BeforeSessions)
 		qualification.at(t, desk.world, userPar12BeforeSessions)
 		plan := &userAttach8Plan{}
 		for _, running := range []*sidecar.Sidecar{desk.laptop, desk.sender.Sidecar()} {
@@ -428,16 +435,33 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 			sessions[harness.binary].show(ctx, t, true)
 		}
 		userAttach8Forms(ctx, t, desk, sessions)
+		userAttach8Shows(t, desk, closing, "the finished tasks", "Done by grok.", "Done by agy.", "Done by copilot.")
 		userAttach8AppSends(ctx, t, desk, sessions["agy"])
-		userAttach8Ends(ctx, t, desk, clock, sessions, closers)
+		userAttach8Shows(t, desk, closing, "the App's finished task", "The screen is open.")
+		userAttach8Ends(ctx, t, desk, closing, clock, sessions, closers)
 		if asked := plan.asked(); len(asked) != 0 {
 			t.Errorf("the managed plan was asked to %v", asked)
 		}
 		if programs := ran(); len(programs) != 0 {
 			t.Errorf("ur ran %v from PATH", programs)
 		}
-		qualification.report(t)
+		for what, text := range map[string]string{"a task's answer": "The screen is open.", "a command that asks": "lpr atlas.md"} {
+			closing.Plant(closing.currentCapture(), what, text)
+		}
+		closing.finish(ctx, t)
 	})
+}
+
+// Gives the close the phone's list of tasks as it stands, which must say each of
+// says.
+func userAttach8Shows(t testing.TB, desk *userPar12Desk, closing *caseClose, what string, says ...string) {
+	t.Helper()
+	raw, err := desk.phone.runs.List()
+	if err != nil {
+		t.Fatalf("list the phone's tasks: %v", err)
+	}
+	closing.Screens().Showed("phone", what, raw)
+	closing.Screens().Says("phone", what, says...)
 }
 
 // Sends a task from the phone to one session.
@@ -580,7 +604,7 @@ func userAttach8AppSends(ctx context.Context, t testing.TB, desk *userPar12Desk,
 // 1 and 2. Claude Code's and Copilot's tasks ask at the same time. The answer to
 // one is good for it alone, and the other's wait ends at the relay's time. A
 // prompt and three waiters that nobody answers end with their sessions.
-func userAttach8Ends(ctx context.Context, t testing.TB, desk *userPar12Desk, clock *parClock, sessions map[string]*userPar12Session, closers map[string]func()) {
+func userAttach8Ends(ctx context.Context, t testing.TB, desk *userPar12Desk, closing *caseClose, clock *parClock, sessions map[string]*userPar12Session, closers map[string]func()) {
 	t.Helper()
 	claude, copilot := sessions["claude"], sessions["copilot"]
 	begin := func(session *userPar12Session, task string) string {
@@ -636,6 +660,7 @@ func userAttach8Ends(ctx context.Context, t testing.TB, desk *userPar12Desk, clo
 	notes, atlas := begin(claude, "Print the notes."), begin(copilot, "Print the atlas.")
 	notesPrompt, notesWait := permission(claude, notes, "lpr notes.md", "")
 	atlasPrompt, atlasWait := permission(copilot, atlas, "lpr atlas.md", "")
+	userAttach8Shows(t, desk, closing, "the two prompts", "lpr notes.md", "lpr atlas.md")
 	if err := answer(notes, atlasPrompt); err == nil {
 		t.Error("one task took the answer to another's prompt")
 	}

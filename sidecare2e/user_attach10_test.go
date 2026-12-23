@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -45,14 +46,20 @@ const (
 var userAttach10Word = regexp.MustCompile(`\{"id":"([0-9a-f]{64})","agent":"([^"]+)","untrusted":(true|false),"text":"((?:[^"\\]|\\.)*)"\}`)
 
 func TestE2eUserAttach10(t *testing.T) {
-	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "ATTACH-10")
+	// the line follows what the close finds, and is withheld by any of it
+	t.Cleanup(func() { stock.report(t) })
+	closing := newCaseClose(t, "ATTACH-10", nil)
+	closing.leaveOut("the case counts every call of the program and of the editor at the provider, and finds no file and no second program after each step (requireUnchanged)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case holds what Dana paid to the provider's own counts (book, heldDirect)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads the one program of Dana's signed vault after every step, as she saved it (requireUnchanged)", sidecartest.CaseCheckRecord)
+	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	editor := &userAttach10Editor{}
 	runCacheStackCase(t, defaultCacheStackSettings(), editor.respond, func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
 		callers, records := world.addDana(ctx, "dana-goal-export", 1)
-		dana := &userAttach10{t: t, world: world, caller: callers[0], record: records[0], editor: editor, program: userAttach10Program(), files: t.TempDir()}
+		dana := &userAttach10{t: t, closing: closing, world: world, caller: callers[0], record: records[0], editor: editor, program: userAttach10Program(), files: t.TempDir()}
 		dana.open(ctx, executable)
 		cut := func(step int, at string) {
 			t.Helper()
@@ -73,11 +80,14 @@ func TestE2eUserAttach10(t *testing.T) {
 
 		world.book(ctx, dana.caller.device.Sidecar().Identity().NetworkId, len(world.provider.Calls()))
 		world.heldDirect(ctx, dana.caller, 0)
-		world.checkDirectLog(map[string]string{"the goal": userAttach10Goal, "the program's text": userAttach10Reader,
-			"her notes": "canary-4c19ea", "the letter": "canary-91d7b0", "the proposal": userAttach10Edited})
+		private := map[string]string{"the goal": userAttach10Goal, "the program's text": userAttach10Reader,
+			"her notes": "canary-4c19ea", "the letter": "canary-91d7b0", "the proposal": userAttach10Edited}
+		world.checkDirectLog(private)
+		const unread = "only the models she allowed read the page, and no view of the case opens it"
+		plantUserCache(closing, closing.currentCapture(), private, map[string]string{"her notes": unread, "the letter": unread})
+		closing.finish(ctx, t)
 		stock.completed = true
 	})
-	stock.report(t)
 }
 
 // The program Dana exports from: a reader she runs, and a writer it launches.
@@ -231,6 +241,7 @@ func (self *userAttach10Editor) respond(call *computetest.FakeInferenceCall) *co
 // Dana at her desktop, with her app and her terminal on its daemon.
 type userAttach10 struct {
 	t       testing.TB
+	closing *caseClose
 	world   *cacheStackWorld
 	caller  *directComputeCaller
 	record  *sidecar.SidecarRecord
@@ -416,6 +427,8 @@ func (self *userAttach10) proposeWithoutHistory(ctx context.Context) {
 	options := userAttach10Options(t, false, review.ReviewId)
 	raw, err := programs.ProposeExport(self.program.Id.String(), options)
 	preview := userReviewJson[sidecar.ProgramEditorPreview](t, raw, err)
+	self.closing.Screens().Showed("Dana's desktop", "the proposal in the app", raw)
+	self.closing.Screens().Says("Dana's desktop", "the proposal in the app", userAttach10Edited)
 	calls := self.editorCalls(ctx, from, 3, false)
 	_, called, answers, err := readUserAttach10(calls[2])
 	if err != nil {
@@ -502,6 +515,8 @@ func (self *userAttach10) discardWithHistory(ctx context.Context) {
 	if ended.err != nil || !strings.Contains(ended.output, "Nothing exported.") {
 		t.Fatalf("the terminal's export ended %v:\n%s", ended.err, ended.output)
 	}
+	self.closing.Screens().Showed("Dana's desktop", "ur program export", ended.output)
+	self.closing.Screens().Says("Dana's desktop", "ur program export", userAttach10Goal, "- "+userAttach10Reader, "Nothing exported.")
 	calls := self.editorCalls(ctx, from, 3, true)
 	_, _, answers, err := readUserAttach10(calls[2])
 	if err != nil {
