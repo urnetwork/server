@@ -238,7 +238,8 @@ func TestE2eUserEnc2(t *testing.T) {
 		if phone.relay.drop() == 0 {
 			t.Error("the phone had no link to the enclave to lose")
 		}
-		awaitPassiveVaultT3(t, ctx, "the phone's link to come back", func(step context.Context) (bool, error) { return before < phone.relay.count(), step.Err() })
+		// the phone dials a lost link again at the interval it looks for its person's hosts at
+		awaitPassiveVaultWithinT3(t, ctx, sidecar.DefaultSshSettings().RemoteHarnessProbeInterval+30*time.Second, "the phone's link to come back", func(step context.Context) (bool, error) { return before < phone.relay.count(), step.Err() })
 		phone.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 		think(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: "Check the one case."},
