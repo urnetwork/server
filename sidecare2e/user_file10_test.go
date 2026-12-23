@@ -122,6 +122,8 @@ func TestE2eUserFile10(t *testing.T) {
 		// evs answers a device that follows Dana's vault with its whole signed history, again after each entry
 		reach.closing.currentCapture().HoldChunks()
 		reach.useModels(t, models)
+		// a run this long is reminded of its next step, in the words of its own plan
+		reach.desk.model.own = append(reach.desk.model.own, "the plan")
 		closing, targets := reach.closing, harnessbench.DefaultFindSettings()
 		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a prompt", userFile10History[3].asked)
