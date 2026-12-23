@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -271,6 +272,7 @@ func TestE2eUserHstr17WebSearch(t *testing.T) {
 		// what taints the second run is a search of its own
 		self.taint = step
 		row := &hstr17Row{line: "ur web-search <query>... [--objective <text>] [--mode <mode>]", tier: sidecar.HarnessToolTierRead, taints: true, hstr17Step: step}
+		searches := 0
 		for _, part := range []struct {
 			name  string
 			count int
@@ -288,7 +290,14 @@ func TestE2eUserHstr17WebSearch(t *testing.T) {
 			if paid := len(search.parallel.Settlements()) - before; paid != part.count {
 				t.Errorf("%d searches of the %s runs were paid for %d times", part.count, part.name, paid)
 			}
+			searches += part.count
 		}
+		if counts := search.finalize(ctx, 0); int(counts.settled) != searches {
+			t.Errorf("%d searches were paid for as %+v", searches, counts)
+		}
+		search.book(ctx, world.network.NetworkId, searches)
+		world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
+			`compute_search_float's pass failed`, 1, 1)
 		search.closes(ctx, world, map[string]string{"a query": userTool1Query, "an objective": userTool1Objective})
 	})
 }
