@@ -160,7 +160,7 @@ func (self *userOffComputer) Store() string {
 	return self.State() + "/store/" + self.World.NetworkId().String()
 }
 
-// Holds that everything of the data is still there: no file of the store's or the keychain's went.
+// Holds that the data is still there: the keychain, which its key still opens, the identity and the store.
 func requireUserOffKept(t testing.TB, on *userOffComputer, before map[string]string) {
 	t.Helper()
 	after := userOffFiles(t, on, on.State(), nil)
@@ -297,7 +297,7 @@ func TestE2eUserInst17(t *testing.T) {
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
 
 			// Enter keeps the data, and so does a run with no terminal
-			before := userOffFiles(tb, laptop, laptop.State(), nil)
+			before, left := userOffFiles(tb, laptop, laptop.State(), nil), userOffFiles(tb, laptop, laptop.Store(), nil)
 			laptop.OffKept(ctx, tb, before, laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep))
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
 			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
@@ -316,6 +316,10 @@ func TestE2eUserInst17(t *testing.T) {
 				}
 			}
 			requireUserOffKept(tb, laptop, before)
+			// nobody has written to the island since he joined, so it is the same to the byte
+			if changes := userOffChanges(left, userOffFiles(tb, laptop, laptop.Store(), nil)); len(left) < 2 || len(changes) != 0 {
+				tb.Errorf("%s: of the island's %d files and folders %q", laptop.Name, len(left), changes)
+			}
 
 			// --purge: the island it held before it joined is still on it alone, and is named; then the phone lists it revoked
 			laptop.Purge(ctx, tb, " -s -- --purge", "this device still holds the store it used before", "ur storage migrate", remove)
