@@ -44,12 +44,14 @@ func due24AwaitWait(ctx context.Context, t testing.TB, view *dueHostView, run si
 // up to five seconds, then goes to build2. A short one goes at once to a host
 // with room. Her laptop shows each wait.
 //
-// Commands are not placed on another enclave and nothing moves a workspace or
-// a cache, so the case is not complete. See the skip at its end.
+// TestE2eUserDue24Commands holds builds, whose workspace goes to build2 before
+// they do.
 func TestE2eUserDue24(t *testing.T) {
 	const long, short = 30, 1
 	qualification := readDueCapacityQualification(t, "DUE-24")
+	closing := newDueCaseClose(t, "DUE-24")
 	settings := defaultDueHostWorldSettings("dana-due24")
+	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
 	settings.ContextWindow = 1 << 20
@@ -60,8 +62,7 @@ func TestE2eUserDue24(t *testing.T) {
 	settings.Hosts = []*dueHostSettings{build1, build2, defaultDueHostSettings("laptop")}
 	hosts := sidecar.DefaultHarnessSettings().Hosts
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
+		closing.Plant(world.privacy, "DUE-24 plan goal", dueScoutGoal)
 		build1, build2, laptop := world.hosts["build1"], world.hosts["build2"], world.hosts["laptop"]
 		for _, host := range world.hosts {
 			world.links.join(t, host.device.Sidecar())
@@ -188,11 +189,12 @@ func TestE2eUserDue24(t *testing.T) {
 		if calls := laptop.model.Calls(); len(calls) != 0 {
 			t.Fatalf("the laptop was given %d calls", len(calls))
 		}
-		world.checkPrivacy(t, authorization)
+		for _, scouts := range []*dueScouts{first, second, third, fourth, fifth} {
+			world.checkRecord(ctx, t, laptop.record, build1, scouts.agent, scouts.calls(build1), scouts.end.text)
+		}
+		app.says(t, closing, first.end.text, first.id, second.id, third.id, fourth.id, fifth.id)
+		dana.says(t, closing, "K-98", "host "+build1.id().String()+": CPU")
+		world.finish(ctx, t)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		t.Skip("DUE-24 is not complete: a bash call's one target is its own host (localLease in harness_host_execution.go), so a build job never goes to build2, " +
-			"and a step with a workspace, an input or an output never leaves its host (portableStep in harness_host_step.go), so nothing moves a workspace or a build cache first. " +
-			"The five-second wait, its early end, its deadline, the short check and the sleeping host passed above with the steps the Harness can place.")
-	}
 }

@@ -243,6 +243,7 @@ func (self *due21Case) pass(ctx context.Context, t testing.TB, turn *dueCapacity
 func TestE2eUserDue21(t *testing.T) {
 	const suites, docs = 4, 20
 	qualification := readDueCapacityQualification(t, "DUE-21")
+	closing := newDueCaseClose(t, "DUE-21")
 	shell := newDue21Shell(t, "go", "build", "wire", "link", "suite", "docs")
 	for i := range suites {
 		shell.file(t, fmt.Sprintf("suite/%02d/Makefile", i), fmt.Sprintf("test:\n\t@../../bin/work suite suite-%02d\n.PHONY: test\n", i), 0o644)
@@ -255,6 +256,7 @@ func TestE2eUserDue21(t *testing.T) {
 	const goBuild, build, wire, link = "go build ./app", "cd app && make build", "cd app && make wire", "cd link && make link"
 
 	settings := defaultDueHostWorldSettings("dana-due21")
+	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
 	settings.ContextWindow = 1 << 20
@@ -271,13 +273,7 @@ func TestE2eUserDue21(t *testing.T) {
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
+		private := world.private
 		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
 		shell.measuredBy(build1.host, func(line string) dueShellUse {
 			switch {
@@ -540,13 +536,15 @@ func TestE2eUserDue21(t *testing.T) {
 		if build1.model.Remaining() != 0 {
 			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
 		}
-		world.checkPrivacy(t, authorization)
+		app.says(t, closing, prompt, "The app is wired and its suites pass.")
+		world.finish(ctx, t)
 	})
 	if !t.Failed() && !t.Skipped() {
 		t.Skip("DUE-21 is not complete: the Harness starts no wider test and no competing attempt of its own when cores fall idle in the middle of a run " +
-			"(parallelAttempts in harness_attempts.go runs only when a prompt starts), so there are no attempts here for the checks to decide between. " +
-			"The key wait, the order of the first pass's checks, later work and cache warming, the start at the build's end, the preempted later check and the meter passed above.")
+			"(lane e2e-feat-later-items builds them, with TestE2eUserDue21Attempts, and has not landed them), so there are no attempts here for the checks to decide between. " +
+			"The key wait, the order of the first pass's checks, later work and cache warming, the start at the build's end, the preempted later check and the meter passed above")
 	}
+
 }
 
 // Wait until count of the turn's commands were shown waiting for build1's CPU.
