@@ -55,6 +55,11 @@ func tmplAgentAttempt(t testing.TB, lead, id, command, words string) []*computet
 	}
 }
 
+// The reviewer's pass over an attempt that every check passed (§49.5). Its one message is the work, as JSON.
+func tmplAgentReviewed() []*computetest.ScriptedTurn {
+	return []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{UserText: `"evidence":{`}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}}}
+}
+
 // All that a call gave its model, message by message.
 func tmplAgentTold(call *computetest.ScriptedCall) string {
 	texts := []string{}
@@ -81,14 +86,14 @@ func TestE2eUserTmpl8(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 
 		before := len(world.model.Calls())
-		if err := world.model.Script(append(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
-			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled.")...)...); err != nil {
+		if err := world.model.Script(slices.Concat(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
+			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled."), tmplAgentReviewed())...); err != nil {
 			t.Fatal(err)
 		}
 		world.evalsMonday(ctx, t)
 		shown := world.parked(ctx, t, "Open pull request: Guardrails, 1 fix in "+tmplInstallApi)
 		calls := world.model.Calls()[before:]
-		if len(calls) != 4 || world.model.Remaining() != 0 {
+		if len(calls) != 5 || world.model.Remaining() != 0 {
 			t.Fatalf("the run made %d calls and left %d turns", len(calls), world.model.Remaining())
 		}
 
