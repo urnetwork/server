@@ -181,7 +181,8 @@ type ConnectionAnnounceSettings struct {
 	// passive speed measures the actual traffic rate in windows of
 	// `PassiveSpeedWindowDuration`, and updates the speed result whenever a
 	// new maximum is reached. Windows that move less than
-	// `PassiveSpeedMinByteCount` are not counted as samples.
+	// `PassiveSpeedMinByteCount` are not counted as samples. The windows run
+	// only while the client provides.
 	PassiveSpeedWindowDuration time.Duration
 	PassiveSpeedMinByteCount   ByteCount
 	// a connection that has not passively demonstrated at least
@@ -357,6 +358,17 @@ type ConnectionAnnounce struct {
 	passiveWindowSendByteCount    ByteCount
 	passiveWindowReceiveByteCount ByteCount
 	passiveMaxBytesPerSecond      ByteCount
+	// whether the publisher has a window open, which it closes with a sample.
+	// It opens them only while the client provides.
+	passiveWindowOpen bool
+	// a client that began to provide waits for its first closed window before
+	// a synthetic speed test: until then nobody has sampled its connection
+	syntheticSpeedHeld bool
+	// what the connection moved while no window sampled it, and whether that
+	// alone showed SyntheticSpeedBytesPerSecond (addUnsampledWithLock)
+	unsampledSend        unsampledBurst
+	unsampledReceive     unsampledBurst
+	unsampledSpeedProven bool
 
 	// while now is before this time, a provide key change is not counted as
 	// `ProvideChangedCount`: the sync consumed a drain excuse marker, and the
@@ -1142,11 +1154,43 @@ func connectionVerifySettings() (*model.VerifySettings, bool) {
 
 // Sets whether the client provides for discovery, as the announcement read it.
 // While it does not, the connection is neither tested nor sampled, and no
-// measurement is admitted (addMeasurementsWithLock).
+// measurement is admitted (addMeasurementsWithLock). A client that begins to
+// provide starts a fresh passive window, so its first sample covers none of
+// the time before, and wakes the publisher to open it. A window still open
+// from when it last provided goes on instead.
 func (self *ConnectionAnnounce) setProviding(providing bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	begins := providing && !self.providing
 	self.providing = providing
+	if begins && !self.passiveWindowOpen {
+		self.passiveWindowStartTime = time.Now()
+		self.passiveWindowSendByteCount = 0
+		self.passiveWindowReceiveByteCount = 0
+		self.syntheticSpeedHeld = true
+		select {
+		case self.measurementWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Opens a passive window if the client provides and none is open, and reports
+// whether it did. The publisher then arms the sample that closes it.
+func (self *ConnectionAnnounce) openPassiveWindow() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if !self.providing || self.passiveWindowOpen {
+		return false
+	}
+	self.passiveWindowOpen = true
+	return true
+}
+
+func (self *ConnectionAnnounce) isPassiveWindowOpen() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.passiveWindowOpen
 }
 
 // Installs the freshly minted registration identity and admits earlier samples
@@ -1179,6 +1223,7 @@ func (self *ConnectionAnnounce) ReceiveMessage(messageByteCount ByteCount) {
 	self.receiveMessageCount += 1
 	self.receiveByteCount += messageByteCount
 	self.passiveWindowReceiveByteCount += messageByteCount
+	self.addUnsampledWithLock(&self.unsampledReceive, messageByteCount)
 }
 
 func (self *ConnectionAnnounce) SendMessage(messageByteCount ByteCount) {
@@ -1188,10 +1233,74 @@ func (self *ConnectionAnnounce) SendMessage(messageByteCount ByteCount) {
 	self.sendMessageCount += 1
 	self.sendByteCount += messageByteCount
 	self.passiveWindowSendByteCount += messageByteCount
+	self.addUnsampledWithLock(&self.unsampledSend, messageByteCount)
+}
+
+// Notes what one direction moved while no passive window samples it: while the
+// client does not provide, and until its first window after it began to closes.
+// A connection that was busy then has shown its speed and is not disrupted by a
+// synthetic test, as when every connection was sampled all along.
+func (self *ConnectionAnnounce) addUnsampledWithLock(burst *unsampledBurst, messageByteCount ByteCount) {
+	if self.passiveWindowOpen && !self.syntheticSpeedHeld || self.unsampledSpeedProven || !self.testConfig.AllowSpeed() {
+		return
+	}
+	window := self.settings.PassiveSpeedWindowDuration
+	windowByteCount := self.settings.SyntheticSpeedBytesPerSecond * ByteCount(window/time.Millisecond) / 1000
+	// a window may run a sweep tick long
+	if burst.add(messageByteCount, windowByteCount/unsampledBurstStepCount, window+self.settings.timerSweep.Tick()) {
+		self.unsampledSpeedProven = true
+		self.unsampledSend = unsampledBurst{}
+		self.unsampledReceive = unsampledBurst{}
+	}
+}
+
+// The steps a window's bytes at the synthetic threshold are counted in. A
+// window that holds them all holds the ends of this many steps, so the steps
+// between the first and the last of those took no longer than the window.
+const unsampledBurstStepCount = 8
+
+// Finds the bursts of one direction that would have shown the synthetic
+// threshold in a passive window, wherever that window began. It reads the clock
+// once a step, 2.5 MiB with the default settings, and not for every message. It
+// misses no such window. It also takes a burst that fills only 7 of 8 parts of
+// one, which means a synthetic test fewer, never one more.
+type unsampledBurst struct {
+	// the bytes since the last step ended
+	byteCount ByteCount
+	// when the last steps ended, one fewer than unsampledBurstStepCount, the
+	// oldest at stepIndex once all are there. Nil until a step ends, as it
+	// stays for most connections.
+	stepTimes []time.Time
+	stepIndex int
+}
+
+// Adds bytes and reports whether they end a burst: unsampledBurstStepCount-1
+// steps in at most timeout.
+func (self *unsampledBurst) add(byteCount ByteCount, stepByteCount ByteCount, timeout time.Duration) bool {
+	self.byteCount += byteCount
+	if stepByteCount <= 0 || self.byteCount < stepByteCount {
+		return false
+	}
+	now := time.Now()
+	for stepByteCount <= self.byteCount {
+		self.byteCount -= stepByteCount
+		if len(self.stepTimes) < unsampledBurstStepCount-1 {
+			self.stepTimes = append(self.stepTimes, now)
+			continue
+		}
+		if now.Sub(self.stepTimes[self.stepIndex]) <= timeout {
+			return true
+		}
+		self.stepTimes[self.stepIndex] = now
+		self.stepIndex = (self.stepIndex + 1) % len(self.stepTimes)
+	}
+	return false
 }
 
 // samplePassiveSpeed closes the current passive window and updates the speed
-// result when the window rate is a new maximum for the connection
+// result when the window rate is a new maximum for the connection. The next
+// window opens at once while the client provides; else none does until the
+// client begins to.
 func (self *ConnectionAnnounce) samplePassiveSpeed() {
 	self.updateMeasurements(func() connectionMeasurements {
 		now := time.Now()
@@ -1200,6 +1309,8 @@ func (self *ConnectionAnnounce) samplePassiveSpeed() {
 		self.passiveWindowStartTime = now
 		self.passiveWindowSendByteCount = 0
 		self.passiveWindowReceiveByteCount = 0
+		self.passiveWindowOpen = self.providing
+		self.syntheticSpeedHeld = false
 
 		if windowByteCount < self.settings.PassiveSpeedMinByteCount {
 			return connectionMeasurements{}
@@ -1224,8 +1335,14 @@ func (self *ConnectionAnnounce) samplePassiveSpeed() {
 // demonstrated `SyntheticSpeedBytesPerSecond` after `SyntheticSpeedTimeout`.
 // Prefer passive samples from busy connections. Synthetic probes only add
 // measurement traffic when the connection has not shown the threshold rate.
+// The connection is sampled only while its client provides, so what it showed
+// before counts too, and a client that began to provide waits for its first
+// passive window. A test held back runs at the next sync round.
 func (self *ConnectionAnnounce) allowSyntheticSpeedWithLock() bool {
 	if !self.testConfig.AllowSpeed() {
+		return false
+	}
+	if self.syntheticSpeedHeld || self.unsampledSpeedProven {
 		return false
 	}
 	if self.settings.SyntheticSpeedBytesPerSecond <= self.passiveMaxBytesPerSecond {
@@ -1472,19 +1589,34 @@ func (self *ConnectionAnnounce) runMeasurementPublisher() {
 	// one timer for the passive samples, re-armed after each fires: a
 	// time.After per sample created a timer every window for each connection.
 	// It waits on the sweep, so a window may run a sweep tick long; the sample
-	// divides by the window's measured length.
-	passiveSampleTimer := self.settings.timerSweep.NewTimer(self.settings.PassiveSpeedWindowDuration)
-	defer passiveSampleTimer.Stop()
+	// divides by the window's measured length. It is armed only while a window
+	// is open, and both are nil until the client first provides: most clients
+	// never do.
+	var passiveSampleTimer *timersweep.Timer
+	var passiveSample <-chan struct{}
+	defer func() {
+		if passiveSampleTimer != nil {
+			passiveSampleTimer.Stop()
+		}
+	}()
 	// consecutive failed writes; while a retry waits, no write is attempted
 	writeFailureCount := 0
 	var writeRetryTime <-chan time.Time
 	for {
+		if self.openPassiveWindow() {
+			if passiveSampleTimer == nil {
+				passiveSampleTimer = self.settings.timerSweep.NewTimer(self.settings.PassiveSpeedWindowDuration)
+				passiveSample = passiveSampleTimer.C
+			} else {
+				passiveSampleTimer.Reset(self.settings.PassiveSpeedWindowDuration)
+			}
+		}
 		passiveSampleDue := false
 		select {
 		case <-self.ctx.Done():
 			return
 		case <-self.measurementWake:
-		case <-passiveSampleTimer.C:
+		case <-passiveSample:
 			passiveSampleDue = true
 		case <-writeRetryTime:
 			writeRetryTime = nil
@@ -1495,7 +1627,7 @@ func (self *ConnectionAnnounce) runMeasurementPublisher() {
 		// A continuously ready wake must not postpone an expired sample timer.
 		if !passiveSampleDue {
 			select {
-			case <-passiveSampleTimer.C:
+			case <-passiveSample:
 				passiveSampleDue = true
 			default:
 			}
@@ -1542,7 +1674,7 @@ func (self *ConnectionAnnounce) runMeasurementPublisher() {
 				}
 			}
 		}
-		if passiveSampleDue {
+		if passiveSampleDue && self.isPassiveWindowOpen() {
 			passiveSampleTimer.Reset(self.settings.PassiveSpeedWindowDuration)
 		}
 	}
