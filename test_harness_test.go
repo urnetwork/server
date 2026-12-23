@@ -785,6 +785,10 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 	if err := os.WriteFile(runnerPath, runnerBytes, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	partsBytes, err := os.ReadFile(filepath.Join("local", "test-parts.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{
 		filepath.Join(serverDir, "test-env.sh"):  "#!/usr/bin/env bash\nreturn 0\n",
 		filepath.Join(serverDir, "test-dirs.sh"): "#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > \"$URNETWORK_ROOT/selector-invocation\"\nprintf './proxy\\n./connect/perfvar\\n./fixture\\n'\n",
@@ -793,6 +797,7 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 		filepath.Join(serverDir, "grafana", "promtool.sh"): "#!/usr/bin/env bash\nprintf '/synthetic/promtool\\n'\n",
 		// the host's own programs decide nothing here
 		filepath.Join(serverDir, "local", "suite-tools.sh"):                      "#!/usr/bin/env bash\nexit 0\n",
+		filepath.Join(serverDir, "local", "test-parts.sh"):                       string(partsBytes),
 		filepath.Join(workspaceRoot, "tests", "network-intensive-suite-lock.sh"): "#!/bin/sh\n[ \"$1\" = --verify-held ] && [ \"$2\" = run-all ]\n",
 		filepath.Join(binDir, "go"): `#!/bin/sh
 printf '%s\0' "${PWD#"$URNETWORK_ROOT"/}" "${WARP_TEST_ENV_FAIL_FAST:-}" "$@" >> "$URNETWORK_ROOT/go-invocations"
