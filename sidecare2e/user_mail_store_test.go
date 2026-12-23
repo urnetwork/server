@@ -189,7 +189,18 @@ func userMailStacks() string {
 // Makes a member's vault on the first device of a network, which core is, and waits until it can write there.
 func openUserMailVault(ctx context.Context, t testing.TB, name string, memberId sidecar.Id, core *sidecar.Sidecar) {
 	t.Helper()
-	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+	var vault *sidecar.EvsRepo
+	var err error
+	if waitErr := s5Wait(ctx, func() error {
+		vault, err = core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+		if errors.Is(err, sidecar.ErrStorageStoreUnreachable) {
+			// a device whose own store just became the network's opens it again as such, and takes nothing meanwhile
+			return err
+		}
+		return nil
+	}); waitErr != nil {
+		t.Fatalf("make the vault on %s: %v", name, waitErr)
+	}
 	if err != nil {
 		t.Fatalf("make the vault on %s: %v", name, err)
 	}
