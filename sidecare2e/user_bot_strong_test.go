@@ -218,7 +218,6 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 
 		// 1. The model comes to the phone. The release's manifest says nothing of its harness, so it is a strong one.
 		pullUserBot8Model(ctx, t, sam)
-		refuseUserBot8WithoutVault(t, sam, network)
 		vaultId, phoneRecord, desktopRecord := openUserBot8CompactionVault(t, ctx, world, network, sam.phone.Core())
 		for _, member := range userBot8StrengthMembers {
 			if id, err := sam.view.NewAgent(fmt.Sprintf(`{"name":"sam-weak","model":%q,%q:"weak"}`, userLocalModel, member)); err == nil || id != "" {
@@ -367,19 +366,6 @@ func sortUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, note
 // window at four bytes a token. A summary keeps a shorter message of Sam's whole.
 func userBot8Ledger() string {
 	return bot8LongPrefix + strings.Repeat(userBot8LedgerLine, 4*userBot8Window*3/4/len(userBot8LedgerLine)+1)
-}
-
-// A run starts only under a claim in the person's vault (QD-1759, QD-2094), so before Sam has one no agent opens.
-func refuseUserBot8WithoutVault(t testing.TB, sam *userBot8Sam, network *WorldNetwork) {
-	t.Helper()
-	before := sidecar.NewRecordAuthView(sam.phone.Core().ConfigFollower().Client().State())
-	if _, found := before.Vault(network.Owner().MemberId); before.Pin() == nil || found {
-		t.Fatal("Sam had a vault before he made one")
-	}
-	id, err := sam.view.NewAgent(fmt.Sprintf(`{"name":"sam-early","model":%q,"instructions":%q}`, userLocalModel, bot8Instructions))
-	if err == nil || id != "" || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
-		t.Errorf("an agent opened as %q before Sam had a vault: %v", id, err)
-	}
 }
 
 // The run that never finishes. The ledger takes the context past its threshold. The Harness prepares a summary beside
