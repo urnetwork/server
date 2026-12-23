@@ -7,7 +7,8 @@
 // Without --commit the command is a dry run in a read-only process, so
 // PostgreSQL refuses any write on its path. It lists each proxy by id with its
 // key and its state, and prints the digest a commit must name:
-//   - mark: at a place its key allows; a commit marks it;
+//   - mark: at a place its key allows, and not marked in its row or in its
+//     Redis mirror; a commit marks it in both;
 //   - kept: marked already;
 //   - outside: at a place its key does not allow; never marked, for a person
 //     to look at.
@@ -15,8 +16,10 @@
 // The digest binds every proxy listed, its state and its stored config, so a
 // change between the dry run and the commit refuses the commit. A commit marks
 // one proxy at a time and prints an audit line for each, also in the process
-// log. A proxy it could not mark is found again by the next run. It writes the
-// proxies' Redis mirrors, so it runs where Main's Redis is reached.
+// log. A proxy it could not mark is found again by the next run. Both read and
+// write the proxies' Redis mirrors, so they run where Main's Redis is reached.
+// A dry run six minutes after the commit also finds a mirror an earlier writer
+// wrote late.
 //
 // A proxy host reads the mark when it next creates the proxy's device.
 package main

@@ -475,18 +475,21 @@ func createProxyDeviceConfigInTx(
 // proxy_device_config row when it is missing. readTime is when the writer began
 // the transaction or read the json comes from; the write lands only within
 // proxyDeviceConfigMirrorWriteWindow of it, and never once the config was
-// removed (proxyDeviceConfigRemovedKey).
-func setProxyDeviceConfigMirror(ctx context.Context, proxyId server.Id, proxyDeviceConfigJson []byte, readTime time.Time) {
+// removed (proxyDeviceConfigRemovedKey). written is false when it wrote nothing.
+func setProxyDeviceConfigMirror(ctx context.Context, proxyId server.Id, proxyDeviceConfigJson []byte, readTime time.Time) (written bool) {
 	server.Redis(ctx, func(r server.RedisClient) {
-		server.Raise(r.Eval(
+		result, err := r.Eval(
 			ctx,
 			proxyDeviceConfigMirrorSetLua,
 			proxyDeviceConfigMirrorKeys(proxyId),
 			proxyDeviceConfigJson,
 			proxyDeviceConfigMirrorTtl.Milliseconds(),
 			readTime.Add(proxyDeviceConfigMirrorWriteWindow).UnixMilli(),
-		).Err())
+		).Int()
+		server.Raise(err)
+		written = result == 1
 	})
+	return
 }
 
 // Deletes the proxies' mirrors and marks their configs removed, after the rows'

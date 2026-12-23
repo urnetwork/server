@@ -9,12 +9,18 @@ package model
 // config names, or for a unique exit every place the exit is drawn from, and
 // the backup of a fixed IP. Any other is listed and left as it is.
 //
-// A device reads its config when its host creates it, so the mark holds from
-// the device's next creation on.
+// A device reads its config when its host creates it, from the Redis mirror
+// when there is one, so the mark holds from the device's next creation on and
+// must be in both. A writer that read the config before the mark can still
+// write its mirror after it, for proxyDeviceConfigMirrorWriteWindow: the read
+// finds such a mirror, and marks the proxy again.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/sdk"
 
@@ -22,10 +28,13 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+var errProxyDeviceConfigMirrorNotWritten = errors.New("the config's mirror was not written")
+
 type AgentKeyProxyLocationState string
 
 const (
-	// at a place its key allows, and not marked yet
+	// at a place its key allows, and not marked yet, or marked in its row and
+	// not in its mirror
 	AgentKeyProxyLocationMark AgentKeyProxyLocationState = "mark"
 	// marked
 	AgentKeyProxyLocationKept AgentKeyProxyLocationState = "kept"
@@ -79,9 +88,13 @@ func GetAgentKeyProxyLocations(ctx context.Context) []*AgentKeyProxyLocation {
 					UNION ALL
 					SELECT child.client_id, opened.api_key_id, opened.depth + 1
 					FROM opened
-					INNER JOIN network_client child ON
-						child.source_client_id = opened.client_id AND
-						child.active
+					CROSS JOIN LATERAL (
+						-- the active child index, a parent at a time
+						SELECT client_id
+						FROM network_client
+						WHERE source_client_id = opened.client_id AND active
+						OFFSET 0
+					) AS child
 					WHERE opened.depth < $2
 				)
 				SELECT DISTINCT ON (proxy_device_config.proxy_id)
@@ -120,6 +133,9 @@ func agentKeyProxyLocationState(ctx context.Context, policy *AgentKeyPolicy, pro
 		return AgentKeyProxyLocationOutside
 	}
 	if proxyDeviceConfig.LocationFixed {
+		if proxyDeviceConfigMirrorUnmarked(ctx, proxy.ProxyId) {
+			return AgentKeyProxyLocationMark
+		}
 		return AgentKeyProxyLocationKept
 	}
 	for _, place := range storedProxyPlaces(ctx, proxyDeviceConfig) {
@@ -128,6 +144,21 @@ func agentKeyProxyLocationState(ctx context.Context, policy *AgentKeyPolicy, pro
 		}
 	}
 	return AgentKeyProxyLocationMark
+}
+
+// Whether the proxy has a mirror that does not mark it. A proxy without a
+// mirror is read from its row.
+func proxyDeviceConfigMirrorUnmarked(ctx context.Context, proxyId server.Id) (unmarked bool) {
+	server.Redis(ctx, func(r server.RedisClient) {
+		configJson, err := r.Get(ctx, proxyDeviceConfigKey(proxyId)).Result()
+		if errors.Is(err, redis.Nil) {
+			return
+		}
+		server.Raise(err)
+		proxyDeviceConfig := &ProxyDeviceConfig{}
+		unmarked = json.Unmarshal([]byte(configJson), proxyDeviceConfig) != nil || !proxyDeviceConfig.LocationFixed
+	})
+	return
 }
 
 // Every place an open proxy may leave from, as agentKeyProxyPlaces has them at
@@ -175,8 +206,10 @@ func providerSpecPlace(spec *ProviderSpec) *sdk.ConnectLocation {
 // Marks a proxy GetAgentKeyProxyLocations found to mark. False, with nothing
 // written, when its config changed since, as a unique exit's move changes it:
 // the next read decides again. The mirror is written before the commit, so a
-// proxy whose mirror could not be written is not marked and is found again; a
-// move of the exit waits for this row, so its mirror follows this one.
+// proxy whose mirror was not written is not marked and is found again. A move
+// of the exit that starts later waits for this row, so its mirror follows this
+// one; the mirror of one that committed before may follow it too, and the next
+// read finds it.
 func MarkAgentKeyProxyLocation(ctx context.Context, proxy *AgentKeyProxyLocation) (marked bool) {
 	proxyDeviceConfig := &ProxyDeviceConfig{}
 	server.Raise(json.Unmarshal([]byte(proxy.ConfigJson), proxyDeviceConfig))
@@ -193,8 +226,8 @@ func MarkAgentKeyProxyLocation(ctx context.Context, proxy *AgentKeyProxyLocation
 			string(configJson),
 		))
 		marked = tag.RowsAffected() == 1
-		if marked {
-			setProxyDeviceConfigMirror(ctx, proxy.ProxyId, configJson, readTime)
+		if marked && !setProxyDeviceConfigMirror(ctx, proxy.ProxyId, configJson, readTime) {
+			server.Raise(errProxyDeviceConfigMirrorNotWritten)
 		}
 	})
 	return

@@ -7,6 +7,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -167,5 +168,27 @@ func TestAgentKeyProxyLocationsAreMarkedWhereTheirKeyAllowsThem(t *testing.T) {
 			}
 			connect.AssertEqual(t, read()[config.ProxyId].State, AgentKeyProxyLocationKept)
 		}
+
+		// the mirror of a writer that read the config before the mark, written
+		// after it
+		setProxyDeviceConfigMirror(ctx, allowed.ProxyId, []byte(proxies[allowed.ProxyId].ConfigJson), server.NowUtc())
+		connect.AssertEqual(t, GetProxyDeviceConfig(ctx, allowed.ProxyId).LocationFixed, false)
+		late := read()[allowed.ProxyId]
+		connect.AssertEqual(t, late.State, AgentKeyProxyLocationMark)
+		connect.AssertEqual(t, MarkAgentKeyProxyLocation(ctx, late), true)
+		connect.AssertEqual(t, GetProxyDeviceConfig(ctx, allowed.ProxyId).LocationFixed, true)
+		connect.AssertEqual(t, read()[allowed.ProxyId].State, AgentKeyProxyLocationKept)
+
+		// a proxy whose mirror is not written is not marked
+		unwritten := open(keySession, nil, nil)
+		removeProxyDeviceConfigMirrors(ctx, []server.Id{unwritten.ProxyId})
+		var markErr error
+		server.HandleError(func() {
+			MarkAgentKeyProxyLocation(ctx, read()[unwritten.ProxyId])
+		}, func(err error) {
+			markErr = err
+		})
+		connect.AssertEqual(t, errors.Is(markErr, errProxyDeviceConfigMirrorNotWritten), true)
+		connect.AssertEqual(t, read()[unwritten.ProxyId].State, AgentKeyProxyLocationMark)
 	})
 }
