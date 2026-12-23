@@ -625,7 +625,7 @@ func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, netw
 	if err != nil || erased == nil || erased.ErasureId == (sidecar.Id{}) || !slices.Equal(erased.Erased, []sidecar.Id{target.EntryId}) {
 		t.Fatalf("erase the target note from the laptop: %v", err)
 	}
-	marks, err := vault.ReadErasures(ctx, 0)
+	marks, err := writer.Repo(vaultId).ReadErasures(ctx, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -865,17 +865,27 @@ func awaitUserFindPage(ctx context.Context, t testing.TB, pages <-chan userFindP
 // Reads each full page and checks that the app can reach its terminal state.
 func readUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) []*sdk.SidecarSearchHit {
 	t.Helper()
+	hits, ended := listUserFindResults(ctx, t, search, query)
+	if ended != nil {
+		t.Fatalf("search did not complete: %+v", ended)
+	}
+	return hits
+}
+
+// Reads each full page of one search. Where the search stops short of its end, ended says how it stopped.
+func listUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) (
+	hits []*sdk.SidecarSearchHit, ended *sdk.SidecarSearchProgress) {
+	t.Helper()
 	pageSize := int(query.PageSize)
 	if pageSize == 0 {
 		pageSize = 50
 	}
 	pages, handle := startUserFindSearch(ctx, search, query)
 	defer handle.Cancel()
-	var hits []*sdk.SidecarSearchHit
 	for {
 		page := awaitUserFindPage(ctx, t, pages, pageSize)
 		if page.progress.Code != "" || page.progress.Waiting != "" {
-			t.Fatalf("search did not complete: %+v", page.progress)
+			return nil, page.progress
 		}
 		for index := 0; index < page.hits.Len(); index++ {
 			hit := page.hits.Get(index)
@@ -885,7 +895,7 @@ func readUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarS
 			hits = append(hits, hit)
 		}
 		if page.done {
-			return hits
+			return hits, nil
 		}
 		handle.More(query.PageSize)
 	}
