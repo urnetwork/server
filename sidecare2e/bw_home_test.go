@@ -744,8 +744,6 @@ type bwRecord struct {
 type bwRepoCreate struct {
 	Kind   protocol.RepoKind
 	Signer sidecar.Id
-	// how many statements stand before it in the log, but for the listeners repo's, which a device makes when it is idle
-	Place int
 }
 
 // The repos the network's log makes, in its order.
@@ -758,7 +756,6 @@ func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 	t.Helper()
 	creates := []*bwRepoCreate{}
-	place := 0
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
@@ -771,7 +768,6 @@ func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 			t.Fatalf("entry %d's statement: %v", read.N, err)
 		}
 		if bridge.SignedType(signed.GetType()) != bridge.SignedType_SIGNED_REPO_CREATE {
-			place++
 			continue
 		}
 		if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
@@ -781,10 +777,7 @@ func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 		if err != nil {
 			t.Fatal(err)
 		}
-		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer, Place: place})
-		if create.GetKind() != protocol.RepoKind_REPO_KIND_LISTENERS {
-			place++
-		}
+		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer})
 	}
 	return creates
 }
@@ -975,14 +968,6 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 		}
 		statements = append(statements, "sidecar_admit by "+admits, "key_register by phone")
 	}
-	statements = append(statements, self.statements...)
-	// the laptop makes her vault on its own time, beside everything else it does, so the vault stands where the log has it
-	for _, create := range self.Receiver.repoCreates(t) {
-		if create.Kind == protocol.RepoKind_REPO_KIND_VAULT && create.Place <= len(statements) {
-			statements = slices.Insert(statements, create.Place, "repo_create(vault) by laptop")
-			break
-		}
-	}
 	if self.settings.Variant == userVariantHosted && 0 < self.draws[sidecar.QuotaMeterMx] && self.draws[sidecar.QuotaMeterEvs] == 0 {
 		// a hosted mailbox keeps what the MX took on evs
 		self.draws[sidecar.QuotaMeterEvs] = 1
@@ -990,7 +975,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: self.Receiver.app.Core().ConfigFollower().Client(), deviceNames: deviceNames,
 		files: self.files, draws: self.draws, community: self.settings.Variant == userVariantStore, carried: self.carried,
-		statements: statements,
+		statements: append(statements, self.statements...),
 	})
 	self.closing.finish(ctx, t)
 }
