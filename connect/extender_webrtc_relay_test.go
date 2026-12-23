@@ -423,8 +423,8 @@ func TestDefaultExtenderWebRtcRelaySettings(t *testing.T) {
 	_ = connectlib.ControlId
 }
 
-// Whether the wakes hold a relay listener for the client.
-func (self *extenderWebRtcOfferWakes) testingHasListener(clientId server.Id) bool {
+// Whether the wakes hold a listener for the client.
+func (self *clientWakes) testingHasListener(clientId server.Id) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return 0 < len(self.listeners[clientId])

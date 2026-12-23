@@ -6,11 +6,12 @@
 //   - `{<clientId>}c_close` holds close requests for the client: contracts
 //     whose other party sent its final close, and peers removed through the
 //     api. The process that hosts the client's resident takes them, on the
-//     key's keyspace event as for the stream hop set (`clientStreamHopsKey`),
-//     and sends the client one `CloseSequences`.
+//     sender's wake (client_close_wake.go) or on the key's keyspace event as
+//     for the stream hop set (`clientStreamHopsKey`), and sends the client one
+//     `CloseSequences`.
 //
-// Both are best effort. A lost write, notice or event leaves the contracts to
-// the expiry sweep and the transports to the authorization recheck, as before.
+// Both are best effort. A lost write, notice, wake or event leaves the contracts
+// to the expiry sweep and the transports to the authorization recheck, as before.
 // Nothing reads the removed flag's keyspace events.
 package model
 
@@ -210,7 +211,8 @@ func (self *ClientCloseRequests) Empty() bool {
 }
 
 // Adds close requests for the client and renews the requests' ttl, in one
-// script on the client's slot.
+// script on the client's slot. Only the set's keyspace event tells of them: a
+// sender goes through ClientCloseSender, which also wakes the client's process.
 func AddClientCloseRequests(ctx context.Context, clientId server.Id, contractIds []server.Id, peerIds []server.Id) {
 	if len(contractIds) == 0 && len(peerIds) == 0 {
 		return
@@ -266,8 +268,9 @@ func addClientCloseRelayPostCommit(ctx context.Context, tx server.PgTx, destinat
 	server.AddTxPostCommit(tx, "client_close_relay/"+contractId.String(), func() any {
 		relayCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
 		defer cancel()
-		server.HandleError(func() {
-			AddClientCloseRequests(relayCtx, destinationId, []server.Id{contractId}, nil)
+		DefaultClientCloseSender().Send(relayCtx, &ClientCloseRequest{
+			ClientId:    destinationId,
+			ContractIds: []server.Id{contractId},
 		})
 		return nil
 	})
@@ -373,12 +376,16 @@ func RequestRemovedClientContractCloses(ctx context.Context, clientId server.Id)
 			}
 		})
 	})
+	requests := []*ClientCloseRequest{}
 	for peerId, contractIds := range peerContractIds {
 		if peerId == clientId {
 			continue
 		}
-		server.HandleError(func() {
-			AddClientCloseRequests(ctx, peerId, contractIds, []server.Id{clientId})
+		requests = append(requests, &ClientCloseRequest{
+			ClientId:    peerId,
+			ContractIds: contractIds,
+			PeerIds:     []server.Id{clientId},
 		})
 	}
+	DefaultClientCloseSender().Send(ctx, requests...)
 }

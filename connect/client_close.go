@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
@@ -29,6 +30,10 @@ var (
 		Name: "urnetwork_client_close_requests_sent_total",
 		Help: "close requests residents sent to their clients, by kind (contract, peer)",
 	}, []string{"kind"})
+	clientCloseWakesDispatched = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "urnetwork_client_close_wakes_dispatched_total",
+		Help: "client close-request wakes dispatched to registered listeners",
+	})
 	clientRemovedCloses = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_client_removed_closes_total",
 		Help: "transports closed because their client was removed through the api",
@@ -39,18 +44,45 @@ func init() {
 	prometheus.MustRegister(
 		clientCloseSequencesSent,
 		clientCloseRequestsSent,
+		clientCloseWakesDispatched,
 		clientRemovedCloses,
 	)
 }
 
+// The wakes of an exchange process's close request listeners
+// (model/client_close_wake.go). A wake kicks the client's listener as the
+// keyspace event of its requests does. A request then has two kicks, and the
+// second take finds the set empty.
+func newClientCloseWakes(
+	ctx context.Context,
+	channel string,
+	subscriptionSettings *server.RedisShardSubscriptionSettings,
+	subscriptionSource *server.RedisShardSubscriptionSource,
+	resyncSpreadTimeout time.Duration,
+) *clientWakes {
+	return newClientWakes(
+		ctx,
+		channel,
+		model.ParseClientCloseWake,
+		clientCloseWakesDispatched,
+		subscriptionSettings,
+		subscriptionSource,
+		resyncSpreadTimeout,
+	)
+}
+
+// Takes up to limit of a client's pending close requests, each once.
+type clientCloseTake func(ctx context.Context, clientId server.Id, limit int) *model.ClientCloseRequests
+
 // Delivers a resident client's close requests: each kick takes the pending
 // requests and sends them as `CloseSequences`. Kicks coalesce while a
-// delivery runs, so the key-event dispatch never blocks on it.
+// delivery runs, so the dispatch of key events and wakes never blocks on it.
 type clientCloseListener struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	clientId  server.Id
 	batchSize int
+	take      clientCloseTake
 	send      func(*protocol.Frame)
 	kick      chan struct{}
 	done      chan struct{}
@@ -64,12 +96,24 @@ const clientCloseMinCarrierSize = 4 * 1024
 // Starts the resident-owned worker with a batch that fits both exchange and
 // client framing. The send callback takes ownership of the frame bytes.
 func newClientCloseListener(ctx context.Context, clientId server.Id, send func(*protocol.Frame), settings *ExchangeSettings) *clientCloseListener {
+	return newClientCloseListenerWithTake(ctx, clientId, model.TakeClientCloseRequests, send, settings)
+}
+
+// newClientCloseListener with where the requests are taken from.
+func newClientCloseListenerWithTake(
+	ctx context.Context,
+	clientId server.Id,
+	take clientCloseTake,
+	send func(*protocol.Frame),
+	settings *ExchangeSettings,
+) *clientCloseListener {
 	cancelCtx, cancel := context.WithCancel(ctx)
 	listener := &clientCloseListener{
 		ctx:       cancelCtx,
 		cancel:    cancel,
 		clientId:  clientId,
 		batchSize: clientCloseBatchSize(settings),
+		take:      take,
 		send:      send,
 		kick:      make(chan struct{}, 1),
 		done:      make(chan struct{}),
@@ -157,7 +201,8 @@ func measureClientCloseBatchSize(configuredBatchSize int, maxMessageLen int) int
 	return 0
 }
 
-// Coalesces hints without blocking the shared key-event dispatcher.
+// Coalesces hints without blocking the shared dispatchers of key events and
+// wakes.
 func (self *clientCloseListener) Kick() {
 	select {
 	case self.kick <- struct{}{}:
@@ -190,7 +235,7 @@ func (self *clientCloseListener) deliver() {
 		}
 		var requests *model.ClientCloseRequests
 		server.HandleError(func() {
-			requests = model.TakeClientCloseRequests(self.ctx, self.clientId, self.batchSize)
+			requests = self.take(self.ctx, self.clientId, self.batchSize)
 		})
 		if requests == nil || requests.Empty() {
 			return

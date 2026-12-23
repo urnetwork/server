@@ -51,16 +51,31 @@ func (self *Exchange) testingHoldsClient(clientId server.Id) (connections int, r
 // Close requests added for a client reach it from its resident as one
 // `CloseSequences` from the control id (CLIENTCLOSE.md section 2).
 func TestExchangeClientCloseRequestsReachTheClient(t *testing.T) {
-	testExchangeClientCloseRequestsReachTheClient(t, localDeliveryTestTcp)
+	testExchangeClientCloseRequestsReachTheClient(t, localDeliveryTestTcp, false)
 }
 
 // The same close requests with the client's transport delivered in process to
 // its resident.
 func TestExchangeClientCloseRequestsReachTheClientInProcess(t *testing.T) {
-	testExchangeClientCloseRequestsReachTheClient(t, localDeliveryTestInProcess)
+	testExchangeClientCloseRequestsReachTheClient(t, localDeliveryTestInProcess, false)
 }
 
-func testExchangeClientCloseRequestsReachTheClient(t *testing.T, delivery localDeliveryTestMode) {
+// The same close requests from a sender that wakes the client's process, whose
+// key events are taken away: the wake alone delivers them, on the channel that
+// the client's resident record names (model/client_close_wake.go).
+func TestExchangeClientCloseRequestsReachTheClientByTheirWake(t *testing.T) {
+	testExchangeClientCloseRequestsReachTheClient(t, localDeliveryTestTcp, true)
+}
+
+// Drops every close listener's key events, as if their pattern were not
+// subscribed.
+func (self *keyEventSubscriber) testingDropCloseListeners() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.closeListeners = map[server.Id]map[int64]*clientCloseListener{}
+}
+
+func testExchangeClientCloseRequestsReachTheClient(t *testing.T, delivery localDeliveryTestMode, byWake bool) {
 	if testing.Short() {
 		return
 	}
@@ -117,9 +132,24 @@ func testExchangeClientCloseRequestsReachTheClient(t *testing.T, delivery localD
 
 		contractIds := []server.Id{server.NewId(), server.NewId()}
 		peerId := server.NewId()
-		model.AddClientCloseRequests(ctx, clientIdA, contractIds, []server.Id{peerId})
-		// another client's requests are not a's
-		model.AddClientCloseRequests(ctx, clientIdB, []server.Id{server.NewId()}, nil)
+		if byWake {
+			if !waitFor(ctx, 10*time.Second, func() bool {
+				return env.exchange.clientCloseWakes.testingHasListener(clientIdA)
+			}) {
+				t.Fatal("client a's resident registered no listener for its wakes")
+			}
+			env.exchange.keyEventSubscriber.testingDropCloseListeners()
+			model.DefaultClientCloseSender().Send(
+				ctx,
+				&model.ClientCloseRequest{ClientId: clientIdA, ContractIds: contractIds, PeerIds: []server.Id{peerId}},
+				// another client's requests are not a's
+				&model.ClientCloseRequest{ClientId: clientIdB, ContractIds: []server.Id{server.NewId()}},
+			)
+		} else {
+			model.AddClientCloseRequests(ctx, clientIdA, contractIds, []server.Id{peerId})
+			// another client's requests are not a's
+			model.AddClientCloseRequests(ctx, clientIdB, []server.Id{server.NewId()}, nil)
+		}
 
 		select {
 		case closeSequences := <-received:

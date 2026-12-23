@@ -1078,7 +1078,10 @@ type Exchange struct {
 	extenderWebRtcRelaySlots chan struct{}
 	// the wakes of the residents' relays: this process's own offer channel,
 	// set exactly when keyEventSubscriber is (extender_webrtc_offer_wakes.go)
-	extenderWebRtcOfferWakes *extenderWebRtcOfferWakes
+	extenderWebRtcOfferWakes *clientWakes
+	// the wakes of the residents' close requests: this process's own close
+	// channel, set exactly when keyEventSubscriber is (client_close.go)
+	clientCloseWakes *clientWakes
 
 	// set once `Drain` starts. While draining, new connections are refused
 	// (`ConnectHandler.Connect` 503s and `NominateLocalResident` declines) so
@@ -1245,6 +1248,16 @@ func newExchange(
 		exchange.extenderWebRtcOfferWakes = newExtenderWebRtcOfferWakes(
 			cancelCtx,
 			model.ExtenderWebRtcOfferChannel(host, service, block),
+			server.DefaultRedisShardSubscriptionSettings(),
+			nil,
+			settings.KeyEventDelivery.ResyncSpreadTimeout,
+		)
+		// the residents' close requests wake this process on its own channel,
+		// beside the key events of keyEventSubscriber
+		// (model/client_close_wake.go)
+		exchange.clientCloseWakes = newClientCloseWakes(
+			cancelCtx,
+			model.ClientCloseWakeChannel(host, service, block),
 			server.DefaultRedisShardSubscriptionSettings(),
 			nil,
 			settings.KeyEventDelivery.ResyncSpreadTimeout,
@@ -5705,12 +5718,15 @@ func (self *Resident) Run() {
 		defer removeHopListener()
 		streamHopListener.Resync()
 
-		// the client's close requests (CLIENTCLOSE.md). Requests added before
-		// this registration had no listener, so it takes once now.
+		// the client's close requests (CLIENTCLOSE.md), by their key event and
+		// by their sender's wake. Requests added before this registration had
+		// no listener, so it takes once now.
 		closeListener := newClientCloseListener(self.ctx, self.clientId, self.sendListenerFrame, self.exchange.settings)
 		defer closeListener.CloseAndWait()
 		removeCloseListener := self.exchange.keyEventSubscriber.AddCloseListener(self.clientId, closeListener)
 		defer removeCloseListener()
+		removeCloseWakeListener := self.exchange.clientCloseWakes.AddListener(self.clientId, closeListener)
+		defer removeCloseWakeListener()
 		closeListener.Kick()
 
 		// the webrtc extender carrier's offers the prober relays to the

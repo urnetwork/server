@@ -73,17 +73,8 @@ const extenderWebRtcOfferPublishTimeout = time.Second
 // Wakes the exchange process of a client's resident for the client's pending
 // offers: its channel carries the client id. An error is the publish's, which
 // the caller only logs.
-func PublishExtenderWebRtcOffer(ctx context.Context, channel string, clientId server.Id) (returnErr error) {
-	publishCtx, publishCancel := context.WithTimeout(ctx, extenderWebRtcOfferPublishTimeout)
-	defer publishCancel()
-	if r := server.HandleError(func() {
-		server.Redis(publishCtx, func(r server.RedisClient) {
-			returnErr = r.SPublish(publishCtx, channel, clientId.String()).Err()
-		}, server.OptNoRetry())
-	}); r != nil {
-		returnErr = fmt.Errorf("the webrtc offer wake was not published: %v", r)
-	}
-	return
+func PublishExtenderWebRtcOffer(ctx context.Context, channel string, clientId server.Id) error {
+	return publishClientWake(ctx, channel, clientId, extenderWebRtcOfferPublishTimeout)
 }
 
 // The client id one wake carries, and whether it is one.

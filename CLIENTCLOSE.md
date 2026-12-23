@@ -135,7 +135,13 @@ The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the k
 - **`{clientId}c_close`**
   - A set of pending close items, `c:<contractId>` and `p:<peerId>`. Each add renews its 15-minute TTL.
   - Only the process hosting the client's resident consumes it, through a per-resident listener.
-  - The listener reads on each `sadd` event, once when it registers, and once more after each resubscribe. Each read pops up to `ExchangeSettings.ClientCloseBatchSize` items (512 by default; SPOP gives each item exactly one taker) and sends them as one `CloseSequences`. It continues until the set is drained. The listener reduces the configured batch if its encoded control carrier would exceed either the exchange's limit or the minimum supported client limit. The size check includes the larger legacy envelope and maximum sequence and RTT tags. A configured exchange limit below 4 KiB leaves requests pending: the shared control sender can coalesce other frames into that envelope, even when this listener sends smaller batches. Default transports retain their 16 KiB limit.
+  - The listener reads on each wake (below), on each `sadd` event, once when it registers, and once more after each resubscribe. Each read pops up to `ExchangeSettings.ClientCloseBatchSize` items (512 by default; SPOP gives each item exactly one taker) and sends them as one `CloseSequences`. It continues until the set is drained. The listener reduces the configured batch if its encoded control carrier would exceed either the exchange's limit or the minimum supported client limit. The size check includes the larger legacy envelope and maximum sequence and RTT tags. A configured exchange limit below 4 KiB leaves requests pending: the shared control sender can coalesce other frames into that envelope, even when this listener sends smaller batches. Default transports retain their 16 KiB limit.
+- **The close request wake** (`model/client_close_wake.go`, 2026-12-22)
+  - **Why:** the `sadd` event of every client's set goes to every connect process, and all but one of them drop it. The wake is one message to the process that holds the client.
+  - **What:** the sender adds the requests to the set, then reads the client's resident record, and then runs `SPUBLISH client-close:v1:{<host>.<service>.<block>} <client id>` on the channel of the process the record names. Without a record there is no message.
+  - **Who reads it:** each connect process subscribes its own channel alone, on one socket, from its first resident on (`clientWakes`, which the webrtc extender offers use too).
+  - **The order matters.** A resident registers its record, then its listener, and then takes the set once. So requests whose sender read no record, or the record of a process the client has just left, are already in the set when the new resident takes it.
+  - **It has its own channel.** On `client-removed:v2` a plain client id says that the client was removed.
 - **Subscription readiness:** every subscribed Redis master must acknowledge all patterns before the subscription returns and recovery reads begin. Messages arriving during this wait remain buffered. A timeout, cancellation, overflow, reconnect, or subscription failure ends that generation so the caller retries and reconciles.
 - **Producers:**
   - The report path adds `c:<contract>` to the receiver's set when a used sender's final commits and the receiver has not reported.
@@ -178,7 +184,9 @@ The model follows the stream hop set (`{clientId}s2_c_hops`). Main enables the k
 - **Close requests:**
   - `urnetwork_client_close_sequences_sent_total`
   - `urnetwork_client_close_requests_sent_total{kind="contract|peer"}`
-  - `urnetwork_key_events_dispatched_client_close_total`
+  - `urnetwork_key_events_dispatched_client_close_total`: kicks of a listener by the set's `sadd` event.
+  - `urnetwork_client_close_wakes_dispatched_total`: kicks of a listener by a wake.
+  - `urnetwork_client_close_wakes_total{event}`: the senders' wakes. `sent`, `send_failed`, or `no_resident` (the client has no resident record, or it could not be read).
 - **Removal:**
   - `urnetwork_client_removed_closes_total{kind="transport"}` (`kind="resident"` until hotfix 4)
   - `urnetwork_proxy_client_removed_{device_closes,read_failures}_total`
@@ -281,6 +289,20 @@ Within minutes the rule settled about 124 unused contracts per second.
 - **Rollback:** C to B at any time; B to A at any time (connect still reads the buckets); A to an older build only while no sender runs B.
 - **What a missed notice costs is unchanged:** the flag stays, the checks after a subscription starts stay, and a transport that passed its final admission check just before the removal's revocation records, and records its connection only after the removal read the connection rows, is closed by its lease's recheck within a minute, as after any lost notice.
 - **After B, watch:** the proxies' `received` falls by about half and their device closes stay; connect's transport closes stay. **After C:** connect's `received` falls from about 10k a second to about its `used`, and Redis pushes fall by about 10k a second.
+
+**Close request wakes to the connect process that holds the client (2026-12-22), in two builds.**
+
+| Build | What it does | State |
+|---|---|---|
+| 1, both ways | Every sender adds the requests and also wakes the client's process. Connect reads its wakes and the sets' key events. | this build |
+| 2, the wakes only | Connect stops subscribing the sets' key events. The set and the wake stay. | not written; it may merge only when its gate holds |
+
+- **Build 1 may roll in any order.** No migration. A sender from before it reaches every listener by the event. A listener from before it doesn't subscribe the wakes' channel, and has the event too. While it lasts it costs a little more and saves nothing: for each client asked, one read of its resident record, one message, and mostly one take that finds the set empty.
+- **Build 2 rolls only connect,** and only when all of these hold:
+  1. Every connect, proxy and api process runs build 1 or later, and so does every other process that closes contracts or removes clients: taskworker, and any `bringyourctl` run by hand.
+  2. Over 24 hours `urnetwork_client_close_wakes_dispatched_total` followed `urnetwork_key_events_dispatched_client_close_total`, and `send_failed` stayed near 0.
+  3. From then on no sender before build 1 is deployed. Its requests would reach no listener of build 2 until the client's next request, its next resident, or the next start of the process's subscription.
+- **Rollback:** build 1 to an older build at any time. Build 2 to build 1 at any time.
 
 ## Testing
 
