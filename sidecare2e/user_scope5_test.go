@@ -402,12 +402,3 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 		qualification.Complete()
 	})
 }
-
-// Step 2's container listener, mapped.
-func TestE2eUserScope5ContainerMap(t *testing.T) {
-	t.Skip("not run: no release maps a container's listener. An enclave's daemon binds no listeners component, so it lists nothing its agents' " +
-		"container opens (sidecar/cli/cmd_enclave_daemon.go builds its bridge without startUrListeners, and no caller sets " +
-		"ListenersDaemonHostArgs.Container), and neither ur daemon nor an app has the root session map it runs on " +
-		"(DaemonListenersArgs.RootSession is nil in sidecar/cli/cmd_listeners_wire.go, and sdk's SidecarListeners.Map passes none), " +
-		"so sidecar.ErrListenersMapUnavailable answers every map")
-}

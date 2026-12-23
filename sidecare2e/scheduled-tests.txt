@@ -1044,6 +1044,7 @@ user stack default sidecare2e TestE2eUserScope4 TestE2eUserScope4OwnCloud
 user stack default sidecare2e TestE2eUserScope4GoogleSnp
 user stack default sidecare2e TestE2eUserScope4OwnCloudRestart
 user stack default sidecare2e TestE2eUserScope5 TestE2eUserScope5Desktops
+user stack default sidecare2e TestE2eUserScope5ContainerMap
 user stack default sidecare2e TestE2eUserHimp11
 user stack default sidecare2e TestE2eUserHimp12
 user stack default sidecare2e TestE2eUserHimp14
