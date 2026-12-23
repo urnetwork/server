@@ -52,7 +52,6 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.changeWorktree(ctx, t)
 		journey.changeWhileAway(ctx, t)
 		journey.erase(ctx, t)
-		journey.searchUnindexed(ctx, t)
 		journey.finishChanges(ctx, t, closing, "docs", "code")
 		run.Complete()
 	})
@@ -75,6 +74,7 @@ func runUserFind4StoreAway(t *testing.T, run *userVariantRun) {
 		if run.Variant == userVariantStore {
 			journey.searchWithoutHolder(ctx, t)
 		}
+		journey.searchUnindexed(ctx, t)
 		journey.finishChanges(ctx, t, closing, "docs")
 		run.Complete()
 	})
