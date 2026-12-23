@@ -101,6 +101,7 @@ func runRec7(t *testing.T, run func(ctx context.Context, t testing.TB, world *re
 		defer cancel()
 		world.keepPrivateFile(ctx, t)
 		world.tagId = world.declareTag(ctx, t, rec7Tag)
+		world.signInPhone(t)
 		world.claimAddress(ctx, t)
 		world.commitProject(ctx, t)
 		run(ctx, t, world)
@@ -133,6 +134,20 @@ func (self *rec7World) keepPrivateFile(ctx context.Context, t testing.TB) {
 	if read := userFindRead(ctx, t, self.Phone.app.GetEvs(), vaultId, self.privatePath, 0); string(read.Data) != self.privateText {
 		t.Fatalf("the phone reads %d bytes of Dana's file, not hers", len(read.Data))
 	}
+}
+
+// Dana is signed in to the app on her phone, whose Team screen makes a key with her own session.
+func (self *rec7World) signInPhone(t testing.TB) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	space := sdk.NewNetworkSpaceWithUrls(t.Context(), self.Ingress.client.ApiUrl, self.Ingress.client.PlatformUrl, strategy)
+	if space == nil {
+		t.Fatal("Dana's app has no network space")
+	}
+	userVariantCleanup(t, space.Close)
+	space.GetApi().SetByJwt(self.Credential)
+	self.Phone.app.Team().SetApi(space.GetApi())
 }
 
 // Dana gives her laptop an address of her network, which a forward to one of its ports needs.
@@ -238,14 +253,16 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 	inst12Git(ctx, t, filepath.Dir(vm.Project), "clone", "--quiet", "--no-hardlinks", "--", self.Laptop.Project, vm.Project)
 	vm.Write(t, ".gitconfig", "[user]\n\tname = Dana's cloud session\n\temail = cloud@mail.example\n")
 
-	vm.bundle = self.leaveKey(t, name)
+	vm.bundle = self.leaveKey(ctx, t, name)
 	return vm
 }
 
 // Dana makes the key of the VM called name on her phone, for one device of the tag's that is gone with its session, and
 // the vendor leaves it in the file the commit names. Answers its client-only half.
-func (self *rec7World) leaveKey(t testing.TB, name string) string {
+func (self *rec7World) leaveKey(ctx context.Context, t testing.TB, name string) string {
 	t.Helper()
+	// the app reads who owns the tag
+	self.phoneState(ctx, t)
 	request, err := json.Marshal(map[string]any{"duration_seconds": int64(self.limits.KeyLife / time.Second), "max_uses": 1, "ephemeral": true,
 		"pre_approved": true, "tags": []string{hex.EncodeToString(self.tagId.Bytes())}})
 	if err != nil {
