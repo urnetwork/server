@@ -168,6 +168,8 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	}
 	variant := DefaultUserVariantSettings(name)
 	variant.OpenApp = settings.OpenApp
+	// the NAS answers dry runs, which a store whose clock the kernel calls unsynchronized runs none of
+	variant.ClockGuarded = []string{userVariantNas}
 	if settings.Mail {
 		variant.PhoneComponents = append(variant.PhoneComponents, sdk.SidecarComponentMail)
 		self.userVariantWorld = newUserVariantMailWorld(t, variant)
