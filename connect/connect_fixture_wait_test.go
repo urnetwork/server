@@ -122,6 +122,25 @@ func TestConnectFixtureControlDrainKeepsSuccessfulSnapshot(t *testing.T) {
 	}
 }
 
+// The next delivery that carries application messages, or false once `timeout`
+// has passed without one. Contract and encryption controls are delivered too,
+// and keep arriving in a direction whose application messages have stalled, so
+// they do not renew the wait.
+func receiveTestConnectApplication[T any](receive <-chan T, timeout time.Duration, isApplication func(T) bool) (T, bool) {
+	timeoutC := time.After(timeout)
+	for {
+		select {
+		case message := <-receive:
+			if isApplication(message) {
+				return message, true
+			}
+		case <-timeoutC:
+			var none T
+			return none, false
+		}
+	}
+}
+
 // Every send and receive queue participates in the gate. Virtual time advances
 // through explicit queued-control states, then observes the final drained set.
 func TestConnectFixtureControlDrainWaitsForEveryQueue(t *testing.T) {
@@ -181,6 +200,49 @@ func TestConnectFixtureControlDrainDeadlinePreservesPendingSnapshot(t *testing.T
 		}
 		if snapshot.receiveB.itemCount != 1 || snapshot.receiveB.byteCount != 64 || len(snapshot.receiveB.messageTypes) != 1 {
 			t.Fatalf("deadline lost the pending observation: %+v", snapshot.receiveB)
+		}
+	})
+}
+
+// A stalled encrypted direction still delivers a control every few seconds. Each
+// one used to renew the receive wait, which then outlasted the stall.
+func TestConnectFixtureReceiveWaitEndsBehindControls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const application, control = 1, 0
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		receive := make(chan int)
+		go func() {
+			for i := 1; i <= 40; i++ {
+				message := control
+				// 56 s after the start, within the first wait
+				if i == 4 {
+					message = application
+				}
+				select {
+				case <-time.After(14 * time.Second):
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case receive <- message:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		isApplication := func(message int) bool {
+			return message == application
+		}
+
+		startTime := time.Now()
+		if message, ok := receiveTestConnectApplication(receive, time.Minute, isApplication); !ok || message != application || time.Since(startTime) != 56*time.Second {
+			t.Fatalf("the application message behind three controls: message=%d ok=%t elapsed=%s", message, ok, time.Since(startTime))
+		}
+		// the next wait is a whole one, and ends although controls keep arriving
+		startTime = time.Now()
+		if message, ok := receiveTestConnectApplication(receive, time.Minute, isApplication); ok || time.Since(startTime) != time.Minute {
+			t.Fatalf("a minute of controls only: message=%d ok=%t elapsed=%s", message, ok, time.Since(startTime))
 		}
 	})
 }

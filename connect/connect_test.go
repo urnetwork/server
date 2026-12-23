@@ -721,6 +721,9 @@ func testConnect(
 
 	receiveA := make(chan *Message, 16384)
 	receiveB := make(chan *Message, 16384)
+	hasApplicationMessages := func(message *Message) bool {
+		return 0 < len(message.messages)
+	}
 
 	decodeSimpleMessages := func(frames []*protocol.Frame) []SimpleMessage {
 		messages := make([]SimpleMessage, 0, len(frames))
@@ -1203,22 +1206,21 @@ func testConnect(
 				// messagesToB := []*Message{}
 				nackBCount := 0
 				for i := 0; i < burstSize; {
-					select {
-					case message := <-receiveB:
-						// messagesToB = append(messagesToB, message)
-
-						// check in order
-						for _, message := range message.messages {
-							if 0 < message.messageCount {
-								connect.AssertEqual(t, uint32(burstSize), message.messageCount)
-								connect.AssertEqual(t, uint32(i), message.messageIndex)
-								i += 1
-							} else {
-								nackBCount += 1
-							}
-						}
-					case <-time.After(progressTimeout):
+					message, ok := receiveTestConnectApplication(receiveB, progressTimeout, hasApplicationMessages)
+					if !ok {
 						failProgress("A->B receive")
+					}
+					// messagesToB = append(messagesToB, message)
+
+					// check in order
+					for _, message := range message.messages {
+						if 0 < message.messageCount {
+							connect.AssertEqual(t, uint32(burstSize), message.messageCount)
+							connect.AssertEqual(t, uint32(i), message.messageIndex)
+							i += 1
+						} else {
+							nackBCount += 1
+						}
 					}
 				}
 				endTime := time.Now().Add(1 * time.Second)
@@ -1391,22 +1393,21 @@ func testConnect(
 				// messagesToA := []*Message{}
 				nackACount := 0
 				for i := 0; i < burstSize; {
-					select {
-					case message := <-receiveA:
-						// messagesToB = append(messagesToB, message)
-
-						// check in order
-						for _, message := range message.messages {
-							if 0 < message.messageCount {
-								connect.AssertEqual(t, uint32(burstSize), message.messageCount)
-								connect.AssertEqual(t, uint32(i), message.messageIndex)
-								i += 1
-							} else {
-								nackACount += 1
-							}
-						}
-					case <-time.After(progressTimeout):
+					message, ok := receiveTestConnectApplication(receiveA, progressTimeout, hasApplicationMessages)
+					if !ok {
 						failProgress("B->A receive")
+					}
+					// messagesToB = append(messagesToB, message)
+
+					// check in order
+					for _, message := range message.messages {
+						if 0 < message.messageCount {
+							connect.AssertEqual(t, uint32(burstSize), message.messageCount)
+							connect.AssertEqual(t, uint32(i), message.messageIndex)
+							i += 1
+						} else {
+							nackACount += 1
+						}
 					}
 				}
 				endTime = time.Now().Add(1 * time.Second)
