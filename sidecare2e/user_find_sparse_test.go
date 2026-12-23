@@ -49,8 +49,9 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		world.phone.checkModel(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_one() {}")
+		closing.Screens().Says(userFindDeskName, "its agent's work", "main -> main")
 		closing.Screens().Says(userVariantLaptop, "ur rg", "fn parse_one() {}")
-		world.finish(ctx, t, closing, &userFindClose{statements: world.statements("tree")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.tree}, statements: world.statements("tree")})
 		run.Complete()
 	})
 }
@@ -84,7 +85,9 @@ func (self *userFind3SparseJourney) push(ctx context.Context, t testing.TB) {
 	if text := shown[len(shown)-1].text; !strings.Contains(text, "main -> main") {
 		t.Fatalf("the agent's push printed %q", text)
 	}
-	self.tree.files = files
+	for _, path := range paths {
+		self.tree.took(userFindDeskName, path, files[path], 1)
+	}
 }
 
 // Those of the repo's files that the clone at dir holds the content of, checked out or not: ur git keeps each blob as

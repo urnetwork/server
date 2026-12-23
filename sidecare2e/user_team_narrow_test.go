@@ -41,6 +41,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
@@ -233,6 +234,12 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	}
 	if k, n := self.ana.Follower().Client().State().Threshold(); k != 2 || n != 4 {
 		t.Fatalf("the team's authority is %d of %d, want 2 of 4", k, n)
+	}
+	// api goes by its own row of a role, which a task writes from the log
+	for _, admin := range []*WorldTeamMember{self.ben, self.fay, self.gus} {
+		if err := team.AwaitServerRole(ctx, admin, model.NetworkMemberRoleAdmin); err != nil {
+			self.world.FailProgress(t, admin.Name+"'s role at api", err, nil)
+		}
 	}
 
 	installUserTeam4SocketKey(ctx, t, team, self.ana)

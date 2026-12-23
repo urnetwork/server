@@ -751,32 +751,13 @@ func (self *userEncWorld) awaitAsked(ctx context.Context, t testing.TB, action s
 	return card
 }
 
-// Revokes a device on the phone as compromised since a time, from the plan the phone shows.
-func (self *userEncWorld) revokeCompromised(ctx context.Context, t testing.TB, device sidecar.Id, since time.Time) {
+// Revokes an enclave as compromised at Dana's desktop, from the plan it shows her. An enclave is a tagged device, so her
+// devices' own list never revokes one (DESIGN's D-CORE-20): the admin's command for agents does, a stopped one's too.
+func userEncRevokeCompromised(ctx context.Context, t testing.TB, desk *userToolDesk, device sidecar.Id) {
 	t.Helper()
-	id, err := sdk.IdFromBytes(device.Bytes())
-	if err != nil {
-		t.Fatal(err)
-	}
-	approvals := self.phone.app.GetApprovals()
-	plans, failed := make(chan *sdk.SidecarRevokePlan, 1), make(chan error, 1)
-	approvals.PreviewRevokeDevice(id, sdk.SidecarRevokeCompromise, since.UnixMilli(), 0, userLifeRevokePlanCallback(func(plan *sdk.SidecarRevokePlan, err error) {
-		if err != nil {
-			failed <- err
-			return
-		}
-		plans <- plan
-	}))
-	select {
-	case plan := <-plans:
-		if plan == nil || plan.Code != "" || plan.PlanId == nil || plan.Reason != sdk.SidecarRevokeCompromise {
-			t.Fatalf("the phone's plan of the compromise: %+v", plan)
-		}
-		s12SdkResult(ctx, t, "revoke the compromised enclave", func(callback sdk.SidecarResultCallback) { approvals.RevokeDevice(plan.PlanId, plan.Items, callback) })
-	case err := <-failed:
-		t.Fatalf("plan the compromise's revocation on the phone: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	revoked := desk.cli.converse(ctx, []userFlAnswer{{question: "revoke it?", reply: "y"}}, "admin", "agents", "revoke", device.String(), "--compromise")
+	if revoked.err != nil || !strings.Contains(revoked.output, "revoke "+device.String()+": done") || !strings.Contains(revoked.output, "for compromise: what it signed") {
+		t.Fatalf("revoke the compromised enclave: %v\n%s", revoked.err, revoked.output)
 	}
 }
 
@@ -993,6 +974,12 @@ func (self *userEncPhone) modelFaults() []string {
 		}
 	}
 	return faults
+}
+
+// The reviewer's own turn: work that nothing but its answer shows is judged by a model of its own before it is delivered
+// (DESIGN-COMPUTE 49.5), and this one passes the answer to the prompt that began with request.
+func userEncReviewed(request string) *computetest.ScriptedTurn {
+	return parDeskText(&computetest.ScriptedMatch{UserText: `{"task":{"request":"` + request}, userParReviewPass)
 }
 
 // What a bash call of an agent's answered.

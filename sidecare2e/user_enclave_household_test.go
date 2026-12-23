@@ -236,7 +236,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		phone.read[there] = 0
 		phone.follow(ctx, t)
-		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."))
+		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."), userEncReviewed(recall))
 		if turn := phone.ask(ctx, t, there, recall); turn.answer != "By two fingers." || !strings.Contains(phone.promptOf("tansy canary"), "two fingers") {
 			t.Errorf("the run continued in the enclave answered %q", turn.answer)
 		}
@@ -287,7 +287,6 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Error("the enclave holds no key of Dana's calendar link")
 		}
 		world.unmeasure(ctx, t, room)
-		admitted := time.Now()
 		world.requireStopTakesKeys(ctx, t, name, room, map[string]sidecar.Id{"vault": world.vaultId, "agents repo": me.AgentsRepoId}, func() {
 			const next, noted = "Note that the fitting is done.", "Noted."
 			desk.script(parDeskText(&computetest.ScriptedMatch{UserText: next}, noted))
@@ -328,7 +327,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 
 		// Then she learns it was broken into, and says so. Both devices list what it could use and she must replace.
-		world.revokeCompromised(ctx, t, target.SidecarId, admitted.Add(-time.Hour))
+		userEncRevokeCompromised(ctx, t, desk, target.SidecarId)
 		for device, core := range map[string]*sidecar.Sidecar{"phone": world.phone.app.Core(), "desktop": desk.core} {
 			awaitPassiveVaultT3(t, ctx, "the "+device+" to read the compromise", func(step context.Context) (bool, error) {
 				row := core.ConfigFollower().Client().State().SidecarRow(target.SidecarId)

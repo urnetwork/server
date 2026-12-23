@@ -24,7 +24,9 @@ const StrictExpProofRefusedMessage = "A sidecar token needs a proof of its clien
 
 // Decides whether a route refuses a verified strict_exp token's request. It sees
 // the request, whose proof it reads, and the bearer token, which the proof binds.
-type StrictExpProofRefusal func(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool
+// An error is a proof nobody could judge, such as session.ErrAuthUnavailable
+// where a store gave no answer: the gate answers it in place of a refusal.
+type StrictExpProofRefusal func(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error)
 
 // The route with a gate in front of its handler that answers 403 to a strict_exp
 // token the refusal applies to. Every other request reaches the handler
@@ -71,7 +73,7 @@ func (self *Route) RefusesForwardOnlyCredentials() bool {
 }
 
 // The route with a gate in front of its handler that answers 403 to a strict_exp
-// token's request the refusal applies to.
+// token's request the refusal applies to, and the refusal's error where it has one.
 func RequireStrictExpProof(route *Route, refusal StrictExpProofRefusal) *Route {
 	refused := *route
 	refused.strictExpProofRefusal = refusal
@@ -88,9 +90,16 @@ func (self *Route) RequiresStrictExpProof() bool {
 // request.
 func strictExpProofGate(refusal StrictExpProofRefusal, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if bearerToken, byJwt := requestStrictExpCredential(r); byJwt != nil && refusal(r, bearerToken, byJwt) {
-			RaiseHttpError(fmt.Errorf("%d %s", http.StatusForbidden, StrictExpProofRefusedMessage), w)
-			return
+		if bearerToken, byJwt := requestStrictExpCredential(r); byJwt != nil {
+			refused, err := refusal(r, bearerToken, byJwt)
+			if err != nil {
+				RaiseHttpError(err, w)
+				return
+			}
+			if refused {
+				RaiseHttpError(fmt.Errorf("%d %s", http.StatusForbidden, StrictExpProofRefusedMessage), w)
+				return
+			}
 		}
 		handler(w, r)
 	}

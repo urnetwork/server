@@ -397,6 +397,8 @@ user stack hosted sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_
 user stack store sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7Lan tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7Lan tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec4HostedDirect
