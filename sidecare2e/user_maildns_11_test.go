@@ -134,6 +134,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 				}
 				return result.Domains[0].Outcome == want, fmt.Errorf("it is %+v", *result.Domains[0])
 			})
+			sam.saysStatus(ctx, t, sendId, want)
 		}
 		outcome(letter("support"), sidecar.SmtpOutcomeSent)
 		selector := sam.selector(ctx, t, sam.domain)
