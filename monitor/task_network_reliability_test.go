@@ -230,6 +230,26 @@ func TestTaskNetworkReliabilityMarkerNative(t *testing.T) {
 			t.Fatalf("a day later: blocks=%d trusted=%t", aged, trusted)
 		}
 
+		// the marker of another classification: the server rebuilds the window
+		write(fmt.Sprintf(`
+			UPDATE client_reliability_running_window
+			SET degraded_classification_version = %d,
+				degraded_classification_write_token = gen_random_uuid()
+			WHERE lookback_index = 1000
+		`, model.ReliabilityDegradedClassificationVersion-1))
+		if _, trusted := read(); trusted {
+			t.Fatal("the marker of another classification version is trusted")
+		}
+		write(fmt.Sprintf(`
+			UPDATE client_reliability_running_window
+			SET degraded_classification_version = %d,
+				degraded_classification_write_token = gen_random_uuid()
+			WHERE lookback_index = 1000
+		`, model.ReliabilityDegradedClassificationVersion))
+		if _, trusted := read(); !trusted {
+			t.Fatal("a current marker is not trusted")
+		}
+
 		// a writer that does not rotate the token loses the window's trust
 		write(`
 			UPDATE client_reliability_running_window

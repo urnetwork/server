@@ -13,6 +13,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 const reliabilitySQLPhaseCaseFormat = `CASE
@@ -43,6 +44,9 @@ func reliabilitySQLPhaseCase(queryColumn string) string {
 	return fmt.Sprintf(reliabilitySQLPhaseCaseFormat, queryColumn)
 }
 
+// Reads the client windows alone, the ones UpdateReliabilities advances. The
+// seven-day network window has a task and a rebuild interval of its own
+// (task_network_reliability.go), so its age explains nothing here.
 var reliabilityTaskDiagnosticQuery = `
 	/* monitor_reliability_task_diagnostic */
 	WITH reliability_activity AS MATERIALIZED (
@@ -77,7 +81,7 @@ var reliabilityTaskDiagnosticQuery = `
 	), window_state AS (
 		SELECT
 			count(*)::int AS window_count,
-			count(*) FILTER (WHERE degraded_classification_version = 1)::int AS version_one_count,
+			count(*) FILTER (WHERE degraded_classification_version = ` + strconv.Itoa(model.ReliabilityDegradedClassificationVersion) + `)::int AS current_version_count,
 			count(*) FILTER (WHERE degraded_classification_write_token IS NOT NULL)::int AS token_count,
 			coalesce(max(target.max_block_number-last_recompute_block), -1)::bigint AS max_reanchor_distance,
 			coalesce((array_agg(
@@ -86,6 +90,7 @@ var reliabilityTaskDiagnosticQuery = `
 			))[1], -1)::int AS max_reanchor_lookback_index
 		FROM client_reliability_running_window
 		CROSS JOIN target_state target
+		WHERE lookback_index < ` + strconv.Itoa(len(model.ClientLookbacks)) + `
 	), classification_guard AS (
 		SELECT EXISTS (
 			SELECT 1
@@ -161,7 +166,7 @@ var reliabilityTaskDiagnosticQuery = `
 		(SELECT count(*)::int FROM reliability_activity),
 		(SELECT count(*)::int FROM reliability_activity WHERE wait_event_type = 'Lock' AND wait_event = 'transactionid'),
 		w.window_count,
-		w.version_one_count,
+		w.current_version_count,
 		w.token_count,
 		w.max_reanchor_distance,
 		i.old_exists,
@@ -282,23 +287,23 @@ var dbMaintenanceProgressQuery = `
 `
 
 type reliabilityTaskDiagnostic struct {
-	phase                    string
-	elapsedSeconds           int
-	waitType                 string
-	waitEvent                string
-	sourceHost               string
-	activeQueries            int
-	blockedQueries           int
-	windowCount              int
-	versionOneWindowCount    int
-	tokenWindowCount         int
-	maxReanchorDistance      int
-	maxReanchorLookbackIndex int
-	classificationGuard      bool
-	oldIndexPresent          bool
-	coveringIndexReady       bool
-	oldIndexLastScanAge      int
-	coveringIndexLastScanAge int
+	phase                     string
+	elapsedSeconds            int
+	waitType                  string
+	waitEvent                 string
+	sourceHost                string
+	activeQueries             int
+	blockedQueries            int
+	windowCount               int
+	currentVersionWindowCount int
+	tokenWindowCount          int
+	maxReanchorDistance       int
+	maxReanchorLookbackIndex  int
+	classificationGuard       bool
+	oldIndexPresent           bool
+	coveringIndexReady        bool
+	oldIndexLastScanAge       int
+	coveringIndexLastScanAge  int
 }
 
 func parseReliabilityTaskDiagnostic(row pgRow, cfg *monitorConfig) (reliabilityTaskDiagnostic, error) {
@@ -342,7 +347,7 @@ func parseReliabilityTaskDiagnostic(row pgRow, cfg *monitorConfig) (reliabilityT
 	if diagnostic.windowCount, err = parseInt(7, "window count", false); err != nil {
 		return reliabilityTaskDiagnostic{}, err
 	}
-	if diagnostic.versionOneWindowCount, err = parseInt(8, "version-one window count", false); err != nil {
+	if diagnostic.currentVersionWindowCount, err = parseInt(8, "current-version window count", false); err != nil {
 		return reliabilityTaskDiagnostic{}, err
 	}
 	if diagnostic.tokenWindowCount, err = parseInt(9, "token window count", false); err != nil {
@@ -432,6 +437,13 @@ func isReliabilityFullAnchorPhase(phase string) bool {
 	return phase == "full-anchor-insert" || phase == "full-anchor-delete"
 }
 
+// The blocks a client window rolls before a pass rebuilds it for its age, zero
+// for never.
+func reliabilityClientReanchorBlocks() int {
+	interval := model.DefaultClientReliabilitySettings().ClientReanchorInterval
+	return int(max(0, interval) / model.ReliabilityBlockDuration)
+}
+
 func applyReliabilityTaskDiagnostic(alert *finding, diagnostic reliabilityTaskDiagnostic, diagnosticErr error) {
 	if diagnosticErr != nil {
 		errorClass := classifyObservationError(diagnosticErr)
@@ -448,13 +460,15 @@ func applyReliabilityTaskDiagnostic(alert *finding, diagnostic reliabilityTaskDi
 		wait = diagnostic.waitType + ":" + diagnostic.waitEvent
 		wait = strings.Trim(wait, ":")
 	}
+	reanchorBlocks := reliabilityClientReanchorBlocks()
 	currentWindows := diagnostic.windowCount > 0 &&
-		diagnostic.versionOneWindowCount == diagnostic.windowCount &&
+		diagnostic.currentVersionWindowCount == diagnostic.windowCount &&
 		diagnostic.tokenWindowCount == diagnostic.windowCount &&
 		diagnostic.classificationGuard &&
-		0 <= diagnostic.maxReanchorDistance && diagnostic.maxReanchorDistance < 240
+		0 <= diagnostic.maxReanchorDistance &&
+		(reanchorBlocks == 0 || diagnostic.maxReanchorDistance < reanchorBlocks)
 	alert.observed += fmt.Sprintf(
-		" reliability_sql_phase=%s sql_elapsed_s=%d sql_wait=%s sql_source=%s active_reliability_queries=%d transaction_blocked_queries=%d running_windows=%d version_one_windows=%d token_windows=%d classification_guard_present=%t max_reanchor_distance_blocks=%d max_reanchor_lookback_index=%d current_windows=%t old_index_present=%t covering_index_ready=%t old_index_last_scan_age_s=%d covering_index_last_scan_age_s=%d",
+		" reliability_sql_phase=%s sql_elapsed_s=%d sql_wait=%s sql_source=%s active_reliability_queries=%d transaction_blocked_queries=%d running_windows=%d current_version_windows=%d token_windows=%d classification_guard_present=%t max_reanchor_distance_blocks=%d max_reanchor_lookback_index=%d current_windows=%t old_index_present=%t covering_index_ready=%t old_index_last_scan_age_s=%d covering_index_last_scan_age_s=%d",
 		diagnostic.phase,
 		diagnostic.elapsedSeconds,
 		wait,
@@ -462,7 +476,7 @@ func applyReliabilityTaskDiagnostic(alert *finding, diagnostic reliabilityTaskDi
 		diagnostic.activeQueries,
 		diagnostic.blockedQueries,
 		diagnostic.windowCount,
-		diagnostic.versionOneWindowCount,
+		diagnostic.currentVersionWindowCount,
 		diagnostic.tokenWindowCount,
 		diagnostic.classificationGuard,
 		diagnostic.maxReanchorDistance,
@@ -509,15 +523,15 @@ func applyReliabilityTaskDiagnostic(alert *finding, diagnostic reliabilityTaskDi
 			anchorReason = "No running-window marker exists, so bootstrap requires a full anchor."
 		case !diagnostic.classificationGuard:
 			anchorReason = "The database classification guard is absent or disabled, so versioned markers cannot be trusted and a repair anchor is mandatory."
-		case diagnostic.versionOneWindowCount != diagnostic.windowCount || diagnostic.tokenWindowCount != diagnostic.windowCount:
+		case diagnostic.currentVersionWindowCount != diagnostic.windowCount || diagnostic.tokenWindowCount != diagnostic.windowCount:
 			anchorReason = "At least one marker lacks the current classification version or guarded write token, so the one-time classification transition requires a full anchor."
-		case 240 <= diagnostic.maxReanchorDistance:
-			anchorReason = fmt.Sprintf("Lookback index %d is %d target blocks beyond its last recompute, past the four-hour (240-block) boundary, so this is the scheduled associativity/classification correction.", diagnostic.maxReanchorLookbackIndex, diagnostic.maxReanchorDistance)
+		case 0 < reanchorBlocks && reanchorBlocks <= diagnostic.maxReanchorDistance:
+			anchorReason = fmt.Sprintf("Client lookback index %d is %d target blocks beyond its last recompute, past the %d-block re-anchor interval of the client windows, so this is their scheduled correction of rounding.", diagnostic.maxReanchorLookbackIndex, diagnostic.maxReanchorDistance, reanchorBlocks)
 		}
 		alert.mechanism = fmt.Sprintf("The active PostgreSQL phase is %s, directly confirming a full reliability re-anchor. %s", diagnostic.phase, anchorReason)
-		alert.context += " Bootstrap, classification-generation changes, backward windows, and the four-hour correction are intentional full scans; artifact provenance and marker state must distinguish them from a stale 20-minute implementation."
-		alert.action = "Let the current per-lookback checkpoint reach its bounded outcome. Confirm the active artifact contains the four-hour cadence and per-lookback commits, and deploy Taskworker from Server commit fcb4de54 or later only where the transaction-local two-hour PostgreSQL checkpoint timeout is absent. Do not raise MaxTime, schedule a duplicate task, cancel the database statement, or restart PostgreSQL."
-		alert.verify = "Every Taskworker artifact contains fcb4de54 and applies its transaction-local server timeout; each completed lookback advances its own marker durably, an interrupted later checkpoint preserves earlier progress, the next ordinary half-hour cycle uses the rolling path, and the next intentional anchor occurs only at a mandatory repair or quiet four-hour boundary."
+		alert.context += " Bootstrap, classification-generation changes, backward windows, and the scheduled correction are intentional full scans; artifact provenance and marker state must distinguish them from a stale 20-minute implementation. UpdateNetworkReliabilities rebuilds the seven-day network window with statements of the same shape, so check which task the active statement belongs to."
+		alert.action = "Let the current per-lookback checkpoint reach its bounded outcome. Confirm the active artifact contains the re-anchor interval and per-lookback commits, and deploy Taskworker from Server commit fcb4de54 or later only where the transaction-local two-hour PostgreSQL checkpoint timeout is absent. Do not raise MaxTime, schedule a duplicate task, cancel the database statement, or restart PostgreSQL."
+		alert.verify = "Every Taskworker artifact contains fcb4de54 and applies its transaction-local server timeout; each completed lookback advances its own marker durably, an interrupted later checkpoint preserves earlier progress, the next ordinary half-hour cycle uses the rolling path, and the next intentional anchor occurs only at a mandatory repair or once a client window is past its re-anchor interval."
 		alert.playbook = "SIGNALS.md §1.2 and §5.7"
 		return
 	}
@@ -904,7 +918,7 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 				alert.verify = "The reliability checkpoint reaches a bounded terminal outcome, the reindex advances beyond waiting for old snapshots and completes, every Taskworker contains fcb4de54, the old non-covering index is removed through the supported authorized finalizer, and later rolling cycles return below their historical duration band."
 			} else if isReliabilityFullAnchorPhase(dbMaintenanceEvidence.str(7)) {
 				alert.mechanism = fmt.Sprintf("The concurrent index rebuild is waiting for old snapshots, and PostgreSQL classifies its oldest blocker as the UpdateReliabilities %s phase. REINDEX CONCURRENTLY cannot complete its index swap while that full-anchor transaction remains visible.", dbMaintenanceEvidence.str(7))
-				alert.context += " The maintenance claim heartbeat is live: this is downstream lock coupling, not an abandoned task lease. The phase alone does not distinguish mandatory bootstrap, classification transition, backward-window repair, or the quiet four-hour correction from obsolete cadence."
+				alert.context += " The maintenance claim heartbeat is live: this is downstream lock coupling, not an abandoned task lease. The phase alone does not distinguish mandatory bootstrap, classification transition, backward-window repair, or a scheduled correction from obsolete cadence, nor UpdateReliabilities from UpdateNetworkReliabilities, whose daily rebuild runs statements of the same shape."
 				alert.action = "Preserve both bounded operations and use the sibling UpdateReliabilities marker/artifact diagnostic to classify why the full anchor ran. Deploy only a demonstrated missing boundary; do not assume the current artifact lacks the cadence fix, cancel either query, raise a deadline, or rebuild the same index again."
 				alert.verify = "The full-anchor reason is established, each completed lookback advances durably, the reindex proceeds after snapshot release, and the next ordinary reliability cycle uses the rolling path."
 			} else if dbMaintenanceEvidence.str(7) == "other-reliability" {

@@ -27515,11 +27515,17 @@ For `UpdateReliabilities`, duration is only the trigger for the direct phase
 diagnostic from §1.2. A recognized `rolling-*` phase falsifies the old
 repeating-full-anchor explanation for that attempt. A recognized
 `full-anchor-*` phase still needs its marker reason: missing state,
-classification version/token repair, backward bounds, or the quiet four-hour
-boundary are mandatory/current behaviors, while artifact ancestry is required
-before claiming the obsolete 20-minute cadence is deployed. Evaluate that
-four-hour boundary against the current rollup target, not the last committed
+classification version/token repair, backward bounds, or a client window past
+its re-anchor interval are mandatory/current behaviors, while artifact ancestry
+is required before claiming the obsolete 20-minute cadence is deployed.
+Evaluate that interval against the current rollup target, not the last committed
 window head; report the responsible lookback and classification-guard state.
+The probe takes the current classification version
+(`model.ReliabilityDegradedClassificationVersion`) and the interval
+(`ClientReanchorInterval`) from the server's own source, and reads the client
+windows only. The seven-day network window has a task and an interval of its
+own, below; both tasks run statements of the same shape, so establish which one
+an active statement belongs to.
 A cached-statement cleanup error proves an exact connection/deadline boundary,
 not the interrupted SQL phase or rollback scope. On 2026-09-03 the
 task was running `rolling-leave` for more than 2,600s even though its historical

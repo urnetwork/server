@@ -14,20 +14,20 @@ import (
 const networkReliabilityTask = "UpdateNetworkReliabilities"
 
 // Reads the seven-day network window's marker (model.networkWindowLookbackIndex).
-// A missing marker, or one whose classification the database guard revoked, is
-// untrusted: the next run rebuilds the window whatever its age.
+// A missing marker, one of another classification version, or one the database
+// guard revoked is untrusted: the next run rebuilds the window whatever its age.
 var networkReliabilityRebuildQuery = fmt.Sprintf(`
 	/* monitor_network_reliability_rebuild */
 	SELECT
 		coalesce(floor(extract(epoch FROM now())/%d)::bigint - w.last_recompute_block, 0)::bigint,
 		coalesce(
-			0 < w.degraded_classification_version AND
+			w.degraded_classification_version = %d AND
 			w.degraded_classification_write_token IS NOT NULL,
 			false
 		)::text
 	FROM (VALUES (1000)) AS network_window(lookback_index)
 	LEFT JOIN client_reliability_running_window w USING (lookback_index);
-`, int64(model.ReliabilityBlockDuration/time.Second))
+`, int64(model.ReliabilityBlockDuration/time.Second), model.ReliabilityDegradedClassificationVersion)
 
 // One live run of UpdateNetworkReliabilities.
 type networkReliabilityRun struct {
