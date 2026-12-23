@@ -39,6 +39,20 @@ type caseAuthKey struct {
 type caseUnspentAuthKeys struct {
 	most   int
 	reason string
+	// The keys are gone with the member who made them, and admit nobody.
+	removed bool
+}
+
+// Lets up to most of the answers api keeps name a key it no longer has, for the reason given: a member's removal deletes
+// the keys the member made, and the answers that hold them stay until their own time. A case that says nothing has none.
+func (self *caseClose) expectRemovedAuthKeys(most int, reason string) error {
+	if most < 1 || reason == "" {
+		return fmt.Errorf("a case removes some auth keys for a reason: %d, %q", most, reason)
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.unspentAuthKeys = append(self.unspentAuthKeys, &caseUnspentAuthKeys{most: most, reason: reason, removed: true})
+	return nil
 }
 
 // Lets up to most of the keys api keeps still admit a device at the case's end, for the reason given: a sign-in that
@@ -165,7 +179,7 @@ func readCaseAuthKeys(ctx context.Context, capture *sidecartest.PrivacyCapture, 
 	reading.Looked("tables of auth keys and answers", 2)
 	// what api judges a key's life by, in every world
 	now := server.NowUtc()
-	keptCount, live := 0, []string{}
+	keptCount, live, gone := 0, []string{}, []string{}
 	rests := []*sidecartest.PrivacyItem{}
 	for index, body := range answers {
 		answer := &model.CreateAuthKeyResult{}
@@ -173,7 +187,9 @@ func readCaseAuthKeys(ctx context.Context, capture *sidecartest.PrivacyCapture, 
 		if err := json.Unmarshal(body, answer); err == nil && answer.AuthKey != "" {
 			keptCount += 1
 			key, keyId, whyNone := caseAnsweredAuthKey(answer, keys)
-			if whyNone != "" {
+			if _, known := keys[keyId]; whyNone != "" && answer.AuthKeyId != nil && !known {
+				gone = append(gone, whyNone)
+			} else if whyNone != "" {
 				reading.Findf("%s", whyNone)
 			} else if key.useCount < key.maxUses && now.Before(key.expireTime) {
 				live = append(live, fmt.Sprintf("auth key %s, in an answer api keeps, still admits a device until %s: %d of its %d uses are spent",
@@ -189,13 +205,23 @@ func readCaseAuthKeys(ctx context.Context, capture *sidecartest.PrivacyCapture, 
 			Class: sidecartest.PrivacyClassPostgres, Name: fmt.Sprintf("the rest of answer %d api keeps", index+1), Body: body,
 		})
 	}
-	most, reasons := 0, []string{}
+	most, mostGone, reasons := 0, 0, []string{}
 	for _, each := range unspent {
+		if each.removed {
+			mostGone += each.most
+			reasons = append(reasons, fmt.Sprintf("%d removed: %s", each.most, each.reason))
+			continue
+		}
 		most += each.most
 		reasons = append(reasons, fmt.Sprintf("%d: %s", each.most, each.reason))
 	}
 	if most < len(live) {
 		for _, line := range live {
+			reading.Findf("%s", line)
+		}
+	}
+	if mostGone < len(gone) {
+		for _, line := range gone {
 			reading.Findf("%s", line)
 		}
 	}
@@ -206,7 +232,7 @@ func readCaseAuthKeys(ctx context.Context, capture *sidecartest.PrivacyCapture, 
 		reading.Note("auth keys in answers api keeps", fmt.Sprintf("%d, %d of which still admit a device", keptCount, len(live)))
 	}
 	if 0 < len(reasons) {
-		reading.Note("auth keys the case leaves unspent, at most", strings.Join(reasons, "\n"))
+		reading.Note("auth keys the case leaves unspent or removes, at most", strings.Join(reasons, "\n"))
 	}
 	return reading, nil
 }

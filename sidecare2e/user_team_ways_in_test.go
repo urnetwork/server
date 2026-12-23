@@ -422,6 +422,7 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		if err := errors.Join(
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+			closing.expectRemovedAuthKeys(1, "the enclave's spent key, which Ben's launch made, went with his membership"),
 		); err != nil {
 			t.Fatal(err)
 		}
