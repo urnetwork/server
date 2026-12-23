@@ -87,18 +87,12 @@ func (self *userOverrunEnv) Clock() (operator.Clock, error) {
 	return self.clock, nil
 }
 
-// Installs compute_direct_settle over the world's stores as taskworker does and
-// answers one run of the registered job.
+// Installs the run taskworker builds for compute_direct_settle over the world's
+// stores and answers one run of the registered job.
 func (self *directComputeWorld) installDirectSettleJob(t testing.TB) func(context.Context) {
 	t.Helper()
-	job, err := computeservice.NewComputeDirectSettleJob(&computeservice.ComputeDirectSettleJobArgs{
-		Env: &userOverrunEnv{Env: self.env, clock: self.clock}, Providers: self.engine.Providers(), Hotkeys: self.signer,
-		Ledger: self.ledger, Settings: self.settings.Broker, Log: self.serviceLog.Logger("taskworker"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(work.InstallComputeDirectSettle(job.Run))
+	run := self.settleRun(&userOverrunEnv{Env: self.env, clock: self.clock}, self.signer, self.serviceLog.Logger("taskworker"))
+	t.Cleanup(work.InstallComputeDirectSettle(run.Run))
 	registered := work.RegisteredJob(work.ComputeJobDirectSettle)
 	if registered == nil {
 		t.Fatal("compute_direct_settle is not registered")

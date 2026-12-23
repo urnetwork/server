@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The HOME-10 fixture's positive read waits for the original NAS connection before HTTP begins.
 package sidecare2e

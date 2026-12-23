@@ -268,10 +268,6 @@ func (self *userOvrPanels) evaluate(t testing.TB) {
 			t.Errorf("the panels after %s: %v", reading.at, err)
 		}
 	}
-	if !evaluated {
-		t.Skip("not run: step 3 alone, the nine panels evaluated by promtool. " + monitort3.T3PromtoolVariable +
-			" names no pinned promtool 3.5.0 for Linux in the test image. The files it would check are in this log.")
-	}
 }
 
 // The person's app lists the direct charges the rows hold of their network, and what ran past.

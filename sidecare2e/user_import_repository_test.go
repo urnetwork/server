@@ -8,7 +8,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -352,7 +354,7 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 	// each request is a round trip of her line, so their count is what the delivery takes on a real one
 	count := self.evsRequests.of(deskId) - asked
 	t.Logf("the draft of %s opened %s after the yes, and the desk asked the store %d times", work.branch(), time.Since(answered).Round(time.Millisecond), count)
-	if self.settings.DeliveryRequestMaxCount < count {
+	if bound := self.settings.DeliveryRequestMaxCount; bound != 0 && bound < count {
 		t.Errorf("the desk asked the store %d times for one delivery, more than %d", count, self.settings.DeliveryRequestMaxCount)
 	}
 	return pull
@@ -421,6 +423,9 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 	qualification := readUserToolQualification(t, "IMP-9")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, approvalTimeout, 7*time.Minute
+	// counted at 169 and at 271, by how much of the import's stop is still under way at the yes; it was some 950 while a
+	// delivery read the import's record again at every step
+	settings.DeliveryRequestMaxCount = 500
 	closing := newCaseClose(t, "IMP-9", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, rooms *userImportRoomWorld) {
@@ -520,7 +525,12 @@ func TestE2eUserImp9Undecided(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the import works on meanwhile
+		// the import works on meanwhile, though a large file of hers now lies in the repository: its LFS objects have a
+		// ref of their own beside the branches, as its search index does, which any device writes when it comes to it
+		large := []byte("a large file, juniper")
+		if _, err := sidecar.NewEvsLfsStore(world.desk.device.Sidecar().EvsClient().Repo(repository.id)).Put(ctx, sha256.Sum256(large), int64(len(large)), bytes.NewReader(large)); err != nil {
+			t.Fatal(err)
+		}
 		paging := &userImportWork{topic: "paging", file: "paging.md", content: "Fifty a page, thistle.\n", message: []string{"Page the list", "Shows fifty keys a page, thistle."}}
 		room.commits(ctx, t, repository, paging)
 		awaitPassiveVaultWithinT3(t, ctx, 75*time.Second, "the card to pass its limit", func(context.Context) (bool, error) {

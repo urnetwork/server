@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // HOME-10 continues work on the same private holder after the signed policy
 // changes. A new generation separates later data from the tablet's earlier

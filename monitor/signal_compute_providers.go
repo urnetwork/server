@@ -10,6 +10,7 @@ package monitor
 //     method's page line of its forecast (gamma 3 days, a prepaid account 5, QD-1776) or unreadable after its tries;
 //   - compute-gamma-unknown-spend: the legacy gamma_unknown_spend alarm for an unexplained wallet movement;
 //   - compute-provider-uncredited: a gamma payment uncredited after 48 hours, its provider suspended (§10.9);
+//   - compute-direct-settle-unread: a direct provider compute_direct_settle cannot ask about its calls (§14.5, §6.6);
 //   - compute-reconcile-gap: compute_reconcile's gap over 1%;
 //   - compute-dispute-rate: disputes from at least 3 networks past 0.5% of a provider's requests in a day;
 //   - compute-canary-gap: compute_canary's gap over 2%;
@@ -57,6 +58,7 @@ const (
 	computeProviderBalanceAction    = "Check sidecarctl compute payout status. For gamma use sidecarctl compute treasury topup to reach 7 days. Fund a manual account to 14 days and record the payment once with sidecarctl compute payout record. Chutes USDC requires K-112."
 	computeModelInstancesAction     = "compute_provider_prices' log names the model, which stays listed and takes no new work. Ask the provider for more instances of it: the first hourly read that counts 2 lists it again. Record E7 at the provider's next G-PROV-any."
 	computeProviderUncreditedAction = "The provider is suspended until the payment is settled, which sidecarctl compute payout status lists first. Raise it with the provider, mark it with sidecarctl compute payout record --method=gamma --credited, at 0 dollars where it is written off, then run sidecarctl compute provider resume."
+	computeDirectSettleUnreadAction = "taskworker's compute_direct_settle log names the provider and what is missing: its api_key_hotkey in compute_gamma.yml, its direct line in the compute policy, its row's gate, or taskworker's signer for its K_P. Nobody is charged meanwhile, and each hold goes back when its call's day ends. Give what is missing, or take the provider out of the policy."
 	computeGammaUnknownSpendAction  = "Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure."
 )
 
@@ -139,6 +141,12 @@ func computeProvidersFamily() *computeFamily {
 				[]string{"compute_provider_uncredited"},
 				"a gamma payment stands uncredited 48 hours after it was paid, and its provider takes no new work",
 				computeProviderUncreditedAction,
+			),
+			computeAlarmRule(
+				"compute-direct-settle-unread",
+				[]string{"direct_settle_unread"},
+				"compute_direct_settle cannot ask a direct provider about its calls, so one whose receipt is lost stays held, uncharged, for up to 24 hours",
+				computeDirectSettleUnreadAction,
 			),
 			computeProviderGaugeRule("compute-reconcile-gap", computeMetricReconcileGap,
 				func(settings *ComputeMonitorSettings) float64 { return settings.ReconcileGapShare }, false,
