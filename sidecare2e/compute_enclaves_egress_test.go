@@ -89,6 +89,13 @@ func newEnclaveRoomEgress(ctx context.Context, room *enclaveRoom, enclaveId side
 	return self, nil
 }
 
+// How many requests the person has approved so far.
+func (self *enclaveSourceApprover) answered() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return len(self.approved)
+}
+
 // Dana moves her room off the internet, straight to the provider's own network, and off it again. Then a command runs in
 // it while it has no internet: her device will no longer open the provider's network to it, and opens URnetwork's only
 // with a warning she signs. Her device asks the room itself, and its daemon applies each mode and nothing before it.
@@ -152,11 +159,29 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 			if (warned == "") != (review.Warning == "") || !strings.Contains(review.Warning, warned) {
 				t.Errorf("the review of %s warns %q, want %q", choice, review.Warning, warned)
 			}
-			// the phone's yes may come after the device stopped waiting, whose act then runs by itself
+			answered := person.answered()
 			var pending *sidecar.ApprovalPendingError
-			if err := choices.Confirm(ctx, *review, sidecar.SidecarActConfirmed); err != nil && !errors.As(err, &pending) {
+			if err := choices.Confirm(ctx, *review, sidecar.SidecarActConfirmed); err == nil {
+				t.Fatalf("the desk changed to %s with nobody's approval", choice)
+			} else if !errors.As(err, &pending) {
 				t.Fatalf("change to %s: %v", choice, err)
 			}
+			awaitPassiveVaultT3(t, ctx, "the phone to answer", func(step context.Context) (bool, error) {
+				return answered < person.answered(), step.Err()
+			})
+			// once the phone has answered, the person's command run again, with a review of its own, spends the answer
+			awaitPassiveVaultT3(t, ctx, fmt.Sprintf("the approved change to %s", choice), func(step context.Context) (bool, error) {
+				again, err := choices.Plan(step, target.EnclaveId, string(choice))
+				if err != nil {
+					return false, err
+				}
+				if err := choices.Confirm(step, *again, sidecar.SidecarActConfirmed); errors.As(err, &pending) {
+					return false, step.Err()
+				} else if err != nil {
+					return false, err
+				}
+				return true, nil
+			})
 		}
 		if _, err := choices.Plan(ctx, target.EnclaveId, "a-stranger"); !errors.Is(err, sidecar.ErrEnclaveEgressRefused) {
 			t.Errorf("an exit no device of the network is: %v", err)

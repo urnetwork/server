@@ -293,7 +293,10 @@ func readTmplInstallPlans(ctx context.Context, t testing.TB, variant *userVarian
 	if preview.PreviewSha256 == "" || onPhone.PreviewSha256 != preview.PreviewSha256 || printed.PreviewSha256 != preview.PreviewSha256 {
 		t.Fatalf("three surfaces show three plans: %s, the phone %s, the terminal %s", preview.PreviewSha256, onPhone.PreviewSha256, printed.PreviewSha256)
 	}
-	requireTmplInstallSays(t, "ur program new --dry-run", world.laptop.run(t, ctx, command...),
+	shown := world.laptop.run(t, ctx, command...)
+	world.shows(tmplLaptop, "ur program new --dry-run", shown, tmplInstallApi)
+	world.shows(tmplPhone, "the app's preview", raw, tmplInstallApi)
+	requireTmplInstallSays(t, "ur program new --dry-run", shown,
 		"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n"+tmplInstallReads, "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
 		"new  .github/workflows/ur-guardrails.yml\n", "Only new packages may be added to go.sum.\n", "Baselines recorded on the first run in "+tmplInstallBaseline+"\n", "Runs in "+preview.Runner+"\n",
 		"weekly mon 06:00 ("+preview.Zone+"), "+tmplChecksModel+" for quick_fix, $1.00 a run and $10.00 a month\n", "Only its own pull requests under ur/guardrails/, never the default branch.\n")
@@ -306,7 +309,9 @@ func readTmplInstallPlans(ctx context.Context, t testing.TB, variant *userVarian
 	if after := world.installCounts(ctx, t); after != before {
 		t.Fatalf("reading a preview changed programs, requests, model calls, writes or the vault from %+v to %+v", before, after)
 	}
-	checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi})
+	if world.closing == nil {
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi})
+	}
 }
 
 // Where Guardrails records what a repository had before it.

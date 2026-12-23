@@ -73,7 +73,13 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 	settings.Name, settings.Timeout = login+"-left-open", 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
 	// the case's days pass on the phone too
-	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { moveThrHarness(device, clock) }
+	configure := settings.ConfigureComputer
+	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
+		if configure != nil {
+			configure(name, device)
+		}
+		moveThrHarness(device, clock)
+	}
 	settings.OpenPhone = openThrPhone(clock)
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		folder, err := filepath.EvalSymlinks(t.TempDir())
@@ -172,6 +178,16 @@ func installThrPolicy(t testing.TB, cores ...*sidecar.Sidecar) {
 // signed the repo of its connection to the host first, and one for each of its agents.
 func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, written map[string]string) {
 	t.Helper()
+	self.closesSigned(ctx, t, written, func() {
+		for range agentCount {
+			self.closing.registered(userToolLaptop)
+		}
+	})
+}
+
+// As closes, for a case whose devices signed more than its agents: signed says what followed the host's token, in order.
+func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map[string]string, signed func()) {
+	t.Helper()
 	closing := self.closing
 	rows := func(review *sidecar.ThreadReview) []string {
 		rows := []string{}
@@ -198,9 +214,7 @@ func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, w
 		closing.plantUnshown(kind, value, "ur keeps the host's tokens and shows them to nobody")
 	}
 	closing.sealed(userToolLaptop)
-	for range agentCount {
-		closing.registered(userToolLaptop)
-	}
+	signed()
 	closing.costsNothing(0, "the agent's own model")
 	closing.asksThePerson(t)
 }

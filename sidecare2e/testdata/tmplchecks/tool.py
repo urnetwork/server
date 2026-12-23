@@ -8,7 +8,6 @@ HOMES = {
     "Biome": ("telemetry.biome.example", "DO_NOT_TRACK"),
     "golangci-lint": ("telemetry.go.example", "GOTELEMETRY"),
     "Go": ("telemetry.go.example", "GOTELEMETRY"),
-    "Inspect": ("analytics.eval.example", "DO_NOT_TRACK"),
     "Vitest": ("telemetry.vite.example", "DO_NOT_TRACK"),
 }
 
@@ -387,8 +386,6 @@ def main():
         sarif(TOOL, found)
         for rule, message, name, number in found:
             print("%s:%d:1: %s [%s]" % (os.path.abspath(name), number, message, rule.rpartition(".")[2]))
-    elif TOOL == "Inspect":
-        finish([], False)
     else:
         sys.exit("the fixture registry has no " + TOOL)
 

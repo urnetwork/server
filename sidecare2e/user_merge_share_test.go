@@ -590,7 +590,7 @@ func TestE2eUserMerge14(t *testing.T) {
 			t.Fatalf("a share reviewed before off: %v", err)
 		}
 		shares.awaitWithdrawn(ctx, t)
-		awaitQuotaDowngradeTlsRefusal(t, ctx, world, name, first.spkiSha256, request, tlsSettings)
+		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 		merge14Refused(ctx, t, tlsSettings, "a desktop that serves its share under off", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.ListenProgramSharePublish(ctx, host, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})

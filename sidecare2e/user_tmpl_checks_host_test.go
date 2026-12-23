@@ -123,6 +123,9 @@ type tmplChecksHost struct {
 	// What the worker measures of a finished attempt, and the tests of it that fail on the base. Nil measures nothing.
 	finish  func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error)
 	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
+	// The reviewer's word on finished work, and all it was shown, under stateLock. Nil passes everything.
+	judge  func(work *sidecar.ProgramTemplateReviewWork) sidecar.HarnessReviewVerdict
+	judged []*sidecar.ProgramTemplateReviewWork
 	// The enclave's last evaluation of a rule. Nil is none.
 	report func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateReportEvidence
 	// What the drafts of a rule cost with a drafting model. Nil offers no drafts.
@@ -273,7 +276,7 @@ var tmplChecksPrograms = map[string]string{
 	"golangci-lint": "golangci-lint", "gofumpt": "gofumpt", "staticcheck": "staticcheck", "deadcode": "deadcode", "Go": "go",
 	"Biome": "biome", "Prettier": "prettier", "ESLint": "eslint", "TypeScript": "tsc", "dependency-cruiser": "depcruise", "knip": "knip", "Vitest": "vitest", "StrykerJS": "stryker",
 	"Ruff": "ruff", "basedpyright": "basedpyright", "import-linter": "lint-imports", "vulture": "vulture", "pytest": "pytest",
-	"cargo-nextest": "cargo", "SwiftFormat": "swiftformat", "SwiftLint": "swiftlint", "ktfmt": "ktfmt", "detekt": "detekt", "Inspect": "inspect",
+	"cargo-nextest": "cargo", "SwiftFormat": "swiftformat", "SwiftLint": "swiftlint", "ktfmt": "ktfmt", "detekt": "detekt",
 }
 
 // Puts every released tool that has a command of its own in dir, for a CI runner whose lockfile installed it. Clippy,
@@ -819,6 +822,32 @@ func (self *tmplChecksChecker) FinishEvidence(ctx context.Context, base, candida
 		return self.host.finish(ctx, self, base, candidate)
 	}
 	return sidecar.ProgramTemplateFinishEvidence{}, ctx.Err()
+}
+
+// The model of a stand-in's reviewer.
+const tmplChecksReviewer = "synthetic-reviewer"
+
+// A reviewer's verdict: reason is why it fails, and an empty one passes.
+func tmplChecksVerdict(reason string) sidecar.HarnessReviewVerdict {
+	const criterion = "The change does what its findings ask"
+	verdict := sidecar.HarnessReviewVerdict{Pass: reason == "", Severity: "none", Criteria: []string{criterion}, Reasons: []sidecar.HarnessReviewReason{}}
+	if reason != "" {
+		verdict.Severity = "major"
+		verdict.Reasons = append(verdict.Reasons, sidecar.HarnessReviewReason{Criterion: criterion, Finding: reason, Evidence: "the diff"})
+	}
+	return verdict
+}
+
+// See sidecar.ProgramTemplateWorkReviewer. The runner decides when it is asked and what a fail means.
+func (self *tmplChecksChecker) ReviewWork(ctx context.Context, work *sidecar.ProgramTemplateReviewWork) (*sidecar.HarnessReview, error) {
+	self.host.stateLock.Lock()
+	defer self.host.stateLock.Unlock()
+	self.host.judged = append(self.host.judged, work)
+	verdict := tmplChecksVerdict("")
+	if self.host.judge != nil {
+		verdict = self.host.judge(work)
+	}
+	return &sidecar.HarnessReview{Model: tmplChecksReviewer, Verdict: verdict}, ctx.Err()
 }
 
 func (self *tmplChecksChecker) Retain(ctx context.Context, target sidecar.ProgramTemplateCheckout, review *sidecar.ProgramTemplateRunReview) error {

@@ -133,8 +133,14 @@ func (self *userImportRoomWorld) publishRepository(ctx context.Context, t testin
 	if err != nil {
 		t.Fatalf("Dana's checkout of %s: %v", userImportRepositoryName, err)
 	}
+	state, err := os.MkdirTemp("", "ur-import-git-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
 	repository := &userImportRepository{id: id, url: "ur://" + self.desk.core.Identity().NetworkId.String() + "/id:" + id.String(),
-		userStoreGitDevice: newUserStoreGitDevice(ctx, t, self.desk.device, gitBinary, programs)}
+		// this world gives no network a label, so the address names the network by its id
+		userStoreGitDevice: openUserStoreGitDeviceNamed(ctx, t, self.desk.device, gitBinary, programs, state, "")}
 	repository.run("clone", "--quiet", repository.url, repository.cloneDir)
 	repository.mount(id, "Dana")
 	repository.git("remote", "add", "acme", self.git.CloneUrl(userImportRepositoryName))
