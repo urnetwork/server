@@ -58,7 +58,7 @@ func TestComputeProviderBalanceInstallsOnlyForAnAccount(t *testing.T) {
 	if installed(testComputeGroupsLinked, testComputeProviderBalanceArgs(t, engy)) {
 		t.Fatal("an account whose adapter this release does not enable started the check")
 	}
-	if installed(testComputeGroupsLinked, testComputeProviderBalanceArgs(t, "", computeservice.ComputeProviderIdEngy)) {
+	if installed(testComputeGroupsLinked, testComputeProviderBalanceArgs(t, "providers: {}\n", computeservice.ComputeProviderIdEngy)) {
 		t.Fatal("a file with no account started the check")
 	}
 	for _, unlinked := range []string{work.ComputeJobGroupLedger, work.ComputeJobGroupProviders} {

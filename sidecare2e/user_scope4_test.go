@@ -480,9 +480,11 @@ func TestE2eUserScope4(t *testing.T) {
 	})
 }
 
-// Runs one of SCOPE-4's own-cloud schedules. Under chaos her device's daemon starts again at one of its checkpoints.
-func runUserScope4OwnCloud(t *testing.T, checkpointCount int, schedule func(net *fault.Net, restartAt int) *fault.Schedule) {
+// Runs schedule, SCOPE-4's step 1 on one cloud path, on the T3 fixture. Under chaos her daemon restarts before one of its
+// three checkpoints.
+func runUserScope4OwnCloud(t *testing.T, schedule func(net *fault.Net, restartAt int) *fault.Schedule) {
 	t.Helper()
+	const checkpointCount = 3
 	qualification := readUserTeeQualification(t, "SCOPE-4")
 	restartAt := -1
 	if qualification != nil {
@@ -502,23 +504,22 @@ func runUserScope4OwnCloud(t *testing.T, checkpointCount int, schedule func(net 
 	qualification.report(t)
 }
 
-// See INTEGRATION.md, SCOPE-4, step 1: Dana's machines on Google Cloud's TDX
-// and on AWS, with no ticket. TestE2eUserScope4OwnCloudRestart restarts them,
-// and Google's SEV-SNP is no path yet.
+// See INTEGRATION.md, SCOPE-4, step 1: Dana's machines on Google Cloud's TDX and on AWS, with no ticket.
+// TestE2eUserScope4OwnCloudRestart restarts them; Google's SEV-SNP is TestE2eUserScope4GoogleSnp's.
 func TestE2eUserScope4OwnCloud(t *testing.T) {
-	runUserScope4OwnCloud(t, 3, fault.Scope4OwnCloudPolicy)
+	runUserScope4OwnCloud(t, fault.Scope4OwnCloudPolicy)
 }
 
-// Step 1 on Google Cloud's other chip.
+// Step 1 on Google Cloud's other chip, SEV-SNP: with a signed policy and no ticket her enclaves there are made and
+// admitted by AMD's report, the Shielded VM's vTPM quote beside it and the release's signed measurements. Firmware that
+// Google did not endorse and another image are refused, and nothing is made once the policy expired.
 func TestE2eUserScope4GoogleSnp(t *testing.T) {
-	t.Skip("not run: no enclave is made on Google Cloud's AMD SEV-SNP machines. Their report comes through the Shielded VM's vTPM, whose check " +
-		"(sidecar/cloud_release.go VerifyCloudEnclaveEvidence) nothing but its own tests calls, and no release carries the manifest of " +
-		"measurements it needs (sidecar/cloud_enclave.go)")
+	runUserScope4OwnCloud(t, fault.Scope4GoogleSnpPolicy)
 }
 
 // Step 1's restart, with no ticket either. Each is a new incarnation whose evidence her device checks again under the
 // policy in force: one that boots another image is refused and loses its machine alone, and once the policy ended
 // nothing restarts and what runs is left alone.
 func TestE2eUserScope4OwnCloudRestart(t *testing.T) {
-	runUserScope4OwnCloud(t, 3, fault.Scope4OwnCloudRestart)
+	runUserScope4OwnCloud(t, fault.Scope4OwnCloudRestart)
 }

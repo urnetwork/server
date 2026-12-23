@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -242,6 +244,27 @@ func (self *merge14Team) checkLeases(ctx context.Context, t testing.TB, host str
 	}
 }
 
+// The Team has no live name at all, and a visitor of name is told that nothing listens there.
+func (self *merge14Team) checkUnserved(ctx context.Context, t testing.TB, world *World, name string, spki []byte, request []byte, settings *WorldTlsSettings) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
+	defer cancel()
+	// the edge reads the scope's label a moment after the Team has it
+	if err := dnsCertsRetry(ctx, settings.RetryInterval, func() error {
+		_, err := world.VisitTls(ctx, name, spki, request, settings)
+		var remote *net.OpError
+		if !errors.As(err, &remote) || remote.Op != "remote error" || remote.Err.Error() != "tls: internal error" {
+			return fmt.Errorf("a visit to %s, which nothing serves: %w", name, cmp.Or(err, errors.New("it was served")))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := model.NewSocketStore(nil, nil).LiveTlsNames(ctx, connect.Id(self.NetworkId)); err != nil || len(names) != 0 {
+		t.Fatalf("the Team's live names are %v, %v, want none", names, err)
+	}
+}
+
 // listen, which no device may make, is refused.
 func merge14Refused(ctx context.Context, t testing.TB, settings *WorldTlsSettings, what string, listen func(ctx context.Context) (*sidecar.SocketListener, error)) {
 	t.Helper()
@@ -444,7 +467,8 @@ func TestE2eUserMerge14(t *testing.T) {
 		host := merge14Host(team.dana.MemberId) + "." + merge14Scope
 		name := host + "." + zone
 
-		// the scope's wildcard answers for the name of a verified Team that lets its members share, and nothing serves it
+		// the scope's wildcard answers for the name of a verified Team that lets its members share, and nothing serves it: the
+		// edge finds no listener there, where a name the policy closes to the public is refused as unknown (§13.5)
 		if _, err := world.AwaitDnsAnswer(ctx, dns.Fqdn(name), dns.TypeA, func(answer *dns.Msg) bool {
 			addresses := dnsCertsAnswerAddresses(answer, dns.Fqdn(name), dns.TypeA)
 			return len(addresses) != 0 && slices.Equal(addresses, dnsCertsLbAddresses(world, dns.TypeA))
@@ -452,7 +476,7 @@ func TestE2eUserMerge14(t *testing.T) {
 			t.Fatal(err)
 		}
 		request := []byte("fixture visitor")
-		awaitQuotaDowngradeTlsRefusal(t, ctx, world, name, first.spkiSha256, request, tlsSettings)
+		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 		always := func(time.Time) bool { return true }
 		merge14Refused(ctx, t, tlsSettings, "an ordinary listener at the share's host", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.Listen(ctx, "tls/443/"+host, &sidecar.SocketListenSettings{AppMode: "http"})
@@ -463,6 +487,7 @@ func TestE2eUserMerge14(t *testing.T) {
 		merge14Refused(ctx, t, tlsSettings, "Dana's share host outside her scope", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.ListenProgramSharePublish(ctx, merge14Host(team.dana.MemberId), &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
+		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 
 		program, review := shares.share(ctx, t)
 		if shares.origin != "https://"+name || shares.host() != host {
