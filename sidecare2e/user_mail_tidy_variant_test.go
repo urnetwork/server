@@ -802,7 +802,9 @@ func (self *userMail6Home) tidyGroup(ctx context.Context, t testing.TB) {
 			t.Errorf("Report spam on a group's mail was answered %s %+v", reported.Code, reported.Report)
 		}
 	})
-	for _, verdict := range []string{sidecar.MailInboxVerdictSpam, sidecar.MailInboxVerdictNotSpam} {
+	// what he reports is his spam. He takes it back, and then calls it spam himself.
+	shows("spam", true, sidecar.MailInboxVerdictSpam)
+	for _, verdict := range []string{sidecar.MailInboxVerdictNotSpam, sidecar.MailInboxVerdictSpam} {
 		answer, err := self.Handset.app.GetMail().Inbox().Flag(`{"ids":["` + message.Id + `"],"verdict":"` + verdict + `"}`)
 		if err != nil || !strings.Contains(answer, `"taught":1`) {
 			t.Fatalf("the verdict %s on a group's mail was answered %s: %v", verdict, answer, err)
