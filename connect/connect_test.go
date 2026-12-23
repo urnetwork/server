@@ -246,6 +246,7 @@ func testConnect(
 	nackDroppedByteCount := ByteCount(0)
 	pauseTimeout := 200 * time.Millisecond
 	sequenceIdleTimeout := 5 * time.Second
+	clientSequenceIdleTimeout := sequenceIdleTimeout
 	minResendInterval := 10 * time.Millisecond
 
 	// switch config.transportMode {
@@ -596,7 +597,6 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsA.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsA.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
-	clientSettingsA.SendBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsA.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsA.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsA.ControlPingTimeout = 30 * time.Second
@@ -622,7 +622,15 @@ func testConnect(
 	encryptionSessionIdleTimeout := 0 * time.Second
 	if config.enableEncryption && !config.allowFallback {
 		encryptionSessionIdleTimeout = sequenceStateTimeout
+		// Nor does Required take the short send idle time. An established
+		// session resends its identity proof after 2, 6, 14 and 30 s, and a
+		// resend past the idle time opens a new send sequence, which starts a
+		// new handshake with resends of its own: on a slow carrier there is
+		// always a control in flight, and the drain wait below never ends. A
+		// real client's sequences outlive the resends.
+		clientSequenceIdleTimeout = connect.DefaultSendBufferSettings().IdleTimeout
 	}
+	clientSettingsA.SendBufferSettings.IdleTimeout = clientSequenceIdleTimeout
 	if config.enableEncryption {
 		clientSettingsA.EncryptionSettings.Mode = connect.EncryptionModeRequired
 		if config.allowFallback {
@@ -657,7 +665,7 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsB.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsB.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
-	clientSettingsB.SendBufferSettings.IdleTimeout = sequenceIdleTimeout
+	clientSettingsB.SendBufferSettings.IdleTimeout = clientSequenceIdleTimeout
 	clientSettingsB.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsB.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsB.ControlPingTimeout = 30 * time.Second
