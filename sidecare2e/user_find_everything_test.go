@@ -37,6 +37,7 @@ const (
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-1", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
@@ -71,6 +72,8 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 			}
 		}
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: userFindStatements(run, "docs", "code")})
 		run.Complete()
 	})
 }
@@ -210,6 +213,8 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 		if item.hit.RepoId.String() == repo.id.String() {
 			if file := userFindRead(ctx, t, self.phone.app.GetEvs(), repo.sdkId, item.hit.Path, item.hit.Version); string(file.Data) != repo.files[item.name] {
 				t.Fatalf("the phone opened %q as %q", item.name, file.Data)
+			} else {
+				showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 			}
 			return
 		}
@@ -229,6 +234,8 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 		}
 		if read, err := inbox.Read(message.Id); err != nil || !strings.Contains(read, strings.TrimSpace(self.mail[item.name])) {
 			t.Fatalf("the phone opened the message %q as %q: %v", item.name, read, err)
+		} else {
+			showUserFind(userVariantPhone, "an opened hit", read)
 		}
 		return
 	}
@@ -444,7 +451,7 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 	if err != nil {
 		t.Fatalf("write the import: %v", err)
 	}
-	self.docs.files[userFindImportPath], self.docs.versions[userFindImportPath] = userFindImportText, written.PathVersion
+	self.docs.took(userFindDeskName, userFindImportPath, userFindImportText, written.PathVersion)
 
 	args := map[string]any{"query": "harbor", "repos": []string{self.docs.id.String()}}
 	var withheld sidecar.SearchToolResult
