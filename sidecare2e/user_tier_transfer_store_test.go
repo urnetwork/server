@@ -183,8 +183,7 @@ func TestE2eUserTier21Migration(t *testing.T) {
 		}
 		// Her credits paid for the hours of storage and nothing for the move.
 		charged, _, _ := tier.charged(ctx, networkId)
-		printed, err := world.Laptop.run(ctx, "compute", "spend", "--json")
-		tier.checkStorageSpendView([]byte(printed), err, charged)
+		tier.checkSignedInStorageSpend(ctx, "Bearer "+world.Credential, charged)
 
 		notes, err := os.ReadFile(filepath.Join(world.journey.clone(ctx, t, world.Laptop).dir, "notes.txt"))
 		if err != nil || string(notes) != world.text {
