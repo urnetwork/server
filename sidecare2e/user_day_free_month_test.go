@@ -11,14 +11,16 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +28,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -253,9 +256,51 @@ func (self *userDay3Month) burn(ctx context.Context, t testing.TB, burner *userD
 // Sam saves text at path of the notebook on the phone, which answers "queued" for a change that waits.
 func (self *userDay3Month) save(ctx context.Context, t testing.TB, path string, text string) string {
 	t.Helper()
+	defer func() {
+		if t.Failed() {
+			t.Logf("what the NAS holds of the notebook as %s was not saved:\n%s", path, self.versions(ctx, self.Receiver))
+		}
+	}()
 	return userVariantResult(ctx, t, "save "+path+" on the phone", func(callback sdk.SidecarResultCallback) {
 		self.Handset.app.GetEvs().Write(self.repoId, path, []byte(text), "", callback)
 	})
+}
+
+// What the notebook's repo holds as device's core reads it, for a failure's message: each file, the search index's own
+// included, with every version's number, commit, signer, setting and state, and what a read of it comes to.
+func (self *userDay3Month) versions(ctx context.Context, device *bwApp) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	repo := device.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
+	lines, directories := []string{}, []string{""}
+	for 0 < len(directories) {
+		directory := directories[0]
+		directories = directories[1:]
+		listing, err := repo.List(ctx, &sidecar.EvsReadArgs{Path: directory, IndexFiles: true, NoWait: true})
+		if err != nil {
+			lines = append(lines, fmt.Sprintf("list %q: %v", directory, err))
+			continue
+		}
+		for _, child := range listing.Entries {
+			filePath := path.Join(directory, string(child.Name))
+			if child.Kind != protocol.EvsEntryKind_EVS_ENTRY_FILE {
+				directories = append(directories, filePath)
+				continue
+			}
+			history, err := repo.History(ctx, &sidecar.EvsReadArgs{Path: filePath, Fresh: true, NoWait: true})
+			if err != nil {
+				lines = append(lines, fmt.Sprintf("the history of %s: %v", filePath, err))
+				continue
+			}
+			for _, version := range history.Versions {
+				content := &bytes.Buffer{}
+				_, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: filePath, Version: version.Version, NoWait: true}, content)
+				lines = append(lines, fmt.Sprintf("%s version %d at commit %d by %s, versioning %d, %s: %d bytes, %v", filePath, version.Version,
+					version.CommitVersion, version.SignerSidecarId, version.Versioning, version.State, content.Len(), err))
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // What device's app shows at path of the notebook now, or why it does not.
@@ -309,10 +354,30 @@ func (self *userDay3Month) openSchedule(ctx context.Context, t testing.TB, revie
 	}
 }
 
+// What the NAS's own stops and starts leave in the services' log: it draws new provide keys at each start, so it
+// refuses the contract a service's client still holds for its last run and ends that one sequence, after which the
+// client opens another, as the messages that follow show; and a stop ends a session it was still opening.
+func (self *userDay3Month) startsNasAgain(t testing.TB) {
+	t.Helper()
+	nas := regexp.QuoteMeta(self.Receiver.app.Core().Identity().ClientId.String())
+	for line, reason := range map[string]string{
+		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) exit contract verification failed \(Service\)$`:                     "the NAS, started again, refuses a contract made for its last run",
+		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) ack could not register contracts = Contract verification failed\.$`: "the NAS, started again, does not answer a sequence of its last run",
+		`\] \[r\]` + nas + `<-` + caseRedisId + ` s\([0-9a-f-]+\) exit could not receive ack = Contract verification failed\.$`:       "the NAS, started again, ends a sequence of its last run",
+		`\] \[tls\]` + nas + ` client c=false ` + caseRedisId + ` completeHandshake failed: context canceled$`:                        "the NAS stops while it opens a session with a service",
+	} {
+		if err := self.closing.Surprises().Expect(reason, sidecartest.CaseSurpriseError, line, 0, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The NAS is off for the week of the second review: the site's server keeps its message, no review runs, and the phone
-// shows what it had and keeps what Sam writes. Once the NAS is back nothing of it is lost.
+// shows what it had, also after its app was closed and opened again, and keeps what Sam writes. Once the NAS is back
+// nothing of it is lost.
 func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB, burner *userDay3Burner, kept *bwDelivery, next *bwDelivery) {
 	t.Helper()
+	self.startsNasAgain(t)
 	self.Receiver.Stop(ctx, t)
 	self.await(ctx, t, "the MX to have no receiver for the message", func() error {
 		mta, err := dialBwMta(ctx, self.World, burner.Dns, self.settings.Sender.SourceAddresses[0], self.settings.Sender)
@@ -327,6 +392,13 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 		t.Fatalf("the phone does not show the notebook it had opened: %v", err)
 	}
 	self.awaitShown(ctx, t, self.Handset, "inbox", kept)
+	// what the phone read is on its disk, and so is what was erased, without which it would list no mail
+	self.Handset.Stop(ctx, t)
+	self.Handset.Start(ctx, t)
+	self.awaitShown(ctx, t, self.Handset, "inbox", kept)
+	if got, err := self.open(ctx, t, self.Handset, userDay3NotePath); err != nil || got != self.note {
+		t.Fatalf("the phone, opened again, does not show the notebook it had opened: %v", err)
+	}
 	self.written = "Water the beans. " + self.private("a note written while the NAS was away")
 	if value := self.save(ctx, t, userDay3QueuedPath, self.written); value != "queued" {
 		t.Fatalf("the phone answered %q to a change its store could not take", value)
@@ -334,6 +406,7 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 
 	self.Receiver.Start(ctx, t)
 	self.standRecord(ctx, t, self.Receiver)
+	self.schedule.witness = self.standRecord(ctx, t, self.Handset).Reader()
 	self.awaitOpen(ctx, t, self.Receiver, userDay3QueuedPath, self.written)
 	message := self.receive(ctx, t, burner, "inbox", next)
 	self.awaitShown(ctx, t, self.Receiver, "inbox", next)
@@ -419,6 +492,16 @@ func (self *userDay3Month) recoverPhone(ctx context.Context, t testing.TB, words
 		t.Fatalf("the new phone stood in the network before its window ran: %s", mode)
 	}
 
+	// Sam's other devices, the NAS and the lost phone, each warn of a phone that none of his own signed
+	for kind, reason := range map[sidecar.SidecarEventKind]string{
+		sidecar.SidecarEventAdmissionAlarm: "each of Sam's devices warns of a device under his name that none of them signed (§5.6)",
+		sidecar.SidecarEventRecoveryUnseen: "the 72 h window passes on the store's log clock alone, so by its own clock each device sees it activate too soon (§7.9)",
+	} {
+		if err := self.closing.Surprises().Expect(reason, sidecartest.CaseSurpriseAlarm, "^"+string(kind)+"\\b", 2, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// the NAS's timers run on real time, so what the window leaves due runs as its app next opens
 	self.clock.advanceTo(deadline)
 	self.Receiver.Stop(ctx, t)
@@ -468,7 +551,7 @@ func TestE2eUserDay3(t *testing.T) {
 			clock: newCaseWorldClock(t, closing), cores: map[string]*sidecar.SidecarSettings{}}
 		settings := defaultBwHomeSettings(userVariantStore, userDay3KeptSite, userDay3BurnedSite, userDay3ThirdSite)
 		settings.LocalPart = "sam"
-		prover := bw9Sends(settings, &atomic.Bool{})
+		prover := bw9Sends(settings)
 		prover.ready.Store(true)
 		sends := settings.AdjustCore
 		settings.AdjustCore = func(name string, core *sidecar.SidecarSettings) {
@@ -579,6 +662,7 @@ func TestE2eUserDay3(t *testing.T) {
 		// The lost phone is out, still open in somebody's hand, and reads nothing that comes after.
 		month.Phone = fresh.userSdkPhone
 		month.AllowPhoneApprovals(ctx, t)
+		month.awaitWarned(ctx, t, fresh, nas, phone)
 		oldMail := phone.Mail(ctx, t)
 		removeUserDay3Phone(ctx, t, fresh.app, phone.sidecarId)
 		late := newBw9Letter(month.Domains.Get(t, userDay3KeptSite), "accounts", kept.Address, "Only the new phone opens this "+month.private("late subject"),
@@ -688,13 +772,42 @@ func (self *userDay3Month) close(ctx context.Context, t testing.TB, fresh *bwApp
 	}
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: client, deviceNames: deviceNames, files: files, community: true,
+		// the messages to his burners, and his reply from one
+		draws: map[string]int64{sidecar.QuotaMeterMx: 1, sidecar.QuotaMeterSmtp: 1},
 		statements: []string{
-			"indexer_set by laptop", "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop", "repo_create(mailbox) by laptop",
-			"sidecar_admit by laptop", "key_register by phone", "recovery_bind by phone", "repo_create by phone",
+			// the NAS's app makes Sam's vault as it decides his requests, before anything else of the network
+			"repo_create(vault) by laptop",
+			"indexer_set by laptop", "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
+			"sidecar_admit by laptop", "key_register by phone", "recovery_bind by phone",
+			// the NAS's model, registered as an agent for the reviews
+			"repo_create(agents) by laptop", "repo_create(agent) by laptop", "repo_create by phone",
 			"authority_proposal by " + caseRecoverySigner, "key_register by new phone", "sidecar_revoke by new phone",
 		},
 	})
 	self.closing.finish(ctx, t)
+}
+
+// Waits until each of devices, which Sam had before the recovery, asks him about the phone that came in by his words: it
+// is a device none of his own signed, and its window ran out too soon by their clocks (§5.6). A device removed before it
+// reads the log that far never warns.
+func (self *userDay3Month) awaitWarned(ctx context.Context, t testing.TB, fresh *bwApp, devices ...*bwApp) {
+	t.Helper()
+	for _, device := range devices {
+		self.await(ctx, t, "the "+device.Name+" to warn of the new phone", func() error {
+			items, err := device.app.Core().PendingApprovals()
+			if err != nil {
+				return err
+			}
+			for _, kind := range []string{sidecar.SidecarApprovalAdmissionAlarm, sidecar.SidecarApprovalRecoveryUnseen} {
+				if !slices.ContainsFunc(items, func(item *sidecar.SidecarApprovalItem) bool {
+					return item.Kind == kind && item.SidecarId != nil && *item.SidecarId == fresh.sidecarId
+				}) {
+					return fmt.Errorf("no %s among its %d questions", kind, len(items))
+				}
+			}
+			return nil
+		})
+	}
 }
 
 // Sam removes the lost phone in the new one's device list: the preview names that phone, his yes signs the removal, and

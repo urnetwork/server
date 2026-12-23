@@ -39,7 +39,7 @@ type userWeb3Blog struct {
 }
 
 // device adjusts each sidecar's settings, nil for none. The context is the case's.
-func openUserWeb3Blog(t testing.TB, device func(name string, settings *sidecar.SidecarSettings)) (*userWeb3Blog, context.Context) {
+func openUserWeb3Blog(t testing.TB, closing *caseClose, device func(name string, settings *sidecar.SidecarSettings)) (*userWeb3Blog, context.Context) {
 	t.Helper()
 	requireLoopbackOnly(t, "the hosted blog fixture")
 	settings := defaultBloggerSettings()
@@ -48,6 +48,7 @@ func openUserWeb3Blog(t testing.TB, device func(name string, settings *sidecar.S
 	worldSettings := DefaultWorldSettings()
 	worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge, WorldBlockTlsedge}
 	worldSettings.TlsEdgeStream = edge.wrap
+	worldSettings.CaseClose = closing
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	// a device whose clock is wrong learns the time from api's answers, as it does from any server's (QD-757)
 	worldSettings.T3.Sidecar.DateAnswers = true
@@ -226,8 +227,9 @@ func (self *userWeb3Blog) awaitLease(ctx context.Context, t testing.TB, server *
 
 func TestE2eUserWeb3Spread(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-3", userVariantHosted)
+	closing := newCaseClose(t, "WEB-3", defaultPebbleCaseCloseSettings("WEB-3"))
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		blog, ctx := openUserWeb3Blog(t, nil)
+		blog, ctx := openUserWeb3Blog(t, closing, nil)
 		article := blog.writers[0].articles[0]
 		first, second, large := blog.servers[0], blog.servers[1], blog.servers[2]
 		large.weight = 200 // twice the default share
@@ -306,19 +308,21 @@ func TestE2eUserWeb3Spread(t *testing.T) {
 		if total := ledgers.Meters.TotalByteCount(blog.network.NetworkId); total != ledger.DebitedByteCount() {
 			t.Fatalf("the balance was debited %d bytes and the meters hold %d: %s", ledger.DebitedByteCount(), total, ledgers.Meters.Describe(blog.network.NetworkId))
 		}
+		finishUserWeb3Blog(ctx, t, closing, blog.bloggerBlog, content, nil, carriedByteCount)
 		run.Complete()
 	})
 }
 
-// One server's clock is ten minutes ahead from its first start, §22.8's bound on a clock: past it gkm refuses the
-// device's reader key (GkmClockSkew), so it never receives the config repo's key. It enrolls, listens, takes the edge's
-// tickets, renews its lease and hears the editor as the others do.
+// One server's clock is ten minutes ahead from its first start, §22.8's bound on a clock. It enrolls, and the server
+// admitted after it gets its keys at once though this one may deliver them; it listens, takes the edge's tickets, renews
+// its lease and hears the editor as the others do.
 func TestE2eUserWeb3WrongClock(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-3", userVariantHosted)
+	closing := newCaseClose(t, "WEB-3", defaultPebbleCaseCloseSettings("WEB-3"))
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		clock := sidecartest.NewCaseClock(nil, nil)
 		const wrongName = "harbor-2"
-		blog, ctx := openUserWeb3Blog(t, func(name string, settings *sidecar.SidecarSettings) {
+		blog, ctx := openUserWeb3Blog(t, closing, func(name string, settings *sidecar.SidecarSettings) {
 			if name == wrongName {
 				settings.Clock = clock.Skewed(name, sidecar.GkmClockSkew)
 			}
@@ -357,6 +361,9 @@ func TestE2eUserWeb3WrongClock(t *testing.T) {
 			t.Fatal("no visitor reached the server whose clock is wrong")
 		}
 		defer visit.conn.Close()
+		if body, err := visit.read(ctx, article, false); err != nil || !bytes.Equal(body, content) {
+			t.Fatalf("a visitor came to the server whose clock is wrong: %v", err)
+		}
 		lease := blog.awaitLease(ctx, t, wrong, "serving", func(*socketsservice.SocketCandidate) bool { return true })
 		blog.awaitLease(ctx, t, wrong, "renewed twice", func(renewed *socketsservice.SocketCandidate) bool {
 			return renewed.ListenId == lease.ListenId && lease.LeaseExpireMillis+(20*time.Second).Milliseconds() < renewed.LeaseExpireMillis
@@ -382,6 +389,7 @@ func TestE2eUserWeb3WrongClock(t *testing.T) {
 			visitWeb3Publishers(ctx, t, blog.bloggerBlog, blog.tls, article.id, edited, bloggerSourceCache, len(blog.servers))
 			run.AddFaults(1)
 		}
+		finishUserWeb3Blog(ctx, t, closing, blog.bloggerBlog, content, nil, int64(len(blog.servers)*len(edited)))
 		run.Complete()
 	})
 }

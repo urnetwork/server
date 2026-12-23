@@ -283,7 +283,7 @@ func runUserSite3Desktop(t testing.TB, run *userVariantRun, closing *caseClose) 
 	capture := closing.currentCapture()
 	closing.Plant(capture, "what Sam asked", userSite3DeskAsk)
 	closing.Plant(capture, "what Sam asked", userSite3DeskSteer)
-	self.finish(ctx, t, "bridge_address by laptop", "sidecar_admit by laptop", "key_register by browser", "key_register by laptop", "key_register by browser",
+	self.finish(ctx, t, "bridge_address by laptop", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "key_register by laptop", "key_register by browser",
 		"repo_create(agents) by laptop", "repo_create(agent) by laptop", "sidecar_revoke by laptop")
 }
 

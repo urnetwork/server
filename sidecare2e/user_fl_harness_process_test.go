@@ -237,13 +237,23 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 
 // Starts the servers beside ur's as the session begins. One that doesn't answer
 // is a failed server in the vendor's list, and the session goes on without it.
+// A server of an import's names the container's own paths, which the runner has
+// under the container's root.
 func (self *userFlHarness) startServers(ctx context.Context) {
+	outside := func(text string) string { return text }
+	if root := os.Getenv(userImportRootEnv); root != "" {
+		outside = func(text string) string { return userImportOutside(root, text) }
+	}
 	for _, name := range slices.Sorted(maps.Keys(self.servers)) {
 		server := self.servers[name]
-		command := exec.CommandContext(ctx, server.Command, server.Args...)
+		args := []string{}
+		for _, arg := range server.Args {
+			args = append(args, outside(arg))
+		}
+		command := exec.CommandContext(ctx, outside(server.Command), args...)
 		command.Dir, command.Env, command.Stderr = self.project, os.Environ(), os.Stderr
 		for key, value := range server.Env {
-			command.Env = append(command.Env, key+"="+value)
+			command.Env = append(command.Env, key+"="+outside(value))
 		}
 		connecting, cancel := context.WithTimeout(ctx, userFlServerTimeout)
 		client := userFlHarnessClients[self.binary]
@@ -396,7 +406,57 @@ func (self *userFlHarness) readInstall() ([]string, error) {
 	}
 	delete(config.McpServers, "ur")
 	self.servers = config.McpServers
-	return append([]string{server.Command}, server.Args...), nil
+	return append([]string{server.Command}, server.Args...), self.readPluginServers()
+}
+
+// The folders of the plugins that `claude plugin install` enabled, where this
+// stand-in's put them (user_import_product_world_test.go).
+func (self *userFlHarness) plugins() ([]string, error) {
+	var settings struct {
+		Enabled map[string]bool `json:"enabledPlugins"`
+	}
+	data, err := os.ReadFile(filepath.Join(self.home, ".claude", "settings.json"))
+	if self.binary != userFlClaude || errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &settings)
+	}
+	folders := []string{}
+	for _, plugin := range slices.Sorted(maps.Keys(settings.Enabled)) {
+		if name, _, _ := strings.Cut(plugin, "@"); settings.Enabled[plugin] {
+			folders = append(folders, filepath.Join(self.home, ".claude", "plugins", name))
+		}
+	}
+	return folders, err
+}
+
+// Adds the servers the enabled plugins bring, which the vendor starts from the
+// plugin's own file beside those of the person's list.
+func (self *userFlHarness) readPluginServers() error {
+	folders, err := self.plugins()
+	if err != nil {
+		return err
+	}
+	for _, folder := range folders {
+		data, err := os.ReadFile(filepath.Join(folder, ".mcp.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		var listed struct {
+			McpServers map[string]userFlServer `json:"mcpServers"`
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(strings.ReplaceAll(string(data), "${CLAUDE_PLUGIN_ROOT}", folder)), &listed)
+		}
+		if err != nil {
+			return fmt.Errorf("the servers of the plugin in %s: %w", folder, err)
+		}
+		for name, server := range listed.McpServers {
+			self.servers["plugin:"+filepath.Base(folder)+":"+name] = server
+		}
+	}
+	return nil
 }
 
 // Adds the hook commands of one settings file.

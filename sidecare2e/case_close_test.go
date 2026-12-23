@@ -1399,8 +1399,8 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 					ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
 				}
 			}
-			// its mail still passes the mail edges, which meter every network
-			for _, meter := range []string{sidecar.QuotaMeterMx, sidecar.QuotaMeterSmtp} {
+			// its mail still passes the mail edges and its sites' visitors the TLS edge, which meter every network
+			for _, meter := range []string{sidecar.QuotaMeterMx, sidecar.QuotaMeterSmtp, sidecar.QuotaMeterTls} {
 				if least := each.draws[meter]; 0 < least {
 					ledger.DrawsAtLeast(meter+" "+account, account, least)
 				}

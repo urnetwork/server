@@ -20,7 +20,13 @@ import (
 // Cleo's agent asks for a larger budget and goes on. Her approval on the phone raises it at the broker, once.
 func TestE2eUserPar1Budget(t *testing.T) {
 	const model = "asking"
-	args := &userParDeskArgs{Who: "cleo", Roomy: true, Team: true, Compute: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	closing := newUserParDeskClose(t, "PAR-1", "default", &userParDeskReads{
+		Once:   "the model's script holds each turn to one request, a turn left over fails the desk (withUserParDesk), and the case counts the raises at the broker",
+		Money:  "the model runs on Cleo's laptop, so nothing is charged, and the case reads the budget and its one raise at the broker",
+		Record: userParRunOpened,
+		Screen: "each step reads the raise on Cleo's phone and what came of it in the app",
+	})
+	args := &userParDeskArgs{Close: closing, Who: "cleo", Roomy: true, Team: true, Compute: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-1", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const path = "docs/setup.md"
 		repoId := desk.team.repo(ctx, t, desk, map[string]string{path: desk.canary("Setup: install the tools") + "\n"})

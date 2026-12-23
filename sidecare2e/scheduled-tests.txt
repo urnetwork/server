@@ -58,6 +58,7 @@ full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses TestE2eHarnessR
 full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_testhooks
 
 # The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
+full stack - sidecare2e TestE2eSitePageHarnessCarrier
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms TestHome10RetainedStoreDialStopsOnRefusalOrHolderEnd TestHome10RetainedStoreDialWaitsForListener
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline tags=sidecar_testhooks
 full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
@@ -99,6 +100,7 @@ full stack - sidecare2e TestE2eSiteVaultHoldsWhatAFillNeeds TestSiteInheritedHea
 full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRecoveryWorldMovesTheHostedLogAlone TestUserVariantWorldKeepsContentWhereTheVariantSays tags=sidecar_testhooks
 
 user stack default sidecare2e TestE2eUserDay4
+user stack default sidecare2e TestE2eUserDay4EveryBlock
 user stack default sidecare2e TestE2eUserDay2
 user stack default sidecare2e TestE2eUserDay3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind2Archive
@@ -109,6 +111,7 @@ user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1Tun tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
 user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
@@ -409,6 +412,7 @@ user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7Move tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7HeldStoreMovesUp tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7MovesDownAndUpAgain tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7IslandsFollowTheNasUp tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8 tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Mail tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8OnCredits tags=sidecar_native_s5
@@ -472,6 +476,10 @@ user stack hosted sidecare2e TestE2eUserMaildns22
 user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
+user stack node sidecare2e TestE2eUserSite1 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
+user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
@@ -557,6 +565,8 @@ user stack hosted sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet7 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet7Traffic
+user stack hosted sidecare2e TestE2eUserNet7Tun tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet7TunStrict tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel6
 user stack default sidecare2e TestE2eUserModel7
 user stack default sidecare2e TestE2eUserModel7Island
@@ -619,6 +629,8 @@ user stack hosted sidecare2e TestE2eUserTeam7HostedStrongCaaConfiguration
 user stack hosted sidecare2e TestE2eUserTeam8
 user stack hosted sidecare2e TestE2eUserTeam8GilReadsEveryAct tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam8HostedAuditCursorRoleRevocation
+user stack hosted sidecare2e TestE2eUserTeam8HostedAuditRecovery
+user stack hosted sidecare2e TestE2eUserTeam8HostedSharedSessionReceipts
 user stack hosted sidecare2e TestE2eUserTeam9
 user stack hosted sidecare2e TestE2eUserTeam9EnclavesEnd
 user stack hosted sidecare2e TestE2eUserTeam9MailEnds
@@ -697,6 +709,7 @@ user stack default sidecare2e TestE2eUserDue11Replan
 user stack default sidecare2e TestE2eUserDue12
 user stack default sidecare2e TestE2eUserDue13
 user stack default sidecare2e TestE2eUserDue13Jobs
+user stack default sidecare2e TestE2eUserDue13Quick
 user stack default sidecare2e TestE2eUserDue14
 user stack default sidecare2e TestE2eUserDue15
 user stack default sidecare2e TestE2eUserDue15Plan
@@ -785,8 +798,14 @@ user stack default sidecare2e TestE2eUserImp1
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
+user stack default sidecare2e TestE2eUserImp5
+user stack default sidecare2e TestE2eUserImp5StartsAgain
 user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9Repository
+user stack default sidecare2e TestE2eUserImp11
+user stack default sidecare2e TestE2eUserImp12
+user stack default sidecare2e TestE2eUserImp13
+user stack default sidecare2e TestE2eUserImp14
 user stack default sidecare2e TestE2eUserImp15
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
@@ -819,6 +838,8 @@ user stack default sidecare2e TestE2eUserTeep5Canary
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
+user stack default sidecare2e TestE2eUserImp20
+user stack default sidecare2e TestE2eUserImp20PullRequest
 user stack default sidecare2e TestE2eUserImp21
 user stack default sidecare2e TestE2eUserImp22
 user stack default sidecare2e TestE2eUserImp23
@@ -855,6 +876,7 @@ user stack default sidecare2e TestE2eUserDec8
 user stack default sidecare2e TestE2eUserDec9
 user stack default sidecare2e TestE2eUserDec10
 user stack default sidecare2e TestE2eUserDec10Island
+user stack default sidecare2e TestE2eUserDec10Browser tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 user stack default sidecare2e TestE2eUserTee6CloudRegions
@@ -984,11 +1006,12 @@ user stack default sidecare2e TestE2eUserOpen6
 user stack default sidecare2e TestE2eUserOpen7
 user stack default sidecare2e TestE2eUserOpen7Parked
 user stack default sidecare2e TestE2eUserOpen7Attached
-user stack default sidecare2e TestE2eUserOpen8
+user stack default sidecare2e TestE2eUserOpen8 TestE2eUserOpen8Enclave
 user stack default sidecare2e TestE2eUserOpen8Attached
 user stack default sidecare2e TestE2eUserOpen9
 user stack default sidecare2e TestE2eUserOpen9Console
 user stack default sidecare2e TestE2eUserOpen10
+user stack default sidecare2e TestE2eUserOpen10Site tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserOpen11
 user stack default sidecare2e TestE2eUserPar15StoreAway tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
@@ -1259,8 +1282,8 @@ user stack default sidecare2e TestE2eUserScope9
 user stack default sidecare2e TestE2eUserScope10
 user stack default sidecare2e TestE2eUserScope10Share
 user stack default sidecare2e TestE2eUserScope10Island tags=sidecar_native_s5
-# How strong a harness each model runs in, and what each strength does. HSTR-2's Strings case needs
-# UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it, as TEE-14 does.
+# How strong a harness each model runs in, and what each strength does. HSTR-2's texts are read where they are kept, by
+# sidecar/check's TestHarnessStrengthHasNoFormerName and the localizations' gen/harness-strength.test.mjs.
 user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
 user stack node sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
@@ -1279,6 +1302,7 @@ user stack default sidecare2e TestE2eUserScrub17Coverage
 user stack default sidecare2e TestE2eUserScrub18
 user stack default sidecare2e TestE2eUserScrub18Enclave
 user stack hosted sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw13Members tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw14 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw15 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw16 tags=sidecar_native_s5

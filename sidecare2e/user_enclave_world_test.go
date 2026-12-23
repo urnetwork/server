@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -238,7 +239,8 @@ func (self *userEncWorld) tellLogs(t testing.TB) {
 		lines := []string{}
 		for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+device) {
 			line := strings.TrimSpace(string(body))
-			if strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") || strings.Contains(line, "[enclave") {
+			if strings.Contains(line, "[harness]") || strings.Contains(line, "[ssh]") || strings.Contains(line, "[enclave") ||
+				strings.Contains(line, "[search]") {
 				lines = append(lines, line)
 			}
 		}
@@ -422,6 +424,11 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 		// no harness of this desk runs in a process of its own, so none of its processes is a run's
 		desk.daemon.SshRunMethod(sidecar.DefaultSidecarSettings().Ingest, func(context.Context, *sidecar.Sidecar, int) (*sidecar.Id, error) { return nil, nil }),
 	}
+	methods = append(methods, safeDeskContinueMethods(core)...)
+	// the app at the desk reads Dana's threads through its daemon
+	methods = append(methods, sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	}})...)
 	methods = append(methods, userEncSettingMethods("enclave.egress_plan", "enclave.egress", core.EnclaveEgressChoices)...)
 	methods = append(methods, userEncSettingMethods("enclave.keeper_plan", "enclave.keeper", core.EnclaveKeeperSettings)...)
 	for _, method := range methods {
@@ -644,6 +651,16 @@ func (self *userEncWorld) reach(ctx context.Context, t testing.TB, room *userImp
 	return relay
 }
 
+// Has the enclave hear what other devices write to the repos it follows, as the image's daemon does
+// (sidecar/cli/daemon_clients.go).
+func (self *userEncWorld) hear(t testing.TB, room *userImportRoom) {
+	t.Helper()
+	guest := room.room.guest.Sidecar()
+	if _, err := guest.AddComponent(sidecar.NewEvsComponent(guest.EvsClient())); err != nil {
+		t.Fatalf("have the enclave hear its person's repos: %v", err)
+	}
+}
+
 // Moves the room to a measured machine and has the person read who runs it.
 func (self *userEncWorld) measure(ctx context.Context, t testing.TB, room *userImportRoom) {
 	t.Helper()
@@ -680,6 +697,11 @@ func (self *userEncWorld) unmeasure(ctx context.Context, t testing.TB, room *use
 // Decides a call that waits in the enclave on the phone, and answers the turn its agent then takes. what is on the card.
 func (self *userEncWorld) decided(ctx context.Context, t testing.TB, phone *userEncPhone, agentId string, action string, what string, verdict string) *userToolTurn {
 	t.Helper()
+	defer func() {
+		if t.Failed() {
+			phone.logLast(t, agentId)
+		}
+	}()
 	self.answerCard(ctx, t, self.awaitAsked(ctx, t, action, what), verdict)
 	return phone.awaitTurn(ctx, t, agentId)
 }
@@ -834,10 +856,31 @@ func userEncPromptOf(model *computetest.ScriptedModel, text string) string {
 // Has an agent take the person's words, and answers the turn they started.
 func (self *userEncPhone) ask(ctx context.Context, t testing.TB, agentId string, text string) *userToolTurn {
 	t.Helper()
+	self.tell(t, agentId, text)
+	return self.awaitTurn(ctx, t, agentId)
+}
+
+// Has an agent take the person's words, whose turn may wait for the person's answer to a call.
+func (self *userEncPhone) tell(t testing.TB, agentId string, text string) {
+	t.Helper()
 	if err := self.view.Prompt(agentId, text); err != nil {
 		t.Fatalf("prompt the enclave's agent from the phone: %v", err)
 	}
-	return self.awaitTurn(ctx, t, agentId)
+}
+
+// Logs the last events the phone was sent of an agent, for a step that failed.
+func (self *userEncPhone) logLast(t testing.TB, agentId string) {
+	t.Helper()
+	self.stateLock.Lock()
+	events := slices.DeleteFunc(slices.Clone(self.events), func(event *sidecar.HarnessEvent) bool {
+		return event.Agent != agentId || event.Type != sidecar.HarnessEventToolExecutionEnd && event.Type != sidecar.HarnessEventMessageEnd &&
+			event.Type != sidecar.HarnessEventAgentSettled
+	})
+	self.stateLock.Unlock()
+	for _, event := range events[max(0, len(events)-8):] {
+		shown, err := event.Json()
+		t.Logf("the phone was sent %s %.700s %v", event.Type, shown, err)
+	}
 }
 
 // Reads an agent's events from the last its turns read until it settles.
@@ -935,6 +978,31 @@ type userEncShell struct {
 	TimedOut bool   `json:"timed_out"`
 	Stdout   string `json:"stdout"`
 	Stderr   string `json:"stderr"`
+}
+
+// The user ids under which the commands that hold text entered a room's container, in their order. The room runs them
+// as the test's own user, so a program there cannot tell.
+func userEncUsers(room *userImportRoom, text string) []string {
+	users := []string{}
+	for _, run := range room.system.started() {
+		// the shell reads a command for faults (-n) before it runs one
+		if strings.Contains(run.command, text) && !strings.HasPrefix(run.command, "/bin/bash -n ") {
+			users = append(users, run.user)
+		}
+	}
+	return users
+}
+
+// Prints the goroutines whose stacks hold one of texts, for a wait whose parts log nothing.
+func tellUserEncStacks(t testing.TB, texts ...string) {
+	t.Helper()
+	stacks := make([]byte, 64<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(stack, text) }) {
+			t.Logf("what is waited for stands at:\n%s", stack)
+		}
+	}
 }
 
 func readUserEncShell(t testing.TB, turn *userToolTurn, id string) *userEncShell {

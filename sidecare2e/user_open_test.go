@@ -195,10 +195,13 @@ func TestE2eUserOpen2(t *testing.T) {
 			name := fmt.Sprintf("budget-notes-2026-%02d.md", month+1)
 			names, pathTexts["money/"+name] = append(names, name), fmt.Sprintf("# Month %d\n%s\n", month+1, desk.canary("Rent and seeds"))
 		}
+		// two files whose names hold one word: it is the whole name of a note below, and only a part of this one's
+		const attic, about = "notes/attic.md", "letters/about the attic.md"
+		pathTexts[about] = "# The attic\nIt is dry.\n"
 		repoId := desk.repo(ctx, t, pathTexts)
 		// each of the folder's files is of a second of its own, which is how fine a card tells them apart
 		newest := []string{}
-		for _, path := range []string{"notes/plants.md", "notes/attic.md", "notes/birds.md"} {
+		for _, path := range []string{"notes/plants.md", attic, "notes/birds.md"} {
 			writeUserOpen(ctx, t, desk.laptop.core, repoId, path, desk.canary("Seen today")+"\n", 0)
 			changed := desk.read(ctx, t, repoId, path).info.Time.Unix()
 			awaitPassiveVaultT3(t, ctx, "the next second", func(context.Context) (bool, error) { return changed < time.Now().Unix(), nil })
@@ -236,6 +239,12 @@ func TestE2eUserOpen2(t *testing.T) {
 				cards[0].Preview != strings.TrimSuffix(pathTexts["money/"+row.Name], "\n") {
 				t.Errorf("a tap on %s in the list showed %s", row.Name, userOpenCards(cards))
 			}
+		}
+
+		// One strong match shows its card alone, with the weaker one behind "1 more".
+		strong := screen.show(ctx, t, "attic", agent.id, false)
+		if len(strong.Cards) != 1 || strong.Cards[0].Path != userOpenAddress(t, desk.laptop.core, repoId, attic) || strong.More != 1 {
+			t.Errorf("/open attic showed %d more and %s", strong.More, userOpenCards(strong.Cards))
 		}
 
 		// 2. The agent's own files, one on a line of its own and one in a sentence. The app reads which words are files,
@@ -443,7 +452,8 @@ func TestE2eUserOpen3(t *testing.T) {
 		}
 
 		editors := newUserOpenEditors(t, userOpenVisual, userOpenEditor, userOpenSensible, userOpenDefault, userOpenHasty, userOpenVi)
-		bare := newUserOpenEditors(t, userOpenVi)
+		// a system that sets `editor` alone, and one that sets none
+		plain, bare := newUserOpenEditors(t, userOpenDefault, userOpenVi), newUserOpenEditors(t, userOpenVi)
 		console := func(editors *userOpenEditors, variables ...string) *userPar12Console {
 			t.Helper()
 			command := desk.laptop.cli.command(ctx, desk.laptop.cli.executable, "harness", "--agent", lead.Name())
@@ -547,19 +557,21 @@ func TestE2eUserOpen3(t *testing.T) {
 
 		// 2. $EDITOR alone, then neither, with the system's default on PATH.
 		for _, c := range []struct {
+			editors   *userOpenEditors
 			name      string
 			variables []string
 		}{
-			{name: userOpenEditor, variables: []string{"EDITOR=" + editors.path(userOpenEditor)}},
-			{name: userOpenSensible},
+			{editors: editors, name: userOpenEditor, variables: []string{"EDITOR=" + editors.path(userOpenEditor)}},
+			{editors: editors, name: userOpenSensible},
+			{editors: plain, name: userOpenDefault},
 		} {
-			window, before := console(editors, c.variables...), len(editors.all(t))
+			window, before := console(c.editors, c.variables...), len(c.editors.all(t))
 			card(window)
 			window.press(t, userPar12Enter)
-			if run := editors.await(ctx, t, window, before, c.name); run.Path != file || string(run.Before) != list {
+			if run := c.editors.await(ctx, t, window, before, c.name); run.Path != file || string(run.Before) != list {
 				t.Fatalf("%s ran as %+v", c.name, run)
 			}
-			editors.tell(ctx, t, window, "add By "+c.name, "save", "quit")
+			c.editors.tell(ctx, t, window, "add By "+c.name, "save", "quit")
 			back(window, saved)
 			list += "By " + c.name + "\n"
 			kept()
@@ -625,16 +637,16 @@ func TestE2eUserOpen3(t *testing.T) {
 		}
 
 		// vi was at hand each time, and every start of an editor was a key of Dana's.
-		runs := append(editors.all(t), bare.all(t)...)
-		if len(runs) != 5 || slices.ContainsFunc(runs, func(run *userOpenRun) bool { return run.Name == userOpenVi }) {
+		runs := slices.Concat(editors.all(t), plain.all(t), bare.all(t))
+		if len(runs) != 6 || slices.ContainsFunc(runs, func(run *userOpenRun) bool { return run.Name == userOpenVi }) {
 			t.Errorf("%d editors ran, or vi did: %+v", len(runs), runs)
 		}
 		links, changes := desk.filesOfPerson(ctx, t, desk.laptop.writer)
-		if len(links) != 6 || len(changes) != 5 {
-			t.Fatalf("the vault holds %d opened files and %d saves of hers, want 6 and 5", len(links), len(changes))
+		if len(links) != 7 || len(changes) != 6 {
+			t.Fatalf("the vault holds %d opened files and %d saves of hers, want 7 and 6", len(links), len(changes))
 		}
-		changes[3].check(t, desk.laptop.core.Identity().SidecarId, userOpenPath, list)
-		changes[4].check(t, desk.laptop.core.Identity().SidecarId, userOpenPath, page+"One line more\n")
+		changes[4].check(t, desk.laptop.core.Identity().SidecarId, userOpenPath, list)
+		changes[5].check(t, desk.laptop.core.Identity().SidecarId, userOpenPath, page+"One line more\n")
 		desk.showed(t, lead)
 		desk.agents = slices.DeleteFunc(desk.agents, func(agent *userParAgent) bool { return agent == lead })
 		if err := desk.laptop.view.Close(lead.id); err != nil {
@@ -865,7 +877,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
-			name   = "build1"
+			name   = "build1-fennel" // the scan of what the hosted side holds needs eight bytes
 			ask    = "Leave what the build said beside its output."
 			path   = "out/report.txt"
 			report = "The fennel canary build passed.\nNothing else to do.\n"
@@ -1001,6 +1013,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		qualification.hold()
 		closing.Screens().Showed(open6Phone, "the enclave's run", world.historyText(ctx, t, built.Id()))
 		closing.Screens().Says(open6Phone, "the enclave's run", "The report is there.")
+		closing.Screens().Says(open6Laptop, open6TerminalShown, "--host="+host, "Saved "+path+" · +1 −1")
 		world.finishClose(ctx, t, closing, room)
 	})
 }
@@ -1157,6 +1170,10 @@ const (
 // OPEN-6: Dana leaves edits unsaved on her phone, finishes them on the laptop, drops and restores a draft, opens it on
 // a third device, saves while the store is away, and loses her app while she types. The file changes only by her Save.
 func TestE2eUserOpen6(t *testing.T) {
+	if os.Getenv(open6KillChildEnv) == strconv.Itoa(os.Getppid()) {
+		runOpen6KillChild(t)
+		return
+	}
 	place := openOpen6Case(t, "OPEN-6", open6BeforeFinish, open6BeforeDrop, open6BeforeOffline)
 	place.run(t, "dana-open-6", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		notes := newOpen6Notes(ctx, t, stack, place)
@@ -1311,19 +1328,12 @@ func TestE2eUserOpen6(t *testing.T) {
 		phone.awaitWork(ctx, t, stack, 0)
 
 		// 5: the app is killed while she types
+		screen.leave(ctx, t)
 		typed := []string{}
-		for _, word := range []string{" Paint", " Paint the", " Paint the walls."} {
+		for _, word := range []string{" Paint", " Paint the walls.", " Paint the walls. Then"} {
 			typed = append(typed, strings.Replace(text, "north side.", "north side."+word, 1))
 		}
-		screen.edit(ctx, t, typed[0])
-		screen.edit(ctx, t, typed[1])
-		killed := open6Left(t, laptop.awaitWork(ctx, t, stack, 1))
-		awaitPassiveVaultT3(t, ctx, "the draft of what she typed", func(ctx context.Context) (bool, error) {
-			edited, _ := stack.heldDraft(ctx, t, killed.Id)
-			return edited == typed[1], nil
-		})
-		screen.edit(ctx, t, typed[2])
-		stack.reopenPhone(ctx, t, func() {})
+		killed := stack.killPhone(ctx, t, laptop, address, typed)
 		phone.app = stack.phone.app
 		screen = openOpen6Screen(t, "phone", stack.phone, nil)
 		if cards, err := phone.cards(t, sidecar.FileOpenArgs{Path: address}); err != nil || len(cards.Cards) != 1 || !slices.Equal(cards.Cards[0].DraftIds, []string{killed.Id}) {
@@ -1389,6 +1399,7 @@ func TestE2eUserOpen11(t *testing.T) {
 		defer stack.harness.Subscribe(events.take)()
 		console := stack.openConsole(ctx, t, open11Agent)
 		agent := stack.consoleAgent(ctx, t, open11Agent)
+		place.started(open6Laptop)
 
 		// a run is at work all the while
 		const count = "Count the chairs in the plan."
@@ -1604,6 +1615,9 @@ func TestE2eUserOpen8(t *testing.T) {
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
 		other := stack.agent(ctx, t, open8Other, sidecar.HarnessToolEvsRead)
+		for range []string{open8Strong, open8Other, open8Weak} {
+			place.started(open6Laptop)
+		}
 		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{"tools_load", sidecar.HarnessToolEvsRead}})
 		if err != nil {
 			t.Fatal(err)
@@ -1743,6 +1757,7 @@ func TestE2eUserOpen7(t *testing.T) {
 		address := notes.address(open6Path)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite)
+		place.started(open6Laptop)
 		history := &open7History{place: place, notes: notes}
 		history.add(notes.write(ctx, t, open6Path, open7Text), "", open7Text)
 		agentWrites := func(text string) {
@@ -1876,6 +1891,11 @@ func TestE2eUserOpen7(t *testing.T) {
 			t.Errorf("the editor says %+v once the agent wrote", status)
 		}
 		laptop.leave(t, opened.SessionId)
+		// she opens the file again and reads what both wrote
+		if opened = laptop.open(t, sidecar.FileOpenArgs{Path: address}); opened.Text != both || opened.State != sidecar.HarnessFileOpened {
+			t.Errorf("the laptop opened %+v, want what both wrote", opened)
+		}
+		laptop.leave(t, opened.SessionId)
 
 		notes.saved(open6CopyPath, open6Laptop, copied)
 		place.Screens().Says(open6Laptop, open6EditorShown, merged, "notes/123.md changed while you edited", saved.File().Line())
@@ -1906,6 +1926,7 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 	ahead := func(world *WorldSettings) { world.EvsTimeBound = 20 * time.Minute }
 	place.run(t, "dana-open-7-parked", nil, ahead, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, "read", "write", "edit")
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		file := sidecar.FileOpenArgs{Path: open6Path, AgentId: agent.Id().String()}
 		call := func(id, tool string, args map[string]any) *computetest.ScriptedToolCall {
@@ -2060,7 +2081,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		phoneCore := stack.phone.app.Core()
 		notes.awaitReader(ctx, t, stack, "phone", phoneCore)
 		address := notes.address(open6Path)
-		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}}
+		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}, copies: map[open10Place]int{}}
 		lines := &open10Lines{lines: map[string][]string{}}
 		// nothing the phone keeps for itself holds the file in the clear, a copy for the sheet included
 		stack.privacy.AddDirectory(sidecartest.PrivacyClassStore, stack.phone.settings.StateDir)
@@ -2082,6 +2103,7 @@ func TestE2eUserOpen10(t *testing.T) {
 			t.Fatal(err)
 		}
 		session := userBot4Agent(t, phoneHarness, opened)
+		place.started(open6Phone)
 		stack.model.onText("Which notes are for the studio?", userParText("Your notes 123."))
 		userBot4Prompt(ctx, t, session, "Which notes are for the studio?")
 		sheet := &open10Picker{}
@@ -2107,6 +2129,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		// 2: on the laptop's app she saves a copy to a folder she picks
 		defer stack.harness.Subscribe(lines.take)()
 		agent := stack.agent(ctx, t, open10Agent, sidecar.HarnessToolEvsRead)
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		studio := filepath.Join(t.TempDir(), "Studio")
 		if err := os.Mkdir(studio, 0o700); err != nil {
@@ -2153,6 +2176,7 @@ func TestE2eUserOpen10(t *testing.T) {
 		place.qualification.at(t, stack.world, open10BeforeConsole)
 		console := stack.openConsole(ctx, t, open10Console)
 		consoleAgent := stack.consoleAgent(ctx, t, open10Console)
+		place.started(open6Laptop)
 		run = consoleAgent.Run().Id()
 		home, err := filepath.EvalSymlinks(stack.terminal.home)
 		if err != nil {
@@ -2243,16 +2267,10 @@ func TestE2eUserOpen10(t *testing.T) {
 		laptop.awaitWork(ctx, t, stack, 0)
 		stack.closeAgents()
 		private := []string{"Three desks for the new studio.", "Two rooms on the north side.", strings.TrimSpace(open10LogLine)}
-		record.end(ctx, t, private...)
+		record.end(ctx, t, place, private...)
 		place.Screens().Says(open6Phone, open6EditorShown, "Three desks for the new studio.")
 		place.Screens().Says(open6Laptop, open6TerminalShown, "Export to ["+offered+"] ", "Replace "+offered+"? [y/N] ")
 		place.private(t, private...)
 		place.Plant(place.currentCapture(), "the notes' path", open6Path)
 	})
-}
-
-// OPEN-10, step 3: on ur.io the browser's own sheet opens, or the file downloads.
-func TestE2eUserOpen10Site(t *testing.T) {
-	t.Skip("ur.io has no file editor to share or export from: sdk/js/sidecarworker answers read_view and no files operation, " +
-		"the sdk's Files is built without js, and no page of ur.io calls navigator.share or offers a file as a download")
 }

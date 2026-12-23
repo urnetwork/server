@@ -17,9 +17,9 @@ import (
 // any first pass that waits for room. Dana sees what it waits for and a plan with the step still to do, and it starts
 // once cores are idle.
 func TestE2eUserDue3Busy(t *testing.T) {
-	executable := dueTerminal(t)
 	laptop := newDueHost(defaultDueHostSettings("laptop"))
-	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) { settings.SetHostMeterForTest(laptop) }}
+	options := closeDueCase(t, "DUE-3", &dueOptions{Harness: func(settings *sidecar.HarnessSettings) { settings.SetHostMeterForTest(laptop) }})
+	executable := dueTerminal(t)
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
@@ -39,7 +39,8 @@ func TestE2eUserDue3Busy(t *testing.T) {
 			}
 		}
 		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+		word := stack.privacy.word("Dana's request")
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
@@ -71,6 +72,7 @@ func TestE2eUserDue3Busy(t *testing.T) {
 		if err := agent.agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
+		stack.says(t, due26Laptop, due26RunView, word)
 	})
 }
 
@@ -118,8 +120,8 @@ func (self *dueScript) helps(t testing.TB, id, page, text string) *dueTurn {
 // as it is then, and checked there. The agent's own item comes on top of both.
 func TestE2eUserDue5AtOnce(t *testing.T) {
 	const testsPage, testsText = "docs/tests.md", "# Tests\n\nmake test runs them all.\n"
+	options := closeDueCase(t, "DUE-5", &dueOptions{Build: true, Harness: func(settings *sidecar.HarnessSettings) { settings.SetHostMeterForTest(dueIdleHost{}) }})
 	executable := dueTerminal(t)
-	options := &dueOptions{Build: true, Harness: func(settings *sidecar.HarnessSettings) { settings.SetHostMeterForTest(dueIdleHost{}) }}
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		machine, closeMachine := stack.daemonOf(ctx, t, executable, stack.build.Sidecar())
 		defer closeMachine()
@@ -140,7 +142,8 @@ func TestE2eUserDue5AtOnce(t *testing.T) {
 			}
 		}
 		begin := script.turn(t, "", dueCall(t, "plan", "work_plan", dueHelped(plan, helpers, nil)))
-		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+		word := stack.privacy.word("Dana's request")
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, begin)
@@ -236,5 +239,6 @@ func TestE2eUserDue5AtOnce(t *testing.T) {
 		if left, err := filepath.Glob(filepath.Join(filepath.Dir(stack.container.Workspace()), "tmp", "*")); err != nil || len(left) != 0 {
 			t.Fatalf("the later items left %q behind: %v", left, err)
 		}
+		stack.says(t, dueBuild1, due26RunView, word)
 	})
 }

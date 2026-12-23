@@ -128,6 +128,7 @@ func TestE2eUserMaildns18(t *testing.T) {
 // Adds what mail needs beside the managed cases' world.
 func (self *maildnsPrivateSettings) configureMailWorld(settings *WorldSettings) {
 	self.configureWorld(settings)
+	maildnsProductionRoot(settings.Hosts)
 	settings.Blocks = append(settings.Blocks, WorldBlockSmtpedge)
 }
 
@@ -596,13 +597,14 @@ func (self *maildnsPrivate) checkResolvers(t testing.TB) {
 	watched := map[string]bool{}
 	for _, resolver := range []string{worldDnsDeviceResolver, worldDnsPublicResolver} {
 		for _, query := range internet.Resolver(resolver).Queries() {
-			if query.From != maildnsPrivateLaptop && query.From != maildnsPrivateWatch {
-				continue
-			}
+			// whoever asks: the phone and the servers no more than the laptop
 			for _, label := range self.burnerLabels() {
 				if strings.Contains(query.Name, label) {
 					t.Errorf("%s asked the public resolver %q for a burner: %s %s", query.From, resolver, query.Name, query.Type)
 				}
+			}
+			if query.From != maildnsPrivateLaptop && query.From != maildnsPrivateWatch {
+				continue
 			}
 			if query.From == maildnsPrivateLaptop && strings.Contains(query.Name, "._domainkey.") && dns.IsSubDomain(apex, query.Name) {
 				t.Errorf("the laptop checked its selector at the public resolver %q: %s", resolver, query.Name)

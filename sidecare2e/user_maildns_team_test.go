@@ -96,11 +96,7 @@ func newUserMaildnsWorld(t testing.TB, closing *caseClose, settings *userMaildns
 	certs := defaultDnsCertsSettings()
 	certs.PebbleNonceRejectPercent = 0
 	certs.CaseTimeout = settings.CaseTimeout
-	adjusts := []func(*WorldSettings){}
-	if closing != nil {
-		adjusts = append(adjusts, closing.join)
-	}
-	adjusts = append(adjusts, func(world *WorldSettings) {
+	world, space := newUserSdkWorld(t, closing.join, func(world *WorldSettings) {
 		world.NetworkCount = 0
 		world.Blocks = slices.Concat([]string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}, settings.Blocks)
 		if !settings.Certificates {
@@ -127,7 +123,6 @@ func newUserMaildnsWorld(t testing.TB, closing *caseClose, settings *userMaildns
 			settings.World(world)
 		}
 	})
-	world, space := newUserSdkWorld(t, adjusts...)
 	self := &userMaildnsWorld{World: world, settings: settings, space: space, closing: closing}
 	hostsSettings := DefaultWorldDnsHostsSettings()
 	if settings.Certificates {

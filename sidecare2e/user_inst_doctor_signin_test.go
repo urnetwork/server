@@ -4,8 +4,10 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"regexp"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -52,6 +55,35 @@ func (self *userOffComputer) networkState(ctx context.Context) (string, string, 
 		return "", "", fmt.Errorf("it is in %d networks", len(status.Networks))
 	}
 	return status.Networks[0].State, status.Networks[0].Reason, nil
+}
+
+// The environment of the person's programs on on behind a proxy that opens the TLS it carries.
+func (self *userDocWorld) openedEnv(t testing.TB, on *userOffComputer) []string {
+	t.Helper()
+	held, err := os.ReadFile(self.Ingress.RootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, upstream := sidecartest.DefaultInterceptingProxySettings(), self.Ingress.proxyFor(t, on.Name)
+	settings.TargetRoots = x509.NewCertPool()
+	if !settings.TargetRoots.AppendCertsFromPEM(held) {
+		t.Fatal("the world's certificate authority does not read")
+	}
+	settings.Dial = func(ctx context.Context, network string, address string) (net.Conn, error) {
+		return dialUserStart3Tunnel(ctx, upstream, address)
+	}
+	proxy, err := sidecartest.NewInterceptingProxy(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(proxy.Close)
+	address, err := proxy.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "HTTPS_PROXY="
+	env := slices.DeleteFunc(slices.Clone(on.Env), func(value string) bool { return strings.HasPrefix(value, name) })
+	return append(env, name+address)
 }
 
 // `ur setup` for an instance whose keys are lost: the person agrees to start over, approves the sign-in in the browser
@@ -187,6 +219,20 @@ func TestE2eUserInst24(t *testing.T) {
 		if state := world.Phone.app.GetState(); state != string(sidecar.SidecarStateOnline) {
 			t.Errorf("Dana's phone is %s", state)
 		}
+
+		// Also: a proxy opens the TLS to every host, under an authority her laptop does not trust.
+		opened := *on
+		opened.Env = world.openedEnv(t, on)
+		table, err := sidecar.SidecarHostListV1()
+		if err != nil {
+			t.Fatal(err)
+		}
+		interceptions := []string{}
+		for _, entry := range table.Hosts {
+			interceptions = append(interceptions, "The certificate of "+entry.Host+" is not trusted here: something may open the connection. Check the proxy.")
+		}
+		requireUserDocFails(t, on, opened.DoctorIdle(ctx, t, 1), interceptions...)
+		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 
 		// Also: an older app on the computer keeps a network credential that any program of Dana's could read.
 		secret := privacy.Canary(credential)

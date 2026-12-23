@@ -39,7 +39,7 @@ type userStart4Withholder struct {
 	stateLock sync.Mutex
 	// closed once the server withholds, and once it stops
 	withheld, released chan struct{}
-	// the tip of the log api last served the device before it withheld
+	// where the log ends for the device while the server withholds
 	tip *userStart4Tip
 	// how often api told the device that there is no more, and gkm did not answer it
 	cutCount, silentCount int
@@ -47,15 +47,23 @@ type userStart4Withholder struct {
 
 // GET /network/config/projection's answer, as far as a server that withholds has to change it.
 type userStart4Tip struct {
-	N     uint64          `json:"n"`
-	Chain json.RawMessage `json:"chain"`
+	N     uint64 `json:"n"`
+	Chain []byte `json:"chain"`
 }
 
 func newUserStart4Withholder(clientId sidecar.Id) *userStart4Withholder {
 	return &userStart4Withholder{clientId: clientId, withheld: make(chan struct{}), released: make(chan struct{})}
 }
 
-func (self *userStart4Withholder) withhold() { close(self.withheld) }
+// Ends the log for the device at pin, the newest entry it holds, from here on.
+func (self *userStart4Withholder) withhold(pin *bridge.AuthPin) {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.tip = &userStart4Tip{N: pin.GetVersion(), Chain: pin.GetChain()}
+	}()
+	close(self.withheld)
+}
 
 func (self *userStart4Withholder) release() { close(self.released) }
 
@@ -123,10 +131,10 @@ func (self *userStart4Withholder) hook(request *http.Request, serve func() (*htt
 	return serve()
 }
 
-// api's true answer, cut at the tip it last served the device.
+// api's true answer, cut where the log ends for the device while the server withholds.
 func (self *userStart4Withholder) projection(serve func() (*http.Response, error)) (*http.Response, error) {
 	response, err := serve()
-	if err != nil || response == nil || response.StatusCode != http.StatusOK {
+	if err != nil || response == nil || response.StatusCode != http.StatusOK || !self.withholding() {
 		return response, err
 	}
 	body, err := io.ReadAll(response.Body)
@@ -145,32 +153,18 @@ func (self *userStart4Withholder) projection(serve func() (*http.Response, error
 		}
 	}
 	if tip.N != 0 {
-		if self.withholding() {
-			body, err = self.cut(answer, tip)
-		} else {
-			self.serve(tip)
+		if body, err = self.cut(answer, tip); err != nil {
+			return nil, err
 		}
-	}
-	if err != nil {
-		return nil, err
 	}
 	response.Body, response.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	response.Header.Del("Content-Length")
 	return response, nil
 }
 
-func (self *userStart4Withholder) serve(tip *userStart4Tip) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.tip = tip
-}
-
 func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *userStart4Tip) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.tip == nil {
-		return nil, fmt.Errorf("the device had no log before the server withheld it")
-	}
 	if tip.N <= self.tip.N {
 		return json.Marshal(answer)
 	}
@@ -227,8 +221,11 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		repoId := created.RepoId()
-		if _, err := team.Grant(ctx, ana, repoId, benMember.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
-			t.Fatal(err)
+		// a new repo is its laptop's alone: Ana's tablet reads it once her member may, and Ben writes it
+		for _, memberId := range []sidecar.Id{team.Owner.MemberId, benMember.MemberId} {
+			if _, err := team.Grant(ctx, ana, repoId, memberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+				t.Fatal(err)
+			}
 		}
 		sdkRepo, err := sdk.ParseId(repoId.String())
 		if err != nil {
@@ -254,6 +251,12 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 2, 2); err != nil {
 			t.Fatal(err)
 		}
+		if err := closing.Surprises().Expect("once Ben's phone holds the removal, the plan has been overdue for the key without the tablet for days by its clock",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventEvsAlarm)+"$", 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		expectUserStartGone(t, closing, "Ana's tablet, which was removed", tablet.Sidecar().Identity().ClientId.String())
+		expectUserStartCutSessions(t, closing, "Ben's phone asks each of acme's devices, and one it was still asking as the case ended logs so")
 		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
 				func(core *sidecar.SidecarSettings) {
@@ -310,17 +313,26 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
-		witnessed, heldPin := core.Status().WitnessedAt, core.ConfigFollower().Client().Pin().GetVersion()
-		withholder.withhold()
+		witnessed, held := core.Status().WitnessedAt, core.ConfigFollower().Client().Pin()
+		heldPin := held.GetVersion()
+		withholder.withhold(held)
 		evsservice.SwitchGateOffForTest(true)
 		defer evsservice.SwitchGateOffForTest(false)
 		lostId := tablet.Sidecar().Identity().SidecarId
-		if _, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
+		removed, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)
+		if err != nil {
 			t.Fatalf("remove Ana's tablet: %v", err)
 		}
+		if _, err := ana.Follower().Client().WaitFor(ctx, removed.GetVersion()); err != nil {
+			t.Fatalf("Ana's laptop does not hold the removal: %v", err)
+		}
 		key, err := ana.Gkm.RotateRepo(ctx, repoId)
-		if err != nil || key.Generation() != oldKey.Generation()+1 || key.Cause() != sidecar.GkmCauseRemove {
-			t.Fatalf("Ana's laptop makes no key that leaves the tablet out: %+v, %v", key, err)
+		if err != nil {
+			t.Fatalf("Ana's laptop makes no new key: %v", err)
+		}
+		if key.Generation() != oldKey.Generation()+1 || key.Cause() != sidecar.GkmCauseRemove || key.Auth().GetVersion() < removed.GetVersion() {
+			t.Fatalf("Ana's laptop makes key %d for cause %d at %d, not one that leaves the tablet out at %d",
+				key.Generation(), key.Cause(), key.Auth().GetVersion(), removed.GetVersion())
 		}
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatalf("Ben's phone asks api for the rest of the log: %v", err)
@@ -406,7 +418,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		closing.Screens().Says("ana's laptop", "plan at the end", after)
 		closing.Screens().Says("ben's phone", "refused change", sidecar.ErrHeadStop.Error(), string(sidecar.HeadStopUnwitnessed))
 		closing.expect(&caseNetwork{
-			network: team.T3Network, client: ana.Follower().Client(),
+			network: team.T3Network, client: ana.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{
 				ana.Sidecar().Identity().SidecarId: "ana's laptop", ben.Sidecar().Identity().SidecarId: "ben's laptop",
 				anaPhoneId: "ana's phone", benPhoneId: "ben's phone", lostId: "ana's tablet",
@@ -416,8 +428,8 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 				{deviceName: "ben's phone", byteCount: len(second)}, {deviceName: "ben's phone", byteCount: len(after)},
 			}}},
 			statements: []string{
-				"repo_create(directory) by ana's laptop", "sidecar_admit by ana's laptop", "member_admit by ana's laptop",
-				"sidecar_admit by ana's laptop", "repo_create by ana's laptop", "repo_grant by ana's laptop",
+				"sidecar_admit by ana's laptop", "repo_create(directory) by ana's laptop", "member_admit by ana's laptop",
+				"sidecar_admit by ana's laptop", "repo_create by ana's laptop", "repo_grant by ana's laptop", "repo_grant by ana's laptop",
 				"sidecar_admit by ana's laptop", "sidecar_admit by ben's laptop", "sidecar_revoke by ana's laptop",
 			},
 		})

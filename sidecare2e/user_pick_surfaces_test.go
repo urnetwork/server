@@ -389,12 +389,15 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Measured = "dana-pick17", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
+	closing := newCaseClose(t, "PICK-17", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		// the enclave's build ships the PICK world's models and projections, beside the one local model of Dana's desk
 		manifest := newUserPickEngine(t, userPickDesktop).Manifest()
 		manifest.Models = append(manifest.Models, computetest.ScriptedManifestModel(computetest.ScriptedModelDefault))
 		sidecar.UseInferReleaseManifestForTest(t, manifest)
 		sidecar.UseInferReleaseProjectionsForTest(t, userPickRelease())
+		world.public.expectImportWindows(closing)
 		world.readsNotice(t, userImportRoomProviderText)
 		room := world.launchAgents(ctx, t, name)
 		settings.Measured.measure(ctx, t, world, room)
@@ -494,7 +497,20 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 		runId := userBot4Agent(t, harness, agentId).Run().Id()
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, answer)
-		world.requirePrivate(t, map[string]string{"PICK-17 prompt": "Saffron canary", "PICK-17 answer": answer})
+
+		capture := closing.currentCapture()
+		closing.Plant(capture, "a prompt", prompt)
+		closing.Plant(capture, "an answer", answer)
+		listed, err := json.Marshal(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed("phone", name+"'s Files and data", string(listed))
+		closing.Screens().Says("phone", name+"'s Files and data", userPickGemma26b, "35×"+userPickProjected)
+		closing.Screens().Showed("phone", "the agent's run", phone.messagesText(t))
+		closing.Screens().Says("phone", "the agent's run", prompt, answer)
+		world.expectRoomEnds(closing, room)
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

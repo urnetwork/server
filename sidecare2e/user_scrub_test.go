@@ -387,6 +387,9 @@ func TestE2eUserScrub3(t *testing.T) {
 		dana.answers(&userScrubListAnswer{asked: "Keep both.", calls: []*computetest.ScriptedToolCall{userToolScriptedCall(t, "keep", "ur",
 			map[string]any{"command": "redactions keep " + github.Id[:12] + " " + database.Id[:12]})}}, &userScrubListAnswer{asked: "keep", result: true, text: tried})
 		dana.prompt(ctx, t, agent, "Keep both.", sidecar.HarnessStopEnded)
+		if asks := dana.requests(t, 0); !strings.Contains(asks[len(asks)-1], "Only the person can run that command.") {
+			t.Errorf("the agent's answer in Dana's place was not refused: %s", asks[len(asks)-1])
+		}
 		dana.harnessRefused(ctx, t, "redactions")
 		stands := func(when string) {
 			t.Helper()
@@ -498,10 +501,13 @@ func TestE2eUserScrub4(t *testing.T) {
 		}
 		assertUserHomeUpgradeAbsent(ctx, t, dana.phone.app.Core().EvsClient().Repo(userDayRepoId(t, repoId)), "notes/deploy.md")
 		runs = append(runs, keeper.Run().Id())
-		memory, err := dana.desk.view.Memory()
-		if err != nil {
-			t.Fatalf("read what the desk remembers: %v", err)
-		}
+		// what an answered run learned is kept behind the run (31.12, D-PAR-10), so the desk remembers it a moment later
+		memory := ""
+		awaitPassiveVaultT3(t, ctx, "the desk to remember how deploys push", func(context.Context) (bool, error) {
+			var err error
+			memory, err = dana.desk.view.Memory()
+			return strings.Contains(memory, "Deploys push with "), err
+		})
 		userScrubListHoldsNone(t, "the desk's memory", memory, values)
 		if !strings.Contains(memory, "Deploys push with [REDACTED:"+userScrubListGitHub+":") {
 			t.Errorf("the desk remembers %s", memory)

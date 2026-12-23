@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -336,10 +337,51 @@ func (self *bloggerWriter) start(ctx context.Context) (*bloggerServer, error) {
 		self.servers = append(self.servers, server)
 	}()
 	server.serving.Go(func() {
-		server.http.Serve(tls.NewListener(listener, config))
+		server.http.Serve(tls.NewListener(&bloggerDeviceListener{Listener: listener, clock: self.device.Settings.Clock}, config))
 	})
 	self.state.Set(bloggerWriterUp)
 	return server, nil
+}
+
+// The connections of a program on a device: a deadline it sets is by the device's clock, as the device's stream reads it,
+// where a case gave the device another than the world's.
+type bloggerDeviceListener struct {
+	net.Listener
+	// nil for the world's
+	clock sidecar.Clock
+}
+
+func (self *bloggerDeviceListener) Accept() (net.Conn, error) {
+	conn, err := self.Listener.Accept()
+	if err != nil || self.clock == nil {
+		return conn, err
+	}
+	return &bloggerDeviceConn{Conn: conn, clock: self.clock}, nil
+}
+
+type bloggerDeviceConn struct {
+	net.Conn
+	clock sidecar.Clock
+}
+
+// What the device's clock shows at t. The zero time is no deadline.
+func (self *bloggerDeviceConn) shown(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.Add(self.clock.Now().Sub(time.Now()))
+}
+
+func (self *bloggerDeviceConn) SetDeadline(t time.Time) error {
+	return self.Conn.SetDeadline(self.shown(t))
+}
+
+func (self *bloggerDeviceConn) SetReadDeadline(t time.Time) error {
+	return self.Conn.SetReadDeadline(self.shown(t))
+}
+
+func (self *bloggerDeviceConn) SetWriteDeadline(t time.Time) error {
+	return self.Conn.SetWriteDeadline(self.shown(t))
 }
 
 // Stops the running run: its listener unlistens at once, its server and open connections close, its change listener

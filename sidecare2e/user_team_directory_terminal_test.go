@@ -9,9 +9,16 @@
 package sidecare2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -39,9 +46,12 @@ const (
 // Ana's team with Ben in it, a laptop and a stock ur of each, and the repo Ana keeps.
 type userTeam6Terminals struct {
 	closing *caseClose
-	world   *World
+	// Ana's running sessions of Claude Code
+	sessions []*userTeam6Session
+	world    *World
 
 	ana, benLaptop           *sidecart3.T3Device
+	benId                    sidecar.Id
 	anaTerminal, benTerminal *userVariantNative
 	repoId                   sidecar.Id
 	tables                   userTeam5Version
@@ -90,7 +100,7 @@ func (self *userTeam6Terminals) open(ctx context.Context, t testing.TB, base *us
 	}
 	self.ana = team.Owner.Devices()[0]
 	ben := joinTeamAuditMember(ctx, t, self.world, team, self.ana, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-	self.benLaptop = ben.Devices()[0]
+	self.benLaptop, self.benId = ben.Devices()[0], ben.MemberId
 	for _, each := range []struct {
 		native   **userVariantNative
 		name     string
@@ -238,11 +248,10 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
 	self.piped(ctx, t, self.anaTerminal, readId+" pending", userTeam6TerminalReason, incoming...)
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Approve request %s?", readId), "approve", readId)
-	// her one yes grants once, and her no nothing, as the network's log holds it
-	benId := self.benTerminal.Binding.SidecarId
-	self.closing.Effects().Did(userTeam6ReadEffect, benId.String()+" reader")
+	// her one yes grants Ben once, on all his devices as he asked in person, and her no nothing: the network's log says so
+	self.closing.Effects().Did(userTeam6ReadEffect, self.benId.String()+" reader")
 	self.closing.Effects().Read(userTeam6ReadEffect, func(ctx context.Context) ([]string, error) {
-		return self.grants(ctx, watch, benId)
+		return self.grants(ctx, watch, self.benId)
 	})
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Deny request %s?", writeId), "deny", writeId, "--note="+userTeam6TerminalNote)
 
@@ -264,7 +273,7 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := sidecar.AclSidecarSubject(benId)
+	subject := sidecar.AclSidecarSubject(self.benTerminal.Binding.SidecarId)
 	if rights := acl.EvsAccess(subject, self.repoId, sidecar.AclTokenAudienceEvs, time.Now()).Rights; !rights.Has(sidecar.AclEvsRead) || rights.Has(sidecar.AclEvsWrite) {
 		t.Errorf("Ben holds %v of the repo, want reading alone", rights)
 	}
@@ -293,22 +302,183 @@ func (self *userTeam6Terminals) grants(ctx context.Context, watch *userTeam6Gran
 	return granted, nil
 }
 
-// Ana turns her project's runs off and on again, takes her computer out of the directory and takes back the name of her repo.
-// Ben finds neither any more.
-func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
+// Claude Code as the sidecar sees it: a process of its own in the project's folder, which runs ur for a session and lives
+// on. The daemon takes the process above a hook for the harness, so the case itself cannot run one: Ana's terminal would
+// be under it.
+type userTeam6Session struct {
+	process *exec.Cmd
+	asks    io.WriteCloser
+	answers *bufio.Reader
+}
+
+// Runs a command for each line it reads, and answers its exit code and output on one.
+const userTeam6SessionScript = `import json, subprocess, sys
+for line in sys.stdin:
+    ask = json.loads(line)
+    run = subprocess.run(sys.argv[1:] + ask["arguments"], input=ask["input"].encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(json.dumps({"code": run.returncode, "output": run.stdout.decode(errors="replace")}), flush=True)
+`
+
+// Ana starts Claude Code in folder, whose hook tells her sidecar of the session. A required hook fails where the daemon
+// did not take it.
+func (self *userTeam6Terminals) startSession(ctx context.Context, t testing.TB, folder string, sessionId string) *userTeam6Session {
 	t.Helper()
-	project := "--project=" + t.TempDir()
-	// a project starts at auto: less is announced at once, and more only on her yes
-	self.shows(ctx, t, self.anaTerminal, []string{": off ("}, "runs", "off", project)
-	self.shows(ctx, t, self.anaTerminal, []string{": off ("}, "runs", project)
-	words := self.confirm(ctx, t, self.anaTerminal, "Announce this project's runs in the team directory under auto, wider than its off now?", "runs", "auto", project)
-	if !strings.Contains(words, ": auto (") {
+	ur := self.anaTerminal.command(ctx)
+	process := exec.CommandContext(ctx, "python3", "-I", "-c", userTeam6SessionScript, ur.Path)
+	process.Env, process.Dir, process.WaitDelay = ur.Env, folder, ur.WaitDelay
+	asks, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := process.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Start(); err != nil {
+		t.Fatalf("start Claude Code: %v", err)
+	}
+	session := &userTeam6Session{process: process, asks: asks, answers: bufio.NewReader(answers)}
+	self.sessions = append(self.sessions, session)
+	event := fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, sessionId, folder)
+	if code, output := session.ur(t, event, "hook", "claude", "--required"); code != 0 {
+		t.Fatalf("Ana starts %s: exit %d\n%s", sessionId, code, output)
+	}
+	return session
+}
+
+// The session runs ur, given input.
+func (self *userTeam6Session) ur(t testing.TB, input string, arguments ...string) (code int, output string) {
+	t.Helper()
+	answer := struct {
+		Code   int    `json:"code"`
+		Output string `json:"output"`
+	}{}
+	line, err := []byte(nil), json.NewEncoder(self.asks).Encode(map[string]any{"arguments": arguments, "input": input})
+	if err == nil {
+		line, err = self.answers.ReadBytes('\n')
+	}
+	if err == nil {
+		err = json.Unmarshal(line, &answer)
+	}
+	if err != nil {
+		t.Fatalf("Claude Code runs ur %q: %v", arguments, err)
+	}
+	return answer.Code, answer.Output
+}
+
+// Every session's process ends, as Ana closes them.
+func (self *userTeam6Terminals) endSessions(t testing.TB) {
+	t.Helper()
+	for _, session := range self.sessions {
+		if err := errors.Join(session.asks.Close(), session.process.Wait()); err != nil {
+			t.Errorf("Claude Code ends: %v", err)
+		}
+	}
+	self.sessions = nil
+}
+
+// Ben's directory lists a run of Ana's for each of shown's projects, and none for hidden's.
+func (self *userTeam6Terminals) runsOf(ctx context.Context, t testing.TB, shown []string, hidden []string) {
+	t.Helper()
+	self.until(ctx, t, fmt.Sprintf("Ben's directory to list Ana's runs in %q and none in %q", shown, hidden), func() error {
+		words := self.benTerminal.Terminal(ctx, t, "directory", "ls", "--kind=run", "--active").Finish()
+		for _, project := range shown {
+			if !strings.Contains(words, project) {
+				return fmt.Errorf("it does not list %s:\n%s", project, words)
+			}
+		}
+		for _, project := range hidden {
+			if strings.Contains(words, project) {
+				return fmt.Errorf("it lists %s:\n%s", project, words)
+			}
+		}
+		return nil
+	})
+}
+
+// Each session of Ana's is announced until she opts out: for one project at her terminal, which takes its running session
+// back at once, then for every project on her other computer, which her terminal then follows. A project she turns on
+// again is announced alone.
+func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const tides, moorings, ferries = "tide-notes", "mooring-notes", "ferry-notes"
+	defer self.endSessions(t)
+	root := t.TempDir()
+	folder := func(project string) string { return filepath.Join(root, project) }
+	for _, project := range []string{tides, moorings, ferries} {
+		if err := os.Mkdir(folder(project), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs := func(wants string, project string, value ...string) {
+		t.Helper()
+		words := self.shows(ctx, t, self.anaTerminal, []string{wants}, slices.Concat([]string{"runs"}, value, []string{"--project=" + folder(project)})...)
+		if strings.Contains(words, "only this computer keeps the value") {
+			t.Errorf("Ana's other computers keep announcing %s:\n%s", project, words)
+		}
+	}
+	self.startSession(ctx, t, folder(tides), "tides-1")
+	self.runsOf(ctx, t, []string{tides}, nil)
+
+	// less is announced at once
+	runs(": off (", tides, "off")
+	self.runsOf(ctx, t, nil, []string{tides})
+	// the next session there starts before one elsewhere, whose announcement therefore comes after any of its own
+	self.startSession(ctx, t, folder(tides), "tides-2")
+	self.startSession(ctx, t, folder(moorings), "moorings-1")
+	self.runsOf(ctx, t, []string{moorings}, []string{tides})
+
+	_, directory := userDayTeamRecord(ctx, t, self.ana)
+	if err := directory.SetRuns(ctx, "", sidecar.DirectoryRunClaimsOff); err != nil {
+		t.Fatalf("Ana opts out on her other computer: %v", err)
+	}
+	runs(": off ("+sidecar.SidecarClaimsSourceMember+")", ferries)
+
+	// more only on her yes, for this project alone
+	words := self.confirm(ctx, t, self.anaTerminal, "Announce this project's runs in the team directory under auto, wider than its off now?",
+		"runs", "auto", "--project="+folder(tides))
+	if !strings.Contains(words, ": auto (") || strings.Contains(words, "only this computer keeps the value") {
 		t.Errorf("Ana's ur directory runs auto: %s", words)
 	}
+	self.startSession(ctx, t, folder(ferries), "ferries-1")
+	session := self.startSession(ctx, t, folder(tides), "tides-3")
+	self.runsOf(ctx, t, []string{tides}, []string{ferries})
+
+	// her agent may announce less here, and decides nothing for her other computers
+	kept := func() string {
+		config, err := self.ana.Sidecar().MemberHarnessConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := config.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, found := read.Key("claims")
+		if !found {
+			t.Fatal("Ana's other computer reads no choice of hers")
+		}
+		return string(claims)
+	}
+	before := kept()
+	if code, output := session.ur(t, "", "directory", "runs", "off"); code != 0 || !strings.Contains(output, "only this computer keeps the value") {
+		t.Errorf("Ana's agent runs ur directory runs off: exit %d\n%s", code, output)
+	}
+	if after := kept(); after != before {
+		t.Errorf("Ana's agent changed what her computers announce from %s to %s", before, after)
+	}
+	self.runsOf(ctx, t, nil, []string{tides, ferries})
+}
+
+// Ana opts out of announcing her runs, takes her computer out of the directory and takes back the name of her repo. Ben
+// finds none of them any more.
+func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.optOutRuns(ctx, t)
 
 	self.shows(ctx, t, self.anaTerminal, []string{"worker item: off"}, "worker", "off")
 	repo := "repo " + self.repoId.String()
-	words = self.confirm(ctx, t, self.anaTerminal, "Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?",
+	words := self.confirm(ctx, t, self.anaTerminal, "Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?",
 		"revoke", self.repoId.String())
 	if !strings.Contains(words, repo+": private marker version") {
 		t.Errorf("Ana's ur directory revoke: %s", words)

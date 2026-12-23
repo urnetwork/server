@@ -18,6 +18,10 @@ import worker  # noqa: E402
 from suite_source import SuiteSource  # noqa: E402  worker puts the suite's folder in the path
 
 
+# the constant that names a scripted desktop's ur to its case (user_site_desktop_test.go)
+MODEL_WORDS = "userSite3DeskBinaryEnv"
+
+
 def phase(name, minutes=5, **fields):
     return {"package": "example.test/sidecare2e", "required": [name], "minutes": minutes, "command": ["go"], **fields}
 
@@ -66,7 +70,7 @@ class DriverTest(unittest.TestCase):
         names = {name for name, _ in qualified} | {name for (package, _), tests in selection.items() if package == "sidecare2e"
                                                    for name in tests}
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
-        asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b",
+        asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b",
                 "site": rf'"{worker.SITE_ENVIRONMENT}"', "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(names):
@@ -206,6 +210,12 @@ class BuildTest(unittest.TestCase):
             self.build.add(one)
         return phases
 
+    def test_the_unoptimized_packages_inline_as_the_others_do(self):
+        self.assertNotIn("gcflags", self.build.go_flags)
+        flags = worker.Build(self.build.go, self.folder / "binaries", self.build.module, self.build.paths, {}, unoptimized=True).go_flags
+        self.assertEqual(len(worker.LARGE_PACKAGES), flags.count("=-N'"), flags)
+        self.assertNotRegex(flags, r"-l\b")
+
     def test_a_site_is_built_once_for_the_shards_that_open_it(self):
         self.build.needs |= {name: [("site", "mmm/site", "")] for name in ("TestE2eUserTier18", "TestE2eUserTier20Page")}
         bundle = self.folder / worker.SITE_BUNDLE
@@ -285,6 +295,27 @@ class BuildTest(unittest.TestCase):
         self.assertIn(f"-replace api_hosts_v1.json={worker.HOST_TABLES}/store5/api_hosts_v1.json", command)
         self.assertIn("-goos linux -goarch arm64", command)
 
+    def test_a_scripted_desktops_ur_is_built_once_by_its_script_and_named_to_its_tests(self):
+        self.build.needs |= {name: [("host-table", "store5", ""), ("model-ur", "store5", "")]
+                             for name in ("TestE2eUserSite3Desktop", "TestE2eUserHome2PairedAgent")}
+        script = self.folder / "build.sh"
+        # what build.sh does with its words, without the checkout's sources
+        script.write_text('echo "$PWD $*" >> "$1/../built"\ncat "$3" > "$1/ur"\n', encoding="utf-8")
+        with mock.patch.object(worker, "MODEL_BUILD", script):
+            plain, *scripted = self.phases("TestE2eUserStore5", "TestE2eUserSite3Desktop", "TestE2eUserHome2PairedAgent")
+        for one in scripted:
+            built = self.build.manifest["inputs"][one["required"][0]][worker.MODEL_ENVIRONMENT]
+            self.assertEqual({"file": "model-ur-store5/ur", "sha256": worker.sha256(self.folder / "binaries/model-ur-store5/ur")}, built)
+            self.assertEqual({built["file"]}, set(self.build.shard_files([one])) - set(self.build.shard_files([plain])))
+        sidecar, table = self.folder / "sidecar", worker.HOST_TABLES / "store5/api_hosts_v1.json"
+        self.assertEqual(f"{sidecar}/cli {self.folder}/binaries/model-ur-store5 {sidecar} {table} {self.build.go}\n",
+                         (self.folder / "binaries/built").read_text(encoding="utf-8"))
+
+        script.write_text('echo another table > "$1/ur"\n', encoding="utf-8")
+        self.build.compiled.clear()
+        with mock.patch.object(worker, "MODEL_BUILD", script), self.assertRaisesRegex(ValueError, "was built without .*store5"):
+            self.build.model_command_line("store5")
+
     def test_a_program_for_a_page_reaches_its_case_with_nodes_runtime(self):
         self.build.needs["TestE2eUserAttach17"] = [("js-program", "UR_VERIFIER=sidecar/sidecartest", "sidecar_page")]
         plain, page = self.phases("TestE2eUserStart2", "TestE2eUserAttach17")
@@ -321,6 +352,19 @@ class BuildTest(unittest.TestCase):
         table = self.folder / "needs.tsv"
         for value in ("192.0.2.7/24", "192.0.2.7 dev eth0", "lan"):
             table.write_text(f"TestE2eUserIrev12\tlan-address\t{value}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.read_needs(table)
+
+    def test_a_case_that_runs_a_tunnel_has_its_shard_give_the_worker_the_device_and_the_right(self):
+        self.build.needs["TestE2eUserIrev12"] = [("tun", "/dev/net/tun", "")]
+        plain, tun = self.phases("TestE2eUserStart2", "TestE2eUserIrev12")
+        served = set(self.build.shard_files([tun])) - set(self.build.shard_files([plain]))
+        self.assertEqual({"tun/device"}, served)
+        self.assertEqual(["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun"], worker.network_rights(self.build.shard_files([tun])))
+        self.assertEqual([], worker.network_rights(self.build.shard_files([plain])))
+        table = self.folder / "needs.tsv"
+        for value in ("/dev/mem", "yes", "/dev/net/tun -v"):
+            table.write_text(f"TestE2eUserIrev12\ttun\t{value}\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 worker.read_needs(table)
 

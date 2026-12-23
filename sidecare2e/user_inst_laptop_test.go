@@ -74,14 +74,13 @@ type inst1World struct {
 	Settings *inst1Settings
 
 	sessions []*inst1Run
-	// What the laptop's sessions had signed beside its admission: each statement's kind and its signer.
+	// What the laptop's sessions had signed beside its admission, in the log's order: each statement's kind and its signer. The
+	// admission of a device that joined among them is one; any other joined right after the laptop.
 	statements [][2]string
 	// The devices the case admitted beside the first, the phone and the laptop, by what the case calls each.
 	devices map[sidecar.Id]string
 	// Those of them whose runs in the vault the case reads beside the laptop's.
 	writers map[sidecar.Id]bool
-	// How many of them a pre-approved auth key admitted, and not the first device.
-	selfAdmitted int
 	// The entries Dana erased, which no longer say anything of their run.
 	erased map[sidecar.Id]bool
 }
@@ -343,11 +342,14 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	// the phone joins and makes the vault, and then the laptop and what follows it join
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("repo_create(vault)", "by phone")
-	for range len(names) - 2 - self.selfAdmitted {
-		record.Holds("sidecar_admit", "by first device")
+	joined := len(names) - 2
+	for _, statement := range self.statements {
+		if statement[0] == "sidecar_admit" {
+			joined--
+		}
 	}
-	for range self.selfAdmitted {
-		record.Holds("sidecar_admit", "by "+caseDelegationSigner)
+	for range joined {
+		record.Holds("sidecar_admit", "by first device")
 	}
 	for _, statement := range self.statements {
 		record.Holds(statement[0], statement[1])
@@ -696,6 +698,9 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			}
 		}
 		switch entry.Kind() {
+		case sidecar.RecordKindSessionEntry:
+			// ur keeps its own sessions this way, and one that nobody asked anything has no other entry
+			add(&run.Harness, sidecar.HarnessRunHarnessName)
 		case sidecar.RecordKindContext:
 			body := &protocol.ContextBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {

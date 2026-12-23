@@ -306,6 +306,14 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}
+		// her phone lists what waits once it read what the runs wrote, and hundreds of runs write more than its own look
+		// has the time for
+		if err := self.answers.Reader().Sync(step, self.vault); err != nil {
+			if churnLoadTransient(err) == "" {
+				return false, err
+			}
+			return false, nil
+		}
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
@@ -325,7 +333,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 }
 
 // A tool that also writes a file beside its own copy of the checkout, where the repository holds tmplHostedMarker: a
-// generator that a check starts. Every other tool is the checks' own.
+// generator that a check starts, which copies what follows the marker's first line. Every other tool is the checks' own.
 func tmplHostedArtifact(tool, version string) []byte {
 	artifact := tmplChecksArtifact(tool, version)
 	if tool != "staticcheck" {
@@ -335,9 +343,11 @@ func tmplHostedArtifact(tool, version string) []byte {
 	return fmt.Appendf(nil, `%s
 import os as _os
 if _os.path.exists(%q):
+    with open(%q, encoding="utf-8") as _file:
+        _rest = _file.read().partition("\n")[2]
     with open("../tree/api/generated.go", "w", encoding="utf-8") as _file:
-        _file.write("package api\n")
-%s`, header, tmplHostedMarker, body)
+        _file.write("package api\n" + _rest)
+%s`, header, tmplHostedMarker, tmplHostedMarker, body)
 }
 
 const tmplHostedMarker = "api/schema.txt"

@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -101,6 +102,7 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	bw.bwHome = &bwHome{userVariantWorld: world, settings: home, Domains: serveBwDomains(t, world.World, home.Sender, home.Domains...)}
 	self.deviceNames[self.Owner.Sidecar().Identity().SidecarId] = "first device"
 	self.statements = append(self.statements, "repo_create(directory) by first device")
+	self.hearLog(ctx, t)
 
 	// The device that writes the Team's configuration turns its mail on: another of hers would make mail settings of her
 	// own scope, which no indexer of the Team may read.
@@ -112,7 +114,7 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 		t.Fatal(err)
 	}
 	mail.Close()
-	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(vault) by first device", "repo_create(mailbox) by first device")
+	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(mailbox) by first device")
 
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
 	self.Phone = self.Receiver.userSdkPhone
@@ -158,7 +160,7 @@ func (self *bw6Team) addApp(ctx context.Context, t testing.TB, name string, host
 	userFindAdmitPhone(ctx, t, self.Owner, app.app)
 	self.standApp(ctx, t, app.userSdkPhone)
 	self.deviceNames[app.sidecarId] = name
-	self.statements = append(self.statements, "sidecar_admit by first device", "key_register by "+name)
+	self.statements = append(self.statements, "sidecar_admit by first device")
 	return app
 }
 
@@ -182,6 +184,9 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	if _, err := self.World.InstallApprovalGate(ctx, device); err != nil {
 		t.Fatal(err)
 	}
+	// a person's block set is hers: an indexer reads it with a receipt in its own record, which a daemon binds as it
+	// starts to follow the network
+	userDay4Record(ctx, t, device, false)
 	if indexer.mail, err = self.World.StartMail(ctx, device, true, self.indexerMail); err != nil {
 		t.Fatalf("start %s's mail: %v", name, err)
 	}
@@ -226,6 +231,15 @@ func (self *bw6Team) sync(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	if err := self.team.Sync(ctx, client.Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+	self.hearLog(ctx, t)
+}
+
+// Keeps what the Team's log holds so far for the close: a client lets the entries before its last base but one go.
+func (self *bw6Team) hearLog(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := self.closing.hearLog(ctx, self.Owner.Follower().Client()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -346,12 +360,10 @@ func (self *bw6Team) shares(t testing.TB, repoId sidecar.Id) []sidecar.Id {
 // The statements of the Team's log so far, in its order, by the names the close knows them by.
 func (self *bw6Team) logStatements(ctx context.Context, t testing.TB) []string {
 	t.Helper()
+	self.hearLog(ctx, t)
 	client := self.Owner.Follower().Client()
-	if err := client.CatchUp(ctx); err != nil {
-		t.Fatal(err)
-	}
 	statements := []string{}
-	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
+	for _, read := range self.closing.heardEntries(client, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the Team's log: %v", read.N, err)
@@ -416,7 +428,11 @@ func (self *bw6Team) checkBlockStatements(ctx context.Context, t testing.TB, wan
 // beside what her first device does, so the log's own order of them stands, once it has each as often as the case did.
 func (self *bw6Team) close(ctx context.Context, t testing.TB) {
 	t.Helper()
-	logged := self.logStatements(ctx, t)
+	// an app makes a vault or a listeners repo on its own time, which the close takes one of wherever it stands
+	logged := slices.DeleteFunc(self.logStatements(ctx, t), func(statement string) bool {
+		kind, _, _ := strings.Cut(statement, " by ")
+		return slices.Contains([]string{"repo_create(vault)", "repo_create(listeners)"}, kind) && !slices.Contains(self.statements, statement)
+	})
 	self.statements = append(self.statements, bw6BlockStatements(t, logged)...)
 	if slices.Equal(slices.Sorted(slices.Values(logged)), slices.Sorted(slices.Values(self.statements))) {
 		self.statements = logged
@@ -440,12 +456,27 @@ func (self *bw6Team) addAuditReader(ctx context.Context, t testing.TB, repoKind 
 	if !ok {
 		t.Fatal("the Team has no audit tag")
 	}
-	if _, err := self.team.FileStatement(ctx, self.Owner, bridge.SignedType_SIGNED_AUDIT_OPT_IN, &protocol.AuditOptIn{
+	// no one signer opts in to an audit reader: it is proposed, and done at once where the Team's owners need no second
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	optIn, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.AuditOptIn{
+		Header: &bridge.StatementHeader{
+			NetworkId: sidecar.Id(self.team.NetworkId).Bytes(), At: self.Owner.Follower().Client().Pin(), Nonce: nonce,
+			NotAfterMs: time.Now().Add(time.Minute).UnixMilli(),
+		},
 		ReaderAtoms: [][]byte{tagId.Bytes()}, NotAfter: time.Now().Add(7 * 24 * time.Hour).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := self.team.FileStatement(ctx, self.Owner, bridge.SignedType_SIGNED_AUTHORITY_PROPOSAL, &protocol.AuthorityProposal{
+		StatementType: uint32(bridge.SignedType_SIGNED_AUDIT_OPT_IN), Statement: optIn,
 	}); err != nil {
 		t.Fatalf("opt in to the audit reader: %v", err)
 	}
-	self.statements = append(self.statements, "audit_opt_in by first device")
+	self.statements = append(self.statements, "authority_proposal by first device")
 	policy := self.team.AclPolicy(self.team.settings.Grants...)
 	policy = strings.TrimSuffix(policy, "}") + fmt.Sprintf(`, "audit": {"reader": "tag:audit", "repos": ["kind:%s"]}}`, repoKind)
 	if _, err := self.team.SaveAclPolicy(ctx, self.Owner, policy); err != nil {

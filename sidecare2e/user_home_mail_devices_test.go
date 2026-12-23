@@ -362,6 +362,9 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		// he unpairs the closed tablet while mail waits to wake it. The phone's push shows that wait is over
 		phone.Stop(ctx, t)
 		phonesBefore, tabletsBefore := len(userHome9Pushes(phonePush, vendor)), len(userHome9Pushes(tabletPush, vendor))
+		if phonesBefore != 2 {
+			t.Errorf("the phone was pushed %d times, want twice: its app read the other letters live", phonesBefore)
+		}
 		peerId, err := sdk.ParseId(tablet.sidecarId.String())
 		if err != nil {
 			t.Fatal(err)
@@ -558,7 +561,12 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		home.sent(t, desktop, again.Value, sdk.SidecarSendOutcomeSent)
 		home.requireTaken(t, second)
 		home.answered = append(home.answered, second.Subject)
+		// he looks at what he sent, so the desktop has the mailbox as the laptop leaves it, and the next message waits in
+		// the segment the laptop is about to change
+		home.requireCopies(t, desktop, second, 1)
+		home.readsSent(t, desktop, second)
 
+		home.expectSleep(t, laptop, desktop)
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }
 		waiting := func() []*sidecar.EvsQueueEntry {
@@ -597,6 +605,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 			t.Fatalf("a message no prover has taken: %+v, %v", queued, err)
 		}
 		home.requireCopies(t, desktop, late, 1)
+		home.readsSent(t, desktop, late)
 		home.requireCopies(t, desktop, first, 1)
 		home.row(t, desktop, userHome9Inbox, letter.Subject)
 
@@ -647,12 +656,14 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		home.requireTaken(t, late)
 		home.answered = append(home.answered, late.Subject)
 		for _, device := range []*bwApp{laptop, desktop} {
-			home.requireCopies(t, device, late, 1)
-			home.requireCopies(t, device, first, 1)
+			// his inbox first, which an app that has just started shows once its mail is there
 			if row := home.row(t, device, userHome9Inbox, letter.Subject); !row.Flagged {
 				t.Errorf("the flag Sam set on the laptop is gone on the %s", device.Name)
 			}
+			home.requireCopies(t, device, late, 1)
+			home.requireCopies(t, device, first, 1)
 		}
+		home.readsSent(t, laptop, late)
 		if count := envelopes(); count > 1 {
 			t.Errorf("the store has %d envelopes of one message", count)
 		}
@@ -672,6 +683,7 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		for _, device := range []*bwApp{laptop, desktop} {
 			home.requireInbox(t, device)
 			home.requireCopies(t, device, both, 1)
+			home.readsSent(t, device, both)
 		}
 		home.closes(t, laptop, desktop)
 		home.finish(t, []*bwApp{laptop, desktop}, home.storeLog(laptop, desktop))

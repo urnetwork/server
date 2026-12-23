@@ -318,8 +318,13 @@ func TestE2eUserNotice5(t *testing.T) {
 	setupAddress := netip.AddrPortFrom(netip.MustParseAddr(noticeSetupHost), noticeSetupPort)
 	dialer := &noticeTunnelDialer{setupAddress: setupAddress, hosts: map[netip.Addr]string{}, ends: map[string]*noticeTunnelEnd{}}
 	allowlist := computetest.NewFakeSetupAllowlist()
+	var closing *caseClose
 	runUserTeeCaseOf(t, "NOTICE-5", &userTeeWorldArgs{
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence,
+		Close: func(made *caseClose) {
+			closing = made
+			leaveUserTeeChecks(closing, userTeeRecorded)
+		},
 		Harness: func(settings *sidecar.HarnessSettings) {
 			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
 			settings.SessionClaimRenewAfter = 16 * time.Hour
@@ -489,6 +494,9 @@ func TestE2eUserNotice5(t *testing.T) {
 			world.t.Errorf("the record holds %d model calls, wanted the one answered: %s", len(calls), dana.recordState())
 		}
 		world.requireLedger(ctx, directFixtureFunding, dana)
+		// the metrics' own scan is above: here the wire, the stores and the logs hold neither her prompt nor its answer
+		world.requirePrivate(map[string]string{"NOTICE-5 prompt": promptCanary, "NOTICE-5 answer": answerCanary})
+		closing.Screens().Says(userTeeLaptop, userTeeView, answerCanary+": filed.", string(sidecar.InferErrorTeeUnverified))
 	})
 }
 

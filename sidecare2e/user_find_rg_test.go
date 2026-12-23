@@ -31,8 +31,9 @@ import (
 const (
 	userFindFnPattern = `fn\s+parse_\w+`
 	// the files of a 5,000-file repository that are neither code nor one of the special ones below
-	userFindFilesPerPush = 400
-	userFindRecordCount  = 300
+	userFindRecordCount = 300
+	// the pushes that bring the units in
+	userFindUnitPushCount = 11
 	// One record file is 64 KiB, so the set is past a phone's 16 MiB read limit.
 	userFindRecordByteCount = 64 * 1024
 	userFindTaintedPath     = "src/rs/imported.rs"
@@ -50,6 +51,8 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
 		settings.Variant = userVariantHosted
+		// some four hundred searches, each held to ripgrep's or GNU grep's own
+		settings.Timeout = 8 * time.Minute
 		ctx, world := newUserFindWorld(t, run, settings)
 		journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
 		journey.seed(ctx, t)
@@ -66,12 +69,12 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		journey.withholdTainted(ctx, t)
 		journey.searchUnindexed(ctx, t)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
 		closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.core}, statements: userFindStatements(run, "core")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.core}, statements: world.statements("core")})
 		run.Complete()
 	})
 }
@@ -124,23 +127,39 @@ func userFindCorpus(canary string) map[string]string {
 		files[fmt.Sprintf("records/%04d.txt", index)] = strings.Repeat(line, userFindRecordByteCount/len(line))
 	}
 	for index := 0; len(files) < 5000; index += 1 {
-		dir := fmt.Sprintf("%02d", index%40)
+		dir, remark := fmt.Sprintf("%02d", index%40), userFindRemark(index)
 		switch index % 4 {
 		case 0:
-			files[fmt.Sprintf("src/go/%s/unit%04d.go", dir, index)] = fmt.Sprintf("package unit\n\nfunc Unit%04d() int {\n\treturn %d\n}\n", index, index)
+			files[fmt.Sprintf("src/go/%s/unit%04d.go", dir, index)] = fmt.Sprintf("package unit\n\n// %s\nfunc Unit%04d() int {\n\treturn %d\n}\n", remark, index, index)
 		case 1:
-			body := fmt.Sprintf("pub fn unit_%04d() -> u32 {\n    %d\n}\n", index, index)
+			body := fmt.Sprintf("// %s\npub fn unit_%04d() -> u32 {\n    %d\n}\n", remark, index, index)
 			if index%160 == 1 {
 				body += fmt.Sprintf("\nfn parse_unit_%04d(text: &str) -> u32 {\n    text.len() as u32\n}\n", index)
 			}
 			files[fmt.Sprintf("src/rs/%s/unit%04d.rs", dir, index)] = body
 		case 2:
-			files[fmt.Sprintf("src/py/%s/unit%04d.py", dir, index)] = fmt.Sprintf("def unit_%04d():\n    return %d\n", index, index)
+			files[fmt.Sprintf("src/py/%s/unit%04d.py", dir, index)] = fmt.Sprintf("# %s\ndef unit_%04d():\n    return %d\n", remark, index, index)
 		default:
-			files[fmt.Sprintf("src/ts/%s/unit%04d.ts", dir, index)] = fmt.Sprintf("export const unit%04d = (): number => %d;\n", index, index)
+			files[fmt.Sprintf("src/ts/%s/unit%04d.ts", dir, index)] = fmt.Sprintf("// %s\nexport const unit%04d = (): number => %d;\n", remark, index, index)
 		}
 	}
 	return files
+}
+
+// What a unit says of itself, as long as a small source file is: the same words in every unit, from another one on.
+func userFindRemark(index int) string {
+	words := strings.Fields(`amber barley canyon dolphin ember falcon garnet harvest island jungle kettle lantern meadow nectar orchid pebble
+		quartz ribbon saddle thistle umbrella velvet walnut yonder zephyr anchor bramble cobalt driftwood engine feather glacier hollow
+		indigo jasmine kernel lagoon marble nomad oyster pillow quiver raven sapling timber upland violin willow yellow zenith acorn
+		basket cinder dapple eagle flint grove hazel ivory jigsaw knuckle lichen mosaic nimble otter plume quilt rowan spindle tundra
+		umber valley whistle yarrow zinnia almond breeze copper dusk elbow fern gravel heron inkwell juniper kiln lemon mint nutmeg`)
+	at := index % len(words)
+	return strings.Join(slices.Concat(words[at:], words[:at]), " ")
+}
+
+// Whether path is one of the units, which are most of the repository.
+func userFindUnit(path string) bool {
+	return strings.HasPrefix(path, "src/") && strings.Contains(path, "/unit")
 }
 
 // UTF-16, little end first, with its mark.
@@ -152,7 +171,7 @@ func userFindUtf16(text string) string {
 	return string(encoded)
 }
 
-// Sam's laptop fills the repo a few hundred files a push, and both devices index it.
+// Sam's laptop fills the repo a few hundred files a push, and each push's index comes with it.
 func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 	t.Helper()
 	files := userFindCorpus(self.privacy.Canary("code"))
@@ -160,7 +179,14 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 	self.dir = t.TempDir()
 	// each push a minute after the last, as --sort modified orders the work tree
 	pushed := time.Now().Add(-time.Hour)
-	for paths := range slices.Chunk(slices.Sorted(maps.Keys(files)), userFindFilesPerPush) {
+	paths := slices.Sorted(maps.Keys(files))
+	units := slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return !userFindUnit(path) })
+	others := slices.DeleteFunc(paths, userFindUnit)
+	// A push's index rides it where its entries fit the writer's slots, as the first one's do, or are enough for the push
+	// to merge itself, as each one's of the units are. One in between waits ten minutes for a backfill, and until then
+	// every search reads its files (DESIGN §11.14).
+	pushes := slices.Collect(slices.Chunk(units, (len(units)+userFindUnitPushCount-1)/userFindUnitPushCount))
+	for _, paths := range append([][]string{others}, pushes...) {
 		writes := []*sidecar.EvsPathWrite{}
 		for _, path := range paths {
 			writes = append(writes, &sidecar.EvsPathWrite{Path: path, Content: bytes.NewReader([]byte(files[path]))})

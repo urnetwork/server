@@ -461,6 +461,18 @@ type tierMonth struct {
 	phone     *sidecart3.T3Device
 	host      *tierMonthHost
 	laptop    *tierDeskLaptop
+	// Her private note, which the close reads back.
+	note *caseRepoFile
+}
+
+// What the close holds her network to: her note and her two devices once each,
+// and in its signed log no enclave, month or payment.
+func (self *tierMonth) expect() {
+	self.world.closing.expect(&caseNetwork{
+		network: self.network.T3Network, client: self.device.Follower().Client(), files: []*caseRepoFile{self.note},
+		deviceNames: tierDeviceNames(self.device, map[string]*sidecar.Sidecar{"phone": self.phone.Sidecar()}),
+		statements:  []string{"sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_create(vault) by laptop"},
+	})
 }
 
 func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth {
@@ -478,6 +490,9 @@ func openTierMonth(ctx context.Context, world *tierDesk, name string) *tierMonth
 		device: network.Owner(), phone: network.Clients[1],
 	}
 	computeledger.RegisterComputeSpendableService(name, computeLedgerStripeBuyer{networkId: self.networkId})
+	if world.closing != nil {
+		self.note = world.closing.tierNote(ctx, t, network)
+	}
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeEnclaveWallet()
 	controller.InstallComputeNotices()

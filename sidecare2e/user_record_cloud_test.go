@@ -290,7 +290,11 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	t.Helper()
 	inner, cloud := *self.inst1World, *self.rec6World
 	inner.Laptop, cloud.inst1World = vm.inst1Laptop, &inner
-	vm.window = cloud.Open(ctx, t, self.named(t, "claude"), rec6Start{Trusted: true})
+	// the hook's own event follows its enrollment at once, before the device has admitted itself, so it waits there for a
+	// vault, and the run says so
+	claude := *self.named(t, "claude")
+	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
+	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true})
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}
@@ -301,7 +305,7 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	defer cancel()
 	vm.Binding = readUserStartSelectionBinding(enrollCtx, t, vm.s5NativeUr, self.Network.NetworkId, vm.Name)
 	self.devices[vm.Binding.SidecarId], self.writers[vm.Binding.SidecarId] = vm.Name, true
-	self.selfAdmitted++
+	self.statements = append(self.statements, [2]string{"sidecar_admit", "by " + caseDelegationSigner})
 	client := self.Phone.app.Core().ConfigFollower().Client()
 	if err := s5Wait(enrollCtx, func() error {
 		if err := client.CatchUp(enrollCtx); err != nil {
@@ -688,7 +692,13 @@ func TestE2eUserRec7(t *testing.T) {
 		// the VM took its configuration from the commit and sealed none of it, which its run says
 		done := world.AwaitWindow(ctx, t, first.window, true)
 		disturbed()
-		first.EndSpawned(ctx, t)
+		// its sidecar says goodbye, so the service ends its client at once and not with its lease (DESIGN 18.8)
+		if !first.EndSpawned(ctx, t) {
+			t.Errorf("%s ran no sidecar of its own", first.Name)
+		}
+		if active, err := worldNetworkActiveClientIds(ctx, world.Network.NetworkId); err != nil || active[server.Id(first.Binding.ClientId)] {
+			t.Errorf("the client of %s is still there after its goodbye: %v", first.Name, err)
+		}
 
 		// 2. The next session is another VM. It asks for the preview of the site on Dana's laptop.
 		second := world.openVm(ctx, t, "cloud vm 2")
@@ -723,12 +733,21 @@ func TestE2eUserRec7(t *testing.T) {
 		if err != nil || ended.Before(short.ends) {
 			t.Errorf("the port Dana gave until %s ended at %s: %v", short.ends, ended, err)
 		}
-		world.checkShut(ctx, t, short, "after the grant's end")
+		_, taken := logs.Conns()
+		// Dana's laptop ends the connection and the VM its port, each by its own clock as the grant ends
+		shutCtx, cancel := context.WithTimeout(ctx, world.limits.DialTimeout)
+		defer cancel()
+		if err := s5Wait(shutCtx, func() error { return userNetClosed(ctx, short.local, world.limits.DialTimeout) }); err != nil {
+			t.Errorf("after the grant's end: %v", err)
+		}
 		// the hour's grant and forward stand. The laptop tells the connections of one computer apart by no grant
 		// (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: the preview is reached anew, and nobody is asked
 		awaitUserNetReach(ctx, t, preview, hour.address(), "still here", world.limits.DialTimeout)
 		if _, conns := notes.Conns(); conns != 0 {
 			t.Errorf("Dana's notes took %d connections nobody allowed", conns)
+		}
+		if _, conns := logs.Conns(); conns != taken {
+			t.Errorf("Dana's logs took %d connections after their grant's end", conns-taken)
 		}
 		// a receipt counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
 		for _, port := range []*rec7Port{hour, short} {
@@ -744,7 +763,7 @@ func TestE2eUserRec7(t *testing.T) {
 		}
 		world.Ingress.SetOffline(second.Name, true)
 		second.kill(t)
-		world.reap(ctx, t, before, first, second)
+		world.reap(ctx, t, before, second)
 		again := world.awaitOpenRun(ctx, t, second)
 		if len(again.Covered) != 0 || len(again.Events) < len(left.Events) || !slices.Equal(again.Events[:len(left.Events)], left.Events) {
 			t.Errorf("the killed VM's run is %+v, not %+v as it left it", again, left)
@@ -806,7 +825,7 @@ func (self *rec7World) checkUnlisted(ctx context.Context, t testing.TB, vm *rec7
 	}
 }
 
-// The service takes the clients of VMs that are gone once their leases ran out, and no other of Dana's.
+// The service takes the clients of VMs that went without a goodbye once their leases ran out, and no other of Dana's.
 func (self *rec7World) reap(ctx context.Context, t testing.TB, before map[server.Id]bool, vms ...*rec7Vm) {
 	t.Helper()
 	networkId := self.Network.NetworkId

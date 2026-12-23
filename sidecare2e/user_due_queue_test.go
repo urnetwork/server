@@ -379,7 +379,7 @@ func TestE2eUserDue13(t *testing.T) {
 	extraServed, extraModel := dueNamedModel("due13-extra", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", JobForegroundMs: (10 * time.Minute).Milliseconds()})
 	meter := newDue13Meter()
 	// 31 agents open in one step, each with writes of its own to her network's record
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
 		greeted, heard := len(desk.calls(extraModel)), desk.hearAll(t)
 		meter.watch(func() bool { return heard.working("survey") || heard.working("archive") })
@@ -565,6 +565,7 @@ func TestE2eUserDue13(t *testing.T) {
 		if open := desk.harness.RunWaits(lead.Run().Id()).Open; len(open) != 0 {
 			t.Fatalf("the lead's run still waits on %+v", open)
 		}
+		desk.says(t, due26Laptop, due26RunView, "Write the atlas's 36 parts")
 	})
 }
 
@@ -706,6 +707,133 @@ func due13JobOf(t testing.TB, request *sidecar.InferRequest, callId string) due1
 	return due13Job{}
 }
 
+// Whether the job this call became runs now, as its events tell it.
+func (self *dueDeskEvents) jobRuns(callId string) bool {
+	self.stateLock.Lock()
+	events := self.events[:len(self.events):len(self.events)]
+	self.stateLock.Unlock()
+	runs := false
+	for i := range events {
+		event := &events[i]
+		if event.Type != sidecar.HarnessEventJobStart && event.Type != sidecar.HarnessEventJobUpdate && event.Type != sidecar.HarnessEventJobEnd {
+			continue
+		}
+		var call, status string
+		if event.Decode("call", &call) && call == callId && event.Decode("status", &status) {
+			runs = event.Type != sidecar.HarnessEventJobEnd && status == "running"
+		}
+	}
+	return runs
+}
+
+// DUE-13, step 4. One child's search is a job of the first pass, keeps every
+// core busy and is stopped for nothing. The check launched beside it asks its
+// model, reads and writes at once, and so does the lead that hears of it.
+func TestE2eUserDue13Quick(t *testing.T) {
+	leadServed, leadModel := dueNamedModel("due13-lead", nil)
+	indexServed, indexModel := dueNamedModel("due13-index", nil)
+	checkServed, checkModel := dueNamedModel("due13-check", nil)
+	index := &due11Child{name: "atlas-index", model: indexModel, path: "index.md", text: "# The archive\n", estimate: 20}
+	check := &due11Child{name: due13Check, model: checkModel, path: "checks/parts.md", text: "Every part names its legend.\n", estimate: 5}
+	meter := newDue13Meter()
+	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, indexServed, checkServed}, Configure: meter.install}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
+		desk.knows(ctx, t, leadModel, indexModel, checkModel)
+		heard := desk.hearAll(t)
+		meter.watch(func() bool { return heard.jobRuns("index") })
+		leadId, lead := desk.agent(t, due13Lead, leadModel)
+		desk.due13Tree(t, "archive", due13ArchiveCount)
+		desk.put(t, "brief.md", due13Brief)
+		role := desk.role(leadModel)
+		index.role, check.role = desk.role(indexModel), desk.role(checkModel)
+		plan := duePlan{Goal: "Index the archive", Ask: "Index the archive and check its parts.", Done: "The index is written and the parts are checked.",
+			FirstPass: []string{"index", "check"}, Deadline: "5:00 pm", Estimate: 20,
+			Steps: []dueStep{{Id: "index", Title: "Index the archive", State: "doing", Pass: 1, Estimate: index.estimate, Makes: []string{index.path}},
+				{Id: "check", Title: "Check the parts", State: "doing", Pass: 1, Estimate: check.estimate, Makes: []string{check.path}}}}
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("the long search, as the events tell it:\n%s", heard.due13Story(t, "index"))
+			}
+		})
+
+		// the long search is a child's job in the first pass, and the laptop's counters show every core busy
+		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", plan))
+		indexing := role.turn(t, "", dueCall(t, "launch-index", "agent_launch", &dueLaunch{Name: index.name, Model: index.model, Instructions: "Write " + index.path + ".",
+			Tools: []string{"read", "grep", "write", "work_plan", "job_stop"}, Paths: []string{index.path}, Workspace: "shared"}))
+		launched := role.turn(t, "", check.launch(t, "launch-check", time.Time{}),
+			dueCall(t, "wait-check", "agent_wait", map[string]any{"agents": []string{check.name}, "mode": "all"}))
+		searched := index.role.turn(t, "", dueCall(t, "index-plan", "work_plan", index.plan("doing")),
+			dueCall(t, "index", "grep", map[string]any{"pattern": due13LongPattern(), "path": "archive", "background": true}))
+		stopped := index.role.turn(t, "I have what I need of the archive.")
+		if err := desk.view.Prompt(leadId, "Index the archive and check its parts, in 2 hours. It is for "+desk.privacy.word("DUE-13 index reader")); err != nil {
+			t.Fatal(err)
+		}
+		for _, turn := range []*dueTurn{planned, indexing} {
+			role.request(ctx, t, turn)
+			turn.stall.Release()
+		}
+		role.request(ctx, t, launched)
+		index.role.request(ctx, t, searched)
+		searched.stall.Release()
+		job := due13JobOf(t, index.role.request(ctx, t, stopped), "index")
+		heard.until(ctx, t, "the long search to run", func() bool { return heard.jobRuns("index") })
+		desk.awaitBusy(ctx, t, meter, "the long search")
+
+		// the check is launched into the busy laptop, and nothing it does waits
+		read := check.role.turn(t, "", dueCall(t, "check-plan", "work_plan", check.plan("doing")), dueCall(t, "check-read", "read", map[string]string{"path": "brief.md"}))
+		wrote := check.role.turn(t, "", check.deliver(t)...)
+		checked := check.role.turn(t, "The parts are checked.")
+		waited := role.turn(t, "", dueCall(t, "wait-index", "agent_wait", map[string]any{"agents": []string{index.name}, "mode": "all"}))
+		launched.stall.Release()
+		check.role.request(ctx, t, read)
+		read.stall.Release()
+		if answer := dueAnswer(t, check.role.request(ctx, t, wrote), "check-read"); !strings.Contains(answer, strings.TrimSpace(due13Brief)) {
+			t.Fatalf("the check read\n%s", answer)
+		}
+		wrote.stall.Release()
+		check.role.request(ctx, t, checked)
+		checked.stall.Release()
+		if answer := dueAnswer(t, role.request(ctx, t, waited), "wait-check"); !strings.Contains(answer, "The parts are checked.") {
+			t.Fatalf("the lead did not hear of the check:\n%s", answer)
+		}
+		if !heard.jobRuns("index") {
+			t.Fatal("the long search was no longer at work when the lead heard of the check, so nothing was passed")
+		}
+		desk.workspaceHolds(t, check.path, check.text)
+		for _, row := range []string{"K-23", "K-33", "K-97"} {
+			if waits := heard.waits(t, row); len(waits) != 0 {
+				t.Fatalf("%d waits on %s beside the long search, the first %+v", len(waits), row, waits[0].HarnessWaitRecord)
+			}
+		}
+		for _, wait := range heard.waits(t, "K-19") {
+			if strings.Contains(wait.On, "call index ") {
+				t.Fatalf("a call waited for the long search's keys: %+v", wait.HarnessWaitRecord)
+			}
+		}
+
+		// the search is ended by its own agent, which writes the index
+		written := index.role.turn(t, "", index.deliver(t)...)
+		indexed := index.role.turn(t, "The archive is indexed.")
+		done := role.turn(t, "", dueCall(t, "done", "work_plan", plan.with(map[string]string{"index": "done", "check": "done"})))
+		finished := role.turn(t, "The archive is indexed and its parts are checked.")
+		waited.stall.Release()
+		stopped.release(dueCall(t, "stop-index", "job_stop", map[string]string{"id": job.Job}))
+		index.role.request(ctx, t, written)
+		heard.until(ctx, t, "the long search to end", func() bool { return !heard.jobRuns("index") })
+		for _, turn := range []*dueTurn{written, indexed} {
+			turn.stall.Release()
+		}
+		if answer := dueAnswer(t, role.request(ctx, t, done), "wait-index"); !strings.Contains(answer, "The archive is indexed.") {
+			t.Fatalf("the lead did not hear of the index:\n%s", answer)
+		}
+		done.stall.Release()
+		role.request(ctx, t, finished)
+		finished.stall.Release()
+		desk.idle(ctx, t, lead)
+		desk.workspaceHolds(t, index.path, index.text)
+		desk.says(t, due26Laptop, due26RunView, "The archive is indexed and its parts are checked.")
+	})
+}
+
 // DUE-13, Also. An agent with every job place taken starts its queued
 // first-pass job before the later one it queued first.
 func TestE2eUserDue13Jobs(t *testing.T) {
@@ -715,7 +843,7 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 	served.HarnessStrength, served.Measured, served.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
 	served.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", TypedTools: sidecar.HarnessSwitchOn}
 	meter := newDue13Meter()
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{served}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{served}, Configure: meter.install}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		heard := desk.hearAll(t)
 		id, agent := desk.agent(t, "summary-writer", model)
 		desk.due13Tree(t, "archive", 48)
@@ -805,5 +933,6 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 		}
 		desk.workspaceHolds(t, summary, "# Summary\n")
 		desk.workspaceHolds(t, appendix, "# Appendix\n")
+		desk.says(t, due26Laptop, due26RunView, "Write the summary, then its appendix")
 	})
 }

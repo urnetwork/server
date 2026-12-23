@@ -601,6 +601,9 @@ func safeDeskContinueMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
 			if err != nil {
 				return nil, err
 			}
+			if params.Enclave != "" {
+				return continued, nil
+			}
 			harness, err := running.Harness()
 			if err != nil {
 				return nil, err

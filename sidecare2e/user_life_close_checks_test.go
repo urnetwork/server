@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,7 +43,17 @@ func newLife3Close(t *testing.T) *caseClose {
 	closing.leaveOut("the subject of an order buys nothing and is charged nothing for it", sidecartest.CaseCheckMoney)
 	closing.leaveOut("what the case leaves is the legal record, whose two signatures and one production it reads as counsel", sidecartest.CaseCheckRecord)
 	closing.leaveOut("counsel has a staff route and no app, and the case reads each answer of it", sidecartest.CaseCheckScreen)
+	lifeCloseNoDevice(closing, "the account has no device to store by, and the hold's one object ends with the hold")
 	return closing
+}
+
+// The close of a case that runs no person's device: none logs, and nothing is stored, for the reason given. What the
+// services log is scanned apart from it.
+func lifeCloseNoDevice(closing *caseClose, reason string) {
+	closing.settings.Privacy.Classes = slices.DeleteFunc(slices.Clone(closing.settings.Privacy.Classes), func(class sidecartest.PrivacyClass) bool {
+		return class == sidecartest.PrivacyClassLog
+	})
+	closing.settings.Close.NoObjectsReason = reason
 }
 
 // LIFE-4's close, over a world that ends with Sam's account deleted: its log, balance and files answer nobody by then.

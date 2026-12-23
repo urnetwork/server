@@ -516,7 +516,8 @@ func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidec
 		t.Fatalf("the install of %s did not wait for Dana: %+v", asked.Template, waiting)
 	}
 	self.asked[[2]string{asked.Repository, asked.Template}] = waiting
-	return request, self.card(ctx, t, approvalId, asked.Repository, preview.Name)
+	// a change of an installed suite's drafts names its program alone, and its preview the repository
+	return request, self.card(ctx, t, approvalId, preview.Repository, preview.Name)
 }
 
 // The approval as Dana's phone shows it, a schedule that names the repository and the program.

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -31,6 +32,8 @@ type userFindClose struct {
 	draws map[string]int64
 	// the network's log, as caseNetwork.statements says
 	statements []string
+	// a device's search went to an indexer, over a stream the relay carried
+	reached bool
 	// networks beside Dana's own
 	others []*caseNetwork
 }
@@ -64,18 +67,26 @@ func (self *userFindWorld) finish(ctx context.Context, t testing.TB, closing *ca
 	}
 	closing.expect(append([]*caseNetwork{{
 		network: self.Network, client: self.phone.core.ConfigFollower().Client(), community: self.Settings.Variant == userVariantStore,
-		deviceNames: devices, files: files, draws: left.draws, statements: left.statements,
+		deviceNames: devices, files: files, draws: left.draws, statements: left.statements, reached: left.reached,
 	}}, left.others...)...)
 	closing.finish(ctx, t)
 }
 
-// The log of Dana's network as every FIND case leaves it: her devices, then each repo her phone made and shared with her.
-func userFindStatements(run *userVariantRun, repos ...string) []string {
-	statements := slices.Repeat([]string{"sidecar_admit by " + userStore1Owner}, 3)
-	if run.Variant == userVariantStore {
+// The log of Dana's network as every FIND case leaves it: her devices, the phone's mail key among them where she reads
+// mail there, an agent on each app, then each repo her phone made and shared with her.
+func (self *userFindWorld) statements(repos ...string) []string {
+	admitted, statements := "sidecar_admit by "+userStore1Owner, []string{}
+	if self.Settings.Variant == userVariantStore {
 		// her NAS began the network, and says that it holds the store
-		statements = append([]string{"indexer_set by nas"}, slices.Repeat([]string{"sidecar_admit by nas"}, 3)...)
+		admitted = "sidecar_admit by nas"
+		statements = append(statements, "indexer_set by nas")
 	}
+	statements = append(statements, admitted, admitted)
+	if slices.Contains(self.Settings.PhoneComponents, sdk.SidecarComponentMail) {
+		statements = append(statements, "key_register by phone")
+	}
+	statements = append(statements, admitted,
+		"repo_create(agents) by "+userFindDeskName, "repo_create(agent) by "+userFindDeskName, "repo_create(agent) by phone")
 	for range repos {
 		statements = append(statements, "repo_create by phone", "repo_grant by phone")
 	}

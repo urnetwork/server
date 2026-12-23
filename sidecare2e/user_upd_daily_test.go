@@ -223,10 +223,13 @@ func TestE2eUserUpd8(t *testing.T) {
 		updJoin(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		// also: her model calls leave by her network's exit home, and by nothing else
+		if _, made := world.vault(ctx, tb); !made {
+			// her yes is the first change of her harnesses' settings, which are kept in her own vault: it makes the vault where
+			// her phone has not
+			world.statements = append(world.statements, "repo_create(vault) by "+on.Name)
+		}
 		screen := on.At(ctx, tb, 0, []string{"ur", "models", "set", "--egress=exit:home"}, userOffAnswer{Asked: "set the models key?", Typed: "y"})
 		updSays(tb, "ur models set", screen, "egress default: unset -> exit:home")
-		// her yes is the first change of her harnesses' settings, which are kept in her own vault
-		world.statements = append(world.statements, "repo_create(vault) by "+on.Name)
 		// also: HTTPS_PROXY is set for sam, whose daemon is signed in to nothing
 		proxy, err := kit.Site.Proxy("127.0.0.1:0")
 		if err != nil {

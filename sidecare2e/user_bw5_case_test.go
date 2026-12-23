@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -20,17 +21,13 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Gives a case its whole bound, and has each device of a Community network take storage format 2: a block set is a
-// versionless file, which is of that format, and a store on a device of the owner's takes none until she turns it on.
-// change, nil for none, makes the case's own changes.
+// Gives a case its whole bound. change, nil for none, makes the case's own changes.
 func adjustBw5Home(caseId string, change func(settings *bwHomeSettings)) func(settings *bwHomeSettings) {
 	return func(settings *bwHomeSettings) {
 		settings.Timeout = caseBound(caseId)
-		if settings.Variant == userVariantStore {
-			settings.AdjustCore = func(name string, core *sidecar.SidecarSettings) { core.Storage.Format2 = true }
-		}
 		if change != nil {
 			change(settings)
 		}
@@ -227,6 +224,24 @@ func awaitBw5Set(ctx context.Context, t testing.TB, what string, receiver *sidec
 		return version <= set.Version, fmt.Errorf("it holds set %d", set.Version)
 	})
 	return set, time.Since(start)
+}
+
+// Stops a device's app until its Start. The app draws new provide keys at each start, so it refuses the contract that a
+// service's client still holds for the run before and ends that one sequence, as BW-1 states of its laptop.
+func stopBw5App(ctx context.Context, t testing.TB, bw *bwCase, device *bwApp) {
+	t.Helper()
+	receiver := regexp.QuoteMeta(device.app.Core().Identity().ClientId.String())
+	for _, end := range []string{
+		`exit contract verification failed \(Service\)$`,
+		`ack could not register contracts = Contract verification failed\.$`,
+		`exit could not receive ack = Contract verification failed\.$`,
+	} {
+		if err := bw.closing.Surprises().Expect("the restarted "+device.Name+" refuses a contract made for its last run",
+			sidecartest.CaseSurpriseError, `\] \[r\]`+receiver+`<-`+caseRedisId+` s\([0-9a-f-]+\) `+end, 0, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	device.Stop(ctx, t)
 }
 
 // The receipt of the owner's last block set, which her own devices alone read.

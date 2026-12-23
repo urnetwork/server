@@ -27,7 +27,7 @@ const (
 	userFindSparsePrefix = "docs"
 	userFindSparseGuide  = "docs/guide.md"
 	userFindSparseCode   = "src/rs/one.rs"
-	// a file an ignore file of the part left out keeps from every search
+	// a file an ignore file of the part left out keeps from every search but one whose glob names it
 	userFindSparseSkipped = "src/skipped.rs"
 )
 
@@ -44,12 +44,12 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		journey.searchTerminal(ctx, t)
 		journey.searchPhone(ctx, t)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_one() {}")
 		closing.Screens().Says(userVariantLaptop, "ur rg", "fn parse_one() {}")
-		world.finish(ctx, t, closing, &userFindClose{statements: userFindStatements(run, "tree")})
+		world.finish(ctx, t, closing, &userFindClose{statements: world.statements("tree")})
 		run.Complete()
 	})
 }
@@ -86,23 +86,25 @@ func (self *userFind3SparseJourney) push(ctx context.Context, t testing.TB) {
 	self.tree.files = files
 }
 
-// Those of the repo's files that the clone at dir holds the content of, checked out or not.
-func (self *userFind3SparseJourney) held(ctx context.Context, t testing.TB, dir string) []string {
+// Those of the repo's files that the clone at dir holds the content of, checked out or not: ur git keeps each blob as
+// git's own loose object (DESIGN-COMPUTE §13.4).
+func (self *userFind3SparseJourney) held(t testing.TB, dir string) []string {
 	t.Helper()
-	// stock git opens no sparse clone of ur git's, so it lists the clone's objects from beside it
-	reader := &userStartReturnGit{binary: self.git, env: os.Environ(), dir: t.TempDir()}
-	reader.run(ctx, t, "init", "--quiet", "--bare", ".")
-	oids := map[string]string{}
-	for path, content := range self.tree.files {
-		writeUserFindFile(t, reader.dir, "content", content)
-		oids[reader.run(ctx, t, "hash-object", "content")] = path
-	}
-	reader.env = append(reader.env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(dir, ".git", "objects"))
+	objects := filepath.Join(dir, ".git", "objects")
 	paths := []string{}
-	for _, oid := range strings.Fields(reader.run(ctx, t, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")) {
-		if path, ok := oids[oid]; ok {
+	for path, content := range self.tree.files {
+		oid := userFindBlobOid(content)
+		switch _, err := os.Stat(filepath.Join(objects, oid[:2], oid[2:])); {
+		case err == nil:
 			paths = append(paths, path)
+		case !errors.Is(err, fs.ErrNotExist):
+			t.Fatal(err)
 		}
+	}
+	if len(paths) == 0 {
+		loose, err := filepath.Glob(filepath.Join(objects, "??", "*"))
+		entries, dirErr := os.ReadDir(filepath.Join(dir, ".git"))
+		t.Logf("the clone holds none of the repo's files, of %d objects (%v), beside %v (%v)", len(loose), err, entries, dirErr)
 	}
 	slices.Sort(paths)
 	return paths
@@ -125,35 +127,38 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	whole := self.tree.checkout(ctx, t)
 	check := func(want []string, args ...string) {
 		t.Helper()
-		command := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{dir})...)
+		// a terminal's search is of the folder it stands in
+		command := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{"."})...)
+		command.Dir = dir
 		var output, said bytes.Buffer
 		command.Stdout, command.Stderr = &output, &said
 		err := command.Run()
 		var exit *exec.ExitError
 		if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1 && output.Len() == 0) || said.Len() != 0 {
-			t.Fatalf("ur rg %q over the sparse clone: %v (%s)", args, err, said.String())
+			t.Fatalf("ur rg %q over the sparse clone: %v (%s) %s", args, err, said.String(), output.String())
 		}
 		printed := output.String()
 		showUserFind(userVariantLaptop, "ur rg", printed)
 		if err != nil {
 			printed += userFindNoMatch
 		}
-		if wanted := userFindRipgrep(ctx, t, whole, dir, args...); printed != wanted {
+		if wanted := strings.ReplaceAll(userFindRipgrep(ctx, t, whole, dir, args...), dir, "."); printed != wanted {
 			t.Fatalf("ur rg %q over the sparse clone printed\n%s\nripgrep over the whole checkout printed\n%s", args, printed, wanted)
 		}
-		if held := self.held(ctx, t, dir); !slices.Equal(held, want) {
+		if held := self.held(t, dir); !slices.Equal(held, want) {
 			t.Fatalf("after ur rg %q the sparse clone holds %q, wanted %q", args, held, want)
 		}
 	}
 	docs := []string{userFindSparseGuide, "docs/notes.md"}
-	if held := self.held(ctx, t, dir); !slices.Equal(held, docs) {
+	if held := self.held(t, dir); !slices.Equal(held, docs) {
 		t.Fatalf("the sparse clone holds %q, wanted %q", held, docs)
 	}
-	check(docs, "-n", "parse_", "-g", "docs/**")
-	// an ignore file decides what is searched, so the search brings it
+	// an ignore file decides what is searched, so the search brings it: ripgrep enters every directory whatever the glob
 	ignored := append(slices.Clone(docs), "src/.ignore")
+	check(ignored, "-n", "parse_", "-g", "docs/**")
 	check(ignored, "--files")
-	rust := append(slices.Clone(ignored), userFindSparseCode, "src/rs/two.rs")
+	// a glob that takes a file in goes before any ignore file
+	rust := append(slices.Clone(ignored), userFindSparseCode, "src/rs/two.rs", userFindSparseSkipped)
 	check(rust, "-n", userFindFnPattern, "-g", "*.rs")
 	check(rust, "-n", "no such word anywhere", "-t", "rust")
 	every := append(slices.Clone(rust), "src/go/main.go", "vendor/dep.go")

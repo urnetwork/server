@@ -42,6 +42,8 @@ const (
 	// The seller's machines a willing enclave provider would rent.
 	noticePlainShape = "cpu-2"
 	noticeGpuShape   = "gpu-1"
+	// what ur prints, as the shared close names it
+	noticeTerminal = "terminal"
 )
 
 // A row of the plan's index of cases: its id and its milestone.
@@ -80,7 +82,8 @@ type noticeReleases struct {
 	// The folder in front of her PATH, where other companies' programs stand.
 	programs string
 	// Whether the broker still runs without its TEE half.
-	held *atomic.Bool
+	held    *atomic.Bool
+	closing *caseClose
 }
 
 // A release's manifest: the local model's entries and the support conversation's switch.
@@ -111,6 +114,7 @@ func (self *noticeReleases) ur(ctx context.Context, args ...string) (string, boo
 	command := self.dana.cli.command(ctx, self.dana.cli.executable, args...)
 	command.Env = append(slices.Clone(command.Env), "PATH="+self.programs+string(os.PathListSeparator)+filepath.Dir(self.dana.cli.executable))
 	output, err := runUserCliWithoutTty(command)
+	self.closing.Screens().Showed(userTeeLaptop, noticeTerminal, string(output))
 	return string(output), err == nil
 }
 
@@ -589,7 +593,12 @@ func TestE2eUserNotice1(t *testing.T) {
 	evidence.NrasHost = nras.Hostname()
 	held := &atomic.Bool{}
 	held.Store(true)
+	var closing *caseClose
 	runUserTeeCaseOf(t, "NOTICE-1", &userTeeWorldArgs{
+		Close: func(made *caseClose) {
+			closing = made
+			leaveUserTeeChecks(closing, userTeeRecorded)
+		},
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence, LocalModel: true,
 		// a gate's result, a policy and a list are read at the next question, not within minutes of it
 		Broker: func(settings *computeservice.ComputeEngineSettings) {
@@ -607,7 +616,7 @@ func TestE2eUserNotice1(t *testing.T) {
 		},
 	}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
-		releases := &noticeReleases{userTeeWorld: world, held: held}
+		releases := &noticeReleases{userTeeWorld: world, held: held, closing: closing}
 		// a release whose manifest leaves the switch off has no support conversation, so what the next two keep is theirs
 		releases.install(noticeManifest(world.local, false))
 		releases.install(noticeManifest(world.local, true))
@@ -684,7 +693,12 @@ func TestE2eUserNotice1(t *testing.T) {
 
 		holdNoticeVersionZero(t, readNoticeVersionZero(t, plan), deferrals, map[string][]string{"version 1": first, "the next release": second})
 		world.requireScriptSpent(0)
+		if calls := dana.modelCalls(ctx); len(calls) != 1 {
+			t.Errorf("the record holds %d model calls, wanted the one the next release served: %s", len(calls), dana.recordState())
+		}
 		world.requireLedger(ctx, directFixtureFunding, dana)
+		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: filed.")
+		closing.Screens().Says(userTeeLaptop, noticeTerminal, "Gemini CLI", "Copilot CLI", "not in this release", sidecar.ErrSshCommandRefused.Error())
 		world.requirePrivate(map[string]string{
 			"NOTICE-1 prompt": "Juniper canary", "NOTICE-1 answer": "Maple canary", "NOTICE-1 support message": "Birch canary",
 		})

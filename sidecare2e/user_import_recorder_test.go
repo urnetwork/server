@@ -1,8 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// IMP-20, over the world of user_import_room_world_test.go: what URnetwork's servers see while Dana has an import. The
-// recorder is the shared close's capture (case_close_test.go), which holds each request and answer of every block and of
-// api, the stores, Redis, the logs and the metrics.
+// IMP-20, over the world of user_import_room_world_test.go with the product's own rooms: what URnetwork's servers see
+// while Dana has an import, whose archives her vault keeps for it. The recorder is the shared close's capture
+// (case_close_test.go), which holds each request and answer of every block and of api, the stores, Redis, the logs and
+// the metrics.
 package sidecare2e
 
 import (
@@ -128,18 +129,18 @@ func (self *userImportPartReporter) Skipped() bool {
 // IMP-20: through the whole life of an import, URnetwork's servers see an enclave like any other and sealed writes. What it
 // was made from, what Dana types to it and what it answers reach no request, answer, store, log or metric of theirs.
 func TestE2eUserImp20(t *testing.T) {
-	reporter := &userImportPartReporter{T: t}
-	closing := newCaseCloseFor(t, reporter, "IMP-20", nil)
+	reportUserCase(t, "IMP-20", "default")
+	closing := newCaseClose(t, "IMP-20", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
-	settings.ConfigureWorld, settings.RemoteModel = closing.join, true
+	settings.ConfigureWorld, settings.Product, settings.RemoteModel = closing.join, true, true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, plain, stopped = computetest.FakePackStack, "stackpack/stackpack", "build1", "build2"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
 		const keepsSetup, keepsHost = "setup", "host:" + computetest.FakePackAddedHost
 		capture := closing.currentCapture()
-		dana.public.expectWindowEnds(closing, 100)
+		dana.public.expectImportWindows(closing)
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
 		apps := map[string]*sdk.Sidecar{"dana's laptop": dana.desk.app, "dana's phone": dana.phone.app, "sam's laptop": sam.desk.app, "sam's phone": sam.phone.app}
@@ -173,6 +174,8 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Plant(capture, "import's source", source)
 		closing.Plant(capture, "import's commit", first)
 		closing.Plant(capture, "import's name", stack)
+		closing.Plant(capture, userImportPackText, userImportSkillText)
+		closing.settings.Privacy.UnshownKindReasons[userImportPackText] = "a review names a pack's files and shows no text of theirs"
 		// she turns the pack's setup script on, which is off until a person does, and keeps it on the update that changes it
 		room := dana.get(ctx, t, stack, source, "--harness", "claude", "--on", keepsSetup)
 		dana.takeCards(t, userImportCreateCard)
@@ -181,6 +184,8 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.takeCards(t, userImportCreateCard)
 		dana.expectRoomEnds(closing, room, other)
 		installed := dana.installed(t, stack).Reference
+		// the store took what the setup left, with the pack's own text in it, which the scan at the end looks for too
+		dana.requireSnapshot(ctx, t, dana.installed(t, stack))
 		shown := dana.desk.mustRun(ctx, "import", "show", stack)
 		closing.Screens().Showed("laptop", "ur import show", shown)
 		closing.Screens().Says("laptop", "ur import show", stack, source, first)
@@ -213,9 +218,9 @@ func TestE2eUserImp20(t *testing.T) {
 		}
 		meter.run(ctx, t, at)
 		meter.requireBills(ctx, t, &userImportBill{enclaveId: room.at().EnclaveId, name: stack, seconds: userImportSeconds(running, at),
-			calls: 1, sidecarId: room.at().SidecarId, agentId: room.billingAgentId()},
+			calls: 1, sidecarIds: []sidecar.Id{room.at().SidecarId}, agentId: room.billingAgentId()},
 			&userImportBill{enclaveId: other.at().EnclaveId, name: plain, seconds: userImportSeconds(otherRunning, at),
-				calls: 1, sidecarId: other.at().SidecarId, agentId: own})
+				calls: 1, sidecarIds: []sidecar.Id{other.at().SidecarId}, agentId: own})
 
 		// 3. a delisting comes with the signed policy to every device alike, and no device says which skills it has
 		dana.delist(t, sidecar.ProgramFeaturedDelisting{Name: docs, Commits: []string{strings.TrimPrefix(docsPin, docs+"@")}, Code: "security",
@@ -238,9 +243,10 @@ func TestE2eUserImp20(t *testing.T) {
 		}
 		dana.takeCards(t, userImportCreateCard)
 		updated := dana.roomNamed(t, dana.installed(t, stack).Reference.Enclave)
-		if updated == room || room.room.state() != "deleted" {
-			t.Fatalf("the update left the import in its first room, which is %s", room.room.state())
+		if updated == room {
+			t.Fatal("the update left the import in its first room")
 		}
+		awaitUserImportGone(ctx, t, room)
 		dana.expectRoomEnds(closing, updated)
 		closing.Screens().Showed("laptop", "ur import show", dana.desk.mustRun(ctx, "import", "show", stack))
 		closing.Screens().Says("laptop", "ur import show", second)
@@ -251,6 +257,7 @@ func TestE2eUserImp20(t *testing.T) {
 			t.Fatalf("remove %s: %v", stack, err)
 		}
 		dana.takeCards(t, userImportDeleteCard)
+		awaitUserImportGone(ctx, t, updated)
 		dana.requireGone(ctx, t, updated)
 		dana.sponsor.change(ctx, other.at(), true)
 		dana.takeCards(t, userImportDeleteCard)
@@ -323,7 +330,66 @@ func TestE2eUserImp20(t *testing.T) {
 
 		// 2. and the scan: none of the planted words is in anything a server took, answered, kept, logged or counted
 		dana.finishClose(ctx, t, closing, slices.Collect(maps.Values(rooms))...)
-		reporter.checked = true
 	})
-	endUserImportPart(t, "IMP-20", "step 1's pull request, whose repository Dana's desk answers for (sidecar/program_import_repository.go), is not driven here")
+}
+
+// IMP-20's step 1, the pull request: an import works in a repository of Dana's, whose store takes its branch sealed, and
+// her desk opens the draft on her yes. Her git host reads what it says, through her own connection, and no server of
+// URnetwork's does. It is a world of its own, since the push and the delivery take the time the other steps have.
+func TestE2eUserImp20PullRequest(t *testing.T) {
+	reportUserCase(t, "IMP-20", "default")
+	closing := newCaseClose(t, "IMP-20", nil)
+	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld, settings.Product, settings.HostsRepository = closing.join, true, true
+	// the desk asks for the import's standing before each step of the delivery, which has to end inside the card's limit
+	settings.ApprovalTimeout = 3 * time.Minute
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
+		const stack, source, typed = computetest.FakePackStack, "stackpack/stackpack", "/ship in " + userImportRepositoryName
+		capture := closing.currentCapture()
+		dana.public.expectImportWindows(closing)
+		closing.Plant(capture, "import's name", stack)
+		closing.Plant(capture, "command Dana typed", typed)
+		repository := dana.publishRepository(ctx, t)
+		dana.connectHost(ctx, t)
+		room := dana.get(ctx, t, stack, source, "--harness", "claude")
+		dana.takeCards(t, userImportCreateCard)
+		dana.showsImport(ctx, t, closing, stack, room)
+
+		work := &userImportWork{oneCommand: true, topic: "rate-limits", file: "limits.md", content: "100 a minute, " + capture.CanaryText("import's file") + ".\n",
+			message: []string{"Add rate limits", "Keeps each key to 100 requests a minute, saffron."}}
+		pushed := func() int { return userImportPushes(capture.RequestLog(""), repository.id) }
+		before := pushed()
+		room.ships(ctx, t, repository, work)
+		if after := pushed(); after <= before {
+			t.Errorf("the recorder holds %d pushes to Dana's repository after the import's, and %d before it", after, before)
+		}
+		dana.requireHistory(ctx, t, room.currentRun(), typed)
+		closing.Screens().Showed("phone", "the import's history", dana.historyText(ctx, t, room.currentRun()))
+		closing.Screens().Says("phone", "the import's history", typed)
+		card := dana.pullCard(ctx, t, repository, work)
+		closing.showsImportCard(card, work.message...)
+
+		pull := dana.opensPull(ctx, t, card, work)
+		if !pull.Draft || pull.Title != work.message[0] || !strings.Contains(pull.Body, work.message[1]) || pull.HeadCommit != repository.tip(work.branch()) {
+			t.Errorf("Dana's git host opened %+v", pull)
+		}
+		if pushes := dana.hostPushes(t); len(pushes) != 1 {
+			t.Errorf("Dana's git host was pushed to %d times", len(pushes))
+		}
+		repository.git("fetch", "--quiet", "origin", "refs/heads/"+work.branch())
+		file := repository.git("show", "FETCH_HEAD:"+work.file)
+		if file != strings.TrimSpace(work.content) {
+			t.Errorf("Dana's clone got %q", file)
+		}
+		closing.Screens().Showed("laptop", "git show", file)
+		closing.Screens().Says("laptop", "git show", strings.TrimSpace(work.content))
+
+		tokens := map[string]string{}
+		for index, presentation := range dana.hostIssuer.Presentations() {
+			tokens[fmt.Sprintf("the git host's %s, presented %d", presentation.Kind, index)] = presentation.Token
+		}
+		dana.requirePrivate(t, tokens)
+		dana.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{dana.desk.core}, room)
+		dana.finishClose(ctx, t, closing, room)
+	})
 }

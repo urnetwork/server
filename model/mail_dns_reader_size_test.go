@@ -15,8 +15,8 @@ import (
 )
 
 // A selector whose answer is 512 bytes on the wire is right and needs no second query over TCP, and one byte more is a
-// large answer, but at a burner's name, whose word the platform drew. Each is read back from the wire, where a message
-// forgets that its names were compressed.
+// large answer, at a burner's name too: a receiver that asks without EDNS may not get it. Each is read back from the
+// wire, where a message forgets that its names were compressed.
 func TestMailDnsSelectorSizeIsTheWireSize(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -40,7 +40,7 @@ func TestMailDnsSelectorSizeIsTheWireSize(t *testing.T) {
 		{name: "maple-1234", size: 512, state: "ok", transports: []string{"udp"}},
 		{name: "walnut-1234", size: 513, state: "wrong", reason: "large_answer", transports: []string{"udp", "tcp"}},
 		{name: "maple-1234", burner: true, size: 512, state: "ok", transports: []string{"udp"}},
-		{name: "walnut-1234", burner: true, size: 513, state: "ok", transports: []string{"udp", "tcp"}},
+		{name: "walnut-1234", burner: true, size: 513, state: "wrong", reason: "large_answer", transports: []string{"udp", "tcp"}},
 	} {
 		owner := strings.Repeat("x", 26) + "._domainkey." + want.name + "." + domain + "."
 		transports := []string{}

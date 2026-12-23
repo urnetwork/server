@@ -580,7 +580,7 @@ func (self *scope9Approvals) forge(ctx context.Context, t testing.TB, canonical 
 		Action: &sidecar.StoredCanonicalAction{Action: canonical, Bytes: stored}}); err != nil {
 		t.Fatalf("file the forged request: %v", err)
 	}
-	if err := self.laptopRecord.Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
 	return approvalId

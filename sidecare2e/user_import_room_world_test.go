@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,7 +180,12 @@ type userImportRoomWorld struct {
 	// The verified policy of Dana's desk, her phone and then each further computer.
 	policies []*computetest.FakePolicyDevice
 	// What each device launches from and each import's folder, where the rooms are the product's.
-	provisions     map[*sidecar.Sidecar]*userImportProvision
+	provisions map[*sidecar.Sidecar]*userImportProvision
+	// Whether the broker answers no stop of a failed setup's enclave now, and how many went unanswered, of the root world alone.
+	stopsUnanswered atomic.Bool
+	stopsRefused    atomic.Int64
+	// Runs as a removal retires its enclave's cards, once its machine is gone, nil for nothing; of the root world alone.
+	retiring       atomic.Pointer[func()]
 	productFolders map[sidecar.Id]string
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.
 	host   *userImportRoomWorld
@@ -236,7 +242,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		}
 		if self.hostIssuer != nil {
 			for index, host := range self.hostIssuer.Hosts() {
-				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(140 + index)}), func(ctx context.Context) (net.Conn, error) {
+				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(170 + index)}), func(ctx context.Context) (net.Conn, error) {
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}

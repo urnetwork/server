@@ -653,15 +653,15 @@ func (self *sitePage) Enroll(ctx context.Context, t testing.TB, tab string) *sit
 	return reply.Admission
 }
 
-// Waits until tab shows the browser's admission in state.
-func (self *sitePage) AwaitAdmission(ctx context.Context, t testing.TB, tab string, state string) *sitePageAdmission {
+// Waits until tab shows the browser's admission in one of states.
+func (self *sitePage) AwaitAdmission(ctx context.Context, t testing.TB, tab string, states ...string) *sitePageAdmission {
 	t.Helper()
 	var last *sitePageReply
 	if err := self.await(ctx, func() bool {
 		last = self.Call(ctx, t, tab, "admissionStatus")
-		return last.Ok && last.Admission != nil && last.Admission.State == state
+		return last.Ok && last.Admission != nil && slices.Contains(states, last.Admission.State)
 	}); err != nil {
-		t.Fatalf("%s shows no %s admission: %v %s\n%s", tab, state, err, last.raw, self.diagnosis())
+		t.Fatalf("%s shows no %s admission: %v %s\n%s", tab, strings.Join(states, " or "), err, last.raw, self.diagnosis())
 	}
 	return last.Admission
 }
@@ -681,6 +681,17 @@ func (self *sitePage) told(count int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// Every message the page was given, for a scan of what it may not hold.
+func (self *sitePage) Shown() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	texts := []string{}
+	for _, message := range self.shown {
+		texts = append(texts, string(message))
+	}
+	return texts
 }
 
 // Asks again until found is true, as a page that polls.

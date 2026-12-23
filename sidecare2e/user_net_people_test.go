@@ -91,14 +91,6 @@ func newUserNetTeam(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	return self
 }
 
-// Keeps the entries client holds of its network's log for the close, before the next save of its configuration.
-func hearUserNetLog(ctx context.Context, t testing.TB, closing *caseClose, client *sidecar.ConfigClient) {
-	t.Helper()
-	if err := closing.hearLog(ctx, client); err != nil {
-		t.Fatalf("read the network's log: %v", err)
-	}
-}
-
 // The Owner's desk.
 func (self *userNetTeam) desk() *sidecart3.T3Device {
 	return self.team.Owner.Devices()[0]
@@ -240,7 +232,8 @@ func (self *userNetTeam) nameDevices(ctx context.Context, t testing.TB, natives 
 func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy string, natives ...*userVariantNative) {
 	t.Helper()
 	// the policy is the Team's own: no service reads what its admin notes in it
-	policy = "// " + self.world.World.T3().Net().Capture().CanaryText("net policy note") + "\n" + policy
+	note := self.world.World.T3().Net().Capture().CanaryText("net policy note")
+	policy = "// " + note + "\n" + policy
 	pin, err := self.team.SaveAclPolicy(ctx, self.desk(), policy)
 	if err != nil {
 		t.Fatalf("save the Team's policy: %v", err)
@@ -249,6 +242,16 @@ func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy st
 	for _, native := range natives {
 		native.AwaitConfig(ctx, t, pin.GetVersion())
 	}
+	// the desk reads back what the Team's log holds, note and all
+	plan, err := self.desk().Sidecar().PlanAclPolicy(ctx, []byte(policy))
+	if err != nil {
+		t.Fatalf("read the Team's policy: %v", err)
+	}
+	stored := string(plan.BaseHead.File(sidecar.ConfigHeadPolicyPath))
+	if stored != policy {
+		t.Errorf("the Team's log holds another policy than its admin saved: %q", stored)
+	}
+	showUserNet(self.closing, "desk", "the Team's policy", stored, note)
 }
 
 // What a network without a policy allows, but for its people's standing reach to each other's devices and their word on a
@@ -456,12 +459,6 @@ func awaitUserNetReach(ctx context.Context, t testing.TB, service *userNetServic
 	}
 	t.Cleanup(reached.close)
 	return reached
-}
-
-// Keeps what a device showed its person for the close, which holds it to every part.
-func showUserNet(closing *caseClose, device string, what string, screen string, parts ...string) {
-	closing.Screens().Showed(device, what, screen)
-	closing.Screens().Says(device, what, parts...)
 }
 
 // Nothing on this computer listens on port.

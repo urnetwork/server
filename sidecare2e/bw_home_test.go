@@ -126,6 +126,10 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 		userFindAdmitPhone(ctx, t, self.Owner, self.Receiver.app)
 	case userVariantStore:
 		self.Receiver.becomeStore(ctx, t)
+		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
+		// until she turns it on in the storage settings
+		turnOnUserIslandFormat2(ctx, t, self.Receiver.app, false, false)
+		awaitUserFormat2(ctx, t, "the laptop", self.Receiver.app.Core())
 	}
 	self.standApp(ctx, t, self.Receiver.userSdkPhone)
 
@@ -157,6 +161,10 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 		self.Receiver.admit(ctx, t, self.Handset)
 	}
 	self.standApp(ctx, t, self.Handset.userSdkPhone)
+	if settings.Variant == userVariantStore {
+		// what the laptop's store takes, the phone hears from the laptop
+		awaitUserFormat2(ctx, t, "the phone", self.Handset.app.Core())
+	}
 	self.Phone = self.Handset.userSdkPhone
 	version := self.Receiver.app.Core().ConfigFollower().Client().Pin().GetVersion()
 	if _, err := self.Handset.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
@@ -244,11 +252,6 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 func (self *bwApp) adjustCore(settings *sidecar.SidecarSettings) {
 	if self.disk != nil {
 		settings.Connect.StorageFs = self.disk
-	}
-	if self.home.settings.Variant == userVariantStore {
-		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
-		// until she turns it on
-		settings.Storage.Format2 = true
 	}
 	if self.home.settings.AdjustCore != nil {
 		self.home.settings.AdjustCore(self.Name, settings)

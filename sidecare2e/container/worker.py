@@ -33,6 +33,8 @@ from suite_source import SuiteSource  # noqa: E402
 
 
 HOST_TABLES = CONTAINER.parent / "testdata"
+MODEL_BUILD = HOST_TABLES / "native_model/build.sh"
+MODEL_ENVIRONMENT = "UR_SITE3_UR"
 DEFAULT_HOST_TABLE = "store5"
 HOST_TABLE_WORDS = "requires binaries built with a host table"  # what a test says that was built without one
 PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
@@ -40,6 +42,8 @@ PAGE_PLATFORM = {"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"}
 GO_FLAGS = "-mod=readonly -trimpath"
 LINK_FLAGS = "-s -w"
 # These take most of a build's time and memory, which --unoptimized trades for slower tests.
+# They take -N alone. With -l their copy of a generic function (crypto/hkdf.Expand) lets an argument escape that the other
+# packages keep on their stack; the linker keeps one copy for all, and a grown stack then leaves it a stale pointer.
 LARGE_PACKAGES = ("sidecar", "sdk", "server/controller", "server/model", "server/monitor", "server/sidecare2e")
 # A build tag whose files import a module inside a sibling checkout that the server's go.mod does not require.
 NESTED_MODULES = {"sidecar_page_console": "sdk/js"}
@@ -116,10 +120,12 @@ NEED_VALUES = {
     "module-test": r"[a-z][a-z0-9_/-]*",
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "release-ur": r"[a-z0-9-]+",
+    "model-ur": r"[a-z0-9-]+",
     "source": r"[a-z][a-z0-9_/.-]*",
     "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
     "lan-address": r"[0-9]{1,3}(\.[0-9]{1,3}){3}",
+    "tun": r"/dev/net/tun",
 }
 
 
@@ -227,7 +233,7 @@ class Build:
     def __init__(self, go, folder, module, paths, needs, inputs=None, unoptimized=False):
         self.go, self.folder, self.module, self.paths, self.needs = go, folder, module, paths, needs
         self.given = inputs or {}
-        self.go_flags = " ".join([GO_FLAGS, *(f"'-gcflags=github.com/urnetwork/{name}=-N -l'" for name in LARGE_PACKAGES
+        self.go_flags = " ".join([GO_FLAGS, *(f"'-gcflags=github.com/urnetwork/{name}=-N'" for name in LARGE_PACKAGES
                                               if unoptimized)])
         self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": self.go_flags,
                          "link_flags": LINK_FLAGS, "tests": [], "inputs": {}}
@@ -316,6 +322,19 @@ class Build:
         if table:
             command += ["-replace", f"api_hosts_v1.json={HOST_TABLES / table / 'api_hosts_v1.json'}"]
         return self.make(name, command, sidecar, {})
+
+    def model_command_line(self, table):
+        """The `ur` of a desktop whose local model a case scripts, as the script beside its model builds it."""
+        name = f"model-ur-{table}/ur"
+        if name in self.compiled:
+            return self.compiled[name]
+        # build.sh replaces files under the checkout's own name, so its go command must start there
+        sidecar, table = self.paths["sidecar"].resolve(), HOST_TABLES / table / "api_hosts_v1.json"
+        built = self.make(name, ["sh", str(MODEL_BUILD), str((self.folder / name).parent), str(sidecar), str(table), self.go],
+                          sidecar / "cli", PLATFORM)
+        if table.read_bytes() not in (self.folder / name).read_bytes():
+            raise ValueError(f"{name} was built without {table}")
+        return built
 
     def release_scripts(self):
         """ur.io's scripts, served beside the release's `ur`, where a test that installs or removes one reads them."""
@@ -414,6 +433,11 @@ class Build:
                 self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
                 names |= {built["file"]} | self.release_scripts()
                 continue
+            if need == "model-ur":
+                built = self.model_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})[MODEL_ENVIRONMENT] = built
+                names.add(built["file"])
+                continue
             if need == "variable":
                 variable, _, text = value.partition("=")
                 self.manifest["inputs"].setdefault(name, {})[variable] = {"value": text}
@@ -425,6 +449,14 @@ class Build:
                 self.files[served].parent.mkdir(exist_ok=True)
                 self.files[served].write_text(value + "\n", encoding="utf-8")
                 self.manifest["inputs"].setdefault(name, {})["UR_E2E_LAN_ADDRESS"] = {"value": value}
+                names.add(served)
+                continue
+            if need == "tun":
+                # entry.sh leaves the worker the right to make a tunnel device where this file is served
+                served = "tun/device"
+                self.files[served] = self.folder / served
+                self.files[served].parent.mkdir(exist_ok=True)
+                self.files[served].write_text(value + "\n", encoding="utf-8")
                 names.add(served)
                 continue
             if need == "source":
@@ -574,8 +606,11 @@ def write_input(stream, settings, campaign, shard, files):
 
 
 def network_rights(files):
-    """What `docker run` needs for entry.sh to give loopback an address. The tests' own user holds no capability."""
-    return ["--cap-add", "NET_ADMIN"] if any(name.startswith("lan-address/") for name in files) else []
+    """What `docker run` needs for entry.sh to give loopback an address, or the tests a tunnel device of their own. The
+    tests' own user holds no capability but NET_ADMIN over the shard's own network, which leads nowhere, beside a tunnel."""
+    tun = "tun/device" in files
+    rights = ["--cap-add", "NET_ADMIN"] if tun or any(name.startswith("lan-address/") for name in files) else []
+    return rights + (["--device", "/dev/net/tun"] if tun else [])
 
 
 def free_memory_percent():

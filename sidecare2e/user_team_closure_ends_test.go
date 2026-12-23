@@ -6,8 +6,12 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +23,7 @@ import (
 	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -64,6 +69,14 @@ func addUserTeam9Sponsor(ctx context.Context, t testing.TB, world *computeEnclav
 // room and the broker keeps neither, while an enclave of another network runs on.
 func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 	qualification := qualifyUserTeam(t, "TEAM-9", 1, computeBudgetChildEnv)
+	// the child has the world, and the parent nothing to close
+	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
+		closing := newCaseClose(t, "TEAM-9", nil)
+		closing.settings.Privacy.NoCanaryReason = "nobody writes anything: no agent runs in either enclave"
+		closing.leaveOut("TestE2eUserTeam9 reads what a deleted Team's credit comes to", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the Team's own log ends with the Team", sidecartest.CaseCheckRecord)
+		closing.leaveOut("a deleted Team has no device left to show its enclaves on", sidecartest.CaseCheckScreen)
+	}
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
 		team, ben := addUserTeam9Sponsor(ctx, t, world)
@@ -108,6 +121,40 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 			t.Fatal("the Team's deletion ended another network's enclave")
 		}
 		t.Log("the Team's deletion destroyed its running room and removed both its enclaves, and Bea's runs on")
+		closing := caseCloseRunning.Load()
+		const destroyed = "room the provider destroyed"
+		closing.Effects().Did(destroyed, running.SidecarId.String())
+		closing.Effects().Did(destroyed, stopped.SidecarId.String())
+		closing.Effects().Refused(destroyed, other.SidecarId.String())
+		closing.Effects().Read(destroyed, func(context.Context) ([]string, error) {
+			ended := []string{}
+			for sidecarId, room := range map[sidecar.Id]*enclaveRoom{
+				running.SidecarId: runningRoom, stopped.SidecarId: stoppedRoom, other.SidecarId: world.rooms.of(other.SidecarId),
+			} {
+				if room.state() == "deleted" {
+					ended = append(ended, sidecarId.String())
+				}
+			}
+			return ended, nil
+		})
+		// each enclave enrolled by a key api made for it, which stands in the answer that made it and the request that spent
+		// it, and which the close holds to a spent one where api keeps the answer
+		capture := world.T3().Net().Capture()
+		if err := errors.Join(
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		clients := []string{}
+		for _, device := range team.Owner.Devices() {
+			clients = append(clients, regexp.QuoteMeta(device.Sidecar().Identity().ClientId.String()))
+		}
+		if err := closing.Surprises().Expect("a device of the Team was opening a session with an enclave that ended as the case did", sidecartest.CaseSurpriseError,
+			`^\[tls\](`+strings.Join(clients, "|")+`) client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2*len(clients)); err != nil {
+			t.Fatal(err)
+		}
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }
@@ -127,9 +174,16 @@ func projectUserTeam9MailRoutes(ctx context.Context, t testing.TB, cursor *model
 // a sender that still holds the old answer is refused before it sends the message.
 func TestE2eUserTeam9MailEnds(t *testing.T) {
 	qualification := qualifyUserTeam(t, "TEAM-9", 1, "")
+	closing := newCaseClose(t, "TEAM-9", nil)
+	closing.leaveOut("the mail that reached the Team before is a few bytes, and TestE2eUserTeam9 reads what its credit comes to", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the refused message is on no device and in no store to count: the privacy check looks for its words", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the Team's own log ends with the Team", sidecartest.CaseCheckRecord)
+	closing.leaveOut("a deleted Team has no device left to show its mail on", sidecartest.CaseCheckScreen)
 	settings := defaultWorldSmokeSettings()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := NewWorld(t, DefaultWorldSettings())
+		worldSettings := DefaultWorldSettings()
+		worldSettings.CaseClose = closing
+		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -162,19 +216,24 @@ func TestE2eUserTeam9MailEnds(t *testing.T) {
 		}, nil); err != nil {
 			t.Fatalf("the deleted Team's domain still answers a mail host: %v", err)
 		}
-		const sender = "late@sender.example"
+		const sender, words, kind = "late@sender.example", "Nobody reads this any more.", "the refused message"
+		closing.settings.Privacy.UnshownKindReasons[kind] = "its sender is refused before the message is sent"
+		closing.Plant(world.T3().Net().Capture(), kind, words)
 		late := &WorldMailDelivery{Dns: route, From: sender, To: []string{mailbox.Address},
-			Message: worldMailMessageBytes(sender, mailbox.Address, "After the Team", "late.team9@sender.example", "Nobody reads this any more.")}
+			Message: worldMailMessageBytes(sender, mailbox.Address, "After the Team", "late.team9@sender.example", words)}
 		userRecoveryWait(ctx, t, "the refusal of mail to the deleted Team", func() (bool, error) {
+			// the mail edge no longer knows the domain, so it ends the sender's TLS before the envelope
 			err := world.DeliverMail(ctx, late, settings.Mail.Mail)
-			if err != nil {
-				t.Logf("the late sender was refused: %v", err)
+			if err == nil {
+				return false, nil
 			}
-			return err != nil, nil
+			t.Logf("the late sender was refused: %v", err)
+			return strings.Contains(err.Error(), "remote error: tls: unrecognized name"), nil
 		})
 		if ctx.Err() != nil {
 			t.Fatalf("the late delivery ended with the case: %v", ctx.Err())
 		}
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }
@@ -183,16 +242,26 @@ func TestE2eUserTeam9MailEnds(t *testing.T) {
 // time passes with no run and nothing sent.
 func TestE2eUserTeam9SchedulesEnd(t *testing.T) {
 	qualification := qualifyUserTeam(t, "TEAM-9", 1, "")
+	closing := newCaseClose(t, "TEAM-9", nil)
+	closing.leaveOut("TestE2eUserTeam9 reads what a deleted Team's credit comes to", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the Team's own log ends with the Team", sidecartest.CaseCheckRecord)
 	setup := &userReviewSetup{member: "team-9-cleo"}
 	withProgramWorldOf(t, setup, func(t testing.TB, ctx context.Context, world *programWorld) {
 		scope := &sidecar.ProgramStandingScope{MailRecipients: []string{world.mailbox.Address}}
 		program, _ := world.save(ctx, t, "studio-note", []string{"mail_send"}, "Send the studio's note to the approved list.")
-		world.turns(t,
-			&computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{world.send(t, "note", world.mailbox.Address, "Studio note", "The studio opens at noon.")}},
+		const words = "The studio opens at noon."
+		closing.Plant(world.world.T3().Net().Capture(), "the studio's note", words)
+		noteTurn := &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{world.send(t, "note", world.mailbox.Address, "Studio note", words)}}
+		world.turns(t, noteTurn,
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "note"}, Text: []string{"The note is out."}},
 		)
 		first, _ := world.scheduleOnce(ctx, t, program, "", scope)
 		world.awaitDelivered(ctx, t, world.mailbox.Address, "Studio note")
+		note, err := awaitUserMailGroupMessage(ctx, world.mailbox.Mail, world.mailbox.MailboxId, world.mailbox.Address, "Studio note", DefaultWorldMailSettings())
+		if err != nil {
+			t.Fatalf("read the studio's note: %v", err)
+		}
+		sayUserReview("cleo's computer", "her mail", note.Read.Text, words)
 		world.outcome(ctx, t, first, sidecar.ProgramScheduleCompleted)
 		qualification.checkpoint(t, world.world)
 
@@ -202,7 +271,8 @@ func TestE2eUserTeam9SchedulesEnd(t *testing.T) {
 			t.Fatalf("the reminder is not scheduled for %s: %+v", due, row)
 		}
 		callCount := len(world.model.Calls())
-		world.turns(t, &computetest.ScriptedTurn{Text: []string{"A run of a deleted Team."}})
+		reminderTurn := &computetest.ScriptedTurn{Text: []string{"A run of a deleted Team."}}
+		world.turns(t, reminderTurn)
 
 		deleteUserTeam9ByApi(ctx, t, world.world, setup.team)
 		if err := world.mailbox.Reader.AwaitState(ctx, sidecar.SidecarStateUnenrolled); err != nil {
@@ -220,6 +290,19 @@ func TestE2eUserTeam9SchedulesEnd(t *testing.T) {
 			t.Fatalf("the deleted Team's reminder ran: %d model calls, %d before", calls, callCount)
 		}
 		t.Log("the reminder's time passed on the computer of a deleted Team, and nothing ran")
+		const ran = "program run at its time"
+		closing.Effects().Did(ran, "studio-note")
+		closing.Effects().Refused(ran, "studio-reminder")
+		closing.Effects().Read(ran, func(context.Context) ([]string, error) {
+			names := []string{}
+			for name, turn := range map[string]*computetest.ScriptedTurn{"studio-note": noteTurn, "studio-reminder": reminderTurn} {
+				if world.model.Took(turn) != nil {
+					names = append(names, name)
+				}
+			}
+			return names, nil
+		})
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }
