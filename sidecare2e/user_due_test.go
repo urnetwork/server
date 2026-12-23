@@ -3611,6 +3611,12 @@ func (self *dueHostView) openScoutsWithin(ctx context.Context, t testing.TB, hos
 // The agent of openScouts, asked with prompt.
 func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, hosts []*dueHostDevice, steps ...dueCapacityStep) *dueScouts {
 	t.Helper()
+	return self.openScoutsAfter(ctx, t, host, name, prompt, nil, hosts, steps...)
+}
+
+// As openScoutsAsked, for an agent that takes the turns of before ahead of its plan.
+func (self *dueHostView) openScoutsAfter(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, before []*dueCapacityTurn, hosts []*dueHostDevice, steps ...dueCapacityStep) *dueScouts {
+	t.Helper()
 	agentId, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, computetest.ScriptedModelDefaultName))
 	if err != nil {
 		t.Fatal(err)
@@ -3620,7 +3626,7 @@ func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host
 	scouts.plan = &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan.json(t)}
 	scouts.started = &dueCapacityTurn{name: "write", args: `{"path":"pages.json","content":"{}\n"}`}
 	scouts.end = &dueCapacityTurn{text: dueScoutGoal + "."}
-	scriptDueCapacityTurns(t, host.model, name, prompt, []*dueCapacityTurn{scouts.plan, scouts.started})
+	scriptDueCapacityTurns(t, host.model, name, prompt, slices.Concat(before, []*dueCapacityTurn{scouts.plan, scouts.started}))
 	// The answers come back as messages of the run, after the write's result.
 	scouts.end.stall = computetest.NewScriptedStall(0)
 	if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Child answer"}, Text: []string{scouts.end.text},
@@ -3643,6 +3649,10 @@ func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host
 	}
 	if err := self.view.Prompt(agentId, prompt); err != nil {
 		t.Fatal(err)
+	}
+	for _, turn := range before {
+		turn.await(ctx, t, "a turn before its plan")
+		turn.release()
 	}
 	scouts.plan.await(ctx, t, "its plan")
 	return scouts
@@ -3732,7 +3742,8 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 // DUE-19. An agent on build1 has steps its Harness may start elsewhere. They
 // stay with their data while build1 has room, and go to build2 once build1 has
 // been full for five seconds. The first pass's serial step goes to the
-// fastest cores, and nothing goes to a host asleep or out of Dana's reach.
+// fastest cores, and nothing goes to a host asleep or out of Dana's reach, nor
+// away from build1 once the agent carries the private mark.
 //
 // This holds the placement of the plan's own steps. Test shards and the enclave
 // the agent proposes are in TestE2eUserDue19Commands.
@@ -3805,6 +3816,30 @@ func TestE2eUserDue19(t *testing.T) {
 		load(build1, .1)
 		second.finish(ctx, t, app, build1)
 
+		// An agent that has looked into Dana's vault carries its private mark.
+		// Its step would take that to build2, so it stays with build1, which is
+		// full past the five seconds while build2 has room.
+		private := app.openScoutsAfter(ctx, t, build1, "private-pages", "Read the pages with private-pages in 2 hours.",
+			[]*dueCapacityTurn{{name: sidecar.HarnessToolEvsList, args: fmt.Sprintf(`{"repo":%q,"path":""}`, world.vaultId)}}, both, dueScoutStep("private", 10))
+		if marks, err := private.agent.Run().Marks(); err != nil || marks&sidecar.HarnessMarkPrivate == 0 {
+			t.Fatalf("the look into the vault left the run the marks %v: %v\n%s", marks, err, dueLastRequest(t, build1.model))
+		}
+		answered := len(build2.model.Calls())
+		load(build1, .95)
+		heldWaits := app.hostWaits(build1, "CPU")
+		private.plan.release()
+		app.awaitHostWaits(ctx, t, build1, "CPU", heldWaits, 2)
+		heldFrom := world.clock.Now()
+		app.awaitHosts(ctx, t, private.agent.Run().Id(), "build1 full past the wait for it", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+			return sample.At.After(heldFrom.Add(hold))
+		}, build1)
+		load(build1, .1)
+		at(private, "private", build1)
+		private.finish(ctx, t, app, build1)
+		if calls := len(build2.model.Calls()); calls != answered {
+			t.Fatalf("build2 was given %d calls of an agent with the private mark", calls-answered)
+		}
+
 		// Also: build2 sleeps. With build1 full again the step waits for it,
 		// and nothing reaches build2.
 		third := app.openScouts(ctx, t, build1, "third-pages", both, dueScoutStep("four", 10))
@@ -3830,10 +3865,10 @@ func TestE2eUserDue19(t *testing.T) {
 				t.Errorf("the %s was given %d calls", name, len(calls))
 			}
 		}
-		for _, scouts := range []*dueScouts{first, second, third} {
+		for _, scouts := range []*dueScouts{first, second, private, third} {
 			world.checkRecord(ctx, t, world.hosts["laptop"].record, build1, scouts.agent, scouts.calls(build1), scouts.end.text)
 		}
-		app.says(t, closing, first.end.text, first.id, second.id, third.id)
+		app.says(t, closing, first.end.text, first.id, second.id, private.id, third.id)
 		world.finish(ctx, t)
 		qualification.completed = true
 	})
