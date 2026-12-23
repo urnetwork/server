@@ -17,6 +17,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -228,6 +229,21 @@ func HoldTeamStorePeriod(ctx context.Context, period *TeamStorePeriod, holdEndTi
 	return
 }
 
+// Runs change in the one transaction that may claim the grants a payment gave, which is never tried again by itself. One
+// that finds them in use answers an error, and the store sends its notice again.
+func changeTeamStore(ctx context.Context, networkId server.Id, change func(tx server.PgTx) error) (returnErr error) {
+	if r := server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			if returnErr = lockTeamStoreInTx(ctx, tx, networkId); returnErr == nil {
+				returnErr = change(tx)
+			}
+		}, server.TxReadCommitted, server.OptNoRetry())
+	}); r != nil {
+		return fmt.Errorf("a store's Team payment for network %s: %v", networkId, r)
+	}
+	return
+}
+
 // Ends, at now, what the store's payment gave the network: a refund, or access the store took back. The Team keeps
 // what another market pays for. ended is false for a payment never credited, or ended already.
 func EndTeamStorePayment(ctx context.Context, networkId server.Id, market SubscriptionMarket, paymentId string, now time.Time) (ended bool, returnErr error) {
@@ -235,11 +251,7 @@ func EndTeamStorePayment(ctx context.Context, networkId server.Id, market Subscr
 		return false, nil
 	}
 	now = now.UTC()
-	server.Tx(ctx, func(tx server.PgTx) {
-		ended = false
-		if returnErr = lockTeamStoreInTx(ctx, tx, networkId); returnErr != nil {
-			return
-		}
+	returnErr = changeTeamStore(ctx, networkId, func(tx server.PgTx) error {
 		for i, renewal := range teamStoreRenewalsInTx(ctx, tx, networkId, market, paymentId) {
 			if !now.Before(renewal.endTime) {
 				continue
@@ -253,7 +265,11 @@ func EndTeamStorePayment(ctx context.Context, networkId server.Id, market Subscr
 			WHERE network_id = $1 AND purchase_token = $2 AND $3 < end_time
 			ORDER BY balance_id
 		`, networkId, teamStoreGrantToken(market, paymentId), now), now)
-	}, server.TxReadCommitted)
+		return nil
+	})
+	if returnErr != nil {
+		return false, returnErr
+	}
 	if ended {
 		UpdateProNetwork(ctx, networkId)
 		glog.Infof("[quota][team]%s %s Team payment ended\n", networkId, market)
@@ -270,13 +286,9 @@ func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now t
 	now = now.UTC()
 	grace, _ := grantGrace(GrantKindTeam)
 	endTime := period.PaidEndTime.UTC().Add(grace)
-	server.Tx(ctx, func(tx server.PgTx) {
-		restored = false
-		if returnErr = lockTeamStoreInTx(ctx, tx, period.NetworkId); returnErr != nil {
-			return
-		}
+	returnErr = changeTeamStore(ctx, period.NetworkId, func(tx server.PgTx) error {
 		if !now.Before(endTime) {
-			return
+			return nil
 		}
 		for _, renewal := range teamStoreRenewalsInTx(ctx, tx, period.NetworkId, period.Market, period.PaymentId) {
 			if renewal.paidEndTime != nil && renewal.endTime.Before(endTime) {
@@ -285,22 +297,32 @@ func RestoreTeamStorePayment(ctx context.Context, period *TeamStorePeriod, now t
 			}
 		}
 		if !restored {
-			return
+			return nil
 		}
-		for _, month := range teamStoreMonths(period.StartTime.UTC(), period.PaidEndTime.UTC(), grace) {
-			balanceIds := teamBalanceIdsInTx(ctx, tx, `
+		// a transaction claims grants once, so every month's together
+		months := teamStoreMonths(period.StartTime.UTC(), period.PaidEndTime.UTC(), grace)
+		monthBalanceIds := make([][]server.Id, len(months))
+		balanceIds := []server.Id{}
+		for i, month := range months {
+			monthBalanceIds[i] = teamBalanceIdsInTx(ctx, tx, `
 				SELECT balance_id FROM transfer_balance
 				WHERE network_id = $1 AND purchase_token = $2 AND start_time = $3 AND end_time < $4 AND $5 < $4
 				ORDER BY balance_id
 			`, period.NetworkId, teamStoreGrantToken(period.Market, period.PaymentId), month.startTime, month.endTime, now)
-			if len(balanceIds) == 0 {
-				continue
-			}
+			balanceIds = append(balanceIds, monthBalanceIds[i]...)
+		}
+		if 0 < len(balanceIds) {
 			ownTeamBalancesInTx(ctx, tx, balanceIds)
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = ANY($1::uuid[])`, balanceIds, month.endTime))
+		}
+		for i, month := range months {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = ANY($1::uuid[])`, monthBalanceIds[i], month.endTime))
 		}
 		SettleTeamSeatsInTx(ctx, tx, period.NetworkId, now)
-	}, server.TxReadCommitted)
+		return nil
+	})
+	if returnErr != nil {
+		return false, returnErr
+	}
 	if restored {
 		UpdateProNetwork(ctx, period.NetworkId)
 		glog.Infof("[quota][team]%s %s Team payment restored\n", period.NetworkId, period.Market)

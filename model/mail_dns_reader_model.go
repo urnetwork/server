@@ -567,7 +567,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 		case mailDnsNoReceiver:
 			// The record itself is right. Judge the other sources first.
 			evidence.Authorities[0].Reason = reason
-		case "mx_unreachable":
+		case "mx_unreachable", mailDnsNoAnswer:
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "unreachable", reason
 		default:
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "wrong", reason

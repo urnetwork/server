@@ -54,6 +54,21 @@ func userMailListed(client *sidecar.MailClient, folder sidecar.MailFolder, addre
 	}
 }
 
+// The Message-IDs of all client's mailbox holds, the trash with it, which no listing of every folder shows.
+func userMailHeld(client *sidecar.MailClient) func(ctx context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
+		messageIds := []string{}
+		for _, folder := range []sidecar.MailFolder{sidecar.MailFolderAll, sidecar.MailFolderTrash} {
+			listed, err := userMailListed(client, folder, "")(ctx)
+			if err != nil {
+				return nil, err
+			}
+			messageIds = append(messageIds, listed...)
+		}
+		return messageIds, nil
+	}
+}
+
 func userMailTakenKey(subject, domain string) string {
 	return subject + " to " + domain
 }

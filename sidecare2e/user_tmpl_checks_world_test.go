@@ -62,6 +62,8 @@ type tmplChecksWorld struct {
 	reports tmplChecksReports
 	// Dana's own connection to the git host (user_tmpl_delivery_world_test.go). Nil is none.
 	link *tmplDeliveryLink
+	// The case's shared close, which its world joins. Nil for a case that checks its end by itself.
+	closing *caseClose
 }
 
 type tmplChecksReports struct {
@@ -136,6 +138,12 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 // The same people. own leaves the deployment's half to the product's own provider (user_tmpl_own_world_test.go).
 func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld), options ...func(testing.TB, *tmplChecksWorld)) {
 	t.Helper()
+	runTmplChecksClosed(t, nil, name, repositories, own, body, options...)
+}
+
+// The same in a world that joins closing, which its caller made before anything else. Nil is none.
+func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld), options ...func(testing.TB, *tmplChecksWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -146,11 +154,15 @@ func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[s
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
-		world := NewWorld(t, DefaultWorldSettings())
+		settings := DefaultWorldSettings()
+		if closing != nil {
+			closing.join(settings)
+		}
+		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, asked: map[[2]string]*sidecar.ProgramTemplateResult{},
+		self := &tmplChecksWorld{World: world, closing: closing, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, asked: map[[2]string]*sidecar.ProgramTemplateResult{},
 			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		for _, option := range options {
 			option(t, self)
@@ -423,7 +435,13 @@ func (self *tmplChecksWorld) card(ctx context.Context, t testing.TB, approvalId 
 	if shown.Action != "program_schedule" || !strings.Contains(shown.Text, repository) || !strings.Contains(shown.Text, name) {
 		t.Fatalf("the phone shows a %s:\n%s", shown.Action, shown.Text)
 	}
+	self.shows(tmplPhone, "the card of "+approvalId.String(), shown.Text, repository, name)
 	return shown
+}
+
+// Keeps what one of Dana's devices showed for the shared close, as tmplWorld.shows does.
+func (self *tmplChecksWorld) shows(device, surface, text string, parts ...string) {
+	(&tmplWorld{person: "Dana", closing: self.closing}).shows(device, surface, text, parts...)
 }
 
 // Dana's yes on the phone, once the laptop holds it.
