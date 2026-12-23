@@ -387,6 +387,9 @@ func TestE2eUserScrub3(t *testing.T) {
 		dana.answers(&userScrubListAnswer{asked: "Keep both.", calls: []*computetest.ScriptedToolCall{userToolScriptedCall(t, "keep", "ur",
 			map[string]any{"command": "redactions keep " + github.Id[:12] + " " + database.Id[:12]})}}, &userScrubListAnswer{asked: "keep", result: true, text: tried})
 		dana.prompt(ctx, t, agent, "Keep both.", sidecar.HarnessStopEnded)
+		if asks := dana.requests(t, 0); !strings.Contains(asks[len(asks)-1], "Only the person can run that command.") {
+			t.Errorf("the agent's answer in Dana's place was not refused: %s", asks[len(asks)-1])
+		}
 		dana.harnessRefused(ctx, t, "redactions")
 		stands := func(when string) {
 			t.Helper()
