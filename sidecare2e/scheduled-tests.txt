@@ -567,6 +567,7 @@ user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
 user stack default sidecare2e TestE2eUserTier26
 user stack default sidecare2e TestE2eUserTier27
+user stack default sidecare2e TestE2eUserTier27Wizard tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier28
 user stack default sidecare2e TestE2eUserTier29
 user stack default sidecare2e TestE2eUserTier30
@@ -586,6 +587,7 @@ user stack default sidecare2e TestE2eUserTier25MissedHours
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier19Wizard tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier1
 user stack default sidecare2e TestE2eUserTier2
 user stack default sidecare2e TestE2eUserTier3
