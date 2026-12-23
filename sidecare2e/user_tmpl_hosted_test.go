@@ -116,7 +116,8 @@ func TestE2eUserTmpl2(t *testing.T) {
 			t.Fatalf("ur program new filed nothing: %s", output)
 		}
 		world.allow(ctx, t, world.card(ctx, t, approvalId, edge, "Guardrails"))
-		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, "File this template, its schedule and first run for approval?", "y", command...), "branch ur/guardrails/install\n", "Pull request #1\n")
+		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, "File this template, its schedule and first run for approval?", "y", command...), "branch ur/guardrails/install\n", "Pull request #1\n",
+			"Guardrails: installed in pull request #1, 0 findings recorded\n")
 		closing.Effects().Did(tmplDelivery, edge+": Install Guardrails 1.0")
 		refuseTmplInstallAgent(ctx, t, world.tmplChecksWorld, edge)
 		qualification.checkpoint(t, world.World)
