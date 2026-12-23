@@ -178,18 +178,65 @@ func moveFeatNativeWhole(ctx context.Context, t testing.TB, native *userVariantN
 	return words
 }
 
-// States on native, as a person at its terminal does, that they reviewed commit, and answers the entry.
-func stateFeatReview(ctx context.Context, t testing.TB, native *userVariantNative, commit string) sidecar.Id {
+// What the terminal says of a statement the device took and has not sealed into the record yet.
+const featStatedWaits = "stated: reviewed, 1 commits; waiting on this device to be sealed"
+
+// The person's statements in their record as native reads it, in its order.
+func featStatements(ctx context.Context, native *userVariantNative) ([]sidecar.Id, error) {
+	exported, err := native.run(ctx, "record", "export", "--log="+sidecar.RecordLogNameVault)
+	if err != nil {
+		return nil, err
+	}
+	stated := []sidecar.Id{}
+	for _, raw := range strings.Split(exported, "\n") {
+		if !strings.HasPrefix(raw, "{") {
+			continue
+		}
+		line := &userRecLine{}
+		if err := json.Unmarshal([]byte(raw), line); err != nil {
+			return nil, err
+		}
+		if line.Kind != sidecar.RecordKindAttestation.String() {
+			continue
+		}
+		data, err := hex.DecodeString(line.Entry)
+		if err != nil {
+			return nil, err
+		}
+		entryId, err := sidecar.IdFromBytes(data)
+		if err != nil {
+			return nil, err
+		}
+		stated = append(stated, entryId)
+	}
+	return stated, nil
+}
+
+// States on native, as a person at its terminal does, that they reviewed commit, and answers the entry. earlier holds
+// the entries of what they stated before. A device that could not seal it at once says that it waits, and the entry is
+// the one its record then has beside those.
+func stateFeatReview(ctx context.Context, t testing.TB, native *userVariantNative, commit string, earlier ...sidecar.Id) sidecar.Id {
 	t.Helper()
 	terminal := native.Terminal(ctx, t, "record", "attest", "--statement=reviewed", "--commit="+commit)
 	terminal.Await("[y/N] ")
 	terminal.Answer("yes")
 	words := terminal.Finish()
-	stated := featStatedLine.FindStringSubmatch(words)
-	if stated == nil {
+	if stated := featStatedLine.FindStringSubmatch(words); stated != nil {
+		return rec5Id(t, stated[1])
+	}
+	if !strings.Contains(words, featStatedWaits) {
 		t.Fatalf("the %s's statement ended with %q", native.Name, words)
 	}
-	return rec5Id(t, stated[1])
+	sealed := []sidecar.Id{}
+	awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to seal the statement that waits", func(ctx context.Context) (bool, error) {
+		stated, err := featStatements(ctx, native)
+		sealed = slices.DeleteFunc(stated, func(entryId sidecar.Id) bool { return slices.Contains(earlier, entryId) })
+		return err == nil && 0 < len(sealed), nil
+	})
+	if len(sealed) != 1 {
+		t.Fatalf("one statement on the %s is %d entries of the record", native.Name, len(sealed))
+	}
+	return sealed[0]
 }
 
 // Waits until the person's record on each device holds every statement.
@@ -197,10 +244,8 @@ func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNa
 	t.Helper()
 	for _, native := range natives {
 		awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to read the person's statements in their record", func(ctx context.Context) (bool, error) {
-			lines, err := native.run(ctx, "record", "export", "--log="+sidecar.RecordLogNameVault)
-			return err == nil && !slices.ContainsFunc(stated, func(entryId sidecar.Id) bool {
-				return !strings.Contains(lines, hex.EncodeToString(entryId[:]))
-			}), nil
+			held, err := featStatements(ctx, native)
+			return err == nil && !slices.ContainsFunc(stated, func(entryId sidecar.Id) bool { return !slices.Contains(held, entryId) }), nil
 		})
 	}
 }
@@ -942,7 +987,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			t.Fatalf("api's log is at %d after the store came back, and was at %d", again, stopped)
 		}
 		holds("in the hosted store again", sidecar.StorageModeHosted)
-		stated = append(stated, stateFeatReview(ctx, t, nas, clone.head(ctx, t)))
+		stated = append(stated, stateFeatReview(ctx, t, nas, clone.head(ctx, t), stated...))
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 		if tip := world.HostedTip(ctx, t); tip <= again {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
@@ -1042,7 +1087,7 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		stated := []sidecar.Id{stateFeatReview(ctx, t, nas, clones[nas].head(ctx, t))}
 		move(nas, laptop)
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
-		stated = append(stated, stateFeatReview(ctx, t, laptop, clones[laptop].head(ctx, t)))
+		stated = append(stated, stateFeatReview(ctx, t, laptop, clones[laptop].head(ctx, t), stated...))
 		move(laptop, nas)
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 
