@@ -369,7 +369,7 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 			if len(world.model.Calls()) != calls {
 				t.Fatal("an agent ran before Dana's answer")
 			}
-			world.paid.follow()
+			world.paid.follow(ctx, world.room)
 			world.answer(ctx, t, shown, decision)
 		}
 		asked(sdk.SidecarDecisionDeny)

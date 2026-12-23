@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
@@ -25,6 +26,8 @@ const (
 	tmplPaidModelPick = userTeeProvider + "-" + tmplPaidModelName + "-off"
 	// $1 a million tokens, read or written.
 	tmplPaidNanoUsdPerToken = 1000
+	// More than the phone takes to sign what she decided.
+	tmplPaidClockLead = time.Minute
 )
 
 // The paid model of a world, whose methods do nothing on a nil one.
@@ -116,10 +119,12 @@ func (self *tmplPaidModel) define(t testing.TB, policy *sidecar.ComputePolicy) {
 	}
 }
 
-// Moves the broker's clock on to the time her devices sign at.
-func (self *tmplPaidModel) follow() {
-	if behind := time.Since(self.ledger.clock.Now()); 0 < behind {
-		self.ledger.clock.Advance(behind)
+// Readies the broker for a raise that a person is about to approve and runner to present: it knows runner, and its clock,
+// which stands still, is past the time her phone signs at, for it takes no decision from its future.
+func (self *tmplPaidModel) follow(ctx context.Context, runner *sidecart3.T3Device) {
+	self.ledger.awaitApiProjection(ctx, runner)
+	if ahead := time.Now().UTC().Add(tmplPaidClockLead).Truncate(time.Millisecond); self.ledger.clock.Now().Before(ahead) {
+		self.ledger.clock.AdvanceTo(ahead)
 	}
 }
 
