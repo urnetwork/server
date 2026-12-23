@@ -305,6 +305,32 @@ func testDnsRootSerial(t testing.TB, ctx context.Context, root string) uint64 {
 	return state.Serial
 }
 
+// The network's mail route names a receiver from its first key on, not from the hourly pass's next round: a router that
+// misses hints only the receivers the route names, so mail for a phone that slept before the round woke nobody.
+func TestDnsKeyRecordRoutesTheReceiverAtOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		label := strings.TrimSuffix(apex, "."+root)
+		if _, err := EnableMail(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		if route := testMailRoute(t, ctx, label); route == nil || len(route.ReceiverSidecarIds) != 0 {
+			t.Fatalf("the route before any receiver: %+v", route)
+		}
+		first, second := newTestDnsReceiver(t, ctx, networkId), newTestDnsReceiver(t, ctx, networkId)
+		for _, receiver := range []*testDnsReceiver{first, second} {
+			if _, err := receiver.post(t, ctx, networkId, root, label, receiver.spki); err != nil {
+				t.Fatal(err)
+			}
+			if route := testMailRoute(t, ctx, label); route == nil || !slices.Contains(route.ReceiverSidecarIds, receiver.sidecarId) {
+				t.Fatalf("the route after a receiver's key: %+v, want %s in it", route, receiver.sidecarId)
+			}
+		}
+	})
+}
+
 // A rotation: the successor's TLSA goes out beside the old key's while it is pending, and once it serves its repeat
 // with the old key's hash in the list leaves exactly its own TLSA, the old row retired, with one more admin event;
 // the same repeat again, as after a lost answer, writes nothing.
