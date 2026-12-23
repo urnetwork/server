@@ -154,6 +154,12 @@ func (dueDrive) ReadDriveCounters(context.Context, string) (*evsservice.DriveCou
 // pushes and then none, since the fold that makes room is never funded.
 func (self *dueStack) fundWrites(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.fundWritesOf(ctx, t, nil)
+}
+
+// fundWrites with the loops' settings, nil for production's own.
+func (self *dueStack) fundWritesOf(ctx context.Context, t testing.TB, settings *evsservice.BudgetLoopSettings) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	var loops sync.WaitGroup
 	t.Cleanup(func() {
@@ -162,7 +168,7 @@ func (self *dueStack) fundWrites(ctx context.Context, t testing.TB) {
 	})
 	host := self.world.T3().Host()
 	for _, clusterId := range host.Blobs.MetadataClusterIds() {
-		loop, err := evsservice.NewBudgetLoop(host, clusterId, dueDrive{}, nil, nil)
+		loop, err := evsservice.NewBudgetLoop(host, clusterId, dueDrive{}, nil, settings)
 		if err != nil {
 			t.Fatal(err)
 		}

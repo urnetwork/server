@@ -196,8 +196,9 @@ func withParRemote(t *testing.T, closing *caseClose, timeout time.Duration, open
 	})
 }
 
-// Runs the case over the three sellers.
-func withParSellers(t *testing.T, closing *caseClose, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers)) {
+// Runs the case over the three sellers, with what configure changes of them and of Dana's laptop.
+func withParSellers(t *testing.T, closing *caseClose, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers),
+	configure ...func(*directComputeExtension)) {
 	t.Helper()
 	withParRemote(t, closing, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
 		extension := parSellerExtension(ledger.t, engine)
@@ -226,6 +227,9 @@ func withParSellers(t *testing.T, closing *caseClose, timeout time.Duration, run
 				Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: parSellerWindow, MaxOutput: parSellerOutput,
 				InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000, Modalities: []string{"text"}, Tools: true,
 			}}
+		}
+		for _, change := range configure {
+			change(extension)
 		}
 		compute := newExtendedDirectComputeWorld(ledger.t, ctx, ledger, &directFixtureClock{}, extension)
 		return &parRemote{compute: compute, caller: compute.addCallersWithFunding(ctx, "dana-sellers", 1, parSellerFunding)[0]}

@@ -54,9 +54,13 @@ type userPar12Session struct {
 type userPar12Harness struct {
 	binary, client, version string
 	project                 string
-	readOnly                bool
+	// The folder it is open in, one of its own where empty.
+	directory string
+	readOnly  bool
 	// The model its session runs, "recorded" where empty.
 	model string
+	// Its documented way to start another session, where it has one.
+	starter *userPar12Starter
 }
 
 func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.AttachedHarnessHost, laptop *sidecar.Sidecar, pid int, harness *userPar12Harness) *userPar12Session {
@@ -77,13 +81,17 @@ func newUserPar12Session(t testing.TB, host *sidecar.AttachedHarnessHost, laptop
 	session := &userPar12Session{host: host, name: "recorded-" + harness.binary, model: "harness/" + harness.binary + "/" + model,
 		relay: &sidecar.AttachedHarnessRelay{NetworkId: networkId, Binary: harness.binary, Agent: harness.binary, Client: harness.client,
 			Version: harness.version, Process: process, Current: func() bool { return true }}}
+	directory := harness.directory
+	if directory == "" {
+		directory = t.TempDir()
+	}
 	permission := "ask"
 	if harness.readOnly {
 		permission = "plan"
 	}
 	session.hook = sidecar.AttachedHarnessHook{
 		NetworkId: networkId, Process: process, Binary: harness.binary, Version: harness.version, Session: session.name,
-		Project: harness.project, Directory: t.TempDir(), Permission: permission, ReadOnly: harness.readOnly,
+		Project: harness.project, Directory: directory, Permission: permission, ReadOnly: harness.readOnly,
 		Model: model, Effort: "high",
 		RecordStart: func(_ context.Context, origin sidecar.AttachedTaskOrigin) error {
 			session.stateLock.Lock()
@@ -91,6 +99,9 @@ func newUserPar12Session(t testing.TB, host *sidecar.AttachedHarnessHost, laptop
 			session.recorded = append(session.recorded, origin)
 			return nil
 		},
+	}
+	if harness.starter != nil {
+		session.hook.Starter = harness.starter
 	}
 	return session
 }
@@ -141,6 +152,14 @@ func (self *userPar12Session) look(ctx context.Context, t testing.TB) {
 // answers it in a turn of its own and ends that turn.
 func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task, answer string) {
 	t.Helper()
+	self.take(ctx, t, run, task)
+	self.finish(ctx, t, run, answer)
+}
+
+// The session's turn is over: it takes the next run, which must be this one, and
+// is busy with it.
+func (self *userPar12Session) take(ctx context.Context, t testing.TB, run, task string) {
+	t.Helper()
 	self.show(ctx, t, true)
 	delivery, err := self.host.Next(ctx, self.relay, self.name, "hook", true)
 	if err != nil || delivery == nil {
@@ -151,9 +170,18 @@ func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task,
 	}
 	self.show(ctx, t, false)
 	self.look(ctx, t)
+}
+
+// The session answers the run it works on, which ends its turn.
+func (self *userPar12Session) finish(ctx context.Context, t testing.TB, run, answer string) {
+	t.Helper()
+	id, err := sidecar.ParseAgentThreadId(run)
+	if err != nil {
+		t.Fatal(err)
+	}
 	self.show(ctx, t, true)
-	if err := self.host.Complete(ctx, self.relay, self.name, "hook", delivery.Thread, answer, "completed", ""); err != nil {
-		t.Fatalf("answer %q: %v", task, err)
+	if err := self.host.Complete(ctx, self.relay, self.name, "hook", id, answer, "completed", ""); err != nil {
+		t.Fatalf("answer the run %s: %v", run, err)
 	}
 }
 

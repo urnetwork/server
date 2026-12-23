@@ -147,8 +147,11 @@ type testPolicyEnv struct {
 	built bool
 }
 
+// operator.Db's calls under another name, since a field Db would hide its method of that name.
+type testPolicyDbCalls operator.Db
+
 type testPolicyDb struct {
-	operator.Db
+	testPolicyDbCalls
 }
 
 func (self *testPolicyEnv) Db() (operator.Db, error) {

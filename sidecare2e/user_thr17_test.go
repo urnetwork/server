@@ -923,7 +923,8 @@ func (self *thr17Dana) use(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	files.role.request(ctx, t, file)
-	last := files.role.turn(t, "Two questions are with you.")
+	// it asks one of them in its words, so her next message answers that one and leaves the other to the review
+	last := files.role.turn(t, "Two questions are with you. "+region)
 	file.stall.Release()
 	files.role.request(ctx, t, last)
 	last.stall.Release()

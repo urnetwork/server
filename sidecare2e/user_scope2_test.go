@@ -631,6 +631,10 @@ func TestE2eUserScope2EveryModel(t *testing.T) {
 			session.close(t)
 			session.show(t, closing, codes[name])
 		}
+		for name, agent := range map[string]*userScopeAgent{"tee": tee, "remote": remote} {
+			closing.Screens().Showed("laptop", "the "+name+" agent", agent.events.shown())
+			closing.Screens().Says("laptop", "the "+name+" agent", codes[name])
+		}
 		closing.finish(ctx, t)
 		qualification.complete()
 	})

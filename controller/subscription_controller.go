@@ -1223,6 +1223,13 @@ func playWebhook(
 			}
 			return &PlayWebhookResult{}, nil
 		}
+		// a Team's included seats are no Pro either (team_store.go)
+		if handled, err := teamStoreProcess().PlayRtdn(clientSession.Ctx, rtdnMessage); handled {
+			if err != nil {
+				return nil, err
+			}
+			return &PlayWebhookResult{}, nil
+		}
 		if rtdnMessage.VoidedPurchaseNotification != nil {
 			// a refund, a chargeback or a revocation: what the order paid for ends
 			return playHandleVoidedPurchaseNotification(clientSession, rtdnMessage.PackageName, rtdnMessage.VoidedPurchaseNotification)

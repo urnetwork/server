@@ -23,12 +23,11 @@ package model
 // and taken away when it ends. The hourly pass mends a change no writer made
 // (dns_edge_grants_model.go). A network is Community here while Community's
 // rules hold at api (NetworkLogLocalSettings.CommunityLocal), it has no
-// network_acl_head row and its tier, read at the source of truth, is free
-// (dnsZoneVerificationWithQuery). A downgrade's grace, whose head row stands,
-// stays grant-driven from the frozen projection, and a paid network whose log
-// stays local until its upgrade's adoption keeps Pro's and Team's reading, as
-// the gates do (sidecar's AclGateLocalStore takes the tier fact too): its
-// flags stand as they are until the adoption's grants move them.
+// network_acl_head row and its log is a local store's, as the gates take it
+// (dnsZoneVerificationWithQuery, networkLogLocalOf): on Community, on Pro with
+// no compute plan, or until an upgrade's adoption, whose grants then move the
+// flags. A downgrade's grace, whose head row stands, stays grant-driven from
+// the frozen projection.
 
 import (
 	"context"
@@ -674,26 +673,28 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 	return nil
 }
 
-// Whether Community's rules reach the network (owner decision 816): they hold
-// at api (NetworkLogLocalSettings.CommunityLocal) and its tier, read through
-// query from the source of truth, never the cache, is free. No cache is
-// refreshed: NetworkTierOfFresh's refresh runs UpdateNetworkVerified, whose
-// reconcile reads this, and the caller may hold the zone's locks.
-func isNetworkCommunityTierWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return false
-	}
-	_, tierEntitlement := loadNetworkTierWithConn(ctx, query, networkId)
-	return tierEntitlement.tier == NetworkTierFree
-}
-
 // Reads network_verified and whether it controls the zone's edge addresses.
-// Community eligibility requires both no hosted head and no active Pro
-// balance. Team balances imply Pro. One statement and timestamp keep the
+// Community eligibility requires no hosted head, and no active Pro balance or
+// a log that is the network's own devices' all the same (networkLogLocalOf's
+// rule, in SQL). Team balances imply Pro. One statement and timestamp keep the
 // decision on a single snapshot when adoption and payment change concurrently.
 func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
 	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
 		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
+	}
+	localPaid := `false`
+	if networkStoragePlanRulesLinked() {
+		hosted := `EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state = ANY(` + networkStorageHostedTierStatesSql() + `))`
+		if server.SidecarMg6Linked() {
+			hosted += ` OR EXISTS (
+				SELECT 1 FROM transfer_balance
+				WHERE network_id = $1 AND pro = true AND tier = 'team' AND start_time <= $2 AND $2 < end_time
+			)`
+		}
+		localPaid = `NOT (` + hosted + `)`
+		if server.SidecarMg1Linked() {
+			localPaid += ` OR ` + networkLocalEnrolledSql()
+		}
 	}
 	result, err := query.Query(ctx, `
 		SELECT
@@ -703,10 +704,10 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 				WHERE network.network_id = $1
 			), false),
 			NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) AND
-			NOT EXISTS (
+			(NOT EXISTS (
 				SELECT 1 FROM transfer_balance
 				WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time
-			)
+			) OR `+localPaid+`)
 	`, networkId, now.UTC())
 	server.WithPgResult(result, err, func() {
 		if result.Next() {

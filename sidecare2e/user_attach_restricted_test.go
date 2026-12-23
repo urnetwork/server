@@ -24,7 +24,7 @@ const (
 func approveAttachRun(ctx context.Context, t testing.TB, phone *userFlPhone, member *userFlMember, gate *sidecar.ApprovalGate, approval string,
 	check func(item *sdk.SidecarApprovalItem)) {
 	t.Helper()
-	if err := member.records[1].Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, member.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	id, err := sidecar.ParseId(approval)
@@ -111,6 +111,7 @@ func TestE2eUserAttach6(t *testing.T) {
 					"Project": userFlProject, "Agent": userFlClaude, "Model": offer.Name, "Effort": offer.Effort, "Mode": "1 request", "When busy": "queue", "Run": "new"})
 			}
 			closing.Screens().Showed("phone", "the review of a task", item.Text)
+			closing.Screens().Says("phone", "the review of a task", append(strings.Split(task, "\n"), userFlClaude, claude.sessionId, offer.Name)...)
 		})
 		approved := ""
 		awaitUserHelp(t, ctx, "the approved task leaves", func() bool {
@@ -152,6 +153,7 @@ func TestE2eUserAttach6(t *testing.T) {
 			t.Fatalf("the restricted run's notes are kept as %+v", notes.Provenance)
 		}
 		closing.Screens().Showed("phone", "this week's notes", held)
+		closing.Screens().Says("phone", "this week's notes", restricted)
 		qualification.at(t, ctx, &userPlanHostedStore{world: world.World}, userAttach6Restricted, phone.device, bob.vaultId, userAttach6Notes)
 
 		// The agent's request is its first act, so it goes to the session at once.
@@ -202,7 +204,7 @@ func TestE2eUserAttach6(t *testing.T) {
 				t.Fatalf("a refused call added %d messages to run %s", now-count, run)
 			}
 		}
-		if err := bob.records[1].Flush(ctx); err != nil {
+		if err := flushAttachRecord(ctx, bob.records[1]); err != nil {
 			t.Fatal(err)
 		}
 		if pending, err := bob.records[0].Approvals().Pending(ctx); err != nil || len(pending) != 0 || userFlRunThreads(t, ctx, phone.device) != 2 {
@@ -270,7 +272,7 @@ func attachSessionRun(ctx context.Context, t testing.TB, laptop *userFlLaptop, s
 // tainted says.
 func requireAttachOrigins(t testing.TB, ctx context.Context, member *userFlMember, device *userFlDevice, tainted map[string]bool) {
 	t.Helper()
-	if err := member.records[1].Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, member.records[1]); err != nil {
 		t.Fatal(err)
 	}
 	origins, err := member.attachedOrigins(ctx, member.records[0])
