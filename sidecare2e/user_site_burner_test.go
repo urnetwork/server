@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -100,7 +101,8 @@ type site6SearchStatus struct {
 type site6Sam struct {
 	world *userVariantWorld
 	page  *sitePage
-	// the mail of his computer at home, which receives for the network; nil on Community, where his NAS does
+	// his computer at home, which receives for the network, and its mail: on Community the NAS that holds the store
+	home    *sidecart3.T3Device
 	mail    *sidecar.MailClient
 	mailbox sidecar.Id
 	address string
@@ -234,22 +236,32 @@ func TestE2eUserSite6Community(t *testing.T) {
 		sam := &site6Sam{}
 		pageSettings := DefaultSitePageSettings()
 		settings := DefaultUserVariantSettings(userVariantStore)
-		settings.Phone, settings.Laptop = true, true
-		settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
-		settings.Configure = append(settings.Configure, closing.join)
+		settings.Blocks = userMailWorldBlocks()
+		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
+		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		}, closing.join)
 		keep := pageSettings.keepCredentials(settings)
 		sam.keepBeacons(settings, pageSettings.Name)
-		sam.world = newUserVariantMailWorld(t, settings)
+		sam.world = newUserVariantBase(t, settings)
 		world := sam.world
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
+		world.SignUp(ctx, t)
 		subject, words := privacy.Canary("subject"), privacy.Canary("message")
 
-		// the NAS takes the network's mail. Sam makes the address on his phone and gives it to the site, which mails a code
-		turnOnHomeMail(ctx, t, world, world.Nas)
+		// Sam's NAS holds the network's store and takes its mail; his phone and his laptop use that store
+		nas := sam.openCommunity(ctx, t)
+		// Sam makes the address on his phone and gives it to the site, which mails a code
 		sam.makeAddressOnPhone(ctx, t)
 		sam.deliver(ctx, t, subject, "Your verification code is "+site6Code+". "+words)
-		letter := sam.keptLetter(ctx, t, subject)
+		letter, err := world.World.AwaitMailMessage(ctx, sam.home, sam.mail, subject, nil, nil)
+		if err != nil {
+			t.Fatalf("the site's mail on Sam's NAS: %v", err)
+		}
+		if letter.Entry.Entry.GetOneTimeCode() != site6Code || letter.Entry.Entry.GetAddress() != sam.address {
+			t.Fatalf("Sam's mailbox holds the code %q for %s", letter.Entry.Entry.GetOneTimeCode(), letter.Entry.Entry.GetAddress())
+		}
 		before, err := worldNetworkActiveClientIds(ctx, server.Id(world.NetworkId()))
 		if err != nil {
 			t.Fatal(err)
@@ -257,7 +269,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		sam.before = before
 
 		// with the NAS away the page finds no store, and so no mail
-		world.Nas.Stop()
+		nas.stopKeeper(ctx, t)
 		if run.Chaos {
 			run.AddFaults(1)
 		}
@@ -271,8 +283,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 
 		// the NAS is back. The page shows its store by the number the laptop shows for the page, and a no there or a word on
 		// another number opens nothing
-		world.Nas.Start(ctx, t)
-		world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+		nas.startKeeper(ctx, t)
 		first := sam.awaitStore(ctx, t, "burner")
 		refusing := sam.approving(ctx, t, first)
 		refusing.Answer("no")
@@ -288,7 +299,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		// his yes on both opens his mailbox to the page, and nothing else
 		sam.join(ctx, t, "burner", first)
 		sam.requireGrant(ctx, t, first.SidecarId)
-		shown := sam.requireLetterAt(ctx, t, "burner", letter, words)
+		shown := sam.requireLetter(ctx, t, "burner", letter, words)
 		sam.requireSearch(ctx, t, "burner", subject)
 		sam.requireMailboxAlone(ctx, t, "burner")
 		for _, operation := range []string{"app_storage", "app_storage_join", "app_storage_cap"} {
@@ -333,19 +344,18 @@ func TestE2eUserSite6Community(t *testing.T) {
 		closing.Screens().Says("browser", "the site's letter", site6Code, words)
 		closing.Effects().Did("message", subject)
 		closing.Effects().Read("message", func(ctx context.Context) ([]string, error) {
+			messages, err := listBwMessages(ctx, nas.home.mail, sidecar.MailFolderInbox)
+			if err != nil {
+				return nil, err
+			}
 			subjects := []string{}
-			for _, message := range listHomeMail(ctx, t, world.Nas) {
-				if strings.Contains(message.Subject, subject) {
-					subjects = append(subjects, subject)
-				} else {
-					subjects = append(subjects, message.Subject)
-				}
+			for _, message := range messages {
+				subjects = append(subjects, message.Entry.GetSubject())
 			}
 			return subjects, nil
 		})
 		closing.leaveOut("the case reads the page's admission and share in the log of the NAS's store itself, as the phone verified it", sidecartest.CaseCheckRecord)
-		closing.keepsItsOwnStore(world.Network, []sidecar.Id{sam.id(t, first.SidecarId), sam.id(t, second.SidecarId), world.Nas.Binding.SidecarId,
-			world.Laptop.Binding.SidecarId, world.Phone.app.Core().Identity().SidecarId}, sam.mailbox)
+		closing.keepsItsOwnStore(world.Network, append(nas.sidecarIds, sam.id(t, first.SidecarId), sam.id(t, second.SidecarId)), sam.mailbox)
 		ledger := closing.transferLedger(world.Network)
 		ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
 		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+world.Network.Name, world.Network.Name, closing.settings.RelayMostByteCount)
@@ -355,48 +365,71 @@ func TestE2eUserSite6Community(t *testing.T) {
 	})
 }
 
+// Opens Sam's Community network: the NAS that holds its store and takes its mail, then his phone and his laptop on that
+// store. The NAS runs the desktop app (user_mail_store_test.go says why no stock one takes mail here), the laptop `ur`.
+func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMailStore {
+	t.Helper()
+	world := self.world
+	nas := &userMailStore{userVariantWorld: world, setting: &userMailStoreCase{
+		name: "SITE-6", variant: userVariantStore, home: &userMailHomeSettings{Receives: true},
+	}}
+	nas.openHome(ctx, t)
+	mailbox, ok := worldMemberMailboxId(nas.home.laptop)
+	if !ok {
+		t.Fatal("Sam has no mailbox")
+	}
+	self.home, self.mail, self.mailbox = nas.home.laptop, nas.home.mail, mailbox
+
+	world.Settings.OpenApp = nil
+	phone := world.NewPhone(ctx, t)
+	enrollUserSdkPhone(ctx, t, phone)
+	nas.joinPhone(ctx, t, phone)
+	world.AllowPhoneApprovals(ctx, t)
+
+	world.Laptop = world.openNative(ctx, t, userVariantLaptop)
+	self.joinLaptop(ctx, t, nas)
+	return nas
+}
+
+// Joins Sam's laptop to the store of a NAS that runs the app, as JoinNative does where it runs `ur`: `ur storage join`
+// and the NAS show one number, and he says yes on each.
+func (self *site6Sam) joinLaptop(ctx context.Context, t testing.TB, nas *userMailStore) {
+	t.Helper()
+	laptop, keeper := self.world.Laptop, nas.keeper.app.Core()
+	sidecarId := laptop.Binding.SidecarId
+	joining := laptop.Terminal(ctx, t, "storage", "join")
+	screen := joining.Await("[y/N] ")
+	named := userVariantApproveLine.FindStringSubmatch(screen)
+	if named == nil || named[1] != sidecarId.String() || !strings.Contains(screen, keeper.Identity().SidecarId.String()) {
+		t.Fatalf("the laptop's join does not name the store's device and the command to run there: %q", screen)
+	}
+	preview, err := keeper.PreviewDeviceAdmission(ctx, sidecarId)
+	if err != nil {
+		t.Fatalf("the NAS shows no number for the laptop: %v", err)
+	}
+	if shown := userVariantNumber(t, screen); shown != preview.SafetyNumber {
+		t.Fatalf("the laptop shows %s and the NAS %s", shown, preview.SafetyNumber)
+	}
+	if err := keeper.ConfirmDeviceAdmission(ctx, sidecarId, *preview, nil); err != nil {
+		t.Fatalf("admit the laptop on the NAS: %v", err)
+	}
+	joining.Answer("yes")
+	joining.Finish()
+	laptop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+	nas.sidecarIds = append(nas.sidecarIds, sidecarId)
+}
+
 // Sam makes the site's address on his phone, whose face is his yes, and the NAS takes mail at it.
 func (self *site6Sam) makeAddressOnPhone(ctx context.Context, t testing.TB) {
 	t.Helper()
 	made := bwAnswer(ctx, t, "make the site's address", func(callback connect.ApiCallback[*sdk.SidecarBurner]) {
 		self.world.Phone.app.GetMail().CreateBurner(site6Site, callback)
 	})
-	_, domain, ok := strings.Cut(made.Address, "@")
-	if !made.Ok || !ok {
+	if !made.Ok {
 		t.Fatalf("the phone made no address: %+v", made)
 	}
 	self.address, self.label = made.Address, made.Label
-	userRecoveryWait(ctx, t, "the site's address on the NAS", func() (bool, error) {
-		listed, err := self.world.Nas.run(ctx, "burner", "ls")
-		return slices.ContainsFunc(strings.Split(listed, "\n"), func(line string) bool {
-			return strings.HasPrefix(line, "live") && strings.Contains(line, self.label)
-		}), errors.Join(err, fmt.Errorf("the NAS lists %q", listed))
-	})
-	route, err := self.world.World.AwaitMailDns(ctx, domain, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	self.route = route
-}
-
-// The path in Sam's mailbox of the letter the NAS filed there.
-func (self *site6Sam) keptLetter(ctx context.Context, t testing.TB, subject string) string {
-	t.Helper()
-	var found *homeMessage
-	userRecoveryWait(ctx, t, "the site's mail on the NAS", func() (bool, error) {
-		messages := listHomeMail(ctx, t, self.world.Nas)
-		if at := slices.IndexFunc(messages, func(message *homeMessage) bool { return strings.Contains(message.Subject, subject) }); 0 <= at {
-			found = messages[at]
-		}
-		return found != nil, fmt.Errorf("it shows %d messages", len(messages))
-	})
-	self.mailbox = self.id(t, found.Repo)
-	month, name, ok := strings.Cut(found.Id, "/")
-	at, read := sidecar.ParseMailYearMonth(month)
-	if !ok || !read {
-		t.Fatalf("the NAS names the letter %q", found.Id)
-	}
-	return sidecar.MailMessagePath(at, self.id(t, name))
+	self.awaitAddress(ctx, t)
 }
 
 // Waits until the page in tab found the store Sam's NAS holds, and answers what it shows, its number in the place of
@@ -461,7 +494,7 @@ func (self *site6Sam) takeMail(ctx context.Context, t testing.TB) {
 	if !ok {
 		t.Fatal("Sam has no mailbox")
 	}
-	self.mail, self.mailbox = mail, mailbox
+	self.home, self.mail, self.mailbox = home, mail, mailbox
 }
 
 // Sam makes the site's address on his laptop, where `ur` asks for a yes that he gives on his phone.
@@ -505,8 +538,12 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 		t.Fatalf("ur burner create answers no address: %q", said)
 	}
 	self.label, _, _ = strings.Cut(domain, ".")
+	self.awaitAddress(ctx, t)
+}
 
-	// the home computer takes the address once it follows the laptop's change
+// Waits until the home computer takes the address, once it follows the device that made it, and the site can find it.
+func (self *site6Sam) awaitAddress(ctx context.Context, t testing.TB) {
+	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, DefaultWorldMailSettings().Timeout)
 	defer cancel()
 	if err := s5Wait(waitCtx, func() error {
@@ -521,10 +558,11 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 	}); err != nil {
 		t.Fatalf("the site's address at home: %v", err)
 	}
-	key, err := worldTlsKeySpkiSha256(self.world.Owner)
+	key, err := worldTlsKeySpkiSha256(self.home)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, domain, _ := strings.Cut(self.address, "@")
 	if self.route, err = self.world.World.AwaitMailDns(ctx, domain, [][]byte{key}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -743,20 +781,15 @@ func site6Name(t testing.TB, name site6NameView) string {
 	return string(decoded)
 }
 
-// Sam opens the folders of his mailbox in the page down to the site's letter, and reads the code there.
-func (self *site6Sam) requireLetter(ctx context.Context, t testing.TB, tab string, letter *WorldMailMessage, words string) {
+// Sam opens the folders of his mailbox in the page down to the site's letter, and reads the code there. Answers the
+// letter as the page shows it.
+func (self *site6Sam) requireLetter(ctx context.Context, t testing.TB, tab string, letter *WorldMailMessage, words string) string {
 	t.Helper()
 	id, err := sidecar.IdFromBytes(letter.Entry.Entry.GetId())
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.requireLetterAt(ctx, t, tab, sidecar.MailMessagePath(sidecar.MailYearMonthOf(letter.Entry.Entry.GetTime()), id), words)
-}
-
-// requireLetter for the letter at path in the mailbox. Answers the letter as the page shows it.
-func (self *site6Sam) requireLetterAt(ctx context.Context, t testing.TB, tab string, path string, words string) string {
-	t.Helper()
-	names := strings.Split(path, "/")
+	names := strings.Split(sidecar.MailMessagePath(sidecar.MailYearMonthOf(letter.Entry.Entry.GetTime()), id), "/")
 	fields := map[string]any{"repo_id": self.mailbox.String()}
 	for index, name := range names {
 		kind := "directory"

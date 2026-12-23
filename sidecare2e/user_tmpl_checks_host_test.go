@@ -90,6 +90,8 @@ type tmplChecksHost struct {
 	own bool
 	// The connection a run's branch leaves by. Nil is none, and its work stays here.
 	link *tmplDeliveryLink
+	// The model Dana pays for, on each of her devices. Nil is none.
+	paid *tmplPaidModel
 
 	stateLock sync.Mutex
 	model     string
@@ -276,7 +278,7 @@ var tmplChecksPrograms = map[string]string{
 	"golangci-lint": "golangci-lint", "gofumpt": "gofumpt", "staticcheck": "staticcheck", "deadcode": "deadcode", "Go": "go",
 	"Biome": "biome", "Prettier": "prettier", "ESLint": "eslint", "TypeScript": "tsc", "dependency-cruiser": "depcruise", "knip": "knip", "Vitest": "vitest", "StrykerJS": "stryker",
 	"Ruff": "ruff", "basedpyright": "basedpyright", "import-linter": "lint-imports", "vulture": "vulture", "pytest": "pytest",
-	"cargo-nextest": "cargo", "SwiftFormat": "swiftformat", "SwiftLint": "swiftlint", "ktfmt": "ktfmt", "detekt": "detekt", "Inspect": "inspect",
+	"cargo-nextest": "cargo", "SwiftFormat": "swiftformat", "SwiftLint": "swiftlint", "ktfmt": "ktfmt", "detekt": "detekt",
 }
 
 // Puts every released tool that has a command of its own in dir, for a CI runner whose lockfile installed it. Clippy,

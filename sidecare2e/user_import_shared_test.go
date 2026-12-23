@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -175,6 +176,20 @@ func (self *userImportRoomWorld) getSent(ctx context.Context, t testing.TB, file
 	return self.roomNamed(t, self.installed(t, name).Reference.Enclave)
 }
 
+// Adds the ID signer a share's certificate needs to the world's three, whose adm- key the broker admits an enclave by.
+func installUserImportIssuer(t testing.TB) func() {
+	t.Helper()
+	keys := []*oauth.SignerKey{oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetId)}
+	for _, set := range []oauth.SignerKeySet{oauth.SignerKeySetService, oauth.SignerKeySetMcp, oauth.SignerKeySetAdmin} {
+		key, err := oauth.SigningKeyOf(set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	return oauth.Testing_SetSignerKeys(keys...)
+}
+
 // IMP-3: sharing an import shares its reference, which the receiver checks by its digest.
 func TestE2eUserImp3(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-3")
@@ -186,7 +201,7 @@ func TestE2eUserImp3(t *testing.T) {
 	settings.Name, settings.Product, settings.Shares, settings.Timeout = "dana-imp3", true, true, 9*time.Minute
 	settings.Packs = []string{computetest.FakePackSkills}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		defer installUserDay1Issuer(t)()
+		defer installUserImportIssuer(t)()
 		const (
 			question = "What does the greeting skill say, saffron?"
 			line     = "My team's greeter, tansy."

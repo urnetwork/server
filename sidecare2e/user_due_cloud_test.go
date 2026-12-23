@@ -270,6 +270,8 @@ type due27Guest struct {
 	// closed once the boot ended, with why in ended
 	done  chan struct{}
 	ended error
+	// where it stood on the network's log as a failed test stopped it
+	stood string
 	stop  func()
 }
 
@@ -340,6 +342,10 @@ func (self *due27Cloud) boot(ctx context.Context, t testing.TB, create *userEnc5
 		guest.ended = guest.boot.Boot(running)
 	}()
 	guest.stop = sync.OnceFunc(func() {
+		if t.Failed() {
+			// why it stands where it does, asked while it still follows
+			guest.stood = guest.follows(running)
+		}
 		cancel()
 		<-guest.done
 		if guest.replica != nil {
@@ -348,9 +354,11 @@ func (self *due27Cloud) boot(ctx context.Context, t testing.TB, create *userEnc5
 		guest.device.Close()
 	})
 	userVariantCleanup(t, guest.stop)
+	laptop := self.network.Owner().Name
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("build1 logged:\n%s", guest.log())
+			t.Logf("%s logged of keys:\n%s", laptop, strings.Join(due27Logged(guest.world, laptop, "[gkm]"), "\n"))
 		}
 	})
 	return guest
@@ -381,21 +389,45 @@ func (self *due27Guest) await(ctx context.Context, t testing.TB) {
 	})
 }
 
-// What build1 logged of its Harness, SSH and boot, newest last, and how its boot ended.
-func (self *due27Guest) log() string {
+// What a device logged under these heads, its newest 40 lines.
+func due27Logged(world *World, name string, heads ...string) []string {
 	lines := []string{}
-	for _, body := range self.world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.device.Name) {
+	for _, body := range world.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+name) {
 		line := strings.TrimSpace(string(body))
-		if slices.ContainsFunc([]string{"[harness]", "[ssh]", "[enclave]"}, func(part string) bool { return strings.Contains(line, part) }) {
+		if slices.ContainsFunc(heads, func(head string) bool { return strings.Contains(line, head) }) {
 			lines = append(lines, line)
 		}
 	}
+	return lines[max(0, len(lines)-40):]
+}
+
+// What build1 logged of its Harness, SSH and boot, and of the network's log and
+// keys, which it needs before it takes Dana's settings, and how its boot ended.
+func (self *due27Guest) log() string {
+	lines := append(due27Logged(self.world, self.device.Name, "[config]", "[gkm]"), due27Logged(self.world, self.device.Name, "[harness]", "[ssh]", "[enclave]")...)
 	select {
 	case <-self.done:
+		lines = append(lines, self.stood)
 		lines = append(lines, fmt.Sprintf("the boot ended: %v", self.ended))
 	default:
 	}
-	return strings.Join(lines[max(0, len(lines)-40):], "\n")
+	return strings.Join(lines, "\n")
+}
+
+// Where build1 stands on the network's log, with what one more read of it answers.
+func (self *due27Guest) follows(ctx context.Context) string {
+	follower := self.device.Sidecar().ConfigFollower()
+	if follower == nil {
+		return "it follows no log"
+	}
+	var err error
+	if client := follower.Client(); client != nil {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		err = client.CatchUp(ctx)
+	}
+	status := follower.Status()
+	return fmt.Sprintf("it follows the network's log as %s (%s), admitted %t, the next read: %v", status.State, status.Reason, self.device.Sidecar().Admitted(), err)
 }
 
 // Enrolls the guest with the keys its evidence bound, follows the network's log

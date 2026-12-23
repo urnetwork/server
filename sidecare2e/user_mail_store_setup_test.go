@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
 		defer cancel()
 		laptop := world.Laptop
-		turnOnHomeMail(ctx, t, world, laptop)
+		enableUserMail2Laptop(ctx, t, laptop)
 		world.OpenPhone(ctx, t)
 		phone, core := world.Phone.app, world.Phone.app.Core()
 		islands := newHome2Islands(t, world)
@@ -80,6 +81,11 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 			t.Helper()
 			var candidate *sidecar.MailStoreCandidate
 			var last *sdk.SidecarResult
+			defer func() {
+				if candidate == nil {
+					t.Logf("%s the phone's last answer was %+v", when, last)
+				}
+			}()
 			awaitPassiveVaultWithinT3(t, ctx, home2Notice, when+" the phone's offer of the laptop as the store", func(context.Context) (bool, error) {
 				candidate, last = offered()
 				return candidate != nil, nil
@@ -98,6 +104,7 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 		islands.open(ctx, t)
 		terminal, pairing, number := islands.offer(ctx, t)
 		closing.Plant(world.World.T3().Net().Capture(), "the pairing's number", number)
+		closing.Screens().Showed("Sam's phone", "the pairing's number", number)
 		refuses("before Sam confirms the pairing")
 		if result := islands.confirm(ctx, t, pairing, true); !result.Ok {
 			t.Fatalf("the phone's confirmation: %+v", result)
@@ -164,5 +171,27 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 		closing.keepsItsOwnStore(world.Network, []sidecar.Id{laptopId, islands.phoneId})
 		closing.finish(ctx, t)
 		run.Complete()
+	})
+}
+
+// Turns mail on at the laptop's terminal and waits until its receiver listens. A shipped laptop serves its first key only
+// once the key's record is two of its 300 s TTLs old, so it says "starting" for ten minutes: what a store setup asks of
+// the laptop is its listing and its answer over the pairing, and neither waits for a message from the internet.
+func enableUserMail2Laptop(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	terminal := native.Terminal(ctx, t, "mail", "enable")
+	terminal.Await("Turn mail on for your network?")
+	terminal.Await("[y/N] ")
+	terminal.Answer("yes")
+	if words := terminal.Finish(); !strings.Contains(words, "mail is on for the network") {
+		t.Fatalf("ur mail enable does not say mail is on: %q", words)
+	}
+	userRecoveryWait(ctx, t, "the "+native.Name+"'s receiver to listen", func() (bool, error) {
+		shown, err := native.run(ctx, "mail", "status")
+		if err != nil {
+			return false, err
+		}
+		listens := strings.Contains(shown, "receiver:   starting\n") || strings.Contains(shown, "receiver:   receiving\n")
+		return listens && strings.Contains(shown, "mail:       on"), fmt.Errorf("ur mail status shows %q", shown)
 	})
 }

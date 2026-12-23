@@ -414,7 +414,7 @@ func (self *tmplDeliveryWorld) leave(ctx context.Context, t testing.TB) {
 }
 
 // Dana's open thread with title, as her laptop's review lists it. An empty kind takes any.
-func (self *tmplDeliveryWorld) thread(ctx context.Context, t testing.TB, kind, title string) *sidecar.ThreadReviewRow {
+func (self *tmplChecksWorld) thread(ctx context.Context, t testing.TB, kind, title string) *sidecar.ThreadReviewRow {
 	t.Helper()
 	var found *sidecar.ThreadReviewRow
 	shown := ""
@@ -437,7 +437,7 @@ func (self *tmplDeliveryWorld) thread(ctx context.Context, t testing.TB, kind, t
 }
 
 // Every row of Dana's review on the laptop.
-func (self *tmplDeliveryWorld) threads(t testing.TB) []*sidecar.ThreadReviewRow {
+func (self *tmplChecksWorld) threads(t testing.TB) []*sidecar.ThreadReviewRow {
 	t.Helper()
 	rows := []*sidecar.ThreadReviewRow{}
 	for _, group := range readUserBotAgentsJson[sidecar.ThreadReview](t, self.laptop.app.Threads().List).Groups {

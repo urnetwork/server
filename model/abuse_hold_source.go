@@ -34,9 +34,14 @@ func (s *abuseHoldSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, ne
 	if err != nil {
 		return nil, err
 	}
-	if head == nil && GetNetworkLogLocalSettings().CommunityLocal {
+	if local := GetNetworkLogLocalSettings(); head == nil && (local.CommunityLocal || local.Unknown) {
 		_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
 		if entitlement.tier == NetworkTierFree {
+			if local.Unknown {
+				// Whether the network's copies left the hosted store with its log is not known, so no answer that there
+				// is nothing to hold is given; the placement comes back once sidecar.yml is read.
+				return nil, ErrHoldPlacementSnapshotUnavailable
+			}
 			held, err := readHeldHostedCopiesIn(ctx, tx, networkId, at)
 			if err != nil || held {
 				return nil, ErrHoldPlacementSnapshotUnavailable

@@ -78,8 +78,10 @@ func (self *merge16Mate) summarize(ctx context.Context, t testing.TB, world *Wor
 
 func TestE2eUserMerge16(t *testing.T) {
 	qualification := newUserVariantRun(t, "MERGE-16", "default")
+	closing := newCaseClose(t, "MERGE-16", nil)
 	mate := &merge16Mate{}
 	settings := newUserEncSettings("merge16")
+	settings.ConfigureWorld = closing.join
 	settings.Timeout, settings.Person, settings.SignsAgents = 9*time.Minute, mate.open, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
@@ -91,6 +93,8 @@ func TestE2eUserMerge16(t *testing.T) {
 			said    = "I said it."
 		)
 		desk := world.desk
+		world.public.expectImportWindows(closing)
+		closing.currentCapture().Forbid("calendar password", []byte(userCalendarPassword))
 		client := world.registerAgents(ctx, t)
 		me, err := client.RegisterMe(ctx, nil)
 		if err != nil {
@@ -116,6 +120,7 @@ func TestE2eUserMerge16(t *testing.T) {
 			t.Fatalf("the enclave is admitted as %+v", admission)
 		}
 		world.requireSignsNothing(ctx, t, guest)
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		// A Team has a policy document, and under one no device manages an enclave's agents (sshDeviceGrant.authorized), so
 		// these are the enclave's own. One asks who works on what and one reads the files, as a file read in an enclave that
@@ -252,7 +257,7 @@ func TestE2eUserMerge16(t *testing.T) {
 		ref := strings.Fields(lines[0])[0]
 		releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: "Request a separate release approval for 1 held versions on " + name, reply: "y"}},
 			"enclave", "release", name, ref)
-		asked := world.askedAtDesk(ctx, t)
+		asked := world.askedAtDesk(ctx, t, releasing)
 		if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), "lovage canary") || !strings.Contains(asked.Render.Text(), path) {
 			t.Fatalf("the desk shows the release as %+v", asked)
 		}
@@ -287,8 +292,14 @@ func TestE2eUserMerge16(t *testing.T) {
 		}
 
 		requireNoMerge16Switch(t, world.phone.app)
-		world.requirePrivate(t, map[string]string{"MERGE-16 invitation": "hyssop canary", "MERGE-16 clean summary": "sorrel canary",
-			"MERGE-16 tainted summary": "lovage canary", "MERGE-16 other member's summary": "borage canary"})
+		const bens = "the other member's summary"
+		closing.settings.Privacy.UnshownKindReasons[bens] = "it stays in Ben's own agents repo, and the case holds Dana's enclave to never reading it"
+		closing.Plant(closing.currentCapture(), bens, "borage canary")
+		runId := scribe.Run().Id()
+		world.requireHistory(ctx, t, runId, "The lovage canary: the tailor wants it down.")
+		userEncShowed(closing, "phone", "the desktop's run", world.historyText(ctx, t, runId),
+			map[string]string{"invitation": "hyssop canary", "clean summary": "sorrel canary", "tainted summary": "lovage canary"})
+		world.finishClose(ctx, t, closing, room)
 		qualification.Complete()
 	})
 }
@@ -302,13 +313,13 @@ func (self *userEncWorld) requireSettingsKept(ctx context.Context, t testing.TB,
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := theirs.Read(ctx, enclaveId)
-	if err != nil || read.File == nil {
-		t.Fatalf("the enclave reads its settings as %+v, %v", read, err)
+	kept, err := userEncSettingsThere(ctx, room)
+	if err != nil {
+		t.Fatalf("the enclave reads its settings: %v", err)
 	}
-	changed := *read.File
+	changed := *kept
 	changed.Released = append(slices.Clone(changed.Released), released)
-	if _, err := theirs.Write(ctx, read, &changed); !errors.Is(err, sidecar.ErrEnclaveSettingsWriter) {
+	if _, err := theirs.Write(ctx, &sidecar.EnclaveSettingsRead{EnclaveId: enclaveId, File: kept}, &changed); !errors.Is(err, sidecar.ErrEnclaveSettingsWriter) {
 		t.Errorf("the enclave wrote its sponsor's settings: %v", err)
 	}
 	encoded, err := json.Marshal(&changed)
@@ -335,6 +346,9 @@ func (self *userEncWorld) requireSettingsKept(ctx context.Context, t testing.TB,
 		}
 		return len(read.PassedOver) != 0, nil
 	})
+	if read, err := userEncSettingsThere(ctx, room); err != nil || len(read.Released) != len(kept.Released) {
+		t.Errorf("after its own write the enclave reads its settings as %+v, %v", read, err)
+	}
 }
 
 // Fails where the app's surface has a switch for what an enclave's agents read of their sponsor's summaries: it reads

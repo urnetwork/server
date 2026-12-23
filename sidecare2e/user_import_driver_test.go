@@ -105,13 +105,28 @@ func (self *userImportRoom) drive(ctx context.Context, t testing.TB, name string
 	self.stateLock.Lock()
 	install, payments := self.install, self.payments
 	self.stateLock.Unlock()
+	// the model this world's rooms run, which its import's gateway serves under the approved one's place
+	_, model := self.world.importModels()
 	driven, err := self.room.guest.Sidecar().ProgramImportDriver().StartImport(ctx, &sidecar.ProgramImportDriverStart{
-		Name: name, Harness: sidecar.HarnessDrivenClaude, Model: install.Model, Container: self.container, User: "1000:1000",
-		Home: self.path("home"), Workspace: "/work", Environment: install.Environment, Check: payments.Check,
+		Name: name, Harness: sidecar.HarnessDrivenClaude, Model: model, Container: self.container, User: "1000:1000",
+		Home: self.path("home"), Workspace: "/work", Environment: install.Environment,
+		Check: func(ctx context.Context) error {
+			err := payments.Check(ctx)
+			if err != nil {
+				t.Logf("the import's owner refused a message: %v", err)
+			}
+			return err
+		},
 	})
 	if err != nil {
 		t.Fatalf("start the import's harness: %v", err)
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			kept, err := os.ReadFile(self.path("bin/" + userImportDrivenFile))
+			t.Logf("the import's harness was sent and answered: %s %v", kept, err)
+		}
+	})
 	t.Cleanup(driven.Close)
 	return driven
 }
@@ -174,6 +189,13 @@ func TestE2eUserImp7Driven(t *testing.T) {
 		}
 		agentId, runId := agent.Id.String(), agent.Run
 		phone.watch(ctx, t, agentId)
+		t.Cleanup(func() {
+			if t.Failed() {
+				phone.stateLock.Lock()
+				defer phone.stateLock.Unlock()
+				t.Logf("the phone was shown: %s", userBot4Json(t, phone.events))
+			}
+		})
 
 		// 2. her command goes as typed; the harness's question is a card, and her answer goes back to it
 		if err := phone.view.Prompt(agentId, userImportDrivenCommand); err != nil {
@@ -184,13 +206,18 @@ func TestE2eUserImp7Driven(t *testing.T) {
 			t.Helper()
 			var request *sidecar.HarnessQuestionRequest
 			phone.await(ctx, t, label, func(events []*sidecar.HarnessEvent, _ []string) bool {
+				settled := false
 				for _, event := range events {
 					if question := event.Question(); question != nil && !asked[question.Id] {
 						request = question
 					}
+					settled = settled || event.Type == sidecar.HarnessEventAgentSettled
 				}
-				return request != nil
+				return request != nil || settled
 			})
+			if request == nil {
+				t.Fatalf("the import's turn ended before %s", label)
+			}
 			asked[request.Id] = true
 			if len(request.Questions) != 1 || !request.Tainted {
 				t.Fatalf("%s is no one question of a tainted run: %+v", label, request)

@@ -371,6 +371,7 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 			t.Fatalf("the phone's card does not name %q: %s", want, shown.Text)
 		}
 	}
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, "anyone signed in with a URnetwork account")
 	shared, err := shares.Share(ctx, review.ReviewId, true)
 	if err != nil || shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
 		t.Fatalf("the approved share: %+v, %v", shared, err)
@@ -641,6 +642,7 @@ func (self *programShareWorld) checkPublic(ctx context.Context, t testing.TB, br
 			t.Fatalf("the public page lacks %q", want)
 		}
 	}
+	sayUserReview("a visitor", "the share's page", string(body), programShareName, programShareDescription)
 	for _, private := range []string{"counter", "Shelf counter", "checker", irevWorker, programShareInstructions} {
 		if strings.Contains(string(body), private) {
 			t.Fatalf("the public page shows %q", private)
@@ -816,6 +818,12 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 		}
 		for _, finding := range requests.Scan() {
 			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Source, finding.Form)
+		}
+		// the keys a service keeps for itself, each in the one Redis key its design gives it, as in the shared close
+		for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "tls_visitor_fleet_daily": "redis {vhk}tls:"} {
+			if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+				t.Fatal(err)
+			}
 		}
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 		if err != nil {
