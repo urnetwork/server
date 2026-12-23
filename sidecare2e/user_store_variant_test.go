@@ -574,7 +574,7 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 		t.Fatal(err)
 	}
 	clone.commit(ctx, t, "large.bin", string(body), "Add a large file")
-	cut := self.world.Ingress.CutAfter(device, userStore1CutFileByteCount/2)
+	before, cut := self.world.Ingress.sentSoFar(), self.world.Ingress.CutAfter(device, userStore1CutFileByteCount/2)
 	type pushEnd struct {
 		output string
 		err    error
@@ -587,7 +587,7 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 	select {
 	case <-cut:
 	case end := <-pushed:
-		t.Fatalf("the push ended before its network did, %d bytes short of the cut: %v\n%s", self.world.Ingress.untilCut(device), end.err, end.output)
+		t.Fatalf("the push ended before its network did: %v\n%s\nthe devices had sent %v and then %v\n%s", end.err, end.output, before, self.world.Ingress.sentSoFar(), self.desktop.recentLogs())
 	case <-ctx.Done():
 		t.Fatalf("the push sent less than half its file: %v", ctx.Err())
 	}
@@ -597,12 +597,21 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 	self.landAgain(ctx, t, clone)
 }
 
-// What Dana does once her devices are back: the same push again, which lands or says nothing is left to push.
+// What Dana does once her devices are back: the same push again, which lands or says nothing is left to push. Git takes
+// a push while the store is away and the device queues it (DESIGN 11.11), and a later one waits behind it, so the push
+// has landed once `ur storage status` says that nothing waits for the store.
 func (self *userStore1Journey) landAgain(ctx context.Context, t testing.TB, clone *userStore1Clone) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the push after its store came back", func() (bool, error) {
 		_, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
 		return err == nil, nil
+	})
+	userRecoveryWait(ctx, t, "the store takes what the device queued", func() (bool, error) {
+		words, err := clone.native.run(ctx, "storage", "status")
+		if err != nil || strings.Contains(words, "queued:") {
+			return false, fmt.Errorf("ur storage status: %v\n%s", err, words)
+		}
+		return true, nil
 	})
 	self.acknowledged = append(self.acknowledged, clone.head(ctx, t))
 }

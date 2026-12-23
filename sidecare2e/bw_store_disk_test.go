@@ -15,6 +15,8 @@ import (
 // answers, it answers from memory. Safe for concurrent use.
 type bwStoreDisk struct {
 	sidecar.StorageFs
+	// what the disk holds the store under, which the case's close looks through
+	folder string
 
 	stateLock sync.Mutex
 	// closed when the disk answers again, nil while it does
@@ -24,11 +26,12 @@ type bwStoreDisk struct {
 // A disk under the test's own directory, there for as long as the test is.
 func newBwStoreDisk(t testing.TB) *bwStoreDisk {
 	t.Helper()
-	storageFs, err := sidecar.NewStorageOsFs(filepath.Join(t.TempDir(), "store"))
+	folder := t.TempDir()
+	storageFs, err := sidecar.NewStorageOsFs(filepath.Join(folder, "store"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &bwStoreDisk{StorageFs: storageFs}
+	return &bwStoreDisk{StorageFs: storageFs, folder: folder}
 }
 
 // Holds the disk up until the answer is called.

@@ -33,8 +33,9 @@ type net3World struct {
 	phone    *userSdkPhone
 	// the record that takes the receipts of who reached a device: the Team's, or the one member's own
 	recordId sidecar.Id
-	// nil on Community
-	team *userNetTeam
+	// nil on Community, whose log the close reads as the phone's reader holds it
+	team   *userNetTeam
+	reader *sidecar.ConfigClient
 }
 
 func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose) *net3World {
@@ -53,21 +54,26 @@ func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, cl
 	world.OpenDevices(ctx, t)
 	world.AllowPhoneApprovals(ctx, t)
 	self.laptop, self.target = world.Laptop, world.AddNative(ctx, t, "ben-laptop")
+	self.reader = world.Phone.app.Core().ConfigFollower().Client()
+	hearUserNetLog(ctx, t, closing, self.reader)
 	world.NameDevice(ctx, t, self.target.Binding.SidecarId, self.target.Name)
+	hearUserNetLog(ctx, t, closing, self.reader)
 	self.approver, self.phone = newCasePerson(closing, "dana", nil), world.Phone
 	self.recordId = openUserNetVault(ctx, t, "dana", world.Phone, world.Network.MemberId())
 	return self
 }
 
 // Puts the network under a policy whose people reach only port open of each other's devices without asking.
-func (self *net3World) openOnly(ctx context.Context, t testing.TB, open int) {
+func (self *net3World) openOnly(ctx context.Context, t testing.TB, closing *caseClose, open int) {
 	t.Helper()
 	reach := []string{fmt.Sprintf(`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"], "ip": ["tcp:%d"] }`, open)}
 	if self.team != nil {
 		self.team.savePolicy(ctx, t, userNetPolicy(t, false, reach), self.laptop, self.target)
 		return
 	}
+	hearUserNetLog(ctx, t, closing, self.reader)
 	version := self.world.savePolicy(ctx, t, []byte(userNetPolicy(t, true, reach)))
+	hearUserNetLog(ctx, t, closing, self.reader)
 	self.laptop.AwaitConfig(ctx, t, version)
 	self.target.AwaitConfig(ctx, t, version)
 }
@@ -99,7 +105,7 @@ func TestE2eUserNet3(t *testing.T) {
 		loopback := func(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 
 		// With a network's first bridge each device's own listing says it stands before anybody asks for anything.
-		case3.openOnly(ctx, t, open)
+		case3.openOnly(ctx, t, closing, open)
 		for _, native := range []*userVariantNative{laptop, target} {
 			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
@@ -224,13 +230,27 @@ func TestE2eUserNet3(t *testing.T) {
 		}
 		agentConn := awaitUserNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
 
-		// Also: Dana and her agent hold the same forward at once, on the grant she has, each on its own port.
+		// Also: Dana and her agent hold the same forward at once, each on its own port. No hook binds this agent's session to
+		// a run, so it counts as tainted and Dana's own grant is not its to use: a person answers it too, for a grant of
+		// its own.
 		sharedLocal := userNetFreePort(t)
-		shared := callUserNetMcp(ctx, t, session, "bridge_forward", map[string]any{
-			"target": target.Name, "port": database.Port(), "local_port": sharedLocal,
-		})
-		if shared.Status != "forwarding" {
-			t.Fatalf("the agent's forward of a port Dana holds: %+v", shared)
+		sharedAsks := map[string]any{"target": target.Name, "port": database.Port(), "local_port": sharedLocal}
+		shared := callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+		if shared.Status != "approval_pending" || shared.ApprovalId == "" || shared.ApprovalId == answer.ApprovalId {
+			t.Fatalf("the agent's forward of a port Dana holds did not wait for a person: %+v", shared)
+		}
+		if err := userNetClosed(ctx, sharedLocal, timeout); err != nil {
+			t.Fatalf("before anybody's yes to the agent's second forward: %v", err)
+		}
+		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), sharedLocal))
+		if err := s5Wait(ctx, func() error {
+			shared = callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+			if shared.Status != "forwarding" {
+				return fmt.Errorf("the agent's second forward is %s", shared.Status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the agent's forward of a port Dana holds, after the yes: %v\n%s", err, laptop.recentLogs())
 		}
 		listed := listUserNetMcp(ctx, t, session)
 		grants := map[string]string{}
@@ -240,11 +260,11 @@ func TestE2eUserNet3(t *testing.T) {
 				t.Errorf("the list names a forward to %s", each.Target)
 			}
 		}
-		if len(grants) != 4 || grants[forward.Id] == "" || grants[forward.Id] != grants[shared.ForwardId] ||
-			grants[answer.ForwardId] == "" || grants[answer.ForwardId] == grants[forward.Id] {
-			t.Fatalf("the agent's list is not the four forwards and their grants: %+v", listed.Forwards)
+		held := map[string]bool{grants[forward.Id]: true, grants[shared.ForwardId]: true, grants[answer.ForwardId]: true}
+		if len(grants) != 4 || len(held) != 3 || held[""] {
+			t.Fatalf("the agent's list is not the four forwards, three on a grant each: %+v", listed.Forwards)
 		}
-		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), userNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
+		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), awaitUserNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
 		if closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": shared.ForwardId}); closed.Status != "forward_closed" {
 			t.Fatalf("the agent ends its forward: %+v", closed)
 		}
@@ -306,14 +326,14 @@ func TestE2eUserNet3(t *testing.T) {
 // The case's end: each device admitted once and the network's log as its people wrote it.
 func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
-	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
+	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
 	if self.team != nil {
 		closing.expect(self.team.expected(asks...))
 		closing.finish(ctx, t)
 		return
 	}
 	closing.expect(&caseNetwork{
-		network: self.world.Network, client: self.phone.app.Core().ConfigFollower().Client(), community: true,
+		network: self.world.Network, client: self.reader, community: true,
 		deviceNames: map[sidecar.Id]string{
 			self.world.Nas.Binding.SidecarId: "nas", self.laptop.Binding.SidecarId: "laptop",
 			self.target.Binding.SidecarId: "ben-laptop", self.phone.app.Core().Identity().SidecarId: "phone",
@@ -539,6 +559,9 @@ func TestE2eUserNet4(t *testing.T) {
 		acme.nameDevices(ctx, t, laptop, build)
 		globex.nameDevices(ctx, t, hals)
 		initech.nameDevices(ctx, t, peters)
+		// a Team shares nothing until its policy says who may grant it: here the policy of a network without one, whose last
+		// word on network:* a Team's starting document leaves out
+		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}), laptop, build)
 		page := newUserNetService(t, "build", "page")
 		served, err := build.run(ctx, "bridge", "expose", fmt.Sprintf(":443=127.0.0.1:%d", page.Port()))
 		if err != nil {
@@ -599,12 +622,18 @@ func TestE2eUserNet4(t *testing.T) {
 		}
 		activating.Answer("yes")
 		if err := s5Wait(ctx, func() error {
-			if screen := activating.screen(); !strings.Contains(screen, "activated  share ") && !strings.Contains(screen, "; waiting") && !strings.Contains(screen, "ur: ") {
+			select {
+			case <-activating.done:
+				// what it said is judged below
+				return nil
+			default:
+			}
+			if screen := activating.screen(); !strings.Contains(screen, "; waiting") {
 				return fmt.Errorf("the activation says %q", screen)
 			}
 			return nil
 		}); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v\n%s", err, laptop.recentLogs())
 		}
 		if strings.Contains(activating.screen(), "; waiting") {
 			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{

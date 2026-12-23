@@ -33,7 +33,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -90,11 +89,7 @@ func runInst7World(t *testing.T, name string, run func(ctx context.Context, t te
 		defer cancel()
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
-		vaultId, err := createWorldMemberVault(ctx, &WorldNetwork{T3Network: world.Network, Clients: []*sidecart3.T3Device{world.Owner}})
-		if err != nil {
-			t.Fatalf("open Dana's vault: %v", err)
-		}
-		world.vaultId = vaultId
+		world.vaultId = awaitWorldMemberVault(ctx, t, world.Owner.Follower(), world.Network.MemberId())
 		run(ctx, t, world)
 		privacy.Check(ctx, t)
 		world.finish(ctx, t)
@@ -134,7 +129,7 @@ func expectInst7KeptAuthKeys(ctx context.Context, t testing.TB, signInCount int)
 func (self *inst7World) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
 	deviceNames := map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone"}
-	statements := []string{"sidecar_admit by first device", "repo_create(vault) by first device"}
+	statements := []string{"sidecar_admit by first device", "repo_create(vault) by phone"}
 	runs := map[string]*inst7Run{}
 	if self.laptop != nil {
 		deviceNames[self.laptop.Binding.SidecarId] = "laptop"

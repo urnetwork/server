@@ -162,7 +162,7 @@ func TestE2eUserStart3PreApprovedKeyAdmitsItsDevice(t *testing.T) {
 				{repo: evs, path: "result.txt", versions: []*caseFileWrite{{deviceName: "first job", byteCount: len(built)}}},
 			},
 			statements: slices.Concat(opening, []string{"sidecar_admit by " + admitter, "sidecar_admit by " + admitter,
-				"repo_create(vault) by phone", "repo_create by laptop", "repo_create by laptop", "repo_grant by phone"}, statements),
+				"repo_create by laptop", "repo_create by laptop", "repo_grant by phone"}, statements),
 		})
 		closing.finish(ctx, t)
 		run.Complete()

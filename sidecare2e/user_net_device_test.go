@@ -445,11 +445,18 @@ func TestE2eUserNet1(t *testing.T) {
 // Hosted's and the store's: one network, whose devices share a log.
 func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, run *userVariantRun, server *userVariantNative) {
 	t.Helper()
+	// a device that leaves turns the network's keys, and the first writes under a new key wait for a fold evs has to be
+	// allotted
+	(&dueStack{world: world.World}).fundWrites(ctx, t)
 	laptop, networkId, settings := world.Laptop, sidecar.Id(world.Network.NetworkId), defaultUserNetSettings()
 	page := world.World.T3().Net().Capture().CanaryText("net1 page")
 	served := startNet1Server(ctx, t, page)
-	world.NameDevice(ctx, t, server.Binding.SidecarId, server.Name)
-	world.NameDevice(ctx, t, laptop.Binding.SidecarId, laptop.Name)
+	reader := world.Phone.app.Core().ConfigFollower().Client()
+	hearUserNetLog(ctx, t, closing, reader)
+	for _, native := range []*userVariantNative{server, laptop} {
+		world.NameDevice(ctx, t, native.Binding.SidecarId, native.Name)
+		hearUserNetLog(ctx, t, closing, reader)
+	}
 
 	// 2. Each device's address, before anything is served.
 	var fault *userVariantFaultRun
@@ -583,7 +590,9 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 
 	// A device joins, and leaves with its name and its address.
 	tablet := world.AddNative(ctx, t, "tablet")
+	hearUserNetLog(ctx, t, closing, reader)
 	world.NameDevice(ctx, t, tablet.Binding.SidecarId, tablet.Name)
+	hearUserNetLog(ctx, t, closing, reader)
 	block := awaitNet1Address(ctx, t, tablet, "a device that joins", func(shown *net1Address) bool { return shown.Block.IsValid() && len(shown.Addresses) == 0 }).Block
 	joined := net1AddressAt(block, 0x0533)
 	if run.Variant != userVariantHosted {
@@ -593,6 +602,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		t.Fatalf("the tablet claims an address: %v %q", err, words)
 	}
 	awaitUserNetListing(ctx, t, laptop, []string{"  name       " + joined.String() + " tablet"})
+	hearUserNetLog(ctx, t, closing, reader)
 	leaving := tablet.Terminal(ctx, t, "logout")
 	leaving.Await("delete its keys for the network?")
 	leaving.Answer("y")

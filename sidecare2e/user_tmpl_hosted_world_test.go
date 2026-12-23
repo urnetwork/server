@@ -61,6 +61,9 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 	self.own.language = ""
 	self.connect(ctx, t)
 	self.addPhone(ctx, t)
+	if world.paid == nil {
+		self.pick(ctx, t)
+	}
 	var err error
 	if self.roomGate, err = world.InstallApprovalGate(ctx, world.room); err != nil {
 		t.Fatal(err)
@@ -68,7 +71,11 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 	if self.roomRecord, err = world.room.Sidecar().Record(); err != nil {
 		t.Fatal(err)
 	}
+	shipped := len(sidecar.ProgramTemplates())
 	defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
+	if released := len(sidecar.ProgramTemplates()); released != shipped {
+		t.Fatalf("with its tools pinned, the release still reads %d of its %d templates", released, shipped)
+	}
 	body(ctx, t, self)
 }
 
@@ -85,6 +92,21 @@ func (self *tmplHostedWorld) addPhone(ctx context.Context, t testing.TB) {
 	services.shareSealed(ctx, &userToolDesk{userToolStation: &userToolStation{core: self.laptop.core}}, phone, self.link.connection)
 }
 
+// Makes the world's first local model the one that Dana's agents work with, as she picks it, which her phone then reads
+// too. No template chooses a model for her.
+func (self *tmplHostedWorld) pick(ctx context.Context, t testing.TB) {
+	t.Helper()
+	first := self.model.Manifest().Models[0]
+	name := "local-" + first.Model + "-" + string(first.DefaultEffort)
+	if _, err := self.laptop.core.InferSetModels(ctx, &sidecar.InferModelsChange{Default: &name}); err != nil {
+		t.Fatalf("make %s Dana's model: %v", name, err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the phone to read Dana's model", func(ctx context.Context) (bool, error) {
+		settings, err := self.phone.core.InferModelsSettings(ctx)
+		return err == nil && settings.Default == name, err
+	})
+}
+
 // What the install or update last asked for came to: the count-th one that build1 ended for its schedule, as Dana's
 // laptop then answers it.
 func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, request, template, repository, branch string, count int) *sidecar.ProgramTemplateResult {
@@ -99,7 +121,7 @@ func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, reques
 				continue
 			}
 			if notice.Result.Outcome != sidecar.ProgramScheduleCompleted {
-				return false, fmt.Errorf("it ended %s: %w", notice.Result.Outcome, notice.Err)
+				return false, fmt.Errorf("it ended %s: %w%s", notice.Result.Outcome, notice.Err, tmplCauses(notice.Err))
 			}
 			if notice.Result.Template != nil && notice.Result.Template.Install != nil {
 				ended++
@@ -228,7 +250,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
 			if notice.Err != nil && notice.Result.Outcome != "" {
-				return false, fmt.Errorf("%s: %w", tmplChecksRunner, notice.Err)
+				return false, fmt.Errorf("%s: %w%s", tmplChecksRunner, notice.Err, tmplCauses(notice.Err))
 			}
 		}
 		return slices.ContainsFunc(self.pending(t), func(text string) bool { return strings.Contains(text, line) }), nil

@@ -89,6 +89,8 @@ func (self *tmplDeliveryLink) serve(t testing.TB, git *computetest.FakeGitHost) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the account shows as its address, whose name owns a quarantined test
+	definition.Identity = &sidecar.ServiceIdentity{Scopes: []string{"openid", "email"}, Claim: "email"}
 	line, err := json.Marshal([]*sidecar.ServiceDefinition{definition})
 	if err != nil {
 		t.Fatal(err)
@@ -427,7 +429,8 @@ func (self *tmplChecksWorld) thread(ctx context.Context, t testing.TB, kind, tit
 		found, shown = nil, ""
 		for _, row := range self.threads(t) {
 			shown += fmt.Sprintf("%s %s %q why %q next %q branch %s waits on %s\n", row.Kind, row.State, row.Title, row.Why, row.Next, row.Branch, row.WaitsOn)
-			if row.Title == title && (kind == "" || row.Kind == kind) {
+			// an earlier Monday's merged pull request may have had the same title
+			if row.Title == title && row.Closed == "" && (kind == "" || row.Kind == kind) {
 				found = row
 			}
 		}

@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"math/rand/v2"
 	"os/exec"
 	"strings"
@@ -25,6 +26,9 @@ const (
 	featTierGbCount   = 100
 	featTierLeftShare = 20
 )
+
+// How long evs may take to free what moved: the shred job's settling time, 20 s, and its pass.
+const featTierFreeTimeout = 90 * time.Second
 
 // Dana's network on a compute plan with its store hosted, its laptop a stock `ur` device with one repo, and the
 // ledger that charges for it.
@@ -90,7 +94,8 @@ func (self *featTierWorld) hour(ctx context.Context, t testing.TB) (bytes int64,
 	return bytes, after - before
 }
 
-// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use.
+// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use, though her laptop's own
+// storage is the network's from now on.
 func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	t.Helper()
 	endFeatPlan(ctx, t, self.Network.NetworkId)
@@ -99,7 +104,10 @@ func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	}
 	self.Laptop.Stop()
 	self.Laptop.Start(ctx, t)
-	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	if have, want := self.journey.clone(ctx, t, self.Laptop).head(ctx, t), self.clone.head(ctx, t); have != want {
+		t.Fatalf("the hosted store the plan left behind reads at %s, not %s", have, want)
+	}
 }
 
 // Dana runs `ur storage migrate` on her laptop and it ends with the store there: the repo opens with every commit, and
@@ -124,10 +132,18 @@ func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored in
 		t.Errorf("a new clone from the laptop's own store holds %s commits, not %s", have, want)
 	}
 
-	left, amount := self.hour(ctx, t)
-	if stored < left*featTierLeftShare {
-		t.Errorf("the hosted store still counts %d of the %d bytes it held", left, stored)
+	// evs frees what moved in a job of its own, 20 s after the move at the earliest
+	freeing, done := context.WithTimeout(ctx, featTierFreeTimeout)
+	defer done()
+	if err := s5Wait(freeing, func() error {
+		if held := self.tier.count(ctx, networkId); stored < held*featTierLeftShare {
+			return fmt.Errorf("the hosted store still counts %d of the %d bytes it held", held, stored)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
+	left, amount := self.hour(ctx, t)
 	if want := self.tier.hourPrice(left); amount != want {
 		t.Errorf("the hour after the move cost %d nano-USD, not the %d of the %d bytes left", amount, want, left)
 	}

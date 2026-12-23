@@ -114,7 +114,8 @@ func (self *sitePage) askFiles(ctx context.Context, t testing.TB, tab string, fi
 // The person's act on tab's file screen, which must not fail: a method of fileEditor.js's FileEditor.
 func (self *sitePage) Files(ctx context.Context, t testing.TB, tab string, method string, arguments ...any) *sitePageFileScreen {
 	t.Helper()
-	screen := self.askFiles(ctx, t, tab, map[string]any{"method": method, "args": arguments})
+	// an empty list for an act with nothing to say, which a nil slice is not in JSON
+	screen := self.askFiles(ctx, t, tab, map[string]any{"method": method, "args": append([]any{}, arguments...)})
 	if screen.Failed != "" {
 		t.Fatalf("%s %.200v on %s's file screen: %s\n%s", method, arguments, tab, screen, self.diagnosis())
 	}
@@ -287,11 +288,11 @@ func (self *sitePageFiles) repo(ctx context.Context, t testing.TB, stem string, 
 	return made
 }
 
-// The file at path as the phone reads it from the store.
+// The file at path as the phone reads it from the store, with who wrote it.
 func (self *sitePageFiles) read(ctx context.Context, t testing.TB, repo *sitePageRepo, path string) (string, *sidecar.EvsFileInfo) {
 	t.Helper()
 	content := &bytes.Buffer{}
-	info, err := self.Phone.app.Core().EvsClient().Repo(repo.id).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: 16 * 1024 * 1024}, content)
+	info, err := self.Phone.app.Core().EvsClient().Repo(repo.id).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, Provenance: true, MaxByteCount: 16 * 1024 * 1024}, content)
 	if err != nil {
 		t.Fatalf("read %s on the phone: %v", path, err)
 	}

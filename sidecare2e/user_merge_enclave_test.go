@@ -257,7 +257,7 @@ func TestE2eUserMerge16(t *testing.T) {
 		ref := strings.Fields(lines[0])[0]
 		releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: "Request a separate release approval for 1 held versions on " + name, reply: "y"}},
 			"enclave", "release", name, ref)
-		asked := world.askedAtDesk(ctx, t)
+		asked := world.askedAtDesk(ctx, t, releasing)
 		if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), "lovage canary") || !strings.Contains(asked.Render.Text(), path) {
 			t.Fatalf("the desk shows the release as %+v", asked)
 		}

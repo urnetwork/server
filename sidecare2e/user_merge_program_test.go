@@ -387,7 +387,8 @@ func merge13Import(ctx context.Context, t testing.TB, dana, sam *tmplWorld, prog
 		len(row.Runs) != 0 || len(row.Nodes) != 3 || len(row.Edges) != 2 || !slices.Contains(row.Actions, "trust") {
 		t.Fatalf("Sam's copy: %+v, %d runs, %d agents, %d edges", row.Program, len(row.Runs), len(row.Nodes), len(row.Edges))
 	}
-	sam.shows(tmplLaptop, "ur program import", output, "untrusted, stay in the file and are not imported")
+	// confirm held the sheet to its words on the history; what the terminal prints after the yes is the import's own
+	sam.shows(tmplLaptop, "ur program import", output, "Imported program "+imported.String(), "untrusted: its runs start tainted until you trust it")
 	if sam.closing != nil {
 		sam.closing.Effects().Did(merge13Copy, digest)
 	}

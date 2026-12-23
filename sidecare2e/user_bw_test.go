@@ -251,8 +251,16 @@ func TestE2eUserBw1(t *testing.T) {
 		phone.Mark(ctx, t, map[string]any{"seen": true}, firsts[:userBw1FirstOpened]...)
 
 		// 1. Nothing asks her to clean up: no approval, no badge, no record. Mail tools counts the first dozen.
-		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-			t.Errorf("the phone asks for %d answers before she opened anything", pending.Len())
+		pending := phone.app.GetApprovals().GetPending()
+		if pending == nil {
+			t.Fatal("the phone could not read what it asks her")
+		}
+		for index := range pending.Len() {
+			// what she is told of her own devices is no question about her mail, and the address she made as her home
+			// opened keeps its request, which her tap stood for and no signed answer closed
+			if ask := pending.Get(index); ask.Kind == sdk.SidecarApprovalKindRequest && ask.Action != "alias_create" {
+				t.Errorf("before she opened anything the phone asks her about %s: %q", ask.Action, ask.Text)
+			}
 		}
 		badges, err := phone.app.Badges()
 		shown := map[string]json.RawMessage{}

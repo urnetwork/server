@@ -195,7 +195,12 @@ func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, host
 	}, sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
 	if closing := caseCloseRunning.Load(); closing != nil {
 		// once the app has closed below
-		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, device.settings.StateDir) })
+		userVariantCleanup(t, func() {
+			closing.readHeldStores("the "+name, device.settings.StateDir)
+			if device.disk != nil {
+				closing.readHeldStores("the "+name+"'s disk", device.disk.folder)
+			}
+		})
 	}
 	userVariantCleanup(t, func() {
 		device.ungate()
@@ -742,6 +747,7 @@ type bwRecord struct {
 
 // One repo the network's log makes.
 type bwRepoCreate struct {
+	RepoId sidecar.Id
 	Kind   protocol.RepoKind
 	Signer sidecar.Id
 }
@@ -777,9 +783,31 @@ func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 		if err != nil {
 			t.Fatal(err)
 		}
-		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer})
+		repoId, err := sidecar.IdFromBytes(create.GetRepoId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		creates = append(creates, &bwRepoCreate{RepoId: repoId, Kind: create.GetKind(), Signer: signer})
 	}
 	return creates
+}
+
+// Waits until this device holds the keys of the vault and the mailbox. A device just admitted answers MAIL_UNAVAILABLE
+// until they reach it, moments later.
+func (self *bwApp) awaitMailKeys(ctx context.Context, t testing.TB) {
+	t.Helper()
+	core := self.app.Core()
+	self.home.await(ctx, t, "the keys of the "+self.Name+"'s mail", func() error {
+		for _, create := range self.repoCreates(t) {
+			switch create.Kind {
+			case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
+				if !core.GkmRepoKeyHeld(create.RepoId) {
+					return fmt.Errorf("it holds no key of the %s", create.Kind)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // Who signed the network's one block set into its log.
