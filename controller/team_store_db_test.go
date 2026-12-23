@@ -297,7 +297,7 @@ func TestTeamStoreFurtherSeats(t *testing.T) {
 		connect.AssertEqual(t, []bool{seats.Sold, seats.Checkout}, []bool{true, false})
 
 		// the third further seat is quoted and approved
-		approved := self.approve(t, self.payer, self.quote(t, self.payer, 1).OrderId)
+		approved := self.approve(t, self.payer, *self.quote(t, self.payer, 1).OrderId)
 		if approved.Error != nil {
 			t.Fatalf("the approval: %+v", approved.Error)
 		}
