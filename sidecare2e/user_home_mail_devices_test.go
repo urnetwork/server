@@ -358,6 +358,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			t.Errorf("the unpaired tablet was pushed %d times after", made-tabletsBefore)
 		}
 		phone.Start(ctx, t)
+		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
 		home.requireInbox(t, phone)
 		tablet.Start(ctx, t)
 		home.awaitPlace(t, tablet, sdk.SidecarMailPlaceElsewhere, true, "Mail is on "+userHome9Laptop)
