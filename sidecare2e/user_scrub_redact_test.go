@@ -234,7 +234,7 @@ func TestE2eUserScrub11(t *testing.T) {
 
 		// 1. what ur counts is what another device reads in the signed record, and one of each form is there
 		recorded := forms.recorded(ctx, t, desk.reader, desk.vaultId)
-		recordCount := recorded[""]
+		recordCount, otherCount := recorded[""], recorded[""]
 		delete(recorded, "")
 		for form, agent := range runs {
 			count := recorded[agent.redactRunId().String()]
@@ -250,7 +250,8 @@ func TestE2eUserScrub11(t *testing.T) {
 			t.Fatalf("the password is in %d runs, want the %d it was put in", len(recorded), len(runs))
 		}
 		output := userRedactValue(ctx, t, laptop.cli, forms.value)
-		if want := fmt.Sprintf("Found in %d local record(s) across %d run(s).", recordCount, len(runs)); !strings.Contains(output, want) {
+		// a run is one place however many of its entries hold it, and an entry of no run is one of its own (37.12)
+		if want := fmt.Sprintf("Found in %d places: %d runs, %d other records.", len(runs)+otherCount, len(runs), otherCount); !strings.Contains(output, want) {
 			t.Errorf("ur redact did not say %q:\n%s", want, output)
 		}
 		for form, agent := range runs {
