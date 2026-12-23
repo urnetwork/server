@@ -39,6 +39,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -196,8 +197,37 @@ func (self *maildnsSet) open(t testing.TB) {
 }
 
 func (self *maildnsSet) close(t testing.TB) {
+	if t.Failed() {
+		self.logMailSessions(t)
+	}
 	for _, network := range slices.Backward(self.networks) {
 		network.maildnsManaged.close(t)
+	}
+}
+
+// Logs how each session at a mail host of the case's networks ended, once mxedge has written the last of them.
+func (self *maildnsSet) logMailSessions(t testing.TB) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	settings := mxedgeservice.DefaultMxEdgeSettings()
+	select {
+	case <-ctx.Done():
+	case <-time.After(settings.RecordFlushInterval + settings.StoreTimeout):
+	}
+	for _, network := range self.networks {
+		sessions := []string{}
+		maildnsManagedTx(ctx, t, "read the mail sessions", func(tx server.PgTx) {
+			rows, err := tx.Query(ctx, `SELECT start_time, result FROM mail_connection_record WHERE network_id = $1 ORDER BY start_time`, network.networkId)
+			server.WithPgResult(rows, err, func() {
+				for rows.Next() {
+					var start time.Time
+					var result string
+					server.Raise(rows.Scan(&start, &result))
+					sessions = append(sessions, start.Format("15:04:05.000")+" "+result)
+				}
+			})
+		})
+		t.Logf("%s's mail sessions: %s", network.name, strings.Join(sessions, ", "))
 	}
 }
 
@@ -475,6 +505,10 @@ func (self *maildnsSet) wantSmall(ctx context.Context, t testing.TB, want maildn
 			question := new(dns.Msg)
 			question.SetQuestion(dns.Fqdn(owner), rrtype)
 			answer, err := maildnsSetExchange(ctx, dial, "udp", glue[server][0], question)
+			if err == nil {
+				// its length as it came, its owner's name written once
+				answer.Compress = true
+			}
 			if err != nil || answer.Truncated || dns.MinMsgSize < answer.Len() || len(answer.Ns) != 0 ||
 				!slices.Equal(maildnsSetValues(answer, owner, rrtype), slices.Sorted(slices.Values(want[key]))) {
 				t.Errorf("%s answers %s without EDNS as %v: %v", server, key, answer, err)
@@ -517,8 +551,25 @@ type maildnsSetNetworkArgs struct {
 	// the network paid once, and is on Pro by it
 	Verified bool
 	Pro      bool
+	// the network never paid: where the variant gives it a plan, credits pay for that
+	OnCredits bool
 	// the grants of its document beside the smoke world's
 	Grants []string
+}
+
+// Has credits pay for the plan that the hosted variant's world gives a network, which so has never paid for anything.
+func maildnsSetPutOnCredits(ctx context.Context, networkId server.Id) (returnErr error) {
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET paid = false WHERE network_id = $1`, networkId))
+		})
+		if model.UpdateNetworkVerified(ctx, networkId) {
+			returnErr = fmt.Errorf("network %s, which never paid, reads verified", networkId)
+		}
+	}, func(err error) {
+		returnErr = fmt.Errorf("a plan on credits: %w", err)
+	})
+	return
 }
 
 // Opens name's network, on Pro in the hosted world and on Community in the other: a laptop whose mail runs and is off,
@@ -548,6 +599,9 @@ func (self *maildnsSet) addNetwork(ctx context.Context, t testing.TB, name strin
 		opened.tier = model.NetworkTierPro
 	}
 	check(worldAgeNetwork(ctx, network.NetworkId, mail.SenderNetworkAge))
+	if args.OnCredits && !self.store() {
+		check(maildnsSetPutOnCredits(ctx, network.NetworkId))
+	}
 	if args.Verified || args.Pro {
 		check(world.VerifyNetwork(ctx, network, args.Pro, nil))
 	}
@@ -1431,7 +1485,13 @@ func (self *maildnsSetNetwork) turnOff(ctx context.Context, t testing.TB) {
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
 	for {
-		served, err := self.set.servedKey(ctx, self.domain)
+		// The mail host refuses at once when no receiver is registered. One that left without a word is registered a
+		// little longer, and there the refusal comes later than a check waits for it.
+		served, err := func() ([]byte, error) {
+			ctx, cancel := context.WithTimeout(ctx, model.DefaultMailDnsSettings().CheckTimeout)
+			defer cancel()
+			return self.set.servedKey(ctx, self.domain)
+		}()
 		var refused *net.OpError
 		if errors.As(err, &refused) && refused.Op == "remote error" {
 			return
