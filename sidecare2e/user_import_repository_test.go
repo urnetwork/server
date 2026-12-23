@@ -423,7 +423,9 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 	qualification := readUserToolQualification(t, "IMP-9")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.HostsRepository, settings.ApprovalTimeout, settings.Timeout = true, approvalTimeout, 7*time.Minute
-	settings.DeliveryRequestMaxCount = 300
+	// counted at 169 and at 271, by how much of the import's stop is still under way at the yes; it was some 950 while a
+	// delivery read the import's record again at every step
+	settings.DeliveryRequestMaxCount = 500
 	closing := newCaseClose(t, "IMP-9", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, rooms *userImportRoomWorld) {
