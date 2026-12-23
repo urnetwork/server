@@ -184,6 +184,16 @@ func (self *parLongTask) compacted(t testing.TB) (before, after int64) {
 	return result.TokensBefore, result.TokensAfter
 }
 
+// Whether a node of the signed run puts summary into the agent's context. The summary call's own answer, kept beside the
+// path under the call's receipt, holds the same words and is not it.
+func parInstallsSummary(nodeType uint32, item []byte, summary string) bool {
+	message := struct {
+		CustomType string `json:"customType"`
+	}{}
+	return nodeType == uint32(sidecar.SessionNodeCustomMessage) && strings.Contains(string(item), summary) &&
+		json.Unmarshal(item, &message) == nil && message.CustomType == "ur-harness-compaction-summary"
+}
+
 // In the signed run the summary stands on a branch of its own (§24.4): no page is above it, and every page read since it
 // was prepared is below it, whole. The pages it took the place of stay beside it (checkRecord).
 func (self *parLongTask) checkBranch(ctx context.Context, t testing.TB, stack *parStack, prepared, read int) {
@@ -213,7 +223,7 @@ func (self *parLongTask) checkBranch(ctx context.Context, t testing.TB, stack *p
 		nodeId := string(node.Body.GetNodeId())
 		nodes[nodeId] = &place{parent: string(node.Body.GetParentNodeId()), item: string(item)}
 		order = append(order, nodeId)
-		if node.Body.GetType() == uint32(sidecar.SessionNodeCustomMessage) && strings.Contains(string(item), self.summary) {
+		if parInstallsSummary(node.Body.GetType(), item, self.summary) {
 			if summary != "" {
 				t.Fatal("the signed run keeps the summary on two branches")
 			}
@@ -301,7 +311,7 @@ func (self *parLongTask) checkRecord(ctx context.Context, t testing.TB, stack *p
 				}
 			}
 		}
-		if node.Body.GetType() == uint32(sidecar.SessionNodeCustomMessage) && self.summary != "" && strings.Contains(item, self.summary) {
+		if self.summary != "" && parInstallsSummary(node.Body.GetType(), node.Body.GetItem(), self.summary) {
 			summaries++
 		}
 	}
