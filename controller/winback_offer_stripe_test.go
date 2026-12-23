@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -45,7 +47,30 @@ type winbackStripeTestEnv struct {
 	// what a coupon takes off, by id; any other takes off 50
 	couponPercentsOff map[string]float64
 	setupIntentForms  []url.Values
-	unexpected        []string
+	// Stripe refuses a Checkout session that names wallet options
+	refusesWalletOptions bool
+	unexpected           []string
+}
+
+// refused answers a request the way Stripe refuses it (seen in a sandbox on 2026-12-23),
+// and reports whether it did: Link is no payment method that a request can exclude.
+func (self *winbackStripeTestEnv) refused(w http.ResponseWriter, form url.Values) bool {
+	param := ""
+	for key, values := range form {
+		if strings.HasPrefix(key, "excluded_payment_method_types") && slices.Contains(values, "link") {
+			param = key
+		}
+		if self.refusesWalletOptions && strings.HasPrefix(key, "wallet_options") {
+			param = key
+		}
+	}
+	if param == "" {
+		return false
+	}
+	self.writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+		"type": "invalid_request_error", "param": param, "message": "Invalid " + param,
+	}})
+	return true
 }
 
 func (self *winbackStripeTestEnv) writeJson(w http.ResponseWriter, status int, body any) {
@@ -92,7 +117,7 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		if form.Get("trial_period_days") != "" {
 			body["status"] = "trialing"
 			body["trial_end"] = time.Now().Add(14 * 24 * time.Hour).Unix()
-			body["pending_setup_intent"] = map[string]any{"id": fmt.Sprintf("seti_winback_%d", n), "object": "setup_intent", "client_secret": fmt.Sprintf("seti_winback_%d_secret", n)}
+			body["pending_setup_intent"] = map[string]any{"id": fmt.Sprintf("seti_winback_%d", n), "object": "setup_intent", "client_secret": fmt.Sprintf("seti_winback_%d_secret", n), "payment_method_types": []string{"card", "link", "amazon_pay"}}
 		}
 		env.writeJson(w, http.StatusOK, body)
 	})
@@ -101,6 +126,9 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		env.stateLock.Lock()
 		env.setupIntentForms = append(env.setupIntentForms, form)
 		env.stateLock.Unlock()
+		if env.refused(w, form) {
+			return
+		}
 		env.writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "setup_intent"})
 	})
 	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +141,10 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		form := env.form(t, r)
 		env.stateLock.Lock()
 		env.checkoutForms = append(env.checkoutForms, form)
+		if env.refused(w, form) {
+			env.stateLock.Unlock()
+			return
+		}
 		n := len(env.checkoutForms)
 		id := fmt.Sprintf("cs_winback_%d", n)
 		env.checkoutSessions[id] = map[string]any{

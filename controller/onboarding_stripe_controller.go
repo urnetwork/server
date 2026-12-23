@@ -529,7 +529,7 @@ func StripePaymentSheet(
 			glog.Errorf("[stripe]payment sheet: subscription %s sets up its card for %s use, not off_session\n", sub.ID, usage)
 		}
 		if 0 < trialDays {
-			stripeExcludeLinkFromTrialSheet(clientSession.Ctx, sub)
+			stripeLeaveLinkOutOfTrialSheet(clientSession.Ctx, sub)
 		}
 	case sub.LatestInvoice != nil && sub.LatestInvoice.ConfirmationSecret != nil && sub.LatestInvoice.ConfirmationSecret.ClientSecret != "":
 		result.IntentType = "payment"
@@ -550,18 +550,52 @@ func StripePaymentSheet(
 	return result, nil
 }
 
-// The payment methods a free trial's checkout leaves out: Link as its own kind, which
-// names no card (stripeTrialMethodIsCard). A card typed in, or in a wallet, starts the
-// trial, and the other ways to pay stay, for a plan without the free days.
-func stripeTrialExcludedPaymentMethodTypes() []*string {
-	return []*string{stripe.String(string(stripe.PaymentMethodTypeLink))}
+// stripeTrialWalletOptions keeps Link out of a free trial's Checkout: as its own kind it
+// names no card (stripeTrialMethodIsCard), so it starts no trial. A card typed in, or in
+// another wallet, starts the trial, and the other ways to pay stay, for a plan without
+// the free days. Stripe can't leave Link out by excluded_payment_method_types, and
+// refuses a session that asks for it (docs.stripe.com/payments/payment-method-configurations).
+func stripeTrialWalletOptions() *stripe.CheckoutSessionWalletOptionsParams {
+	return &stripe.CheckoutSessionWalletOptionsParams{
+		Link: &stripe.CheckoutSessionWalletOptionsLinkParams{
+			Display: stripe.String(string(stripe.CheckoutSessionWalletOptionsLinkDisplayNever)),
+		},
+	}
 }
 
-// stripeExcludeLinkFromTrialSheet leaves Link as its own kind out of a trial's payment
-// sheet. When Stripe does not take it the sheet opens as before: a Link chosen there
+// stripeNewCheckoutSession makes the session. When Stripe refuses one that hides Link,
+// it is made again with Link shown: hiding it only saves the customer a question
+// (subscription_stripe_trial_question.go), and nobody is kept from paying for it.
+func stripeNewCheckoutSession(ctx context.Context, params *stripe.CheckoutSessionParams) (*stripe.CheckoutSession, error) {
+	// a run again under the request's key gets the same session
+	// (provider_idempotency.go)
+	stripeSetIdempotencyKey(ctx, params, "checkout-session")
+	checkoutSession, err := stripeClient().CheckoutSessions.New(params)
+	if err == nil || params.WalletOptions == nil || stripeErrorStatus(err) != http.StatusBadRequest {
+		return checkoutSession, err
+	}
+	glog.Warningf("[stripe]checkout: a trial's session is made again with Link shown: %s\n", err)
+	params.WalletOptions = nil
+	stripeSetIdempotencyKey(ctx, params, "checkout-session-link")
+	return stripeClient().CheckoutSessions.New(params)
+}
+
+// stripeLeaveLinkOutOfTrialSheet leaves Link as its own kind out of a trial's payment
+// sheet, by naming the other methods the sheet has: Stripe takes no exclusion of Link.
+// When Stripe does not take the list the sheet opens as before: a Link chosen there
 // starts no trial, and the customer is asked (subscription_stripe_trial_question.go).
-func stripeExcludeLinkFromTrialSheet(ctx context.Context, sub *stripe.Subscription) {
-	params := &stripe.SetupIntentParams{ExcludedPaymentMethodTypes: stripeTrialExcludedPaymentMethodTypes()}
+func stripeLeaveLinkOutOfTrialSheet(ctx context.Context, sub *stripe.Subscription) {
+	offered := sub.PendingSetupIntent.PaymentMethodTypes
+	others := []*string{}
+	for _, kind := range offered {
+		if kind != string(stripe.PaymentMethodTypeLink) {
+			others = append(others, stripe.String(kind))
+		}
+	}
+	if len(others) == 0 || len(others) == len(offered) {
+		return
+	}
+	params := &stripe.SetupIntentParams{PaymentMethodTypes: others}
 	params.Context = ctx
 	if _, err := stripeClient().SetupIntents.Update(sub.PendingSetupIntent.ID, params); err != nil {
 		glog.Warningf("[stripe]payment sheet: subscription %s still offers Link for its trial: %s\n", sub.ID, err)

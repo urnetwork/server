@@ -3236,7 +3236,7 @@ func StripeCreateCheckoutSession(
 		// sessions)
 		if 0 < trialDays {
 			params.SubscriptionData.TrialPeriodDays = stripe.Int64(int64(trialDays))
-			params.ExcludedPaymentMethodTypes = stripeTrialExcludedPaymentMethodTypes()
+			params.WalletOptions = stripeTrialWalletOptions()
 		}
 
 	default:
@@ -3253,10 +3253,7 @@ func StripeCreateCheckoutSession(
 		params.LineItems = lineItems
 	}
 
-	// a run again under the request's key gets the same session
-	// (provider_idempotency.go)
-	stripeSetIdempotencyKey(clientSession.Ctx, params, "checkout-session")
-	checkoutSession, err := stripeClient().CheckoutSessions.New(params)
+	checkoutSession, err := stripeNewCheckoutSession(clientSession.Ctx, params)
 	if err != nil {
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)
 		return stripeCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil

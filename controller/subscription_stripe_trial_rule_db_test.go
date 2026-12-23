@@ -303,16 +303,40 @@ func TestStripeAccountThatHadItsTrialIsOfferedNone(t *testing.T) {
 			}
 			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("subscription_data[trial_period_days]"), wantForm)
 			// only a trial leaves Link's own kind out: it names no card
-			wantExcluded := ""
+			wantDisplay := ""
 			if !entry.used {
 				trialSheetCount += 1
-				wantExcluded = "link"
+				wantDisplay = "never"
 			}
-			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("excluded_payment_method_types[0]"), wantExcluded)
+			connect.AssertEqual(t, stripeEnv.lastCheckoutForm().Get("wallet_options[link][display]"), wantDisplay)
 			connect.AssertEqual(t, len(stripeEnv.setupIntentForms), trialSheetCount)
 			if !entry.used {
-				connect.AssertEqual(t, stripeEnv.setupIntentForms[trialSheetCount-1].Get("excluded_payment_method_types[0]"), "link")
+				form := stripeEnv.setupIntentForms[trialSheetCount-1]
+				connect.AssertEqual(t, len(form), 2)
+				connect.AssertEqual(t, form.Get("payment_method_types[0]"), "card")
+				connect.AssertEqual(t, form.Get("payment_method_types[1]"), "amazon_pay")
 			}
 		}
+	})
+}
+
+// A trial's Checkout opens although Stripe refuses to hide Link: the session is made
+// again without the wish, and with everything else.
+func TestStripeTrialCheckoutOpensWhenLinkCantBeHidden(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		installWinbackTestEnv(t)
+		stripeEnv := installWinbackStripeTestEnv(t)
+		stripeEnv.refusesWalletOptions = true
+		_, clientSession := cardPlanTestNetwork(t, context.Background(), "linkshown")
+		checkout := gammaCardTestCheckoutOf(t, clientSession, StripeItemProYearly)
+		if checkout.Error != nil || checkout.ClientSecret == "" {
+			t.Fatalf("the trial's checkout did not open: %+v", checkout.Error)
+		}
+		connect.AssertEqual(t, len(stripeEnv.checkoutForms), 2)
+		refused, made := stripeEnv.checkoutForms[0], stripeEnv.checkoutForms[1]
+		connect.AssertEqual(t, refused.Get("wallet_options[link][display]"), "never")
+		refused.Del("wallet_options[link][display]")
+		connect.AssertEqual(t, made, refused)
+		connect.AssertEqual(t, made.Get("subscription_data[trial_period_days]"), "14")
 	})
 }
