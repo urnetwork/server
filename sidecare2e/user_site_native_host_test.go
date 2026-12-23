@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -469,15 +470,17 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 		t.Fatalf("the other profile shows %+v", status)
 	}
 
-	// The daemon stops, and the extension says so. It starts again, locked until Sam's pass opens it.
+	// The daemon stops, and the extension says so. Its host then starts one again, as any ur does (§5.9), which opens
+	// itself with the key file of a computer that has no keychain: whatever it shows by then is Sam's own laptop.
 	laptop.Stop()
 	if reply := second.ask("status", nil); reply.Error == nil || reply.Error.Message != userSite4Away || len(reply.Result) != 0 {
 		t.Fatalf("the extension shows a stopped daemon as %+v %s", reply.Error, reply.Result)
 	}
 	if reply := second.ask("status", nil); reply.Error == nil {
 		status := &siteExtensionStatus{}
-		if err := json.Unmarshal(reply.Result, status); err != nil || status.State == string(sidecar.SidecarStateOnline) {
-			t.Errorf("the extension shows a daemon nobody unlocked as %s", reply.Result)
+		if err := json.Unmarshal(reply.Result, status); err != nil || len(status.Networks) != 1 ||
+			status.Networks[0].SidecarId == nil || *status.Networks[0].SidecarId != laptop.Binding.SidecarId {
+			t.Errorf("the extension shows the daemon its host started as %s", reply.Result)
 		}
 	}
 	laptop.EndSpawned(ctx, t)
@@ -496,12 +499,19 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	// Sam loses the laptop and takes it out on the phone. The extension shows it, and the laptop's vault is shut.
 	cursor = siteExtensionEvents(t, second, "", 0).Cursor
 	takeSiteDeviceOut(ctx, t, phone, laptop.Binding.SidecarId)
+	heard := []string{}
 	userRecoveryWait(ctx, t, "the extension to hear of the revocation", func() (bool, error) {
 		events := siteExtensionEvents(t, second, cursor, time.Second)
 		cursor = events.Cursor
-		return slices.ContainsFunc(events.Events, func(event *sidecar.DaemonEvent) bool {
-			return event.Kind == string(sidecar.SidecarEventState) && event.State == string(sidecar.SidecarStateRevoked)
-		}), nil
+		for _, event := range events.Events {
+			if event.Kind == string(sidecar.SidecarEventState) {
+				heard = append(heard, event.State)
+			}
+		}
+		if slices.Contains(heard, string(sidecar.SidecarStateRevoked)) {
+			return true, nil
+		}
+		return false, fmt.Errorf("it heard %q and shows %+v\n%s", heard, second.status(), laptop.recentLogs())
 	})
 	if status := second.status(); status.State != string(sidecar.SidecarStateRevoked) {
 		t.Errorf("the extension shows a revoked laptop as %+v", status)
