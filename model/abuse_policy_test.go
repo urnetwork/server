@@ -1095,3 +1095,37 @@ func TestAbusePolicyDefaultsMatchTheDesign(t *testing.T) {
 		t.Errorf("a default names a production host: %v %v", settings.RootNames, settings.PlatformNames)
 	}
 }
+
+// A page takes one rung, whichever of its cases its list reaches. The label kill of a second strike names the label, so
+// the ladder alone would read the same page's next listing as a third strike and suspend the network.
+func TestAbuseTargetRungLeftClimbsOnce(t *testing.T) {
+	hostKill := abuseTestAction(AbuseCategoryPhishing, AbuseActionKindHostKill, 2*abuseTestDay)
+	labelKill := abuseTestAction(AbuseCategoryPhishing, AbuseActionKindLabelKill, time.Hour)
+	halt := labelKill
+	halt.Kind, halt.UntilTime = AbuseActionKindMailHalt, abuseTestNow.Add(-time.Minute)
+	suspension := abuseTestAction(AbuseCategoryPhishing, AbuseActionKindNetworkSuspend, time.Minute)
+	lifted := labelKill
+	lifted.ReviewState = AbuseReviewStateLiftedWrong
+	history := []AbuseHistoryAction{hostKill, labelKill, halt, suspension}
+
+	for name, test := range map[string]struct {
+		caseId  server.Id
+		history []AbuseHistoryAction
+		kinds   []AbuseActionKind
+		climbed bool
+	}{
+		"a page with a host kill":                     {caseId: hostKill.CaseId, history: history, climbed: true},
+		"a page with a label kill and an ended halt":  {caseId: labelKill.CaseId, history: history, climbed: true},
+		"a page with a suspension":                    {caseId: suspension.CaseId, history: history, climbed: true},
+		"a page whose halt was not recorded":          {caseId: labelKill.CaseId, history: []AbuseHistoryAction{hostKill, labelKill}, kinds: []AbuseActionKind{AbuseActionKindMailHalt}, climbed: true},
+		"a page whose label kill was lifted as wrong": {caseId: lifted.CaseId, history: []AbuseHistoryAction{hostKill, lifted, halt}},
+		"a new page beside three with their rungs":    {caseId: server.NewId(), history: history},
+		"a page of a network never touched":           {caseId: server.NewId()},
+	} {
+		// the page's newest case, which took nothing itself, and the one before it
+		kinds, climbed := AbuseTargetRungLeft([]server.Id{server.NewId(), test.caseId}, test.history, abuseTestNow)
+		if climbed != test.climbed || !slices.Equal(kinds, test.kinds) {
+			t.Errorf("%s: %v left, climbed %t, want %v and %t", name, kinds, climbed, test.kinds, test.climbed)
+		}
+	}
+}

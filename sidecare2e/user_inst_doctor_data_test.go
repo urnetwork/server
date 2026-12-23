@@ -17,7 +17,7 @@ import (
 // fix, and what the daemon writes while it runs: how far it has read a repo's log among it, since ur doctor asks it for
 // the sessions of the person's record. The case holds the repo with the person's own file to no change at all.
 var userDocStateChange = regexp.MustCompile(`^changed harness/([a-z]+/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|` +
-	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|` +
+	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+(-network-[0-9a-f]+)?/(posture|state-[0-9]+)$|` +
 	`^(changed|new) net/[0-9a-f-]+/(evs/pins|record/read)/[0-9a-f-]+$`)
 
 // The notes of a report that leave data to a command of its own.

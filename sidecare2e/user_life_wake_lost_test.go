@@ -52,7 +52,7 @@ func openLife7Network(ctx context.Context, t testing.TB, world *World, name stri
 func (self *life7Network) addPhone(ctx context.Context, t testing.TB, world *World, name string, platform string) *life7Phone {
 	t.Helper()
 	device := openCasePhone(ctx, t, world, nil, self.network.T3Network, name, nil, sdk.SidecarComponentEvs)
-	t.Cleanup(func() { device.close(t) })
+	userVariantCleanup(t, func() { device.close(t) })
 	userFindAdmitPhone(ctx, t, self.network.Owner(), device.app)
 	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(ctx, self.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
@@ -64,6 +64,28 @@ func (self *life7Network) addPhone(ctx context.Context, t testing.TB, world *Wor
 	phone := openLife7Phone(ctx, t, world, device, name, platform)
 	phone.lease(ctx, t, self.repoId, "reports")
 	return phone
+}
+
+// What the case did in the network, for its close: its laptop let the phones in, and these are the report's versions.
+func (self *life7Network) forClose(t testing.TB, phones []*life7Phone, versions ...*caseFileWrite) *caseNetwork {
+	t.Helper()
+	evs, err := self.network.Owner().EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := &caseNetwork{
+		network: self.network.T3Network, client: self.network.Owner().Follower().Client(),
+		deviceNames: map[sidecar.Id]string{self.network.Owner().Sidecar().Identity().SidecarId: "laptop"},
+		files:       []*caseRepoFile{{repo: evs.Repo(self.repoId), path: life7ReportPath, versions: versions}},
+		statements:  []string{"repo_create by laptop", "repo_grant by laptop"},
+		// the phones may ask the laptop for a session
+		reached: true,
+	}
+	for _, phone := range phones {
+		record.deviceNames[phone.sidecarId] = phone.name
+		record.statements = append(record.statements, "sidecar_admit by laptop")
+	}
+	return record
 }
 
 // The laptop writes the report, which wakes the network's phones.
@@ -123,13 +145,16 @@ func (self *life7Phone) wantReport(ctx context.Context, t testing.TB, repoId sid
 // Sam's one phone is in a network at home and in one at work, with one registration at its maker's push service.
 func TestE2eUserLife7TwoNetworks(t *testing.T) {
 	reportUserCase(t, "LIFE-7", "default")
+	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			closing.join(settings)
 		})
-		defer world.Close()
-		defer space.Close()
+		// after the phones, which close first
+		userVariantCleanup(t, world.Close)
+		userVariantCleanup(t, space.Close)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		home := openLife7Network(ctx, t, world, "sam-home", "sam's phone at home", sdk.SidecarPushPlatformApns)
@@ -224,6 +249,18 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 				t.Errorf("the phone's vendor was sent %q", wake.Body)
 			}
 		}
+
+		reports := func(bodies ...string) (versions []*caseFileWrite) {
+			for _, body := range bodies {
+				versions = append(versions, &caseFileWrite{deviceName: "laptop", byteCount: len(body)})
+			}
+			return
+		}
+		closing.expect(home.forClose(t, []*life7Phone{home.phone}, reports(bodies[home], mended, "The stove is lit.", "The stove is out.")...),
+			work.forClose(t, []*life7Phone{work.phone}, reports(bodies[work], lost)...))
+		lifePlant(world, home.phone.name, "home's report", mended)
+		lifePlant(world, work.phone.name, "work's report", lost)
+		closing.finish(ctx, t)
 	})
 }
 
@@ -232,13 +269,16 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 // within ten minutes of evs's), and takes once Sam has set the clock right.
 func TestE2eUserLife7WrongClock(t *testing.T) {
 	reportUserCase(t, "LIFE-7", "default")
+	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			closing.join(settings)
 		})
-		defer world.Close()
-		defer space.Close()
+		// after the phones, which close first
+		userVariantCleanup(t, world.Close)
+		userVariantCleanup(t, space.Close)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		network := openLife7Network(ctx, t, world, "sam-clocks", "the iphone", sdk.SidecarPushPlatformApns)
@@ -291,9 +331,25 @@ func TestE2eUserLife7WrongClock(t *testing.T) {
 			if err != nil || read.String() != answer || onLaptop.SignerSidecarId != phone.sidecarId {
 				t.Fatalf("the laptop reads %q of %s's answer: %v", read.String(), phone.name, err)
 			}
+			// the answer wakes the phones still asleep as well. Their word of it settles first, or it and the next report
+			// come in one wake
+			for _, asleep := range phones[index+1:] {
+				settled := userLifeRetirementQueued(ctx, t, asleep.userLifeWakePhone, network.repoId, onLaptop).awaitSettlement(ctx, t, asleep.userLifeWakePhone, asleep.name)
+				if !settled.Acked {
+					t.Fatalf("%s's wake for the answer settled as %+v", asleep.name, settled)
+				}
+			}
 		}
 		for _, phone := range phones {
 			phone.checkMessages(t, sdk.SidecarWakeClassEvs)
 		}
+		versions := []*caseFileWrite{}
+		for _, phone := range phones {
+			versions = append(versions, &caseFileWrite{deviceName: "laptop", byteCount: len(body)},
+				&caseFileWrite{deviceName: phone.name, byteCount: len("Read on " + phone.name + ".")})
+		}
+		closing.expect(network.forClose(t, phones, versions...))
+		lifePlant(world, phones[0].name, "the report", body)
+		closing.finish(ctx, t)
 	})
 }
