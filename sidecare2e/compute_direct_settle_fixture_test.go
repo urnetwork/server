@@ -268,7 +268,7 @@ func (self *directComputeWorld) settleTreasuryConfig() (*computeservice.GammaTre
 	copy(mintColdkey[:], "the fixture's compute mint coldkey")
 	file := fmt.Appendf(nil, "mint_coldkey: %s\nproviders:\n", mintColdkey.Ss58())
 	entry := func(id computeservice.ComputeProviderId, provider *computetest.FakeInferenceProvider, key *computetest.FakeBtauthSigner) {
-		file = fmt.Appendf(file, "  %s:\n    method: gamma\n    netuid: 53\n    service_hotkey: %s\n    api_key_hotkey: %s\n    floor_usd: 1\n", id, provider.ReceiverHotkey(), key.Hotkey())
+		file = fmt.Appendf(file, "  %s:\n    method: gamma\n    netuid: %d\n    service_hotkey: %s\n    api_key_hotkey: %s\n    floor_usd: 1\n", id, provider.PolicyDirect().Netuid, provider.ReceiverHotkey(), key.Hotkey())
 	}
 	entry(computeservice.ComputeProviderIdEngy, self.provider, self.signer.key)
 	for _, seller := range self.sellers {
@@ -301,7 +301,7 @@ func (self *directComputeWorld) settleRun(env operator.Env, signer computeservic
 // window. Calls just made are then due, and it meets their devices' own settlements.
 func (self *directComputeWorld) settleJobAhead(ahead time.Duration) *taskworker.ComputeDirectSettleRun {
 	self.t.Helper()
-	return self.settleRun(self.taskworkerEnv(ahead), self.signer, nil)
+	return self.settleRun(self.taskworkerEnv(ahead), self.settleSigner, nil)
 }
 
 // A taskworker's Env over the world's stores, its clock ahead of the world's.

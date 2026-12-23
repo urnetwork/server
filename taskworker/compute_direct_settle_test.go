@@ -15,6 +15,8 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/work"
+
+	"github.com/urnetwork/server/computesign"
 )
 
 // An Env over a fake clock, Redis and metrics. It counts what asked for Redis, and grants no database.
@@ -182,5 +184,37 @@ func TestComputeHotkeySignerIsGivenToTheRuns(t *testing.T) {
 	InstallComputeHotkeySigner(nil)
 	if err := run.Run(t.Context()); !errors.Is(err, errComputeDirectNoSigner) {
 		t.Fatalf("with its signer taken away: %v", err)
+	}
+}
+
+// The process's own signer is the compute block's route, given its URL and taskworker's bearer. It replaces none given
+// before it, and with either missing the process has none, as before.
+func TestComputeHotkeyClientNeedsTheBlockAndABearer(t *testing.T) {
+	defer InstallComputeHotkeySigner(nil)
+	bearer := func() (string, error) { return "a synthetic bearer", nil }
+	for name, remove := range map[string]func(){
+		"no url":     installComputeHotkeyClient("", bearer),
+		"no bearer":  installComputeHotkeyClient("https://compute.example", func() (string, error) { return "", errors.New("no file") }),
+		"a poor url": installComputeHotkeyClient("compute.example", bearer),
+	} {
+		if installedComputeHotkeySigner() != nil {
+			t.Fatalf("%s gave a signer", name)
+		}
+		remove()
+	}
+	given := &testDirectSettleSigner{}
+	InstallComputeHotkeySigner(given)
+	installComputeHotkeyClient("https://compute.example", bearer)()
+	if installedComputeHotkeySigner() != computeservice.ComputeHotkeySigner(given) {
+		t.Fatal("the client replaced the signer the process was given")
+	}
+	InstallComputeHotkeySigner(nil)
+	remove := installComputeHotkeyClient("https://compute.example", bearer)
+	if _, ok := installedComputeHotkeySigner().(*computesign.Client); !ok {
+		t.Fatalf("the installed signer is %T", installedComputeHotkeySigner())
+	}
+	remove()
+	if installedComputeHotkeySigner() != nil {
+		t.Fatal("the client was not taken away")
 	}
 }

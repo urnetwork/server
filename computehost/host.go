@@ -20,8 +20,11 @@
 //     (hostNetworkOwner). The plan must agree with the cached state before it is used. For a local network the same
 //     database snapshot confirms the cached personal owner;
 //   - the block's own vault files for the areas that read their credentials there (HostDeps.SecretFile): the
-//     providers' adapters (PROV), K_P's signer (GAMMA) and the mTLS client to searchsigner (SRCH), each by its name
-//     alone, none read until its area asks;
+//     providers' adapters (PROV), the broker's settlement key (INFER) and the mTLS client to searchsigner (SRCH), each
+//     by its name alone, none read until its area asks;
+//   - K_P's signer (GAMMA, §10.5) from the key file only this block mounts, once at start (gamma_signer.go), and the
+//     route taskworker has its usage lookups signed by (computesign). With no key file there is neither, and every
+//     direct call is refused capacity;
 //   - the engine's drain started at the block's SIGTERM, so a stream ends under the engine's own bound and not at the
 //     status server's close;
 //   - §17.2's abuse controls (CARCH-M12-01): ServiceHost.Abuse, §21.7's standing in memory over the block's Postgres
@@ -55,6 +58,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/computesign"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
@@ -81,7 +85,8 @@ const (
 )
 
 // The files an area may read through HostDeps.SecretFile: the areas' own, never the block's other credentials.
-var hostAreaSecretFileNames = []string{HostProvidersFileName, HostGammaSignerFileName, HostSearchSignerClientFileName}
+var hostAreaSecretFileNames = []string{HostProvidersFileName, HostGammaSignerFileName, HostSearchSignerClientFileName,
+	computeservice.ComputeSettlementKeySecretFileName, computesign.VerifyFileName}
 
 // The block's tunables beyond the engine's.
 type HostSettings struct {
@@ -93,14 +98,17 @@ type HostSettings struct {
 	// Community networks' owners in memory (D-CACL-9): their reads' refresh, backoff, bound and count. nil:
 	// computeservice.DefaultComputeOwnerSettings.
 	Owners *computeservice.ComputeOwnerSettings
+	// K_P's signer: its file's size and what each key may sign. nil: DefaultGammaSignerSettings.
+	GammaSigner *GammaSignerSettings
 }
 
 // The defaults.
 func DefaultHostSettings() *HostSettings {
 	return &HostSettings{
-		Compute: computeservice.DefaultComputeEngineSettings(),
-		Run:     sidecarhost.DefaultRunSettings(),
-		Owners:  computeservice.DefaultComputeOwnerSettings(),
+		Compute:     computeservice.DefaultComputeEngineSettings(),
+		Run:         sidecarhost.DefaultRunSettings(),
+		Owners:      computeservice.DefaultComputeOwnerSettings(),
+		GammaSigner: DefaultGammaSignerSettings(),
 	}
 }
 
@@ -122,8 +130,12 @@ type HostDeps struct {
 	// account bindings. Without them the TEE routes cannot reserve or dispatch.
 	Policy             func() *sidecar.ComputePolicy
 	ProviderHttpClient *http.Client
-	HotkeySigner       computeservice.ComputeHotkeySigner
-	Tee                *computeservice.ComputeTeeInstallation
+	// nil: RunHost's from the block's vault where Policy is given (NewGammaSigner), which is none by default.
+	HotkeySigner computeservice.ComputeHotkeySigner
+	// Signs taskworker's usage lookups. nil: RunHost's where the vault gave it a signer and a caller, and none from
+	// NewHost, which serves no such route.
+	GammaSignRoute *computesign.Handler
+	Tee            *computeservice.ComputeTeeInstallation
 	// The newest verified state. nil: built over the block's gate cache and rev/ reader.
 	AuthState computeservice.ComputeAuthState
 	// The process's Env. nil: operator's global one, which the block's main sets before it serves.
@@ -194,6 +206,8 @@ type Host struct {
 	engine *computeservice.ComputeEngine
 	// A request and the broker's own settlement loop both consult the host at admission.
 	recoveryHeld func(context.Context) bool
+	// nil where taskworker has nothing signed here
+	gammaSignRoute *computesign.Handler
 	// what the engine honors no request without and the block was not given, each said once
 	missing []string
 	// what RunHost built for the engine, ended after it, in this order
@@ -216,7 +230,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	if deps == nil {
 		deps = &HostDeps{}
 	}
-	self := &Host{recoveryHeld: func(ctx context.Context) bool {
+	self := &Host{gammaSignRoute: deps.GammaSignRoute, recoveryHeld: func(ctx context.Context) bool {
 		return server.SidecarRecoveryHeld(ctx, hostService)
 	}}
 	if deps.AuthState == nil {
@@ -331,6 +345,11 @@ func (self *Host) Handler() http.Handler {
 		if self.recoveryHeld == nil || self.recoveryHeld(request.Context()) {
 			w.Header().Set("Retry-After", retryAfter)
 			http.Error(w, router.RestoreHoldMessage, http.StatusServiceUnavailable)
+			return
+		}
+		if self.gammaSignRoute != nil && request.URL.Path == computesign.Path {
+			// taskworker's alone, by a bearer of its own: no route of the engine's, whose callers are sidecars
+			self.gammaSignRoute.ServeHTTP(w, request)
 			return
 		}
 		next.ServeHTTP(w, request)
@@ -465,6 +484,31 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 			glog.Errorf("[compute]no enclave is offered: %v\n", err)
 		}
 		hostDeps.Enclaves = installation
+	}
+	if hostDeps.HotkeySigner == nil && hostDeps.Policy != nil {
+		// K_P's signer from the key file this block alone mounts, none by default. A key that does not check leaves its
+		// provider refused and closes nothing else
+		brokerSettings := computeSettings.Broker
+		if brokerSettings == nil {
+			brokerSettings = computeservice.DefaultComputeBrokerSettings()
+		}
+		signer, err := NewGammaSigner(&GammaSignerArgs{
+			Policy: hostDeps.Policy, NonceMaxSkew: brokerSettings.DirectNonceMaxSkew, Clock: hostDeps.Clock,
+			SecretFile: hostDeps.SecretFile, Settings: settings.GammaSigner,
+		})
+		if err != nil {
+			glog.Errorf("[compute]direct calls stay refused where a K_P does not read: %v\n", err)
+		}
+		if signer != nil {
+			hostDeps.HotkeySigner = signer
+			if hostDeps.GammaSignRoute == nil {
+				secretFile := hostDeps.SecretFile
+				if secretFile == nil {
+					secretFile = vaultSecretFile
+				}
+				hostDeps.GammaSignRoute = newGammaSignRoute(signer, secretFile)
+			}
+		}
 	}
 	if hostDeps.AdmissionsRedis == nil {
 		if admissions, persistence, closeAdmissions := openAdmissionsRedis(); admissions != nil {
