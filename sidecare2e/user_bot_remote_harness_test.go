@@ -1060,9 +1060,10 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 func TestE2eUserBot5OtherMember(t *testing.T) {
 	reportUserCase(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
-	executable := buildUserGatewayUr(t)
 	closing := newCaseClose(t, "BOT-5", nil)
+	executable := buildUserGatewayUr(t)
 	closing.leaveOut("two members' devices write the Team's log, each statement of which the case waits for on every device (syncUserBot5)", sidecartest.CaseCheckRecord)
+	closing.leaveOut("no agent of the case is prompted and no file of it is metered", sidecartest.CaseCheckMoney)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
@@ -1268,7 +1269,8 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			}
 			return names, nil
 		})
-		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", link.desktopId.String())
+		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName}})
+		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
 	})
 }
