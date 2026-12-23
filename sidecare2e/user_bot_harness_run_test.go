@@ -251,7 +251,10 @@ func TestE2eUserBot6(t *testing.T) {
 		team := newUserFlTeam(t, ctx, world, executable)
 		team.configure = func(name string, settings *sidecar.SidecarSettings) {
 			if strings.HasPrefix(name, "dana-phone") {
-				settings.Clock = clock
+				if settings.Skill == nil {
+					settings.Skill = sidecar.DefaultSkillSettings()
+				}
+				settings.Skill.SetClockForTest(clock)
 			}
 		}
 		devices := team.join(t, ctx, world, "dana", "dana-phone", "dana-laptop")
@@ -298,8 +301,6 @@ func TestE2eUserBot6(t *testing.T) {
 		if asleep.err == nil || !strings.Contains(asleep.output, "no open matching session of Claude Code") {
 			t.Errorf("the phone sent a task to a sleeping laptop: %v\n%s", asleep.err, asleep.output)
 		}
-		// The close reads through the phone, and the services take no proof from a device whose clock runs ahead.
-		clock.advance(-userBot6Slept)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
