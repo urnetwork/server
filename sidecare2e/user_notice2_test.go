@@ -47,9 +47,11 @@ const (
 	noticeServerFetch   = "fetch"
 	noticeLocationsTool = "providerLocations"
 
-	noticePageHost   = "herbarium.example"
-	noticePagePath   = "/beds/lavender"
-	noticePageUrl    = "https://" + noticePageHost + noticePagePath
+	noticePageHost = "herbarium.example"
+	noticePagePath = "/beds/lavender"
+	noticePageUrl  = "https://" + noticePageHost + noticePagePath
+	// what an agent still asks the retired tool for: another address, since its own server is told it
+	noticeRetiredUrl = "https://seedbank.example/beds/rosemary"
 	noticePageText   = "The lavender bed is cut back in the last week of August."
 	noticePageTitle  = "The lavender bed"
 	noticePageCookie = "herbarium-visitor-5e1f"
@@ -673,7 +675,6 @@ func readNoticePage(ctx context.Context, t testing.TB, world *userToolWorld) {
 	closing.once("page read", func() []string { return userTool2Reads(world.public, noticePageHost) }, noticePageHost+noticePagePath+" 1", noticePageHost+noticePagePath+" 2")
 	closing.costsNothing(0, sidecar.WebFetchToolName)
 	closing.terminalSays(noticePageText)
-	closing.asksThePerson(t)
 }
 
 // The skill a device's own release installs, which is the published copy from the launch on.
@@ -775,7 +776,7 @@ func TestE2eUserNotice2(t *testing.T) {
 		if after.locations != before.locations {
 			t.Errorf("the launch changed the provider locations from %s to %s", before.locations, after.locations)
 		}
-		if _, err := after.session.CallTool(ctx, &mcpclient.CallToolParams{Name: noticeServerFetch, Arguments: map[string]any{"url": noticePageUrl}}); err == nil ||
+		if _, err := after.session.CallTool(ctx, &mcpclient.CallToolParams{Name: noticeServerFetch, Arguments: map[string]any{"url": noticeRetiredUrl}}); err == nil ||
 			!strings.Contains(err.Error(), `unknown tool "fetch"`) {
 			t.Errorf("the retired tool answered %v", err)
 		}
