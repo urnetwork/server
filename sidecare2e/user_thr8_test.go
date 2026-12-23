@@ -214,7 +214,7 @@ func (self *thr8Places) countAndColor(ctx context.Context, t testing.TB) {
 	self.console.awaitBadge(ctx, badge, true)
 }
 
-// Needs you shows while a question waits now, which the number counts too, and goes once Dana answers it.
+// Needs you shows among the pills while a question waits now, which the number counts too, and goes once Dana answers it.
 func (self *thr8Places) question(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const prompt = "Set the price of the soup."
@@ -226,7 +226,7 @@ func (self *thr8Places) question(ctx context.Context, t testing.TB) {
 	)
 	turn := self.desk.prompt(ctx, self.agent, prompt)
 	self.want(ctx, t, 3, 3, true)
-	self.console.await(ctx, t, "Needs you 1", func(screen *userPar12Screen) bool { return screen.holds("Needs you 1") })
+	self.console.await(ctx, t, "Needs you 1", func(screen *userPar12Screen) bool { return strings.Contains(screen.rows[userPar12Rows], "Needs you 1") })
 
 	agent, run := self.agent.Id().String(), self.agent.Run().Id().String()
 	encoded, err := self.desk.view.PendingQuestions(agent, run)
@@ -246,7 +246,9 @@ func (self *thr8Places) question(ctx context.Context, t testing.TB) {
 	}
 	self.desk.awaitTurn(ctx, self.agent, turn.next)
 	self.want(ctx, t, 2, 3, true)
-	self.console.await(ctx, t, "no Needs you", func(screen *userPar12Screen) bool { return !screen.holds("Needs you") && screen.prompt() == "> " })
+	self.console.await(ctx, t, "no Needs you", func(screen *userPar12Screen) bool {
+		return !strings.Contains(screen.rows[userPar12Rows], "Needs you") && screen.prompt() == "> "
+	})
 }
 
 // The case's Also: once marc asks for a change the pull request waits on Dana, its age counted from then.
