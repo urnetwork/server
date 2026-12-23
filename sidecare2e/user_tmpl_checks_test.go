@@ -413,6 +413,10 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		if len(world.host.asked()) != 5 || len(world.host.kept()) != 1 {
 			t.Fatal("a run with no uv still asked for a fix or kept a result")
 		}
+		// the enclave may not write in her vault, so her own device files it from the run's result
+		if row := world.thread(ctx, t, "problem", reason); row.State != "open" || row.WaitsOn != "person" || !row.Blocks {
+			t.Fatalf("Dana's threads show the run that couldn't run as %+v", row)
+		}
 		// and an install's first run tells Dana why, changing nothing until uv is there and she installs it again
 		request, gate := world.approve(ctx, t, "ci-gate", repository)
 		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), reason) {

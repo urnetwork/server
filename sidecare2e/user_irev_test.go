@@ -825,6 +825,7 @@ func TestE2eUserIrev7(t *testing.T) {
 // delivery is reviewed, and still is once Dana turned the default for
 // unattended runs off. The one that opens pull requests is a shipped
 // template, whose own switch turns its reviewer off and nothing else's.
+// TestE2eUserIrev10Template holds what a failed review does there.
 func TestE2eUserIrev10(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-10", 3)
