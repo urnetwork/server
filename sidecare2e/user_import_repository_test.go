@@ -141,9 +141,17 @@ func (self *userImportRoomWorld) publishRepository(ctx context.Context, t testin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(state) })
-	repository := &userImportRepository{id: id, url: "ur://" + self.desk.core.Identity().NetworkId.String() + "/id:" + id.String(),
-		// this world gives no network a label, so the address names the network by its id
-		userStoreGitDevice: openUserStoreGitDeviceNamed(ctx, t, self.desk.device, gitBinary, programs, state, "")}
+	// this world gives no network a label, so the address names the network by its id
+	repository := &userImportRepository{id: id, url: "ur://" + self.desk.core.Identity().NetworkId.String() + "/id:" + id.String()}
+	if self.settings.Product {
+		// the desk's own daemon keeps the enclaves of a device that launches them, and no second one may
+		environment := slices.DeleteFunc(slices.Clone(self.desk.cli.env), func(entry string) bool {
+			return !strings.HasPrefix(entry, "UR_INSTANCE=") && !strings.HasPrefix(entry, "XDG_RUNTIME_DIR=")
+		})
+		repository.userStoreGitDevice = serveUserStoreGit(ctx, t, self.desk.device, self.desk.daemon, gitBinary, programs, state, environment)
+	} else {
+		repository.userStoreGitDevice = openUserStoreGitDeviceNamed(ctx, t, self.desk.device, gitBinary, programs, state, "")
+	}
 	repository.run("clone", "--quiet", repository.url, repository.cloneDir)
 	repository.mount(id, "Dana")
 	repository.git("remote", "add", "acme", self.git.CloneUrl(userImportRepositoryName))
