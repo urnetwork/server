@@ -202,7 +202,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
 			statements: []string{"repo_create by phone", "sidecar_admit by phone", "key_register by laptop", "key_revoke by laptop", "repo_create by laptop",
-				"bridge_address by laptop", "bridge_map by laptop"},
+				"bridge_address by laptop", "bridge_map by laptop", "delegation by phone"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
@@ -474,7 +474,7 @@ func requireUserStart2NoAuthenticator(ctx context.Context, t testing.TB, closing
 }
 
 // The laptop serves the program at target in Dana's private network, and her phone's VPN component answers the laptop's
-// name with the address it is served on. A name nobody has does not exist there.
+// name with the address it is served on. A name nobody has gets none.
 func requireUserStart2PhoneName(ctx context.Context, t testing.TB, world *userVariantWorld, laptop *userVariantNative, name string, target string) {
 	t.Helper()
 	words, err := laptop.run(ctx, "bridge", "expose", ":80="+target)
@@ -510,9 +510,12 @@ func requireUserStart2PhoneName(ctx context.Context, t testing.TB, world *userVa
 	}); err != nil {
 		t.Fatalf("the laptop's private name on the phone: %v", err)
 	}
-	if answer, err := askNet1Name(ctx, component.tun.DialContext, resolver, "nobody."+zone, dns.TypeA); err != nil || answer.Rcode != dns.RcodeNameError {
+	// any other name passes through to the internet's DNS (DESIGN 12.9), and her phone has none here
+	if answer, err := askNet1Name(ctx, component.tun.DialContext, resolver, "nobody."+zone, dns.TypeA); err != nil || answer.Rcode == dns.RcodeSuccess || len(answer.Answer) != 0 {
 		t.Errorf("a name nobody has answers %v, %v on the phone", answer, err)
 	}
+	// its requests end before the case looks for what is left running
+	component.close()
 }
 
 // The network the phone verified lists the laptop's new repo, made and administered by the laptop, and gives the phone

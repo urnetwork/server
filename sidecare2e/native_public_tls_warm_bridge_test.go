@@ -340,11 +340,15 @@ type s5NativeUr struct {
 	// where the daemon's output is kept, "" for nowhere
 	log string
 	// the addresses the daemon's local services listen on, none for 127.0.0.1
-	listen  []string
-	process *os.Process
-	done    chan struct{}
-	stop    context.CancelFunc
-	err     error
+	listen []string
+	// the first port of those services, 0 for ur's own
+	firstPort int
+	// the daemon may not ask the kernel for its clock's state (startUserVariantClockGuarded)
+	clockGuarded bool
+	process      *os.Process
+	done         chan struct{}
+	stop         context.CancelFunc
+	err          error
 }
 
 func (self *s5NativeUr) close() {

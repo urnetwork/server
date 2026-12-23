@@ -137,6 +137,8 @@ func runBwOffice(t *testing.T, caseId string, settings *bwOfficeSettings, steps 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount, worldSettings.Blocks = 0, userMailWorldBlocks()
+		// a block set is written in evs's second format
+		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		bwZones(settings.Domains...)(worldSettings)
 		bw.closing.join(worldSettings)
 		office.World = NewWorld(t, worldSettings)
@@ -255,6 +257,9 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		if _, err := world.InstallApprovalGate(ctx, indexer); err != nil {
 			t.Fatal(err)
 		}
+		// a person's block set is hers: an indexer reads it with a receipt in its own record, which a daemon binds as it
+		// starts to follow the network
+		userDay4Record(ctx, t, indexer, false)
 		mail, err := world.StartMail(ctx, indexer, true, self.mail)
 		if err != nil {
 			t.Fatal(err)
@@ -391,7 +396,7 @@ func (self *bwOffice) AwaitReply(ctx context.Context, t testing.TB, from string,
 			return err
 		}
 		if !strings.HasPrefix(replies[0].String(), reply) {
-			return fmt.Errorf("the %s answered %s", self.receivers[mta.Receiver], replies[0])
+			return fmt.Errorf("the %s answered %s%s", self.receivers[mta.Receiver], replies[0], self.blockSetsOf(ctx, inbox))
 		}
 		delete(waiting, mta.Receiver)
 		if len(waiting) != 0 {
@@ -399,6 +404,34 @@ func (self *bwOffice) AwaitReply(ctx context.Context, t testing.TB, from string,
 		}
 		return nil
 	})
+}
+
+// The block set the Team's receivers hold for inbox and the one its person wrote, for a failure that turns on them.
+func (self *bwOffice) blockSetsOf(ctx context.Context, inbox *bwInbox) string {
+	if inbox.Laptop == nil {
+		return ""
+	}
+	text := strings.Builder{}
+	written, err := inbox.Mail.BlockPublicationForTest(ctx)
+	if err != nil || written == nil {
+		return fmt.Sprintf("; no set is written (%v)", err)
+	}
+	fmt.Fprintf(&text, "; set %d is written for", written.Version)
+	for _, receiverId := range written.Receivers {
+		fmt.Fprintf(&text, " the %s", self.deviceNames[receiverId])
+	}
+	for _, indexer := range self.indexers {
+		mail, err := indexer.Sidecar().Mail()
+		if err != nil {
+			continue
+		}
+		version := uint64(0)
+		if held := mail.BlockSetForTest(inbox.RepoId); held != nil {
+			version = held.Version
+		}
+		fmt.Fprintf(&text, ", the %s holds %d (%s)", self.deviceNames[indexer.Sidecar().Identity().SidecarId], version, mail.BlockProblemForTest(written.Repo))
+	}
+	return text.String()
 }
 
 // A sender's connection, each from the next of the senders' addresses.
@@ -525,6 +558,12 @@ func (self *bwOffice) Block(ctx context.Context, t testing.TB, inbox *bwInbox, s
 		}
 		return errors.New("it is not there")
 	})
+	awaitBw(ctx, t, self.mail.Timeout, inbox.Name+"'s laptop to hear that evs takes the second format", func() error {
+		if !inbox.Evs.Format2Admitted() {
+			return errors.New("it has not")
+		}
+		return nil
+	})
 	batch, err := inbox.Mail.BlockSender(ctx, messageId)
 	if err != nil || len(batch.Cards) != 1 {
 		t.Fatalf("%s's card for the sender of %q: %v (%+v)", inbox.Name, subject, err, batch)
@@ -534,7 +573,7 @@ func (self *bwOffice) Block(ctx context.Context, t testing.TB, inbox *bwInbox, s
 		t.Fatalf("%s blocks %s: %v", inbox.Name, card.Key, err)
 	}
 	if done, err := inbox.Mail.FinishBlockBatch(ctx); err != nil || !done.Done {
-		t.Fatalf("%s's Done on %s: %v (%+v)", inbox.Name, card.Key, err, done)
+		t.Fatalf("%s's Done on %s: %v (%+v)%s", inbox.Name, card.Key, err, done, self.indexersOf(ctx, inbox))
 	}
 	if inbox.Laptop != nil && !self.blocked[inbox] {
 		signer := " by " + self.deviceNames[inbox.Laptop.Sidecar().Identity().SidecarId]
@@ -544,6 +583,23 @@ func (self *bwOffice) Block(ctx context.Context, t testing.TB, inbox *bwInbox, s
 	}
 	self.blocked[inbox] = true
 	return card
+}
+
+// The network's mail indexers as inbox's laptop reads them, for a failure that turns on them.
+func (self *bwOffice) indexersOf(ctx context.Context, inbox *bwInbox) string {
+	if inbox.Laptop == nil {
+		return ""
+	}
+	text := strings.Builder{}
+	for _, indexer := range inbox.Laptop.Follower().VerifiedState().Indexers() {
+		services, err := indexer.OpenServices(userEnc4ConfigKeys(ctx, inbox.Laptop))
+		fmt.Fprintf(&text, "\n%s, store %t: %v (%v)", self.deviceNames[indexer.SidecarId], indexer.Store, services, err)
+	}
+	status, err := inbox.Mail.Status(ctx)
+	if err == nil {
+		fmt.Fprintf(&text, "\nits mail tells who indexes: %t", status.MailIndexerKnown)
+	}
+	return text.String()
 }
 
 // What inbox's person has before them of a card: whose mail it is, by its name and its address or list.

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,7 +91,7 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		installed := dana.install(ctx, t, "guardrails", "acme/api")
 		program := dana.version(ctx, t, installed.Program).Program
 		instructions := program.Agents[0].Spec.Instructions
-		tmpl18Export(t, dana, program)
+		tmpl18Export(t, dana, program, sidecar.ProgramTemplateReleaseForTest())
 		qualification.checkpoint(t, world)
 
 		// Dana's link: its page says what the program is, to anyone, and its file is Sam's once he signed in
@@ -121,77 +122,13 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// whose it is on his sheet, and nothing it may do before he trusts it
-		programs := sam.laptop.app.Programs()
-		raw, err := programs.ReviewImport(path)
-		sheet := userReviewJson[sidecar.ProgramImportReview](t, raw, err)
-		if sheet.TemplateOrigin != tmpl18Unchanged || sheet.Trusted || sheet.FileKind != sidecar.ProgramKindTemplate || sheet.Name != program.Name || len(sheet.Agents) != len(program.Agents) {
-			t.Fatalf("Sam's import sheet: %+v", sheet)
-		}
-		sam.shows(tmplLaptop, "the app's import sheet", raw, tmpl18Unchanged)
-		// the question names the template, and the answer after it says the copy is untrusted
-		output := sam.laptop.confirm(t, ctx, tmpl18Unchanged, "y", "program", "import", path)
-		sam.shows(tmplLaptop, "ur program import", output, "Imported program ", "untrusted")
-		imported := tmpl18Imported(t, output)
-		sam.pushed(ctx, t)
-		row := sam.page(t, imported).Program
-		if row.TemplateOrigin != tmpl18Unchanged || row.Trusted || row.Source != review.AgentxSha256 || imported == program.Id {
-			t.Fatalf("Sam's copy: %+v", row)
-		}
-		if actions := sam.page(t, imported).Actions; slices.Contains(actions, "schedule") || !slices.Contains(actions, "trust") {
-			t.Fatalf("the untrusted copy offers %v", actions)
-		}
-		draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{Trigger: program.Template.Trigger, Zone: "UTC", Runner: sam.laptop.core.Identity().SidecarId.String()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer, err := programs.ReviewSchedule(imported.String(), string(draft))
-		if err == nil || !strings.Contains(err.Error(), "untrusted") {
-			t.Fatalf("the untrusted copy took a schedule: %s, %v", answer, err)
-		}
-		if rows := tmplSchedules(ctx, t, sam.laptop.core); len(rows) != 0 {
-			t.Fatalf("Sam has %d schedules", len(rows))
-		}
-		raw, err = programs.ReviewTrust(imported.String())
-		trust := userReviewJson[sidecar.ProgramTrustReview](t, raw, err)
-		if trust.Trusted || len(trust.Agents) != len(program.Agents) || trust.Agents[0].Instructions != instructions {
-			t.Fatalf("Sam's Trust shows other instructions: %+v", trust)
-		}
-		sam.shows(tmplLaptop, "the app's Trust", raw)
-		if err := programs.TrustVersion(imported.String(), trust.Version.String()); err != nil {
-			t.Fatal(err)
-		}
-		sam.pushed(ctx, t)
-		if row := sam.page(t, imported).Program; !row.Trusted || row.TemplateOrigin != tmpl18Unchanged {
-			t.Fatalf("the copy Sam trusts: %+v", row)
-		}
-
-		// his words make it his own, on the page and in every file of it
-		edited := sam.version(ctx, t, imported)
-		edited.Program.Agents[0].Spec.Instructions += tmpl18Sams
-		store, err := sam.laptop.core.ProgramStore()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: edited.Program, Replaces: &edited.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-			t.Fatalf("save Sam's edit: %v", err)
-		}
-		sam.pushed(ctx, t)
-		if row := sam.page(t, imported, tmpl18Changed).Program; row.TemplateOrigin != tmpl18Changed {
-			t.Fatalf("Sam's edited copy reads %q", row.TemplateOrigin)
-		}
-		again := filepath.Join(t.TempDir(), "edited.agentx")
-		tmpl18ExportFile(t, sam.laptop, imported, again)
-		raw, err = programs.ReviewImport(again)
-		if sheet := userReviewJson[sidecar.ProgramImportReview](t, raw, err); sheet.TemplateOrigin != tmpl18Changed || sheet.Trusted {
-			t.Fatalf("the edited copy's file reads %q", sheet.TemplateOrigin)
-		}
+		tmpl18Copy(ctx, t, sam, path, review.AgentxSha256, program)
 		if row := dana.page(t, program.Id).Program; row.TemplateOrigin != tmpl18Unchanged {
 			t.Fatalf("Sam's edit changed Dana's program to %q", row.TemplateOrigin)
 		}
 		qualification.checkpoint(t, world)
 
-		filed := tmpl18Console(ctx, t, dana)
+		filed := tmpl18Console(ctx, t, dana, "1f0c")
 		shown := shares.desk.decide(ctx, t, filed, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionDeny)
 		if !strings.Contains(shown.Text, "acme/web") {
 			t.Fatalf("the phone's card of the console's request:\n%s", shown.Text)
@@ -209,6 +146,72 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 			"a line of the program's instructions": strings.Split(instructions, "\n")[1], words: strings.TrimSpace(tmpl18Sams), "the repository": "acme/web"})
 		qualification.finish(t)
 	}, closing.join)
+}
+
+// Sam imports the file at path, whose SHA-256 is source, trusts it and then writes words of his own into it. It says
+// whose it is at each step, and does nothing before he trusts it.
+func tmpl18Copy(ctx context.Context, t testing.TB, sam *tmplWorld, path, source string, program *sidecar.Program) {
+	t.Helper()
+	instructions := program.Agents[0].Spec.Instructions
+	// whose it is on his sheet, and nothing it may do before he trusts it
+	programs := sam.laptop.app.Programs()
+	raw, err := programs.ReviewImport(path)
+	sheet := userReviewJson[sidecar.ProgramImportReview](t, raw, err)
+	if sheet.TemplateOrigin != tmpl18Unchanged || sheet.Trusted || sheet.FileKind != sidecar.ProgramKindTemplate || sheet.Name != program.Name || len(sheet.Agents) != len(program.Agents) {
+		t.Fatalf("Sam's import sheet: %+v", sheet)
+	}
+	sam.shows(tmplLaptop, "the app's import sheet", raw, tmpl18Unchanged)
+	// the question names the template, and the answer after it says the copy is untrusted
+	output := sam.laptop.confirm(t, ctx, tmpl18Unchanged, "y", "program", "import", path)
+	sam.shows(tmplLaptop, "ur program import", output, "Imported program ", "untrusted")
+	imported := tmpl18Imported(t, output)
+	sam.pushed(ctx, t)
+	row := sam.page(t, imported).Program
+	if row.TemplateOrigin != tmpl18Unchanged || row.Trusted || row.Source != source || imported == program.Id {
+		t.Fatalf("Sam's copy: %+v", row)
+	}
+	if actions := sam.page(t, imported).Actions; slices.Contains(actions, "schedule") || !slices.Contains(actions, "trust") {
+		t.Fatalf("the untrusted copy offers %v", actions)
+	}
+	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{Trigger: program.Template.Trigger, Zone: "UTC", Runner: sam.laptop.core.Identity().SidecarId.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := programs.ReviewSchedule(imported.String(), string(draft))
+	if err == nil || !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("the untrusted copy took a schedule: %s, %v", answer, err)
+	}
+	if rows := tmplSchedules(ctx, t, sam.laptop.core); len(rows) != 0 {
+		t.Fatalf("Sam has %d schedules", len(rows))
+	}
+	raw, err = programs.ReviewTrust(imported.String())
+	trust := userReviewJson[sidecar.ProgramTrustReview](t, raw, err)
+	if trust.Trusted || len(trust.Agents) != len(program.Agents) || trust.Agents[0].Instructions != instructions {
+		t.Fatalf("Sam's Trust shows other instructions: %+v", trust)
+	}
+	sam.shows(tmplLaptop, "the app's Trust", raw)
+	if err := programs.TrustVersion(imported.String(), trust.Version.String()); err != nil {
+		t.Fatal(err)
+	}
+	sam.pushed(ctx, t)
+	if row := sam.page(t, imported).Program; !row.Trusted || row.TemplateOrigin != tmpl18Unchanged {
+		t.Fatalf("the copy Sam trusts: %+v", row)
+	}
+
+	// his words make it his own, on the page and in every file of it
+	if edit := tmplEdits(t, sam.laptop, imported, tmpl18Sams); edit.Reapprove {
+		t.Fatalf("Sam's copy has no schedule to approve again: %+v", edit)
+	}
+	sam.pushed(ctx, t)
+	if row := sam.page(t, imported, tmpl18Changed).Program; row.TemplateOrigin != tmpl18Changed {
+		t.Fatalf("Sam's edited copy reads %q", row.TemplateOrigin)
+	}
+	again := filepath.Join(t.TempDir(), "edited.agentx")
+	tmpl18ExportFile(t, sam.laptop, imported, again)
+	raw, err = programs.ReviewImport(again)
+	if sheet := userReviewJson[sidecar.ProgramImportReview](t, raw, err); sheet.TemplateOrigin != tmpl18Changed || sheet.Trusted {
+		t.Fatalf("the edited copy's file reads %q", sheet.TemplateOrigin)
+	}
 }
 
 // The case ran in a process of its own, whose own report fails unless it reached every checkpoint.
@@ -261,8 +264,8 @@ func tmpl18ExportFile(t testing.TB, terminal *userReviewTerminal, program sideca
 	}
 }
 
-// The file Dana exports names its template, the version and that version's hash.
-func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
+// The file Dana exports names its template, the version and that version's hash as release ships it.
+func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program, release fs.FS) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "guardrails.agentx")
 	tmpl18ExportFile(t, dana.laptop, program.Id, path)
@@ -285,7 +288,7 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
 	if err := json.Unmarshal(members[index].Data, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	_, archives := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
+	_, archives := openTemplateRelease(t, release)
 	shipped := templateReleaseEntry{Id: "guardrails", Version: "1.0", Sha256: archives["guardrails"].digest}
 	if manifest.Kind != sidecar.ProgramKindTemplate || manifest.Template != shipped {
 		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, shipped)
@@ -295,12 +298,18 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
 // Shares program from Dana's app, with the approval of kind 28 on her phone.
 func tmpl18Share(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program) *sidecar.ProgramShareReview {
 	t.Helper()
+	return tmpl18ShareWith(ctx, t, dana, shares, program, "{}", program.Description)
+}
+
+// tmpl18Share with the Share page's options, whose sheet says description.
+func tmpl18ShareWith(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program, options string, description string) *sidecar.ProgramShareReview {
+	t.Helper()
 	programs := dana.laptop.app.Programs()
-	raw, err := programs.ReviewShare(program.Id.String(), "{}")
+	raw, err := programs.ReviewShare(program.Id.String(), options)
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	dana.shows(tmplLaptop, "the share sheet", raw, review.ShareId)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
-	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != program.Description || review.History {
+	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != description || review.History {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	raw, err = programs.Share(review.ReviewId)
@@ -354,7 +363,7 @@ func tmpl18Marked(name string) string { return "› " + name + " 1.0" }
 
 // Dana's console: the gallery over her prompt, where each key does one thing. Esc leaves with nothing filed, and y at
 // the one question files the approval it answers.
-func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.Id {
+func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld, base string) sidecar.Id {
 	t.Helper()
 	agent := dana.laptop.open(t, "floor", tmplModel)
 	terminal := openTmplTerminal(ctx, t, dana.laptop.terminal.command(ctx, dana.laptop.terminal.executable, "harness", "--agent="+agent.Name()))
@@ -374,7 +383,7 @@ func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.I
 			terminal.awaits(t, "Guardrails", tmpl18Marked(rows[index+1].Name))
 		}
 		terminal.keys(t, userParKeyEnter)
-		shown := terminal.awaits(t, "Guardrails' preview", "Guardrails 1.0", "acme/web at 1f0c", "Page 1/")
+		shown := terminal.awaits(t, "Guardrails' preview", "Guardrails 1.0", "acme/web at "+base, "Page 1/")
 		page := tmpl18Page.FindStringSubmatch(shown)
 		if page == nil {
 			t.Fatalf("the preview has no pages:\n%s", shown)

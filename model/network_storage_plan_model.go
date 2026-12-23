@@ -46,6 +46,11 @@ type networkStorageHosting struct {
 	computePlanEver bool
 	// a Team balance's window has started: a Team now, or a fall from one
 	teamEver bool
+	// network_acl_head holds the network's row: api holds its authorization log
+	aclHead bool
+	// api holds no log of the network's, and one of its live sidecars enrolled while its store was its own devices'
+	// (networkLocalEnrolledSql), so its log is theirs until an upgrade's first migration brings it (D-EVS-80)
+	localEnrolled bool
 }
 
 // The compute tier states in which a network's compute plan keeps the hosted store current: every state but ended.
@@ -53,6 +58,12 @@ var networkStorageHostedTierStates = []int16{
 	int16(sidecarmodel.ComputeTierStateActive),
 	int16(sidecarmodel.ComputeTierStateRetry),
 	int16(sidecarmodel.ComputeTierStateEnding),
+}
+
+// networkStorageHostedTierStates as an array in a statement whose arguments are its caller's.
+func networkStorageHostedTierStatesSql() string {
+	return fmt.Sprintf(`ARRAY[%d, %d, %d]::smallint[]`,
+		networkStorageHostedTierStates[0], networkStorageHostedTierStates[1], networkStorageHostedTierStates[2])
 }
 
 // Whether entry 23's rules hold where the binary links them: always, but for the tests of the rules before entry 23
@@ -90,6 +101,10 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 			WHERE network_id = $1 AND pro = true AND tier = 'team' AND start_time <= $3
 		)`
 	}
+	localEnrolled := `false`
+	if server.SidecarMg1Linked() {
+		localEnrolled = networkLocalEnrolledSql()
+	}
 	hosting := &networkStorageHosting{}
 	result, err := query.Query(
 		ctx,
@@ -97,15 +112,17 @@ func loadNetworkStorageHostingWithQuery(ctx context.Context, query server.PgCanQ
 			SELECT
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state = ANY($2::smallint[])),
 				EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1),
-				%s
-		`, team),
+				%s,
+				EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1),
+				CASE WHEN EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) THEN false ELSE %s END
+		`, team, localEnrolled),
 		networkId,
 		networkStorageHostedTierStates,
 		server.NowUtc(),
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver))
+			server.Raise(result.Scan(&hosting.computePlan, &hosting.computePlanEver, &hosting.teamEver, &hosting.aclHead, &hosting.localEnrolled))
 		}
 	})
 	return hosting
@@ -150,6 +167,12 @@ type NetworkStoragePlan struct {
 	OnCredits bool
 	// Whether entry 23's rules hold in this binary; false keeps the rules before it, Pro and Team hosted.
 	PlanRules bool
+}
+
+// Drops the network's hosting facts from this process's snapshot, as its ttl running out would, for tests of a plan that
+// begins or ends with no writer.
+func Testing_ExpireNetworkStorageHosting(networkId server.Id) {
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
 }
 
 // The network's storage plan, read at the source of truth: its tier and its hosting facts in one repeatable-read

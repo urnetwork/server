@@ -132,7 +132,7 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		}
 		world := newComputeEnclaveWorld(t, port, settings)
 		defer world.Close()
-		https := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: world.Block(worldBlockComputeLedger)})
+		https := startComputeBudgetTLS(listener, tlsConfig, world.front(&worldLb{block: world.Block(worldBlockComputeLedger)}))
 		defer https.Close()
 		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
@@ -158,12 +158,26 @@ type computeEnclaveWorld struct {
 	extension *enclaveWorldExtension
 	// The broker's installation, read at each run of its block. Nil is the stand-in authority's.
 	install func() *computeservice.ComputeEnclaveInstallation
+	// Asked of each request to the broker before it is served: whether its caller gets no answer. It may have the broker
+	// serve the request first. Nil loses none.
+	lose atomic.Pointer[func(request *http.Request, serve func()) bool]
 
 	brokerLock sync.Mutex
 	// The current broker's copy of every network's configuration.
 	callers *sidecar.AclGateCache
 	// The current broker's copy of every network's abuse standing.
 	standings *model.NetworkAbuseGate
+}
+
+// The way to the broker through next, on which lose drops answers: the caller's connection ends with none.
+func (self *computeEnclaveWorld) front(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		lose := self.lose.Load()
+		if lose != nil && (*lose)(request, func() { next.ServeHTTP(httptest.NewRecorder(), request) }) {
+			panic(http.ErrAbortHandler)
+		}
+		next.ServeHTTP(writer, request)
+	})
 }
 
 // What a case changes of its rooms and its sponsors. A nil member changes nothing.
@@ -174,6 +188,8 @@ type enclaveWorldExtension struct {
 	client func() *http.Client
 	// Runs once a room's Sidecar is enrolled, before its daemon joins.
 	enrolled func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id) error
+	// Adds to a room's daemon what the image's own has and the fixture's leaves out, before it joins.
+	daemon func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id, args *sidecar.EnclaveDaemonArgs) error
 	// Starts a room's agents' role, in place of a service that only stays up, and takes over its cards after.
 	startHarness func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
 		read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error)
@@ -182,6 +198,8 @@ type enclaveWorldExtension struct {
 	startIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// The provision source a sponsor's device installs, over the world's own.
 	source func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource
+	// Gives a sponsor's device its source and controls, in place of installing them on it. Nil installs them.
+	install func(device *sidecar.Sidecar, source sidecar.EnclaveProvisionSource, controls *sidecar.EnclaveLifecycle) (func(), error)
 	// The sponsors' devices hold the world's policy already, with their models' own gate over it.
 	policyHeld bool
 }
@@ -582,9 +600,11 @@ type enclaveRoom struct {
 	stateLock sync.Mutex
 	status    string
 	deletes   int
-	// When the provider was first asked to delete the room, and whether its guest had ended before.
-	deletedAt  time.Time
-	endedFirst bool
+	// The incarnation the room enrolled, when the provider was first asked to delete the room, and whether its network's
+	// log showed that incarnation revoked by then: a stop destroys the room no sooner (DESIGN-COMPUTE §11.4's End row).
+	sidecarId    sidecar.Id
+	deletedAt    time.Time
+	revokedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
 	// The device that last asked for the guest's link and how its last call with no session ended, for a failure.
@@ -623,7 +643,7 @@ func (self *enclaveRooms) serve(writer http.ResponseWriter, request *http.Reques
 	case named && self.room(id) != nil && request.Method == http.MethodGet:
 		json.NewEncoder(writer).Encode(map[string]string{"id": id, "status": self.room(id).state()})
 	case named && self.room(id) != nil && request.Method == http.MethodDelete:
-		self.room(id).delete()
+		self.room(id).delete(request.Context())
 		writer.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(writer, `{"error":"not_found"}`, http.StatusNotFound)
@@ -805,19 +825,27 @@ func loggedOfPeer(t3 *sidecart3.T3World, from *sidecart3.T3Sidecar, peerId sidec
 	return fmt.Sprintf("\n%s logged %d lines of the other, the last %d:\n%s", from.Name, len(lines), len(shown), strings.Join(shown, "\n"))
 }
 
+// Whether the network's log, as the device that dials the room reads it now, shows the room's incarnation revoked.
+func (self *enclaveRoom) revoked(ctx context.Context) bool {
+	self.stateLock.Lock()
+	device, sidecarId := self.device, self.sidecarId
+	self.stateLock.Unlock()
+	if device == nil || sidecarId == (sidecar.Id{}) {
+		return false
+	}
+	row, err := device.readRow(ctx, sidecarId)
+	return err == nil && row.GetRevokedAt() != 0
+}
+
 // The provider's delete: whatever still runs in the room ends with it.
-func (self *enclaveRoom) delete() {
+func (self *enclaveRoom) delete(ctx context.Context) {
+	revoked := self.revoked(ctx)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.deletes += 1
 		if self.deletes == 1 {
-			self.deletedAt = time.Now()
-			select {
-			case <-self.done:
-				self.endedFirst = true
-			default:
-			}
+			self.deletedAt, self.revokedFirst = time.Now(), revoked
 		}
 		self.status = "deleted"
 	}()
@@ -868,6 +896,11 @@ func (self *enclaveRoom) boot(ctx context.Context, environ []string) error {
 // the image: its tun, its agents' container and the socket its host key is signed through.
 func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, client *http.Client, joined *sidecar.EnclaveGuestJoined) error {
 	running := self.guest.Sidecar()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.sidecarId = running.Identity().SidecarId
+	}()
 	enclaveId, err := sidecar.IdFromBytes(joined.Bootstrap.GetEnclaveId())
 	if err != nil {
 		return err
@@ -927,6 +960,11 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 		}
 		defer binding.Close()
 		if args.Agents, err = self.agents(joined, enclaveId, binding); err != nil {
+			return err
+		}
+	}
+	if self.extension != nil && self.extension.daemon != nil {
+		if err := self.extension.daemon(ctx, self, enclaveId, args); err != nil {
 			return err
 		}
 	}
@@ -1116,6 +1154,8 @@ type enclaveSponsor struct {
 	// Runs between a launch's admission and its bundle, or nil.
 	beforeBundle func(context.Context) error
 	retired      []sidecar.EnclaveLifecycleTarget
+	// Who runs an enclave a case moved to a measured machine (userTeeEnclaves), by its id: the provider and its label.
+	moved map[sidecar.Id][2]string
 }
 
 // Adds a funded network of one member's two devices, each able to launch with the other's approval.
@@ -1201,7 +1241,11 @@ func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approve
 	if self.extension != nil && self.extension.source != nil {
 		source = self.extension.source(result)
 	}
-	uninstall, err := core.InstallEnclaveProvisioner(source, &sidecar.EnclaveLifecycle{
+	install := (*sidecar.Sidecar).InstallEnclaveProvisioner
+	if self.extension != nil && self.extension.install != nil {
+		install = self.extension.install
+	}
+	uninstall, err := install(core, source, &sidecar.EnclaveLifecycle{
 		Sidecar: core, Store: store,
 		Keeper:        &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: result.observe},
 		DecideRemoval: source.Decide, Status: result.status, Revoke: result.revoke, Retire: result.retire,
@@ -1666,6 +1710,12 @@ func (self *enclaveSponsor) observe(ctx context.Context, target sidecar.EnclaveL
 	}
 	if view == nil {
 		return nil, sidecar.ErrEnclaveSettingsUnavailable
+	}
+	self.stateLock.Lock()
+	moved, found := self.moved[target.EnclaveId]
+	self.stateLock.Unlock()
+	if found {
+		view.Provider, view.Label = moved[0], moved[1]
 	}
 	row, err := self.readRow(ctx, target.SidecarId)
 	if err != nil {

@@ -259,6 +259,15 @@ const userPay6ProductId = "supporter_monthly_26"
 
 func openUserPay6AppStore(t testing.TB, world *World, network *WorldNetwork, name string) *userPay6AppStore {
 	t.Helper()
+	return &userPay6AppStore{
+		t: t, world: world, network: network, store: openUserPay6FakeAppStore(t, name),
+		root: "Bearer " + session.NewByJwt(network.NetworkId, network.OwnerUserId, name, false, false).Testing_Sign(),
+	}
+}
+
+// A synthetic App Store whose signed answers api takes, for the buyer name.
+func openUserPay6FakeAppStore(t testing.TB, name string) *computetest.FakeAppStore {
+	t.Helper()
 	settings := computetest.DefaultFakeStoresSettings()
 	// the seed numbers the transactions, and Apple gives no two accounts one number
 	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Settings: settings, Seed: t.Name() + " " + name, Clock: sidecar.RealClock{}})
@@ -268,10 +277,7 @@ func openUserPay6AppStore(t testing.TB, world *World, network *WorldNetwork, nam
 	t.Cleanup(stores.Close)
 	t.Cleanup(handlers.Testing_InstallAppleComputeVerifier(stores.AppStore.RootCertificate(), settings.AppStore.BundleId,
 		settings.AppStore.AppAppleId, settings.AppStore.Environment, userPay6ProductId))
-	return &userPay6AppStore{
-		t: t, world: world, network: network, store: stores.AppStore,
-		root: "Bearer " + session.NewByJwt(network.NetworkId, network.OwnerUserId, name, false, false).Testing_Sign(),
-	}
+	return stores.AppStore
 }
 
 // Sam subscribes to Pro and his app reports the signed transaction.

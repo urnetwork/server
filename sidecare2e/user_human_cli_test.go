@@ -121,19 +121,23 @@ func newUserHumanCli(ctx context.Context, t testing.TB, executable string, dana 
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	// as cli's urSupportUnderHarness decides it, on the daemon's one network
-	underHarness := func(ctx context.Context, call *sidecar.DaemonCall) bool {
-		return call.Hello == nil || call.Hello.PeerPid <= 0 || running.HarnessAncestor(ctx, int(call.Hello.PeerPid))
-	}
-	for _, method := range sidecar.HumanSecretsDaemonMethods(underHarness) {
+	for _, method := range sidecar.HumanSecretsDaemonMethods(userHumanUnderHarness(running)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+	return &userGatewayCli{daemon: daemon, executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "UR_INSTANCE=" + instance,
 		"PATH=" + filepath.Dir(executable) + ":" + os.Getenv("PATH"), "TERM=dumb",
 	}}
+}
+
+// Whether a harness of running's is above a call's process, as cli's urSupportUnderHarness decides it on a daemon of one
+// network.
+func userHumanUnderHarness(running *sidecar.Sidecar) func(context.Context, *sidecar.DaemonCall) bool {
+	return func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return call.Hello == nil || call.Hello.PeerPid <= 0 || running.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	}
 }
 
 // Dana saves a registry password at her laptop's terminal. Nothing echoes it, a harness's shell is refused before it

@@ -470,7 +470,13 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 			answer.Reason = "nonminimal_answer"
 			return answer
 		}
-		if q.Type == "TXT" && mailDnsWireLen(reply) > limits.DnsUdpMaxBytes && (q.Owner != dns.Fqdn(q.Domain) || mailDnsWireLen(reply) > int(limits.DnsEdnsMaxBytes)) {
+		// The domain's own name and a burner's may answer over TCP: a burner's key is right however long the word the
+		// platform drew for it, and its owner can shorten neither.
+		limit := limits.DnsUdpMaxBytes
+		if q.Private || q.Owner == dns.Fqdn(q.Domain) {
+			limit = max(limit, int(limits.DnsEdnsMaxBytes))
+		}
+		if q.Type == "TXT" && limit < mailDnsWireLen(reply) {
 			answer.Reason = "large_answer"
 			return answer
 		}
@@ -561,7 +567,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 		case mailDnsNoReceiver:
 			// The record itself is right. Judge the other sources first.
 			evidence.Authorities[0].Reason = reason
-		case "mx_unreachable":
+		case "mx_unreachable", mailDnsNoAnswer:
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "unreachable", reason
 		default:
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "wrong", reason

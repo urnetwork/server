@@ -182,6 +182,9 @@ func TestE2eUserUpd1(t *testing.T) {
 		updSays(tb, "ur status after the restart", status, "version:    "+updRelease3+"\n")
 		updSaysNot(tb, "ur status after the restart", status, " is out", "it restarts when idle")
 		updSays(tb, "sam's ur status after the restart", updAs(ctx, tb, on, "sam", 0, "ur", "status"), "version:    "+updRelease3+"\n")
+		if changes := userOffChanges(own, updStable(tb, on)); len(changes) != 0 {
+			tb.Errorf("the daemon's new release touched what names ur: %q", changes)
+		}
 		// her record has the session whole, though its first hooks were one release's and its last the other's
 		session.AwaitRecorded(ctx, tb, record, hooks, "ur/evs_repos", "ur/evs_repos")
 		world.Ran(&inst1Script{SessionId: session.id, Prompt: session.prompt})
