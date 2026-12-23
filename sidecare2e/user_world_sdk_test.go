@@ -123,6 +123,8 @@ func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpac
 		}
 	}()
 	phone.app = openApp(t, phone)
+	// whatever openApp opened it with
+	hearCaseApp(t, phone.app)
 	s12SdkResult(ctx, t, "unlock", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateUnenrolled, "")
 	if phone.app.GetSidecarId() != nil {
