@@ -271,6 +271,9 @@ func TestE2eUserEnc3(t *testing.T) {
 		if turn := desk.prompt(ctx, returned, recall); turn.answer != "Still two fingers." {
 			t.Errorf("the run back at the desk answered %q", turn.answer)
 		}
+		if run := returned.Run(); !run.Tainted() || !slices.Contains(run.TaintReasons(), sidecar.RunTaintInherited) {
+			t.Errorf("the run back at the desk holds what the enclave's container wrote, and is tainted %t by %v", run.Tainted(), run.TaintReasons())
+		}
 		phone.check(t)
 
 		// She stops the enclave. What she writes from then on is under keys it never holds.

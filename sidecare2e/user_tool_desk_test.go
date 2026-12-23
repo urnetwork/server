@@ -249,6 +249,9 @@ type userToolModel struct {
 
 	stateLock sync.Mutex
 	untainted []string
+	// How many messages each run began with, none but for one that continues another. Such a run is tainted for what those
+	// hold as inherited, from its start, and for anything it reads later under that text's own reason.
+	carried map[sidecar.Id]int
 }
 
 // See sidecar.InferLocalEngine.
@@ -271,7 +274,11 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 	if call == nil || call.Request == nil {
 		return ""
 	}
-	for _, message := range call.Request.Messages {
+	carried := 0
+	if call.Request.RunId != nil {
+		carried = self.carriedCount(call.Request)
+	}
+	for index, message := range call.Request.Messages {
 		if message == nil {
 			continue
 		}
@@ -293,11 +300,33 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 		// before it starts, and its output adds no second reason
 		if err != nil || run == nil || !run.Tainted ||
 			!slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) && !slices.Contains(run.TaintReasons, sidecar.RunTaintEnclaveContainer) {
+			if err == nil && run != nil && run.Tainted && slices.Contains(run.TaintReasons, sidecar.RunTaintInherited) && index < carried {
+				continue
+			}
 			return "untrusted text" + sender + " before the taint of run " + call.Request.RunId.String()
 		}
 		return ""
 	}
 	return ""
+}
+
+// How many messages a run began with: those of its first call up to the last answer in it, which an earlier run gave.
+func (self *userToolModel) carriedCount(request *sidecar.InferRequest) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	count, found := self.carried[*request.RunId]
+	if !found {
+		for index, message := range request.Messages {
+			if message != nil && message.Role == sidecar.InferRoleAssistant {
+				count = index + 1
+			}
+		}
+		if self.carried == nil {
+			self.carried = map[sidecar.Id]int{}
+		}
+		self.carried[*request.RunId] = count
+	}
+	return count
 }
 
 // The last call no scripted turn answered, with what that call read last.
