@@ -205,6 +205,7 @@ user stack default sidecare2e TestE2eUserPay3WalletGrace
 user stack default sidecare2e TestE2eUserPay3WalletInferenceAfterBrokerRestart
 user stack default sidecare2e TestE2eUserPay3WalletMailContinuity
 user stack hosted sidecare2e TestE2eUserLife5
+user stack hosted sidecare2e TestE2eUserLife5RolledBackLog
 user stack hosted sidecare2e TestE2eUserLife5SiteLoss
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
