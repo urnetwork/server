@@ -44,14 +44,17 @@ type testConnectQueuesSnapshot struct {
 	receiveB testConnectQueueSnapshot
 }
 
-// Wait for the two controls that the clients send by themselves to drain,
+// Wait for the controls that the clients send by themselves to drain,
 // preserving every other type for the caller's strict count, byte and
-// frame-type assertions. An encrypted session renews its identity proof after
-// it is established. A forced stream sends WebRTC offers and ICE candidates
-// while it sets up its direct path; without one a signal is unexpected.
+// frame-type assertions. A send sequence sends a new contract alone, ahead of
+// its messages. An encrypted session renews its identity proof after it is
+// established. A forced stream sends WebRTC offers and ICE candidates while it
+// sets up its direct path. Without encryption a proof is unexpected, and
+// without a stream a signal is.
 func waitForTestConnectControlDrain(
 	ctx context.Context,
 	timeout time.Duration,
+	encryption bool,
 	forceStream bool,
 	readSnapshot func() testConnectQueuesSnapshot,
 ) (testConnectQueuesSnapshot, error) {
@@ -62,8 +65,12 @@ func waitForTestConnectControlDrain(
 		for _, queue := range []testConnectQueueSnapshot{snapshot.resendA, snapshot.resendB, snapshot.receiveA, snapshot.receiveB} {
 			for _, messageType := range queue.messageTypes {
 				switch messageType {
-				case protocol.MessageType_TransferEncryptedControl:
+				case protocol.MessageType_TransferContract:
 					count++
+				case protocol.MessageType_TransferEncryptedControl:
+					if encryption {
+						count++
+					}
 				case protocol.MessageType_TransferExchangeSignals:
 					if forceStream {
 						count++
@@ -119,7 +126,7 @@ func TestingWaitForConnectCondition(
 func TestConnectFixtureControlDrainKeepsSuccessfulSnapshot(t *testing.T) {
 	for queueIndex := range 4 {
 		reads := 0
-		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, false, func() testConnectQueuesSnapshot {
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, true, false, func() testConnectQueuesSnapshot {
 			reads++
 			var next testConnectQueuesSnapshot
 			if 1 < reads {
@@ -165,7 +172,7 @@ func TestConnectFixtureControlDrainWaitsForEveryQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reads := 0
 		startTime := time.Now()
-		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, false, func() testConnectQueuesSnapshot {
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, true, false, func() testConnectQueuesSnapshot {
 			var next testConnectQueuesSnapshot
 			if reads < 4 {
 				queues := []*testConnectQueueSnapshot{&next.resendA, &next.resendB, &next.receiveA, &next.receiveB}
@@ -202,7 +209,7 @@ func TestConnectFixtureControlDrainPreservesUnexpectedData(t *testing.T) {
 		want := testConnectQueueSnapshot{
 			itemCount: 2, byteCount: 128, messageTypes: []protocol.MessageType{unexpected.messageType},
 		}
-		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, unexpected.forceStream, func() testConnectQueuesSnapshot {
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, false, unexpected.forceStream, func() testConnectQueuesSnapshot {
 			return testConnectQueuesSnapshot{resendA: want}
 		})
 		if err != nil || snapshot.resendA.itemCount != want.itemCount || snapshot.resendA.byteCount != want.byteCount ||
@@ -217,7 +224,7 @@ func TestConnectFixtureControlDrainPreservesUnexpectedData(t *testing.T) {
 func TestConnectFixtureControlDrainDeadlinePreservesPendingSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		startTime := time.Now()
-		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, false, func() testConnectQueuesSnapshot {
+		snapshot, err := waitForTestConnectControlDrain(context.Background(), time.Minute, true, false, func() testConnectQueuesSnapshot {
 			return testConnectQueuesSnapshot{receiveB: testConnectQueueSnapshot{
 				itemCount: 1, byteCount: 64, messageTypes: []protocol.MessageType{protocol.MessageType_TransferEncryptedControl},
 			}}

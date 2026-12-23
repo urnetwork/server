@@ -1556,9 +1556,9 @@ func testConnect(
 				// live on both sides. A lookup that finds none would pass as empty.
 				connect.AssertNotEqual(t, queues.resendB.sequenceCount, 0)
 				connect.AssertNotEqual(t, queues.receiveA.sequenceCount, 0)
-				if config.enableEncryption || config.forceStream {
+				if contractTest != contractTestNone || config.enableEncryption || config.forceStream {
 					var err error
-					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, config.forceStream, readQueues)
+					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, config.enableEncryption, config.forceStream, readQueues)
 					if err != nil {
 						t.Fatalf("control messages did not settle: %v", err)
 					}
