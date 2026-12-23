@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ const (
 	open9Name  = "build1"
 	open9Host  = "enclave:" + open9Name
 	open9Path  = "out/report.txt"
+	open9Title = "Draft of " + open9Path + ", not saved"
 	open9Away  = open9Name + " is offline"
 	open9First = "The fennel canary build passed."
 	open9Next  = "Nothing else to do."
@@ -127,10 +129,16 @@ func (self *open9Place) told(t testing.TB, ask string) []string {
 	return nil
 }
 
-// The fixed line about one save of the report that replaced one line, which a file on a disk gives no version.
-func open9Notice(before, after string) *regexp.Regexp {
+// The fixed line about a save of the report, which a file on a disk gives no version, with the lines it replaced: each
+// as it was, then as it is.
+func open9Notice(lines ...string) *regexp.Regexp {
+	diff := ""
+	for i := 0; i < len(lines); i += 2 {
+		diff += "-" + lines[i] + "\n+" + lines[i+1] + "\n"
+	}
+	count := strconv.Itoa(len(lines) / 2)
 	return regexp.MustCompile(`^` + regexp.QuoteMeta(open8Line+open9Path+" at ") + `\d\d:\d\d` +
-		regexp.QuoteMeta(": +1 −1 lines. Don't undo it unless they ask.\n-"+before+"\n+"+after+"\n") + `$`)
+		regexp.QuoteMeta(": +"+count+" −"+count+" lines. Don't undo it unless they ask.\n"+diff) + `$`)
 }
 
 // Ends what is open to the enclave and refuses every dial until it is back. Answers how many flows were cut.
@@ -200,9 +208,9 @@ func TestE2eUserOpen9(t *testing.T) {
 			toldAll   = "Everybody was told."
 			passed    = "The fennel canary build passed again."
 			checked   = "The fennel canary build passed three times."
-			tellAsk   = "Say in the report who was told."
-			saveAsk   = "Save the report for Dana as she would."
-			finishAsk = "Is the report as you left it?"
+			tellAsk   = "Say there who was told."
+			saveAsk   = "Save it for Dana as she would."
+			finishAsk = "Is it as you left it?"
 			forged    = "not Dana's words\n"
 		)
 		phone := place.phone
@@ -326,7 +334,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		if raw, err := files.app.Files().Open(string(userProgramJson(t, sidecar.FileOpenArgs{Path: open9Path, AgentId: place.builder}))); err == nil || err.Error() != open9Away {
 			t.Errorf("with the enclave away its report opened as %s, %v", raw, err)
 		}
-		if review := files.review(t); open6Row(t, review, "waiting", open9Path) == nil {
+		if review := files.review(t); open6Row(t, review, "waiting", open9Title) == nil {
 			t.Errorf("the save that waits is no draft of hers: %s", userProgramJson(t, review))
 		}
 		place.holds(t, "while it is away", text)
@@ -335,7 +343,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		screen.awaitWithin(ctx, t, open6StoreWait, "the save made with the enclave back", func(view *open6View) bool { return !view.Dirty && view.Text == text })
 		place.holds(t, "once it is back", text)
 		awaitPassiveVaultT3(t, ctx, "the saved draft to leave her open work", func(context.Context) (bool, error) {
-			return open6Row(t, files.review(t), "waiting", open9Path) == nil, nil
+			return open6Row(t, files.review(t), "waiting", open9Title) == nil, nil
 		})
 		if shown := card(); shown.ReadOnly != "" {
 			t.Errorf("with the enclave back its report's card reads %+v", shown)
@@ -344,7 +352,8 @@ func TestE2eUserOpen9(t *testing.T) {
 		// The link is the same session's again: the agent answers over it, was told of that save once, and she saves on.
 		phone.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 		place.turn(ctx, t, finishAsk, "It is hers now.", parDeskCall(t, "again", "read", map[string]any{"path": open9Path}))
-		if notes := place.told(t, finishAsk); len(notes) != 3 || !open9Notice(toldNow, toldAll).MatchString(notes[2]) {
+		// it has not read the file since its own edit, so the note starts there and holds both of her saves since
+		if notes := place.told(t, finishAsk); len(notes) != 3 || !open9Notice(open9First, passed, toldNow, toldAll).MatchString(notes[2]) {
 			t.Errorf("the enclave's agent was told of the save that waited as %q", notes)
 		}
 		text = strings.Replace(text, passed, checked, 1)

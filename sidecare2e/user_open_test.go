@@ -1855,6 +1855,11 @@ func TestE2eUserOpen7(t *testing.T) {
 			t.Errorf("the editor says %+v once the agent wrote", status)
 		}
 		laptop.leave(t, opened.SessionId)
+		// she opens the file again and reads what both wrote
+		if opened = laptop.open(t, sidecar.FileOpenArgs{Path: address}); opened.Text != both || opened.State != sidecar.HarnessFileOpened {
+			t.Errorf("the laptop opened %+v, want what both wrote", opened)
+		}
+		laptop.leave(t, opened.SessionId)
 
 		notes.saved(open6CopyPath, open6Laptop, copied)
 		place.Screens().Says(open6Laptop, open6EditorShown, merged, "notes/123.md changed while you edited", saved.File().Line())
@@ -2228,10 +2233,4 @@ func TestE2eUserOpen10(t *testing.T) {
 		place.private(t, private...)
 		place.Plant(place.currentCapture(), "the notes' path", open6Path)
 	})
-}
-
-// OPEN-10, step 3: on ur.io the browser's own sheet opens, or the file downloads.
-func TestE2eUserOpen10Site(t *testing.T) {
-	t.Skip("ur.io has no file editor to share or export from: sdk/js/sidecarworker answers read_view and no files operation, " +
-		"the sdk's Files is built without js, and no page of ur.io calls navigator.share or offers a file as a download")
 }
