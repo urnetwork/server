@@ -1373,7 +1373,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			stores := slices.DeleteFunc(slices.Clone(networks), func(other *caseNetwork) bool { return other.network != each.network })
 			if stores[0] == each {
-				ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+account, account)
+				if least := each.draws[sidecar.QuotaMeterEvs]; 0 < least {
+					// it came home from the hosted store, and drew for what it wrote there
+					ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+account, account, least)
+				} else {
+					ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+account, account)
+				}
 				// a device alone on its island has nobody to reach, so a relay carries nothing for it
 				if slices.ContainsFunc(stores, func(store *caseNetwork) bool { return 1 < len(store.deviceNames) || store.reached }) {
 					ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
