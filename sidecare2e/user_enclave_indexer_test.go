@@ -4,10 +4,10 @@
 // user_enclave_world_test.go with a hosted team and its mail. The enclave's guest runs the release's own indexer
 // (Sidecar.StartEnclaveIndexer), and the internet's letters reach it through mxedge.
 //
-// Three seams have an interface and no implementation in a release, and this case fills them: the indexer's quote
-// (EnclaveIndexerQuoteHost), a member device's own check of the running indexer (InstallEnclaveIndexerVerification) and
-// the rules an enclave receives under, which name its device since a policy's tag:enclave is not the tag an enclave is
-// admitted with. So the case is no evidence of them.
+// The case fills three seams itself, so it is no evidence of them. The indexer's quote (EnclaveIndexerQuoteHost) and its
+// key come from a stand-in here; TestComputeEnclaveShippedIndexer runs the release's own. A member device's check of the
+// running indexer (InstallEnclaveIndexerVerification) has no caller in a release. The rules an enclave receives under
+// name its device, since no policy document resolves tag:enclave to the tag an enclave is admitted with.
 package sidecare2e
 
 import (
@@ -786,7 +786,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		reporter.checked = true
 		qualification.hold()
 	})
-	endUserImportPart(t, "ENC-4", "no build quotes an indexer, verifies one on a member's device, shows members its notice or seats a verified replacement by itself, "+
-		"a policy cannot name an enclave by its tag, so its rules name each incarnation's device, and no second provider, persistent volume or balance countdown "+
-		"exists to move, roll back or run out")
+	endUserImportPart(t, "ENC-4", "no release verifies the indexer on a member's device (InstallEnclaveIndexerVerification has no caller), shows members its notice "+
+		"(ConfigState.IndexerNotice has none either) or seats a verified replacement by itself, a policy cannot name an enclave by its tag, so its "+
+		"rules name each incarnation's device, and no second provider, persistent volume or balance countdown exists to move, roll back or run out")
 }
