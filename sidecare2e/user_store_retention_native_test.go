@@ -28,6 +28,8 @@ const (
 	userStore4PlanPath  = "archive/plan.bin"
 	userStore4NotesPath = "archive/notes.bin"
 	userStore4TermsPath = "keep/terms.bin"
+	// the file that held a secret, which goes whole
+	userStore4SecretPath = "keep/secret.bin"
 	// past what a commit carries inline, so each version has objects a drop frees
 	userStore4FileByteCount = 64 << 10
 )
@@ -65,6 +67,7 @@ func TestE2eUserStore4Laptops(t *testing.T) {
 		journey.previewEverywhere(ctx, t, privacy)
 		journey.dropNow(ctx, t, privacy)
 		journey.cancelInTime(ctx, t)
+		journey.eraseTheSecret(ctx, t, privacy)
 		journey.arrangeClose(ctx, t)
 		closing.finish(ctx, t)
 		run.Complete()
@@ -87,7 +90,7 @@ type userStore4Laptops struct {
 	repoId    *sdk.Id
 	// every version by path, oldest first, all written by Ana's first device
 	versions map[string][]userStoreRetentionVersion
-	// answers the dry runs, as taskworker does
+	// answers the dry runs, as taskworker does; nil over a held store, whose holder runs its own
 	worker *evsConcurrencyWorker
 	// the committed drops' ids, as `ur` prints them
 	dropped   string
@@ -164,7 +167,7 @@ func (self *userStore4Laptops) write(ctx context.Context, t testing.TB) {
 	for _, file := range []struct {
 		path  string
 		count int
-	}{{userStore4PlanPath, 3}, {userStore4NotesPath, 2}, {userStore4TermsPath, 2}} {
+	}{{userStore4PlanPath, 3}, {userStore4NotesPath, 2}, {userStore4TermsPath, 2}, {userStore4SecretPath, 2}} {
 		for range file.count {
 			self.versions[file.path] = append(self.versions[file.path], userStoreRetentionWrite(ctx, t, self.repo, file.path, seed, userStore4FileByteCount))
 			seed++
@@ -231,6 +234,10 @@ func (self *userStore4Laptops) keepOnCleos(ctx context.Context, t testing.TB, pr
 // Runs act while a worker answers the dry runs it files.
 func (self *userStore4Laptops) withDryRuns(ctx context.Context, t testing.TB, act func()) {
 	t.Helper()
+	if self.worker == nil {
+		act()
+		return
+	}
 	done, finished := make(chan struct{}), make(chan error, 1)
 	go func() {
 		_, err := self.worker.runDryRuns(ctx, self.repo.RepoId(), 50*time.Millisecond, done)
@@ -438,6 +445,50 @@ func (self *userStore4Laptops) cancelInTime(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Ana's phone erases the file that held a secret. Cleo's laptop holds a copy and is off meanwhile, so the app names it;
+// once it is back it opens no version of the file, and what else it holds still opens.
+func (self *userStore4Laptops) eraseTheSecret(ctx context.Context, t testing.TB, privacy *userVariantPrivacy) {
+	t.Helper()
+	self.withDryRuns(ctx, t, func() {
+		eraseUserStore4File(ctx, t, self.closing, self.phone, self.repoId, userStore4SecretPath, len(self.versions[userStore4SecretPath]), self.onCleos, sidecar.StorageModeHosted)
+	})
+	for _, version := range self.versions[userStore4SecretPath] {
+		userRecoveryWait(ctx, t, "the erased secret on Cleo's laptop", func() (bool, error) {
+			content, refusal := self.readOnCleos(ctx, t, privacy, version)
+			return content == nil && strings.HasPrefix(refusal, "EVS_DROPPED"), fmt.Errorf("it opens %d bytes: %s", len(content), refusal)
+		})
+	}
+	newest := self.versions[userStore4TermsPath][len(self.versions[userStore4TermsPath])-1]
+	if content, refusal := self.readOnCleos(ctx, t, privacy, newest); !bytes.Equal(content, newest.body) {
+		t.Errorf("the erasure took another file: %s", refusal)
+	}
+}
+
+// Erases one file outright in the phone's app while away, a device that read it, is off: the app's preview and its list
+// of erasures both name away among the devices that may still hold a copy. Answers with away back on.
+func eraseUserStore4File(ctx context.Context, t testing.TB, closing *caseClose, phone *userSdkPhone, repoId *sdk.Id, path string, versionCount int,
+	away *userVariantNative, mode sidecar.StorageMode,
+) {
+	t.Helper()
+	away.Stop()
+	away.EndSpawned(ctx, t)
+	evs, awayId := phone.app.GetEvs(), away.Binding.SidecarId.String()
+	preview, erased := fileEraseInApp(ctx, t, evs, repoId, path)
+	if preview.VersionCount != int64(versionCount) || !slices.Contains(fileEraseHolders(preview.Holders), awayId) {
+		t.Errorf("the app's preview of erasing %s, held by %v: %+v", path, fileEraseHolders(preview.Holders), preview)
+	}
+	listed := fileEraseListed(ctx, t, evs, repoId)
+	holders := fileEraseHolders(listed.Holders)
+	if listed.Path != path || listed.ErasureId.String() != erased.Erasure.ErasureId.String() || listed.EraserSidecarId.String() != phone.app.GetSidecarId().String() ||
+		!listed.HoldersKnown || !slices.Contains(holders, awayId) {
+		t.Errorf("the app lists the erasure of %s, held by %v, not by %s: %+v", path, holders, away.Name, listed)
+	}
+	closing.Screens().Showed("phone", "erased file", strings.Join(append(holders, listed.Path, sidecar.SidecarErasureUnknownCopies), "\n"))
+	closing.Screens().Says("phone", "erased file", path, awayId)
+	away.Start(ctx, t)
+	away.AwaitStorage(ctx, t, mode)
+}
+
 func (self *userStore4Laptops) arrangeClose(ctx context.Context, t testing.TB) {
 	t.Helper()
 	repo := self.phone.app.Core().EvsClient().Repo(self.repo.RepoId())
@@ -478,9 +529,9 @@ func (self *userStore4Laptops) arrangeClose(ctx context.Context, t testing.TB) {
 	})
 }
 
-// STORE-4 over a NAS, where no file's history can be dropped yet: a held store takes no format 2 and only observes a
-// drop until the owner turns both on (storage_gates.go), so a preview is refused on every screen and nothing goes. What
-// the store does take is the erasure: Dana's phone erases the file that held a secret, and it opens nowhere again.
+// STORE-4 over a NAS, whose store takes no format 2 until Dana turns it on there: until then a preview of a drop is
+// refused on every screen and nothing goes. Then her laptop drops a folder's history and cancels in time the drop her
+// phone signed, and her phone erases the file that held a secret, which opens nowhere again.
 func TestE2eUserStore4Erasure(t *testing.T) {
 	run := newUserVariantRun(t, "STORE-4", userVariantStore)
 	closing := newCaseClose(t, "STORE-4", nil)
@@ -551,19 +602,11 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			run.AddFaults(1)
 		}
 
-		// the erasure and its completion, each signed by the phone
-		keys, err := repo.SlotKeysOf(ctx, nil, []string{secretPath})
-		if err != nil || len(keys) != len(secret) {
-			t.Fatalf("the secret's history names %d keys: %v", len(keys), err)
-		}
-		erase := &sidecar.EvsEraseArgs{ErasureId: sidecar.NewId(), Keys: keys, Note: []byte("Erase the fixture secret")}
-		if destroyed, err := repo.Erase(ctx, erase); err != nil || destroyed == nil || destroyed.Version == 0 {
-			t.Fatalf("erase the secret: %+v, %v", destroyed, err)
-		}
-		erase.Complete, erase.Completion = true, true
-		if completed, err := repo.Erase(ctx, erase); err != nil || completed == nil {
-			t.Fatalf("complete the erasure: %+v, %v", completed, err)
-		}
+		world.Nas.TurnOnFormat2(ctx, t, userFormat2Drop)
+		awaitUserFormat2(ctx, t, "the phone", core)
+		dropUserStore4OnNas(ctx, t, world, closing, privacy)
+
+		eraseUserStore4File(ctx, t, closing, phone, repoId, secretPath, len(secret), laptop, sidecar.StorageModeNetwork)
 		for _, version := range secret {
 			refused := ""
 			userRecoveryWait(ctx, t, "the erased secret on the laptop", func() (bool, error) {
@@ -614,9 +657,128 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			files:       []*caseRepoFile{{repo: repo, path: keptPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(kept.body)}}}},
 			statements: []string{
 				"indexer_set by " + nas.Name, "sidecar_admit by " + nas.Name, "sidecar_admit by " + nas.Name, "repo_create by phone", "repo_grant by phone",
+				"repo_create by phone", "repo_grant by phone",
 			},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
 	})
+}
+
+// A drop at once and a drop cancelled in time, in an ordinary repo of the phone's on the NAS. The NAS runs the dry runs
+// itself, and its clock is this host's, so the waiting time's end is TestE2eUserStore4's.
+func dropUserStore4OnNas(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, privacy *userVariantPrivacy) {
+	t.Helper()
+	phone, laptop := world.Phone, world.Laptop
+	evs, phoneId := phone.app.GetEvs(), phone.app.Core().Identity().SidecarId
+	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create the plans' repo", func(callback sdk.SidecarResultCallback) {
+		evs.CreateRepo("general", "plans", false, callback)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	repo := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes()))
+	plans, terms := []userStoreRetentionVersion{}, []userStoreRetentionVersion{}
+	for seed := range byte(3) {
+		plans = append(plans, userStoreRetentionWrite(ctx, t, repo, userStore4PlanPath, 81+seed, userStore4FileByteCount))
+	}
+	for seed := range byte(2) {
+		terms = append(terms, userStoreRetentionWrite(ctx, t, repo, userStore4TermsPath, 91+seed, userStore4FileByteCount))
+	}
+	awaitLog := func(path string, state string, count int) string {
+		t.Helper()
+		log := ""
+		userRecoveryWait(ctx, t, fmt.Sprintf("%d versions of %s%s on the laptop", count, path, state), func() (bool, error) {
+			output, err := laptop.run(ctx, "evs", "log", repoId.String(), path)
+			log = output
+			return err == nil && strings.Count(output, state) == count, fmt.Errorf("%w: %s", err, output)
+		})
+		return log
+	}
+	readOnLaptop := func(version userStoreRetentionVersion) ([]byte, string) {
+		return readUserStore4Version(ctx, t, privacy, laptop, repoId, version, phoneId)
+	}
+	awaitLog(userStore4PlanPath, ", kept", len(plans))
+	awaitLog(userStore4TermsPath, ", kept", len(terms))
+	for _, version := range append(slices.Clone(plans), terms...) {
+		if content, refusal := readOnLaptop(version); !bytes.Equal(content, version.body) {
+			t.Fatalf("the laptop does not open %s version %d: %s", version.path, version.written.PathVersion, refusal)
+		}
+	}
+
+	// the terminal, the app and an agent preview the same, and none of them drops anything
+	target, line := repoId.String()+":archive", fmt.Sprintf("%s: %d older version(s) dropped, its head stays", userStore4PlanPath, len(plans))
+	userRecoveryWait(ctx, t, "the laptop's preview of the folder", func() (bool, error) {
+		preview, err := laptop.run(ctx, "history", "drop", target, "--recursive", "--dry-run")
+		return err == nil && strings.Contains(preview, line) && !strings.Contains(preview, userStore4TermsPath), fmt.Errorf("%w: %s", err, preview)
+	})
+	previewInApp := func(path string, count int) *sdk.SidecarDropPreview {
+		t.Helper()
+		callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
+		evs.DropHistoryPreview(repoId, path, false, callback)
+		preview := userStoreAwait(ctx, t, "preview "+path+" in the app", reply)
+		if preview == nil || !preview.Ok || !preview.ListMatch || preview.ConfirmPath != path || preview.VersionCount != int64(count) ||
+			preview.FreedBytes+preview.YoungBytes < int64(count*userStore4FileByteCount) {
+			t.Fatalf("the app's preview of %s: %+v", path, preview)
+		}
+		return preview
+	}
+	inApp := previewInApp(userStore4PlanPath, len(plans))
+	var byAgent struct {
+		Versions   uint64 `json:"versions"`
+		FreesBytes uint64 `json:"frees_bytes"`
+		Young      uint64 `json:"young"`
+		ListMatch  bool   `json:"list_match"`
+	}
+	refusal, err := callUserStart2Mcp(ctx, privacy.Capture, laptop, "evs_drop_preview", map[string]any{"repo": repoId.String(), "path": userStore4PlanPath}, &byAgent)
+	if err != nil || refusal != nil || !byAgent.ListMatch || byAgent.Versions != uint64(inApp.VersionCount) ||
+		byAgent.FreesBytes+byAgent.Young != uint64(inApp.FreedBytes+inApp.YoungBytes) {
+		t.Errorf("an agent's preview answers %+v (%v, %+v), the app's %+v", byAgent, err, refusal, inApp)
+	}
+	if drops, err := laptop.run(ctx, "history", "drops", repoId.String()); err != nil || strings.TrimSpace(drops) != "no drops" {
+		t.Errorf("a preview dropped something: %v\n%s", err, drops)
+	}
+
+	// at the laptop's terminal, with no waiting time
+	(&userStore4Laptops{onAnas: laptop, repoId: repoId}).drop(ctx, t, "archive", "--recursive", "--now")
+	log := awaitLog(userStore4PlanPath, ", dropped", len(plans))
+	if strings.Count(log, ", kept") != 1 {
+		t.Errorf("the history of %s does not keep its head alone:\n%s", userStore4PlanPath, log)
+	}
+	closing.Screens().Showed(laptop.Name, "dropped history", log)
+	closing.Screens().Says(laptop.Name, "dropped history", "dropped", "kept")
+	for _, version := range plans {
+		userRecoveryWait(ctx, t, "the NAS to read the drop", func() (bool, error) {
+			content, refusal := readOnLaptop(version)
+			return content == nil && strings.HasPrefix(refusal, "EVS_DROPPED"), fmt.Errorf("the laptop opens %d bytes: %s", len(content), refusal)
+		})
+		callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarBytes](ctx)
+		evs.ReadVersion(repoId, version.path, int64(version.written.PathVersion), callback)
+		if file := userStoreAwait(ctx, t, "open the dropped version in the app", reply); file == nil || file.Ok || file.Code != "EVS_DROPPED" {
+			t.Errorf("the app opens the dropped version %d: %+v", version.written.PathVersion, file)
+		}
+	}
+	if head := userFindRead(ctx, t, evs, repoId, userStore4PlanPath, 0); !bytes.Equal(head.Data, plans[len(plans)-1].body) {
+		t.Errorf("the drop changed the head of %s", userStore4PlanPath)
+	}
+
+	// signed in the app with its week, and cancelled in time on another of Dana's devices
+	callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	evs.DropHistory(repoId, previewInApp(userStore4TermsPath, len(terms)).PreviewId, userStore4TermsPath, false, callback)
+	dropId := userStoreRetentionDropId(t, userStoreAwait(ctx, t, "drop "+userStore4TermsPath+" in the app", reply))
+	userStoreRetentionDrop(ctx, t, evs, repoId, dropId, "pending")
+	awaitLog(userStore4TermsPath, ", drop pending until ", len(terms))
+	cancelling := laptop.Terminal(ctx, t, "history", "cancel", repoId.String(), hex.EncodeToString(dropId.Bytes()))
+	cancelling.Await("[y/N] ")
+	cancelling.Answer("yes")
+	cancelling.Finish()
+	userStoreRetentionDrop(ctx, t, evs, repoId, dropId, "cancelled")
+	// the drop signed the kept head again, and its cancel leaves that version too
+	awaitLog(userStore4TermsPath, ", kept", len(terms)+1)
+	for _, version := range terms {
+		if content, refusal := readOnLaptop(version); !bytes.Equal(content, version.body) {
+			t.Errorf("the cancelled drop took version %d: %s", version.written.PathVersion, refusal)
+		}
+	}
 }

@@ -5,6 +5,9 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	cryptorand "crypto/rand"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,10 +24,13 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -88,6 +94,7 @@ func runUserStore2Folder(t *testing.T, run *userVariantRun) {
 		journey.lookBack(ctx, t)
 		journey.askThroughMcp(ctx, t, privacy)
 		journey.serveOverHttp(ctx, t)
+		journey.serveOverSsh(ctx, t)
 		scratch := journey.startScratch(ctx, t)
 		journey.fillTheDisk(ctx, t)
 		journey.checkpoint(ctx, t, 2)
@@ -480,13 +487,104 @@ func (self *userStore2Folder) serveOverHttp(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Where `ur mount add` says git's ssh serves the folder, and the host key it says to expect there.
+var (
+	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@127\.0\.0\.1:(\d+)(/\S+), on this computer alone`)
+	userStore2SshHostKey = regexp.MustCompile(`its ssh host key is (\S+ \S+)`)
+)
+
+// Another machine of Dana's with stock git and stock ssh and no `ur`. Until a device that may read the folder has
+// registered an SSH key, git's ssh is closed. Then that key alone clones the folder, and its push lands as the laptop's,
+// which signs it. On a NAS every other device is a `ur`, whose own SSH key no stock ssh can hold.
+func (self *userStore2Folder) serveOverSsh(ctx context.Context, t testing.TB) {
+	t.Helper()
+	owner, laptop := self.world.Owner, self.world.Laptop
+	if owner == nil {
+		return
+	}
+	mount := func() string {
+		t.Helper()
+		words, err := laptop.run(ctx, "mount", "add", self.onLaptop.dir, "--repo="+self.repoId.String())
+		if err != nil {
+			t.Fatalf("ur mount add of a mounted folder: %v\n%s", err, words)
+		}
+		return words
+	}
+	if words := mount(); !strings.Contains(words, "over ssh nothing is served yet") {
+		t.Errorf("git's ssh serves the folder and no device has registered a key:\n%s", words)
+	}
+
+	dir := t.TempDir()
+	key := func(name string) (path string, public ed25519.PublicKey) {
+		t.Helper()
+		public, private, err := ed25519.GenerateKey(cryptorand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := ssh.MarshalPrivateKey(private, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path = filepath.Join(dir, name)
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path, public
+	}
+	registeredPath, registered := key("registered")
+	strangerPath, _ := key("stranger")
+	if _, err := self.world.Network.FileStatement(ctx, owner, bridge.SignedType_SIGNED_KEY_REGISTER, &protocol.KeyRegister{
+		KeyId: sidecar.NewId().Bytes(), MemberId: self.world.Network.MemberId().Bytes(), Alg: bridge.KeyAlg_KEY_ALG_SSH_ED25519,
+		PublicKey: registered, Purpose: bridge.KeyPurpose_KEY_PURPOSE_SSH, NotAfter: time.Now().Add(24 * time.Hour).UnixMilli(),
+	}); err != nil {
+		t.Fatalf("register the other machine's SSH key: %v", err)
+	}
+	address, hostKey := []string(nil), []string(nil)
+	userRecoveryWait(ctx, t, "git's ssh on the laptop", func() (bool, error) {
+		words := mount()
+		address, hostKey = userStore2SshAddress.FindStringSubmatch(words), userStore2SshHostKey.FindStringSubmatch(words)
+		return address != nil && hostKey != nil, errors.New(words)
+	})
+	knownHosts := filepath.Join(dir, "known_hosts")
+	if err := os.WriteFile(knownHosts, []byte("[127.0.0.1]:"+address[1]+" "+hostKey[1]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sshUrl := "ssh://ur@127.0.0.1:" + address[1] + address[2]
+	gitWith := func(keyPath string, dir string) *userStartReturnGit {
+		return &userStartReturnGit{binary: self.git, dir: dir, env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
+			"GIT_SSH_COMMAND=ssh -F /dev/null -i " + keyPath + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=" + knownHosts}}
+	}
+	refused := &userStore1Clone{journey: self.userStore1Journey, native: laptop, userStartReturnGit: gitWith(strangerPath, dir)}
+	if served, err := refused.try(ctx, "ls-remote", sshUrl); err == nil || !strings.Contains(served, "Permission denied") {
+		t.Errorf("git's ssh and a key nobody registered: %v\n%s", err, served)
+	}
+
+	gitWith(registeredPath, dir).run(ctx, t, "clone", "--quiet", sshUrl, "shared")
+	clone := gitWith(registeredPath, filepath.Join(dir, "shared"))
+	if head, want := clone.run(ctx, t, "rev-parse", "HEAD"), self.onLaptop.head(ctx, t); head != want {
+		t.Fatalf("the clone over ssh stands at %s, the laptop's folder at %s", head, want)
+	}
+	clone.run(ctx, t, "config", "user.name", self.author)
+	clone.run(ctx, t, "config", "user.email", "dana@people.example")
+	// a commit into a mount names the sidecar that signs it as its committer
+	for _, name := range []string{"committer.name", "committer.email"} {
+		clone.run(ctx, t, "config", name, self.onLaptop.run(ctx, t, "config", name))
+	}
+	commit := &userStore1Commit{deviceName: laptop.Name, path: "over-ssh.txt", message: "Write from a machine on the LAN"}
+	clone.commit(ctx, t, commit.path, "notes in "+commit.path+"\n", commit.message)
+	clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+	self.together = append(self.together, commit)
+	self.level(ctx, t)
+	if head, want := self.onDesktop.head(ctx, t), clone.run(ctx, t, "rev-parse", "HEAD"); head != want {
+		t.Errorf("the desktop stands at %s after the push over ssh of %s", head, want)
+	}
+}
+
 // The scratch file, its versioning off.
 type userStore2Scratch struct {
 	journey *userStore2Folder
 	// what each written version put in the store, the oldest first
 	written []*userStore2Stored
-	// whether the store takes a file with versioning off
-	off bool
 }
 
 type userStore2Stored struct {
@@ -497,7 +595,8 @@ type userStore2Stored struct {
 }
 
 // Dana's phone keeps a scratch file in a repo of its own, turns its history off on the laptop and writes it three times
-// more. Until its reader's minute has passed, the version just replaced still opens.
+// more. Until its reader's minute has passed, the version just replaced still opens. A store on the NAS refuses such a
+// file until Dana turns its format 2 on there.
 func (self *userStore2Folder) startScratch(ctx context.Context, t testing.TB) *userStore2Scratch {
 	t.Helper()
 	evs := self.world.Phone.app.GetEvs()
@@ -513,19 +612,18 @@ func (self *userStore2Folder) startScratch(ctx context.Context, t testing.TB) *u
 	scratch.write(ctx, t)
 	arguments := []string{"evs", "versioning", scratchId.String(), "off", userStore2ScratchPath}
 	if self.world.Nas != nil {
-		// a held store takes no format 2 until the owner turns it on (STORAGE-814's gate), so the file keeps its history
 		output, err := self.world.Laptop.run(ctx, arguments...)
 		if err == nil || !strings.Contains(err.Error()+output, "outside this network's gate") {
-			t.Errorf("a store on the NAS took versioning off, or did not say why not: %v\n%s", err, output)
+			t.Errorf("a store on the NAS took versioning off with its format 2 off, or did not say why not: %v\n%s", err, output)
 		}
 		callback, result := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 		evs.Write(scratchId, "build/other.bin", []byte("scratch\n"), "off", callback)
 		if refused := userStoreAwait(ctx, t, "write with versioning off", result); refused.Ok || refused.Code != "EVS_FORMAT_UNSUPPORTED" {
-			t.Errorf("the app wrote a file with versioning off to the NAS: %+v", refused)
+			t.Errorf("the app wrote a file with versioning off to a NAS with format 2 off: %+v", refused)
 		}
-		return scratch
+		self.world.Nas.TurnOnFormat2(ctx, t, userFormat2Purge)
+		awaitUserFormat2(ctx, t, "the phone", self.world.Phone.app.Core())
 	}
-	scratch.off = true
 	userRecoveryWait(ctx, t, "versioning off for the scratch file on the laptop", func() (bool, error) {
 		output, err := self.world.Laptop.run(ctx, arguments...)
 		return err == nil && strings.Contains(output, "versioning off  "+userStore2ScratchPath), fmt.Errorf("%w: %s", err, output)
@@ -563,17 +661,23 @@ func (self *userStore2Scratch) write(ctx context.Context, t testing.TB) {
 			stored.keys = append(stored.keys, key)
 		}
 	}
-	if self.journey.world.Nas == nil && len(stored.keys) == 0 {
+	if len(stored.keys) == 0 {
 		t.Fatalf("version %d of the scratch file is in no object of its own", stored.version)
 	}
 	self.written = append(self.written, stored)
 }
 
-// The scratch repo's content objects on hosted. The NAS's lie in its own folder.
+// The scratch repo's content objects: in the hosted segment cluster, or in the NAS's own folder, where each is a file at
+// its key.
 func (self *userStore2Scratch) stored(ctx context.Context, t testing.TB) []string {
 	t.Helper()
-	if self.journey.world.Nas != nil {
-		return nil
+	if nas := self.journey.world.Nas; nas != nil {
+		pattern := filepath.Join(nas.dir, "ur", "s5", "store", "*", "seg", sidecar.EvsKeyId(sidecar.Id(self.journey.scratchId.Bytes())), "*")
+		keys, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
 	}
 	cluster, err := self.journey.world.World.T3().Host().Blobs.SegmentCluster()
 	if err != nil {
@@ -594,9 +698,6 @@ func (self *userStore2Scratch) stored(ctx context.Context, t testing.TB) []strin
 // versioning went off stays, and so does the newest.
 func (self *userStore2Scratch) awaitGone(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if !self.off {
-		return
-	}
 	first, replaced, newest := self.written[0], self.written[1:len(self.written)-1], self.written[len(self.written)-1]
 	// the newest version's write replaced the last of them
 	last := newest.at
