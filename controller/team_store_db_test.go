@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -225,6 +226,115 @@ func TestTeamStorePlay(t *testing.T) {
 		connect.AssertEqual(t, voided("order-pro"), false)
 		connect.AssertEqual(t, voided("order-year"), true)
 		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+	})
+}
+
+// A payment whose money went back before it was credited gives nothing, whatever still names it: claims the App Store
+// signed before the refund, its notice sent again, or a Google Play subscription that a refund left active. Only the
+// store's own reversal credits it.
+func TestTeamStoreRefundComesFirst(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		start := self.now.Add(-time.Hour)
+		claims := self.apple("team-1", start)
+		// refunded while the network was no Team, and one that named no network
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND", "", claims), false)
+		unnamed := self.apple("team-9", start)
+		unnamed["originalTransactionId"] = "team-9"
+		delete(unnamed, "appAccountToken")
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND", "", unnamed), false)
+		self.convert(t, ctx)
+		for _, refunded := range []map[string]any{claims, unnamed} {
+			connect.AssertEqual(t, self.verifyApple(t, ctx, refunded, self.networkId), VerifyPurchaseStatusInvalid)
+			connect.AssertEqual(t, self.notifyApple(t, ctx, "SUBSCRIBED", "INITIAL_BUY", refunded), false)
+		}
+		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), true)
+		connect.AssertEqual(t, self.paid(ctx), []int64{5, 0})
+		self.notifyApple(t, ctx, "REFUND", "", claims)
+		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+
+		self.play.subscription("token-refunded", testTeamStoreMonth, "order-refunded", start, start.AddDate(0, 1, 0), self.networkId.String(), "")
+		_, err := playHandleVoidedPurchaseNotification(session.Testing_CreateClientSession(ctx, nil), testComputePlayPackage,
+			&PlayVoidedPurchaseNotification{PurchaseToken: "token-refunded", OrderId: "order-refunded"})
+		connect.AssertEqual(t, err, nil)
+		result, err := self.store.VerifyPlay(ctx, "token-refunded", self.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Status, VerifyPurchaseStatusInvalid)
+		connect.AssertEqual(t, len(self.play.acknowledges), 0)
+		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+	})
+}
+
+// A voided order whose notice was lost is found by the reconciler in the store's own list, and ends the Team it paid
+// for once. A dry run ends nothing.
+func TestTeamStorePlayVoidIsReconciled(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		start := self.now.Add(-time.Hour)
+		self.play.subscription("token-1", testTeamStoreMonth, "order-1", start, start.AddDate(0, 1, 0), self.networkId.String(), "")
+		result, err := self.store.VerifyPlay(ctx, "token-1", self.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Status, VerifyPurchaseStatusCredited)
+
+		defer disableAllReconcileStores(t)()
+		playEnv := newPlayWebhookTestEnv(t, playRevokeTestSupporterSkus())
+		previousHasCredentials := playReconcileHasCredentials
+		playReconcileHasCredentials = func() bool { return true }
+		defer func() { playReconcileHasCredentials = previousHasCredentials }()
+		playEnv.voidedPurchases = []map[string]any{{
+			"purchaseToken": "token-1", "orderId": "order-1", "voidedTimeMillis": strconv.FormatInt(self.now.UnixMilli(), 10),
+		}}
+		for _, run := range []struct {
+			dryRun bool
+			ended  int
+			paid   int64
+		}{{true, 1, 5}, {false, 1, 0}, {false, 0, 0}} {
+			reconciled, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketGoogle}, DryRun: run.dryRun})
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, []int{reconciled.Errors, reconciled.Ended}, []int{0, run.ended})
+			connect.AssertEqual(t, self.paid(ctx), []int64{run.paid, 0})
+		}
+		connect.AssertEqual(t, model.PlayOrderVoidedInConn(nil, ctx, "order-1"), true)
+	})
+}
+
+// A database that does not answer says nothing of a purchase: the report fails and is sent again, where an invalid
+// answer would have the app finish a purchase that was paid.
+func TestTeamStorePlayLookupFailsAndIsAskedAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		start := self.now.Add(-time.Hour)
+		rename := func(from string, to string) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE `+from+` RENAME TO `+to))
+			})
+		}
+		for _, purchase := range []struct {
+			token   string
+			account string
+			table   string
+		}{
+			{"token-named", self.networkId.String(), "subscription_payment"},
+			{"token-unnamed", "", "play_purchase_binding"},
+		} {
+			self.play.subscription(purchase.token, testTeamStoreMonth, "order-"+purchase.token, start, start.AddDate(0, 1, 0), purchase.account, "")
+			rename(purchase.table, purchase.table+"_away")
+			result, err := self.store.VerifyPlay(ctx, purchase.token, self.networkId)
+			rename(purchase.table+"_away", purchase.table)
+			if err == nil {
+				t.Fatalf("%s with no %s: %+v", purchase.token, purchase.table, result)
+			}
+			result, err = self.store.VerifyPlay(ctx, purchase.token, self.networkId)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.Status, VerifyPurchaseStatusCredited)
+		}
 	})
 }
 

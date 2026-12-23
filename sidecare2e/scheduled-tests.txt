@@ -121,6 +121,7 @@ user stack store sidecare2e TestE2eUserFind2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind2Lies tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind2Lies tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserFind3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFind3SparseWorktree tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore1
@@ -242,6 +243,7 @@ user stack hosted sidecare2e TestE2eUserTeam3
 user stack hosted sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart3ReapsASilentRunner
+user stack hosted sidecare2e TestE2eUserStart3HostedTaggedRunner
 user stack hosted sidecare2e TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole
 user stack hosted sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart3PreApprovedKeyAdmitsItsDevice tags=sidecar_native_s5
@@ -276,7 +278,9 @@ user stack default sidecare2e TestE2eUserBot14Target
 user stack default sidecare2e TestE2eUserBot14Enclave
 user stack default sidecare2e TestE2eUserBot9
 user stack default sidecare2e TestE2eUserBot9CutAnswers
+user stack default sidecare2e TestE2eUserBot9DeferredTools
 user stack default sidecare2e TestE2eUserBot9Weak
+user stack default sidecare2e TestE2eUserBot10
 user stack default sidecare2e TestE2eUserBot10Calendar
 user stack default sidecare2e TestE2eUserBot10Laptop
 user stack hosted sidecare2e TestE2eUserBot11
@@ -308,7 +312,6 @@ user stack fake-provider sidecare2e TestE2eUserEnc1ProviderLifecycle
 user stack fake-provider sidecare2e TestE2eUserEnc1BadProviders
 user stack fake-provider sidecare2e TestE2eUserEnc1TwoPeople
 user stack fake-provider sidecare2e TestE2eUserEnc1PhoneDies
-user stack fake-provider sidecare2e TestE2eUserEnc1CathedralExec
 user stack fake-provider sidecare2e TestE2eUserEnc1MapsListener
 user stack default sidecare2e TestE2eUserEnc2
 user stack default sidecare2e TestE2eUserEnc2AgentRepo
@@ -326,6 +329,7 @@ user stack store sidecare2e TestE2eUserStart4ClosesWhatThePhoneHadOpen tags=side
 user stack hosted sidecare2e TestE2eUserStart4RemovesTheGeneration
 user stack hosted sidecare2e TestE2eUserStart4ReplacesWhatThePhoneHeld
 user stack hosted sidecare2e TestE2eUserStart4AdminsPhoneNeedsSigners
+user stack hosted sidecare2e TestE2eUserStart4WithheldRemoval
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
@@ -453,6 +457,7 @@ user stack hosted sidecare2e TestE2eUserMaildns12
 user stack hosted sidecare2e TestE2eUserMaildns12RefusedNs
 user stack hosted sidecare2e TestE2eUserMaildns13
 user stack hosted sidecare2e TestE2eUserMaildns14
+user stack hosted sidecare2e TestE2eUserMaildns14Guided
 user stack hosted sidecare2e TestE2eUserMaildns15
 user stack hosted sidecare2e TestE2eUserMaildns16
 user stack hosted sidecare2e TestE2eUserMaildns16Dropped
@@ -574,6 +579,14 @@ user stack default sidecare2e TestE2eUserFile4
 user stack default sidecare2e TestE2eUserFile5
 user stack default sidecare2e TestE2eUserFile5PhoneRename
 user stack default sidecare2e TestE2eUserFile5Search
+user stack default sidecare2e TestE2eUserFile6
+user stack default sidecare2e TestE2eUserFile7
+user stack default sidecare2e TestE2eUserFile8
+user stack default sidecare2e TestE2eUserFile9
+user stack default sidecare2e TestE2eUserFile9Enclave
+user stack default sidecare2e TestE2eUserFile9InTheBrowser tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserFile10
+user stack default sidecare2e TestE2eUserFile11
 user stack default sidecare2e TestE2eUserModel10Probe
 user stack default sidecare2e TestE2eUserTool1
 user stack default sidecare2e TestE2eUserTool1ChainSourcesDisagree
@@ -691,6 +704,7 @@ user stack default sidecare2e TestE2eUserDue15History
 user stack default sidecare2e TestE2eUserDue16
 user stack default sidecare2e TestE2eUserDue17
 user stack default sidecare2e TestE2eUserDue18
+user stack default sidecare2e TestE2eUserDue18Helpers
 user stack default sidecare2e TestE2eUserDue19
 user stack default sidecare2e TestE2eUserDue19Commands
 user stack default sidecare2e TestE2eUserDue20
@@ -767,6 +781,7 @@ user stack default sidecare2e TestE2eUserCache17
 user stack default sidecare2e TestE2eUserCache18
 user stack default sidecare2e TestE2eUserCache19
 user stack default sidecare2e TestE2eUserCache20
+user stack default sidecare2e TestE2eUserImp1
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
@@ -790,6 +805,7 @@ user stack default sidecare2e TestE2eUserTee4
 user stack default sidecare2e TestE2eUserTee5
 user stack default sidecare2e TestE2eUserTee11
 user stack default sidecare2e TestE2eUserTee12
+user stack default sidecare2e TestE2eUserTee12Custodian
 user stack default sidecare2e TestE2eUserTee13
 user stack default sidecare2e TestE2eUserTee14
 user stack default sidecare2e TestE2eUserTeep1
@@ -1005,7 +1021,9 @@ user stack default sidecare2e TestE2eUserSafe1Race
 user stack default sidecare2e TestE2eUserSafe1Mcp
 user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserScrub1
 user stack default sidecare2e TestE2eUserScrub2
+user stack default sidecare2e TestE2eUserScrub3
 user stack default sidecare2e TestE2eUserScrub4
 user stack default sidecare2e TestE2eUserScrub4Devices
 user stack default sidecare2e TestE2eUserScrub4Reasoning
@@ -1014,11 +1032,11 @@ user stack default sidecare2e TestE2eUserScrub5Devices
 user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
-user stack default sidecare2e TestE2eUserScrub8Ingest
 user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub13 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHuman1Service
 user stack default sidecare2e TestE2eUserHuman2Service
@@ -1226,6 +1244,7 @@ user stack default sidecare2e TestE2eUserNotice7
 user stack default sidecare2e TestE2eUserNotice10
 user stack default sidecare2e TestE2eUserHimp6
 user stack default sidecare2e TestE2eUserHimp7
+user stack default sidecare2e TestE2eUserHimp7Keeps
 user stack default sidecare2e TestE2eUserHimp7Report
 user stack default sidecare2e TestE2eUserHimp8
 user stack default sidecare2e TestE2eUserHimp9

@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,6 +48,8 @@ type pageIslandStorage struct {
 // The chats the browser lists (app_sessions).
 type pageIslandSessions struct {
 	Runs []*pageIslandRun `json:"runs"`
+	// a search left something out
+	Incomplete bool `json:"incomplete"`
 }
 
 type pageIslandRun struct {
@@ -184,6 +187,40 @@ func (self *pageIsland) chat(ctx context.Context, t testing.TB, tab string, name
 	return bot.Run
 }
 
+// Sam opens the kept chat run in tab and goes on with it: its words come out of the browser's island, and the bot's
+// model is given them.
+func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, run string) {
+	t.Helper()
+	next, answer := self.privacy.Capture.CanaryText("what Sam asked ur.io next"), self.privacy.Capture.CanaryText("what ur.io's bot answered next")
+	if err := self.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: next}, Text: []string{answer}}); err != nil {
+		t.Fatal(err)
+	}
+	if self.model.Saw([]byte(self.said)) {
+		t.Fatal("the model was given its own answer before the chat went on")
+	}
+	view := struct {
+		Harness *sitePageAgent `json:"harness"`
+	}{}
+	// a tab lost at the chat's end leaves its last words in the browser's spool, which the next one files first
+	var reply *sitePageReply
+	if err := self.page.await(ctx, func() bool {
+		reply = self.page.Request(ctx, t, tab, sidecar.HarnessPageOpContinue, map[string]any{"run": run, "act": string(sidecar.SessionContinueActContinue)})
+		return reply.Ok
+	}); err != nil {
+		t.Fatalf("%s does not go on with the chat: %v %s\n%s", tab, err, reply.raw, self.page.diagnosis())
+	}
+	if reply.into(t, &view); view.Harness == nil || view.Harness.Agent == "" {
+		t.Fatalf("%s goes on with no chat: %s", tab, reply.raw)
+	}
+	self.page.Prompt(ctx, t, tab, view.Harness, next)
+	self.page.AwaitSaid(ctx, t, tab, view.Harness, answer)
+	self.page.AwaitRest(ctx, t, tab, view.Harness)
+	if !self.model.Saw([]byte(self.said)) {
+		t.Fatal("the bot goes on without the words the browser kept")
+	}
+	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpClose, map[string]any{"agent": view.Harness.Agent}, nil)
+}
+
 // Waits until tab lists run as a chat that is over, or with query finds it by those words. A page just opened refuses
 // both while it still reads its island.
 func (self *pageIsland) awaitRun(ctx context.Context, t testing.TB, tab string, run string, query string) {
@@ -282,6 +319,11 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 			t.Errorf("the browser opened again is another device: %+v", again)
 		}
 		self.awaitRun(ctx, t, "again", chat, "")
+		// a search covers the text the browser holds open, and says that it left this chat out (QD-2118)
+		if found := self.sessions(ctx, t, "again", self.said); len(found.Runs) != 0 || !found.Incomplete {
+			t.Errorf("a search before the chat is opened answers %s", self.listed)
+		}
+		self.takeUp(ctx, t, "again", chat)
 		self.awaitRun(ctx, t, "again", chat, self.said)
 		stored := self.sealedFiles(t, "files")
 		if len(stored) == 0 {
@@ -493,10 +535,11 @@ func TestE2eUserSite3Community(t *testing.T) {
 
 		// its chat is the store's, where the laptop reads it, and stands with the browser gone
 		chat := self.chat(ctx, t, "first", "sam-plans")
-		reader := &home1Laptop{userStore1Journey: &userStore1Journey{world: world}}
+		// the laptop's terminal shows the chat's words, once its record holds the run
+		onLaptop := func() (string, error) { return world.Laptop.Terminal(ctx, t, "harness", "show", chat).End() }
 		userRecoveryWait(ctx, t, "the browser's chat on the laptop", func() (bool, error) {
-			shown := reader.record(ctx, t)
-			return strings.Contains(shown, self.asked) && strings.Contains(shown, self.said), errors.New("not there yet")
+			shown, err := onLaptop()
+			return err == nil && strings.Contains(shown, self.asked) && strings.Contains(shown, self.said), fmt.Errorf("ur harness show: %w: %s", err, shown)
 		})
 		if refused := self.export(ctx, t, "first", "export", false); refused.Ok || refused.Code != sidecar.StorageRefusalNotDriver {
 			t.Errorf("a browser exports the store the NAS holds: %s", refused.raw)
@@ -537,11 +580,12 @@ func TestE2eUserSite3Community(t *testing.T) {
 		capture := world.World.T3().Net().Capture()
 		closing.Plant(capture, "question", self.asked)
 		closing.Plant(capture, "answer", self.said)
-		closing.Screens().Reads(world.Laptop.Name, "the browser's chat", func(ctx context.Context) (string, error) { return reader.record(ctx, t), nil })
+		closing.Screens().Reads(world.Laptop.Name, "the browser's chat", func(context.Context) (string, error) { return onLaptop() })
 		closing.Screens().Says(world.Laptop.Name, "the browser's chat", self.asked, self.said)
 		closing.Effects().Did("question in the record", self.asked)
-		closing.Effects().Read("question in the record", func(ctx context.Context) ([]string, error) {
-			return slices.Repeat([]string{self.asked}, strings.Count(reader.record(ctx, t), self.asked)), nil
+		closing.Effects().Read("question in the record", func(context.Context) ([]string, error) {
+			shown, err := onLaptop()
+			return slices.Repeat([]string{self.asked}, strings.Count(shown, self.asked)), err
 		})
 		closing.leaveOut("the network's log is on the NAS's `ur` alone, which verified it, and the laptop reads the chat back from it", sidecartest.CaseCheckRecord)
 		closing.keepsItsOwnStore(world.Network, []sidecar.Id{self.id, world.Nas.Binding.SidecarId, world.Laptop.Binding.SidecarId})

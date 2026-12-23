@@ -14,6 +14,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -253,6 +254,13 @@ func (self *userHome9) nameOf(t testing.TB, sidecarId string) string {
 // Waits until the device's own island stands, then standOwn.
 func (self *userHome9) standIsland(t testing.TB, device *bwApp) {
 	t.Helper()
+	self.awaitIsland(t, device)
+	self.standOwn(t, device)
+}
+
+// Waits until the device keeps its own store and follows that store's log.
+func (self *userHome9) awaitIsland(t testing.TB, device *bwApp) {
+	t.Helper()
 	core := device.app.Core()
 	self.await(self.ctx, t, "the "+device.Name+"'s own island", func() error {
 		if follower := core.ConfigFollower(); core.StorageMode() != sidecar.StorageModeIsland || follower == nil || follower.VerifiedState() == nil {
@@ -260,7 +268,6 @@ func (self *userHome9) standIsland(t testing.TB, device *bwApp) {
 		}
 		return nil
 	})
-	self.standOwn(t, device)
 }
 
 // Lets a device that holds its log do what a person's own device may.
@@ -708,6 +715,27 @@ func (self *userHome9) press(t testing.TB, device *bwApp, draft *sdk.SidecarDraf
 	return sidecarMailResult(self.ctx, t, func(callback sdk.SidecarResultCallback) { device.app.GetMail().Send(draft, callback) })
 }
 
+// Sam presses Send, and the lid of the laptop that holds the store closes between the message's sent copy and its
+// delivery.
+func (self *userHome9) pressAsleep(t testing.TB, device *bwApp, draft *sdk.SidecarDraft, holder *bwApp) *sdk.SidecarResult {
+	t.Helper()
+	const copied = "mail.send.copy.after"
+	barriers := self.World.T3().Net().Barriers()
+	if err := barriers.Arm(copied, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	return sidecarMailResult(self.ctx, t, func(callback sdk.SidecarResultCallback) {
+		device.app.GetMail().Send(draft, callback)
+		if err := barriers.AwaitHeld(self.ctx, copied, ""); err != nil {
+			t.Fatalf("the %s's message has no sent copy: %v", device.Name, err)
+		}
+		self.sleep(t, holder)
+		if err := barriers.Release(copied); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // Sam presses Send, reads what the app asks him about the message, says yes there and presses Send again. Answers the
 // send's id. A message to somebody he has already said yes to goes at the first press.
 func (self *userHome9) sends(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) string {
@@ -905,7 +933,7 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	// the sheet draws the login's password and keeps it with the address
+	// the sheet draws the login's password and, on a device of the store, keeps it with the address
 	drawn := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
 	})
@@ -918,14 +946,33 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
 		}))
 	})
-	if !saved.Ok {
-		t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
-	}
 	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
-	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
-		t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+	if self.settings.Variant == userVariantIsland {
+		// a paired phone reaches Sam's devices and holds no key of theirs, so his logins stay on the laptop (D-ACL-29):
+		// the category's stands there with the address, and the phone shows the category without it
+		const notConsented = "MAIL_NOT_CONSENTED"
+		requireUserHome9Refused(t, "a login saved on the paired phone", notConsented, saved.Code, saved.Message)
+		requireUserHome9Refused(t, "a login read on the paired phone", notConsented, entry.Code, entry.Message)
+		self.await(self.ctx, t, "the category on the paired phone", func() error {
+			state, categories := userMailBook(t, phone.app.GetMail().Book().State), []*userMailCategory{}
+			if err := json.Unmarshal(state.Categories, &categories); err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(categories, func(category *userMailCategory) bool { return category.Label == made.Label }) {
+				return fmt.Errorf("it shows %d categories and not that one: %+v", len(categories), state.Unavailable)
+			}
+			return nil
+		})
+		awaitUserMailCategory(self.ctx, t, self.Receiver.app, made.Label, 1)
+	} else {
+		if !saved.Ok {
+			t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
+		}
+		if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
+			t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+		}
+		awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	}
-	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	self.route(t, made.Address)
 	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)
 	self.shopDelivers(t, receipt)
@@ -983,7 +1030,7 @@ func (self *userHome9Friend) network9() *caseNetwork {
 		network: self.network.T3Network, client: laptop.Follower().Client(),
 		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Rosa's laptop"},
 		statements: []string{
-			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop", "repo_create(vault) by Rosa's laptop",
+			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop",
 			"repo_create(mailbox) by Rosa's laptop",
 		},
 		// her notes, and her own copies of them
@@ -994,7 +1041,7 @@ func (self *userHome9Friend) network9() *caseNetwork {
 // The statements of the device that turned the mail on.
 func (self *userHome9) mailOn(receiver *bwApp) []string {
 	statements := []string{}
-	for _, kind := range []string{"repo_create(vault)", "key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
+	for _, kind := range []string{"key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
 		statements = append(statements, kind+" by "+receiver.Name)
 	}
 	return statements
@@ -1055,6 +1102,11 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		home := newUserHome9(t, run, closing, settings)
 		ctx := home.ctx
 		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
+		// a mailbox is searched through its index, whose files are of the store's second format: Sam turned it on in the
+		// laptop's storage settings
+		home.awaitIsland(t, laptop)
+		turnOnUserIslandFormat2(ctx, t, laptop.app, false, false)
+		awaitUserFormat2(ctx, t, laptop.Name, laptop.app.Core())
 		home.receiveOn(t, laptop)
 		home.ageMail(t)
 		home.openRosa(t)
@@ -1148,9 +1200,22 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		home.awaitPlace(t, phone, sdk.SidecarMailPlaceStore, false, "")
 		home.liveMail(t, phone)
 		kept := home.letters[0]
+		// his mail is open on the desktop too
+		home.requireInbox(t, desktop)
 
-		// the laptop sleeps, and with it the store
-		home.sleep(t, laptop)
+		// the laptop sleeps, and with it the store, as a note to himself from the desktop has its sent copy there and not
+		// yet its delivery: a deposit in his mailbox, which waits for the holder
+		note := home.letter("a note from the desktop", home.Address)
+		home.keep(note)
+		noteDraft := home.draft("", home.Address)
+		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
+		noted := home.pressAsleep(t, desktop, noteDraft, laptop)
+		if !noted.Ok {
+			t.Fatalf("the desktop's note as the store fell asleep: %+v", noted)
+		}
+		if waiting, err := desktop.app.Core().EvsClient().QueueWaiting(false); err != nil || len(waiting) != 1 {
+			t.Errorf("the desktop's note is not the one change waiting for the store: %d, %v", len(waiting), err)
+		}
 		late := home.shopWrites(t, "the late letter", home.Address)
 		lateNote, lateNoteId := home.rosa.writes(t, "Rosa's late note")
 		home.shopKeeps(t, late)
@@ -1159,17 +1224,6 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		draft := home.draft("Sam's draft", home.World.dnssec.sender.Address("returns"))
 		if result := home.press(t, phone, draft); result.Ok {
 			t.Errorf("Sam's draft to somebody new went with the laptop asleep: %+v", result)
-		}
-		// a note to himself from another of his devices is a deposit in his mailbox, which waits there for the holder
-		note := home.letter("a note from the desktop", home.Address)
-		home.keep(note)
-		noteDraft := home.draft("", home.Address)
-		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
-		if result := home.press(t, desktop, noteDraft); !result.Ok {
-			t.Fatalf("the desktop's note with the store asleep: %+v", result)
-		}
-		if waiting, err := desktop.app.Core().EvsClient().QueueWaiting(false); err != nil || len(waiting) != 1 {
-			t.Errorf("the desktop's note is not the one change waiting for the store: %d, %v", len(waiting), err)
 		}
 		restartBwEdge(t, run, home.World)
 		home.shopKeeps(t, late)

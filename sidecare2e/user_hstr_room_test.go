@@ -51,12 +51,13 @@ func hstr16Settings(name, caseId string) *userToolWorldSettings {
 type hstr16Room struct {
 	*userToolDesk
 	t       testing.TB
+	closing *userToolClose
 	profile sidecar.HarnessProfile
 	agents  int
 }
 
 // Puts the four models behind desk, whose agents run in profile.
-func openHstr16Room(t testing.TB, desk *userToolDesk, profile sidecar.HarnessProfile) *hstr16Room {
+func openHstr16Room(t testing.TB, world *userToolWorld, desk *userToolDesk, profile sidecar.HarnessProfile) *hstr16Room {
 	t.Helper()
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: hstr16Models()})
 	if err != nil {
@@ -67,16 +68,21 @@ func openHstr16Room(t testing.TB, desk *userToolDesk, profile sidecar.HarnessPro
 	if err := desk.core.SetInferLocalEngine(desk.model); err != nil {
 		t.Fatal(err)
 	}
-	return &hstr16Room{userToolDesk: desk, t: t, profile: profile}
+	return &hstr16Room{userToolDesk: desk, t: t, closing: world.closing, profile: profile}
 }
 
 // Dana's agents' enclave with the four models behind it. The case's close knows it from then on.
 func openHstr16Enclave(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *hstr16Room {
 	t.Helper()
 	desk := openUserTool4Enclave(ctx, t, world, services)
-	world.closing.listed(userToolLaptop)
-	world.closing.admitted(desk.core, hstr16Enclave)
-	return openHstr16Room(t, desk, sidecar.HarnessProfileEnclave)
+	hstr16Admitted(world, desk)
+	return openHstr16Room(t, world, desk, sidecar.HarnessProfileEnclave)
+}
+
+// What the enclave's admission signed: Dana's laptop registers her before it, since no enclave makes the agents' list.
+func hstr16Admitted(world *userToolWorld, enclave *userToolDesk) {
+	world.closing.registered(userToolLaptop)
+	world.closing.admitted(enclave.core, hstr16Enclave)
 }
 
 // One agent of the room, and the model it runs on.
@@ -101,7 +107,9 @@ func (self *hstr16Room) startWith(ctx context.Context, model string, spec *sidec
 	// every agent of Dana's has a name of its own, wherever it runs
 	place := map[sidecar.HarnessProfile]string{sidecar.HarnessProfileLocal: "laptop", sidecar.HarnessProfileEnclave: "build1"}[self.profile]
 	spec.Name, spec.Model, spec.Profile = fmt.Sprintf("%s-%s-%d", place, model, self.agents), userParDeskModelName(model), self.profile
-	return &hstr16Agent{HarnessAgent: self.startAgent(ctx, spec), room: self, model: spec.Model}
+	agent := &hstr16Agent{HarnessAgent: self.startAgent(ctx, spec), room: self, model: spec.Model}
+	self.closing.registered(map[sidecar.HarnessProfile]string{sidecar.HarnessProfileLocal: userToolLaptop, sidecar.HarnessProfileEnclave: hstr16Enclave}[self.profile])
+	return agent
 }
 
 // Reads agent's calls from index from until its run settles with stop, which is another end than its last answer.

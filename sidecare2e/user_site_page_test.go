@@ -685,7 +685,12 @@ func (self *sitePage) told(count int) string {
 
 // Asks again until found is true, as a page that polls.
 func (self *sitePage) await(ctx context.Context, found func() bool) error {
-	ctx, cancel := context.WithTimeout(ctx, self.settings.StateTimeout)
+	return self.awaitWithin(ctx, self.settings.StateTimeout, found)
+}
+
+// await for a state that a term of the product's own holds back.
+func (self *sitePage) awaitWithin(ctx context.Context, timeout time.Duration, found func() bool) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(self.settings.StateInterval)
 	defer ticker.Stop()

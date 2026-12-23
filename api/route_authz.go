@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -822,6 +824,20 @@ var clientRefusesAdmin = model.ClientRefusesAdmin
 // The key a strict_exp bearer's proof must be signed by. Tests replace it.
 var clientProofPublicKey = model.ClientProofPublicKey
 
+// Whether a client was removed from its network, which no client comes back
+// from. Tests replace it.
+var clientRemoved = func(ctx context.Context, clientId server.Id) (removed bool) {
+	// a lookup that fails answers false: the proof gate's refusal stands
+	server.HandleError(func() {
+		_, err := model.FindActiveClientNetwork(ctx, clientId)
+		removed = errors.Is(err, model.ErrActiveClientNotFound)
+	})
+	return
+}
+
+// The route that renews a sidecar's token.
+const strictExpRefreshRouteKey = "GET /auth/refresh"
+
 // Whether a client is a forwarding client or a child of one. Tests replace it.
 var clientForwardOnly = model.ClientForwardOnly
 
@@ -931,7 +947,16 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		routeKey := routeAccessKey(route)
 		if strictExpProofRoutes[routeKey] {
 			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool {
-				return !strictExpProofHolds(r, bearerToken, byJwt) && refuseP0Call(routeKey, p0RefusalProof, byJwt)
+				if strictExpProofHolds(r, bearerToken, byJwt) {
+					return false
+				}
+				if routeKey == strictExpRefreshRouteKey && clientRemoved(r.Context(), *byJwt.ClientId) {
+					// a signed revocation ends the client's proof key with the client (§7.10's Community paragraph), so it
+					// can prove nothing. The handler's authentication answers a removed client 401, on which its sidecar
+					// leaves the network (§5.6, §18.5); a 403 it would ask past until its token expires.
+					return false
+				}
+				return refuseP0Call(routeKey, p0RefusalProof, byJwt)
 			})
 		}
 		switch access {

@@ -67,6 +67,8 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		reach := &userFileReach{userToolWorld: world, closing: closing, writer: openUserFileWriter(ctx, t, world.desk.device)}
+		// a turn that wrote a page leaves a memory, which a later prompt of like words begins with; a tainted run leaves none
+		world.desk.model.own = []string{"memory"}
 		run(ctx, t, reach)
 		world.readLastRun(ctx, t, qualification)
 		closing.finish(ctx, t)
@@ -191,7 +193,7 @@ func (self *userFileReach) watchFolder(ctx context.Context, t testing.TB, name s
 	for path, text := range files {
 		writeUserFile(t, filepath.Join(folder, path), text)
 	}
-	if err := self.desk.core.WatchFileFolder(folder, self.desk.cli.home, nil); err != nil {
+	if err := self.desk.core.WatchFilePaths(folder, self.desk.cli.home, watchUserFileFolder); err != nil {
 		t.Fatalf("watch %s: %v", name, err)
 	}
 	t.Cleanup(func() { self.desk.core.UnwatchFileFolder(folder) })
@@ -353,7 +355,7 @@ func (self *userFileReach) useModels(t testing.TB, models []*sidecar.InferManife
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.desk.model = &userToolModel{ScriptedModel: model, runs: self.desk.model.runs}
+	self.desk.model = &userToolModel{ScriptedModel: model, runs: self.desk.model.runs, own: self.desk.model.own}
 	if err := self.desk.core.SetInferLocalEngine(self.desk.model); err != nil {
 		t.Fatal(err)
 	}

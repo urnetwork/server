@@ -116,7 +116,6 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 			workers: map[string]int{}, received: map[string][]string{},
 		}
 		defer journey.close()
-		journey.expectAgentReads(t)
 		// Dana's app makes her vault, for the requests it decides, before the workers are let in
 		awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 		heavy, light := world.AddPhone(ctx, t), world.AddPhone(ctx, t)
@@ -201,6 +200,7 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 		journey.requireOneEach(t)
 
 		privacy.Check(ctx, t)
+		journey.checkAgentReads(t)
 		journey.arrangeClose(t)
 		closing.finish(ctx, t)
 		run.Complete()
@@ -225,6 +225,8 @@ type userWeb4Journey struct {
 	forward string
 	// the agent's session with the laptop's `ur mcp`, once it made its first call
 	agent *mcpclient.ClientSession
+	// every result it was given
+	agentReads []*sidecartest.PrivacyItem
 
 	// how many jobs the laptop has given out
 	jobCount int
@@ -613,11 +615,13 @@ func (self *userWeb4Journey) awaitStore(ctx context.Context, t testing.TB) {
 	if self.run.Chaos {
 		lossCount += 1
 	}
-	// Dana's six devices, each toward each other one, for each loss
+	// Dana's six devices and her store, each toward each other one, for each loss. Each end of a session says so, by the
+	// phase it had come to: the handshake, or the proof of who the other is
 	if err := self.closing.Surprises().Expect(
 		"a session one of Dana's devices began after Redis was lost and before the other's key was listed again ends unproved after a minute",
-		sidecartest.CaseSurpriseError, `^E \[tls\][0-9a-f-]{36} client c=false [0-9a-f-]{36} completeHandshake failed: tls handshake timeout after 1m0s$`,
-		0, 6*5*lossCount); err != nil {
+		sidecartest.CaseSurpriseError, `^E([0-9]{4} \S+ +[0-9]+ transfer_encrypt\.go:[0-9]+\])? ?\[tls\][0-9a-f-]{36} (client|server) c=false [0-9a-f-]{36} `+
+			`(completeHandshake failed: tls handshake timeout after 1m0s|identity proof timeout after 1m0s; epoch left unauthenticated)$`,
+		0, 2*7*6*lossCount); err != nil {
 		t.Fatal(err)
 	}
 	if self.world.Nas == nil {
@@ -699,19 +703,27 @@ type userWeb4AgentSocket struct {
 	LocalPort  int    `json:"local_port"`
 }
 
-// Dana's agent on her own laptop reads the names her devices listen on and the one it asked for, which no server may. The
-// payroll nobody serves stays out of what it reads.
-func (self *userWeb4Journey) expectAgentReads(t testing.TB) {
+// Dana's agent on her own laptop reads the names her devices listen on and the one it asked for, which no server may, so
+// what it read is no part of the capture of the servers. It is searched for the same values: it read each of the three
+// names, and neither the payroll nobody serves, nor a key or token, nor any other value nobody may see.
+func (self *userWeb4Journey) checkAgentReads(t testing.TB) {
 	t.Helper()
-	capture := self.world.World.T3().Net().Capture()
-	for _, kind := range []string{"queue's name", "payroll's name", "agent's name"} {
-		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassMcp, "MCP result of socket_"); err != nil {
-			t.Fatal(err)
+	mayRead := map[string]bool{"queue's name": false, "payroll's name": false, "agent's name": false}
+	for _, finding := range self.world.World.T3().Net().Capture().FindIn(self.agentReads) {
+		if _, may := mayRead[finding.Needle]; !may {
+			t.Errorf("the agent on Dana's laptop was given %s in %s at %d as %s", finding.Needle, finding.Source, finding.Offset, finding.Form)
+			continue
+		}
+		mayRead[finding.Needle] = true
+	}
+	for kind, read := range mayRead {
+		if !read {
+			t.Errorf("none of the agent's %d results holds the %s", len(self.agentReads), kind)
 		}
 	}
 }
 
-// One call of Dana's agent on the laptop, its result kept for the check that no login token is in one. The agent keeps one
+// One call of Dana's agent on the laptop, its result kept for checkAgentReads. The agent keeps one
 // session with the laptop's `ur mcp`, as an agent does: a request belongs to the session that filed it, and the same call
 // in another files its own.
 func (self *userWeb4Journey) callAgent(ctx context.Context, t testing.TB, tool string, arguments map[string]any, output any) {
@@ -731,7 +743,8 @@ func (self *userWeb4Journey) callAgent(ctx context.Context, t testing.TB, tool s
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.world.World.T3().Net().Capture().Add(sidecartest.PrivacyClassMcp, "MCP result of "+tool, content)
+	self.agentReads = append(self.agentReads,
+		&sidecartest.PrivacyItem{Class: sidecartest.PrivacyClassMcp, Name: "MCP result of " + tool, Body: content})
 	var envelope struct {
 		Truncated bool            `json:"truncated"`
 		Data      json.RawMessage `json:"data"`

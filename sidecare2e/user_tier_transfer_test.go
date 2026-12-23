@@ -559,6 +559,18 @@ func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *
 	}
 }
 
+// Her account's own spend, for a person whose network keeps its log at home: api knows none of its devices, and its
+// spend answers its owner's sign-in alone (DESIGN-COMPUTE 14). It shows amount of storage and no other charge.
+func (self *userTierStorageWorld) checkSignedInStorageSpend(ctx context.Context, signIn string, amount int64) {
+	self.t.Helper()
+	status, body, err := self.T3().Api().Call(ctx, http.MethodGet, "/compute/spend", signIn, nil)
+	spend := &sidecar.ComputeSpend{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, spend) != nil || len(spend.Lines) != 1 ||
+		spend.Lines[0].Kind != sidecar.ComputeChargeKindStorage || spend.Lines[0].Total == nil || spend.Lines[0].Total.AmountNanoUsd != amount || spend.HeldNanoUsd != 0 {
+		self.t.Fatalf("the account's spend is not %d nano-USD of storage: HTTP %d, %v, %s", amount, status, err, body)
+	}
+}
+
 func (self *userTierStorageWorld) checkStorageSpendView(raw []byte, err error, amount int64) {
 	self.t.Helper()
 	view := &sidecar.ComputeSpendView{}

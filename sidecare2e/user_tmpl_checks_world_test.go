@@ -64,6 +64,8 @@ type tmplChecksWorld struct {
 	reports tmplChecksReports
 	// Dana's own connection to the git host (user_tmpl_delivery_world_test.go). Nil is none.
 	link *tmplDeliveryLink
+	// The command that build1's image lacks and no pinned tool brings, "" for none (user_tmpl_own_world_test.go).
+	lacks string
 	// The model Dana pays for (user_tmpl_paid_world_test.go). Nil is none, and her agents have the local one alone.
 	paid *tmplPaidModel
 	// The case's shared close, which its world joins. Nil for a case that checks its end by itself.
@@ -139,6 +141,26 @@ func (self *tmplChecksReports) forget() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.notices = nil
+}
+
+// Waits until build1 reports that it refused schedule before any run of it began.
+func (self *tmplChecksReports) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
+	t.Helper()
+	refused := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
+			return notice.ScheduleId == schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+		})
+	}
+	for !refused() {
+		select {
+		case <-self.noticed:
+		case <-ctx.Done():
+			words, _ := self.words()
+			t.Fatalf("build1 never refused %s: %v\n%s", schedule, ctx.Err(), words)
+		}
+	}
 }
 
 // Waits until build1 reports a run that stopped for a reason in these words, which is where a run's reason ends today:
@@ -430,7 +452,8 @@ func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) 
 		self.suites[repository] = true
 		missing = append(missing, read("ci-gate").MissingPins...)
 	}
-	if template == "dead-code" {
+	if template == "dead-code" && self.asked[[2]string{repository, "guardrails"}] == nil {
+		// an installed Guardrails brought its pins with it, and has no preview but its update's
 		missing = append(missing, read("guardrails").MissingPins...)
 	}
 	preview := read(template)

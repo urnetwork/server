@@ -27,6 +27,13 @@ stop_runner() {
 }
 trap stop_runner HUP INT TERM
 
+# An address beyond loopback, for a case with a second machine on the LAN (needs.tsv). No route leads off this machine.
+for address in /binaries/lan-address/*; do
+    if [[ -f "$address" ]]; then
+        ip addr add "$(< "$address")/32" dev lo || exit 66
+    fi
+done
+
 set -a
 . /work/stores.env
 set +a

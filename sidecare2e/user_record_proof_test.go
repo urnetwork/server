@@ -8,8 +8,9 @@
 // A packet is what `ur record disclose` writes; `ur record export` writes lines nobody outside can prove. A log key is a
 // pair, its Ed25519 half and its ML-DSA-44 half, pinned side by side.
 //
-// A receipt names the relays its endpoint knows, and neither a bridge's nor the TLS front's names one yet, so the packet's
-// relays come from a receipt the first device files as such an endpoint would.
+// A receipt names a relay only where its endpoint proves it, which is a mail's (DESIGN 16.8). The first device files one of a
+// received mail and one of a forward, as its mail and its bridge do, and the auditor reads the one's relay and that none is
+// known of the other.
 
 package sidecare2e
 
@@ -325,14 +326,15 @@ type rec5Auditor struct {
 	logKeys []string
 }
 
-// Runs the verifier over a file with no daemon, account or network, and answers its report and its exit status.
-func (self *rec5Auditor) Verify(ctx context.Context, t testing.TB, name string, data []byte) (*sidecar.RecordVerifyReport, int) {
+// Runs the verifier over a file with no daemon, account or network, and answers what it says of it in format and its exit
+// status.
+func (self *rec5Auditor) run(ctx context.Context, t testing.TB, name string, data []byte, format string) ([]byte, int) {
 	t.Helper()
 	path := filepath.Join(self.folder, name)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	arguments := []string{"record", "verify", path, "--format=json"}
+	arguments := []string{"record", "verify", path, "--format=" + format}
 	for _, half := range self.logKeys {
 		arguments = append(arguments, "--log-key="+half)
 	}
@@ -346,11 +348,21 @@ func (self *rec5Auditor) Verify(ctx context.Context, t testing.TB, name string, 
 	if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
 		t.Fatalf("the auditor cannot verify %s: %v", name, err)
 	}
+	if len(output) == 0 {
+		t.Fatalf("the verifier says nothing of %s: %s", name, complaints.String())
+	}
+	return output, command.ProcessState.ExitCode()
+}
+
+// The verifier's report of a file, and its exit status.
+func (self *rec5Auditor) Verify(ctx context.Context, t testing.TB, name string, data []byte) (*sidecar.RecordVerifyReport, int) {
+	t.Helper()
+	output, status := self.run(ctx, t, name, data, "json")
 	report := &sidecar.RecordVerifyReport{}
 	if err := json.Unmarshal(output, report); err != nil {
-		t.Fatalf("the verifier reports nothing of %s: %v %s", name, err, complaints.String())
+		t.Fatalf("the verifier reports nothing of %s: %v %s", name, err, output)
 	}
-	return report, command.ProcessState.ExitCode()
+	return report, status
 }
 
 // Whether a report is of the entries Ben's letter lists, in the order the log holds them.
@@ -464,7 +476,7 @@ func rec5Vaulted(t testing.TB, header *protocol.RecordHeader, vaultId sidecar.Id
 func TestE2eUserRec5(t *testing.T) {
 	runRec5(t, func(ctx context.Context, t testing.TB, world *rec5World) {
 		fix := world.FixLimit(ctx, t)
-		relay := world.reachThroughRelay(ctx, t)
+		mailed, forwarded := world.fileReach(ctx, t)
 		// what the log holds so far comes before what Ben says next
 		if said, complaints, code := world.Laptop.Script(ctx, t, "record", "log", "checkpoint", "--log=team"); code != 0 {
 			t.Fatalf("the laptop cuts no checkpoint: %d %q %q", code, said, complaints)
@@ -543,17 +555,14 @@ func TestE2eUserRec5(t *testing.T) {
 		}
 
 		// the statement and the relays, by the entries they are
-		statement := world.Disclose(ctx, t, "statement.packet", "--entry="+relay.EntryId.String(), "--entry="+stated[3])
+		statement := world.Disclose(ctx, t, "statement.packet", "--entry="+mailed.EntryId.String(), "--entry="+forwarded.EntryId.String(), "--entry="+stated[3])
 		_, stood := world.Auditor.Accept(ctx, t, statement)
-		attestation, reach := &protocol.AttestationBody{}, &protocol.ReachReceipt{}
+		attestation := &protocol.AttestationBody{}
 		if entry := rec5One(t, stood, sidecar.RecordKindAttestation, attestation); attestation.GetStatement() != uint32(sidecar.RecordStatementReviewed) ||
 			!slices.Equal(attestation.GetCommits(), []string{fix.Commit}) || attestation.GetNote() != note || entry.Report.WriterSidecarId != world.Laptop.Binding.SidecarId {
 			t.Errorf("the packet does not hold Ben to his review: %+v", attestation)
 		}
-		rec5One(t, stood, sidecar.RecordKindReach, reach)
-		if !slices.Equal(reach.GetRelays(), []string{rec5Relay.Host + " " + rec5Relay.Ip.String() + " " + rec5Relay.Operator}) {
-			t.Errorf("the packet names the relays %v", reach.GetRelays())
-		}
+		world.Auditor.checkRelays(ctx, t, statement, mailed.EntryId, forwarded.EntryId)
 
 		world.checkTampered(ctx, t, withBodies)
 		world.checkExport(ctx, t, fix)
@@ -579,27 +588,58 @@ func TestE2eUserRec5(t *testing.T) {
 	})
 }
 
-// The relay a receipt names, a machine of an operator's that is nobody's.
-var rec5Relay = sidecar.RecordReachRelay{Host: "relay-7.relays.example", Ip: netip.MustParseAddr("203.0.113.7"), Operator: "north-relays"}
+// The relay a mail's receipt names, the sender's own mail host.
+var rec5Relay = sidecar.RecordReachRelay{Host: "mx-7.relays.example", Ip: netip.MustParseAddr("203.0.113.7"), Operator: "north-relays"}
 
-// The first device files the receipt of a reach that came to it through a relay, as an endpoint that knew its path would.
-func (self *rec5World) reachThroughRelay(ctx context.Context, t testing.TB) *sidecar.RecordReadEntry {
+// The first device files the receipts of a mail it received and of a forward it took from the laptop, as its mail and its
+// bridge do. Answers both as the phone reads them.
+func (self *rec5World) fileReach(ctx context.Context, t testing.TB) (mailed *sidecar.RecordReadEntry, forwarded *sidecar.RecordReadEntry) {
 	t.Helper()
 	config := self.Owner.Follower().Client()
 	record := bindUserCloudRecordWriter(t, self.Owner.Sidecar(), config)
 	if err := record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatalf("prepare the first device's stream: %v", err)
 	}
-	grantId := sha256.Sum256([]byte("the grant of the reach in REC-5"))
-	if err := record.Reach().Note(&sidecar.RecordReachNote{Kind: sidecar.RecordReachKindForward, GrantId: grantId[:], PolicyVersion: config.Pin().GetVersion(),
-		Peers: [][]byte{self.Laptop.Binding.SidecarId.Bytes()}, StreamCount: 1, Relays: []sidecar.RecordReachRelay{rec5Relay}}); err != nil {
-		t.Fatalf("note the reach: %v", err)
+	for _, note := range []*sidecar.RecordReachNote{
+		{Kind: sidecar.RecordReachKindReceive, Relays: []sidecar.RecordReachRelay{rec5Relay}},
+		{Kind: sidecar.RecordReachKindForward},
+	} {
+		grantId := sha256.Sum256([]byte(fmt.Sprintf("the grant of the reach of kind %d in REC-5", note.Kind)))
+		note.GrantId, note.PolicyVersion, note.Peers, note.StreamCount = grantId[:], config.Pin().GetVersion(), [][]byte{self.Laptop.Binding.SidecarId.Bytes()}, 1
+		if err := record.Reach().Note(note); err != nil {
+			t.Fatalf("note the reach of kind %d: %v", note.Kind, err)
+		}
 	}
 	record.Reach().Flush()
 	if err := record.Flush(ctx); err != nil {
-		t.Fatalf("file the reach: %v", err)
+		t.Fatalf("file the reaches: %v", err)
 	}
-	return self.await(ctx, t, self.TeamLogId, "the reach receipt", 1, func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindReach })[0]
+	for _, entry := range self.await(ctx, t, self.TeamLogId, "the reach receipts", 2, func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindReach }) {
+		if rec5Body(t, entry, &protocol.ReachReceipt{}).GetKind() == uint32(sidecar.RecordReachKindReceive) {
+			mailed = entry
+		} else {
+			forwarded = entry
+		}
+	}
+	if mailed == nil || forwarded == nil {
+		t.Fatal("the team's log holds no receipt of each reach")
+	}
+	return mailed, forwarded
+}
+
+// The verifier names the relay of the mail's receipt, and says of the forward's that none is known.
+func (self *rec5Auditor) checkRelays(ctx context.Context, t testing.TB, packet *rec5Packet, mailed sidecar.Id, forwarded sidecar.Id) {
+	t.Helper()
+	relay := strings.Join([]string{rec5Relay.Host, rec5Relay.Ip.String(), rec5Relay.Operator}, " ")
+	said, status := self.run(ctx, t, packet.name, packet.data, "text")
+	if status != 0 {
+		t.Fatalf("the auditor does not accept %s: exit %d, %s", packet.name, status, said)
+	}
+	for entryId, words := range map[sidecar.Id]string{mailed: "relays: " + strconv.Quote(relay), forwarded: "no relay is known"} {
+		if !regexp.MustCompile(`(?m)^entry ` + entryId.String() + `  reach  .*; ` + regexp.QuoteMeta(words) + `$`).Match(said) {
+			t.Errorf("the verifier does not say %q of the reach %s: %s", words, entryId, said)
+		}
+	}
 }
 
 // Ben opens entries of his vault into a file for his own packet.

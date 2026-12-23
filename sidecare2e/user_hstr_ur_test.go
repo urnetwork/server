@@ -34,14 +34,14 @@ var hstr17SlowAddr = netip.MustParseAddr("203.0.113.72")
 func openHstr17Ops(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *sidecar.AgentsClient {
 	t.Helper()
 	desk := openUserTool4Enclave(ctx, t, world, services)
-	world.closing.listed(userToolLaptop)
-	world.closing.admitted(desk.core, hstr16Enclave)
+	hstr16Admitted(world, desk)
 	enclave := desk.device
 	const launcher = "launcher"
 	parent, err := userBotAgentsClient(t, world.desk.device).Register(ctx, &sidecar.AgentRegisterArgs{Name: launcher, Harness: "urnetwork", Model: "fixture", Host: "laptop"})
 	if err != nil {
 		t.Fatalf("register the laptop's agent: %v", err)
 	}
+	world.closing.registered(userToolLaptop)
 	guest := &WorldNetwork{T3Network: world.network.T3Network, Clients: []*sidecart3.T3Device{enclave}}
 	for _, network := range []*WorldNetwork{world.network, guest} {
 		awaitWorldRepoKeys(t, ctx, world.World, network, parent.InboxRepoId)
@@ -65,14 +65,16 @@ func TestE2eUserHstr17(t *testing.T) {
 		if screen, err := services.signInAtDesk(ctx, desk, services.browser(&computetest.FakeOauthConsent{User: "dana"}), github...); err != nil {
 			t.Fatalf("connect github: %v\n%s", err, screen)
 		}
+		world.closing.sealed(userToolLaptop)
 		ops := openHstr17Ops(ctx, t, world, services)
+		// all that ops was ever handed, which it is handed once
+		bodies := []string{}
 		received := func() []string {
 			t.Helper()
 			deliveries, refusals := readUserBotAgentDeliveries(ctx, t, ops, hstr17Ops, sidecar.NewAgentWakeLimiter(desk.device.Settings.Skill))
 			if len(refusals) != 0 {
 				t.Fatalf("ops refused %d wakes", len(refusals))
 			}
-			bodies := []string{}
 			for _, delivery := range deliveries {
 				bodies = append(bodies, delivery.Message.Message.Body)
 			}
@@ -259,7 +261,7 @@ func TestE2eUserHstr17WebSearch(t *testing.T) {
 	settings := hstr16Settings("dana-same-search", "HSTR-17")
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		search.open(ctx, world)
-		self := &hstr17World{userToolWorld: world, room: openHstr16Room(t, world.desk, sidecar.HarnessProfileLocal), values: map[string]string{}}
+		self := &hstr17World{userToolWorld: world, room: openHstr16Room(t, world, world.desk, sidecar.HarnessProfileLocal), values: map[string]string{}}
 		// with a provider to search the web, a small typed set has that search too
 		if tools := userBot7Tools(self.room.start(ctx, hstr16Small).greeted(ctx)); !slices.Equal(tools, hstr16Union(hstr16SmallSet)) {
 			t.Errorf("a small window's first request lists %q, want %q", tools, hstr16SmallSet)

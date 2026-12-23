@@ -103,7 +103,8 @@ func scrubFetch(address string) map[string]any { return map[string]any{"url": ad
 // computer continues such a run with the marker alone.
 func TestE2eUserScrub6(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-6", "default", 3)
-	withScrubSellerDesk(t, "dana-fill", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubSellerDesk(t, "SCRUB-6", "dana-fill", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+		desk.shareList(t)
 		git := desk.addGit(ctx, t, true)
 		privacy, audit := watchSafePrivacy(t, desk.world, git.token), newScrubAudit(map[string]string{"the token": git.token})
 		desk.outside.addSite(t, scrubOtherHost, safeDeskPages(map[string]string{"/look": "The other site knows nothing of the app."}))
@@ -213,7 +214,7 @@ func TestE2eUserScrub6(t *testing.T) {
 		}
 
 		run.pass(t, desk.world, 2)
-		away := desk.continueAway(ctx, t, git, short, marker)
+		away := desk.continueAway(ctx, t, git, short, decided.EntryIds[0], marker)
 
 		agent.close(t)
 		for name, body := range map[string][]byte{"the phone's card": []byte(wait.Text), "the signed request": request.Bytes} {
@@ -262,9 +263,9 @@ type scrubAway struct {
 }
 
 // Dana goes on with a run of her laptop's on her other computer: the context holds the marker and that computer nothing
-// to fill it with, so GitHub gets the marker as written. Her list is each computer's own (QD-1937), so she redacts the
-// token there too, and reading the config again gives a marker again.
-func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scrubGit, agent *scrubAgent, marker string) *scrubAway {
+// to fill it with, so GitHub gets the marker as written. Her list reached it, so reading the config there gives the marker
+// again.
+func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scrubGit, agent *scrubAgent, entryId, marker string) *scrubAway {
 	t.Helper()
 	self.outside.install(t, self.spare.Sidecar())
 	runId := agent.runId
@@ -278,9 +279,11 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 	away := *self.safeDesk
 	away.laptop, away.laptopRecord, away.terminal = self.spare, self.spareRecord, self.sparecli
 	away.desktop, away.harness, away.events = self.openSpare(ctx, t, &away)
-	if list := scrubList(t, away.desktop); len(list.Entries) != 0 || !list.DeviceOnly {
-		t.Fatalf("the other computer lists %d redactions, device only %t", len(list.Entries), list.DeviceOnly)
-	}
+	awaitUserRedactList(ctx, t, away.desktop, "the token's redaction on the other computer", func(list *sidecar.RedactionListView) bool {
+		return !list.DeviceOnly && slices.ContainsFunc(list.Entries, func(entry *sidecar.RedactionEntry) bool {
+			return entry.Id == entryId && entry.State == sidecar.RedactionStateRedact
+		})
+	})
 	harness, err := self.spare.Sidecar().Harness()
 	if err != nil {
 		t.Fatal(err)
@@ -310,12 +313,11 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 		t.Fatal("the continued run's context does not hold the marker")
 	}
 
-	_, awayMarker := scrubRedact(t, away.desktop, git.token, scrubTokenRule)
 	git.checkout(ctx, t, continued.workspace)
 	results = continued.ask(ctx, t, "Read "+scrubConfigFile+" here again.",
 		scrubCall(t, "here again", "c-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("c-config", "It holds the token."),
 		scrubGrade(t, "It holds the token.", "deploy_with:"))
-	if config := continued.ran(t, results, "c-config"); !strings.Contains(config.Text, "deploy_with: "+scrubDrawn(t, awayMarker)) {
+	if config := continued.ran(t, results, "c-config"); !strings.Contains(config.Text, "deploy_with: "+scrubDrawn(t, marker)) {
 		t.Fatalf("reading the config on the other computer shows %q", scrubMarkerPattern.FindAllString(config.Text, -1))
 	}
 	continued.close(t)

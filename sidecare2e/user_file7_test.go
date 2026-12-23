@@ -103,6 +103,7 @@ func TestE2eUserFile7(t *testing.T) {
 			t.Errorf("ur redact printed\n%s", output)
 		}
 		closing.Screens().Showed("laptop", "ur redact", string(output))
+		closing.Screens().Says("laptop", "ur redact", warnings...)
 
 		// 1. The turn keeps the two links beside the token and loses the one that held it. It reads with the marker.
 		kept := history(words)
@@ -144,6 +145,7 @@ func TestE2eUserFile7(t *testing.T) {
 		if preview := previewUserFileRedaction(t, reach, signedIn, token); !slices.Equal(preview.FileRepositories, []string{app.remote}) {
 			t.Errorf("after Dana renamed the export her app still names %v", preview.FileRepositories)
 		}
+		closing.Screens().Says("laptop", "a redaction's preview", app.remote)
 
 		// Also: a token only a tool's result held goes the same way, and its turn has no link to lose.
 		owl := "Read the owl settings in " + app.url("config/owl.txt") + " please."

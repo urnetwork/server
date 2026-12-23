@@ -514,6 +514,9 @@ func TestE2eUserBw9(t *testing.T) {
 		}
 		prover.ready.Store(true)
 		laptop.Start(ctx, t)
+		if bw.settings.Variant == userVariantStore {
+			phone.awaitBw9Holder(ctx, t)
+		}
 		for _, device := range devices {
 			entry := device.awaitBw9State(ctx, t, meadowKey, "unsubscribe_failed")
 			if entry.Failure != "timeout" {

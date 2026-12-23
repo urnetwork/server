@@ -97,6 +97,9 @@ type userVariantSettings struct {
 	// ProtectClock may not. The container's kernel runs no time daemon and calls its clock unsynchronized, for which a
 	// store a device holds deletes nothing. A daemon that may not ask watches the clock for steps alone.
 	ClockGuarded []string
+	// The `ur` devices whose daemon logs each collection of its memory, and what lived past it, as Go's runtime words it,
+	// for a case that holds what a daemon keeps in memory while it works.
+	CollectorTraced []string
 }
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
@@ -595,6 +598,7 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
 	native.profile.firstPort, native.profile.clockGuarded = self.Settings.FirstPorts[name], slices.Contains(self.Settings.ClockGuarded, name)
+	native.profile.collectorTraced = slices.Contains(self.Settings.CollectorTraced, name)
 	if caseCloseRunning.Load() != nil {
 		// what the device's daemon logs is looked through with the rest of the case, and may hold no word of Dana's either
 		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
@@ -1106,9 +1110,22 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		for {
 			plan, err := core.PlanAclPolicy(ctx, policy)
 			if err != nil {
-				return nil, fmt.Errorf("preview: %w", err)
+				err = fmt.Errorf("preview: %w", err)
 			}
-			pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+			var pin *bridge.AuthPin
+			if err == nil {
+				pin, err = core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+			}
+			if errors.Is(err, sidecar.ErrStorageServiceClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+				// a device just made the network's store closes its island's service and opens the network's: what it asked
+				// meanwhile is cut off, and she saves again
+				select {
+				case <-ctx.Done():
+					return nil, errors.Join(err, ctx.Err())
+				case <-time.After(userMailReopenInterval):
+				}
+				continue
+			}
 			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
 				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
 				continue

@@ -26,13 +26,14 @@ const (
 	tmplAgentRepair = `s/^\tos\.Remove(\(.*\))$/\tif err := os.Remove(\1); err != nil {\n\t\treturn\n\t}/`
 )
 
-// Runs body as withTmplHostedClose does, with these local models and every language's tools released.
-func withTmplAgentWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, models []*sidecar.InferManifestModel, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+// Runs body as withTmplHostedClose does, with these local models and every language's tools released. The enclave's image
+// lacks the command lacks, "" for none.
+func withTmplAgentWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, lacks string, models []*sidecar.InferManifestModel, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		runTmplHosted(ctx, t, world, name, repositories, nil, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
-		world.link = newTmplDeliveryLink(t)
+		world.link, world.lacks = newTmplDeliveryLink(t), lacks
 		if models == nil {
 			return
 		}
@@ -55,6 +56,11 @@ func tmplAgentAttempt(t testing.TB, lead, id, command, words string) []*computet
 	}
 }
 
+// The reviewer's pass over an attempt that every check passed (§49.5). Its one message is the work, as JSON.
+func tmplAgentReviewed() []*computetest.ScriptedTurn {
+	return []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{UserText: `"evidence":{`}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}}}
+}
+
 // All that a call gave its model, message by message.
 func tmplAgentTold(call *computetest.ScriptedCall) string {
 	texts := []string{}
@@ -72,7 +78,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-8", 2)
 	closing := closeTmpl(t, "TMPL-8", nil)
 	const pipeline = "acme/pipeline"
-	withTmplAgentWorld(t, closing, "dana-agent-run", map[string]map[string]string{"api": tmplInstallGo(1), "pipeline": tmplChecksPipeline()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplAgentWorld(t, closing, "dana-agent-run", map[string]map[string]string{"api": tmplInstallGo(1), "pipeline": tmplChecksPipeline()}, "uv", nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		installed := world.installs(ctx, t, preview)
 		if installed.Findings != 1 {
@@ -81,14 +87,14 @@ func TestE2eUserTmpl8(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 
 		before := len(world.model.Calls())
-		if err := world.model.Script(append(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
-			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled.")...)...); err != nil {
+		if err := world.model.Script(slices.Concat(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
+			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled."), tmplAgentReviewed())...); err != nil {
 			t.Fatal(err)
 		}
 		world.evalsMonday(ctx, t)
 		shown := world.parked(ctx, t, "Open pull request: Guardrails, 1 fix in "+tmplInstallApi)
 		calls := world.model.Calls()[before:]
-		if len(calls) != 4 || world.model.Remaining() != 0 {
+		if len(calls) != 5 || world.model.Remaining() != 0 {
 			t.Fatalf("the run made %d calls and left %d turns", len(calls), world.model.Remaining())
 		}
 
@@ -114,8 +120,8 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if tools := calls[0].Request.Tools; len(tools) == 0 || !slices.ContainsFunc(tools, func(tool *sidecar.InferTool) bool { return tool.Name == "bash" }) {
 			t.Fatalf("the agent holds the tools %+v", tools)
 		}
-		// what it heard of its turns and of its failure
-		for number, words := range [][]string{1: {"[sidecar] turn 1 of "}, 2: {"[sidecar] turn 2 of ", tmplAgentAgain, "Error return value of `os.Remove` is not checked", "I said what it does."}, 3: {"[sidecar] turn 3 of "}} {
+		// what it heard of its turns and of its failure: an attempt counts its own, of those the run has left
+		for number, words := range [][]string{1: {"[sidecar] turn 1 of 100 "}, 2: {tmplAgentAgain, "Error return value of `os.Remove` is not checked", "I said what it does."}, 3: {"[sidecar] turn 1 of 98 "}} {
 			for _, text := range words {
 				if !strings.Contains(tmplAgentTold(calls[number]), text) {
 					t.Errorf("call %d lacks %q:\n%s", number+1, text, tmplAgentTold(calls[number]))
@@ -139,11 +145,12 @@ func TestE2eUserTmpl8(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 
-		// build1 has no uv, so nothing of the Python repository's tests can run there
+		// build1 has no uv, so nothing of the Python repository's tests can run there: the gate's first run, which runs
+		// them as every later run of a template does, says so
 		const reason = "Tests can't run: uv isn't installed in " + tmplChecksRunner
 		pushes, asked := len(world.git.Pushes()), len(world.model.Calls())
-		world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: pipeline}, world.preview(t, "guardrails", pipeline))
-		broken := world.asked[[2]string{pipeline, "guardrails"}]
+		world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "ci-gate", Repository: pipeline}, world.preview(t, "ci-gate", pipeline))
+		broken := world.asked[[2]string{pipeline, "ci-gate"}]
 		if outcome, words := world.installEnd(ctx, t, broken.Schedule, 1); outcome != sidecar.ProgramScheduleStopped || !strings.Contains(words, reason) {
 			t.Fatalf("a run without uv ended %s: %s", outcome, words)
 		}
@@ -156,7 +163,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(world.model.Calls()) != asked {
 			t.Fatalf("a run without uv pushed %d branches and made %d calls", len(world.git.Pushes())-pushes, len(world.model.Calls())-asked)
 		}
-		closing.Effects().Refused(tmplDelivery, pipeline+": Install Guardrails 1.0")
+		closing.Effects().Refused(tmplDelivery, pipeline+": Install CI gate 1.0")
 		world.unshown("the source", "a finding", "the agent's words")
 		world.closes(ctx, t, before+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
 			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked", "the agent's words": "The error of os.Remove is handled."})
@@ -171,7 +178,7 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 	t.Helper()
 	worker, judge := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("grader")
 	worker.Family, judge.Family = "synthetic-writer", "synthetic-grader"
-	withTmplAgentWorld(t, nil, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplAgentWorld(t, nil, "dana-reviewed", map[string]map[string]string{"api": tmplInstallGo(21)}, "", []*sidecar.InferManifestModel{worker, judge}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		reviewer := sidecar.ProgramStandingReviewer{}
 		for _, named := range preview.Reviewers {
@@ -259,7 +266,7 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 // names none (QD-2203).
 func (self *tmplChecksWorld) programReviewer(ctx context.Context, t testing.TB, program sidecar.Id) *sidecar.HarnessReviewer {
 	t.Helper()
-	store, err := self.laptop.app.Core().ProgramStore()
+	store, err := self.network.Owner().Sidecar().ProgramStore()
 	if err != nil {
 		t.Fatal(err)
 	}

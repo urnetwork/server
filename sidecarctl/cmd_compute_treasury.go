@@ -145,5 +145,11 @@ func runComputeTopup(args []string, settings *computeTopupSettings, out io.Write
 		_, err := fmt.Fprintf(out, "%s completed and recorded\n", op.Kind)
 		return err
 	}
-	return computeservice.GammaOperatorTopup(ctx, stop, config, settings.treasury, provider, amount, settings.prepare, record)
+	if err := computeservice.GammaOperatorTopup(ctx, stop, config, settings.treasury, provider, amount, settings.prepare, record); err != nil {
+		return err
+	}
+	// a payment nobody marks takes its provider out of the catalog (DESIGN-COMPUTE §10.9)
+	_, err = fmt.Fprintf(out, "Once %s's balance shows it, mark it credited: sidecarctl compute payout record %s %s --method=gamma --ref=%s --credited. Uncredited for %s, it suspends %s.\n",
+		provider, name, provider, payment.Reference, computeservice.DefaultComputeProviderBalanceSettings().UncreditedWait, provider)
+	return err
 }

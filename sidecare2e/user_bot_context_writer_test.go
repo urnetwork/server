@@ -69,6 +69,13 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		}
 		deskHarness := userBot4Harness(t, deskCore, deskModel)
 		awaitPassiveVaultT3(t, ctx, "the CI machine's run in Dana's vault", func(ctx context.Context) (bool, error) {
+			// her desk takes in what others deposit, as the pass of ur daemon's record loop does
+			if err := deskRecord.Ingester().Ingest(ctx, vaultId); err != nil {
+				return false, err
+			}
+			if err := deskRecord.Flush(ctx); err != nil {
+				return false, err
+			}
 			view, err := deskRecord.SessionReader().Open(ctx, vaultId, runId)
 			return err == nil && len(view.Nodes) == 2, nil
 		})
@@ -93,6 +100,7 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 			t.Fatalf("Dana's run did not take the other writer's taint, open %t", ok)
 		}
 		defer taken.Close()
+		showUserBotAgent(t, closing, "desk", "the conversation she goes on with", taken, bot4SecondAnswer)
 		userBot4Prompt(ctx, t, taken, bot4SecondPrompt)
 		text := strings.Builder{}
 		for _, message := range userBot4ModelCalls(t, "Dana's continuation", deskModel, 1)[0].Request.Messages {
@@ -102,6 +110,7 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		if !strings.Contains(text.String(), bot4FirstPrompt) || !strings.Contains(text.String(), bot4FirstAnswer) {
 			t.Fatal("Dana's model did not read the conversation she took over")
 		}
+		userBot4Flush(ctx, t, deskRecord)
 		closing.Effects().Did("conversation taken over", runId.String())
 		closing.Effects().Read("conversation taken over", func(ctx context.Context) ([]string, error) {
 			view, err := deskRecord.SessionReader().Open(ctx, vaultId, taken.Run().Id())
@@ -118,6 +127,8 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		})
 		showUserBotOutput(closing, "desk", "the conversation she took over", text.String(), bot4FirstAnswer)
 		plantUserBotWords(closing, map[string][]string{"an answer": {bot4FirstAnswer, bot4SecondAnswer}})
+		expectUserBotNetwork(closing, team.WorldNetwork, []string{bot4FirstAnswer, bot4SecondAnswer},
+			map[sidecar.Id]string{deskCore.Identity().SidecarId: "desk", machineId: "CI machine"})
 		closing.finish(ctx, t)
 	})
 }

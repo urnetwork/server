@@ -74,6 +74,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"compute-provider-balance-low":    pageAlertClass,
 	"compute-chain-stopped":           pageAlertClass,
 	"compute-gamma-unknown-spend":     pageAlertClass,
+	"compute-provider-uncredited":     pageAlertClass,
 	"compute-reconcile-gap":           pageAlertClass,
 	"compute-dispute-rate":            pageAlertClass,
 	"compute-canary-gap":              pageAlertClass,
