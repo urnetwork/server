@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	// "strconv"
 	mathrand "math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1685,6 +1686,44 @@ func CreateTempJoinTableInTx[K comparable, V any](ctx context.Context, tx PgTx, 
 			)
 		}
 	})
+}
+
+// The rows of values as one FROM item, `unnest($n::type[], ...) AS
+// table_name(column_name, ...)`, with one array argument per column, for a
+// statement whose first free parameter is firstArg. spec is that of
+// CreateTempJoinTableInTx.
+// Use it in work that repeats often: it creates nothing. A temporary table adds
+// and removes rows of the system catalog, and every open session processes the
+// invalidation of each, so a loop with a temporary table per iteration costs CPU
+// in every open session.
+func JoinRows[K comparable, V any](spec string, firstArg int, values map[K]V) (fromSql string, args []any) {
+	tableSpec := parseTempJoinTableSpec(spec)
+	columnNames := slices.Concat(tableSpec.keyColumnNames, tableSpec.valueColumnNames)
+	pgTypes := slices.Concat(tableSpec.keyPgTypes, tableSpec.valuePgTypes)
+
+	columns := make([][]any, len(columnNames))
+	for key, value := range values {
+		pgValues := expandValue(value, expandValue(key, []any{}))
+		if len(pgValues) != len(columns) {
+			panic(fmt.Errorf("Expected %d values but found %d.", len(columns), len(pgValues)))
+		}
+		for i, pgValue := range pgValues {
+			columns[i] = append(columns[i], pgValue)
+		}
+	}
+
+	pgArrays := []string{}
+	for i, pgType := range pgTypes {
+		pgArrays = append(pgArrays, fmt.Sprintf("$%d::%s[]", firstArg+i, pgType))
+		args = append(args, columns[i])
+	}
+	fromSql = fmt.Sprintf(
+		"unnest(%s) AS %s(%s)",
+		strings.Join(pgArrays, ", "),
+		tableSpec.tableName,
+		strings.Join(columnNames, ", "),
+	)
+	return
 }
 
 func expandValue[T any](value T, out []any) []any {
