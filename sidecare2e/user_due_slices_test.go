@@ -49,7 +49,7 @@ func due28Tests() string {
 func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stock *due26StockRun, secret string) {
 	t.Helper()
 	const done = "TestLogin and TestLogout pass"
-	prompt := "Make the handler's tests pass by 3:40 pm, then prune and tidy it. The order is " + build.privacy.secret("handler prompt") + "."
+	prompt := "Make the handler's tests pass by 3:40 pm, then prune and tidy it. The order is " + due26Secret(build.closing, "handler prompt") + "."
 	step := due27Step{id: "handler", title: "Fix the handler", state: "doing", makes: []string{"handler.go"}, estimate: 8}
 	finished := step
 	finished.state = "done"
@@ -95,8 +95,8 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 	}
 	first := len(build.model.Calls())
 	scriptDue26(t, build.model, due27Model, turns...)
-	run := build.open(ctx, t, "handler-fixer", "")
-	terminal := openDue26Terminal(ctx, t, build.terminal, "handler-fixer")
+	run := build.open(ctx, t, "handler-fixer")
+	terminal := run.attach(ctx, t)
 	terminal.enter(t, prompt)
 
 	if output, code := run.awaitBash(ctx, t, "slice-partial"); code == 0 || !strings.Contains(output, "Profile answered 404, want 200") || strings.Count(output, "--- PASS: ") != 5 {
@@ -162,6 +162,8 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 		terminal.awaitText(ctx, t, text)
 	}
 	terminal.quit(ctx, t)
+	due26Showed(build.closing, due26Laptop, due26TerminalView, terminal.text(), "Later item 3 · tried, not kept")
+	run.show(t, build.closing, due26Laptop, prompt, "take the next later item before editing it", "tried, not kept")
 	build.requireClean(t)
 }
 
@@ -180,10 +182,11 @@ func (self *due26Run) indexOf(t testing.TB, kind sidecar.HarnessEventType, callI
 
 // Outside a repository each checkpoint is a snapshot, on EVS, of what the plan
 // says the step makes, read back here from the run's own signed session.
-func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build, zone string) {
+func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build) {
 	t.Helper()
-	prompt := "Write down the date by 3:40 pm, then add the place. The order is " + build.privacy.secret("note prompt") + "."
-	date, place := `{"date":"Friday"}`, `{"date":"Friday","place":"`+build.privacy.secret("note place")+`"}`
+	prompt := "Write down the date by 3:40 pm, then add the place. The order is " + due26Secret(build.closing, "note prompt") + "."
+	where := due26Secret(build.closing, "note place")
+	date, place := `{"date":"Friday"}`, `{"date":"Friday","place":"`+where+`"}`
 	step := due27Step{id: "date", title: "Write the date", state: "doing", makes: []string{"note.json"}, estimate: 4}
 	finished := step
 	finished.state = "done"
@@ -199,15 +202,15 @@ func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build, zo
 	}
 	first := len(build.model.Calls())
 	scriptDue26(t, build.model, due27Model, turns...)
-	desk := openDue26Desk(ctx, t, build.laptop, build.model, zone)
+	desk := build.due26Desk
 	id, err := desk.view.NewAgent(`{"name":"note-keeper","model":"` + due27Model + `"}`)
 	if err != nil {
 		t.Fatalf("open the agent in the laptop's app: %v", err)
 	}
 	agent := userBotFileAgent(t, build.laptop.Sidecar(), id)
-	t.Cleanup(func() { agent.Close() })
+	userVariantCleanup(t, func() { agent.Close() })
 	events, stop := watchUserBotFileEvents(ctx, desk.view)
-	t.Cleanup(stop)
+	userVariantCleanup(t, stop)
 	run := &due26Run{home: &due26Home{due26Desk: desk}, agent: agent, id: id, run: agent.Run().Id().String(), events: events}
 	if err := desk.view.Prompt(id, prompt); err != nil {
 		t.Fatal(err)
@@ -218,6 +221,7 @@ func checkDue28Snapshot(ctx context.Context, t testing.TB, build *due27Build, zo
 	if len(results) != 2 || results[0].Stage != "delivered" || results[1].Stage != "kept" {
 		t.Fatalf("the note ended as %+v", results)
 	}
+	run.show(t, build.closing, due26Laptop, prompt, where, "The place is down.")
 
 	writer, err := build.laptop.Sidecar().Record()
 	if err != nil {

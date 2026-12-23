@@ -132,29 +132,50 @@ func userImportSeconds(window *computeservice.EnclaveRunWindow, at time.Time) in
 	return max(0, int64(at.Truncate(time.Second).Sub(from)/time.Second))
 }
 
-// One enclave's charges as they should stand: its whole running seconds, each charged once.
+// One enclave's charges as they should stand: its whole running seconds and its model calls, each charged once.
 type userImportBill struct {
 	enclaveId sidecar.Id
 	name      string
 	seconds   int64
+	// How many calls its own Sidecar made to the direct model, all on the budget of agentId.
+	calls     int64
+	sidecarId sidecar.Id
+	agentId   sidecar.Id
 }
 
-func (self *userImportBill) amount(world *userImportRoomWorld) int64 {
+// What its machine's time came to.
+func (self *userImportBill) running(world *userImportRoomWorld) int64 {
 	return self.seconds * world.enclaves.hourNanoUsd() / int64(time.Hour/time.Second)
 }
 
+// What its budget has spent: its machine's time and its model.
+func (self *userImportBill) amount(world *userImportRoomWorld) int64 {
+	return self.running(world) + self.calls*directFixtureCharge
+}
+
 // Fails unless the network was charged for exactly these enclaves' time, at the provider's price with the price
-// list's markup, and for nothing else; and unless Dana's spend by enclave says the same in her app and at her desk.
+// list's markup, for their own model calls, and for nothing else; and unless Dana's spend by enclave says the same of
+// their time in her app and at her desk.
 func (self *userImportMeter) requireBills(ctx context.Context, t testing.TB, bills ...*userImportBill) {
 	t.Helper()
 	world := self.world
 	identity := world.desk.core.Identity()
 	second := world.enclaves.hourNanoUsd() / int64(time.Hour/time.Second)
 	seconds := map[sidecar.Id]map[int64]bool{}
+	calls := map[sidecar.Id]int64{}
 	for _, bill := range bills {
 		seconds[bill.enclaveId] = map[int64]bool{}
 	}
 	for id, charge := range world.chargesByOperation(ctx, world.desk.device) {
+		if charge.Kind == sidecar.ComputeChargeKindInference {
+			index := slices.IndexFunc(bills, func(bill *userImportBill) bool { return 0 < bill.calls && bill.sidecarId == charge.SidecarId })
+			if index < 0 {
+				t.Fatalf("the model call %s is of no enclave that made one: %+v", id, charge)
+			}
+			world.requireModelCharge(t, charge, bills[index].sidecarId, bills[index].agentId)
+			calls[charge.SidecarId]++
+			continue
+		}
 		if charge.EnclaveId == nil || seconds[*charge.EnclaveId] == nil {
 			t.Fatalf("the charge %s is of nothing that ran: %+v", id, charge)
 		}
@@ -168,12 +189,16 @@ func (self *userImportMeter) requireBills(ctx context.Context, t testing.TB, bil
 		seconds[*charge.EnclaveId][started] = true
 	}
 	billed, cost := self.ledgerTotals(ctx, t)
-	var total int64
+	var total, modelTotal int64
 	spend, err := world.desk.app.Compute().Spend(`{"by":"enclave"}`)
 	view := decodeUserImport[sidecar.ComputeSpendView](t, "the app's spend by enclave", spend, err)
 	printed := world.desk.mustRun(ctx, "compute", "spend", "--by=enclave")
 	for _, bill := range bills {
-		amount := bill.amount(world)
+		if calls[bill.sidecarId] != bill.calls {
+			t.Fatalf("%s was charged for %d model calls, want %d", bill.name, calls[bill.sidecarId], bill.calls)
+		}
+		modelTotal += bill.calls * directFixtureCharge
+		amount := bill.running(world)
 		total += amount
 		if int64(len(seconds[bill.enclaveId])) != bill.seconds {
 			t.Fatalf("%s was charged for %d seconds, want %d", bill.name, len(seconds[bill.enclaveId]), bill.seconds)
@@ -199,9 +224,10 @@ func (self *userImportMeter) requireBills(ctx context.Context, t testing.TB, bil
 	}
 	// each charge's cost is rounded up by itself
 	providerHour, secondsPerHour := world.enclaves.cathedral.Templates[0].HourNanoUsd, int64(time.Hour/time.Second)
-	wantCost := total / second * ((providerHour + secondsPerHour - 1) / secondsPerHour)
+	wantCost := total/second*((providerHour+secondsPerHour-1)/secondsPerHour) + modelTotal
+	total += modelTotal
 	if view.AllTotal == nil || view.AllTotal.AmountNanoUsd != total || billed != total || cost != wantCost {
-		t.Fatalf("the view's total is %+v, and the ledger's %d for what cost %d, want %d; the enclaves' time is %d", view.AllTotal, billed, cost, wantCost, total)
+		t.Fatalf("the view's total is %+v, and the ledger's %d for what cost %d, want %d; the enclaves' time and models are %d", view.AllTotal, billed, cost, wantCost, total)
 	}
 }
 
@@ -314,17 +340,19 @@ func (self *userImportRoomWorld) awaitRaise(ctx context.Context, t testing.TB, w
 // IMP-22: an import shows what it will cost before Dana gets it, draws on its own monthly budget by the second it runs,
 // stops there, and goes on once she approves a raise.
 func TestE2eUserImp22(t *testing.T) {
-	reporter := &userImportPartReporter{T: t}
-	closing := newCaseCloseFor(t, reporter, "IMP-22", nil)
+	reportUserCase(t, "IMP-22", "default")
+	closing := newCaseClose(t, "IMP-22", nil)
 	settings := defaultUserImportRoomWorldSettings()
-	settings.ConfigureWorld = closing.join
+	settings.ConfigureWorld, settings.RemoteModel = closing.join, true
 	// a cent a second, so a dollar is under two minutes of an import's time
 	settings.ProviderHourNanoUsd, settings.ChargeInterval, settings.Timeout = 30_000_000_000, time.Second, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const stack, plain = computetest.FakePackStack, "plain"
 		const asked, askedMore, after = "What is left before the release, cinnabar?", "And after that, verdigris?", "Go on where you stopped, periwinkle."
 		const budget, raised = computeLedgerCredit, 5 * computeLedgerCredit
+		const price = "$1.00 input, $1.00 output"
 		get := []string{"--harness", "claude", "--budget", "1"}
+		world.readsNotice(t, directFixtureDisclosure)
 		meter := newUserImportMeter(t, world)
 		world.public.expectWindowEnds(closing, 100)
 		closing.Plant(closing.currentCapture(), "import's source", "stackpack/stackpack")
@@ -335,7 +363,7 @@ func TestE2eUserImp22(t *testing.T) {
 		// 1. the review and the card say what an hour costs and that nothing does while it is stopped, the model's
 		// price, and at most a dollar a month
 		review := world.desk.mustRun(ctx, append([]string{"import", "stackpack/stackpack", "--dry-run"}, get...)...)
-		for _, words := range []string{"$36.00 per running hour", "Per million tokens $2.125 input, $2.62109375 output", "$1.00 a month, nothing while stopped"} {
+		for _, words := range []string{"$36.00 per running hour", "Per million tokens " + price, "$1.00 a month, nothing while stopped"} {
 			if !strings.Contains(review, words) {
 				t.Fatalf("the review doesn't say %q:\n%s", words, review)
 			}
@@ -343,7 +371,7 @@ func TestE2eUserImp22(t *testing.T) {
 		room := world.get(ctx, t, stack, "stackpack/stackpack", get...)
 		card := world.takeCards(t, userImportCreateCard)[0]
 		for _, words := range []string{"at $36.00 an hour", "The import has a monthly budget of $1.00. Nothing while stopped.",
-			"Its model costs $2.125 input, $2.62109375 output per million tokens."} {
+			"Its model costs " + price + " per million tokens."} {
 			if !strings.Contains(card.Text, words) {
 				t.Fatalf("the import's approval doesn't say %q:\n%s", words, card.Text)
 			}
@@ -366,11 +394,13 @@ func TestE2eUserImp22(t *testing.T) {
 			closing.Screens().Says("phone", "the import's history", text)
 		}
 
-		// 2. a turn, and the import's running time so far draws on its budget, where her spend by enclave shows it
+		// 2. a turn on the approved model, at the broker with the enclave's own key, and the import's running time so far
+		// draw on its budget, where her spend by enclave shows its time
 		says(room, asked)
 		running, otherRunning := meter.window(ctx, t, target), meter.window(ctx, t, otherTarget)
 		at := otherRunning.RunningFrom.Truncate(time.Second).Add(10 * time.Second)
-		bill, otherBill := &userImportBill{enclaveId: target.EnclaveId, name: stack}, &userImportBill{enclaveId: otherTarget.EnclaveId, name: plain}
+		bill := &userImportBill{enclaveId: target.EnclaveId, name: stack, calls: 1, sidecarId: target.SidecarId, agentId: room.billingAgentId()}
+		otherBill := &userImportBill{enclaveId: otherTarget.EnclaveId, name: plain}
 		charge := func(at time.Time) {
 			t.Helper()
 			meter.run(ctx, t, at)
@@ -386,11 +416,13 @@ func TestE2eUserImp22(t *testing.T) {
 			t.Fatalf("the import is %s under its budget", page.Phase)
 		}
 		says(room, askedMore)
+		bill.calls++
 
 		// 3. at a dollar the import stops, whoever pays for more
-		charge(at.Add(time.Duration((budget-bill.amount(world))/10_000_000) * time.Second))
-		if bill.amount(world) != budget {
-			t.Fatalf("the import has spent %d of its dollar", bill.amount(world))
+		const second = 10_000_000
+		charge(at.Add(time.Duration((budget-bill.amount(world)+second-1)/second) * time.Second))
+		if spent := bill.amount(world); spent < budget || budget+second <= spent {
+			t.Fatalf("the import has spent %d of its dollar", spent)
 		}
 		if _, err := room.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: after}); !errors.Is(err, sidecar.ErrProgramImportBudget) {
 			t.Fatalf("a turn past the budget: %v", err)
@@ -443,12 +475,12 @@ func TestE2eUserImp22(t *testing.T) {
 		world.expectRoomEnds(closing, next)
 		says(next, after)
 		world.takeCards(t)
+		// the raise opened the same budget further, and what the import spends in its next room goes on in it
+		world.bookNetworks(ctx, world.desk.core.Identity().NetworkId)
+		bill.calls++
 		if page = world.requireSpent(ctx, t, stack, bill.amount(world), raised); page.Phase != "ready" || !page.Live.Talk {
 			t.Fatalf("the import after its raise: %s, %+v", page.Phase, page.Live)
 		}
 		world.finishClose(ctx, t, closing, room, other, next)
-		reporter.checked = true
 	})
-	endUserImportPart(t, "IMP-22", "the broker refuses an agents' enclave its model calls (computeservice/engine.go: no area reads its spend as its sponsor's yet), "+
-		"so no turn of an import is charged, to its budget or to anybody, and step 2 holds for its running time alone")
 }

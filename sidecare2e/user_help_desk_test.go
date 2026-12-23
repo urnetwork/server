@@ -400,7 +400,7 @@ func (self *help1Desk) decide(ctx context.Context, t testing.TB, place *help1Pla
 		t.Fatalf("Sam's phone was given another message than the agent wrote: %q", draft.GetText())
 	}
 	if withheld := len(draft.GetFiles()) != 0; withheld == shown.Decisions.Contains(sdk.SidecarDecisionApprove) {
-		// a file's bytes are not on the phone, so its card can only refuse the message
+		// a file's bytes are on the computer that asks alone, so the phone's card can only refuse the message
 		t.Fatalf("a message with %d files offers Sam %+v", len(draft.GetFiles()), shown.Decisions)
 	}
 	approveUserRecordAction(ctx, t, approvals, self.phoneRecord, place.record, place.gate, approvalId, verdict,
