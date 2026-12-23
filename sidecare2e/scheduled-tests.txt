@@ -835,6 +835,8 @@ user stack default sidecare2e TestE2eUserTeep5Canary
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
+user stack default sidecare2e TestE2eUserImp20
+user stack default sidecare2e TestE2eUserImp20PullRequest
 user stack default sidecare2e TestE2eUserImp21
 user stack default sidecare2e TestE2eUserImp22
 user stack default sidecare2e TestE2eUserImp23
