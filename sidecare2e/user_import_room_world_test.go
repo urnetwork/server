@@ -96,6 +96,10 @@ type userImportRoomWorldSettings struct {
 	SignsAgents bool
 	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
 	Models []*sidecar.InferManifestModel
+	// Lets the rooms' containers take a command with a person's private values (user_import_room_private_test.go).
+	Private bool
+	// What signs for the person's presence on their phone; nil for a phone with no such check.
+	Presence sdk.SidecarPresenceSigner
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// Answers what the desk fetches its policy and tickets from in place of the world's host. Nil for that host.
@@ -166,6 +170,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
 	tool.Mail, tool.MailGrants, tool.Person, tool.Models = settings.Mail, settings.MailGrants, settings.Person, settings.Models
+	tool.Presence = settings.Presence
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
