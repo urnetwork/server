@@ -660,8 +660,9 @@ func (self *due6Run) play(ctx context.Context, t testing.TB, prompt string, turn
 				t.Errorf("%s's model call %d did not read %q", self.name, i+1, want)
 			}
 		}
+		clocked := due6WaitsText.ReplaceAllString(text, "")
 		for _, never := range turn.lacks {
-			if strings.Contains(text, never) {
+			if strings.Contains(clocked, never) {
 				t.Errorf("%s's model call %d read %q", self.name, i+1, never)
 			}
 		}
@@ -774,6 +775,10 @@ func due6News(request *sidecar.InferRequest) string {
 
 // The Harness's own meter line, the charge on a local model, then the clock.
 var due6MeterLine = regexp.MustCompile(`(?m)^\[sidecar\] turn [^|]* \| context [^|]* \| in [^|]* \| local, no charge \| ([^|\n]*[^|\n ])`)
+
+// How long a run waited so far and for what, a measure on the meter line (34.12) that may be as long as a time the Harness
+// keeps to itself.
+var due6WaitsText = regexp.MustCompile(` \| waits [^|\n]*`)
 
 // The newest meter line's clock, or "" where the request carries no meter.
 func due6ClockText(news string) string {
