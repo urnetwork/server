@@ -49,6 +49,8 @@ type thrDesk struct {
 	git *computetest.FakeGitClient
 	// the folder their repositories are in, which the scanner watches
 	folder string
+	// Claude Code on the laptop, where the case sets it up: the shared close quits it
+	sessions *thrSessions
 }
 
 // Runs a case at login's desk, with the git host's other people beside them.
@@ -189,6 +191,9 @@ func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, w
 func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map[string]string, signed func()) {
 	t.Helper()
 	closing := self.closing
+	if self.sessions != nil {
+		self.sessions.quit(ctx, t)
+	}
 	rows := func(review *sidecar.ThreadReview) []string {
 		rows := []string{}
 		for _, group := range review.Groups {
@@ -200,6 +205,10 @@ func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map
 		return rows
 	}
 	kept := rows(thrLeftOf(t, self.desk.app))
+	// nothing runs the desk's record between its writes, as the record's component does in an app
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("send the vault what the laptop wrote last: %v", err)
+	}
 	awaitThrLeft(ctx, t, self.phone.app, "what the laptop lists", func(review *sidecar.ThreadReview) bool { return slices.Equal(rows(review), kept) })
 	closing.once("thread", func() []string { return rows(thrLeftOf(t, self.phone.app)) }, kept...)
 	for device, app := range map[string]*sdk.Sidecar{userToolLaptop: self.desk.app, userToolPhone: self.phone.app} {
