@@ -236,9 +236,13 @@ func TestE2eUserBw7(t *testing.T) {
 	runBw6Team(t, "BW-7", bw7TeamSettings("idx-a", "idx-b", "enclave"), func(ctx context.Context, t testing.TB, team *bw6Team) {
 		bw, phone, laptop := team.bwCase, team.Handset, team.Receiver
 		departing, returning, enclave := team.indexers[0], team.indexers[1], team.indexers[2]
-		if coverage := phone.app.GetMail().GetReceiverCoverage(); coverage != sdk.SidecarReceiverCoverageIndexer {
-			t.Errorf("Dana's phone reads her receivers' coverage as %q", coverage)
-		}
+		// a device that has just joined opens the designations once another hands it their key
+		bw.await(ctx, t, "Dana's phone to know the network's indexers", func() error {
+			if coverage := phone.app.GetMail().GetReceiverCoverage(); coverage != sdk.SidecarReceiverCoverageIndexer {
+				return fmt.Errorf("it reads her receivers' coverage as %q", coverage)
+			}
+			return nil
+		})
 		bw7Introduce(ctx, t, bw, "ada", "eli", "noor")
 
 		// 1.

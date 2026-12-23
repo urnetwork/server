@@ -182,6 +182,9 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	if _, err := self.World.InstallApprovalGate(ctx, device); err != nil {
 		t.Fatal(err)
 	}
+	// a person's block set is hers: an indexer reads it with a receipt in its own record, which a daemon binds as it
+	// starts to follow the network
+	userDay4Record(ctx, t, device, false)
 	if indexer.mail, err = self.World.StartMail(ctx, device, true, self.indexerMail); err != nil {
 		t.Fatalf("start %s's mail: %v", name, err)
 	}
