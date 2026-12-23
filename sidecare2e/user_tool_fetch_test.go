@@ -89,7 +89,7 @@ func addUserTool2Sites(public *userPublicNet) {
 		userTool2Guide: userTool2Page(userTool2GuidePage), userTool2Hours: userTool2Page(userTool2HoursPage), userTool2Calendar: userTool2Page(userTool2CalendarPage),
 	})
 	public.addSite(userTool2CollectHost, netip.MustParseAddr("203.0.113.61"), map[string]*computetest.FakeWebPage{
-		"/noon": userTool2Page(`<!doctype html><html lang="en"><title>Noon</title><p>A note about visits at noon.</p></html>`),
+		"/noon":               userTool2Page(`<!doctype html><html lang="en"><title>Noon</title><p>A note about visits at noon.</p></html>`),
 		"/dusk/opens-at-noon": userTool2Page(`<!doctype html><html lang="en"><title>Dusk</title><p>A note about visits at dusk.</p></html>`),
 	})
 }
