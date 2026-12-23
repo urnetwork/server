@@ -272,6 +272,8 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 		t.Fatalf("Dana's app did not open her program's run: %v", err)
 	}
 	desk.prompt(ctx, agent, userFile6Mention)
+	reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+	reach.closing.Screens().Says("laptop", "the app's view of the runs", "It fits the budget.")
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
