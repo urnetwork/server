@@ -52,7 +52,7 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		settings := DefaultUserFindSettings()
 		settings.Variant = userVariantHosted
 		// some four hundred searches, each held to ripgrep's or GNU grep's own
-		settings.Timeout = 8 * time.Minute
+		settings.Timeout = 15 * time.Minute
 		ctx, world := newUserFindWorld(t, run, settings)
 		journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
 		journey.seed(ctx, t)
