@@ -343,6 +343,11 @@ func runUserMail2Category(ctx context.Context, t testing.TB, closing *caseClose,
 	})
 
 	makeUserMail2TwoAtOnce(ctx, t, home, sam, phone, shop.Label)
+	// what the library and the shop sent is in Sam's mailbox once each
+	for _, name := range []string{"card", "verify", "order"} {
+		closing.Effects().Did(userMail1ListEffect, name+"@"+world.dnssec.sender.Domain())
+	}
+	closing.Effects().Read(userMail1ListEffect, userMailHeld(home.mail))
 	leaveOutUserMailReads(closing)
 	home.finish(ctx, t, closing)
 }

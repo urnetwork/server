@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -56,7 +57,9 @@ type thr12Home struct {
 // Sam drops a worktree, a branch and a stash, one worktree from his phone and a call that waits for him, and restores
 // what he misses ten days later.
 func TestE2eUserThr12(t *testing.T) {
-	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-12", nil)
+	closing.leaveOut("the case reads each thread Sam dropped from the phone's copy of the signed record, and evs' own list of the erased bundles", sidecartest.CaseCheckRecord)
+	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		var err error
 		if desk.gate, err = desk.world.InstallApprovalGate(ctx, desk.laptop); err != nil {
 			t.Fatal(err)
@@ -76,6 +79,8 @@ func TestE2eUserThr12(t *testing.T) {
 		thr12DropCall(ctx, t, desk)
 		home.restore(ctx, t)
 		home.expire(ctx, t)
+		closing.settings.Privacy.UnshownKindReasons["Sam's notes on the cache"] = "the words are in the dropped files, and a sheet names files and shows none"
+		desk.closesThr(ctx, t, closing, map[string]string{"a repository's folder": home.app.dir, "a branch": "draft-notes"})
 	})
 }
 
@@ -497,7 +502,7 @@ func (self *thr12Home) restore(ctx context.Context, t testing.TB) {
 	rows := thrWorkRows(thrWorkReview(t, desk.app), false)
 	for _, id := range []string{worktree, stash, branch} {
 		if row := rows[id]; row == nil || row.State != "open" || row.ClosedMillis != 0 {
-			t.Errorf("after its restore the thread reads %+v", row)
+			t.Errorf("after its restore the thread %s reads %+v of\n%s", id, row, thrLeftText(thrWorkReview(t, desk.app)))
 		}
 	}
 }

@@ -24,6 +24,13 @@ func TestComputeEnclaveBalanceMigration(t *testing.T) {
 			"ALTER TABLE compute_enclave ALTER COLUMN month_off DROP NOT NULL",
 			"ALTER TABLE compute_enclave DROP COLUMN month_off",
 		})
+		checkComputeEnclaveMigration(tb, server.ComputeEnclaveChargeMigrationVersion(), []string{
+			"ALTER TABLE compute_enclave ALTER COLUMN charge_member_id SET DEFAULT '00000000-0000-0000-0000-000000000001'",
+			"ALTER TABLE compute_enclave ALTER COLUMN charge_catalog_version SET DEFAULT 1",
+			"ALTER TABLE compute_enclave ALTER COLUMN charge_price_read SET DEFAULT 1",
+			"ALTER TABLE compute_enclave ALTER COLUMN charge_cost_per_hour_nano_usd SET DEFAULT 1",
+			"ALTER TABLE compute_enclave DROP COLUMN charge_member_id",
+		})
 	})
 }
 

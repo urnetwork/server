@@ -108,6 +108,11 @@ func (self *mailDnsSender) policy(ctx context.Context, domain string, hosts []st
 // the record (§15.6, §15.9.1).
 const mailDnsNoReceiver = "no_receiver"
 
+// The reason a check gives when a handshake got no answer within the check's
+// time. The router waits longer for a receiver that left without a word and is
+// still registered, so this too says nothing about the record.
+const mailDnsNoAnswer = "mx_timeout"
+
 // Upgrade the SMTP connection and return the chain the mail host presents. The
 // caller judges it, since DANE and MTA-STS ask for different things. The
 // session closes before MAIL.
@@ -119,7 +124,7 @@ func (self *mailDnsSender) handshake(ctx context.Context, host string) ([]*x509.
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetDeadline(deadline); err != nil {
-			return nil, "mx_timeout"
+			return nil, mailDnsNoAnswer
 		}
 	}
 	client, err := smtp.NewClient(conn, host)
@@ -137,6 +142,10 @@ func (self *mailDnsSender) handshake(ctx context.Context, host string) ([]*x509.
 		if errors.As(err, &remote) && remote.Op == "remote error" && remote.Err != nil &&
 			remote.Err.Error() == tls.AlertError(mxedgeservice.MxTlsAlertInternalError).Error() {
 			return nil, mailDnsNoReceiver
+		}
+		var unanswered net.Error
+		if errors.As(err, &unanswered) && unanswered.Timeout() {
+			return nil, mailDnsNoAnswer
 		}
 		return nil, "mx_starttls"
 	}
@@ -172,13 +181,16 @@ func (self *mailDnsSender) mtaSts(ctx context.Context, domain string, hosts []st
 	if reason != "" && reason != "policy_tls" {
 		return reason
 	}
+	if reason != "" && ctx.Err() != nil {
+		return mailDnsNoAnswer
+	}
 	for _, host := range hosts {
 		host = strings.TrimSuffix(host, ".")
 		chain, stopped := self.handshake(ctx, host)
 		if reason != "" {
 			// The network's receivers serve the policy too, so with none
 			// online its fetch fails for that reason alone.
-			if stopped == mailDnsNoReceiver {
+			if stopped == mailDnsNoReceiver || stopped == mailDnsNoAnswer {
 				return stopped
 			}
 			return reason

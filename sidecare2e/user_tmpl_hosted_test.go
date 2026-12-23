@@ -1,0 +1,128 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TMPL-1 and TMPL-2 whole, on the product's own provider: the gallery and the preview of a repository on Dana's git
+// host, one approval, and the first run that build1 does by itself.
+package sidecare2e
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// TMPL-1. The gallery's six templates, and the preview of Guardrails for acme/api that her app, her phone and her
+// terminal read through her own connection to the git host. Reading it writes nothing anywhere and calls no model.
+func TestE2eUserTmpl1(t *testing.T) {
+	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
+	closing := closeTmpl(t, "TMPL-1", nil)
+	withTmplHostedClose(t, closing, "dana-hosted-preview", tmplInstallPreviews(), nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+		for surface, programs := range map[string]*sdk.SidecarPrograms{"the desktop app": world.laptop.app.Programs(), "the phone": world.phone.app.Programs()} {
+			raw, err := programs.Templates()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkTmplInstallGallery(t, surface, raw, "")
+		}
+		checkTmplInstallGallery(t, "ur program templates --json", world.laptop.run(t, ctx, "program", "templates", "--json"), "")
+		readTmplInstallPlans(ctx, t, variant, world.tmplChecksWorld)
+		if preview := world.preview(t, "guardrails", tmplInstallApi); preview.Tests != nil || preview.Line != nil {
+			t.Fatalf("a template nobody measured shows %+v and offers %+v", preview.Tests, preview.Line)
+		}
+		if fetched := world.own.web.Requests(); len(fetched) != 0 {
+			t.Fatalf("a preview fetched a tool: %+v", fetched)
+		}
+		closing.Effects().Refused(tmplDelivery, tmplInstallApi+": Install Guardrails 1.0")
+		closing.settings.Privacy.UnshownKindReasons["the source"] = tmplHostedUnshown
+		world.closes(ctx, t, 0, nil, map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi})
+	})
+	variant.Complete()
+}
+
+// TMPL-2. Dana's one approval has build1 fetch the pinned tools, record 214 findings in 31 files, push one branch and
+// open one draft, with no further tap. It is marked ready once the repository's own CI passed. In a second repository
+// a check leaves a file the preview didn't list: that pull request waits on her phone with the difference. Her terminal
+// installs too, and refuses an agent.
+func TestE2eUserTmpl2(t *testing.T) {
+	const jobs, edge = "acme/jobs", "acme/edge"
+	qualification := qualifyUserReview(t, "TMPL-2", 3)
+	closing := closeTmpl(t, "TMPL-2", nil)
+	generated := tmplInstallGo(0)
+	generated[tmplHostedMarker] = "a generator reads this\n"
+	repositories := map[string]map[string]string{"api": tmplInstallOld(), "jobs": generated, "edge": tmplInstallGo(0)}
+	withTmplHostedClose(t, closing, "dana-hosted-install", repositories, tmplHostedArtifact, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+		programs, before := world.laptop.app.Programs(), world.installCounts(ctx, t)
+		preview := world.preview(t, "guardrails", tmplInstallApi)
+		request, card := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi}, preview)
+		approved := checkTmplInstallCard(t, card, preview)
+		waiting := world.installCounts(ctx, t)
+		if waiting.programs != before.programs+1 || waiting.requests != before.requests+1 || waiting.calls != before.calls || waiting.writes != before.writes || len(world.own.web.Requests()) != 0 {
+			t.Fatalf("before Dana's yes there are %+v, from %+v", waiting, before)
+		}
+		world.allow(ctx, t, card)
+		qualification.checkpoint(t, world.World)
+
+		base := world.files(ctx, t, tmplInstallApi)
+		installed := world.installed(ctx, t, request, "guardrails", tmplInstallApi, "ur/guardrails/install", 1)
+		pull := world.installPull(t, tmplInstallApi, installed)
+		if installed.Findings != 214 || installed.Parked || pull.Draft || pull.Title != "Install Guardrails 1.0" {
+			t.Fatalf("the first run came to %+v and the pull request %q, a draft %t", installed, pull.Title, pull.Draft)
+		}
+		if pushes := world.git.Pushes(); len(pushes) != 1 || pushes[0].Ref != "refs/heads/ur/guardrails/install" || pushes[0].Refused != "" || pushes[0].Repository != tmplInstallApi {
+			t.Fatalf("the first run made %d pushes", len(pushes))
+		}
+		if asked := world.pending(t); len(asked) != 0 || len(world.model.Calls()) != before.calls {
+			t.Fatalf("the first run asked Dana %q and called a model %d times", asked, len(world.model.Calls())-before.calls)
+		}
+		if job := world.pullJobs(ctx, t, pull)["ur-guardrails"]; job == nil || job.Conclusion != computetest.FakeGitCiSuccess {
+			t.Fatalf("the install's own job ended %+v", job)
+		}
+		checkTmplInstallBody(t, world.tmplChecksWorld, pull, preview)
+		world.merge(ctx, t, tmplInstallApi, pull.Number, tmplChecksDana)
+		// no check here adds a package, so the lockfile stays as it was
+		checkTmplInstallTree(t, preview, base, world.files(ctx, t, tmplInstallApi), slices.DeleteFunc(approved, func(name string) bool { return name == "go.sum" }))
+		checkTmplInstallRecord(ctx, t, world.tmplChecksWorld, installed, preview)
+		qualification.checkpoint(t, world.World)
+
+		// the second repository's run leaves a file nobody was shown
+		pushes := len(world.git.Pushes())
+		preview = world.preview(t, "guardrails", jobs)
+		request = world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: jobs}, preview)
+		shown := world.parked(ctx, t, "Open pull request: Install Guardrails 1.0 in "+jobs+". It also changes api/generated.go, which the preview didn't list")
+		requireTmplInstallSays(t, "the parked install on the phone", shown.Text, "package api")
+		if pulls := tmplChecksPulls(t, world.tmplChecksWorld, jobs); len(pulls) != 0 || len(world.git.Pushes()) != pushes {
+			t.Fatalf("a run with a change nobody was shown reached %s: %v and %d pushes", jobs, pulls, len(world.git.Pushes())-pushes)
+		}
+		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
+		parked := world.installed(ctx, t, request, "guardrails", jobs, "ur/guardrails/install", 1)
+		pull = world.installPull(t, jobs, parked)
+		if files, err := world.git.Files(ctx, jobs, pull.HeadCommit); err != nil || !parked.Parked || parked.Draft || files["api/generated.go"] != "package api\n" {
+			t.Fatalf("Dana's yes brought %+v and api/generated.go %q: %v", parked, files["api/generated.go"], err)
+		}
+		if raw, err := programs.Install(request); err != nil || len(world.git.Pushes()) != pushes+1 {
+			t.Fatalf("asking again pushed %d branches: %s %v", len(world.git.Pushes())-pushes, raw, err)
+		}
+
+		// the same install at the terminal, once she says yes there and on her phone
+		command := []string{"program", "new", "--template=guardrails", "--repo=" + edge}
+		output := world.laptop.confirm(t, ctx, "Only its own pull requests under ur/guardrails/, never the default branch.", "y", command...)
+		_, id, _ := strings.Cut(output, "Waiting for approval ")
+		approvalId, err := sidecar.ParseId(strings.TrimSpace(id))
+		if err != nil {
+			t.Fatalf("ur program new filed nothing: %s", output)
+		}
+		world.allow(ctx, t, world.card(ctx, t, approvalId, edge, "Guardrails"))
+		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, "File this template, its schedule and first run for approval?", "y", command...), "branch ur/guardrails/install\n", "Pull request #1\n")
+		closing.Effects().Did(tmplDelivery, edge+": Install Guardrails 1.0")
+		refuseTmplInstallAgent(ctx, t, world.tmplChecksWorld, edge)
+		qualification.checkpoint(t, world.World)
+		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
+			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked"})
+		qualification.finish(t)
+	})
+}
