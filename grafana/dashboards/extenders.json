@@ -3641,7 +3641,7 @@
      "legendFormat": "{{verdict}}"
     }
    ],
-   "description": "Pinged providers by what each derivation's country check says about the country they are listed in. One rule for every provider: the differences between a provider's round trips to several proven extenders, which do not hold the delay its own line or a tunnel adds. moved: the pings place it in another country. dropped: the pings only rule the listed country out. The confirmed ones lasted two runs in a row. unmeasured: pinged, but fewer than three proven extenders near the listed country; a provider that pings no extender is not counted here. Counted only: no provider is moved or dropped (owner, 2026-12-23)."
+   "description": "Pinged providers by what each derivation's country check says about the country they are listed in. One rule for every provider: the differences between a provider's round trips to several proven extenders, which do not hold the delay its own line or a tunnel adds. moved: the pings place it in another country. dropped: the pings only rule the listed country out. The confirmed ones lasted two runs in a row, or three days when many came at once. unexplained: the pings fit no country, so they say nothing. unmeasured: pinged, but fewer than three proven extenders near the listed country; a provider that pings no extender is not counted here. Counted only: no provider is moved or dropped (owner, 2026-12-23)."
   },
   {
    "id": 197,
@@ -3761,10 +3761,10 @@
      },
      "expr": "max(urnetwork_stats_derive_country_check_held{env=\"$env\"})",
      "refId": "B",
-     "legendFormat": "run held (1 = yes)"
+     "legendFormat": "verdicts held (1 = yes)"
     }
    ],
-   "description": "The pinged extenders by whether nodes of other networks near them prove the place they are listed at; only proven ones judge. A fall takes the measured providers with it. held is 1 when so many providers newly disagreed at once (more than 20 and more than 1 % of the measured) that the run confirmed no verdict: look for a carrier outage or a bad place list before believing it."
+   "description": "The pinged extenders by whether nodes of other networks near them prove the place they are listed at; only proven ones judge. A fall takes the measured providers with it. held is 1 while verdicts wait that came with too many others at once (more than 20 and more than 1 % of the measured newly disagreed in one run); they are confirmed after three days, so look for a carrier outage or a bad place list before then."
   },
   {
    "id": 62,

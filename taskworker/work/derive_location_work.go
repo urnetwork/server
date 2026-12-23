@@ -434,31 +434,6 @@ func deriveLocations(
 	}
 	logLightBound()
 
-	// The country check: counts only, nothing moved or dropped
-	// (derive_location_country_check.go). A failure to run it costs one run's
-	// counts, never the derivation.
-	countryCheck := &deriveCountryCheck{}
-	countryVerdicts := []*model.DeriveCountryVerdict{}
-	countryCheckHeld := false
-	server.HandleError(func() {
-		cells := deriveCountryCells(places.Cities(), jobSettings.CountryCheck.CellDegrees)
-		check := checkCountries(inputs.terms, inputs.nodeKeys, geneses, cells, jobSettings.CountryCheck)
-		previousRunTime, previousVerdicts, _ := model.GetDeriveCountryVerdicts(ctx)
-		countryVerdicts, countryCheckHeld = continueCountryVerdicts(check, previousRunTime, previousVerdicts, now, jobSettings.CountryCheck)
-		countryCheck = check
-		model.SetDeriveCountryVerdicts(ctx, now, countryVerdicts)
-		glog.Infof(
-			"[derive]country check, counted only: %d providers tested, %d measured, %d agree, %d disagree, held %t; %d of %d extenders proven\n",
-			check.tested,
-			check.measured,
-			check.agreed,
-			len(countryVerdicts),
-			countryCheckHeld,
-			check.provenExtenders,
-			check.extenders,
-		)
-	})
-
 	sweeps := 0
 	for _, roundSweeps := range plan.result.Sweeps {
 		sweeps += roundSweeps
@@ -650,6 +625,32 @@ func deriveLocations(
 	}
 	logDerivation()
 
+	// The country check: counts only, nothing moved or dropped
+	// (derive_location_country_check.go). It runs once everything is published,
+	// so a slow one delays nothing, and a failure of it costs one run's counts.
+	countryCheck := &deriveCountryCheck{}
+	countryVerdicts := []*model.DeriveCountryVerdict{}
+	countryCheckHeld := false
+	server.HandleError(func() {
+		cells := deriveCountryCells(places.Cities(), jobSettings.CountryCheck.CellDegrees)
+		check := checkCountries(inputs.terms, inputs.nodeKeys, geneses, cells, jobSettings.CountryCheck)
+		previousRunTime, previousVerdicts, _ := model.GetDeriveCountryVerdicts(ctx)
+		countryVerdicts, countryCheckHeld = continueCountryVerdicts(check, previousRunTime, previousVerdicts, now, jobSettings.CountryCheck)
+		countryCheck = check
+		model.SetDeriveCountryVerdicts(ctx, now, countryVerdicts)
+		glog.Infof(
+			"[derive]country check, counted only: %d providers tested, %d measured, %d agree, %d unexplained, %d disagree, held %t; %d of %d extenders proven\n",
+			check.tested,
+			check.measured,
+			check.agreed,
+			check.unexplained,
+			len(countryVerdicts),
+			countryCheckHeld,
+			check.provenExtenders,
+			check.extenders,
+		)
+	})
+
 	// The record of this run, which the dashboard and the monitor read
 	// (SIGNALS.md §2.19c); a failure to record it costs them one run's
 	// numbers, never the derivation. Sources are the nodes with terms of
@@ -713,6 +714,7 @@ func deriveLocations(
 		CountryCheckTested:          countryCheck.tested,
 		CountryCheckMeasured:        countryCheck.measured,
 		CountryCheckAgreed:          countryCheck.agreed,
+		CountryCheckUnexplained:     countryCheck.unexplained,
 		CountryCheckExtenders:       countryCheck.extenders,
 		CountryCheckProvenExtenders: countryCheck.provenExtenders,
 		CountryCheckHeld:            countryCheckHeld,

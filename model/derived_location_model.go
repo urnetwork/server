@@ -587,16 +587,18 @@ type DeriveLocationsRun struct {
 	LightBoundFalsified        []DeriveLightBoundCount `json:"light_bound_falsified,omitempty"`
 
 	// The country check (taskworker/work derive_location_country_check.go;
-	// counted only): the providers with a listed country and a ping, those it
-	// could judge and those that agree; of the ones that disagree, those their
+	// counted only): the providers with a listed country and a ping, those with
+	// enough proven extenders near it, and of these the ones that agree and the
+	// ones whose pings no country explains; of the ones that disagree, those their
 	// pings place in another country (moved) and those they only rule the
 	// listed one out for (dropped), and of both the confirmed; the extenders
-	// tried and proven; whether the run was held; and the disagreements by
-	// listed and measured country. Absent from a record written before the
-	// check, which reads them as none.
+	// tried and proven; whether verdicts are held because many came at once;
+	// and the disagreements by listed and measured country. Absent from a
+	// record written before the check, which reads them as none.
 	CountryCheckTested           int                  `json:"country_check_tested"`
 	CountryCheckMeasured         int                  `json:"country_check_measured"`
 	CountryCheckAgreed           int                  `json:"country_check_agreed"`
+	CountryCheckUnexplained      int                  `json:"country_check_unexplained"`
 	CountryCheckMoved            int                  `json:"country_check_moved"`
 	CountryCheckDropped          int                  `json:"country_check_dropped"`
 	CountryCheckMovedConfirmed   int                  `json:"country_check_moved_confirmed"`
@@ -711,6 +713,8 @@ type DeriveCountryVerdict struct {
 	FirstTime time.Time `json:"first_time"`
 	Runs      int       `json:"runs"`
 	Confirmed bool      `json:"confirmed"`
+	// it came with many others at once, and waits days to be confirmed
+	Held bool `json:"held,omitempty"`
 }
 
 // The last derivation's country verdicts, kept whole under one key, which

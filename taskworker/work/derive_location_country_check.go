@@ -35,6 +35,10 @@ import (
 //   - not measured: too few proven extenders near the listed country. The
 //     provider stays as it is.
 //   - agrees: some place of the listed country explains the pings.
+//   - unexplained: no place of the listed country explains the pings, and no
+//     place elsewhere does. They say nothing about the country: one extender
+//     proven at a wrong place is enough. Counted apart, or such pings would
+//     pass for agreement.
 //   - disagrees: every place of the listed country needs a detour of at least
 //     MinDetourMs to most of the extenders near it while a place elsewhere
 //     needs at most MaxOtherDetourMs, or two extenders of two networks rule
@@ -54,8 +58,10 @@ import (
 // wrong country would disprove the very extenders that show it.
 //
 // A verdict counts as confirmed once two runs in a row, a period of the job
-// apart, found the same (owner 2026-12-23). A run in which many providers
-// newly disagree is held: it confirms nothing (continueCountryVerdicts).
+// apart, found the same (owner 2026-12-23). When many providers newly
+// disagree in one run, that run confirms nothing and their verdicts are held:
+// they are confirmed only after days, which leaves the time to look at what
+// happened (continueCountryVerdicts).
 //
 // A provider that delays its answers to chosen extenders can imitate another
 // place. It cannot answer faster than its distance allows.
@@ -111,10 +117,12 @@ type DeriveCountryCheckSettings struct {
 	ConfirmRuns    int
 	ConfirmTimeout time.Duration
 	MaxRunGap      time.Duration
-	// A run is held when more providers newly disagree than HoldMinNew and
-	// than HoldShare of those it measured.
-	HoldMinNew int
-	HoldShare  float64
+	// Verdicts are held when more providers newly disagree in one run than
+	// HoldMinNew and than HoldShare of those it measured. Held ones are
+	// confirmed once the first is HeldConfirmTimeout ago.
+	HoldMinNew         int
+	HoldShare          float64
+	HeldConfirmTimeout time.Duration
 
 	// The (listed, measured) pairs a run names, the rest added into
 	// other/other.
@@ -144,6 +152,7 @@ func DefaultDeriveCountryCheckSettings() *DeriveCountryCheckSettings {
 		MaxRunGap:           13 * time.Hour,
 		HoldMinNew:          20,
 		HoldShare:           0.01,
+		HeldConfirmTimeout:  3 * 24 * time.Hour,
 		MaxLabelPairs:       20,
 		Workers:             0,
 	}
@@ -195,11 +204,13 @@ type deriveCountryDisagreement struct {
 
 // What one check found.
 type deriveCountryCheck struct {
-	// the providers with a listed country and a ping, those of them with a
-	// verdict, and those whose listed country explains their pings
-	tested   int
-	measured int
-	agreed   int
+	// the providers with a listed country and a ping, those of them with
+	// enough proven extenders near it, and of these the ones whose listed
+	// country explains their pings and the ones whose pings no place explains
+	tested      int
+	measured    int
+	agreed      int
+	unexplained int
 	// the extenders with a genesis that were pinged, and those proven
 	extenders       int
 	provenExtenders int
@@ -274,6 +285,7 @@ func checkCountries(
 	// each provider is judged alone, its result kept at its own index
 	type providerVerdict struct {
 		measured     bool
+		unexplained  bool
 		disagreement *deriveCountryDisagreement
 	}
 	verdicts := make([]providerVerdict, len(providerNodeIds))
@@ -282,16 +294,27 @@ func checkCountries(
 		workers = runtime.GOMAXPROCS(0)
 	}
 	var nextIndex atomic.Int64
+	// A panic in a goroutine ends the process wherever its caller recovers, so
+	// the first one is raised again in the caller's.
+	var panicOnce sync.Once
+	var panicValue any
 	var wait sync.WaitGroup
 	for range min(workers, len(providerNodeIds)) {
 		wait.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					panicOnce.Do(func() {
+						panicValue = r
+					})
+				}
+			}()
 			for {
 				i := int(nextIndex.Add(1)) - 1
 				if len(providerNodeIds) <= i {
 					return
 				}
 				nodeId := providerNodeIds[i]
-				measured, disagreement := judgeCountry(
+				measured, unexplained, disagreement := judgeCountry(
 					independentAnchors(providerAnchors[nodeId], settings),
 					listedCountryCodes[nodeId],
 					countryCells,
@@ -301,22 +324,27 @@ func checkCountries(
 				if disagreement != nil {
 					disagreement.nodeId = nodeId
 				}
-				verdicts[i] = providerVerdict{measured: measured, disagreement: disagreement}
+				verdicts[i] = providerVerdict{measured: measured, unexplained: unexplained, disagreement: disagreement}
 			}
 		})
 	}
 	wait.Wait()
+	if panicValue != nil {
+		panic(panicValue)
+	}
 
 	for _, verdict := range verdicts {
 		if !verdict.measured {
 			continue
 		}
 		check.measured += 1
-		if verdict.disagreement == nil {
+		if verdict.disagreement != nil {
+			check.disagreements = append(check.disagreements, verdict.disagreement)
+		} else if verdict.unexplained {
+			check.unexplained += 1
+		} else {
 			check.agreed += 1
-			continue
 		}
-		check.disagreements = append(check.disagreements, verdict.disagreement)
 	}
 	return check
 }
@@ -444,14 +472,15 @@ func independentAnchors(anchors []deriveCountryAnchor, settings *DeriveCountryCh
 }
 
 // One provider's verdict from its independent anchors, quickest first: not
-// measured, or measured and either agreeing (nil) or not.
+// measured, or measured and either unexplained, disagreeing or, with neither,
+// agreeing.
 func judgeCountry(
 	anchors []deriveCountryAnchor,
 	listedCountryCode string,
 	countryCells map[string][]deriveCountryCell,
 	cells []deriveCountryCell,
 	settings *DeriveCountryCheckSettings,
-) (measured bool, disagreement *deriveCountryDisagreement) {
+) (measured bool, unexplained bool, disagreement *deriveCountryDisagreement) {
 	networkCount := func(anchors []deriveCountryAnchor) int {
 		anchorNetworkIds := map[server.Id]bool{}
 		for _, anchor := range anchors {
@@ -461,7 +490,7 @@ func judgeCountry(
 	}
 	listedCells := countryCells[listedCountryCode]
 	if len(listedCells) == 0 || len(anchors) < settings.MinExtenders || networkCount(anchors) < settings.MinNetworks {
-		return false, nil
+		return false, false, nil
 	}
 
 	distancesKm := make([]float64, len(anchors))
@@ -513,11 +542,11 @@ func judgeCountry(
 			}
 			measured = true
 			if detourMs < settings.MinDetourMs {
-				return true, nil
+				return true, false, nil
 			}
 		}
 		if !measured {
-			return false, nil
+			return false, false, nil
 		}
 	}
 
@@ -532,20 +561,19 @@ func judgeCountry(
 		}
 	}
 	if !ruledOut && len(explainingCountryCodes) == 0 {
-		// no place explains the pings, so they say nothing about this one
-		return true, nil
+		return true, true, nil
 	}
 
 	disagreement = &deriveCountryDisagreement{listedCountryCode: listedCountryCode}
 	quickest := anchors[:settings.MinExtenders]
 	quickestCountryCode := quickest[0].countryCode
 	if quickestCountryCode == "" || quickestCountryCode == listedCountryCode || !explainingCountryCodes[quickestCountryCode] || networkCount(quickest) < settings.MinNetworks {
-		return true, disagreement
+		return true, false, disagreement
 	}
 	for _, anchor := range anchors {
 		if anchor.countryCode != quickestCountryCode {
 			if anchor.rttMs-quickest[0].rttMs < settings.MinLeadMs {
-				return true, disagreement
+				return true, false, disagreement
 			}
 			break
 		}
@@ -553,17 +581,23 @@ func judgeCountry(
 	if slices.ContainsFunc(quickest, func(anchor deriveCountryAnchor) bool {
 		return anchor.countryCode != quickestCountryCode
 	}) {
-		return true, disagreement
+		return true, false, disagreement
 	}
 	disagreement.measuredCountryCode = quickestCountryCode
-	return true, disagreement
+	return true, false, disagreement
 }
 
 // Carries the verdicts over from the last run. A provider that disagreed in
 // the last run with the same listed and measured country keeps its first time
 // and counts one more run; any other starts over, and so does every provider
-// after a gap of more than MaxRunGap. A held run confirms nothing new and
-// keeps what was confirmed. Pure.
+// after a gap of more than MaxRunGap.
+//
+// When many providers newly disagree, the run confirms nothing new and keeps
+// what was confirmed, and the new verdicts are held: each stays held, whatever
+// its country becomes, until it has stood for HeldConfirmTimeout. The last run
+// tells who is new after a gap too, since what stops the job for hours can
+// also change many round trips. Without a last run nobody counts as new.
+// `held` tells whether any verdict is. Pure.
 func continueCountryVerdicts(
 	check *deriveCountryCheck,
 	previousRunTime time.Time,
@@ -572,13 +606,12 @@ func continueCountryVerdicts(
 	settings *DeriveCountryCheckSettings,
 ) (verdicts []*model.DeriveCountryVerdict, held bool) {
 	clientIdPreviousVerdicts := map[server.Id]*model.DeriveCountryVerdict{}
-	if runTime.Sub(previousRunTime) <= settings.MaxRunGap {
-		for _, verdict := range previousVerdicts {
-			clientIdPreviousVerdicts[verdict.ClientId] = verdict
-		}
+	for _, verdict := range previousVerdicts {
+		clientIdPreviousVerdicts[verdict.ClientId] = verdict
 	}
-	newCount := 0
+	inARow := runTime.Sub(previousRunTime) <= settings.MaxRunGap
 	verdicts = []*model.DeriveCountryVerdict{}
+	newVerdicts := []*model.DeriveCountryVerdict{}
 	for _, disagreement := range check.disagreements {
 		key, ok := deriveNodeKeyOf(disagreement.nodeId)
 		if !ok {
@@ -591,26 +624,37 @@ func continueCountryVerdicts(
 			FirstTime: runTime.UTC(),
 			Runs:      1,
 		}
+		verdicts = append(verdicts, verdict)
 		previous, ok := clientIdPreviousVerdicts[key.id]
 		if !ok {
-			newCount += 1
-		} else if previous.Listed == verdict.Listed && previous.Measured == verdict.Measured {
+			newVerdicts = append(newVerdicts, verdict)
+			continue
+		}
+		verdict.Held = previous.Held
+		if inARow && previous.Listed == verdict.Listed && previous.Measured == verdict.Measured {
 			verdict.FirstTime = previous.FirstTime
 			verdict.Runs = previous.Runs + 1
 			verdict.Confirmed = previous.Confirmed
 		}
-		verdicts = append(verdicts, verdict)
 	}
-	held = settings.HoldMinNew < newCount && settings.HoldShare*float64(check.measured) < float64(newCount)
-	if held {
+	if !previousRunTime.IsZero() && settings.HoldMinNew < len(newVerdicts) && settings.HoldShare*float64(check.measured) < float64(len(newVerdicts)) {
+		for _, verdict := range newVerdicts {
+			verdict.Held = true
+		}
 		return verdicts, true
 	}
 	for _, verdict := range verdicts {
-		if settings.ConfirmRuns <= verdict.Runs && settings.ConfirmTimeout <= runTime.Sub(verdict.FirstTime) {
-			verdict.Confirmed = true
+		confirmTimeout := settings.ConfirmTimeout
+		if verdict.Held {
+			confirmTimeout = settings.HeldConfirmTimeout
 		}
+		if settings.ConfirmRuns <= verdict.Runs && confirmTimeout <= runTime.Sub(verdict.FirstTime) {
+			verdict.Confirmed = true
+			verdict.Held = false
+		}
+		held = held || verdict.Held
 	}
-	return verdicts, false
+	return verdicts, held
 }
 
 // The disagreements by listed and measured country, most first, at most

@@ -236,7 +236,7 @@ func TestCountryCheckMisplacedExtendersJudgeNoOne(t *testing.T) {
 	for _, cell := range cells {
 		countryCells[cell.countryCode] = append(countryCells[cell.countryCode], cell)
 	}
-	measured, disagreement := judgeCountry(independentAnchors(anchors, world.settings), "jp", countryCells, cells, world.settings)
+	measured, _, disagreement := judgeCountry(independentAnchors(anchors, world.settings), "jp", countryCells, cells, world.settings)
 	connect.AssertEqual(t, measured, true)
 	if disagreement == nil {
 		t.Fatal("the misplaced extenders judged and found nothing")
@@ -463,9 +463,10 @@ func TestCountryCheckConfirmsOverTwoRuns(t *testing.T) {
 	connect.AssertEqual(t, len(next), 0)
 }
 
-// A run in which many providers newly disagree is held: a carrier's outage or
-// a bad place list would look like this. It confirms nothing new, and a
-// verdict confirmed before it stays confirmed.
+// Many providers that newly disagree in one run are held: a carrier's outage or
+// a bad place list would look like this. That run confirms nothing new, the
+// runs after it do not confirm the held ones until days have passed, and a
+// verdict confirmed before stays confirmed.
 func TestCountryCheckHoldsAMassChange(t *testing.T) {
 	settings := DefaultDeriveCountryCheckSettings()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -494,14 +495,124 @@ func TestCountryCheckHoldsAMassChange(t *testing.T) {
 	connect.AssertEqual(t, confirmedIds(verdicts), []server.Id{confirmedId, waitingId})
 
 	clientIds = append(clientIds, server.NewId())
-	verdicts, held = continueCountryVerdicts(countryCheckTestResult(1000, "de", clientIds...), start, previous, start.Add(8*time.Hour), settings)
-	connect.AssertEqual(t, held, true)
-	connect.AssertEqual(t, len(verdicts), len(clientIds))
-	connect.AssertEqual(t, confirmedIds(verdicts), []server.Id{confirmedId})
-
+	massCheck := countryCheckTestResult(1000, "de", clientIds...)
 	// the same number is a small share of a large fleet
 	_, held = continueCountryVerdicts(countryCheckTestResult(100000, "de", clientIds...), start, previous, start.Add(8*time.Hour), settings)
 	connect.AssertEqual(t, held, false)
+
+	// also when the job stood still before it
+	for _, after := range []time.Duration{8 * time.Hour, 16 * time.Hour} {
+		runTime := start.Add(after)
+		verdicts, held = continueCountryVerdicts(massCheck, start, previous, runTime, settings)
+		connect.AssertEqual(t, held, true)
+		connect.AssertEqual(t, len(verdicts), len(clientIds))
+		if after <= settings.MaxRunGap {
+			connect.AssertEqual(t, confirmedIds(verdicts), []server.Id{confirmedId})
+		} else {
+			connect.AssertEqual(t, len(confirmedIds(verdicts)), 0)
+		}
+		// the runs of the next three days: the two from before go their own
+		// way, and the others are confirmed by the last alone
+		for run := 1; run <= 9; run++ {
+			previousRunTime := runTime
+			runTime = runTime.Add(8 * time.Hour)
+			verdicts, held = continueCountryVerdicts(massCheck, previousRunTime, verdicts, runTime, settings)
+			connect.AssertEqual(t, held, run < 9)
+			if run < 9 {
+				connect.AssertEqual(t, confirmedIds(verdicts), []server.Id{confirmedId, waitingId})
+			} else {
+				connect.AssertEqual(t, len(confirmedIds(verdicts)), len(clientIds))
+			}
+		}
+	}
+}
+
+// A held verdict cannot shorten its wait by a change of its country or by a
+// gap between the runs: it starts over, and is held still.
+func TestCountryCheckKeepsAChangedVerdictHeld(t *testing.T) {
+	settings := DefaultDeriveCountryCheckSettings()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	clientId := server.NewId()
+	previous := []*model.DeriveCountryVerdict{
+		{ClientId: clientId, Listed: "jp", Measured: "de", FirstTime: start.Add(-64 * time.Hour), Runs: 9, Held: true},
+	}
+	for _, c := range []struct {
+		name                string
+		after               time.Duration
+		measuredCountryCode string
+		confirmed           bool
+	}{
+		{name: "the same", after: 8 * time.Hour, measuredCountryCode: "de", confirmed: true},
+		{name: "another country", after: 8 * time.Hour, measuredCountryCode: "fr"},
+		{name: "after a gap", after: 16 * time.Hour, measuredCountryCode: "de"},
+	} {
+		check := countryCheckTestResult(1000, c.measuredCountryCode, clientId)
+		verdicts, held := continueCountryVerdicts(check, start, previous, start.Add(c.after), settings)
+		next, nextHeld := continueCountryVerdicts(check, start.Add(c.after), verdicts, start.Add(c.after+8*time.Hour), settings)
+		if verdicts[0].Confirmed != c.confirmed || held == c.confirmed || next[0].Confirmed != c.confirmed || nextHeld == c.confirmed {
+			t.Errorf("%s: %+v then %+v, want confirmed %t", c.name, *verdicts[0], *next[0], c.confirmed)
+		}
+	}
+}
+
+// The first run ever has nothing to compare with, so none of its verdicts are
+// held, however many.
+func TestCountryCheckHoldsNothingOfTheFirstRun(t *testing.T) {
+	settings := DefaultDeriveCountryCheckSettings()
+	clientIds := []server.Id{}
+	for range 5 * settings.HoldMinNew {
+		clientIds = append(clientIds, server.NewId())
+	}
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	verdicts, held := continueCountryVerdicts(countryCheckTestResult(1000, "de", clientIds...), time.Time{}, nil, start, settings)
+	connect.AssertEqual(t, held, false)
+	connect.AssertEqual(t, len(verdicts), len(clientIds))
+	for _, verdict := range verdicts {
+		if verdict.Held || verdict.Confirmed {
+			t.Fatalf("the first run's verdict = %+v, want neither held nor confirmed", *verdict)
+		}
+	}
+}
+
+// Pings that no country explains -- here one extender answers from beside the
+// provider and every other far later than from anywhere on earth -- are
+// counted apart, and not as agreement.
+func TestCountryCheckCountsUnexplainedPingsApart(t *testing.T) {
+	world := newCountryCheckTestWorld()
+	extenderNodeIds := world.provenExtenders()
+	nodeId := world.provider("Tokyo", "Tokyo")
+	for i, extenderNodeId := range extenderNodeIds {
+		delayMs := 300.0
+		if i == 0 {
+			delayMs = 0
+		}
+		world.ping(nodeId, extenderNodeId, delayMs)
+	}
+	check := world.check()
+	connect.AssertEqual(t, check.measured, 1)
+	connect.AssertEqual(t, check.agreed, 0)
+	connect.AssertEqual(t, check.unexplained, 1)
+	connect.AssertEqual(t, len(check.disagreements), 0)
+}
+
+// A panic while a provider is judged reaches the caller, which recovers it: in
+// the goroutine that judges it would end the process.
+func TestCountryCheckPanicReachesTheCaller(t *testing.T) {
+	world := newCountryCheckTestWorld()
+	extenderNodeIds := world.provenExtenders()
+	nodeId := world.provider("Tokyo", "Frankfurt")
+	for _, extenderNodeId := range extenderNodeIds {
+		world.ping(nodeId, extenderNodeId, 0)
+	}
+	connect.AssertEqual(t, len(world.check().disagreements), 1)
+	// a verdict takes no extender, so there is no quickest one
+	world.settings.MinExtenders = 0
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("the check did not panic")
+		}
+	}()
+	world.check()
 }
 
 // The pairs a run names are bounded, the rest added into other/other, and a
@@ -623,5 +734,21 @@ func TestDeriveLocationsRecordsCountryCheck(t *testing.T) {
 			}
 		}
 		connect.AssertEqual(t, model.GetLiveConnectionListings(ctx, disagreeingIds), listings)
+
+		// a check that panics costs the run its counts, and nothing else
+		jobSettings.CountryCheck.MinExtenders = 0
+		runTime := now.Add(16 * time.Hour)
+		result, err := deriveLocations(ctx, places, settings, jobSettings, runTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, ok := model.GetDeriveLocationsRun(ctx)
+		connect.AssertEqual(t, ok, true)
+		connect.AssertEqual(t, run.RunTime.Unix(), runTime.Unix())
+		connect.AssertEqual(t, run.Nodes, result.Nodes)
+		connect.AssertEqual(t, run.CountryCheckTested, 0)
+		verdictsRunTime, verdicts, _ := model.GetDeriveCountryVerdicts(ctx)
+		connect.AssertEqual(t, verdictsRunTime.Unix(), now.Add(8*time.Hour).Unix())
+		connect.AssertEqual(t, len(verdicts), 2)
 	})
 }

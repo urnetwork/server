@@ -664,11 +664,12 @@ var statsDeriveLightBoundFalsifiedGauge = newStatsGaugeVec(
 // The country check of the last derivation (taskworker/work
 // derive_location_country_check.go). It is counted only: no provider is moved
 // or dropped by it. The verdicts moved and dropped include their confirmed
-// ones, and unmeasured are the providers with a ping but too few proven
-// extenders near the country they are listed in.
+// ones; unexplained are the providers whose pings fit no country at all, and
+// unmeasured those with a ping but too few proven extenders near the country
+// they are listed in.
 var statsDeriveCountryCheckProvidersGauge = newStatsGaugeVec(
 	"derive_country_check_providers",
-	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unmeasured (counted only, never moved or dropped)",
+	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unexplained (their pings fit no country), unmeasured (counted only, never moved or dropped)",
 	"verdict",
 )
 var statsDeriveCountryCheckDisagreementsGauge = newStatsGaugeVec(
@@ -684,7 +685,7 @@ var statsDeriveCountryCheckExtendersGauge = newStatsGaugeVec(
 )
 var statsDeriveCountryCheckHeldGauge = newStatsGauge(
 	"derive_country_check_held",
-	"1 when so many providers newly disagreed in the last derivation's country check that the run confirmed no verdict, else 0",
+	"1 while verdicts of the country check are held, because so many providers newly disagreed in one derivation that they are confirmed only after days, else 0",
 )
 
 // The derive job's capacity (GEOMAP §5.3, "Scale"; SIGNALS.md §2.19c,
@@ -1598,6 +1599,7 @@ func statsRefreshDerivedLocations(ctx context.Context) {
 			{labelValues: []string{"dropped"}, value: float64(run.CountryCheckDropped)},
 			{labelValues: []string{"moved_confirmed"}, value: float64(run.CountryCheckMovedConfirmed)},
 			{labelValues: []string{"dropped_confirmed"}, value: float64(run.CountryCheckDroppedConfirmed)},
+			{labelValues: []string{"unexplained"}, value: float64(run.CountryCheckUnexplained)},
 			{labelValues: []string{"unmeasured"}, value: float64(run.CountryCheckTested - run.CountryCheckMeasured)},
 		})
 		disagreements := []statsLabeledValue{}
