@@ -168,10 +168,14 @@ func getNetworkAclHeadIn(ctx context.Context, conn server.PgQuerier, networkId s
 // grace_end_time (network_downgrade_grace_model.go), read in the same query, so
 // a network shows here as in a grace only once the grace pass has started it,
 // enforcing its stale policy until then, the closed direction. A network that
-// pays again is here from its payment's commit: the transaction that writes the
-// balance making it pro or team clears its grace
-// (endPaidNetworkDowngradeGraceInTx). A Community network outside a grace has
-// no head row at all. With the rule off every head is here, as before.
+// pays again for a plan that hosts its store is here from its payment's commit:
+// the transaction that writes the balance making it so clears its grace
+// (endPaidNetworkDowngradeGraceInTx). One whose log waits for its hand-back
+// while its plan hosts no store stays out, a grace or none: its log goes on at
+// its own store (NetworkLogLocal), and api's copy is a policy its devices left
+// behind, as on Pro after its move home (QD-1933) or beside copies kept on
+// credits. Any other Community network outside a grace has no head row at all.
+// With the rule off every head is here, as before.
 // The tick tasks skip a network during grace and while a renewal awaits its hand-back.
 // §19.10's restore reads every head, a grace's included (getNetworkAclHeads).
 func GetNetworkAclHeads(ctx context.Context) (heads map[server.Id]*NetworkAclHead, returnErr error) {
@@ -193,19 +197,27 @@ func getNetworkAclHeads(ctx context.Context, leaveOutGraces bool) (heads map[ser
 		SELECT network_id, version, chain, has_document
 		FROM network_acl_head
 	`
+	args := []any{}
 	if leaveOutGraces {
 		sql = `
 			SELECT network_acl_head.network_id, network_acl_head.version, network_acl_head.chain, network_acl_head.has_document
 			FROM network_acl_head
 			LEFT JOIN network_quota_state ON network_quota_state.network_id = network_acl_head.network_id
-			WHERE NOT (` + networkInDowngradeGraceSql + `)
+			LEFT JOIN network_config_handback ON
+				network_config_handback.network_id = network_acl_head.network_id AND
+				network_config_handback.adopted_version IS NULL
+			WHERE
+				NOT (` + networkInDowngradeGraceSql + `) AND
+				(network_config_handback.network_id IS NULL OR ` + networkStorageHostedSql("network_acl_head.network_id", 1) + `)
 		`
+		args = append(args, server.NowUtc())
 	}
 	heads = map[server.Id]*NetworkAclHead{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			sql,
+			args...,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

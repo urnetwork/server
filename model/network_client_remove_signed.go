@@ -617,7 +617,7 @@ func init() {
 // and for a paid network whether api holds no head for it. An ephemeral client's enrollment waits for base 1 at api
 // unless the network's log is local (enrollNetworkClientWithSettings), and an adoption writes the head, so a paid
 // network with an ephemeral client and no head is one whose log its upgrade has not yet adopted (NetworkLogLocal's
-// paid case). Without MG2 the free tier alone answers. While the process does not know the switch, the answer is as if
+// paid case), and one with a head keeps its log there once its own store took it over (networkLogLocalOf). Without MG2 the free tier alone answers. While the process does not know the switch, the answer is as if
 // it were on, for the caller to refuse on.
 func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, settings *NetworkLogLocalSettings) bool {
 	if !settings.CommunityLocal && !settings.Unknown {
@@ -632,7 +632,7 @@ func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId se
 	}
 	head, err := getNetworkAclHeadInTx(ctx, tx, networkId)
 	server.Raise(err)
-	return head == nil
+	return head == nil || networkLogLocalOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId))
 }
 
 // A reap's callback (reapEphemeralClientInTx), in its transaction after the client's deactivation: on a network whose

@@ -417,6 +417,7 @@ user stack hosted-to-store sidecare2e TestE2eUserHome8 tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Mail tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8OnCredits tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8MoveDown tags=sidecar_native_s5
+user stack hosted-to-store sidecare2e TestE2eUserHome8ProMovesHome tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8TeamOnCredits tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Suspended tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb4
