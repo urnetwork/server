@@ -840,6 +840,7 @@ user stack hosted sidecare2e TestE2eUserPick14 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserPar12
 user stack default sidecare2e TestE2eUserPar12Sdk
 user stack default sidecare2e TestE2eUserPar12BusySession
+user stack default sidecare2e TestE2eUserPar12NewSession
 user stack default sidecare2e TestE2eUserPar13
 user stack default sidecare2e TestE2eUserPar13NoWaits
 user stack default sidecare2e TestE2eUserPar13BusySession
