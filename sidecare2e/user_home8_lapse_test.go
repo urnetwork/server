@@ -376,9 +376,3 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 		"(errStorageMigrateWholeIncomplete: its log handover, config and repo copy are not wired), the core proposes no migration for a downgrade or a lapse " +
 		"(sdk/sidecar_storage_bar.go), so ST14 leads to no Move, and the sdk answers Migrate as not built (sdk/sidecar_storage_migrations.go)")
 }
-
-// HOME-8's ST14 line after a failed card: "Your Pro payment didn't go through", beside Update payment.
-func TestE2eUserHome8PaymentNamed(t *testing.T) {
-	t.Skip("ST14 cannot tell a known failed payment from an unknown reason: GET /sidecar/limits gives a device the window's kind and end alone " +
-		"(sidecar.QuotaLimits.GraceKind and GraceEndTime), and network_quota_state keeps no reason beside the kind, so no app can name the payment")
-}

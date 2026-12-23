@@ -132,11 +132,11 @@ func TestE2eUserHome8(t *testing.T) {
 		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%s until %s", status.GraceKind, time.UnixMilli(status.GraceEndMillis).UTC().Format("January 2, 2006")))
 		closing.Screens().Says("phone", "storage", sidecar.StorageGraceKindChosen, sam.end.UTC().Format("January 2, 2006"))
 		words, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "storage", "status"))
-		if line := "grace:      lapse, the hosted copies deleted at " + dana.end.UTC().Format(time.RFC3339); err != nil || !strings.Contains(string(words), line+"\n") {
+		if line := "grace:      lapse, the payment didn't go through, the hosted copies deleted at " + dana.end.UTC().Format(time.RFC3339); err != nil || !strings.Contains(string(words), line+"\n") {
 			t.Fatalf("ur storage status does not say %q: %v\n%s", line, err, words)
 		}
 		closing.Screens().Showed("laptop", "storage status", string(words))
-		closing.Screens().Says("laptop", "storage status", "grace:      lapse", "the hosted copies deleted at")
+		closing.Screens().Says("laptop", "storage status", "grace:      lapse", "the payment didn't go through", "the hosted copies deleted at")
 
 		// 5. The hosted copy takes no new file, and is still read and tidied.
 		if err := world.Restart(WorldBlockEvs); err != nil {
@@ -244,12 +244,15 @@ type userHome8Network struct {
 	// the window it is in, "" for none, and when its hosted copy goes
 	kind string
 	end  time.Time
+	// why it began, where its store said that a payment failed
+	reason string
 	// every warning its owner must have been sent by now, oldest first
 	warnings []*userHome8Warning
 }
 
 type userHome8Warning struct {
 	kind     string
+	reason   string
 	leadDays int
 	end      time.Time
 }
@@ -411,7 +414,7 @@ func (self *userHome8Journey) requireNoGrace(ctx context.Context, network *userH
 	if grace, err := model.GetNetworkDowngradeGrace(ctx, network.NetworkId); err != nil || grace != nil {
 		self.t.Fatalf("%s's grace goes on as %+v, %v", network.Name, grace, err)
 	}
-	network.kind, network.end = "", time.Time{}
+	network.kind, network.reason, network.end = "", "", time.Time{}
 }
 
 // When the device's own rule warns of the network's end after at, with the days each gives.
@@ -447,7 +450,7 @@ func (self *userHome8Journey) requireWarnings(ctx context.Context) {
 					return warning.kind == network.kind && warning.leadDays == days
 				})
 				if !sent && !now.Before(network.end.Add(-lead)) {
-					network.warnings = append(network.warnings, &userHome8Warning{kind: network.kind, leadDays: days, end: network.end})
+					network.warnings = append(network.warnings, &userHome8Warning{kind: network.kind, reason: network.reason, leadDays: days, end: network.end})
 				}
 			}
 		}
@@ -478,9 +481,10 @@ func (self *userHome8Journey) requireWarnings(ctx context.Context) {
 			if mail.subject != "Your hosted storage will be deleted "+left {
 				t.Fatalf("%s's warning is headed %q", network.Name, mail.subject)
 			}
-			// no store told the server that a payment failed, or the mail does not know it
-			if text := strings.ToLower(mail.body); strings.Contains(text, "payment") || strings.Contains(text, "card") {
-				t.Fatalf("%s's warning blames a payment:\n%s", network.Name, mail.body)
+			// only where the store told the server that a payment failed
+			blames := strings.Contains(mail.body, "because the payment didn't go through")
+			if text := strings.ToLower(mail.body); blames != (want.reason != "") || !blames && (strings.Contains(text, "payment") || strings.Contains(text, "card")) {
+				t.Fatalf("%s's warning, whose reason is %q, says:\n%s", network.Name, want.reason, mail.body)
 			}
 		}
 	}
@@ -520,11 +524,12 @@ func (self *userHome8Journey) requireShown(ctx context.Context, network *userHom
 	shows := func() bool {
 		state = network.Owner().Sidecar().StorageStatus()
 		due, _ := network.nextWarning(time.Now())
-		return state.GraceKind == network.kind && userHome8Millis(state.GraceEnd) == userHome8Millis(network.end) && userHome8Millis(state.GraceWarning) == userHome8Millis(due)
+		return state.GraceKind == network.kind && state.GraceReason == network.reason && userHome8Millis(state.GraceEnd) == userHome8Millis(network.end) &&
+			userHome8Millis(state.GraceWarning) == userHome8Millis(due)
 	}
 	if err := controlPlaneAwait(ctx, userHome8ShownLimit, time.Second, func() (bool, error) { return shows(), nil }); err != nil {
-		self.t.Fatalf("%s's laptop shows a grace of %q to %s, the next warning at %s, want %q to %s: %v",
-			network.Name, state.GraceKind, state.GraceEnd, state.GraceWarning, network.kind, network.end, err)
+		self.t.Fatalf("%s's laptop shows a grace of %q (%q) to %s, the next warning at %s, want %q (%q) to %s: %v",
+			network.Name, state.GraceKind, state.GraceReason, state.GraceEnd, state.GraceWarning, network.kind, network.reason, network.end, err)
 	}
 }
 
@@ -541,7 +546,7 @@ func (self *userHome8Journey) awaitPhone(ctx context.Context, app *sdk.Sidecar, 
 		}))
 		select {
 		case err := <-answer:
-			return err == nil && status.GraceKind == network.kind && status.GraceEndMillis == userHome8Millis(network.end) && status.GraceWarningMillis == userHome8Millis(due), err
+			return err == nil && status.GraceKind == network.kind && status.GraceReason == network.reason && status.GraceEndMillis == userHome8Millis(network.end) && status.GraceWarningMillis == userHome8Millis(due), err
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
@@ -747,6 +752,7 @@ func (self *userHome8Store) failCard(ctx context.Context, network *userHome8Netw
 	requireUserHomeDowngradeTier(ctx, t, network.NetworkId, model.NetworkTierPro)
 	self.reach(network.purchase.ExpiresDate.Add(self.settings.BillingGrace))
 	self.endPro(ctx, network, fell)
+	network.reason = sidecar.StorageGraceReasonPaymentFailed
 }
 
 // The owner's Pro renews for its next month.
