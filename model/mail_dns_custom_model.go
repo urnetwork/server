@@ -432,6 +432,12 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 		}
 	}
 	delegate := slices.Contains(groups, "delegate")
+	if delegate {
+		// a transaction of its own: the label's lock comes before the domain row's and the zone's, which the next one takes
+		if err := addSmtpCustomDomainDelegation(ctx, root, networkId); err != nil {
+			return nil, err
+		}
+	}
 	pending := false
 	now := server.NowUtc()
 	err = dnsCatchRefusal(func() {

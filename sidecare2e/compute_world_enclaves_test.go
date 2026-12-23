@@ -174,6 +174,8 @@ type enclaveWorldExtension struct {
 	client func() *http.Client
 	// Runs once a room's Sidecar is enrolled, before its daemon joins.
 	enrolled func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id) error
+	// Adds to a room's daemon what the image's own has and the fixture's leaves out, before it joins.
+	daemon func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id, args *sidecar.EnclaveDaemonArgs) error
 	// Starts a room's agents' role, in place of a service that only stays up, and takes over its cards after.
 	startHarness func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
 		read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error)
@@ -929,6 +931,11 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 		}
 		defer binding.Close()
 		if args.Agents, err = self.agents(joined, enclaveId, binding); err != nil {
+			return err
+		}
+	}
+	if self.extension != nil && self.extension.daemon != nil {
+		if err := self.extension.daemon(ctx, self, enclaveId, args); err != nil {
 			return err
 		}
 	}
