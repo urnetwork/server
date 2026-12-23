@@ -24,16 +24,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
-// The cases whole. A shipped build can neither install nor run a template yet, so none of them is a pass, and each names
-// what it waits on beside that. What the product does today is held by the part tests below, on a deployment's half that
-// is the test's own (user_tmpl_checks_host_test.go).
-const tmplChecksNoProvider = "nothing implements sidecar.ProgramTemplateProvider, the reader of a repository, the fetching of tools and the checkout in the agents' enclave, so no shipped build installs or runs a template"
-
-// TMPL-8: what the agent is given, and its three attempts.
-func TestE2eUserTmpl8(t *testing.T) {
-	t.Skip("TMPL-8 waits on a provider: " + tmplChecksNoProvider + "; on the agent a run starts, with its situation note and the meter's line each turn; and on the open thread of a run that could not run, which an agents' enclave may not write into its sponsor's vault (sidecar.recordRoutesFor), report_problem's included. TestE2eUserTmpl8Attempts holds the instructions, the three attempts and the run and the install stopped by the missing uv")
-}
-
 const (
 	tmplChecksTrigger = "weekly mon 06:00"
 	// Text of Dana's repositories, which no hosted service may hold.
@@ -268,16 +258,17 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		}
 		world.host.serve(biome.Tool, biome.Version, genuine)
 
-		// the eval suite's Inspect starts with the template's env file; the proxy sees nobody but the git host
+		// the eval suite's Vitest starts with the template's env file; the proxy sees nobody but the git host
+		guarded := len(world.host.ran("acme/web", "install"))
 		_, evals := world.install(ctx, t, "evals", "acme/web")
 		env := map[string]string{}
 		for line := range strings.Lines(world.files(ctx, t, "acme/web")[".ur/evals/env"]) {
 			name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
 			env[name] = value
 		}
-		inspected := slices.DeleteFunc(world.host.ran("acme/web", "install"), func(command *tmplChecksCommand) bool { return command.Check.Tool != "Inspect" })
-		if len(evals.Checks) != 1 || len(inspected) != 1 || env["DO_NOT_TRACK"] != "1" || !maps.Equal(inspected[0].Env, env) {
-			t.Fatalf("Inspect ran %d times, under another environment than the env file's %v", len(inspected), env)
+		suites := world.host.ran("acme/web", "install")[guarded:]
+		if len(evals.Checks) != 1 || len(suites) != 1 || suites[0].Check.Tool != "Vitest" || env["DO_NOT_TRACK"] != "1" || !maps.Equal(suites[0].Env, env) {
+			t.Fatalf("Vitest ran %d times, under another environment than the env file's %v", len(suites), env)
 		}
 		if strangers := world.host.strangers(); len(strangers) != 0 {
 			t.Fatalf("the tools called %v", strangers)
@@ -294,7 +285,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 				t.Fatalf("%s with no switches: %v %s", check.Tool, err, out)
 			}
 		}
-		if strangers := world.host.strangers(); len(strangers) != 2 || !strings.HasPrefix(strangers[0], "telemetry.biome.example") || !strings.HasPrefix(strangers[1], "analytics.eval.example") {
+		if strangers := world.host.strangers(); len(strangers) != 2 || !strings.HasPrefix(strangers[0], "telemetry.biome.example") || !strings.HasPrefix(strangers[1], "telemetry.vite.example") {
 			t.Fatalf("with no switches the proxy saw %v", strangers)
 		}
 		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "Unexpected any. Specify", "command": "cargo clippy --locked"})
@@ -421,6 +412,10 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		world.reports.awaitStopped(ctx, t, reason)
 		if len(world.host.asked()) != 5 || len(world.host.kept()) != 1 {
 			t.Fatal("a run with no uv still asked for a fix or kept a result")
+		}
+		// the enclave may not write in her vault, so her own device files it from the run's result
+		if row := world.thread(ctx, t, "problem", reason); row.State != "open" || row.WaitsOn != "person" || !row.Blocks {
+			t.Fatalf("Dana's threads show the run that couldn't run as %+v", row)
 		}
 		// and an install's first run tells Dana why, changing nothing until uv is there and she installs it again
 		request, gate := world.approve(ctx, t, "ci-gate", repository)

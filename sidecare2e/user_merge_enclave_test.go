@@ -302,13 +302,13 @@ func (self *userEncWorld) requireSettingsKept(ctx context.Context, t testing.TB,
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := theirs.Read(ctx, enclaveId)
-	if err != nil || read.File == nil {
-		t.Fatalf("the enclave reads its settings as %+v, %v", read, err)
+	kept, err := userEncSettingsThere(ctx, room)
+	if err != nil {
+		t.Fatalf("the enclave reads its settings: %v", err)
 	}
-	changed := *read.File
+	changed := *kept
 	changed.Released = append(slices.Clone(changed.Released), released)
-	if _, err := theirs.Write(ctx, read, &changed); !errors.Is(err, sidecar.ErrEnclaveSettingsWriter) {
+	if _, err := theirs.Write(ctx, &sidecar.EnclaveSettingsRead{EnclaveId: enclaveId, File: kept}, &changed); !errors.Is(err, sidecar.ErrEnclaveSettingsWriter) {
 		t.Errorf("the enclave wrote its sponsor's settings: %v", err)
 	}
 	encoded, err := json.Marshal(&changed)
@@ -335,6 +335,9 @@ func (self *userEncWorld) requireSettingsKept(ctx context.Context, t testing.TB,
 		}
 		return len(read.PassedOver) != 0, nil
 	})
+	if read, err := userEncSettingsThere(ctx, room); err != nil || len(read.Released) != len(kept.Released) {
+		t.Errorf("after its own write the enclave reads its settings as %+v, %v", read, err)
+	}
 }
 
 // Fails where the app's surface has a switch for what an enclave's agents read of their sponsor's summaries: it reads
