@@ -2437,24 +2437,22 @@ func RemoveExpiredAuthCodes(ctx context.Context, minTime time.Time) (authCodeCou
 				return
 			}
 
-			server.CreateTempTableInTx(ctx, tx, "temp_auth_code_id(auth_code_id uuid)", authCodeIds...)
-
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 				DELETE FROM auth_code
-				USING temp_auth_code_id
-				WHERE auth_code.auth_code_id = temp_auth_code_id.auth_code_id
+				WHERE auth_code_id = ANY($1::uuid[])
 				`,
+				authCodeIds,
 			))
 
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 				DELETE FROM auth_code_role
-				USING temp_auth_code_id
-				WHERE auth_code_role.auth_code_id = temp_auth_code_id.auth_code_id
+				WHERE auth_code_id = ANY($1::uuid[])
 				`,
+				authCodeIds,
 			))
 		})
 
