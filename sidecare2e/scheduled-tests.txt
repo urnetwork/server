@@ -1172,6 +1172,7 @@ user stack store sidecare2e TestE2eUserBw8 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw8BadServers tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw8BadServers tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserOpen1
+user stack default sidecare2e TestE2eUserOpen1Site tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserOpen2 TestE2eUserOpen2Team TestE2eUserOpen2FetchedPage
 user stack default sidecare2e TestE2eUserOpen3
 user stack default sidecare2e TestE2eUserOpen4 TestE2eUserOpen4Enclave
