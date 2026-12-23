@@ -23,6 +23,7 @@ type testingUrlCompletedPlanNode struct {
 	RowsRechecked float64                       `json:"Rows Removed by Index Recheck"`
 	SharedHits    float64                       `json:"Shared Hit Blocks"`
 	SharedReads   float64                       `json:"Shared Read Blocks"`
+	HeapFetches   float64                       `json:"Heap Fetches"`
 	Plans         []testingUrlCompletedPlanNode `json:"Plans"`
 }
 

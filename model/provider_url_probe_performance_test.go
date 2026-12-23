@@ -74,14 +74,27 @@ func TestUrlProbeDueHundredThousandProviders(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_location_reliability SET arin_risk=false`))
 			updateProviderUrlProbeEligibility(ctx, tx)
-			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_egress_health_history
-				(run_id,client_id,measured_at,ok_count,total_count,class_results,tls_authentication_failure,url_probe,url_probe_policy_version)
-				SELECT md5(client_id::text || '-census-success-' || i)::uuid,client_id,
-					$1::timestamp-i*interval '20 minutes',1,1,'{}'::jsonb,false,true,1
-				FROM provider_egress_probe_cycle CROSS JOIN generate_series(0,9) AS i`, now))
-			server.RaisePgResult(tx.Exec(ctx, `ANALYZE provider_egress_health_history`))
 			server.RaisePgResult(tx.Exec(ctx, `ANALYZE network_client_location_reliability`))
 		})
+		storeRuns := func(newest, oldest int) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_egress_health_history
+					(run_id,client_id,measured_at,ok_count,total_count,class_results,tls_authentication_failure,url_probe,url_probe_policy_version)
+					SELECT md5(client_id::text || '-census-success-' || i)::uuid,client_id,
+						$1::timestamp-i*interval '20 minutes',1,1,'{}'::jsonb,false,true,1
+					FROM provider_egress_probe_cycle CROSS JOIN generate_series($2::integer,$3::integer) AS i`, now, newest, oldest))
+			})
+		}
+		// The most rows without a vacuum that the census meets: a day of the
+		// history is vacuumed every VacuumInsertThreshold (50,000) new rows, and
+		// across midnight the census reads two days, so the newest run of each
+		// provider, 100,000 rows, comes after the vacuum.
+		storeRuns(1, 9)
+		testingWaitToVacuum(t, ctx)
+		server.MaintenanceDb(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_health_history`))
+		})
+		storeRuns(0, 0)
 		snapshotCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		startedAt = time.Now()
