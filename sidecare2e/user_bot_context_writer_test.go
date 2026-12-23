@@ -69,6 +69,13 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		}
 		deskHarness := userBot4Harness(t, deskCore, deskModel)
 		awaitPassiveVaultT3(t, ctx, "the CI machine's run in Dana's vault", func(ctx context.Context) (bool, error) {
+			// her desk takes in what others deposit, as the pass of ur daemon's record loop does
+			if err := deskRecord.Ingester().Ingest(ctx, vaultId); err != nil {
+				return false, err
+			}
+			if err := deskRecord.Flush(ctx); err != nil {
+				return false, err
+			}
 			view, err := deskRecord.SessionReader().Open(ctx, vaultId, runId)
 			return err == nil && len(view.Nodes) == 2, nil
 		})
