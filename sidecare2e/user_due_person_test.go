@@ -287,8 +287,8 @@ func due22Type(ctx context.Context, t testing.TB, console *dueConsole, when, tex
 //
 // TestE2eUserDue22Moves holds the step that was already at work when Sam came
 // back, TestE2eUserDue22Helps the helping work, TestE2eUserDue22Target the
-// target the bench sets, and TestE2eUserDue22Engine names what of it needs a
-// machine this one is not.
+// target the bench sets, and MODEL-2 the cgroup of an engine that is a program
+// of its own (checkDue22Engine).
 func TestE2eUserDue22(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-22")
 	closing := newDueCaseClose(t, "DUE-22")

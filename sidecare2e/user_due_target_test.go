@@ -6,8 +6,17 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
@@ -126,10 +135,70 @@ func TestE2eUserDue22Target(t *testing.T) {
 	})
 }
 
-// DUE-22, what of it needs another machine. The lowered threads, the echo, the
-// targets and the moves are in the case's other tests.
-func TestE2eUserDue22Engine(t *testing.T) {
-	t.Skip("not run: ur-engine, the program that runs a local model, gets a cgroup of its own with a low cpu.weight and memory.high (harness_cgroup_linux.go) " +
-		"where the daemon's service has a delegated cgroup v2 subtree. This container mounts /sys/fs/cgroup read-only and holds no ur-engine; TestHarnessHostsEngineHigh holds the figures. " +
-		"The classes on macOS are held by TestHarnessPriorityDarwinQos on a Mac, and those on Windows need Windows")
+// Where the kernel's cgroups are.
+const due22Cgroups = "/sys/fs/cgroup"
+
+// The cgroup that holds the process pid.
+func due22Cgroup(t testing.TB, pid int) string {
+	t.Helper()
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	name, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "0::")
+	if err != nil || !ok {
+		t.Fatalf("the cgroup of process %d is %q: %v", pid, data, err)
+	}
+	return name
+}
+
+// The cgroup delegated to this process's service, as systemd marks the one of a
+// daemon's unit, or "".
+func due22Unit(t testing.TB) string {
+	t.Helper()
+	unit, mark := path.Dir(due22Cgroup(t, os.Getpid())), make([]byte, 2)
+	if n, err := unix.Getxattr(filepath.Join(due22Cgroups, unit), "user.delegate", mark); err != nil || string(mark[:n]) != "1" {
+		return ""
+	}
+	return unit
+}
+
+// DUE-22, step 1, for a model whose engine is a program of its own: it has a
+// cgroup to itself beside the daemon's, with the least CPU weight and a bound on
+// its memory that keeps the headroom. MODEL-2 runs such an engine and calls
+// this while it answers. The answer checks that the group went with the engine.
+func checkDue22Engine(t testing.TB, engine int) (gone func()) {
+	t.Helper()
+	unit := due22Unit(t)
+	if unit == "" {
+		t.Log("DUE-22 not run: the engine's cgroup. This container delegates no cgroup v2 subtree to its tests, as a daemon's unit does")
+		return func() {}
+	}
+	group := due22Cgroup(t, engine)
+	if path.Dir(group) != unit || !strings.HasPrefix(path.Base(group), "ur-engine-") {
+		t.Fatalf("the engine runs in %s, want a group of its own in %s", group, unit)
+	}
+	read := func(control string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(due22Cgroups, group, control))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(data))
+	}
+	var info unix.Sysinfo_t
+	if err := unix.Sysinfo(&info); err != nil {
+		t.Fatal(err)
+	}
+	total := float64(info.Totalram) * float64(info.Unit)
+	high, err := strconv.ParseInt(read("memory.high"), 10, 64)
+	if err != nil || high <= 0 || float64(high) > total*(1-sidecar.DefaultHarnessSettings().Hosts.MemoryMargin) {
+		t.Fatalf("the engine's memory.high is %q of %.0f bytes: %v", read("memory.high"), total, err)
+	}
+	if weight, held := read("cpu.weight"), read("cgroup.procs"); weight != "1" || held != strconv.Itoa(engine) {
+		t.Fatalf("the engine's group has cpu.weight %s and holds %q, want 1 and the engine %d alone", weight, held, engine)
+	}
+	return func() {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(due22Cgroups, group)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the engine's cgroup is left behind it: %v", err)
+		}
+	}
 }
