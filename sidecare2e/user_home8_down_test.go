@@ -101,11 +101,12 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 			files := journey.moveHome(ctx, network, phones[network], moving.reason)
 			closing.Screens().Showed("phone", userHome8FilePath, network.text)
 
-			// the worker's next look finds nothing left to delete, and says nothing more, to the end and past it
+			// a fall's window keeps its end whatever moved (§20.7 has only a payment end it), so what the hosted store keeps
+			// of a network that left, its stopped log and its configuration, goes then, and nothing at home does
 			journey.pass(ctx)
-			journey.requireNoGrace(ctx, network)
+			journey.requireGrace(ctx, network, network.kind, end)
 			journey.walk(ctx, end.AddDate(0, 0, 2))
-			journey.requireWarnings(ctx)
+			journey.requireEmptied(ctx, network)
 			journey.requireAtHome(ctx, network, app)
 			phoneId := app.Core().Identity().SidecarId
 			expected = append(expected, &caseNetwork{
@@ -220,6 +221,32 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		{repo: repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}},
 		{repo: repo, path: "at-home.txt", versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(again)}}},
 	}
+}
+
+// Lets the worker's jobs run at their own times until nothing of the network's is left at api and the hosted store.
+func (self *userHome8Journey) requireEmptied(ctx context.Context, network *userHome8Network) {
+	t := self.t
+	t.Helper()
+	started := self.clock.Now()
+	for {
+		head, err := model.GetNetworkAclHead(ctx, network.NetworkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended, err := model.DowngradeGraceDeleteEnded(ctx, network.NetworkId, network.fell)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if head == nil && ended {
+			break
+		}
+		if 7*24*time.Hour < self.clock.Now().Sub(started) {
+			t.Fatalf("a week after %s's window ended api still holds the log it moved home (%t) and the deletion ended %t", network.Name, head != nil, ended)
+		}
+		self.clock.advanceTo(self.jobs.nextRun())
+		self.jobs.run(ctx)
+	}
+	self.requireNoGrace(ctx, network)
 }
 
 // The phone shows no window and no move that waits, and reads the file from the store it holds.
@@ -407,6 +434,8 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		libraryId, campaignId := acme.createRepo(ctx, "Library"), acme.createLaptopRepo(ctx)
 		library := world.write(ctx, acme.laptop, libraryId, "library", 1, 6)
 		world.write(ctx, acme.laptop, campaignId, "campaign", 2, 2)
+		noteText := closing.currentCapture().CanaryText("library note")
+		requireUserHomeDowngradeWrite(ctx, t, userHomeDowngradeRepo(t, acme.laptop, libraryId), "note.txt", noteText)
 		world.scale(world.count(ctx, networkId), 200)
 		balance := acme.balance()
 		balance.hour(ctx)
@@ -427,6 +456,10 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%d days left, move to local storage %t", warning.DaysLeft, warning.MoveToIslands))
 		closing.Screens().Says("phone", "storage", "30 days left, move to local storage true")
 		acme.checkReadOnly(ctx, libraryId, library[0])
+		if read := userFindRead(ctx, t, acme.phone.app.GetEvs(), userHome8SdkId(t, libraryId), "note.txt", 0); string(read.Data) != noteText {
+			t.Fatalf("the phone reads %d bytes of the suspended store's note", len(read.Data))
+		}
+		closing.Screens().Showed("phone", "note.txt", noteText)
 		configId, err := gkmConcurrencyConfigRepoId(acme.laptop)
 		if err != nil {
 			t.Fatal(err)

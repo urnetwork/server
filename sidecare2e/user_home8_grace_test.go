@@ -211,6 +211,12 @@ func TestE2eUserHome8(t *testing.T) {
 		for _, network := range []*userHome8Network{dana, kim} {
 			journey.requireShown(ctx, network)
 		}
+		for _, network := range []*userHome8Network{sam, acme, lee, ben} {
+			expected = append(expected, &caseNetwork{
+				network: network.T3Network, gone: "its window ended, and the worker deleted its hosted log and files",
+				draws: map[string]int64{sidecar.QuotaMeterEvs: int64(len(network.text))},
+			})
+		}
 		privacy.Check(ctx, t)
 		closing.expect(expected...)
 		closing.finish(ctx, t)
@@ -621,13 +627,18 @@ func (self *userHome8Journey) requireDeleted(ctx context.Context, networks ...*u
 		self.clock.advanceTo(self.jobs.nextRun())
 		self.jobs.run(ctx)
 	}
+	// a shred waits out the time evs keeps a repo's state, here on the worker's clock alone, which evs does not share
+	select {
+	case <-ctx.Done():
+	case <-time.After(evsservice.DefaultEvsSettings().RepoCacheTtl):
+	}
 	for _, network := range networks {
 		self.requireNoGrace(ctx, network)
 		if ended, err := model.DowngradeGraceDeleteEnded(ctx, network.NetworkId, network.fell); err != nil || !ended {
 			t.Fatalf("%s's deletion did not end as one of the fall at %s: %v", network.Name, network.fell, err)
 		}
-		if _, err := network.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userHome8FilePath, Fresh: true}, &strings.Builder{}); err == nil {
-			t.Fatalf("%s's laptop still reads the hosted copy", network.Name)
+		if _, err := network.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userHome8FilePath, Fresh: true}, &strings.Builder{}); !sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_SHREDDING) {
+			t.Fatalf("%s's laptop is not told that the hosted copy is deleted: %v", network.Name, err)
 		}
 	}
 	// what the last stage takes of a log it takes at once
