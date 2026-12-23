@@ -32,12 +32,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// What stands between a run in build1 itself and a stand-in in its own bash. A run on the person's device reaches build1
-// by ssh_exec, ur bash or enclave_exec, which user_human_room_test.go and user_human_room_agent_test.go run.
-const userHumanEnclaveRunnerMissing = "requires a dialog for a call the enclave's own Harness makes: build1 has no person at it, and a " +
-	"stand-in's prompt stays on the device whose Harness runs the call (QD-2000), so its agent's bash with a stand-in is refused as " +
-	"unavailable (sidecar/harness_tool_bash.go, DESIGN-COMPUTE 37.16)"
-
 // One service_call's arguments with a JSON body.
 func userHumanCall(t testing.TB, method, path string, body map[string]string) string {
 	t.Helper()
