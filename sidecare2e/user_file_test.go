@@ -155,8 +155,14 @@ func TestE2eUserFile1(t *testing.T) {
 			t.Errorf("the find of **/plan.md printed %v", rows)
 		}
 
-		// 2. Another program's file, from the daemon's own index.
+		// 2. Another program's file, from the daemon's own index. Dana looked for it before it was there, which also reads
+		// the names of her repos, all 120,000 notes, for the first time.
 		budget := filepath.Join(folder, "2026", "q3-budget.md")
+		looked := time.Now()
+		if found := userFoundPaths(findUserFiles(t, desk.app, map[string]any{"query": "q3-budget"})); slices.Contains(found, budget) {
+			t.Errorf("a find gave the budget before anyone saved it: %v", found)
+		}
+		t.Logf("the first find over every place Dana's files are took %v", time.Since(looked).Round(time.Millisecond))
 		writeUserFile(t, budget, "The budget.\n")
 		saved := time.Now()
 		awaitPassiveVaultT3(t, ctx, "the budget another program saved", func(context.Context) (bool, error) {
@@ -202,8 +208,8 @@ func TestE2eUserFile1(t *testing.T) {
 		if err := desk.record.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		links := userFileLinks(awaitUserFileSession(ctx, t, reach.phoneRecord, reach.vaultId, agent.Run().Id(), "It is docs/new.md now."))
-		read, moved := userFileLink(links, 2, "docs/old.md"), userFileLink(links, 5, "docs/old.md")
+		calls := reach.awaitCallLinks(ctx, t, agent.Run().Id(), "look", "move")
+		read, moved := userFileLink(calls["look"], 2, "docs/old.md"), userFileLink(calls["move"], 5, "docs/old.md")
 		if read == nil || moved == nil || moved.GetPath() != "docs/new.md" || !bytes.Equal(read.GetFileId(), moved.GetFileId()) {
 			t.Errorf("the renamed page's links: read %v, moved %v", read, moved)
 		}
@@ -784,7 +790,8 @@ func TestE2eUserFile3(t *testing.T) {
 		if calls := len(desk.model.Calls()) - asked; calls != len(script) {
 			t.Errorf("two turns of %d steps asked a model %d times", len(script), calls)
 		}
-		checkUserFile3Turns(t, awaitUserFileMessages(ctx, t, reach.phoneRecord, reach.vaultId, agent.Run().Id(), read), agent.Id(), notes, words, done, sheet)
+		calls := reach.awaitCallLinks(ctx, t, agent.Run().Id(), "setup", "install", "move", "remove", "sheet")
+		checkUserFile3Turns(t, awaitUserFileMessages(ctx, t, reach.phoneRecord, reach.vaultId, agent.Run().Id(), read), calls, agent.Id(), notes, words, done, sheet)
 		checkUserFile3Harness(ctx, t, reach)
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 		closing.Screens().Says("laptop", "the app's view of the runs", done, read)
@@ -802,10 +809,10 @@ func userFileGrade(t testing.TB, quote string) *computetest.ScriptedTurn {
 }
 
 // The links of the two turns, as Dana's phone reads them.
-func checkUserFile3Turns(t testing.TB, entries []*userToolEntry, agentId sidecar.Id, notes *userFileRepo, words, done, sheet string) {
+func checkUserFile3Turns(t testing.TB, entries []*userToolEntry, calls map[string][]*protocol.FileLink, agentId sidecar.Id, notes *userFileRepo, words, done, sheet string) {
 	t.Helper()
-	prompt, first := userFileMessage(t, entries, sidecar.HarnessPiRoleUser, words)
-	reply, last := userFileMessage(t, entries, sidecar.HarnessPiRoleAssistant, done)
+	prompt, _ := userFileMessage(t, entries, sidecar.HarnessPiRoleUser, words)
+	reply, _ := userFileMessage(t, entries, sidecar.HarnessPiRoleAssistant, done)
 	again, _ := userFileMessage(t, entries, sidecar.HarnessPiRoleUser, sheet)
 
 	links := prompt.node.Body.GetLinks()
@@ -824,16 +831,13 @@ func checkUserFile3Turns(t testing.TB, entries []*userToolEntry, agentId sidecar
 		t.Errorf("the ur:// name resolved to %v", plan)
 	}
 
+	// each call links the one file it touched and no other
 	did := []*protocol.FileLink{}
-	for _, entry := range entries[first:last] {
-		for _, link := range entry.node.Body.GetLinks() {
-			if link.GetKind() != 1 {
-				did = append(did, link)
-			}
+	for _, want := range []struct{ call, kind string }{{call: "setup", kind: "read docs/setup.md"}, {call: "install", kind: "created docs/install.md"}, {call: "move", kind: "moved old.txt"}, {call: "remove", kind: "deleted tmp.log"}} {
+		if kinds := userFileKinds(calls[want.call]); !slices.Equal(kinds, []string{want.kind}) {
+			t.Fatalf("the call %s links %v, want %s", want.call, kinds, want.kind)
 		}
-	}
-	if kinds := userFileKinds(did); !slices.Equal(kinds, []string{"created docs/install.md", "deleted tmp.log", "moved old.txt", "read docs/setup.md"}) {
-		t.Errorf("the turn's tools link %v", kinds)
+		did = append(did, calls[want.call]...)
 	}
 	for _, link := range did {
 		if link.GetWho() != 2 || !bytes.Equal(link.GetAgentId(), agentId.Bytes()) || link.GetLength() != 0 {
@@ -861,17 +865,9 @@ func checkUserFile3Turns(t testing.TB, entries []*userToolEntry, agentId sidecar
 	if links := again.node.Body.GetLinks(); len(links) != 0 {
 		t.Errorf("the words \"the budget sheet\" link %v", userFileKinds(links))
 	}
-	if read := userFileLink(userFileLinks(userFileNodes(entries[last+1:])), 2, "finance/budget.md"); read == nil {
-		t.Error("the turn on the budget sheet links no file its tool read")
+	if kinds := userFileKinds(calls["sheet"]); !slices.Equal(kinds, []string{"read finance/budget.md"}) {
+		t.Errorf("the turn on the budget sheet links %v", kinds)
 	}
-}
-
-func userFileNodes(entries []*userToolEntry) []*sidecar.SessionReadNode {
-	nodes := []*sidecar.SessionReadNode{}
-	for _, entry := range entries {
-		nodes = append(nodes, entry.node)
-	}
-	return nodes
 }
 
 // 4. A Claude Code session in ~/notes, where Dana also has two files open: ingest links what its tools touched and its
@@ -1059,11 +1055,15 @@ func TestE2eUserFile4(t *testing.T) {
 	})
 }
 
-// Waits until the phone's search of sessions gives runId for phrase, reading each run it says it has not read.
+// Waits until the phone's search of sessions gives runId for phrase, reading each run it says it has not read. A search
+// that the phone's own sync overtakes answers nothing, and Dana searches again.
 func (self *userFileReach) awaitSearched(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, phrase string, runId sidecar.Id) {
 	t.Helper()
 	awaitPassiveVaultT3(t, ctx, "the phone's search for "+phrase, func(step context.Context) (bool, error) {
 		raw, err := view.SearchRunsForMember(self.network.NetworkId.String(), self.desk.device.MemberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+		if err != nil && strings.Contains(err.Error(), "history changed during search") {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
