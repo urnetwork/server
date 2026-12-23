@@ -916,6 +916,7 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	daemonCtx, stop := context.WithCancel(ctx)
 	native := &s5NativeUr{
 		binary: profile.binary, dir: profile.dir, env: profile.env, version: profile.version, log: profile.log, listen: profile.listen,
+		firstPort: profile.firstPort, clockGuarded: profile.clockGuarded,
 		done: make(chan struct{}), stop: stop,
 	}
 	arguments := []string{"daemon", "--listen=127.0.0.1"}
@@ -924,6 +925,9 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 		for _, address := range profile.listen {
 			arguments = append(arguments, "--listen="+address)
 		}
+	}
+	if profile.firstPort != 0 {
+		arguments = append(arguments, "--port="+strconv.Itoa(profile.firstPort))
 	}
 	command := native.command(daemonCtx, arguments...)
 	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
@@ -946,7 +950,11 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 		defer kept.Close()
 		command.Stdout, command.Stderr = kept, kept
 	}
-	if err := command.Start(); err != nil {
+	start := command.Start
+	if profile.clockGuarded {
+		start = func() error { return startUserVariantClockGuarded(command) }
+	}
+	if err := start(); err != nil {
 		stop()
 		t.Fatal(err)
 	}

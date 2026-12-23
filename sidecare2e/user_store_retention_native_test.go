@@ -539,6 +539,7 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Configure = append(settings.Configure, closing.join)
+		settings.ClockGuarded = []string{userVariantNas}
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -575,24 +576,25 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			}
 		}
 
-		// no screen previews a drop, and each says so
-		output, err := world.Nas.run(ctx, "history", "drop", repoId.String()+":archive", "--recursive", "--dry-run")
-		if err == nil {
-			t.Errorf("a held store previews a drop with format 2 off:\n%s", output)
-		}
-		t.Logf("what ur says of a drop on a held store:\n%s", output)
+		// with format 2 off a preview answers and deletes nothing, and the store refuses the drop
 		callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarDropPreview](ctx)
 		evs.DropHistoryPreview(repoId, secretPath, false, callback)
-		if preview := userStoreAwait(ctx, t, "preview a drop in the app", reply); preview == nil || preview.Ok || preview.Code == "" {
-			t.Errorf("the app previews a drop on a held store: %+v", preview)
-		} else {
-			t.Logf("what the app says of a drop on a held store: %s %s", preview.Code, preview.Message)
+		preview := userStoreAwait(ctx, t, "preview a drop in the app", reply)
+		if preview == nil || !preview.Ok || preview.VersionCount != int64(len(secret)) {
+			t.Fatalf("the app's preview of a drop on the NAS: %+v\n%s", preview, world.Nas.recentLog())
 		}
-		if refusal, err := callUserStart2Mcp(ctx, privacy.Capture, laptop, "evs_drop_preview", map[string]any{"repo": repoId.String(), "path": secretPath}, nil); err != nil || refusal == nil {
-			t.Errorf("an agent previews a drop on a held store: %+v, %v", refusal, err)
+		dropCallback, dropReply := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+		evs.DropHistory(repoId, preview.PreviewId, secretPath, true, dropCallback)
+		if refused := userStoreAwait(ctx, t, "drop on a NAS with format 2 off", dropReply); refused == nil || refused.Ok || refused.Code == "" {
+			t.Errorf("a NAS took a drop with its format 2 off: %+v", refused)
+		} else {
+			t.Logf("what the app says of a drop on a NAS with format 2 off: %s %s", refused.Code, refused.Message)
+		}
+		if drops, err := laptop.run(ctx, "history", "drops", repoId.String()); err != nil || strings.TrimSpace(drops) != "no drops" {
+			t.Errorf("a refused drop is listed: %v\n%s", err, drops)
 		}
 		if content, refusal := readOnLaptop(secret[0]); !bytes.Equal(content, secret[0].body) {
-			t.Errorf("a refused preview changed the history: %s", refusal)
+			t.Errorf("a refused drop changed the history: %s", refusal)
 		}
 		if run.Chaos {
 			world.Nas.Stop()

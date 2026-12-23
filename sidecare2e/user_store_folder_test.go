@@ -70,6 +70,9 @@ func runUserStore2Folder(t *testing.T, run *userVariantRun) {
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = true, true
 		settings.NativeParents = map[string]string{userStore1Desktop: disk.dir}
+		// both computers' git fronts are up at once, on the container's one loopback
+		settings.FirstPorts = map[string]int{userStore1Desktop: 17100}
+		settings.ClockGuarded = []string{userVariantNas}
 		settings.Configure = append(settings.Configure, closing.join, func(settings *WorldSettings) {
 			for i, line := range settings.SidecarYamlLines {
 				if strings.HasPrefix(line, "  format2: ") {

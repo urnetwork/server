@@ -90,6 +90,13 @@ type userVariantSettings struct {
 	// The folder a `ur` device's own lies in, by the device's name, for a case that fills one device's disk. A device
 	// it does not name has the temp folder.
 	NativeParents map[string]string
+	// The first port of a `ur` device's local services, by the device's name, for a case that reaches one device's while
+	// another's are up: the devices share the container's one loopback, and with it ur's own ports.
+	FirstPorts map[string]int
+	// The `ur` devices whose daemon may not ask the kernel for its clock's state, as a service under systemd's
+	// ProtectClock may not. The container's kernel runs no time daemon and calls its clock unsynchronized, for which a
+	// store a device holds deletes nothing. A daemon that may not ask watches the clock for steps alone.
+	ClockGuarded []string
 }
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
@@ -577,6 +584,7 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
+	native.profile.firstPort, native.profile.clockGuarded = self.Settings.FirstPorts[name], slices.Contains(self.Settings.ClockGuarded, name)
 	if caseCloseRunning.Load() != nil {
 		// what the device's daemon logs is looked through with the rest of the case, and may hold no word of Dana's either
 		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
