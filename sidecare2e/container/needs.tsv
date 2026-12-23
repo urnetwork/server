@@ -26,6 +26,7 @@ TestE2eUserSite1	host-table	store5
 TestE2eSitePageBecomesADevice	host-table	store5
 TestE2eSitePageFiles	host-table	store5
 TestE2eUserSite3	host-table	store5
+TestE2eUserThr8Page	host-table	store5
 TestE2eUserSite3Desktop	host-table	store5
 TestE2eUserSite4	host-table	store5
 TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar

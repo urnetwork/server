@@ -298,6 +298,7 @@ user stack fake-provider sidecare2e TestE2eUserEnc1PhoneDies
 user stack fake-provider sidecare2e TestE2eUserEnc1CathedralExec
 user stack fake-provider sidecare2e TestE2eUserEnc1MapsListener
 user stack default sidecare2e TestE2eUserEnc2
+user stack default sidecare2e TestE2eUserEnc2AgentRepo
 user stack default sidecare2e TestE2eUserEnc2HostedReport
 user stack default sidecare2e TestE2eUserEnc3
 user stack default sidecare2e TestE2eUserEnc3HouseholdMail
@@ -376,6 +377,7 @@ user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_nati
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7HeldStoreMovesUp tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7MovesDownAndUpAgain tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8 tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Mail tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8OnCredits tags=sidecar_native_s5
@@ -754,6 +756,7 @@ user stack default sidecare2e TestE2eUserCache5
 user stack default sidecare2e TestE2eUserDec1
 user stack default sidecare2e TestE2eUserDec2
 user stack default sidecare2e TestE2eUserDec2OnlyCopy tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec2MovedCopy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec3
 user stack default sidecare2e TestE2eUserDec4
 user stack default sidecare2e TestE2eUserDec5
@@ -1097,6 +1100,7 @@ user stack default sidecare2e TestE2eUserThr5
 user stack default sidecare2e TestE2eUserThr6
 user stack default sidecare2e TestE2eUserThr7
 user stack default sidecare2e TestE2eUserThr8
+user stack default sidecare2e TestE2eUserThr8Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserThr9
 user stack default sidecare2e TestE2eUserThr14
 user stack default sidecare2e TestE2eUserThr15
