@@ -284,6 +284,8 @@ type playPurchaseWindow struct {
 	endTime   time.Time
 	// nil for a hold, which pays for no period
 	paidEndTime *time.Time
+	// somebody paid for it (proRenewalRow.paidFor): not a free trial's
+	paid bool
 }
 
 func getOpenPlayPurchaseWindowsInTx(
@@ -303,7 +305,10 @@ func getOpenPlayPurchaseWindowsInTx(
 				CASE
 					WHEN 0 < net_revenue_nano_cents OR paid_end_time IS NOT NULL
 					THEN COALESCE(paid_end_time, end_time - $5::interval)
-				END
+				END,
+				start_time,
+				net_revenue_nano_cents,
+				COALESCE(transaction_id, '')
 			FROM subscription_renewal
 			WHERE
 				network_id = ANY($1) AND
@@ -323,7 +328,17 @@ func getOpenPlayPurchaseWindowsInTx(
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			window := &playPurchaseWindow{}
-			server.Raise(result.Scan(&window.networkId, &window.endTime, &window.paidEndTime))
+			row := proRenewalRow{market: SubscriptionMarketGoogle}
+			server.Raise(result.Scan(
+				&window.networkId,
+				&window.endTime,
+				&window.paidEndTime,
+				&row.startTime,
+				&row.netRevenue,
+				&row.transactionId,
+			))
+			row.endTime, row.paidEndTime = window.endTime, window.paidEndTime
+			window.paid = window.paidEndTime != nil && row.paidFor()
 			windows = append(windows, window)
 		}
 	})
@@ -347,7 +362,9 @@ func HasOpenPlayPurchaseWindowInTx(tx server.PgTx, ctx context.Context, networkI
 // hold beside them, and toNetworkId gets the latest paid one from now to its end, a
 // zero-byte Pro marker over it and the Pro grant of its cycle. Nothing is paid twice:
 // the renewal and the marker record no revenue. Its paid end tells the renewal from a
-// hold, so the overlap gate counts it as the credit it is. A hold is not moved; the
+// hold, so the overlap gate counts it as the credit it is. The days of a charged period
+// that the network had paid for in another way are added after everything it has paid
+// for, as a credit adds them (GiveBackStoreOverlapInTx). A hold is not moved; the
 // credit gate, which the caller runs next, writes it again when Play still holds the
 // purchase. A goodwill marker that keeps the window goes with it
 // (movePaymentGoodwillsInTx), and a window that did not end raises.
@@ -421,7 +438,7 @@ func RehomePlayPurchaseEntitlementInTx(
 	if paidWindow == nil {
 		return releasedNetworkIds
 	}
-	server.Raise(AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
+	rest := &SubscriptionRenewal{
 		NetworkId:          toNetworkId,
 		SubscriptionType:   SubscriptionTypeSupporter,
 		StartTime:          now.UTC(),
@@ -430,7 +447,14 @@ func RehomePlayPurchaseEntitlementInTx(
 		SubscriptionMarket: SubscriptionMarketGoogle,
 		PurchaseToken:      purchaseToken,
 		PaidEndTime:        paidWindow.paidEndTime,
-	}))
+	}
+	if paidWindow.paid {
+		rest.TransactionId = playPaidRestTransactionId
+	}
+	server.Raise(AddSubscriptionRenewalInTx(tx, ctx, rest))
+	if paidWindow.paid {
+		GiveBackStoreOverlapInTx(tx, ctx, toNetworkId, SubscriptionMarketGoogle, now, *paidWindow.paidEndTime, now)
+	}
 	AddTransferBalanceInTx(ctx, tx, &TransferBalance{
 		NetworkId:             toNetworkId,
 		StartTime:             now.UTC(),

@@ -653,3 +653,87 @@ func TestPlayRestoreMovesABoundPurchaseDb(t *testing.T) {
 		connect.AssertEqual(t, env.plan(networkId, purchaseToken).Revenue, playMoveDbCharge)
 	})
 }
+
+// The rest of a charged period that moves was paid for: a plan bought later starts after
+// it, and beside a coin year it is added after the coin year, once, also when the plan
+// moves again. The next charge adds its own days, and a refund takes the moved ones
+// back.
+func TestPlayMovedPlanBesidePaidDaysAddsThemDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newPlayMoveDbEnv(t, ctx)
+		now := server.NowUtc().Truncate(time.Second)
+		start, expiry := now.Add(-20*runningPlanTestDay), now.Add(10*runningPlanTestDay)
+		coinEnd := now.Add(200 * runningPlanTestDay)
+
+		for _, test := range []struct {
+			name       string
+			movedTwice bool
+			refunded   bool
+		}{
+			{"playmovedoverlap", false, false},
+			{"playmovedoverlaptwice", true, false},
+			{"playmovedoverlaprefund", false, true},
+		} {
+			purchaseToken := "play-moved-overlap-" + server.NewId().String()
+			orderId := "GPA.0000-0000-0000-" + server.NewId().String()
+			firstNetworkId := env.gone(true, purchaseToken, func(networkId server.Id) {
+				env.buy(networkId, purchaseToken, orderId, start, expiry)
+				connect.AssertEqual(t, env.poll(networkId, purchaseToken).Renewed, true)
+			})
+			if test.movedTwice {
+				env.gone(true, purchaseToken, func(networkId server.Id) {
+					clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: server.NewId()})
+					connect.AssertEqual(t, env.report(clientSession, purchaseToken), VerifyPurchaseStatusCredited)
+					requirePaidUntil(t, ctx, test.name+": the moved plan alone", networkId, expiry)
+				})
+			}
+
+			clientSession, networkId := verifyTestSession(ctx, t, test.name)
+			runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketMonero, now.Add(-10*runningPlanTestDay), coinEnd, manualPaymentGracePeriod, model.UsdToNanoCents(40))
+			from := server.NowUtc()
+			for _, status := range []string{VerifyPurchaseStatusCredited, VerifyPurchaseStatusAlreadyCredited} {
+				connect.AssertEqual(t, env.report(clientSession, purchaseToken), status)
+				requirePaidRestAfter(t, ctx, test.name, networkId, coinEnd, expiry, from)
+			}
+			if test.refunded {
+				env.refund(purchaseToken, orderId)
+				requirePaidUntil(t, ctx, test.name+": refunded", networkId, coinEnd)
+				continue
+			}
+			env.buy(firstNetworkId, purchaseToken, orderId+"..0", start, expiry.Add(30*runningPlanTestDay))
+			env.notify(purchaseToken)
+			requirePaidRestAfter(t, ctx, test.name+": the next charge", networkId, coinEnd.Add(30*runningPlanTestDay), expiry, from)
+		}
+	})
+}
+
+// A free trial that moves was paid for by nobody: a plan bought later starts at once, and
+// a coin year beside it gets no days.
+func TestPlayMovedTrialIsNotPaidForDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newPlayMoveDbEnv(t, ctx)
+		now := server.NowUtc().Truncate(time.Second)
+		coinEnd := now.Add(200 * runningPlanTestDay)
+
+		for _, coinYear := range []bool{false, true} {
+			purchaseToken := "play-moved-trial-" + server.NewId().String()
+			env.gone(true, purchaseToken, func(networkId server.Id) {
+				env.buy(networkId, purchaseToken, "GPA.0000-0000-0000-"+server.NewId().String(), now.Add(-4*runningPlanTestDay), now.Add(10*runningPlanTestDay))
+				connect.AssertEqual(t, env.poll(networkId, purchaseToken).Renewed, true)
+			})
+			clientSession, networkId := verifyTestSession(ctx, t, map[bool]string{false: "playmovedtrial", true: "playmovedtrialcoin"}[coinYear])
+			if coinYear {
+				runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketMonero, now.Add(-10*runningPlanTestDay), coinEnd, manualPaymentGracePeriod, model.UsdToNanoCents(40))
+			}
+			connect.AssertEqual(t, env.report(clientSession, purchaseToken), VerifyPurchaseStatusCredited)
+			connect.AssertEqual(t, playVoidedTestOpenWindows(ctx, networkId, purchaseToken), 1)
+			if coinYear {
+				requirePaidUntil(t, ctx, "a moved trial beside a coin year", networkId, coinEnd)
+			} else if end := model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()); end != nil {
+				t.Fatalf("a moved trial counts as paid to %s", end)
+			}
+		}
+	})
+}
