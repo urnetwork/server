@@ -1050,6 +1050,12 @@ func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, 
 	self.makeGroup(ctx, t, userMail5Keepsake, false)
 	keepsakeId, _ := self.group(ctx, t, self.Ana, userMail5Keepsake, self.Ana)
 	self.follow(ctx, t, cleo)
+	// Cleo signs in to the app, which asks the server as her
+	space := newUserStart5EntryPhoneSpace(t, self.World)
+	defer space.Close()
+	space.GetApi().SetByJwt(strings.TrimPrefix(cleo.Member.Root, "Bearer "))
+	cleo.Phone.app.Team().SetApi(space.GetApi())
+	defer cleo.Phone.app.Team().SetApi(nil)
 	answer, err := cleo.Phone.app.Team().RemoveMember(`{"member_id":"` + self.team.Owner.MemberId.String() + `"}`)
 	var held struct {
 		Ok     bool   `json:"ok"`
