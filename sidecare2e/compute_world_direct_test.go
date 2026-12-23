@@ -10,12 +10,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -33,6 +35,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/computehost"
+	"github.com/urnetwork/server/computesign"
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecart3"
 )
@@ -90,10 +95,12 @@ func (self *directFixtureSeller) policyDirect() *sidecar.ComputePolicyDirect {
 // Private dependencies and retained stores around successive broker lifetimes.
 type directComputeWorld struct {
 	*computeLedgerWorld
-	clock          *directFixtureClock
-	provider       *computetest.FakeInferenceProvider
-	sellers        []*directFixtureSeller
-	signer         *directFixtureSigner
+	clock    *directFixtureClock
+	provider *computetest.FakeInferenceProvider
+	sellers  []*directFixtureSeller
+	signer   *directFixtureSigner
+	// taskworker's signer: a client of the block's signing route
+	settleSigner   *computesign.Client
 	fakePolicy     *computetest.FakeComputePolicy
 	policy         *computetest.FakeSignedPolicy
 	tickets        *computetest.FakeTicketHost
@@ -255,6 +262,7 @@ func newExtendedDirectComputeWorld(t testing.TB, ctx context.Context, world *com
 		caches: make(chan *sidecar.AclGateCache, 1), engines: make(chan *computeservice.ComputeEngine, 1),
 		serviceLog: sidecartest.NewPrivacyCapture(), extension: extension,
 	}
+	result.serveBlockSigner()
 	result.ledger = newDirectFixtureLedger(world)
 	result.publishCatalog(ctx)
 	if err := world.Stop(worldBlockComputeLedger); err != nil {
@@ -709,6 +717,9 @@ type directFixtureSigner struct {
 	sign    atomic.Int64
 	// the signatures of the broker's own usage lookups, which sign counts too
 	lookup atomic.Int64
+	// The signer the compute block builds from its vault's key file, which signs for every provider compute_gamma.yml
+	// gives a K_P (serveBlockSigner).
+	block *computeservice.GammaHotkeySigner
 }
 
 // The hotkey of provider's calls, nil for a provider this world does not have.
@@ -748,7 +759,7 @@ func (self *directFixtureSigner) Hotkey(provider computeservice.ComputeProviderI
 }
 
 // Signs what the stock broker and adapter send, tracking call signatures.
-func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+func (self *directFixtureSigner) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
 	if _, err := self.Hotkey(provider); err != nil {
 		return nil, err
 	}
@@ -757,7 +768,69 @@ func (self *directFixtureSigner) SignBtauth(_ context.Context, provider computes
 	if lines := strings.SplitN(string(message), "\n", 4); len(lines) == 4 && lines[2] == http.MethodGet {
 		self.lookup.Add(1)
 	}
+	if _, err := self.block.Hotkey(provider); err == nil {
+		return self.block.SignBtauth(ctx, provider, message)
+	}
+	// a seller of the fixture's own, or one that shares engy's hotkey, which the file refuses
 	return self.keyOf(provider).SignMessage(message)
+}
+
+// See computesign.AccountReadSigner: what the block signs for taskworker.
+func (self *directFixtureSigner) SignAccountRead(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+	self.sign.Add(1)
+	self.lookup.Add(1)
+	return self.block.SignAccountRead(ctx, provider, message)
+}
+
+// Builds the signer as the compute block does, from its key file, compute_gamma.yml and the policy the broker follows,
+// and serves the route taskworker has its lookups signed by.
+func (self *directComputeWorld) serveBlockSigner() {
+	self.t.Helper()
+	keys := []byte("providers:\n")
+	entry := func(id computeservice.ComputeProviderId, key *computetest.FakeBtauthSigner) {
+		keys = fmt.Appendf(keys, "  %s: {scheme: %s, seed: \"0x%x\"}\n", id, key.Scheme(), key.Seed())
+	}
+	entry(computeservice.ComputeProviderIdEngy, self.signer.key)
+	for _, seller := range self.sellers {
+		if _, known := computeservice.ComputeProviderKindOf(seller.id); known && seller.key != nil {
+			entry(seller.id, seller.key)
+		}
+	}
+	block, err := computehost.NewGammaSigner(&computehost.GammaSignerArgs{
+		Policy: self.brokerPolicy, NonceMaxSkew: self.settings.Broker.DirectNonceMaxSkew, Clock: self.clock, Config: self.settleTreasuryConfig,
+		SecretFile: func(name string) ([]byte, error) {
+			if name != computehost.HostGammaSignerFileName {
+				return nil, fmt.Errorf("the signer asked for %s", name)
+			}
+			return keys, nil
+		},
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.signer.block = block
+
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		self.t.Fatal(err)
+	}
+	bearer := base64.RawURLEncoding.EncodeToString(secret)
+	verifier, err := server.NewInternalGateVerifier(fmt.Appendf(nil, "taskworker: {class: taskworker, sha256: [%x]}\n", sha256.Sum256([]byte(bearer))))
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	route, err := computesign.NewHandler(self.signer, verifier, nil)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(computesign.Path, route)
+	listener := httptest.NewServer(mux)
+	self.closes = append(self.closes, listener.Close)
+	self.settleSigner, err = computesign.NewClient(&computesign.ClientArgs{ComputeUrl: listener.URL, Bearer: bearer, HttpClient: listener.Client()})
+	if err != nil {
+		self.t.Fatal(err)
+	}
 }
 
 type directFixtureRegion struct{ address netip.Addr }

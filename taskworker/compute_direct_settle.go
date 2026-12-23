@@ -10,7 +10,9 @@
 //	            lookup needs none
 //	signer      a usage lookup is a request under URnetwork's account, signed by K_P (§6.6). Its secret stays with the
 //	            signer on the computeservice hosts (§10.5): this process signs through the interface the broker does
-//	            (computeservice.ComputeHotkeySigner), given with InstallComputeHotkeySigner, and holds no key
+//	            (computeservice.ComputeHotkeySigner), given with InstallComputeHotkeySigner, and holds no key. The
+//	            process's own is a client of the compute block's signing route (computesign), where the environment
+//	            gives its URL and vault the bearer (installComputeHotkeyClient)
 //
 // A deployment whose policy pins no direct provider this release enables, and whose file gives no K_P, has nothing to
 // settle: its runs end at once. One that names a provider this process cannot ask pages and fails each run: that
@@ -26,11 +28,14 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/work"
+
+	"github.com/urnetwork/server/computesign"
 )
 
 var (
@@ -47,7 +52,7 @@ var (
 var computeHotkeySigner atomic.Pointer[computeservice.ComputeHotkeySigner]
 
 // Gives this process's compute jobs what signs a request of a provider under its K_P, the broker's own interface. No
-// deployment gives one by default. nil takes it away. Install before the worker starts.
+// deployment gives one by default (installComputeHotkeyClient). nil takes it away. Install before the worker starts.
 func InstallComputeHotkeySigner(signer computeservice.ComputeHotkeySigner) {
 	if signer == nil {
 		computeHotkeySigner.Store(nil)
@@ -62,6 +67,26 @@ func installedComputeHotkeySigner() computeservice.ComputeHotkeySigner {
 		return *signer
 	}
 	return nil
+}
+
+// Installs the client of the compute block's signing route, where none is installed and this deployment gives both the
+// block's URL and taskworker's bearer. With neither the jobs stay as they were, and compute_direct_settle says so once a
+// provider needs one. Returns what takes it away.
+func installComputeHotkeyClient(computeUrl string, credential func() (string, error)) func() {
+	if computeUrl == "" || installedComputeHotkeySigner() != nil {
+		return func() {}
+	}
+	bearer, err := credential()
+	if err == nil {
+		var client *computesign.Client
+		if client, err = computesign.NewClient(&computesign.ClientArgs{ComputeUrl: computeUrl, Bearer: bearer}); err == nil {
+			InstallComputeHotkeySigner(client)
+			return func() { InstallComputeHotkeySigner(nil) }
+		}
+	}
+	// names the part, never the bearer
+	glog.Errorf("[computejobs]no usage lookup is signed for this process: %v\n", err)
+	return func() {}
 }
 
 // What compute_direct_settle runs on. Each nil takes the process's own.

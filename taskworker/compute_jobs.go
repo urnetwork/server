@@ -33,6 +33,7 @@ package taskworker
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -128,6 +129,9 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	if err != nil {
 		glog.Errorf("[computejobs]compute_provider_prices is not installed, so its runs wait: %v\n", err)
 	}
+	removeHotkeyClient := installComputeHotkeyClient(os.Getenv(sidecarhost.ComputeUrlEnvName), func() (string, error) {
+		return server.LoadInternalGateCredential(server.InternalGateCallerTaskworker)
+	})
 	removeDirectSettle := installComputeDirectSettleRun(runtime.linked, NewComputeDirectSettleRun(nil))
 	removeEnclaveMeter := installComputeEnclaveMeter(runtime.settings.Ledger, runtime.linked)
 	removeSearch, err := installComputeSearchRuns(&computeSearchJobArgs{}, runtime.linked)
@@ -146,6 +150,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 		removeDeps()
 		removePrices()
 		removeDirectSettle()
+		removeHotkeyClient()
 		removeSearch()
 		removeEnclaveMeter()
 	})
