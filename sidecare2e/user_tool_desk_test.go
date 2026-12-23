@@ -61,9 +61,6 @@ type userToolStation struct {
 	events  *userToolEvents
 	// the last turn that settled, nil before one
 	last *userToolAnswered
-	// A turn may be stopped now: the case keeps a store that URnetwork hosts from this device, and an agent's session ends
-	// there at the first renewal of its claim that fails (DESIGN-COMPUTE §34.10).
-	stoppable bool
 }
 
 // An agent and what it last answered.
@@ -245,9 +242,6 @@ type userToolModel struct {
 	// the memory a run left. Quoting it taints no run.
 	own []string
 
-	// the scripted turns that sessions the case had stopped never came to
-	abandoned int
-
 	stateLock sync.Mutex
 	untainted []string
 }
@@ -329,8 +323,8 @@ func (self *userToolModel) check(t testing.TB) {
 			t.Fatalf("the model read %v", self.untainted)
 		}
 	}()
-	if remaining := self.Remaining(); remaining != self.abandoned {
-		t.Fatalf("%d scripted turns were never asked for, %d of them of stopped sessions", remaining, self.abandoned)
+	if remaining := self.Remaining(); remaining != 0 {
+		t.Fatalf("%d scripted turns were never asked for", remaining)
 	}
 	for index, call := range self.Calls() {
 		if call.Err != nil {
@@ -498,7 +492,7 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 		case sidecar.HarnessEventAgentSettled:
 			event.Decode("stopReason", &turn.stop)
 			event.Decode("errorMessage", &turn.detail)
-			if turn.stop != sidecar.HarnessStopEnded && !(self.stoppable && turn.stop == sidecar.HarnessStopAborted) {
+			if turn.stop != sidecar.HarnessStopEnded {
 				self.t.Fatalf("the turn of %s ended with %q (%s) after %v", agent.Name(), turn.stop, turn.detail, turn.order)
 			}
 			self.last = &userToolAnswered{agent: agent, answer: turn.answer}

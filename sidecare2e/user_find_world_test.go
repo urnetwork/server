@@ -109,6 +109,8 @@ type userFindAgent struct {
 	agent  sidecar.HarnessAgent
 	// the prompts Dana sent it
 	promptCount int
+	// the scripted turns that a session a lost store ended never came to
+	abandoned int
 }
 
 // One tool call of a prompt.
@@ -272,20 +274,16 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 		if !phone.open() {
 			return
 		}
-		phone.stoppable = true
-		defer func() { phone.stoppable = false }()
-		turn, ids := phone.request(ctx, t, call)
-		if turn.stop == sidecar.HarnessStopAborted {
-			phone.model.abandoned = phone.model.Remaining()
+		shown, stopped := phone.askCut(ctx, t, call)
+		if shown == nil && !stopped {
+			t.Fatalf("the offline phone's turn over %s showed no search", self.url)
 		}
-		if shown := turn.calls[ids[0]]; shown != nil {
+		if shown != nil {
 			showUserFind(phone.device, "its agent's work", shown.text)
 			text, _ := userFindRgText(shown)
 			if !shown.failed && !strings.HasSuffix(text, "exit 2\n") || strings.Contains(text, userFindNoMatch) || strings.Contains(text, self.url+"/") {
 				t.Fatalf("the offline phone's rg over %s answered %q", self.url, shown.text)
 			}
-		} else if turn.stop != sidecar.HarnessStopAborted {
-			t.Fatalf("the offline phone's turn over %s showed no search", self.url)
 		}
 		return
 	}
@@ -350,9 +348,9 @@ func (self *userFindWorld) awaitKey(ctx context.Context, t testing.TB, core *sid
 	}
 }
 
-// Sends the agent one prompt whose script is calls, and answers its turn and each call's id. Reads that follow one
-// another go out together, as a model batches them.
-func (self *userFindAgent) request(ctx context.Context, t testing.TB, calls ...*userFindCall) (*userToolTurn, []string) {
+// Sends the agent one prompt whose script is calls, and answers where its turn's events begin and each call's id. Reads
+// that follow one another go out together, as a model batches them.
+func (self *userFindAgent) request(ctx context.Context, t testing.TB, calls ...*userFindCall) (int, []string) {
 	t.Helper()
 	self.promptCount += 1
 	id := fmt.Sprintf("%s-%03d", self.name, self.promptCount)
@@ -385,7 +383,69 @@ func (self *userFindAgent) request(ctx context.Context, t testing.TB, calls ...*
 	add(reads)
 	turns = append(turns, &computetest.ScriptedTurn{Match: match, Text: []string{"Request " + id + " is done."}})
 	self.script(turns...)
-	return self.prompt(ctx, self.agent, prompt), ids
+	return self.send(ctx, self.agent, prompt), ids
+}
+
+// Has the agent run call while a store that URnetwork hosts is out of its device's reach. An agent's session ends there at
+// the first renewal of its claim that fails (DESIGN-COMPUTE §34.10), whether the call had answered or not: it answers
+// the call as the app showed it, nil for one it did not, and whether the session was stopped.
+func (self *userFindAgent) askCut(ctx context.Context, t testing.TB, call *userFindCall) (*userToolCall, bool) {
+	t.Helper()
+	from, ids := self.request(ctx, t, call)
+	ctx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
+	defer cancel()
+	shown := (*userToolCall)(nil)
+	for {
+		event := self.events.await(ctx, t, "the turn of "+self.agent.Name()+" away from its store to settle", &from, nil)
+		switch event.Type {
+		case sidecar.HarnessEventToolExecutionEnd:
+			id, failed := "", false
+			var result struct{ Content []*sidecar.HarnessPiBlock }
+			if !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) || !event.Decode("result", &result) || id != ids[0] {
+				t.Fatalf("the app showed the result of %q, which it was not asked for", id)
+			}
+			shown = &userToolCall{name: call.name, failed: failed}
+			for _, block := range result.Content {
+				if block != nil && block.Type() == sidecar.HarnessPiBlockText {
+					shown.text += block.Text()
+				}
+			}
+		case sidecar.HarnessEventAgentSettled:
+			stop, detail := "", ""
+			event.Decode("stopReason", &stop)
+			event.Decode("errorMessage", &detail)
+			switch stop {
+			case sidecar.HarnessStopEnded:
+				return shown, false
+			case sidecar.HarnessStopAborted:
+				self.abandoned = self.model.Remaining()
+				return shown, true
+			}
+			t.Fatalf("the turn of %s away from its store ended with %q (%s)", self.agent.Name(), stop, detail)
+		}
+	}
+}
+
+// Holds the agent's model to its script, but for the turns that a stopped session never came to.
+func (self *userFindAgent) checkModel(t testing.TB) {
+	t.Helper()
+	if self.abandoned == 0 {
+		self.model.check(t)
+		return
+	}
+	if remaining := self.model.Remaining(); remaining != self.abandoned {
+		t.Fatalf("%d scripted turns were never asked for, %d of them of a stopped session", remaining, self.abandoned)
+	}
+	for index, call := range self.model.Calls() {
+		if call.Err != nil && !errors.Is(call.Err, context.Canceled) {
+			t.Fatalf("model call %d failed: %v", index+1, call.Err)
+		}
+	}
+	self.model.stateLock.Lock()
+	defer self.model.stateLock.Unlock()
+	if len(self.model.untainted) != 0 {
+		t.Fatalf("the model read %v", self.model.untainted)
+	}
 }
 
 // Whether the agent's session still stands.
@@ -396,7 +456,8 @@ func (self *userFindAgent) open() bool {
 // Has the agent run calls in one prompt, and answers each call as the app showed it.
 func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*userFindCall) []*userToolCall {
 	t.Helper()
-	turn, ids := self.request(ctx, t, calls...)
+	from, ids := self.request(ctx, t, calls...)
+	turn := self.awaitTurn(ctx, self.agent, from)
 	shown := []*userToolCall{}
 	for index, call := range calls {
 		result := turn.call(t, ids[index])
