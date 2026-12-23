@@ -61,6 +61,12 @@ func (self *userImportRoomWorld) openPhoneRooms(ctx context.Context, t testing.T
 	t.Helper()
 	core := self.phone.app.Core()
 	par15RegisterSsh(t, ctx, core)
+	// whom the broker charges for a room the phone launches: the member it is signed in as, whose laptop the desk is
+	func() {
+		self.enclaves.authority.stateLock.Lock()
+		defer self.enclaves.authority.stateLock.Unlock()
+		self.enclaves.authority.members[core.Identity().SidecarId] = self.desk.device.MemberId
+	}()
 	remove, err := core.InstallSshRoster(
 		func(context.Context, sidecar.Id, sidecar.Id) (net.Conn, error) {
 			return nil, errors.New("no device of Dana's serves ssh here")
@@ -236,6 +242,18 @@ func TestE2eUserImp1(t *testing.T) {
 				t.Fatalf("Continue on %s: %v", id, err)
 			}
 		}
+		// the app as it ships files no approval of its own: Get asks nobody, makes nothing and says where to do it
+		if _, err := phone.Programs().Get(get); !errors.Is(err, sidecar.ErrApprovalNoState) || !strings.Contains(err.Error(), "on your computer") {
+			t.Fatalf("Get on a phone with no approval gate: %v", err)
+		}
+		world.takeCards(t)
+		if page, rooms := world.onPhone(t, stack.Name), len(world.enclaves.rooms.all()); page != nil || rooms != 0 {
+			t.Fatalf("a Get nobody could be asked about left %d rooms and the page %+v", rooms, page)
+		}
+		// the rest is with a gate the fixture puts on the phone, as ur daemon does on a computer
+		_, ungate := gateUserDecPhone(ctx, t, phone.Core())
+		defer ungate()
+
 		world.whileCardWaits(func() error {
 			if rooms := len(world.enclaves.rooms.all()); rooms != 0 {
 				return fmt.Errorf("%d rooms were made before the approval", rooms)
