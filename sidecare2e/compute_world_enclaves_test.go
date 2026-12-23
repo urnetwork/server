@@ -208,6 +208,7 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 	t.Helper()
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	settings.CaseClose = caseCloseRunning.Load()
 	domain := net.JoinHostPort(computeBudgetDomain, port)
 	configureComputeLedgerWorld(settings, domain)
 	self := attachComputeEnclaveWorld(t, attachComputeLedgerWorld(t, NewWorld(t, settings)), "https://api."+domain, broker)

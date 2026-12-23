@@ -527,7 +527,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 			desktop.Sidecar().Identity().SidecarId: "acme's desktop", phone.app.Core().Identity().SidecarId: userFindSamDevice,
 		},
 		statements: []string{
-			"sidecar_admit by acme's desktop", "sidecar_admit by acme's desktop", "acl_set by acme's desktop", "repo_create by acme's desktop",
+			"member_admit by acme's desktop", "sidecar_admit by acme's desktop", "repo_create by acme's desktop",
 			"repo_grant by acme's desktop", "repo_grant by acme's desktop", "indexer_set by acme's desktop",
 		},
 	}

@@ -67,6 +67,13 @@ func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*W
 	return world, team, gil
 }
 
+// What userTeam8CompanionWorld signs: the Team's directory, then Gil, his device and his Auditor role.
+func holdUserTeam8Gil(record *sidecartest.CaseRecord) {
+	for _, kind := range []string{"repo_create(directory)", "member_admit", "sidecar_admit", "member_admit"} {
+		record.Holds(kind, "by ana's device")
+	}
+}
+
 // Gil's signed Auditor role grants no vault access. A separate author-signed,
 // device-bound EvsShare enables the normal session reader and requires a
 // signed receipt over each object before the hosted reader opens it.
@@ -211,9 +218,14 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 			})
 			return keys, err
 		})
-		closing.authorityRecord("audit-shared-session", benConfig, map[sidecar.Id]string{
+		record := closing.authorityRecord("audit-shared-session", benConfig, map[sidecar.Id]string{
 			ana.Sidecar().Identity().SidecarId: "ana's device", benId: "ben's device", gilId: "gil's device",
 		})
+		holdUserTeam8Gil(record)
+		// Ben and his device, then the one share he signs himself
+		record.Holds("member_admit", "by ana's device")
+		record.Holds("sidecar_admit", "by ana's device")
+		record.Holds("evs_share", "by ben's device")
 		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
@@ -516,9 +528,12 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			t.Fatal("the authorized Owner's same cursor did not retain the original audit event")
 		}
 		t.Log("Gil's still-held session and export cursor returned HTTP 403 after the signed role downgrade; Ana verified the original continuation")
-		closing.authorityRecord("audit-cursor-revocation", ana.Follower().Client(), map[sidecar.Id]string{
+		record := closing.authorityRecord("audit-cursor-revocation", ana.Follower().Client(), map[sidecar.Id]string{
 			ana.Sidecar().Identity().SidecarId: "ana's device", gil.Devices()[0].Sidecar().Identity().SidecarId: "gil's device",
 		})
+		holdUserTeam8Gil(record)
+		// Gil is an ordinary member again
+		record.Holds("member_admit", "by ana's device")
 		closing.finish(ctx, t)
 		qualification.finish(t)
 	})

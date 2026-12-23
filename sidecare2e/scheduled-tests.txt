@@ -627,6 +627,7 @@ user stack hosted sidecare2e TestE2eUserTeam7HostedStrongCaaConfiguration
 user stack hosted sidecare2e TestE2eUserTeam8
 user stack hosted sidecare2e TestE2eUserTeam8GilReadsEveryAct tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam8HostedAuditCursorRoleRevocation
+user stack hosted sidecare2e TestE2eUserTeam8HostedAuditRecovery
 user stack hosted sidecare2e TestE2eUserTeam8HostedSharedSessionReceipts
 user stack hosted sidecare2e TestE2eUserTeam9
 user stack hosted sidecare2e TestE2eUserTeam9EnclavesEnd
@@ -834,6 +835,8 @@ user stack default sidecare2e TestE2eUserTeep5Canary
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
+user stack default sidecare2e TestE2eUserImp20
+user stack default sidecare2e TestE2eUserImp20PullRequest
 user stack default sidecare2e TestE2eUserImp21
 user stack default sidecare2e TestE2eUserImp22
 user stack default sidecare2e TestE2eUserImp23
@@ -999,7 +1002,7 @@ user stack default sidecare2e TestE2eUserOpen6
 user stack default sidecare2e TestE2eUserOpen7
 user stack default sidecare2e TestE2eUserOpen7Parked
 user stack default sidecare2e TestE2eUserOpen7Attached
-user stack default sidecare2e TestE2eUserOpen8
+user stack default sidecare2e TestE2eUserOpen8 TestE2eUserOpen8Enclave
 user stack default sidecare2e TestE2eUserOpen8Attached
 user stack default sidecare2e TestE2eUserOpen9
 user stack default sidecare2e TestE2eUserOpen9Console

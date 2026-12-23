@@ -295,7 +295,7 @@ func TestE2eUserSite5(t *testing.T) {
 		own := holdSiteNetwork(closing, team.home, team.homeComputer.Follower().Client(), map[sidecar.Id]string{
 			team.homeComputer.Sidecar().Identity().SidecarId: "ben's computer", team.homePage: benSettings.Name,
 		})
-		for _, signed := range []string{"sidecar_admit", "sidecar_admit", "owner_confirm"} {
+		for _, signed := range []string{"sidecar_admit", "owner_confirm"} {
 			own.Holds(signed, "by ben's computer")
 		}
 		network := team.T3Network

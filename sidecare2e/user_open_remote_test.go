@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -51,9 +52,9 @@ type open9Place struct {
 }
 
 // Runs a part of the case on Dana's enclave, where her agent has written the report and read it back.
-func runUserOpen9(t *testing.T, who string, run func(ctx context.Context, t testing.TB, place *open9Place)) {
+func runUserOpen9(t *testing.T, caseId, who string, run func(ctx context.Context, t testing.TB, place *open9Place)) {
 	t.Helper()
-	closing := newCaseClose(t, "OPEN-9", nil)
+	closing := newCaseClose(t, caseId, nil)
 	settings := newUserEncSettings(who)
 	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
@@ -201,7 +202,7 @@ func open9Attempts(t testing.TB, room *userImportRoom, text string) []*computete
 // it there, nothing past the agent's files opens, and a save made while the enclave is out of reach waits for it.
 func TestE2eUserOpen9(t *testing.T) {
 	qualification := readUserToolQualification(t, "OPEN-9")
-	runUserOpen9(t, "dana-open-9", func(ctx context.Context, t testing.TB, place *open9Place) {
+	runUserOpen9(t, "OPEN-9", "dana-open-9", func(ctx context.Context, t testing.TB, place *open9Place) {
 		const (
 			told      = "Tell the design team."
 			toldNow   = "The design team was told."
@@ -379,7 +380,7 @@ func TestE2eUserOpen9(t *testing.T) {
 // OPEN-9 at her laptop: the terminal attached to the agent opens the same file in her own editor, on a private copy.
 func TestE2eUserOpen9Console(t *testing.T) {
 	qualification := readUserToolQualification(t, "OPEN-9")
-	runUserOpen9(t, "dana-open-9-console", func(ctx context.Context, t testing.TB, place *open9Place) {
+	runUserOpen9(t, "OPEN-9", "dana-open-9-console", func(ctx context.Context, t testing.TB, place *open9Place) {
 		const told = "Tell the design team."
 		desk := place.desk
 		link := place.reach(ctx, t, place.room, desk.core)
@@ -442,10 +443,76 @@ func TestE2eUserOpen9Console(t *testing.T) {
 	})
 }
 
-// OPEN-8's Also: an agent in Dana's enclave whose run read a file of her repo gets the note of a save she makes on her
-// laptop. An agent is told so far by the device that makes the save, as TestE2eUserOpen9 shows of the enclave's own files.
+// OPEN-8's Also: an agent in Dana's enclave read the notes of her repo, and she saves them twice on her laptop. Its next
+// request holds one note of both, from the version it read, and none after it says so again.
 func TestE2eUserOpen8Enclave(t *testing.T) {
-	t.Skip("a save of a repo's file is told to the agents of the device that made it alone: Sidecar.fileSaveNotice " +
-		"(sidecar/file_open_notice.go) walks this device's agents, and no daemon reads a save of another device's, " +
-		"though DESIGN-COMPUTE 39.17 has each live agent in the person's enclaves told")
+	qualification := readUserToolQualification(t, "OPEN-8")
+	runUserOpen9(t, "OPEN-8", "dana-open-8-enclave", func(ctx context.Context, t testing.TB, place *open9Place) {
+		const (
+			readAsk  = "Read the studio's notes."
+			nextAsk  = "Is the plan still right?"
+			againAsk = "And is it now?"
+			readDone = "I have read them."
+			agreed   = "It is."
+		)
+		desk := place.desk
+		repoId, err := place.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, place.World, place.network, repoId)
+		awaitUserOpenNames(ctx, t, desk.core)
+		if err := desk.core.BindSearchWrites(desk.core.EvsClient()); err != nil {
+			t.Fatalf("keep the repo's names on the laptop: %v", err)
+		}
+		for _, method := range sidecar.DaemonFileEditorMethods(desk.daemon.Sidecars) {
+			if err := desk.daemon.RegisterMethod(method); err != nil {
+				t.Fatalf("serve %s: %v", method.Name, err)
+			}
+		}
+		version := writeUserOpen(ctx, t, desk.core, repoId, open6Path, open8Text, 0)
+		place.turn(ctx, t, readAsk, readDone, parDeskCall(t, "notes", sidecar.HarnessToolEvsRead, map[string]any{"repo": repoId.String(), "path": open6Path}))
+		if notes := place.told(t, readAsk); len(notes) != 0 {
+			t.Errorf("the enclave's agent heard of a save before any: %q", notes)
+		}
+
+		laptop := &open6Files{device: open6Laptop, app: desk.app}
+		opened := laptop.open(t, sidecar.FileOpenArgs{Path: userOpenAddress(t, desk.core, repoId, open6Path)})
+		if opened.State != sidecar.HarnessFileOpened || opened.Text != open8Text {
+			t.Fatalf("the laptop opened %+v", opened)
+		}
+		asked := len(place.phone.model.Calls())
+		desks := strings.Replace(open8Text, "Three desks for the new studio.", "Four desks for the new studio.", 1)
+		text := strings.Replace(desks, "Two rooms on the north side.", "Five rooms on the north side.", 1)
+		for _, save := range []string{desks, text} {
+			version++
+			saved := laptop.save(t, opened.SessionId, save, "")
+			if saved.State != sidecar.HarnessFileSaved || saved.VersionNumber != version {
+				t.Fatalf("the laptop's save answered %+v, want version %d", saved, version)
+			}
+			place.closing.Screens().Says(open6Laptop, open6EditorShown, saved.File().Line())
+		}
+		laptop.leave(t, opened.SessionId)
+		userBot4Flush(ctx, t, desk.record)
+
+		note := open8Notice(open6Path, version, "+2 −2", "-Three desks for the new studio.\n+Four desks for the new studio.\n-Two rooms on the north side.\n+Five rooms on the north side.\n")
+		if count := len(place.phone.model.Calls()); count != asked {
+			t.Errorf("her saves woke the enclave's agent: %d requests, then %d", asked, count)
+		}
+		place.turn(ctx, t, nextAsk, agreed, parDeskCall(t, "report-next", "read", map[string]any{"path": open9Path}))
+		if notes := place.told(t, nextAsk); len(notes) != 1 || !note.MatchString(notes[0]) {
+			t.Errorf("the enclave's agent was told of her saves as %q", notes)
+		}
+		place.turn(ctx, t, againAsk, agreed, parDeskCall(t, "report-again", "read", map[string]any{"path": open9Path}))
+		if notes := place.told(t, againAsk); len(notes) != 1 || !note.MatchString(notes[0]) {
+			t.Errorf("the enclave's agent was told of her saves again: %q", notes)
+		}
+
+		place.phone.check(t)
+		place.phone.view.Unmanage(place.phone.harness)
+		qualification.interruptRead(ctx, t, place.World, place.phoneRecord.SessionReader(), place.vaultId, place.runId)
+		place.requireHistory(ctx, t, place.runId, readDone)
+		place.private(t, map[string]string{"OPEN-8 note": "Three desks for the new studio.", "OPEN-8 save": "Four desks for the new studio.", "OPEN-8 path": open6Path})
+		qualification.hold()
+	})
 }

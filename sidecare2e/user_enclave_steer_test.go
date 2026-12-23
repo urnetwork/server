@@ -74,6 +74,34 @@ func userEncThread(app *sdk.Sidecar, thread string) ([]*sidecar.AgentInboxMessag
 	return messages, nil
 }
 
+// Waits until a device shows what was written in a thread beside the bot's prompt that opened it. A device that does
+// not says what it answered last, and where a call of it that is slow stands.
+func awaitUserEncReport(ctx context.Context, t testing.TB, device string, app *sdk.Sidecar, thread string) []*sidecar.AgentInboxMessage {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userBot5ViewTimeout)
+	defer cancel()
+	slow := time.AfterFunc(userBot5ViewTimeout/2, func() { tellUserEncStacks(t, "PersonInbox") })
+	defer slow.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for calls := 1; ; calls += 1 {
+		began := time.Now()
+		messages, err := userEncThread(app, thread)
+		others := slices.DeleteFunc(slices.Clone(messages), func(message *sidecar.AgentInboxMessage) bool { return message.From == "scout" })
+		if err == nil && 0 < len(others) {
+			return others
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			shown, inboxErr := app.Agents().Inbox("")
+			t.Errorf("the %s shows no report in thread %s after %d calls: the last took %s and answered %d messages, %v; its inbox is %s, %v",
+				device, thread, calls, time.Since(began), len(messages), err, shown, inboxErr)
+			return nil
+		}
+	}
+}
+
 // How many prompts of a run hold text, in the signed session as Dana's phone reads it.
 func (self *userEncWorld) prompted(ctx context.Context, t testing.TB, runId sidecar.Id, text string) int {
 	t.Helper()
@@ -159,7 +187,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		release := room.path("release-suite")
 		for file, text := range map[string]string{
 			// a suite that outlives the limit a command has by default, by the test's own clock
-			"suite":      "#!/bin/sh\necho \"as $(id -u)\"\nwhile [ ! -e '" + release + "' ]; do sleep 0.2; done\necho '" + userEncSuiteReport + "'\nexit 1\n",
+			"suite":      "#!/bin/sh\nwhile [ ! -e '" + release + "' ]; do sleep 0.2; done\necho '" + userEncSuiteReport + "'\nexit 1\n",
 			"hang":       "#!/bin/sh\necho 'one case started'\nexec tail -f /dev/null\n",
 			"parsecheck": "#!/bin/sh\necho 'parsecheck holds'\n",
 		} {
@@ -295,7 +323,10 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 		done := phone.awaitTurn(ctx, t, builder)
 		suite := phone.jobShell(t, "suite")
-		if want := "as 0\n" + userEncSuiteReport + "\n"; suite.TimedOut || suite.ExitCode == nil || *suite.ExitCode != 1 || suite.Stdout != want {
+		if users := userEncUsers(room, "suite"); !slices.Equal(users, []string{"0"}) {
+			t.Errorf("the suite entered the container as the users %q, not as root", users)
+		}
+		if want := userEncSuiteReport + "\n"; suite.TimedOut || suite.ExitCode == nil || *suite.ExitCode != 1 || suite.Stdout != want {
 			t.Errorf("the suite answered %+v, wanted %q", suite, want)
 		}
 		sent, reported := &sidecar.AgentSendToolResult{}, done.call(t, "report")
@@ -305,19 +336,17 @@ func TestE2eUserEnc2(t *testing.T) {
 		if err := json.Unmarshal(reported.details, sent); err != nil || sent.Thread != prompted.Thread || sent.To != string(sidecar.AgentNameMe) {
 			t.Fatalf("the enclave's agent's report answered %s, %v", reported.details, err)
 		}
-		for device, app := range map[string]*sdk.Sidecar{"phone": world.phone.app, "desktop": desk.app} {
-			awaitPassiveVaultT3(t, ctx, "the report on Dana's "+device, func(step context.Context) (bool, error) {
-				messages, err := userEncThread(app, sent.Thread)
-				// the bot's prompt opened the thread
-				messages = slices.DeleteFunc(messages, func(message *sidecar.AgentInboxMessage) bool { return message.From == "scout" })
-				if err != nil || len(messages) == 0 {
-					return false, step.Err()
+		for _, device := range []struct {
+			name string
+			app  *sdk.Sidecar
+		}{{"phone", world.phone.app}, {"desktop", desk.app}} {
+			messages := awaitUserEncReport(ctx, t, device.name, device.app, sent.Thread)
+			if len(messages) != 1 || messages[0].From != "builder" || messages[0].Body != report || !messages[0].FromVerified || !messages[0].Taints {
+				t.Errorf("the %s shows %d messages of the report, wanted one of the builder's own words", device.name, len(messages))
+				for _, message := range messages {
+					t.Logf("the %s shows %+v", device.name, message)
 				}
-				if len(messages) != 1 || messages[0].From != "builder" || messages[0].Body != report || !messages[0].FromVerified || !messages[0].Taints {
-					t.Fatalf("the %s shows the report's %d messages, the first %+v", device, len(messages), messages[0])
-				}
-				return true, step.Err()
-			})
+			}
 		}
 		if len(desk.model.Calls()) != botCalls || scout.Running() {
 			t.Errorf("the report to Dana woke her bot: %d model calls after %d", len(desk.model.Calls()), botCalls)

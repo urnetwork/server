@@ -118,7 +118,9 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	}
 	joinUserTeam1InTheApp(ctx, t, world.World, closing, team, ana, cleo, mail)
 	defer func() { cleo.close() }()
-	refuseUserTeam1Link(ctx, t, world.World, closing, cleo, mail[cleo.Email].Link, "the link used again", "The invite is not valid.")
+	// The link used twice (§7.5): Cleo's own page hears of the same membership again, and Eli has no use of it.
+	reopenUserTeam1Link(ctx, t, world.World, closing, team, cleo, mail[cleo.Email].Link)
+	refuseUserTeam1Link(ctx, t, world.World, closing, eli, mail[cleo.Email].Link, "the link used again", "The invite is not valid.")
 
 	qualification.checkpoint(t, world.World)
 
@@ -347,6 +349,18 @@ func refuseUserTeam1Link(ctx context.Context, t testing.TB, world *World, closin
 	closing.Screens().Showed(device, "the invitation", link)
 	closing.Screens().Showed(device, what, refused.Message)
 	closing.Screens().Says(device, what, message)
+}
+
+// A member opens the link they joined by again: their app answers the membership it made, and changes nothing.
+func reopenUserTeam1Link(ctx context.Context, t testing.TB, world *World, closing *caseClose, team *WorldTeam, person *userTeam1AppPerson, link string) {
+	t.Helper()
+	phone, closePhone := signInUserTeam1Phone(ctx, t, world, person.PersonalRoot)
+	defer closePhone()
+	again := acceptUserTeam1Link(t, phone, link)
+	if !again.Ok || again.NetworkId != team.NetworkId || sidecar.Id(again.MemberId) != person.member.MemberId {
+		t.Errorf("%s opens the link again: ok %t, %q, member %s, want %s", person.Name, again.Ok, again.Message, again.MemberId, person.member.MemberId)
+	}
+	closing.Screens().Showed(person.Name+"'s phone", "the invitation", link)
 }
 
 // The invitee's own phone: the link, the sign-in to the team it answers, then the device, which Ana's phone admits.

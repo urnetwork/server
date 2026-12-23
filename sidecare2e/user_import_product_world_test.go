@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -275,9 +277,30 @@ func (self *userImportRoomWorld) provision(device *sidecar.Sidecar) (sidecar.Enc
 	return held.source, held.controls, nil
 }
 
+// What a stop answers while the broker answers none.
+var errUserImportUnanswered = errors.New("the broker did not answer")
+
 // Keeps what provision answers for a device.
 func (self *userImportRoomWorld) holdProvision(device *sidecar.Sidecar, source sidecar.EnclaveProvisionSource, controls *sidecar.EnclaveLifecycle) (func(), error) {
 	self = self.root()
+	// each stop is recorded before the broker is asked for it, so this stands for a broker that does not answer
+	controls.RecordStop = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget, reason sidecar.EnclaveStopRecord) error {
+		if self.stopsUnanswered.Load() {
+			return errUserImportUnanswered
+		}
+		recorder, err := device.EnclaveRecorder(controls.Store)
+		if err != nil {
+			return err
+		}
+		return recorder.Stop(ctx, target, reason)
+	}
+	retire := controls.Retire
+	controls.Retire = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget, effectKey []byte) error {
+		if retiring := self.retiring.Load(); retiring != nil {
+			(*retiring)()
+		}
+		return retire(ctx, target, effectKey)
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.provisions == nil {
@@ -289,6 +312,47 @@ func (self *userImportRoomWorld) holdProvision(device *sidecar.Sidecar, source s
 		defer self.stateLock.Unlock()
 		delete(self.provisions, device)
 	}, nil
+}
+
+// The folder of her computer's own store that holds what it keeps of its imports' enclaves, or of their receipts.
+func (self *userImportRoomWorld) importStore(t testing.TB, name string) sidecar.SidecarStore {
+	t.Helper()
+	store, err := self.desk.core.LocalStore().Directory(name, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// What her computer keeps of an import's enclave, as its record's fields.
+func (self *userImportRoomWorld) roomRecord(t testing.TB, enclave string) map[string]json.RawMessage {
+	t.Helper()
+	file, err := self.importStore(t, "program-import-rooms").Open(enclave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(file)
+	return *decodeUserImport[map[string]json.RawMessage](t, "the record of an import's enclave", string(raw), err)
+}
+
+func (self *userImportRoomWorld) keepRoomRecord(t testing.TB, enclave string, record map[string]json.RawMessage) {
+	t.Helper()
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := self.importStore(t, "program-import-rooms").Create(enclave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Commit(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The person's launch source, which says what a signed policy's room image pin says.
@@ -558,9 +622,14 @@ func (self *userImportRoom) outside(text string) string {
 	if strings.HasPrefix(text, self.product.base+"/") {
 		return text
 	}
+	return userImportOutside(self.root, text)
+}
+
+// The same for a program that knows the container's root alone.
+func userImportOutside(root string, text string) string {
 	for _, folder := range userImportContainerFolders {
 		if text == folder || strings.HasPrefix(text, folder+"/") {
-			return filepath.Join(self.root, text)
+			return filepath.Join(root, text)
 		}
 	}
 	return text

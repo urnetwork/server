@@ -640,8 +640,17 @@ func (self *userHome9) row(t testing.TB, device *bwApp, request string, subject 
 	return row
 }
 
-// The first page of an inbox, as the app asks for it.
-const userHome9Inbox = `{"folder":"inbox","limit":50}`
+// The first page of an inbox and of what Sam sent, as the app asks for it.
+const (
+	userHome9Inbox = `{"folder":"inbox","limit":50}`
+	userHome9Sent  = `{"folder":"sent","limit":50}`
+)
+
+// Sam opens a message of his own in the device's Sent and reads it.
+func (self *userHome9) readsSent(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) {
+	t.Helper()
+	self.readsIn(t, device, userHome9Sent, &userHome9Letter{Subject: draft.Subject, Body: draft.Body})
+}
 
 // Sam opens a message on the device and reads it, which the close compares with what was written.
 func (self *userHome9) reads(t testing.TB, device *bwApp, letter *userHome9Letter) *sidecar.MailInboxRead {
@@ -741,6 +750,8 @@ func (self *userHome9) expectSleep(t testing.TB, asleep *bwApp, others ...*bwApp
 				`\] \[s\]` + way[0] + `->\[\]\.\.\.` + way[1] + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
 			{"a device had begun a session as the laptop fell asleep",
 				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+			{"a device was beginning a session again as its app closed",
+				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: context canceled$`},
 		} {
 			if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(others)); err != nil {
 				t.Fatal(err)
