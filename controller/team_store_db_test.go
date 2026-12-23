@@ -132,6 +132,11 @@ func TestTeamStoreAppleMonth(t *testing.T) {
 			connect.AssertEqual(t, self.verifyApple(t, ctx, other, self.networkId), VerifyPurchaseStatusInvalid)
 			connect.AssertEqual(t, self.notifyApple(t, ctx, "DID_RENEW", "", other), false)
 		}
+		// nor does a family member's access going away end the buyer's Team
+		family := self.apple("team-1", start)
+		family["inAppOwnershipType"] = "FAMILY_SHARED"
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REVOKE", "", family), false)
+		connect.AssertEqual(t, self.paid(ctx), []int64{5, 0})
 
 		// the renewal fails and the store retries it for a while: the Team stays, with no more data
 		self.now = start.AddDate(0, 1, 0).Add(25 * time.Hour)
