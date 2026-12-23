@@ -130,6 +130,8 @@ func TestE2eUserLife5RolledBackLog(t *testing.T) {
 			}
 			return tip
 		}
+		// the vault Ben's phone makes by itself stands before the older log's end
+		awaitWorldMemberVault(ctx, t, ana.Follower(), benMember.MemberId)
 		older := current()
 		share()
 		held := current()
