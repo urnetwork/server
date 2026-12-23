@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// IMP-21: where an import's pack goes and where it doesn't, over the world of user_import_room_world_test.go. Beside the
-// import, Dana's own Claude Code and Codex are attached at her desk, and she has an agents' enclave of her own, build1.
+// IMP-21: where an import's pack goes and where it doesn't, over the world of user_import_room_world_test.go with the
+// product's own rooms, whose setup places the pack (user_import_product_world_test.go). Beside the import, Dana's own Claude Code and Codex are attached at her desk, and she has an agents' enclave of her own, build1.
 // Each harness here is the recorded one of user_fl_harness_process_test.go, on what `ur install` wrote for it.
 package sidecare2e
 
@@ -265,7 +265,7 @@ func requireNoPackText(t testing.TB, what string, text string, pack *computetest
 func TestE2eUserImp21(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-21")
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Packs = []string{computetest.FakePackMarketplace}
+	settings.Packs, settings.Product = []string{computetest.FakePackMarketplace}, true
 	closing := newCaseClose(t, "IMP-21", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -454,6 +454,7 @@ func TestE2eUserImp21(t *testing.T) {
 		// Dana leaves her two sessions while her desk still runs, whose daemon takes their last hooks
 		beside.close(t)
 		before.close(t)
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, room)
 		world.finishClose(ctx, t, closing, room, build)
 		qualification.hold()
 	})
