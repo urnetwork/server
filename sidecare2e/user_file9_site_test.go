@@ -32,6 +32,10 @@ func TestE2eUserFile9InTheBrowser(t *testing.T) {
 		}
 		closing.Screens().Showed("ur.io", "the found file", shown.String())
 		closing.Screens().Says("ur.io", "the found file", invoice)
+		// and its files open as any others
+		opened := self.page.OpenFile(ctx, t, "chat", self.notes.url+"/"+sitePageFilesNote, "")
+		closing.Screens().Showed("ur.io", "the opened note", opened.Text)
+		closing.Screens().Says("ur.io", "the opened note", line)
 		closing.finish(ctx, t)
 		qualification.hold()
 	})
