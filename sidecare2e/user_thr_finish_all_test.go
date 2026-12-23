@@ -46,8 +46,8 @@ func TestE2eUserThr11(t *testing.T) {
 		work.standing(ctx, t)
 		work.revoked(ctx, t)
 		desk.host.checkOnlyReads("dana")
-		// the sessions' agents registered as they were set up
-		desk.closes(ctx, t, 0, map[string]string{"a branch": thr11Window, "a repository's folder": work.app})
+		// the clerk: the sessions' agents registered as they were set up
+		desk.closes(ctx, t, 1, map[string]string{"a branch": thr11Window, "a repository's folder": work.app})
 	})
 }
 

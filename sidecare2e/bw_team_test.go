@@ -534,7 +534,7 @@ func (self *bwOffice) Block(ctx context.Context, t testing.TB, inbox *bwInbox, s
 		t.Fatalf("%s blocks %s: %v", inbox.Name, card.Key, err)
 	}
 	if done, err := inbox.Mail.FinishBlockBatch(ctx); err != nil || !done.Done {
-		t.Fatalf("%s's Done on %s: %v (%+v)", inbox.Name, card.Key, err, done)
+		t.Fatalf("%s's Done on %s: %v (%+v)%s", inbox.Name, card.Key, err, done, self.indexersOf(ctx, inbox))
 	}
 	if inbox.Laptop != nil && !self.blocked[inbox] {
 		signer := " by " + self.deviceNames[inbox.Laptop.Sidecar().Identity().SidecarId]
@@ -544,6 +544,23 @@ func (self *bwOffice) Block(ctx context.Context, t testing.TB, inbox *bwInbox, s
 	}
 	self.blocked[inbox] = true
 	return card
+}
+
+// The network's mail indexers as inbox's laptop reads them, for a failure that turns on them.
+func (self *bwOffice) indexersOf(ctx context.Context, inbox *bwInbox) string {
+	if inbox.Laptop == nil {
+		return ""
+	}
+	text := strings.Builder{}
+	for _, indexer := range inbox.Laptop.Follower().VerifiedState().Indexers() {
+		services, err := indexer.OpenServices(userEnc4ConfigKeys(ctx, inbox.Laptop))
+		fmt.Fprintf(&text, "\n%s, store %t: %v (%v)", self.deviceNames[indexer.SidecarId], indexer.Store, services, err)
+	}
+	status, err := inbox.Mail.Status(ctx)
+	if err == nil {
+		fmt.Fprintf(&text, "\nits mail tells who indexes: %t", status.MailIndexerKnown)
+	}
+	return text.String()
 }
 
 // What inbox's person has before them of a card: whose mail it is, by its name and its address or list.

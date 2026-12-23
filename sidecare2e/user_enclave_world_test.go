@@ -173,6 +173,9 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 		for _, unregister := range made.unregister {
 			t.Cleanup(unregister)
 		}
+		if settings.Templates != nil {
+			return &userEncTemplateSource{EnclaveEgressHost: made, templateProvider: &templateProvider{EnclaveProvisionSource: made, host: settings.Templates, device: source.device.Sidecar().Identity().SidecarId}}
+		}
 		return made
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {

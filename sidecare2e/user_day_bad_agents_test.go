@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
@@ -55,7 +56,7 @@ func (self *userDay4Agents) claimWhileDown(ctx context.Context, t testing.TB, te
 	claim, err := projection.Append(ctx, &sidecar.RecordAppendArgs{
 		Kind: sidecar.RecordKindClaim, RunId: &self.staying.agent.runId, Targets: []string{"demo.txt"}, Text: text,
 	})
-	if err != nil || claim == nil || claim.AnnouncementId == nil {
+	if err != nil || claim == nil || claim.AnnouncementId == nil || !claim.Spooled {
 		t.Fatalf("%s's agent did not keep its claim while the services were down: %v", self.staying.person.member.Name, err)
 	}
 	self.claim, self.claimText = claim, text
@@ -67,6 +68,10 @@ func (self *userDay4Agents) handOver(ctx context.Context, t testing.TB, closing 
 	leaving, staying := self.leaving, self.staying
 	if err := staying.record.Flush(ctx); err != nil {
 		t.Fatalf("%s's agent publishes the claim it made during the outage: %v", staying.person.member.Name, err)
+	}
+	// what the directory's own schedule does at its next sync: a claim the card could not take is written then
+	if err := errors.Join(staying.directory.Sync(ctx), staying.directory.Runs().Reconcile()); err != nil {
+		t.Fatalf("%s's directory writes the claim made during the outage: %v", staying.person.member.Name, err)
 	}
 	item := readUserDayTeamRun(ctx, t, leaving.directory, *self.claim.AnnouncementId, staying.person.device.device.Sidecar().Identity().SidecarId,
 		self.claim.Version, sidecar.DirectoryItemActive)

@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -71,7 +73,9 @@ func (self *userModel10Probed) respond(call *computetest.FakeInferenceCall) *com
 	asked := text(last.Content)
 	_, word, _ := strings.Cut(asked, "The word is ")
 	word = strings.TrimSuffix(word, ".")
-	switch head := text(request.Messages[0].Content); {
+	// the run's cache salt is the system text's first line
+	_, head, _ := strings.Cut(text(request.Messages[0].Content), "\n")
+	switch {
 	case strings.HasPrefix(head, "Reply with the word"):
 		turn.Deltas = []string{word}
 	case strings.HasPrefix(head, "Call begin once"):
@@ -206,6 +210,56 @@ func (self *userPlanChat) refused(t testing.TB, ctx context.Context, text string
 	}
 }
 
+// The newest run of agent on device as its signed record holds it, read at the writer's last push to vault.
+func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id, agent string) *record.Observation {
+	t.Helper()
+	harness, err := device.Sidecar().Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents := harness.Agents()
+	index := slices.IndexFunc(agents, func(open sidecar.HarnessAgent) bool { return open.Id().String() == agent })
+	if index < 0 {
+		t.Fatalf("%s holds no agent %s", device.Name, agent)
+	}
+	source, err := device.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reader, writer := source.Reader(), device.Sidecar().Identity().SidecarId
+	if err := reader.Sync(ctx, vault); err != nil {
+		t.Fatal(err)
+	}
+	streams, complete := reader.Streams(vault)
+	if !complete {
+		t.Fatalf("%s's vault did not sync", device.Name)
+	}
+	for _, stream := range streams {
+		if stream.StreamSidecarId != writer || len(stream.Pushes) == 0 {
+			continue
+		}
+		push := stream.Pushes[len(stream.Pushes)-1]
+		last, found := reader.EntryOfLeaf(vault, push.Leaves[len(push.Leaves)-1].Leaf)
+		if !found {
+			break
+		}
+		observed, err := record.ReadAtCut(ctx, source, record.WriterCut{LogId: vault, RunId: agents[index].Run().Id(), WriterSidecarId: writer, StreamRefId: stream.RefId,
+			Last: record.EntryRef{EntryId: last.EntryId, Seq: last.Header.Header.GetSeq(), Version: push.Version, Leaf: last.Leaf}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if observed.HarnessVersion != userModel10Harness {
+			t.Fatalf("the run's record names the release %q, want %q", observed.HarnessVersion, userModel10Harness)
+		}
+		return observed
+	}
+	t.Fatalf("%s's vault holds none of its pushes", device.Name)
+	return nil
+}
+
 // The probe that comes before a bench run, and the router's answer to a failed one. One of the model's two providers drops
 // the reasoning it is sent back: nothing is measured there, it keeps no measurement, and no Harness run goes there until a
 // probe passes, while the other is measured, Dana's Harness runs on it, and her own call to the first goes on.
@@ -223,6 +277,8 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		serving := map[string]*computetest.FakeInferenceProvider{userModel10Dropper: world.provider, userModel10Keeper: world.sellers[0].provider}
 		made := func() int { return len(world.provider.Calls()) + len(world.sellers[0].provider.Calls()) }
 		unmeasured := func(*sidecar.ComputePolicyDirectModel) {}
+		// the plans' policy lists engy alone, so the two sellers' comes after it
+		plans := newUserPlanWorld(t, ctx, world)
 		world.publishUserModel10(t, ctx, map[string]func(*sidecar.ComputePolicyDirectModel){
 			userModel10Strong: unmeasured, userModel10Near: unmeasured,
 			// a release before this one measured the weak model
@@ -230,7 +286,8 @@ func TestE2eUserModel10Probe(t *testing.T) {
 				model.HarnessStrength, model.Measured, model.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-01"
 			},
 		})
-		plans := newUserPlanWorld(t, ctx, world)
+		// a run's record names the release that made it, which a test build has none of
+		plans.adjust = func(_ string, settings *sidecar.SidecarSettings) { settings.AppVersion = userModel10Harness }
 		plans.route = func(args *sidecar.EnrolledDirectInferTestArgs) {
 			half, err := sidecar.NewInferReceiptHalfForTest(userModel10Keeper, nil)
 			if err != nil {
@@ -376,6 +433,33 @@ func TestE2eUserModel10Probe(t *testing.T) {
 			t.Fatalf("the picker's row for the model that passed: %+v", row)
 		}
 		qualification.at(t, ctx, plans, 0, laptop)
+
+		// The bench host's own run at the provider that passed is counted from its record, beside that probe and no other: a
+		// call of a tool it has not, one without its argument, and one read twice over.
+		counting := newUserPlanChat(t, ctx, bench.app(t, ctx), bench, "bench-run", name(userModel10Keeper))
+		if err := os.WriteFile(filepath.Join(counting.workspace(t), "jars.txt"), []byte("three jars\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range []*computetest.ScriptedToolCall{{Name: "count_jars", Arguments: `{}`}, {Name: "read", Arguments: `{"file":"jars.txt"}`},
+			{Name: "read", Arguments: `{"path":"jars.txt"}`}, {Name: "read", Arguments: `{"path":"jars.txt"}`}} {
+			world.sellers[0].provider.Script(&computetest.FakeInferenceTurn{ToolCalls: []*computetest.ScriptedToolCall{call},
+				Usage: &computetest.FakeInferenceUsage{InputTokens: 70, OutputTokens: 20}})
+		}
+		world.sellers[0].provider.Script(directFixtureTurn())
+		if err := counting.exchange(ctx, "Count the jars.", directFixtureAnswer); err != nil {
+			t.Fatal(err)
+		}
+		rates, err := record.ReportCalls(kept, []record.CallRun{{Observation: userModel10Observe(t, ctx, bench, host.vault, counting.id), Checker: harnessbench.CheckerFail}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (record.CallCounts{Calls: 4, WellFormed: 2, Lacked: 1, LongestIdentical: 2}); rates.Serving != kept.Serving || rates.Counts != want ||
+			rates.Reasoning != harnessbench.ProbeReasoningAccepted || rates.Runs != 1 || rates.UnreadRuns != 0 || rates.NoResultRuns != 0 || rates.RefutedClaims != 1 {
+			t.Fatalf("the bench counts its run as %+v, want %+v and one claim the checker refutes", rates, want)
+		}
+		if _, err := record.ReportCalls(failed, nil); !errors.Is(err, harnessbench.ErrProbeRequired) {
+			t.Fatalf("a pair that failed its probe has call rates: %v", err)
+		}
 
 		// Dana's Harness does not run at the provider that failed, and no provider hears of the run. At the other it does,
 		// and the one call she asks for herself goes on at both.

@@ -47,7 +47,11 @@ type thr10Work struct {
 
 func TestE2eUserThr10(t *testing.T) {
 	openThrSessionPath(t)
-	runThrCase(t, "THR-10", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	settings := defaultUserToolWorldSettings()
+	settings.Case, settings.Close = "THR-10", "THR-10"
+	// stock git names a repository on EVS by its network's label
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { device.UserRoot = userStoreLabelRoot }
+	runThrDeskWith(t, settings, "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr10Work(ctx, t, desk)
 		work.withoutSession(ctx, t)
 		work.answer(ctx, t)
@@ -61,7 +65,12 @@ func TestE2eUserThr10(t *testing.T) {
 		desk.host.checkOnlyReads("dana")
 		work.onEvs(ctx, t)
 		// the sessions' agents registered as they were set up
-		desk.closes(ctx, t, 0, map[string]string{"a question": thr10Question, "a branch": thr10Hours, "a repository's folder": work.app})
+		desk.closesSigned(ctx, t, map[string]string{"a question": thr10Question, "a branch": thr10Hours, "a repository's folder": work.app}, func() {
+			// the agent that asked, the garden's repository and the agent that worked in it
+			desk.closing.registered(userToolLaptop)
+			desk.closing.signed("repo_create by "+userToolPhone, "repo_grant by "+userToolLaptop)
+			desk.closing.registered(userToolLaptop)
+		})
 	})
 }
 

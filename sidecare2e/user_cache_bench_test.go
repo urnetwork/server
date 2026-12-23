@@ -208,12 +208,31 @@ func newUserCache5Device(t testing.TB, ctx context.Context, world *directCompute
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	app := net6SdkApp(t, ctx, core, userCacheRunHarnessMethods(core))
+	app := net6SdkApp(t, ctx, core, append(userCacheRunHarnessMethods(core), userCache5ProgramMethods(core)...))
 	view, err := app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &userCache5Device{seller: seller, caller: network.callers[0], core: core, host: harness, app: app, view: view, record: network.records[0], vaultId: network.vaultId}
+}
+
+// The program methods ur daemon serves the app, over running's own programs and runs.
+func userCache5ProgramMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.NewDaemonProgramMethods(&sidecar.DaemonProgramArgs{
+		List: func(context.Context, *sidecar.DaemonCall, string) (*sidecar.ProgramList, error) {
+			return running.ProgramList()
+		},
+		Run: func(ctx context.Context, _ *sidecar.DaemonCall, _ string, args *sidecar.ProgramRunArgs) (*sidecar.ProgramRunResult, error) {
+			runs, err := running.ProgramRun()
+			if err != nil {
+				return nil, err
+			}
+			return runs.Start(ctx, args)
+		},
+		HarnessAncestor: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Hello == nil || call.Hello.PeerPid <= 0 || running.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
+	})
 }
 
 // Saves a program of one agent that runs code tasks on model, as Dana confirms it.

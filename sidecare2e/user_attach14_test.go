@@ -88,9 +88,9 @@ func (self *attach14Case) close() {
 // See the file's comment.
 func TestE2eUserAttach14(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "ATTACH-14", nil)
 	executable := buildUserGatewayUr(t)
 	qualification := qualifyUserReview(t, "ATTACH-14", 2)
-	closing := newCaseClose(t, "ATTACH-14", nil)
 	closing.leaveOut("the case buys and sends nothing", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads the network's log around each step: one base for the pushed policy and none for a hide or a label", sidecartest.CaseCheckRecord)
 	stores := t.TempDir()
@@ -124,6 +124,7 @@ func TestE2eUserAttach14(t *testing.T) {
 		world := NewItBridgeWorld(t, settings)
 		defer world.world.Close()
 		defer world.Close()
+		closing.Plant(world.world.T3().Net().Capture(), "port label", attach14Site)
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
 

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,7 +68,8 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		app, computer := world.phone.app.Core(), world.network.Owner()
 		self := &userHumanRoom{userEncWorld: world, values: map[string]string{}, dana: &userHumanWorld{
-			phone: world.phone, owner: computer, vaultId: world.vaultId, person: person, record: world.phoneRecord}}
+			world: world.World, phone: world.phone, owner: computer, vaultId: world.vaultId, person: person, record: world.phoneRecord,
+			privacy: world.T3().Net().Capture()}}
 		self.dana.registerPresence(ctx, t)
 		self.dana.enrolledAsks = person.askedCount()
 		self.dialog = self.dana.openDialog(t)
@@ -91,6 +93,9 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 		// her app follows what her desk wrote of the enclave and of its provider's notice
 		if _, err := app.ConfigFollower().Client().WaitFor(ctx, world.desk.core.ConfigFollower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
+		}
+		if listed, err := world.phone.app.Disclosures(); err != nil || !strings.Contains(listed, strconv.Quote(par15RoomDisclosure)) {
+			t.Fatalf("her app shows no notice of her enclave's provider: %v, %s", err, listed)
 		}
 		if err := world.phone.app.AckDisclosure(par15RoomDisclosure); err != nil {
 			t.Fatalf("Continue on her app: %v", err)
@@ -161,21 +166,6 @@ func (self *userHumanRoom) requireRan(t testing.TB, before int, words string, va
 	return last
 }
 
-// Whether a process's argument list or its first environment holds text, by what the kernel shows of it.
-func userHumanProcessHolds(t testing.TB, pid int, text string) bool {
-	t.Helper()
-	for _, name := range []string{"cmdline", "environ"} {
-		body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), name))
-		if err != nil {
-			t.Fatalf("read the command's %s: %v", name, err)
-		}
-		if strings.Contains(string(body), text) {
-			return true
-		}
-	}
-	return false
-}
-
 // The database client of build1's image: it holds its answer until the test lets it, so the command is there to look at.
 const userHumanPsql = `#!/bin/sh
 printf '%%s\n' "$*" >>%[1]q/psql.log
@@ -194,11 +184,11 @@ func TestE2eUserHuman5(t *testing.T) {
 	t.Cleanup(func() { stock.report(t) })
 	runUserHumanRoom(t, "dana-human5", func(ctx context.Context, t testing.TB, dana *userHumanRoom) {
 		system := dana.room.system
-		declined := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Confirm this one command", until: userHumanRoomConfirm, reply: "n"}}, "bash", "echo thistle-$((40+2))")
+		declined := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Run in your enclave, where your agents work:", until: userHumanRoomConfirm, reply: "n"}}, "bash", "echo thistle-$((40+2))")
 		if declined.err == nil || strings.Contains(declined.output, "thistle-42") || len(system.privates()) != 0 {
 			t.Fatalf("a command Dana declined: %v, %d ran\n%s", declined.err, len(system.privates()), declined.output)
 		}
-		confirmed := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Confirm this one command", until: userHumanRoomConfirm, reply: "y"}}, "bash", "echo thistle-$((40+2))")
+		confirmed := dana.harness.cli.converse(ctx, []userFlAnswer{{question: "Run in your enclave, where your agents work:", until: userHumanRoomConfirm, reply: "y"}}, "bash", "echo thistle-$((40+2))")
 		if confirmed.err != nil || !strings.Contains(confirmed.output, "Run in your enclave, where your agents work:") || !strings.Contains(confirmed.output, "thistle-42") {
 			t.Fatalf("a command Dana confirmed: %v\n%s", confirmed.err, confirmed.output)
 		}
@@ -219,8 +209,12 @@ func TestE2eUserHuman5(t *testing.T) {
 			return err == nil, nil
 		})
 		ran := dana.requireRan(t, 1, "psql -h db", password)
-		if userHumanProcessHolds(t, ran.process, password) {
-			t.Error("the command's argument list or environment holds the password")
+		// ur hands the value over on the descriptor alone. PGPASSWORD in psql's own environment is Dana's command's doing
+		if slices.ContainsFunc(ran.env, func(variable string) bool { return strings.Contains(variable, password) }) {
+			t.Error("the environment the command was started with holds the password")
+		}
+		if line, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(ran.process), "cmdline")); err != nil || strings.Contains(string(line), password) {
+			t.Errorf("the command's argument list holds the password, or cannot be read: %v", err)
 		}
 		// the agents' container, whose commands see its files, holds it in none of them
 		if found, err := dana.room.exec(ctx, nil, "/bin/sh", "-c", "grep -rl "+password+" . || true"); err != nil || strings.TrimSpace(found) != "" {
@@ -321,7 +315,7 @@ func TestE2eUserHuman5EnclaveExec(t *testing.T) {
 		}
 		answered := call(command)
 		shown := dana.requireDialog(ctx, t, 0, "enclave_exec", command, "token", "Registry")
-		if shown.AgentName != "rehearsal" {
+		if shown.AgentName != "claude" {
 			t.Errorf("the dialog names %q as the asker", shown.AgentName)
 		}
 		stock.outage(ctx, t, dana.dana, func() { dana.dialog.submit(t, shown, userHumanUse{}, token) })
@@ -353,13 +347,11 @@ func userHumanRoomJson(t testing.TB, value any) string {
 	return string(text)
 }
 
-// The npm of build1's image. It keeps only whether it was given a code, so no file of its own holds one.
+// The npm of build1's image. It knows its registry's code by its hash alone, so no file of its own holds one.
 const userHumanRoomNpm = `#!/bin/sh
 for otp in "$@"; do :; done
-case "$otp" in
-[0-9][0-9][0-9][0-9][0-9][0-9]) echo "+ demo-package@1.0.0 with $otp" ;;
-*) echo "npm error code EOTP" ; exit 1 ;;
-esac
+[ "$(printf %%s "$otp" | sha256sum | cut -d' ' -f1)" = "$(cat %[1]q/npm.sum)" ] || { echo "npm error code EOTP"; exit 1; }
+echo "+ demo-package@1.0.0 with $otp"
 `
 
 // Sam's recorded Claude Code session publishes from build1 through ur bash in its own shell. The dialog opens on the
@@ -370,11 +362,13 @@ func TestE2eUserHuman6UrBash(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-6")
 	t.Cleanup(func() { stock.report(t) })
 	runUserHumanRoom(t, "sam-human6", func(ctx context.Context, t testing.TB, sam *userHumanRoom) {
-		const sessionId, code = "sam-publish-session", "402719"
+		const sessionId, code = "sam-publish-session", "synthetic-otp-402719"
 		const inside = `npm publish --otp "$(cat ⟦ask:code:npm one-time code⟧)"`
 		const command = `ur bash '` + inside + `'`
 		sam.values["the npm one-time code"] = code
-		sam.program(t, "npm", userHumanRoomNpm)
+		gates := t.TempDir()
+		sam.program(t, "npm", fmt.Sprintf(userHumanRoomNpm, gates))
+		userRestoreWriteFile(t, gates, "npm.sum", userHumanSha256(code))
 		run, _ := sam.openSession(ctx, t, sessionId, "Publish my package to npm.")
 		// the session's own shell, whose output Claude Code reads: no terminal is there for a dialog to open in
 		shell := func(toolUseId string) (map[string]any, <-chan *userFlTerminal) {
@@ -391,8 +385,8 @@ func TestE2eUserHuman6UrBash(t *testing.T) {
 			return tool, done
 		}
 		tool, printed := shell("toolu_npm_publish")
-		shown := sam.requireDialog(ctx, t, 0, "ur bash", inside, "code", "npm one-time code")
-		if shown.AgentName != "rehearsal" {
+		shown := sam.requireDialog(ctx, t, 0, "enclave_exec", inside, "code", "npm one-time code")
+		if shown.AgentName != "claude" {
 			t.Errorf("the dialog names %q as the asker", shown.AgentName)
 		}
 		if field := shown.Fields.Get(0); field.CanSave || field.CanUseForRun {
@@ -409,7 +403,7 @@ func TestE2eUserHuman6UrBash(t *testing.T) {
 		sam.harness.writeTranscript(t, sessionId, "I ran "+command+" and it printed "+answer.output)
 
 		_, printed = shell("toolu_npm_again")
-		sam.dialog.cancel(t, sam.requireDialog(ctx, t, 1, "ur bash", inside, "code", "npm one-time code"))
+		sam.dialog.cancel(t, sam.requireDialog(ctx, t, 1, "enclave_exec", inside, "code", "npm one-time code"))
 		if answer := <-printed; answer.err == nil || !strings.Contains(answer.output, "declined") || len(sam.room.system.privates()) != 1 {
 			t.Fatalf("a dialog Sam cancelled: %v, %d ran\n%s", answer.err, len(sam.room.system.privates()), answer.output)
 		}

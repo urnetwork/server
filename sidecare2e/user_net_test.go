@@ -146,8 +146,9 @@ func TestE2eUserNet3(t *testing.T) {
 		if length := forward.Until.Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
 			t.Fatalf("the grant ends %s after it was asked, not an hour", length)
 		}
-		client := userNetReach(ctx, t, database, loopback(local), "select 1", timeout)
-		closing.Screens().Showed("laptop", "forward", words)
+		client := awaitUserNetReach(ctx, t, database, loopback(local), "select 1", timeout)
+		showUserNet(closing, laptop.Name, "forward", words, target.Binding.SidecarId.String(), "loopback only")
+		showUserNet(closing, laptop.Name, "the database's answer", row, row)
 
 		// Ben's laptop drops off its network and comes back at another address. The forward goes on.
 		world.Ingress.SetOffline(target.Name, true)
@@ -178,7 +179,7 @@ func TestE2eUserNet3(t *testing.T) {
 			!strings.Contains(shown, "warning: this forward serves every host that reaches the listener") {
 			t.Fatalf("the exposed port asked for a yes, or is open to her LAN unsaid: %q", shown)
 		}
-		userNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
+		awaitUserNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
 
 		// A port Ben says no to stays shut on both sides.
 		other := newUserNetService(t, "ben's notes", "notes")
@@ -221,15 +222,29 @@ func TestE2eUserNet3(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("the agent's forward after the yes: %v\n%s", err, laptop.recentLogs())
 		}
-		agentConn := userNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
+		agentConn := awaitUserNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
 
-		// Also: Dana and her agent hold the same forward at once, on the grant she has, each on its own port.
+		// Also: Dana and her agent hold the same forward at once, each on its own port. No hook binds this agent's session to
+		// a run, so it counts as tainted and Dana's own grant is not its to use: a person answers it too, for a grant of
+		// its own.
 		sharedLocal := userNetFreePort(t)
-		shared := callUserNetMcp(ctx, t, session, "bridge_forward", map[string]any{
-			"target": target.Name, "port": database.Port(), "local_port": sharedLocal,
-		})
-		if shared.Status != "forwarding" {
-			t.Fatalf("the agent's forward of a port Dana holds: %+v", shared)
+		sharedAsks := map[string]any{"target": target.Name, "port": database.Port(), "local_port": sharedLocal}
+		shared := callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+		if shared.Status != "approval_pending" || shared.ApprovalId == "" || shared.ApprovalId == answer.ApprovalId {
+			t.Fatalf("the agent's forward of a port Dana holds did not wait for a person: %+v", shared)
+		}
+		if err := userNetClosed(ctx, sharedLocal, timeout); err != nil {
+			t.Fatalf("before anybody's yes to the agent's second forward: %v", err)
+		}
+		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), sharedLocal))
+		if err := s5Wait(ctx, func() error {
+			shared = callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+			if shared.Status != "forwarding" {
+				return fmt.Errorf("the agent's second forward is %s", shared.Status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the agent's forward of a port Dana holds, after the yes: %v\n%s", err, laptop.recentLogs())
 		}
 		listed := listUserNetMcp(ctx, t, session)
 		grants := map[string]string{}
@@ -239,11 +254,11 @@ func TestE2eUserNet3(t *testing.T) {
 				t.Errorf("the list names a forward to %s", each.Target)
 			}
 		}
-		if len(grants) != 4 || grants[forward.Id] == "" || grants[forward.Id] != grants[shared.ForwardId] ||
-			grants[answer.ForwardId] == "" || grants[answer.ForwardId] == grants[forward.Id] {
-			t.Fatalf("the agent's list is not the four forwards and their grants: %+v", listed.Forwards)
+		held := map[string]bool{grants[forward.Id]: true, grants[shared.ForwardId]: true, grants[answer.ForwardId]: true}
+		if len(grants) != 4 || len(held) != 3 || held[""] {
+			t.Fatalf("the agent's list is not the four forwards, three on a grant each: %+v", listed.Forwards)
 		}
-		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), userNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
+		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), awaitUserNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
 		if closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": shared.ForwardId}); closed.Status != "forward_closed" {
 			t.Fatalf("the agent ends its forward: %+v", closed)
 		}
@@ -289,7 +304,7 @@ func TestE2eUserNet3(t *testing.T) {
 		if forwards := readUserNetForwards(t, listing); len(forwards) != 1 {
 			t.Fatalf("the laptop still lists %d forwards: %q", len(forwards), listing)
 		}
-		closing.Screens().Showed("laptop", "bridge", listing)
+		showUserNet(closing, laptop.Name, "bridge", listing, target.Binding.SidecarId.String())
 		if fault != nil {
 			acted := fault.Stop()
 			if acted == 0 {
@@ -305,7 +320,7 @@ func TestE2eUserNet3(t *testing.T) {
 // The case's end: each device admitted once and the network's log as its people wrote it.
 func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
-	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
+	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
 	if self.team != nil {
 		closing.expect(self.team.expected(asks...))
 		closing.finish(ctx, t)
@@ -411,7 +426,7 @@ func TestE2eUserNet2(t *testing.T) {
 		if strings.Count(listing, route(lan, office1, "active")) != 1 {
 			t.Fatalf("one yes filed more than one rule: %q", listing)
 		}
-		closing.Screens().Showed("home", "bridge", listing)
+		showUserNet(closing, home.Name, "bridge", listing, first)
 
 		// 2. office2 serves the same network. Also: as another site it may not, which it is told before anybody is asked,
 		// while a wing of the network overlaps freely, the longer range winning.
@@ -578,7 +593,7 @@ func TestE2eUserNet4(t *testing.T) {
 			!strings.Contains(words, "from       network "+acme.networkId().String()) || strings.Contains(words, address[1]) {
 			t.Fatalf("Hal accepts: %v %q\n%s", err, words, hals.recentLogs())
 		}
-		closing.Screens().Showed("hal-laptop", "accept", words)
+		showUserNet(closing, hals.Name, "accept", words, shareId, alias[1])
 
 		// Also: a third network has the code, which Globex used.
 		if words, err := net4Yes(ctx, t, peters, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
@@ -598,12 +613,18 @@ func TestE2eUserNet4(t *testing.T) {
 		}
 		activating.Answer("yes")
 		if err := s5Wait(ctx, func() error {
-			if screen := activating.screen(); !strings.Contains(screen, "activated  share ") && !strings.Contains(screen, "; waiting") && !strings.Contains(screen, "ur: ") {
+			select {
+			case <-activating.done:
+				// what it said is judged below
+				return nil
+			default:
+			}
+			if screen := activating.screen(); !strings.Contains(screen, "; waiting") {
 				return fmt.Errorf("the activation says %q", screen)
 			}
 			return nil
 		}); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v\n%s", err, laptop.recentLogs())
 		}
 		if strings.Contains(activating.screen(), "; waiting") {
 			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
@@ -615,7 +636,7 @@ func TestE2eUserNet4(t *testing.T) {
 		if err != nil || activated == nil || activated[1] != shareId || activated[2] != globex.networkId().String() {
 			t.Fatalf("Ana activates: %v %q\n%s", err, words, laptop.recentLogs())
 		}
-		closing.Screens().Showed("ana-laptop", "activate", words)
+		showUserNet(closing, laptop.Name, "activate", words, shareId, globex.networkId().String())
 
 		// Asked again, neither act does anything twice.
 		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err != nil || !strings.Contains(words, alias[1]) {

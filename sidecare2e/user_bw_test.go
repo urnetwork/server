@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -250,8 +251,16 @@ func TestE2eUserBw1(t *testing.T) {
 		phone.Mark(ctx, t, map[string]any{"seen": true}, firsts[:userBw1FirstOpened]...)
 
 		// 1. Nothing asks her to clean up: no approval, no badge, no record. Mail tools counts the first dozen.
-		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-			t.Errorf("the phone asks for %d answers before she opened anything", pending.Len())
+		pending := phone.app.GetApprovals().GetPending()
+		if pending == nil {
+			t.Fatal("the phone could not read what it asks her")
+		}
+		for index := range pending.Len() {
+			// what she is told of her own devices is no question about her mail, and the address she made as her home
+			// opened keeps its request, which her tap stood for and no signed answer closed
+			if ask := pending.Get(index); ask.Kind == sdk.SidecarApprovalKindRequest && ask.Action != "alias_create" {
+				t.Errorf("before she opened anything the phone asks her about %s: %q", ask.Action, ask.Text)
+			}
 		}
 		badges, err := phone.app.Badges()
 		shown := map[string]json.RawMessage{}
@@ -792,6 +801,19 @@ func TestE2eUserBw2ReceiverRestart(t *testing.T) {
 		}
 		userBw2RequireNeutral(t, bw, from, replies[0])
 
+		// The laptop draws new provide keys at each start, so it refuses the contract that a service's client still
+		// holds for the run before, and ends that one sequence. The client opens another, as the retry below shows.
+		receiver := regexp.QuoteMeta(bw.Receiver.app.Core().Identity().ClientId.String())
+		for _, end := range []string{
+			`exit contract verification failed \(Service\)$`,
+			`ack could not register contracts = Contract verification failed\.$`,
+			`exit could not receive ack = Contract verification failed\.$`,
+		} {
+			if err := bw.closing.Surprises().Expect("the restarted laptop refuses a contract made for its last run",
+				sidecartest.CaseSurpriseError, `\] \[r\]`+receiver+`<-`+caseRedisId+` s\([0-9a-f-]+\) `+end, 0, 4); err != nil {
+				t.Fatal(err)
+			}
+		}
 		bw.Receiver.Stop(ctx, t)
 		if err := open.Abandon(); err == nil {
 			t.Error("the session outlived the laptop's app")

@@ -477,6 +477,7 @@ func TestE2eUserDay3(t *testing.T) {
 			t.Fatal(err)
 		}
 		phone, nas := month.Handset, month.Receiver
+		phone.awaitMailKeys(ctx, t)
 		words := readUserStart5PrivateBindingInput(ctx, t, phone.app)
 		defer clear(words)
 		world.World.T3().Net().Capture().Forbid("recovery words", words)

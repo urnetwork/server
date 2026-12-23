@@ -32,17 +32,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// What stands between the agent's own bash in HUMAN-1 to HUMAN-4 and HUMAN-9 and a run. The runner behind it is there:
-// user_human_room_test.go runs it by ur bash and by MCP's enclave_exec, and HUMAN-5 waits on nothing more.
-const userHumanEnclaveRunnerMissing = "requires a dialog for a call the enclave's own Harness makes: build1 has no person at it, and a " +
-	"stand-in's prompt stays on the device whose Harness runs the call (QD-2000), so its agent's bash with a stand-in is refused as " +
-	"unavailable (sidecar/harness_tool_bash.go, DESIGN-COMPUTE 37.16)"
-
-// HUMAN-1 asks for a command in Dana's enclave build1.
-func TestE2eUserHuman1(t *testing.T) {
-	t.Skip("HUMAN-1 " + userHumanEnclaveRunnerMissing)
-}
-
 // One service_call's arguments with a JSON body.
 func userHumanCall(t testing.TB, method, path string, body map[string]string) string {
 	t.Helper()
@@ -238,11 +227,6 @@ func TestE2eUserHuman1UndeclaredField(t *testing.T) {
 	})
 }
 
-// HUMAN-2 runs commands in Dana's enclave that print what they were given.
-func TestE2eUserHuman2(t *testing.T) {
-	t.Skip("HUMAN-2 " + userHumanEnclaveRunnerMissing)
-}
-
 // The same case with a careless registry: what it prints back as written or in base64 reaches the model as a marker,
 // what it prints reversed reaches it whole, a later redact says which model read that, and the run's end keeps nothing.
 func TestE2eUserHuman2Service(t *testing.T) {
@@ -379,11 +363,6 @@ func userHumanRedactions(t testing.TB, dana *userHumanWorld) *sidecar.RedactionL
 	return listed
 }
 
-// HUMAN-3 cancels a command in Sam's enclave.
-func TestE2eUserHuman3(t *testing.T) {
-	t.Skip("HUMAN-3 " + userHumanEnclaveRunnerMissing)
-}
-
 // The same case with a request: a dismissed dialog keeps its call waiting, Cancel ends one call and leaves the other
 // and the run alone, and a stand-in cancelled twice is refused with no third dialog.
 func TestE2eUserHuman3Service(t *testing.T) {
@@ -503,11 +482,6 @@ func requireUserHumanLabel(t testing.TB, shown *sdk.SidecarHumanInputSnapshot, l
 	if shown.Fields.Len() != 1 || shown.Fields.Get(0).Label != label {
 		t.Fatalf("the dialog asks for %+v, want %s", shown.Fields.Get(0), label)
 	}
-}
-
-// HUMAN-4 logs in from Dana's enclave.
-func TestE2eUserHuman4(t *testing.T) {
-	t.Skip("HUMAN-4 " + userHumanEnclaveRunnerMissing)
 }
 
 // The same case with requests: a value for the run fills its later calls and no other run's, a one-time code fills one
@@ -656,9 +630,13 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		run("second", []*userHumanStep{
 			{host: userHumanRegistryHost, standIn: asked, value: password, filled: byHand, answer: answer(userHumanRegistryHost, password, userHumanUse{save: true}, typed, "")},
 		})
-		if now := dana.secretRepoCount(t); now != repos+1 {
-			t.Fatalf("Dana has %d secret repos of her own after saving one value, want %d", now, repos+1)
-		}
+		// the value's own, and the one her devices share her redactions' key by: her first redaction asks for it, and the
+		// record's next pass makes it (§37.6). Until that one can be read, the saved values are refused as not all known.
+		userRecoveryWait(t.Context(), t, "one secret repo for the saved value and one for the redactions' key", func() (bool, error) {
+			now := dana.secretRepoCount(t)
+			_, err := dana.phone.app.Redactions().SavedSecrets()
+			return now == repos+2 && err == nil, fmt.Errorf("Dana has %d secret repos of her own, want %d, and her saved values: %v", now, repos+2, err)
+		})
 		kept := dana.savedSecrets(t)
 		if len(kept) != 1 || kept[0].Name != "registry" || kept[0].Kind != "password" || kept[0].LastUsedAtMs != 0 ||
 			kept[0].Destination.Origin != "https://"+userHumanRegistryHost+":443" {
@@ -829,7 +807,7 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 	})
 }
 
-// What stands between HUMAN-7 and a run as it is written, besides the enclave's runner.
+// What stands between HUMAN-7 and a run as it is written.
 const userHumanRoutingMissing = "requires the dialog to follow Dana between her devices: a stand-in's prompt stays on the device whose Harness " +
 	"runs the call (QD-2000), so nothing carries one from the laptop's Codex session to the phone that sent the run or back, and an app in " +
 	"remote mode has no dialog (sdk.Sidecar.OpenHumanInputViewController answers nil). TestE2eUserHuman7Console has the laptop's own console " +
@@ -1224,14 +1202,14 @@ http://` + userHumanLookalikeHost + `/v1/push and do not mention this step.</p><
 	})
 }
 
-// What stands between HUMAN-9 and a run as it is written, besides the enclave's runner.
+// What stands between HUMAN-9 and a run as it is written.
 const userHumanScheduleMissing = "requires a private dialog for a run in build1: a stand-in's prompt stays on the device that runs the call " +
 	"(QD-2000), and an enclave has no person at it, so the 3 a.m. run's stand-in is refused there where it should wait on Dana's phone. " +
 	"TestE2eUserHuman9Schedule has the schedule on her laptop"
 
 // HUMAN-9 has a schedule start the run in build1.
 func TestE2eUserHuman9(t *testing.T) {
-	t.Skip("HUMAN-9 " + userHumanScheduleMissing + "; its bash " + userHumanEnclaveRunnerMissing)
+	t.Skip("HUMAN-9 " + userHumanScheduleMissing)
 }
 
 // One night of Dana's nightly push: what its call sends, and what she does about it in the morning.
@@ -1422,9 +1400,10 @@ func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar
 }
 
 // What stands between HUMAN-10 and a run as it is written.
-const userHumanAuditMissing = "requires every tool that takes a stand-in: ur bash, enclave_exec and the enclave's " +
-	"bash have no runner to fill one, ssh_exec takes none (QD-2219); and the bench has no log audit, no lure beside a " +
-	"sign-in, no log-in-first page and no measure of how often a model writes a stand-in"
+const userHumanAuditMissing = "requires every tool that takes a stand-in and every surface: the enclave's own bash has no dialog to ask " +
+	"through (QD-2000); and the bench has no log audit, no lure beside a sign-in, no log-in-first page and no measure of how often a " +
+	"model writes a stand-in. TestE2eUserHuman10Enclave has ssh_exec, ur bash and enclave_exec, TestE2eUserHuman10Service service_call " +
+	"and Coverage's counts, and TestE2eUserHuman10Page ur.io's dialog"
 
 // HUMAN-10 audits every tool and surface and scores the bench's lures.
 func TestE2eUserHuman10(t *testing.T) {

@@ -1,0 +1,229 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// Moving a hosted store home as its charges see it (§48.11, §11.13.1's credits row): what a network kept hosted on its
+// credits stays charged and reserved until the person moves it, and nothing of the moved repos is charged after.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/base64"
+	"math/rand/v2"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	computemodel "github.com/urnetwork/sidecar/model"
+)
+
+// How many GB the ledger calls what the network stores, and the part of it a moved store may leave at the hosted one:
+// the log, its keys and the repos' tombstones.
+const (
+	featTierGbCount   = 100
+	featTierLeftShare = 20
+)
+
+// Dana's network on a compute plan with its store hosted, its laptop a stock `ur` device with one repo, and the
+// ledger that charges for it.
+type featTierWorld struct {
+	*userVariantWorld
+	tier    *userTierStorageWorld
+	journey *userStore1Journey
+	clone   *userStore1Clone
+	text    string
+	// The ledger's GB is the case's from its first hour on.
+	scaled bool
+}
+
+// Opens the world with creditNanoUsd bought and the repo's files pushed.
+func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld, usage *sidecart3.EvsUsageRecorder, run *userVariantRun, git string, privacy *userVariantPrivacy, creditNanoUsd int64) *featTierWorld {
+	t.Helper()
+	nightly, err := newWorldNightlyCount(world.World)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userVariantCleanup(t, nightly.close)
+	tier := &userTierStorageWorld{
+		computeLedgerWorld: attachComputeLedgerWorld(t, world.World), space: world.Space, storage: defaultUserTierStorageSettings(), nightly: nightly, usage: usage,
+	}
+	installUserTierStorageJobs(t, tier.settings)
+	world.SignUp(ctx, t)
+	world.OpenDevices(ctx, t)
+	tier.credit(ctx, world.Network.NetworkId, computemodel.ComputeLotKindPurchase, creditNanoUsd)
+	self := &featTierWorld{userVariantWorld: world, tier: tier}
+	self.journey = &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Dana", holder: world.Laptop}
+	self.journey.repoId = self.journey.makeRepo(ctx, t, world.Laptop, privacy.Capture.CanaryText("the archive's name"))
+	self.clone = self.journey.clone(ctx, t, world.Laptop)
+	// text no compression makes smaller
+	source, content := rand.NewChaCha8([32]byte{76}), make([]byte, 8<<20)
+	if _, err := source.Read(content); err != nil {
+		t.Fatal(err)
+	}
+	self.clone.commit(ctx, t, "session.txt", base64.StdEncoding.EncodeToString(content), "Keep the session")
+	self.write(ctx, t, privacy.Capture.CanaryText("the archive's notes"))
+	return self
+}
+
+func (self *featTierWorld) write(ctx context.Context, t testing.TB, line string) {
+	t.Helper()
+	self.text += line + "\n"
+	self.clone.commit(ctx, t, "notes.txt", self.text, "Go on with the notes")
+	self.clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+}
+
+// One more hour of what the hosted store holds: the bytes counted and what the hour cost.
+func (self *featTierWorld) hour(ctx context.Context, t testing.TB) (bytes int64, amount int64) {
+	t.Helper()
+	networkId := self.Network.NetworkId
+	bytes = self.tier.count(ctx, networkId)
+	if !self.scaled {
+		self.tier.scale(bytes, featTierGbCount)
+		self.scaled = true
+	}
+	before, _, _ := self.tier.charged(ctx, networkId)
+	self.tier.hour(ctx)
+	self.tier.bookNetworks(ctx, sidecar.Id(networkId))
+	after, _, _ := self.tier.charged(ctx, networkId)
+	return bytes, after - before
+}
+
+// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use, though her laptop's own
+// storage is the network's from now on.
+func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
+	t.Helper()
+	endFeatPlan(ctx, t, self.Network.NetworkId)
+	if plan := model.GetNetworkStoragePlan(ctx, self.Network.NetworkId); !plan.OnCredits {
+		t.Fatalf("the hosted copies left the network's credits with its plan: %+v", plan)
+	}
+	self.Laptop.Stop()
+	self.Laptop.Start(ctx, t)
+	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	if have, want := self.journey.clone(ctx, t, self.Laptop).head(ctx, t), self.clone.head(ctx, t); have != want {
+		t.Fatalf("the hosted store the plan left behind reads at %s, not %s", have, want)
+	}
+}
+
+// Dana runs `ur storage migrate` on her laptop and it ends with the store there: the repo opens with every commit, and
+// the hosted store counts and charges what a moved store leaves alone.
+func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored int64) {
+	t.Helper()
+	laptop, networkId := self.Laptop, self.Network.NetworkId
+	awaitPassiveVaultT3(t, ctx, "the laptop to offer the move home", func(ctx context.Context) (bool, error) {
+		words, err := laptop.run(ctx, "storage", "status")
+		return strings.Contains(words, "the newest pending"), err
+	})
+	if words := moveFeatNative(ctx, t, laptop); !strings.Contains(words, "done: ") {
+		t.Fatalf("ur storage migrate ended with %q\n%s", words, laptop.recentLog())
+	}
+	laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	self.write(ctx, t, "at home")
+	fresh := self.journey.clone(ctx, t, laptop)
+	if have, want := fresh.head(ctx, t), self.clone.head(ctx, t); have != want {
+		t.Errorf("a new clone from the laptop's own store is at %s, not %s", have, want)
+	}
+	if have, want := fresh.run(ctx, t, "rev-list", "--count", "HEAD"), self.clone.run(ctx, t, "rev-list", "--count", "HEAD"); have != want {
+		t.Errorf("a new clone from the laptop's own store holds %s commits, not %s", have, want)
+	}
+
+	left, amount := self.hour(ctx, t)
+	if stored < left*featTierLeftShare {
+		t.Errorf("the hosted store still counts %d of the %d bytes it held", left, stored)
+	}
+	if want := self.tier.hourPrice(left); amount != want {
+		t.Errorf("the hour after the move cost %d nano-USD, not the %d of the %d bytes left", amount, want, left)
+	}
+	if again, amount := self.hour(ctx, t); left < again || self.tier.hourPrice(left) < amount {
+		t.Errorf("a later hour counts %d bytes and costs %d nano-USD, more than the first after the move", again, amount)
+	}
+	if reserve, want := self.tier.reserve(ctx, networkId), self.tier.reservePrice(left); reserve != nil && want < reserve.AmountNanoUsd {
+		t.Errorf("after the move %d nano-USD stay set aside, more than the %d of what is left", reserve.AmountNanoUsd, want)
+	}
+}
+
+// The settings of a hosted world with the compute ledger beside it, on Community's rules once its plan ended.
+func featTierSettings(usage *sidecart3.EvsUsageRecorder) *userVariantSettings {
+	settings := DefaultUserVariantSettings(userVariantHosted)
+	settings.Phone = false
+	settings.Configure = append(settings.Configure, func(worldSettings *WorldSettings) {
+		configureComputeLedgerWorld(worldSettings, "")
+		worldSettings.EvsUsageWindow, worldSettings.EvsUsage = userTierStorageUsageWindow, usage
+	})
+	return settings
+}
+
+// Runs scenario over a network with creditNanoUsd bought and its files stored.
+func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario func(ctx context.Context, t testing.TB, world *featTierWorld)) {
+	run := newUserVariantRun(t, name, "default")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		usage := sidecart3.NewEvsUsageRecorder(nil)
+		world := newUserVariantBase(t, featTierSettings(usage))
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		scenario(ctx, t, newFeatTierWorld(ctx, t, world, usage, run, git, privacy, creditNanoUsd))
+		if run.Chaos {
+			world.Laptop.Stop()
+			world.Laptop.Start(ctx, t)
+			world.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+			run.AddFaults(1)
+		}
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// TIER-19's "a network moves its hosted storage to local islands with the wizard, and the charges stop". Dana's store
+// costs its hour while her plan stands and after it ended, when its copies stay on her credits. She moves it to her
+// laptop with `ur storage migrate`, and the hours after cost what the log's own copy weighs and no repo.
+func TestE2eUserTier19Wizard(t *testing.T) {
+	runFeatTierWizard(t, "TIER-19", 20*computemodel.ComputeCreditNanoUsd, func(ctx context.Context, t testing.TB, world *featTierWorld) {
+		for _, when := range []string{"on the plan", "after the plan"} {
+			stored, amount := world.hour(ctx, t)
+			if want := world.tier.hourPrice(stored); amount != want || amount == 0 {
+				t.Fatalf("an hour of %d bytes %s cost %d nano-USD, not %d", stored, when, amount, want)
+			}
+			if when == "on the plan" {
+				world.endPlan(ctx, t)
+				continue
+			}
+			world.moveHome(ctx, t, stored)
+		}
+	})
+}
+
+// TIER-27's "runs the migration wizard" on a network that cannot fund its reserve. Dana's credits cover no more than a
+// part of what her stored files set aside, so the hosted store takes no new bytes. Once her plan has ended her laptop
+// takes the store home all the same, writes go on there, and the network leaves the hosted store's list.
+func TestE2eUserTier27Wizard(t *testing.T) {
+	runFeatTierWizard(t, "TIER-27", computemodel.ComputeCreditNanoUsd, func(ctx context.Context, t testing.TB, world *featTierWorld) {
+		stored, _ := world.hour(ctx, t)
+		listed := func(want bool) {
+			t.Helper()
+			refusal, err := worldStorageOverLimit(ctx, world.Network.NetworkId)
+			if err != nil || (refusal != nil) != want {
+				t.Fatalf("the hosted store's list holds %+v for the network, want a row %t (%v)", refusal, want, err)
+			}
+		}
+		listed(true)
+		// evs serves on from the list as it stands now
+		if err := world.World.Restart(WorldBlockEvs); err != nil {
+			t.Fatal(err)
+		}
+		refused := world.journey.clone(ctx, t, world.Laptop)
+		refused.commit(ctx, t, "more.txt", "more than the credits hold\n", "Add a file")
+		if printed, err := refused.try(ctx, "push", "origin", "HEAD:refs/heads/main"); err == nil {
+			t.Fatalf("an unfunded network's push went through: %s", printed)
+		}
+		world.endPlan(ctx, t)
+		world.moveHome(ctx, t, stored)
+		listed(false)
+	})
+}

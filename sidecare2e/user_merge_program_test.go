@@ -24,10 +24,15 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
+	// effects of the case: the versions of the program in Dana's vault, and Sam's copies by the file each came from
+	merge13Version = "program version in Dana's vault"
+	merge13Copy    = "program in Sam's vault"
+
 	merge13Entry       = "rehearsal"
 	merge13Prompt      = "Find a free stage time for the rehearsal and draft the note to the cast."
 	merge13Times       = "Look up the free stage times in the synthetic hall plan."
@@ -48,19 +53,26 @@ func merge13Instructions() map[string]string {
 // says and the link answers with 404.
 func TestE2eUserMerge13(t *testing.T) {
 	qualification := qualifyUserReview(t, "MERGE-13", 3)
-	ran := false
+	requireUserSdkFixture(t)
+	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			qualification.ranInChild()
+		}
+		return
+	}
+	closing := closeTmpl(t, "MERGE-13", defaultPebbleCaseCloseSettings("MERGE-13"))
 	var engine *computetest.ScriptedModel
 	withProgramShareWorldOn(t, func(t testing.TB) { engine = merge13Models(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
-		ran = true
-		capture := world.T3().Net().Capture()
-		for label, words := range map[string]string{"Dana's prompt": merge13Prompt, "a helper's instructions": merge13Times, "a helper's answer": merge13TimesAnswer, "the agent's answer": merge13Answer} {
-			capture.Forbid(label, []byte(words))
+		for kind, words := range map[string]string{"Dana's prompt": merge13Prompt, "a helper's instructions": merge13Times, "a helper's answer": merge13TimesAnswer, "the agent's answer": merge13Answer} {
+			closing.Plant(closing.currentCapture(), kind, words)
 		}
 		dana := merge13Dana(ctx, t, world, shares, engine)
+		dana.closing = closing
 		program := merge13Launched(ctx, t, dana, shares)
 		qualification.checkpoint(t, world)
 
 		sam := tmpl18Sam(ctx, t, world, engine, dana.directory)
+		sam.closing = closing
 		merge13Import(ctx, t, dana, sam, program)
 		qualification.checkpoint(t, world)
 
@@ -72,11 +84,59 @@ func TestE2eUserMerge13(t *testing.T) {
 			t.Errorf("%d scripted turns were not asked for", remaining)
 		}
 		qualification.checkpoint(t, world)
+		merge13Closes(ctx, t, closing, dana, sam, program)
 		qualification.finish(t)
-	})
-	if !ran && !t.Failed() {
-		qualification.ranInChild()
+	}, closing.join)
+}
+
+// The case's last step, while everybody's devices are open: the program's two versions, the share and Sam's copy are
+// each there once, Dana's vault holds the one approval of the share and Sam's holds none, and each device said what
+// happened.
+func merge13Closes(ctx context.Context, t testing.TB, closing *caseClose, dana, sam *tmplWorld, program sidecar.Id) {
+	t.Helper()
+	versions := func(world *tmplWorld, of func(*protocol.ProgramBody) string) func(context.Context) ([]string, error) {
+		return func(ctx context.Context) ([]string, error) {
+			if err := world.writer.Reader().Sync(ctx, world.vault); err != nil {
+				return nil, err
+			}
+			entries, _ := world.writer.Reader().EntriesOfKinds(world.vault, 0, sidecar.RecordKindProgram)
+			held := []string{}
+			for _, entry := range entries {
+				body := &protocol.ProgramBody{}
+				if err := proto.Unmarshal(entry.Body, body); err != nil {
+					return nil, err
+				}
+				held = append(held, of(body))
+			}
+			return held, nil
+		}
 	}
+	closing.Effects().Read(merge13Version, versions(dana, func(body *protocol.ProgramBody) string {
+		if body.GetFavorite() {
+			return "starred"
+		}
+		return "started"
+	}))
+	closing.Effects().Read(merge13Copy, versions(sam, func(body *protocol.ProgramBody) string { return body.GetSource() }))
+	closing.Effects().Read(progShareEffect, func(context.Context) ([]string, error) {
+		raw, err := dana.laptop.app.Programs().Show(program.String())
+		if err != nil {
+			return nil, err
+		}
+		ids := []string{}
+		for _, share := range userReviewJson[sidecar.ProgramPage](t, raw, nil).Shares {
+			ids = append(ids, share.ShareId)
+		}
+		return ids, nil
+	})
+	// the front the desktops serve their link behind asks for its names with a key of its own
+	if err := closing.currentCapture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+		t.Fatal(err)
+	}
+	tmplRecord(closing, "Dana's vault", dana.vault, map[sidecar.Id]string{dana.laptop.core.Identity().SidecarId: tmplLaptop, dana.phoneId: tmplPhone},
+		tmplApproved, dana.writer, dana.answers)
+	tmplRecord(closing, "Sam's vault", sam.vault, nil, nil, sam.writer)
+	closing.finish(ctx, t)
 }
 
 // The model of every agent here, its window wide enough for the whole tool set: a smaller one is not given agent_launch
@@ -97,8 +157,8 @@ func merge13Models(t testing.TB) *computetest.ScriptedModel {
 func merge13Dana(ctx context.Context, t testing.TB, world *World, shares *programShareWorld, engine *computetest.ScriptedModel) *tmplWorld {
 	t.Helper()
 	first := shares.desktops[0].device
-	dana := &tmplWorld{World: world, network: &WorldNetwork{T3Network: first.Network}, directory: userReviewRuntimeDirectory(t), vault: shares.desk.vault,
-		model: engine, writer: shares.desk.writer, gate: shares.desk.gate}
+	dana := &tmplWorld{World: world, person: "Dana", phoneId: shares.desk.app.Core().Identity().SidecarId, network: &WorldNetwork{T3Network: first.Network},
+		directory: userReviewRuntimeDirectory(t), vault: shares.desk.vault, model: engine, writer: shares.desk.writer, answers: shares.desk.answers, gate: shares.desk.gate}
 	for _, desktop := range shares.desktops {
 		dana.network.Clients = append(dana.network.Clients, desktop.device)
 	}
@@ -199,6 +259,7 @@ func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 	if refused := failures.all(); len(refused) != 0 {
 		t.Fatalf("Dana's agents were refused: %q", refused)
 	}
+	dana.shows(tmplLaptop, irevRuns, dana.laptop.shown(), merge13TimesAnswer, merge13Answer)
 	dana.pushed(ctx, t)
 
 	raw, err := dana.laptop.app.Programs().List("{}")
@@ -229,12 +290,8 @@ func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 		page.Runs[0].Entry != merge13Entry || page.Runs[0].RunId != agent.Run().Id() || len(page.Runs[0].Agents) != 3 || !page.Program.Favorite {
 		t.Fatalf("the program's page: nodes %v, edges %v, %d runs", names, pageEdges, len(page.Runs))
 	}
-	shown := dana.laptop.run(t, ctx, "program", "show", program.String())
-	for _, want := range []string{"Agents (entry " + merge13Entry + ")", merge13Entry + " launches times", merge13Entry + " launches tone", "  3 agents"} {
-		if !strings.Contains(shown, want) {
-			t.Errorf("ur program show lacks %q:\n%s", want, shown)
-		}
-	}
+	dana.prints(ctx, t, []string{merge13Prompt, "Agents (entry " + merge13Entry + ")", merge13Entry + " launches times", merge13Entry + " launches tone", "  3 agents"},
+		"program", "show", program.String())
 
 	// every run's root names the program where another of Dana's devices reads it
 	other, err := shares.desktops[1].device.Sidecar().Record()
@@ -266,6 +323,10 @@ func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 		if !bytes.Equal(version.GetProgramId(), program.Bytes()) || version.GetStartingPrompt() != merge13Prompt {
 			t.Error("a version is of another program or prompt")
 		}
+	}
+	if dana.closing != nil {
+		dana.closing.Effects().Did(merge13Version, "started")
+		dana.closing.Effects().Did(merge13Version, "starred")
 	}
 	return program
 }
@@ -326,6 +387,10 @@ func merge13Import(ctx context.Context, t testing.TB, dana, sam *tmplWorld, prog
 		len(row.Runs) != 0 || len(row.Nodes) != 3 || len(row.Edges) != 2 || !slices.Contains(row.Actions, "trust") {
 		t.Fatalf("Sam's copy: %+v, %d runs, %d agents, %d edges", row.Program, len(row.Runs), len(row.Nodes), len(row.Edges))
 	}
+	sam.shows(tmplLaptop, "ur program import", output, "untrusted, stay in the file and are not imported")
+	if sam.closing != nil {
+		sam.closing.Effects().Did(merge13Copy, digest)
+	}
 	raw, err = sam.laptop.app.Programs().ReviewTrust(imported.String())
 	trust := userReviewJson[sidecar.ProgramTrustReview](t, raw, err)
 	want := merge13Instructions()
@@ -338,6 +403,7 @@ func merge13Import(ctx context.Context, t testing.TB, dana, sam *tmplWorld, prog
 	if len(want) != 0 || trust.Source != digest || trust.Trusted {
 		t.Errorf("Sam's copy lacks %v of source %s", want, trust.Source)
 	}
+	sam.shows(tmplLaptop, "the trust sheet", raw, merge13Prompt, merge13Times)
 }
 
 // The file holds each agent's instructions and each run's own session, with what was asked and answered.
@@ -377,6 +443,9 @@ func merge13Pruned(ctx context.Context, t testing.TB, world *World, dana, sam *t
 	if len(review.Agents) != 3 {
 		t.Errorf("the share holds %d agents", len(review.Agents))
 	}
+	if dana.closing != nil {
+		dana.closing.Effects().Did(progShareEffect, review.ShareId)
+	}
 	shares.serve(ctx, t, world, shares.desktops[0])
 	credential, signIn, err := model.MintNetworkSignIn(ctx, sam.network.OwnerUserId, sam.network.NetworkId, "password", false)
 	if err != nil || signIn == nil || credential == "" {
@@ -396,6 +465,9 @@ func merge13Pruned(ctx context.Context, t testing.TB, world *World, dana, sam *t
 		shown := dana.laptop.run(t, ctx, "program", "show", program.String())
 		if !strings.Contains(shown, "Shared at programs-") || strings.Contains(shown, "unavailable: a piece of its file was removed") != unavailable {
 			t.Errorf("ur program show, want unavailable %t:\n%s", unavailable, shown)
+		}
+		if unavailable {
+			dana.shows(tmplLaptop, "ur program show, after the piece is gone", shown, "unavailable: a piece of its file was removed")
 		}
 	}
 	shared(false)

@@ -1,0 +1,198 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TMPL-19's step 2 in the world of Dana's enclaves, whose rooms she launches at her desk and reaches over the attested
+// link (user_enclave_world_test.go). TestE2eUserTmpl19Community holds step 1, TestE2eUserTmpl19Enclave step 3 and
+// TestE2eUserTmpl19Kept the repository whose host no policy defines.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+)
+
+// The desk's provision source where templates are installed too.
+type userEncTemplateSource struct {
+	sidecar.EnclaveEgressHost
+	*templateProvider
+}
+
+// TMPL-19. Dana launches build1 and installs Guardrails at her terminal, and `ur program run` starts a run of it: she
+// says yes to it herself, it runs in build1 and nowhere else, and her desk starts no agent, no run and no checkout. A
+// no, another enclave's name and a build1 that can't be reached each start nothing.
+func TestE2eUserTmpl19(t *testing.T) {
+	const (
+		name, repository = "build1", "acme/api"
+		files            = "File this template, its schedule and first run for approval?"
+		runs             = "Run template Guardrails now, in the enclave its schedule names and within its budget?"
+	)
+	qualification := qualifyUserReview(t, "TMPL-19", 2)
+	closing := closeTmpl(t, "TMPL-19", nil)
+	settings := newUserEncSettings("dana-tmpl19")
+	settings.ConfigureWorld = closing.join
+	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	host := newTemplateHost(t, userImportRoomModelName, map[string]*templateRepository{
+		repository: {base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": ""}},
+	})
+	settings.Templates = host
+	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
+		world.public.expectImportWindows(closing)
+		desk := world.desk
+		for _, method := range slices.Concat(sidecar.ProgramTemplateDaemonMethods(desk.daemon), sidecar.ProgramScheduleDaemonMethods(desk.daemon)) {
+			if err := desk.daemon.RegisterMethod(method); err != nil {
+				t.Fatalf("answer %s at the desk: %v", method.Name, err)
+			}
+		}
+		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
+		world.openEdge(ctx, t, room)
+		world.measure(ctx, t, room)
+		par15RegisterSsh(t, ctx, desk.core)
+		link := world.reach(ctx, t, room, desk.core)
+		guest := room.room.guest.Sidecar()
+		host.runsIn(guest.Identity().SidecarId, name)
+		installTemplateHost(t, ctx, guest, host)
+		func() {
+			host.stateLock.Lock()
+			defer host.stateLock.Unlock()
+			host.hostsRuns = true
+		}()
+		hosted := &tmplEnclave{enclaveId: room.at().EnclaveId, noticed: make(chan struct{}, 1)}
+		stop, err := guest.HostReportedEnclaveProgramsForTest(ctx, hosted.enclaveId, hosted.report)
+		if err != nil {
+			t.Fatalf("host %s's schedules: %v", name, err)
+		}
+		t.Cleanup(stop)
+		defer func() {
+			if t.Failed() {
+				words, _ := hosted.reported(sidecar.Id{})
+				t.Logf("%s's schedules reported:\n%s", name, words)
+			}
+		}()
+
+		// the install, from the terminal through the phone to the enclave's first run
+		install := func() string {
+			t.Helper()
+			shown := desk.cli.converse(ctx, []userFlAnswer{{question: files, reply: "y"}}, "program", "new", "--template=guardrails", "--repo="+repository)
+			if shown.err != nil {
+				t.Fatalf("ur program new: %v\n%s", shown.err, shown.output)
+			}
+			return strings.ReplaceAll(shown.output, "\r", "")
+		}
+		asked := install()
+		if !strings.Contains(asked, "Runs in "+name+"\n") || !strings.Contains(asked, "Waiting for approval ") {
+			t.Fatalf("the install did not wait for Dana's phone:\n%s", asked)
+		}
+		card, err := world.awaitCard(ctx, func(item *sdk.SidecarApprovalItem) bool { return item.Action == "program_schedule" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		approvalId, err := sidecar.ParseId(card.ApprovalId.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := world.decideOnPhone(ctx, approvalId, sdk.SidecarDecisionApprove, func(item *sdk.SidecarApprovalItem) error {
+			if !strings.Contains(item.Text, repository) || !strings.Contains(item.Text, "Guardrails") {
+				return fmt.Errorf("the phone's card says %s", item.Text)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("approve the install: %v", err)
+		}
+		_, line, found := strings.Cut(install(), "\nProgram ")
+		text, branch, _ := strings.Cut(line, ", branch ")
+		program, err := sidecar.ParseId(text)
+		if !found || err != nil || !strings.HasPrefix(branch, "ur/guardrails/install\n") {
+			t.Fatalf("the approved install printed %q: %v", line, err)
+		}
+		delivered := host.delivered(repository)
+		if len(delivered) != 1 {
+			t.Fatalf("%d installs were delivered", len(delivered))
+		}
+		host.merge(delivered[0])
+		if devices := host.runDevices(); len(devices) != 0 {
+			t.Fatalf("the install opened %d runs", len(devices))
+		}
+		qualification.checkpoint(t, world.World)
+
+		// what starts nothing
+		asks := func(reply string, more ...string) *userFlTerminal {
+			t.Helper()
+			// the template's id is enough where she has one program made from it
+			question, named := runs, "guardrails"
+			if len(more) != 0 {
+				question, named = "Run program "+program.String()+" with these inputs on enclave build2?", program.String()
+			}
+			return desk.cli.converse(ctx, []userFlAnswer{{question: question, reply: reply}}, append([]string{"program", "run", named}, more...)...)
+		}
+		if declined := asks("n"); declined.err != nil || !strings.Contains(declined.output, "Nothing started.") {
+			t.Fatalf("Dana's no: %v\n%s", declined.err, declined.output)
+		}
+		if other := asks("y", "--enclave=build2"); other.err == nil || !strings.Contains(other.output, name) {
+			t.Fatalf("a Run in another enclave: %v\n%s", other.err, other.output)
+		}
+		link.leave()
+		if away := asks("y"); away.err == nil {
+			t.Fatalf("a Run with %s away:\n%s", name, away.output)
+		}
+		link.comeBack()
+		if devices := host.runDevices(); len(devices) != 0 {
+			t.Fatalf("what starts nothing opened %d runs", len(devices))
+		}
+
+		// her yes
+		started := asks("y")
+		if started.err != nil || !strings.Contains(started.output, "Started template Guardrails on enclave "+name+", run ") {
+			t.Fatalf("Dana's Run: %v\n%s", started.err, started.output)
+		}
+		awaitPassiveVaultT3(t, ctx, name+" to end Dana's Run", func(step context.Context) (bool, error) {
+			ended, _ := host.ran(repository, "golangci-lint")
+			return len(ended) != 0, step.Err()
+		})
+		ended, versions := host.ran(repository, "golangci-lint")
+		if len(ended) != 1 || len(versions) != 1 || ended[0].RunnerId != guest.Identity().SidecarId || !strings.Contains(started.output, ", run "+ended[0].RunId.String()+".") {
+			t.Fatalf("%s ran %+v with %d checks, and the terminal said\n%s", name, ended, len(versions), started.output)
+		}
+		if devices := host.runDevices(); !slices.Equal(devices, []sidecar.Id{guest.Identity().SidecarId}) {
+			t.Fatalf("the Run's checkout was opened by %v, not by %s alone", devices, name)
+		}
+		awaitPassiveVaultT3(t, ctx, "the desk to read how Dana's Run ended", func(step context.Context) (bool, error) {
+			shown, _, err := desk.run(step, "program", "show", program.String(), "--json")
+			if err != nil {
+				return false, step.Err()
+			}
+			page := &sidecar.ProgramPage{}
+			if err := json.Unmarshal([]byte(shown), page); err != nil {
+				return false, err
+			}
+			return page.Schedule != nil && page.Schedule.LastOutcome == sidecar.ProgramScheduleCompleted, step.Err()
+		})
+		harness, err := desk.core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		local, err := desk.core.Runs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept, err := local.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if agents := harness.Agents(); len(agents) != 0 || len(kept) != 0 {
+			t.Fatalf("Dana's desk has %d agents and %d runs of its own", len(agents), len(kept))
+		}
+		qualification.checkpoint(t, world.World)
+		userEncShowed(closing, "laptop", "ur program new", asked, map[string]string{"the repository": repository})
+		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": name})
+		world.finishClose(ctx, t, closing, room)
+		qualification.finish(t)
+	})
+}

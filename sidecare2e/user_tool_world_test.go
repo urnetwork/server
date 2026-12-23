@@ -56,6 +56,8 @@ type userToolWorldSettings struct {
 	// What the phone is to the person's connected services: which of a service's clients it signs in with. Empty leaves
 	// it the desktop this system is.
 	PhonePlatform sidecar.DeviceSealPlatform
+	// Opens the phone's app, nil for openUserSdkApp. PhonePlatform takes its place.
+	OpenPhone func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
 	// What signs for the person's presence on their phone; nil for a phone with no such check.
 	Presence sdk.SidecarPresenceSigner
 	// What the desk's daemon answers beyond every desk's methods.
@@ -181,6 +183,9 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			root = userSdkOwnerRoot(self.network.NetworkId, self.network.OwnerUserId)
 		}
 		openApp := openUserSdkApp
+		if settings.OpenPhone != nil {
+			openApp = settings.OpenPhone
+		}
 		if settings.PhonePlatform != "" {
 			openApp = openUserSdkAppOn(settings.PhonePlatform)
 		}

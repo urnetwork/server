@@ -49,6 +49,8 @@ type thrDesk struct {
 	git *computetest.FakeGitClient
 	// the folder their repositories are in, which the scanner watches
 	folder string
+	// Claude Code on the laptop, where the case sets it up: the shared close quits it
+	sessions *thrSessions
 }
 
 // Runs a case at login's desk, with the git host's other people beside them.
@@ -72,11 +74,15 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 	clock := newDueClock()
 	settings.Name, settings.Timeout = login+"-left-open", 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
-	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
-		device.Harness.SetClockForTest(clock)
-		device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = thrClaim, thrClaim
-		device.Harness.SessionClaimRenewAfter = thrClaim / 2
+	// the case's days pass on the phone too
+	configure := settings.ConfigureComputer
+	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
+		if configure != nil {
+			configure(name, device)
+		}
+		moveThrHarness(device, clock)
 	}
+	settings.OpenPhone = openThrPhone(clock)
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		folder, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
@@ -92,6 +98,30 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 		installThrPolicy(t, world.desk.core, world.phone.app.Core())
 		run(ctx, t, desk)
 	})
+}
+
+// Puts a device's Harness on the case's clock. A run's claim outlives the days a case moves it by.
+func moveThrHarness(device *sidecar.SidecarSettings, clock *dueClock) {
+	if device.Harness == nil {
+		device.Harness = sidecar.DefaultHarnessSettings()
+	}
+	device.Harness.SetClockForTest(clock)
+	device.Harness.SessionClaimDuration, device.Harness.SessionClaimMaxDuration = thrClaim, thrClaim
+	device.Harness.SessionClaimRenewAfter = thrClaim / 2
+}
+
+// Opens a phone's app with its Harness on the case's clock.
+func openThrPhone(clock *dueClock) func(testing.TB, *userSdkPhone) *sdk.Sidecar {
+	return func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		t.Helper()
+		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
+			func(settings *sidecar.SidecarSettings) { moveThrHarness(settings, clock) })
+		if err != nil {
+			t.Fatalf("open the phone's app: %v", err)
+		}
+		hearCaseApp(t, app)
+		return app
+	}
 }
 
 // How long evs may take over one short read of a desk's before the desk shows what is under way. A read of it takes
@@ -150,7 +180,20 @@ func installThrPolicy(t testing.TB, cores ...*sidecar.Sidecar) {
 // signed the repo of its connection to the host first, and one for each of its agents.
 func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, written map[string]string) {
 	t.Helper()
+	self.closesSigned(ctx, t, written, func() {
+		for range agentCount {
+			self.closing.registered(userToolLaptop)
+		}
+	})
+}
+
+// As closes, for a case whose devices signed more than its agents: signed says what followed the host's token, in order.
+func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map[string]string, signed func()) {
+	t.Helper()
 	closing := self.closing
+	if self.sessions != nil {
+		self.sessions.quit(ctx, t)
+	}
 	rows := func(review *sidecar.ThreadReview) []string {
 		rows := []string{}
 		for _, group := range review.Groups {
@@ -162,6 +205,10 @@ func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, w
 		return rows
 	}
 	kept := rows(thrLeftOf(t, self.desk.app))
+	// nothing runs the desk's record between its writes, as the record's component does in an app
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("send the vault what the laptop wrote last: %v", err)
+	}
 	awaitThrLeft(ctx, t, self.phone.app, "what the laptop lists", func(review *sidecar.ThreadReview) bool { return slices.Equal(rows(review), kept) })
 	closing.once("thread", func() []string { return rows(thrLeftOf(t, self.phone.app)) }, kept...)
 	for device, app := range map[string]*sdk.Sidecar{userToolLaptop: self.desk.app, userToolPhone: self.phone.app} {
@@ -176,11 +223,17 @@ func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, w
 		closing.plantUnshown(kind, value, "ur keeps the host's tokens and shows them to nobody")
 	}
 	closing.sealed(userToolLaptop)
-	for range agentCount {
-		closing.registered(userToolLaptop)
-	}
+	signed()
 	closing.costsNothing(0, "the agent's own model")
 	closing.asksThePerson(t)
+}
+
+// The laptop dropped its first branch, whose bundle it erases once its time has passed. Where the phone made the person's
+// vault, the laptop became an admin of it for that, by the Drop the person confirmed (DESIGN-COMPUTE 36.13).
+func (self *thrDesk) keepsBundles() {
+	if slices.Contains(self.closing.statements, "repo_create(vault) by "+userToolPhone) {
+		self.closing.signed("repo_admin by " + userToolLaptop)
+	}
 }
 
 // The person names their laptop and their phone, in the config both follow.

@@ -414,6 +414,11 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
 	"POST /network/team-checkout":                   routeAccessNetwork, // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
+	"GET /network/team-seats":                       routeAccessNetwork, // a team's seats and the joins that wait for one (§20.9), Owners', Admins' and Billing admins' by the model
+	"POST /network/team-seat-quote":                 routeAccessNetwork, // what a further seat costs, the Owner's or a Billing admin's by the role gate
+	"POST /network/team-seat-approve":               routeAccessNetwork, // buys that quote's seats, by the same roles
+	"POST /network/team-seat-remove":                routeAccessNetwork, // stops seats renewing, by the same roles
+	"POST /network/team-seat-checkout":              routeAccessNetwork, // a checkout of a store-billed team's first further seats, by the same roles
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate
@@ -467,6 +472,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /smtp/reports":                             routeAccessClient,   // the bearer's network's reports, to a sidecar with §8 read on the mail key's repo (§14.14)
 	"POST /smtp/appeal":                             routeAccessNetwork,  // an Owner's or Admin's recheck of the network's halts, never a client token (§14.8, AUTHZ1), the admin permission by the role gate
 	"POST /abuse/report":                            routeAccessPublic,   // §21.8's form: no credential, counted by the caller's keyed address hash (§21.16)
+	"POST /abuse/mail-report":                       routeAccessClient,   // the headers of mail its person reported as spam, whose reporter nothing keeps (§21.8), sidecar-classified
 	"GET /abuse/cases":                              routeAccessNetwork,  // the network's own cases (§21.16), the read permission by the role gate
 	"POST /abuse/appeal":                            routeAccessNetwork,  // an Owner's or Admin's appeal, never a client token (§21.16), the admin permission by the role gate
 	"GET /abuse/status":                             routeAccessClient,   // the bearer's own network's standing (§21.16), sidecar-classified
@@ -482,6 +488,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)
 	"POST /network/config/reseed":                   routeAccessClient,   // a member device's upload of the log it keeps after a site loss (§7.9)
 	"POST /network/config/adopt":                    routeAccessClient,   // a local store's log handed over at an upgrade or a renewal (§7.9)
+	"POST /network/config/release":                  routeAccessClient,   // the hosted log stopped for the store that takes it over (§7.9)
 	"POST /account/payout-wallet":                   routeAccessAppAdmin, // redirects payouts
 	"GET /account/payout-wallet":                    routeAccessAppAdmin, // payout wallet read
 	"POST /account/circle-wallet":                   routeAccessPublic,
@@ -640,7 +647,7 @@ var lagGuestRoutes = map[string]bool{
 // §5-§21 joins this list when it lands; §7.4 names those it knows
 // (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share/*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
-// GET /abuse/status), and TestSidecarTokenRoutes fails a route under those paths
+// GET /abuse/status and POST /abuse/mail-report), and TestSidecarTokenRoutes fails a route under those paths
 // that is not here. The route's own class still applies, so /smtp/appeal and
 // /mail/direct-mx stay refused.
 //
@@ -699,9 +706,10 @@ var strictExpRoutes = map[string]bool{
 	"POST /smtp/dkim-keys": true,
 	"GET /smtp/status":     true,
 	"GET /smtp/reports":    true,
-	// §21.16's status, the one /abuse/ route a sidecar reaches (ABUSE-M5-11): the report, cases, appeal and staff
-	// routes refuse it here
-	"GET /abuse/status": true,
+	// §21.16's status (ABUSE-M5-11) and a person's mail report (§21.8), the two /abuse/ routes a sidecar reaches: the
+	// form's report, cases, appeal and staff routes refuse it here
+	"GET /abuse/status":       true,
+	"POST /abuse/mail-report": true,
 	// §16.6's cancel (MCP-M3-23)
 	"POST /approval/cancel": true,
 	// §13.15's certificate routes (TLS-M5-16); the two order routes take a service token, so a
@@ -729,6 +737,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /network/config/reseed": true,
 	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 	"POST /network/config/adopt": true,
+	// §7.9's downgrade: the hosted log stopped for the store that takes it over
+	"POST /network/config/release": true,
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04), each a sidecar's: §9.10's rights refuse what a device
 	// may not do (the frame), and a client bound to no admitted sidecar is refused by the mount
 	"GET /compute/balance":         true,

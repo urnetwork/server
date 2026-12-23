@@ -16,6 +16,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -138,8 +139,8 @@ func TestNetworkLogLocalFollowsSidecarYml(t *testing.T) {
 		})()
 		Testing_CreateNetwork(ctx, free, "log-switch-free", server.NewId())
 		testNetworkLogLocalSidecar(t, ctx, free, now.Add(-time.Hour))
-		for _, networkId := range []server.Id{upgraded, hosted} {
-			Testing_CreateNetwork(ctx, networkId, "log-switch-"+networkId.String()[:8], server.NewId())
+		for name, networkId := range map[string]server.Id{"log-switch-upgraded": upgraded, "log-switch-hosted": hosted} {
+			Testing_CreateNetwork(ctx, networkId, name, server.NewId())
 			testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-2*time.Hour))
 			testNetworkLogLocalPro(ctx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour))
 			UpdateProNetwork(ctx, networkId)
@@ -152,6 +153,18 @@ func TestNetworkLogLocalFollowsSidecarYml(t *testing.T) {
 			}
 		}
 
+		// what a hold on the Community network, which has nothing hosted, finds to copy
+		source := NewAbuseHoldSoftStateSource(sidecartest.NewFakeHost(ctx, sidecartest.NewFakeClock(now), nil, nil, nil).ServiceHost(), nil)
+		expectHold := func(when string, wantErr error) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				repoIds, err := source.NetworkRepoIds(ctx, tx, free, now)
+				if len(repoIds) != 0 || !errors.Is(err, wantErr) {
+					t.Errorf("%s: a hold finds %v, %v, want %v", when, repoIds, err, wantErr)
+				}
+			})
+		}
+
 		defer server.Testing_PushSidecarConfig("sidecar:\n  push: {enabled: true}\n")()
 		if settings := GetNetworkLogLocalSettings(); settings.CommunityLocal || settings.Unknown {
 			t.Fatalf("a file that does not name the switch reads %+v", settings)
@@ -160,6 +173,7 @@ func TestNetworkLogLocalFollowsSidecarYml(t *testing.T) {
 
 		on := server.Testing_RereadSidecarConfig("sidecar:\n  community_local: {enabled: true}\n")
 		expect("on, a Community network", free, true, nil)
+		expectHold("on", nil)
 		expect("on, a network upgraded before its adoption", upgraded, true, nil)
 		expect("on, a hosted network", hosted, false, nil)
 		if refusal := ConfigLogAppendLocalCheck(ctx, free); refusal == nil || refusal.(*ConfigLogError).Code != ConfigLogCodeLocalStore {
@@ -173,6 +187,7 @@ func TestNetworkLogLocalFollowsSidecarYml(t *testing.T) {
 			t.Fatalf("a broken first read reads %+v", settings)
 		}
 		expect("unknown, a Community network", free, false, ErrNetworkLogLocalUnknown)
+		expectHold("unknown", ErrHoldPlacementSnapshotUnavailable)
 		expect("unknown, a network upgraded before its adoption", upgraded, false, ErrNetworkLogLocalUnknown)
 		expect("unknown, a hosted network", hosted, false, nil)
 		for name, refusal := range map[string]error{
