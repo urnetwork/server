@@ -41,6 +41,10 @@ type userToolClose struct {
 	agentsListed bool
 	// what each meter must have drawn at least
 	draws map[string]int64
+	// One of the person's devices asked another over the network, which a relay may carry (caseNetwork.reached).
+	reached bool
+	// Nothing of the case goes out by an exit, so none may carry anything for it.
+	staysHome bool
 }
 
 // Opens caseId's close. It is the first thing of a test, but for its qualification.
@@ -314,7 +318,7 @@ func (self *userToolClose) end(ctx context.Context, t testing.TB) {
 	if !self.LeftOut(sidecartest.CaseCheckRecord) {
 		self.expect(&caseNetwork{
 			network: world.network.T3Network, client: world.network.Owner().Follower().Client(), deviceNames: self.deviceNames,
-			draws: self.draws, carried: true, statements: self.statements,
+			draws: self.draws, reached: self.reached, carried: !self.staysHome, statements: self.statements,
 		})
 	}
 	self.finish(ctx, t)
