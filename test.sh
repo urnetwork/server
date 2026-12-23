@@ -177,6 +177,22 @@ if [[ -d $perfvar_dir ]]; then
     popd
 fi
 
+# The geo solver's scale test extrapolates a production solve from measured time
+# and holds it to a time budget (connect/GEOMAP.md section 5.8). The race
+# detector multiplies that time, so in the -race loop below the test reports it
+# and checks the rest. Run it once here without -race, in its own process, so
+# the budget stays tested. go test keeps only the last -run, so a caller's own
+# -run replaces this one.
+geo_solve_dir="./geo/solve"
+if [[ -d $geo_solve_dir ]]; then
+    pushd $geo_solve_dir
+    match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
+    go test -timeout 30m -v -run '^TestSolveScaleExtrapolatesWithinBudget$' "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
+    pipeline_status=("${PIPESTATUS[@]}")
+    test_pipeline_status "${pipeline_status[0]}" "${pipeline_status[1]}" || exit $?
+    popd
+fi
+
 # Evaluator and baseline outputs are immutable evidence, not Go packages. Some
 # retained campaigns contain standalone *_test.go policy fixtures and
 # root-owned trees; verify the preserved baseline through its manifest, then

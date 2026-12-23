@@ -349,13 +349,32 @@ func TestSolveNodeWithoutTerms(t *testing.T) {
 
 // A solve started from a previous one's corrections gets the same answer in a
 // sweep or two, and the identical answer from the nodes and terms in any
-// order.
+// order. The noise is zero-mean, so this is the symmetric model's (GEOMAP
+// §5.6): read as upper bounds, round trips under the wire contradict each
+// other, and the solve ends on the stagnation stop while its weakest nodes
+// still move.
 func TestSolveWarmStartAndOrder(t *testing.T) {
-	settings := DefaultSettings()
+	settings := symmetricSettings()
 	network := newSyntheticNetwork(11, settings, true)
 	aggregator := NewAggregator(settings)
 	network.pings(aggregator, 16, 0.2, nil, nil)
-	terms := aggregator.Terms()
+	assertWarmStartAndOrder(t, settings, network, aggregator.Terms())
+}
+
+// The same of the default model, on round trips that only ever exceed the
+// wire's: every pair queues for 1 ms on average.
+func TestBoundSolveWarmStartAndOrder(t *testing.T) {
+	settings := DefaultSettings()
+	network := newSyntheticNetwork(11, settings, true)
+	aggregator := NewAggregator(settings)
+	network.pings(aggregator, 16, 0, nil, func(source int, target int) float64 {
+		return network.trueRttMs(network.truth[source], network.truth[target]) + network.random.ExpFloat64()
+	})
+	assertWarmStartAndOrder(t, settings, network, aggregator.Terms())
+}
+
+func assertWarmStartAndOrder(t *testing.T, settings *Settings, network *syntheticNetwork, terms []Term) {
+	t.Helper()
 	cold := Solve(network.nodes, terms, nil, nil, settings)
 
 	warmNodes := slices.Clone(network.nodes)

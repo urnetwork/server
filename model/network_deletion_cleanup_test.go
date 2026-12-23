@@ -731,6 +731,10 @@ var deletedNetworkKeptTables = map[string]string{
 	"contract_origin_linger": deletedNetworkKeepRetention,
 	// the OAuth applications: its client_id names an application, not ours
 	"oauth_client": deletedNetworkKeepRetention,
+	// the daily free grant's progress, one row a day for all networks: its
+	// network id is the walk's cursor, cleared when the day's walk ends
+	// (transfer_balance_grant_progress_schema.go)
+	"transfer_balance_grant_progress": deletedNetworkKeepRetention,
 	// 30 days with its transition (VerifyOriginalRetention), deleted by the
 	// retention alone
 	"verify_original_request_lookup": deletedNetworkKeepRetention,
