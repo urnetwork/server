@@ -108,20 +108,19 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatalf("the phone's island used the laptop's login: %v", err)
 		}
 
-		// Reading the disclosure at the laptop was Dana's first change there, which made her vault on that island alone.
+		// Each island's app made Dana's vault there by itself (SITE-6), and neither island reads the other's.
 		vaults := []sidecar.Id{}
 		for _, island := range islands {
-			config, err := island.Sidecar().MemberHarnessConfig()
-			if err != nil {
-				t.Fatal(err)
+			core := island.Sidecar()
+			memberId, ok := sidecar.NewRecordAuthView(core.ConfigFollower().Client().State()).Member(core.Identity().SidecarId)
+			if !ok {
+				t.Fatalf("%s has no member on its own island", island.Name)
 			}
-			read, err := config.Read(ctx)
-			if err != nil {
-				t.Fatalf("%s reads Dana's config: %v", island.Name, err)
-			}
-			vaults = append(vaults, read.VaultId)
+			vault := makeUserPlanVault(ctx, t, core, memberId)
+			awaitUserPlanVault(ctx, t, island.Name, core, vault)
+			vaults = append(vaults, vault)
 		}
-		if vaults[0] == (sidecar.Id{}) || vaults[1] != (sidecar.Id{}) {
+		if vaults[0] == vaults[1] {
 			t.Fatalf("Dana's vaults on the laptop's island and the phone's: %v", vaults)
 		}
 
