@@ -820,7 +820,7 @@ func newUserRedactTeam(ctx context.Context, t testing.TB, desk *userParDesk) *us
 	t.Helper()
 	side := desk.team
 	team, owner := side.team, side.team.Owner.Devices()[0]
-	log, err := team.CreateRepo(ctx, owner, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+	log, err := team.RecordRepo(owner)
 	if err != nil {
 		t.Fatalf("the Owner makes the Team's record: %v", err)
 	}

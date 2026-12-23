@@ -309,7 +309,7 @@ func userFile6Link(t testing.TB, nodes []*sidecar.SessionReadNode, repoId sideca
 // folds these entries and no others (RECORD.md 7.4).
 func checkUserFile6Record(ctx context.Context, t testing.TB, reach *userFileReach, acme *userFile6Team, agent sidecar.HarnessAgent, hr *userFileRepo) {
 	t.Helper()
-	recordId := createUserDayTeamRepo(ctx, t, acme.WorldTeam, acme.owner, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+	recordId := acme.WorldTeam.RecordId()
 	if _, err := acme.Grant(ctx, acme.owner, recordId, acme.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("give the team's owner an ingester on its record: %v", err)
 	}

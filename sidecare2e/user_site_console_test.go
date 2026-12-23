@@ -284,7 +284,7 @@ func TestE2eUserSite5(t *testing.T) {
 		}
 		statements := holdSiteNetwork(closing, team.T3Network, team.ana.Follower().Client(), names)
 		for _, signed := range [][2]string{
-			{"repo_create(directory)", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"admin_set", "by ana's computer"},
+			{"repo_create(directory)", "by ana's computer"}, {"repo_create(team_record)", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"admin_set", "by ana's computer"},
 			{"sidecar_admit", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
 			{"sidecar_admit", "by ana's computer"}, {"repo_create", "by ana's computer"}, {"repo_grant", "by ana's computer"},
 			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"},

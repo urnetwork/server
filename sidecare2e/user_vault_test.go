@@ -73,7 +73,7 @@ func TestE2eUserVaultDisclosureAndErasure(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the consented phone's record: %v", err)
 		}
-		teamRepo, err := team.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+		teamRepo, err := team.RecordRepo(laptop)
 		if err != nil {
 			world.FailProgress(t, "create the team log", err, nil)
 		}

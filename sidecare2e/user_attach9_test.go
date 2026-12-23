@@ -62,7 +62,7 @@ func openUserAttach9Ledger(ctx context.Context, t testing.TB, desk *userAttachDe
 	ben, invite := userTeam3Admin(ctx, t, desk.world.World, team, ana)
 	defer invite.invite.Erase()
 	benDevice := userTeamIdpAdmitDevice(t, ctx, team, ben, invite)
-	repoId := createUserDayTeamRepo(ctx, t, team, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+	repoId := team.RecordId()
 	if _, err := team.Grant(ctx, ana, repoId, team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("give Ana an ingester on the team's record: %v", err)
 	}

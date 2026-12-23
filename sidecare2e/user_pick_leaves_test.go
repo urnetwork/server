@@ -53,7 +53,7 @@ func newUserPick14Team(t testing.TB, ctx context.Context, world *userPickTeeWorl
 		t.Fatal(err)
 	}
 	self := &userPick14Team{admin: team.Owner.Devices()[0]}
-	log, err := team.CreateRepo(ctx, self.admin, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+	log, err := team.RecordRepo(self.admin)
 	if err != nil {
 		t.Fatalf("create the Team's record: %v", err)
 	}
