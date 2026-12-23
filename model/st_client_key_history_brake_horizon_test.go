@@ -59,7 +59,7 @@ func TestGoneStClientKeyHistoryBrakeHorizonNarrowsOnlyWithinTheRetention(t *test
 			if brake != nil {
 				setGoneKeyHistoryTestBrake(t, ctx, brake)
 			}
-			if report := run(DefaultStClientKeyHistoryRetentionSettings()); report.RemovedClientCount != 1 || report.Horizon != 7*day {
+			if report := run(goneKeyHistoryTestSettings()); report.RemovedClientCount != 1 || report.Horizon != 7*day {
 				t.Fatalf("under brake %v the retention = %+v, want one client at 7 days", brake, report)
 			}
 			kept(keptId, "a client gone 6 days")
@@ -67,7 +67,7 @@ func TestGoneStClientKeyHistoryBrakeHorizonNarrowsOnlyWithinTheRetention(t *test
 		}
 
 		// a longer Retention: the brake narrows within the floor and it
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.Retention = 20 * day
 		keptId, removedId := pair(10)
 		setGoneKeyHistoryTestBrake(t, ctx, nil)

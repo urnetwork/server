@@ -22,6 +22,16 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The code's settings for a run against the database. A run that cannot read its
+// control in time stops and removes nothing, as it should; these tests are not
+// about that, and on a busy host the read can take longer than the code's two
+// seconds.
+func goneKeyHistoryTestSettings() *StClientKeyHistoryRetentionSettings {
+	settings := DefaultStClientKeyHistoryRetentionSettings()
+	settings.ControlTimeout = 30 * time.Second
+	return settings
+}
+
 var goneKeyHistoryTestDomain = bytes.Repeat([]byte{0x47}, 32)
 
 // One synthetic generation and its current head. The rows satisfy the
@@ -164,7 +174,7 @@ func TestGoneStClientKeyHistoryKeptAt6DaysDeletedAt8Days(t *testing.T) {
 		setGoneKeyHistoryTestDays(t, ctx, removedId, 8)
 
 		now := goneKeyHistoryTestDbNow(t, ctx)
-		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		if report.RemovedClientCount != 1 || report.RemovedHistoryCount != 1 || report.More || report.Horizon != 7*24*time.Hour {
 			t.Fatalf("retention report = %+v, want one client and one registration at 7 days", report)
 		}
@@ -255,7 +265,7 @@ func TestGoneStClientKeyHistoryNeverDeletesAnExistingClient(t *testing.T) {
 		setGoneKeyHistoryTestDays(t, ctx, activeId, 365)
 
 		now := goneKeyHistoryTestDbNow(t, ctx)
-		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		if report.RemovedClientCount != 0 {
 			t.Fatalf("retention removed an existing client: %+v", report)
 		}
@@ -348,7 +358,7 @@ func TestGoneStClientKeyHistoryDiscoveryRecordsEarlierDeletes(t *testing.T) {
 		for _, clientId := range []server.Id{firstGoneId, activeId, secondGoneId} {
 			insertGoneKeyHistoryTestRows(t, ctx, clientId, networkId)
 		}
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.DiscoverBatchCount = 1
 
 		now := goneKeyHistoryTestDbNow(t, ctx)
@@ -406,7 +416,7 @@ func TestOriginalCloseVerificationReadsHistoryWithinRetention(t *testing.T) {
 
 		setGoneKeyHistoryTestDays(t, f.ctx, f.sourceId, 6)
 		now := goneKeyHistoryTestDbNow(t, f.ctx)
-		RemoveGoneStClientKeyHistory(f.ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+		RemoveGoneStClientKeyHistory(f.ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		report := signCloseReportOriginal(t, f.report(), domain, key)
 		if applied, err := CloseContractWithReport(f.ctx, report); err != nil || !applied {
 			t.Fatal("a report within the retention was not admitted", applied, err)
@@ -417,7 +427,7 @@ func TestOriginalCloseVerificationReadsHistoryWithinRetention(t *testing.T) {
 
 		setGoneKeyHistoryTestDays(t, f.ctx, f.sourceId, 8)
 		now = goneKeyHistoryTestDbNow(t, f.ctx)
-		RemoveGoneStClientKeyHistory(f.ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+		RemoveGoneStClientKeyHistory(f.ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		late := signCloseReportOriginal(t, f.report(), domain, key)
 		if applied, err := CloseContractWithReport(f.ctx, late); err != nil || !applied {
 			t.Fatal("a report past the retention was refused", applied, err)
@@ -448,7 +458,7 @@ func TestGoneStClientKeyHistoryRemovesLegacyKey(t *testing.T) {
 		})
 
 		now := goneKeyHistoryTestDbNow(t, ctx)
-		RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+		RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		publicKey, err := GetClientPublicKey(ctx, goneId)
 		if err != nil || publicKey != nil {
 			t.Fatalf("a gone client's key answered after retention: %x, %v", publicKey, err)
@@ -468,7 +478,7 @@ func TestGoneStClientKeyHistoryDeletesInPages(t *testing.T) {
 			setGoneKeyHistoryTestDays(t, ctx, goneId, 100)
 			goneIds = append(goneIds, goneId)
 		}
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.DeleteBatchCount = 2
 		settings.RunBudget = 0
 
@@ -528,7 +538,7 @@ func TestGoneStClientKeyHistoryReportsItsHorizonAndCountsDeletes(t *testing.T) {
 			before[table] = testutil.ToFloat64(retentionDeletedRowsCounter.WithLabelValues(table))
 		}
 		now := goneKeyHistoryTestDbNow(t, ctx)
-		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+		report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		if report.RemovedClientCount != 1 || report.Horizon != 7*24*time.Hour {
 			t.Fatalf("the retention = %+v, want one client at 7 days", report)
 		}
@@ -597,7 +607,7 @@ func TestGoneStClientKeyHistoryBrake(t *testing.T) {
 			setGoneKeyHistoryTestDays(t, ctx, goneId, 100)
 			goneIds = append(goneIds, goneId)
 		}
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.DeleteBatchCount = 2
 		run := func() *StClientKeyHistoryRetentionReport {
 			now := goneKeyHistoryTestDbNow(t, ctx)
@@ -684,7 +694,7 @@ func TestGoneStClientKeyHistoryResumesFromItsCursor(t *testing.T) {
 			setGoneKeyHistoryTestDays(t, ctx, goneId, days)
 			goneIds = append(goneIds, goneId)
 		}
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.DeleteBatchCount = 2
 		// one batch a run
 		settings.RunBudget = 0
@@ -739,7 +749,7 @@ func TestGoneStClientKeyHistoryAfterAFloorRollback(t *testing.T) {
 		setGoneKeyHistoryTestDays(t, ctx, oldId, 92)
 		run := func() *StClientKeyHistoryRetentionReport {
 			now := goneKeyHistoryTestDbNow(t, ctx)
-			report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+			report, _ := RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 			return report
 		}
 
@@ -772,7 +782,7 @@ func TestGoneStClientKeyHistoryWithoutTheFloorMigrationFailsClosed(t *testing.T)
 		var runErr error
 		server.HandleError(func() {
 			now := goneKeyHistoryTestDbNow(t, ctx)
-			RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), DefaultStClientKeyHistoryRetentionSettings())
+			RemoveGoneStClientKeyHistory(ctx, now, goneKeyHistoryTestDeleteOnly(now), goneKeyHistoryTestSettings())
 		}, func(err error) { runErr = err })
 		if runErr == nil || !strings.Contains(runErr.Error(), "st_client_key_history_retention_floor") {
 			t.Fatalf("the retention ran without the floor: %v", runErr)

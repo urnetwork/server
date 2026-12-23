@@ -171,6 +171,10 @@ func horizonTestSettings() *ContractHorizonSettings {
 	settings.MaxRowsPerSecond = 1000000
 	settings.RescanInterval = 365 * 24 * time.Hour
 	settings.Workers = 1
+	// not what these tests are about: on a busy host the reads before a batch
+	// can take longer than the code's two seconds, and the run then stops and
+	// deletes nothing, as it should
+	settings.ControlTimeout = 30 * time.Second
 	return settings
 }
 

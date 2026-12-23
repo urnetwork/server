@@ -17,6 +17,16 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The code's settings for a run against the database. A run that cannot read its
+// control in time stops and removes nothing, as it should; these tests are not
+// about that, and on a busy host the read can take longer than the code's two
+// seconds.
+func clientLocationReliabilityRetentionTestSettings() *ClientLocationReliabilityRetentionSettings {
+	settings := DefaultClientLocationReliabilityRetentionSettings()
+	settings.ControlTimeout = 30 * time.Second
+	return settings
+}
+
 // Sets the brake, or removes it with nil fields.
 func setLocationReliabilityRetentionTestBrake(t testing.TB, fields map[string]string) {
 	t.Helper()
@@ -68,7 +78,7 @@ func TestClientLocationReliabilityRetentionKeepsTopLevelRowsToThirtyOneDays(t *t
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultClientLocationReliabilityRetentionSettings()
+		settings := clientLocationReliabilityRetentionTestSettings()
 		now := server.NowUtc()
 		shortCutoff := clientLocationReliabilityCutoffBlockNumber(now, settings.ShortRetention)
 		topLevelCutoff := clientLocationReliabilityCutoffBlockNumber(now, settings.TopLevelRetention)
@@ -179,7 +189,7 @@ func TestProviderStatusFindsATopLevelRowAtTwentyDays(t *testing.T) {
 			t.Fatalf("before the retention the status reads admission %+v country %+v", before.Admission, before.Country)
 		}
 
-		report, _ := RemoveOldClientLocationReliabilities(ctx, now, ClientLocationReliabilityRetentionCursor{}, DefaultClientLocationReliabilityRetentionSettings())
+		report, _ := RemoveOldClientLocationReliabilities(ctx, now, ClientLocationReliabilityRetentionCursor{}, clientLocationReliabilityRetentionTestSettings())
 		if locationReliabilityRetentionTestRowExists(t, childId) {
 			t.Fatalf("the retention %+v kept the child's 20-day row", report)
 		}
@@ -202,7 +212,7 @@ func TestClientLocationReliabilityRetentionResumesFromItsCursorAtItsPace(t *test
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultClientLocationReliabilityRetentionSettings()
+		settings := clientLocationReliabilityRetentionTestSettings()
 		settings.WalkBatchCount = 2
 		settings.WalkBudget = time.Second
 		now := server.NowUtc()
@@ -263,7 +273,7 @@ func TestClientLocationReliabilityRetentionBrake(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultClientLocationReliabilityRetentionSettings()
+		settings := clientLocationReliabilityRetentionTestSettings()
 		now := server.NowUtc()
 		shortCutoff := clientLocationReliabilityCutoffBlockNumber(now, settings.ShortRetention)
 		topLevelCutoff := clientLocationReliabilityCutoffBlockNumber(now, settings.TopLevelRetention)
@@ -314,7 +324,7 @@ func TestClientLocationReliabilityRetentionFailedBatchKeepsItsCursor(t *testing.
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		settings := DefaultClientLocationReliabilityRetentionSettings()
+		settings := clientLocationReliabilityRetentionTestSettings()
 		now := server.NowUtc()
 		networkId := server.NewId()
 		goneId, expiredId := server.NewId(), server.NewId()
