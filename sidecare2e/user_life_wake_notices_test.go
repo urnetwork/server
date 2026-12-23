@@ -645,7 +645,7 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 				t.Fatalf("%s's app was given %s to notify from", phone.name, notification)
 			}
 			closing.Screens().Reads(phone.name, "support", func(context.Context) (string, error) {
-				return phone.phone.app.Support().Conversation(`{"limit":10}`)
+				return phone.phone.app.Support().Conversation("")
 			})
 			closing.Screens().Says(phone.name, "support", life7HelpReply)
 		}
@@ -655,6 +655,9 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 
 		for _, phone := range phones {
 			phone.checkMessages(t, sdk.SidecarWakeClassEvs, sidecar.PushTopicTeam, sdk.SidecarWakeClassSupport)
+			// the app has started again since it showed the mail, and shows it as before once its mailbox is up
+			awaitUserMailShopSdkMail(t, ctx, phone.phone.app.Core())
+			awaitUserDecMessage(ctx, t, phone.phone.app, "inbox", life7MailSubject)
 		}
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "mail", life7MailBody)
