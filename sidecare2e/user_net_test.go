@@ -142,6 +142,7 @@ func TestE2eUserNet3(t *testing.T) {
 		}
 		asked := time.Now()
 		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), local))
+		closing.Screens().Says("phone", "approval", case3.card(database.Port(), local).Reads...)
 		words := asking.Finish()
 		forward := readUserNetForward(t, words)
 		// her daemon listens on this host alone, which a forward that names no address keeps to
@@ -309,7 +310,8 @@ func TestE2eUserNet3(t *testing.T) {
 		if _, err := dana.awaitEnd(timeout); err != nil {
 			t.Fatalf("the revoked grant: %v", err)
 		}
-		if err := userNetClosed(ctx, local, timeout); err != nil {
+		// Ben's laptop ends the connection and Dana's its port, each as the revocation reaches it
+		if err := s5Wait(ctx, func() error { return userNetClosed(ctx, local, timeout) }); err != nil {
 			t.Fatalf("after the revocation: %v", err)
 		}
 		database.awaitIdle(ctx, t)
@@ -420,6 +422,7 @@ func TestE2eUserNet2(t *testing.T) {
 				t.Fatalf("before Ana's yes Cleo's laptop lists %s's network: %v %q", office.Name, err, listing)
 			}
 			ana.approve(ctx, t, "phone", ana.Phone.app, net2Card(office, prefix))
+			closing.Screens().Says("phone", "approval", net2Card(office, prefix).Reads...)
 			words := asking.Finish()
 			exposed := net2ExposedLine.FindStringSubmatch(words)
 			if exposed == nil || exposed[1] != prefix || !strings.Contains(words, "ur bridge close "+exposed[2]+" withdraws it") {
@@ -648,6 +651,7 @@ func TestE2eUserNet4(t *testing.T) {
 			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
 				"Share with another network", "asked by sidecar " + laptop.Binding.SidecarId.String(),
 			}})
+			closing.Screens().Says("phone", "approval", "asked by sidecar "+laptop.Binding.SidecarId.String())
 		}
 		words, err = activating.End()
 		activated := net4GrantLine.FindStringSubmatch(words)

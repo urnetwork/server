@@ -87,7 +87,7 @@ func newUserNetTeam(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	self := &userNetTeam{team: team, world: world, settings: defaultUserNetSettings(), closing: closing, deviceNames: map[sidecar.Id]string{}}
 	self.deviceNames[self.desk().Sidecar().Identity().SidecarId] = "desk"
 	self.recordId = createUserDayTeamRepo(ctx, t, team, self.desk(), protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
-	self.statements = append(self.statements, "repo_create(team_record) by desk")
+	self.statements = append(self.statements, "repo_create(directory) by desk", "repo_create(team_record) by desk")
 	return self
 }
 
