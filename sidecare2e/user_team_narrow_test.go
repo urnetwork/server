@@ -104,7 +104,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		pushing.Await(userTeam4PushQuestion)
 		pushing.Await("[y/N] ")
 		anaPin := narrow.saveAs(ctx, t, narrow.ana, &userTeam4Rules{open: true, desktop: true})
-		narrow.saved(anaPin.GetVersion(), "ana lets operators reach the desktop port")
+		narrow.saved(t, anaPin.GetVersion(), "ana lets operators reach the desktop port")
 		if anaPin.GetVersion() <= tip {
 			t.Fatalf("Ana's save landed at %d after %d", anaPin.GetVersion(), tip)
 		}
@@ -136,7 +136,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		words = narrowing.Finish()
 		landed := time.Now()
 		version := userTeam4SavedAt(t, words)
-		narrow.saved(version, "ben narrows the contractors")
+		narrow.saved(t, version, "ben narrows the contractors")
 		narrow.closing.Screens().Showed("ben's laptop", "ur acl push", words)
 		narrow.closing.Screens().Says("ben's laptop", "ur acl push", "the policy is saved")
 		for _, end := range ends {
@@ -187,7 +187,10 @@ type userTeam4Narrow struct {
 	expires                 time.Time
 
 	marker uint64
-	saves  map[uint64]string
+	// every head Ana's log named since marker, by its config version: her device keeps the bases from the one before its
+	// newest, so the case looks at each save
+	heads map[uint64]sidecar.AclLogEntry
+	saves map[uint64]string
 }
 
 func newUserTeam4Narrow(t testing.TB, closing *caseClose) *userTeam4Narrow {
@@ -200,7 +203,7 @@ func newUserTeam4Narrow(t testing.TB, closing *caseClose) *userTeam4Narrow {
 	})
 	base := newUserVariantBase(t, settings)
 	return &userTeam4Narrow{closing: closing, world: base.World, base: base, services: map[uint16]*itBridgeService{},
-		expires: time.Now().Add(12 * time.Hour), saves: map[uint64]string{}}
+		expires: time.Now().Add(12 * time.Hour), saves: map[uint64]string{}, heads: map[uint64]sidecar.AclLogEntry{}}
 }
 
 // The team, its devices, build1 on the private network, and the rules contractors start with.
@@ -226,6 +229,10 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	// ur's own sign-in is an OAuth client, which trusts Go's system roots alone
 	self.benLaptop.profile.env = append(slices.Clone(self.benLaptop.profile.env), "SSL_CERT_FILE="+self.base.Ingress.RootPath)
 	self.benLaptop.env = self.benLaptop.profile.env
+	if err := self.closing.Surprises().Expect("Ben's phone warns of a device under his name that none of his signed (DESIGN.md 5.6)",
+		sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+		t.Fatal(err)
+	}
 	approveUserStartSelectionDevice(ctx, t, self.ana, self.benLaptop.Binding, self.ben.MemberId)
 	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 
@@ -250,7 +257,7 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	self.marker = self.ana.Follower().Client().Pin().GetVersion()
-	self.saved(self.saveAs(ctx, t, self.ana, &userTeam4Rules{open: true}).GetVersion(), "ana writes the first rules")
+	self.saved(t, self.saveAs(ctx, t, self.ana, &userTeam4Rules{open: true}).GetVersion(), "ana writes the first rules")
 
 	capture := self.world.T3().Net().Capture()
 	for kind, text := range map[string]string{
@@ -518,9 +525,27 @@ func (self *userTeam4Narrow) file(t testing.TB, name string, source string) stri
 	return path
 }
 
-func (self *userTeam4Narrow) saved(version uint64, what string) {
+func (self *userTeam4Narrow) saved(t testing.TB, version uint64, what string) {
+	t.Helper()
 	self.saves[version] = what
 	self.closing.Effects().Did(userTeam4SavedEffect, what)
+	if _, err := self.headsInForce(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The heads Ana's log names now, oldest first, each kept in heads at the first base that named it.
+func (self *userTeam4Narrow) headsInForce() ([]sidecar.AclLogEntry, error) {
+	entries, err := self.ana.Sidecar().AclLog()
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if _, seen := self.heads[entry.ConfigVersion]; !seen && self.marker < entry.N {
+			self.heads[entry.ConfigVersion] = entry
+		}
+	}
+	return entries, nil
 }
 
 // The position `ur acl push` says the rules are in force from.
@@ -1229,6 +1254,9 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 // `ur acl log` on Ben's laptop names who signed each change, and the network's log holds each of them once.
 func (self *userTeam4Narrow) checkAudit(ctx context.Context, t testing.TB, anaVersion uint64, benVersion uint64) {
 	t.Helper()
+	if _, err := self.headsInForce(); err != nil {
+		t.Fatal(err)
+	}
 	words := self.benLaptop.Terminal(ctx, t, "acl", "log").Finish()
 	for version, signer := range map[uint64]sidecar.Id{anaVersion: self.ana.Sidecar().Identity().SidecarId, benVersion: self.benLaptop.Binding.SidecarId} {
 		if !strings.Contains(words, fmt.Sprintf("base %d  signer %s", version, signer)) {
@@ -1238,15 +1266,11 @@ func (self *userTeam4Narrow) checkAudit(ctx context.Context, t testing.TB, anaVe
 	self.closing.Screens().Showed("ben's laptop", "ur acl log", words)
 	self.closing.Screens().Says("ben's laptop", "ur acl log", self.benLaptop.Binding.SidecarId.String())
 	self.closing.Effects().Read(userTeam4SavedEffect, func(context.Context) ([]string, error) {
-		entries, err := self.ana.Sidecar().AclLog()
-		if err != nil {
+		if _, err := self.headsInForce(); err != nil {
 			return nil, err
 		}
 		keys := []string{}
-		for _, entry := range entries {
-			if entry.N <= self.marker {
-				continue
-			}
+		for _, entry := range self.heads {
 			key, ok := self.saves[entry.N]
 			if !ok {
 				key = fmt.Sprintf("an unexpected head at %d by %s", entry.N, entry.SignerSidecarId)
@@ -1299,7 +1323,7 @@ func (self *userTeam4Narrow) savedByBen(ctx context.Context, t testing.TB, what 
 		if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
 			return false, err
 		}
-		entries, err := self.ana.Sidecar().AclLog()
+		entries, err := self.headsInForce()
 		if err != nil || len(entries) == 0 {
 			return false, err
 		}
@@ -1310,7 +1334,7 @@ func (self *userTeam4Narrow) savedByBen(ctx context.Context, t testing.TB, what 
 		if last.SignerSidecarId != self.benLaptop.Binding.SidecarId {
 			return false, fmt.Errorf("the head at %d is signed by %s", last.N, last.SignerSidecarId)
 		}
-		self.saved(last.N, what)
+		self.saved(t, last.N, what)
 		self.benLaptop.AwaitConfig(ctx, t, last.N)
 		return true, nil
 	})
