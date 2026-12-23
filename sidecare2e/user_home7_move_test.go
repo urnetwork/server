@@ -73,6 +73,8 @@ func TestE2eUserHome7Move(t *testing.T) {
 		atHome := func(when string) {
 			t.Helper()
 			write("Go on " + when)
+			// a laptop that has just started reaches the NAS before a person turns to it
+			journey.awaitRepo(ctx, t, laptop)
 			if have, want := journey.clone(ctx, t, laptop).head(ctx, t), clone.head(ctx, t); have != want {
 				t.Fatalf("%s the laptop's clone from the NAS is at %s, not %s", when, have, want)
 			}
@@ -175,7 +177,9 @@ func TestE2eUserHome7Move(t *testing.T) {
 				t.Fatalf("the %s's clone from the hosted store holds %s commits, not %s", native.Name, have, want)
 			}
 		}
-		// with the NAS off, so from the hosted store and no other
+		// the laptop hears from the NAS where the store went, and then reads with the NAS off, so from the hosted store and
+		// no other
+		awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 		nas.Stop()
 		opens(laptop)
 		nas.Start(ctx, t)

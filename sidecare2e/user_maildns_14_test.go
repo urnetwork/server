@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
 const (
@@ -136,10 +137,11 @@ func (self *userMaildnsPolicies) setUpLabs(ctx context.Context, t testing.TB) st
 	return first
 }
 
-// What Ana's app answers when she asks for the next step of acme-labs.example's policy.
-func (self *userMaildnsPolicies) nextStep(ctx context.Context, t testing.TB) *userMaildnsChange {
+// What Ana's app answers when she asks for the next step of acme-labs.example's policy, which a check of the last ten
+// minutes has read. It presses no Check now itself: that press passes a minute for the Team's rows (checkNow), and a
+// report is sealed to the time it arrived, so one whose arrival moved afterwards opens to nobody.
+func (self *userMaildnsPolicies) nextStep(t testing.TB) *userMaildnsChange {
 	t.Helper()
-	self.ana.checkNow(ctx, t, userMaildnsLabsDomain)
 	return self.ana.change(t, map[string]any{"domain": userMaildnsLabsDomain, "guided_policy": "preview"})
 }
 
@@ -209,11 +211,13 @@ func TestE2eUserMaildns14(t *testing.T) {
 		}
 		run.pass(t, world.World, 0)
 		// No step is suggested on the first day, nor thirty days on while no report has come.
-		if early := policies.nextStep(ctx, t); early.Ok || early.Next != "" || early.Record != "" {
+		ana.checkNow(ctx, t, userMaildnsLabsDomain)
+		if early := policies.nextStep(t); early.Ok || early.Next != "" || early.Record != "" {
 			t.Errorf("on its first day the app suggests a step: %+v", early)
 		}
 		acme.age(ctx, t, userMaildns14Days*24*time.Hour)
-		if without := policies.nextStep(ctx, t); without.Ok || without.Next != "" || without.Record != "" {
+		ana.checkNow(ctx, t, userMaildnsLabsDomain)
+		if without := policies.nextStep(t); without.Ok || without.Next != "" || without.Record != "" {
 			t.Errorf("without the reports of thirty days the app suggests %+v", without)
 		}
 		run.pass(t, world.World, 1)
@@ -300,7 +304,8 @@ func TestE2eUserMaildns14Guided(t *testing.T) {
 		const labs = userMaildnsLabsDomain
 
 		feed := openWorldMailReports(t, world.World, defaultMailReportSealSettings())
-		acme.openAdminInbox(ctx, t)
+		inboxId := acme.openAdminInbox(ctx, t)
+		ana.awaitAdminInbox(ctx, t, acme, inboxId)
 		// the app offers to set up a domain that a check has just read
 		if view := ana.checkNow(ctx, t, labs); view.state(userMaildnsLabsPolicyName) != "missing no_record" {
 			t.Fatalf("before the setup the app shows acme-labs.example as\n%s", view)
@@ -309,12 +314,13 @@ func TestE2eUserMaildns14Guided(t *testing.T) {
 		for _, step := range []struct{ current, next string }{{"none", "quarantine"}, {"quarantine", "reject"}} {
 			// Thirty days pass, and until the reports of each are in there is nothing to suggest.
 			acme.age(ctx, t, userMaildns14Days*24*time.Hour)
-			if without := policies.nextStep(ctx, t); without.Ok || without.Next != "" {
+			ana.checkNow(ctx, t, userMaildnsLabsDomain)
+			if without := policies.nextStep(t); without.Ok || without.Next != "" {
 				t.Errorf("without the reports of thirty days the app suggests %+v", without)
 			}
 			world.sendReports(ctx, t, feed, policies.token+"@"+userMaildnsReportHost, labs, step.current, policies.selector+".ur")
 			edits := len(host.Edits())
-			suggested := policies.nextStep(ctx, t)
+			suggested := policies.nextStep(t)
 			if !suggested.Ok || suggested.Domain != labs || suggested.Current != step.current || suggested.Next != step.next || suggested.Challenge == "" || suggested.Record != "" {
 				t.Fatalf("after thirty days at p=%s with every source aligned the app suggests %+v", step.current, suggested)
 			}
@@ -325,7 +331,7 @@ func TestE2eUserMaildns14Guided(t *testing.T) {
 				t.Fatalf("before Ana approves a step the policy is %q", values)
 			}
 			// the refused try took the review with it, so Ana reads it again and approves that one
-			suggested = policies.nextStep(ctx, t)
+			suggested = policies.nextStep(t)
 			approved := ana.change(t, map[string]any{"domain": labs, "guided_policy": "copy", "challenge": suggested.Challenge, "accepted": true})
 			want := strings.Replace(policy, "p="+step.current, "p="+step.next, 1)
 			if !approved.Ok || approved.Record != want {
@@ -338,7 +344,7 @@ func TestE2eUserMaildns14Guided(t *testing.T) {
 			if err := host.ReplaceRecord(labs, "_dmarc", "TXT", policy); err != nil {
 				t.Fatal(err)
 			}
-			if view := ana.checkNowAfter(ctx, t, settings.CacheLife, labs); view.state(userMaildnsLabsPolicyName) != "ok" || view.records[userMaildnsLabsPolicyName].Have != policy {
+			if view := ana.settled(ctx, t, labs); view.state(userMaildnsLabsPolicyName) != "ok" || view.records[userMaildnsLabsPolicyName].Have != policy {
 				t.Errorf("after the step the app shows\n%s", view)
 			}
 		}
@@ -349,6 +355,8 @@ func TestE2eUserMaildns14Guided(t *testing.T) {
 		},
 			"repo_create(directory) by Ana's laptop", "repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
 			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "sidecar_admit by Ana's laptop",
+			// the admin@ inbox, which takes the platform's reports and which every administrator reads
+			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "repo_grant by Ana's laptop",
 		))
 		closing.finish(ctx, t)
 		run.report(t)
@@ -356,8 +364,8 @@ func TestE2eUserMaildns14Guided(t *testing.T) {
 }
 
 // Ana makes the Team's admin@ inbox on her laptop, as `ur id admin-create` does once she confirms: the platform seals the
-// Team's DMARC reports to that inbox's key, so none can arrive before the key is published.
-func (self *userMaildnsTeam) openAdminInbox(ctx context.Context, t testing.TB) {
+// Team's DMARC reports to that inbox's key, so none can arrive before the key is published. Answers the inbox's repo.
+func (self *userMaildnsTeam) openAdminInbox(ctx context.Context, t testing.TB) sidecar.Id {
 	t.Helper()
 	client, err := self.laptop.Sidecar().Mail()
 	if err != nil {
@@ -386,6 +394,20 @@ func (self *userMaildnsTeam) openAdminInbox(ctx context.Context, t testing.TB) {
 		_, err := self.laptop.Gkm.DropKey(ctx, repoId)
 		return err == nil, nil
 	})
+	return inbox.MailboxRepoId
+}
+
+// Ana's phone reads the admin@ inbox her laptop made some time after it follows it: the laptop seals the phone its key.
+// Thirty days of reports are far longer than that, and the app opens each report itself before it suggests a step.
+func (self *userMaildnsApp) awaitAdminInbox(ctx context.Context, t testing.TB, team *userMaildnsTeam, inboxId sidecar.Id) {
+	t.Helper()
+	core := self.phone.app.Core()
+	if _, err := core.ConfigFollower().Client().WaitFor(ctx, team.laptop.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("follow the admin@ inbox on Ana's phone: %v", err)
+	}
+	awaitPassiveVaultT3(t, ctx, "Ana's phone to hold the admin@ inbox's key", func(context.Context) (bool, error) {
+		return core.GkmRepoKeyHeld(inboxId), nil
+	})
 }
 
 // A mailbox provider's reports of the last thirty days about domain at level, one a day, each of mail URnetwork sent
@@ -393,6 +415,7 @@ func (self *userMaildnsTeam) openAdminInbox(ctx context.Context, t testing.TB) {
 func (self *userMaildnsWorld) sendReports(ctx context.Context, t testing.TB, feed *sidecartest.MailReportsFeed, recipient, domain, level, selector string) {
 	t.Helper()
 	settings := defaultMailReportSealSettings()
+	before := self.PlatformReportOutcomes()
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	days := make(chan int, userMaildns14Days)
 	for day := 1; day < userMaildns14Days; day++ {
@@ -431,5 +454,9 @@ func (self *userMaildnsWorld) sendReports(ctx context.Context, t testing.TB, fee
 	}
 	if failed != nil {
 		t.Fatalf("the mailbox provider's reports at p=%s: %v", level, failed)
+	}
+	outcomes := self.PlatformReportOutcomes()
+	if counted := outcomes[smtpedgeservice.SmtpReportOutcomeCounted] - before[smtpedgeservice.SmtpReportOutcomeCounted]; counted != userMaildns14Days-1 {
+		t.Fatalf("the platform counted %d of the %d reports at p=%s: %v before, %v after", counted, userMaildns14Days-1, level, before, outcomes)
 	}
 }

@@ -8,10 +8,13 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -24,6 +27,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // HOME-8's "Move everything": Sam cancelled Pro and Dana's card failed, each with a repo and the network's log in the
@@ -50,9 +54,14 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 		phones := map[*userHome8Network]*userSdkPhone{}
 		for _, network := range journey.networks {
 			phone := journey.openPhone(ctx, space, network)
-			defer phone.close(t)
+			defer func() {
+				phone.close(t)
+				closing.readHeldStores(network.Name+"'s phone", phone.settings.StateDir)
+			}()
 			phones[network] = phone
 		}
+		// a fallen network's log goes to the store its device holds
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		store := openUserHome8Store(t, world)
 		for _, network := range journey.networks {
 			store.subscribe(ctx, network)
@@ -94,16 +103,19 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 			}
 			files := journey.moveHome(ctx, network, phones[network], moving.reason)
 			closing.Screens().Showed("phone", userHome8FilePath, network.text)
+			journey.requireFreed(ctx, network)
 
-			// the worker's next look finds nothing left to delete, and says nothing more, to the end and past it
+			// a fall's window keeps its end whatever moved (§20.7 has only a payment end it), so what api keeps of a network
+			// that left, its stopped log, goes then, and nothing at home does
 			journey.pass(ctx)
-			journey.requireNoGrace(ctx, network)
+			journey.requireGrace(ctx, network, network.kind, end)
 			journey.walk(ctx, end.AddDate(0, 0, 2))
-			journey.requireWarnings(ctx)
+			journey.requireEmptied(ctx, network)
 			journey.requireAtHome(ctx, network, app)
 			phoneId := app.Core().Identity().SidecarId
 			expected = append(expected, &caseNetwork{
 				network: network.T3Network, client: app.Core().ConfigFollower().Client(), community: true,
+				draws:       map[string]int64{sidecar.QuotaMeterEvs: int64(len(network.text))},
 				deviceNames: map[sidecar.Id]string{network.Owner().Sidecar().Identity().SidecarId: "laptop", phoneId: "phone"},
 				files:       files,
 				statements:  []string{"repo_create by laptop", "repo_grant by laptop", "sidecar_admit by laptop", "repo_create by phone"},
@@ -114,6 +126,29 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 		closing.finish(ctx, t)
 		run.Complete()
 	})
+}
+
+// The types of the statements in the network's log after version, as device holds it.
+func userHome8Statements(t testing.TB, device *sidecart3.T3Device, version uint64) []string {
+	t.Helper()
+	client := device.Follower().Client()
+	types := []string{}
+	for _, read := range client.BridgeEntries(version+1, client.Pin().GetVersion()) {
+		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
+		if err := errors.Join(proto.Unmarshal(read.EntryBytes, entry), proto.Unmarshal(entry.GetBody(), signed)); err != nil {
+			t.Fatalf("entry %d of the log: %v", read.N, err)
+		}
+		name := bridge.SignedType(signed.GetType()).String()
+		if bridge.SignedType(signed.GetType()) == bridge.SignedType_SIGNED_REPO_CREATE {
+			create := &protocol.RepoCreate{}
+			if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
+				t.Fatalf("entry %d's repo: %v", read.N, err)
+			}
+			name += " " + create.GetKind().String()
+		}
+		types = append(types, name)
+	}
+	return types
 }
 
 // Moves the network's hosted copy into the store its owner's phone holds, as he does in the wizard, and holds the phone
@@ -128,7 +163,15 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, hosted := core.StorageStoreRefs()
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosted, err := sequencer.Read(ctx, network.NetworkId, 0)
+	if err != nil || len(hosted.SignedGenesis) == 0 {
+		t.Fatalf("read %s's log at api: %v", network.Name, err)
+	}
+	genesis := bridge.GenesisChain(hosted.SignedGenesis)
 	var offered *sdk.SidecarMigration
 	awaitPassiveVaultT3(t, ctx, who+" to offer the move home", func(ctx context.Context) (bool, error) {
 		migrations := home4Migrations(ctx, t, app)
@@ -145,8 +188,8 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	if moved := moveFeatApp(ctx, t, app, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
 		t.Fatalf("%s's move ended as %+v", who, moved)
 	}
-	if _, inUse := core.StorageStoreRefs(); inUse.Mode != sidecar.StorageModeIsland || !bytes.Equal(inUse.GenesisSha256, hosted.GenesisSha256) {
-		t.Fatalf("%s uses %+v after the move, not its own store with the log of %+v", who, inUse, hosted)
+	if _, inUse := core.StorageStoreRefs(); inUse.Mode != sidecar.StorageModeIsland || !bytes.Equal(inUse.GenesisSha256[:], genesis[:]) {
+		t.Fatalf("%s uses %+v after the move, not its own store with the log that began as %x", who, inUse, genesis)
 	}
 	if state := self.jobs.repo(ctx, network).GetState(); slices.Contains([]protocol.EvsRepoState{
 		protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_MOVING,
@@ -173,24 +216,64 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		t.Fatalf("api's log went on from %v to %v (%v) after %s took it over", stopped, tip, err, who)
 	}
 
-	// the night's count of what the hosted store still holds of the network
+	return []*caseRepoFile{
+		{repo: repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}},
+		{repo: repo, path: "at-home.txt", versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(again)}}},
+	}
+}
+
+// Lets the worker's jobs run at their own times over a day, in which evs's reconciler walks the repos: the night's count
+// then finds nothing of the network in the hosted store.
+func (self *userHome8Journey) requireFreed(ctx context.Context, network *userHome8Network) {
+	t := self.t
+	t.Helper()
+	for until := self.clock.Now().Add(25 * time.Hour); self.clock.Now().Before(until); {
+		next := self.jobs.nextRun()
+		if until.Before(next) {
+			next = until
+		}
+		self.clock.advanceTo(next)
+		self.jobs.run(ctx)
+	}
 	nightly, err := newWorldNightlyCount(self.world)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer nightly.close()
 	left, err := nightly.storedByteCount(ctx, network.NetworkId)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || left != 0 {
+		t.Fatalf("a day after %s moved home the hosted store still counts %d bytes: %v", network.Name, left, err)
 	}
-	t.Logf("%s's hosted store counts %d bytes after the move", network.Name, left)
 	if err := model.SetNetworkStoredByteCount(ctx, network.NetworkId, left); err != nil {
 		t.Fatal(err)
 	}
-	return []*caseRepoFile{
-		{repo: repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}},
-		{repo: repo, path: "at-home.txt", versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(again)}}},
+	network.freed = true
+}
+
+// Lets the worker's jobs run at their own times until nothing of the network's is left at api and the hosted store.
+func (self *userHome8Journey) requireEmptied(ctx context.Context, network *userHome8Network) {
+	t := self.t
+	t.Helper()
+	started := self.clock.Now()
+	for {
+		head, err := model.GetNetworkAclHead(ctx, network.NetworkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended, err := model.DowngradeGraceDeleteEnded(ctx, network.NetworkId, network.fell)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if head == nil && ended {
+			break
+		}
+		if 7*24*time.Hour < self.clock.Now().Sub(started) {
+			t.Fatalf("a week after %s's window ended api still holds the log it moved home (%t) and the deletion ended %t", network.Name, head != nil, ended)
+		}
+		self.clock.advanceTo(self.jobs.nextRun())
+		self.jobs.run(ctx)
 	}
+	self.requireNoGrace(ctx, network)
 }
 
 // The phone shows no window and no move that waits, and reads the file from the store it holds.
@@ -378,6 +461,8 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		libraryId, campaignId := acme.createRepo(ctx, "Library"), acme.createLaptopRepo(ctx)
 		library := world.write(ctx, acme.laptop, libraryId, "library", 1, 6)
 		world.write(ctx, acme.laptop, campaignId, "campaign", 2, 2)
+		noteText := closing.currentCapture().CanaryText("library note")
+		requireUserHomeDowngradeWrite(ctx, t, userHomeDowngradeRepo(t, acme.laptop, libraryId), "note.txt", noteText)
 		world.scale(world.count(ctx, networkId), 200)
 		balance := acme.balance()
 		balance.hour(ctx)
@@ -387,21 +472,39 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 
 		// 1. Read-only from now, with the move offered.
-		shown := world.appBalance(acme.phone.app)
-		if shown.State != sidecar.ComputeAccountStateSuspended || shown.StorageDeleteTime == nil {
+		// the app also reads the balance for itself as the suspension reaches it, and of two reads under way the older one
+		// names no day (ComputeClient.Balance), so the screen has it from the newer
+		var shown *sidecar.ComputeBalance
+		var warning *userTierStorageWarning
+		reads := 0
+		if err := controlPlaneAwait(ctx, 10*time.Second, 200*time.Millisecond, func() (bool, error) {
+			reads++
+			shown, warning = world.appBalance(acme.phone.app), world.appStorageWarning(acme.phone.app)
+			return shown.StorageDeleteTime != nil && warning != nil, nil
+		}); err != nil {
+			t.Fatalf("with nothing left to spend the app shows %+v, held %+v, and the warning %+v after %d reads: %v", shown, shown.StorageReserve,
+				warning, reads, err)
+		}
+		t.Logf("the app named the day the files go on read %d", reads)
+		if shown.State != sidecar.ComputeAccountStateSuspended {
 			t.Fatalf("with nothing left to spend the app shows %+v", shown)
 		}
-		warning := world.appStorageWarning(acme.phone.app)
-		if warning == nil || !warning.MoveToIslands || warning.DaysLeft != 30 {
+		if !warning.MoveToIslands || warning.DaysLeft != 30 {
 			t.Fatalf("the app does not offer the move to local storage: %+v (credits on sale %t)", warning, shown.SalesOpen)
 		}
 		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%d days left, move to local storage %t", warning.DaysLeft, warning.MoveToIslands))
 		closing.Screens().Says("phone", "storage", "30 days left, move to local storage true")
 		acme.checkReadOnly(ctx, libraryId, library[0])
+		if read := userFindRead(ctx, t, acme.phone.app.GetEvs(), userHome8SdkId(t, libraryId), "note.txt", 0); string(read.Data) != noteText {
+			t.Fatalf("the phone reads %d bytes of the suspended store's note", len(read.Data))
+		}
+		closing.Screens().Showed("phone", "note.txt", noteText)
 		configId, err := gkmConcurrencyConfigRepoId(acme.laptop)
 		if err != nil {
 			t.Fatal(err)
 		}
+		// what the phone files by itself is in the log before the case holds the log to where it stands
+		awaitWorldMemberVault(ctx, t, acme.laptop.Follower(), acme.network.MemberId())
 		tip, err := model.ConfigTip(ctx, networkId)
 		if err != nil || tip == nil {
 			t.Fatalf("api's log of the suspended network: %v, %v", tip, err)
@@ -433,13 +536,24 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		if err != nil || head == nil {
 			t.Fatalf("the deletion left the log's head as %+v, %v", head, err)
 		}
-		if kept, err := model.ConfigTip(ctx, networkId); err != nil || kept.GetVersion() != tip.GetVersion() || !bytes.Equal(kept.GetChain(), tip.GetChain()) {
-			t.Fatalf("the signed log stood at %v and stands at %v (%v)", tip, kept, err)
+		kept, err := model.ConfigTip(ctx, networkId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := acme.laptop.Follower().Client().CatchUp(ctx); err != nil {
+			t.Fatalf("the laptop does not follow the log the deletion left: %v", err)
+		}
+		// the laptop makes its listeners repo by itself ten seconds in (DESIGN-COMPUTE 26.6), before or after the tip was read
+		since := userHome8Statements(t, acme.laptop, tip.GetVersion())
+		others := slices.DeleteFunc(slices.Clone(since), func(statement string) bool {
+			return statement == bridge.SignedType_SIGNED_REPO_CREATE.String()+" "+protocol.RepoKind_REPO_KIND_LISTENERS.String()
+		})
+		if 0 < len(others) || 1 < len(since) || kept.GetVersion() != tip.GetVersion()+uint64(len(since)) || len(since) == 0 && !bytes.Equal(kept.GetChain(), tip.GetChain()) {
+			t.Fatalf("the signed log stood at %v and stands at %v, with %v since", tip, kept, since)
 		}
 		if after := model.GetNetworkStoragePlan(ctx, networkId); *after != *plan {
 			t.Fatalf("the deletion changed the plan from %+v to %+v", plan, after)
 		}
-		world.passHour(ctx, networkId)
 		if left := world.stored(ctx, networkId); left <= 0 || stored <= left || left != world.count(ctx, networkId) {
 			t.Fatalf("the hosted store counts %d bytes after the deletion, %d before", left, stored)
 		}

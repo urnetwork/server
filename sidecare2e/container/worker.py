@@ -119,6 +119,8 @@ NEED_VALUES = {
     "source": r"[a-z][a-z0-9_/.-]*",
     "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
+    "lan-address": r"[0-9]{1,3}(\.[0-9]{1,3}){3}",
+    "tun": r"/dev/net/tun",
 }
 
 
@@ -417,6 +419,23 @@ class Build:
                 variable, _, text = value.partition("=")
                 self.manifest["inputs"].setdefault(name, {})[variable] = {"value": text}
                 continue
+            if need == "lan-address":
+                # entry.sh gives the shard's loopback device every address served under this folder
+                served = f"lan-address/{value}"
+                self.files[served] = self.folder / served
+                self.files[served].parent.mkdir(exist_ok=True)
+                self.files[served].write_text(value + "\n", encoding="utf-8")
+                self.manifest["inputs"].setdefault(name, {})["UR_E2E_LAN_ADDRESS"] = {"value": value}
+                names.add(served)
+                continue
+            if need == "tun":
+                # entry.sh leaves the worker the right to make a tunnel device where this file is served
+                served = "tun/device"
+                self.files[served] = self.folder / served
+                self.files[served].parent.mkdir(exist_ok=True)
+                self.files[served].write_text(value + "\n", encoding="utf-8")
+                names.add(served)
+                continue
             if need == "source":
                 repository, checkout, path = self.sibling(value)
                 if not (checkout / path).is_file():
@@ -563,6 +582,14 @@ def write_input(stream, settings, campaign, shard, files):
             archive.add(path, f"binaries/{name}", filter=lambda entry: entry if entry.issym() else readable(entry))
 
 
+def network_rights(files):
+    """What `docker run` needs for entry.sh to give loopback an address, or the tests a tunnel device of their own. The
+    tests' own user holds no capability but NET_ADMIN over the shard's own network, which leads nowhere, beside a tunnel."""
+    tun = "tun/device" in files
+    rights = ["--cap-add", "NET_ADMIN"] if tun or any(name.startswith("lan-address/") for name in files) else []
+    return rights + (["--device", "/dev/net/tun"] if tun else [])
+
+
 def free_memory_percent():
     if sys.platform == "darwin":
         match = re.search(r"free percentage: ([0-9]+)%", output(["memory_pressure"]))
@@ -607,7 +634,7 @@ def run_shard(settings, campaign, index, count, stopping):
     started = time.monotonic()
     command = [
         "docker", "run", "-i", "--name", name, "--label", f"sidecar-e2e-worker={campaign['folder'].name}", "--init",
-        "--network", "none", "--memory", settings.memory, "--memory-swap", settings.memory,
+        "--network", "none", *network_rights(files), "--memory", settings.memory, "--memory-swap", settings.memory,
         "--shm-size", "512m", "--ulimit", "nofile=262144:262144", "--tmpfs", f"/data:size={settings.data_size},mode=755",
         "--tmpfs", f"/work:exec,size={settings.work_size},mode=755", "--entrypoint", "/bin/bash", campaign["image"],
         "-c", "tar -xf - -C / --no-same-owner && exec /bin/bash /work/entry.sh"]

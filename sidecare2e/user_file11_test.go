@@ -8,7 +8,9 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +37,8 @@ func TestE2eUserFile11(t *testing.T) {
 		sidecartest.CaseCheckRecord: "the case reads the run's signed session and its links on the phone, and the save each index file came with",
 	}}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
+		// ur daemon pushes the vault's index files beside its record
+		desk.core.PushRecordIndexForTest(t, desk.record, reach.writer)
 		capture := closing.currentCapture()
 		const nameKind, folderKind, wordsKind = "a file's name", "a name in the laptop's own folder", "a turn's words"
 		for index := 1; index <= userFile11Count; index++ {
@@ -127,12 +131,17 @@ func TestE2eUserFile11(t *testing.T) {
 		}) {
 			t.Errorf("no entry of the session links the file Dana named: %v", links)
 		}
+		// her words reach the store in the vault's index files as well, in the push beside her record
+		checkUserFile11Companion(ctx, t, reach, agent.Run().Id(), nodes)
+
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", userFile11Answer)
 		phoneSaid := []string{}
 		for _, node := range nodes {
 			phoneSaid = append(phoneSaid, string(node.Body.GetItem()))
 		}
 		closing.Screens().Showed("phone", "the run's session", strings.Join(phoneSaid, "\n"))
+		closing.Screens().Says("phone", "the run's session", userFile11Answer)
 	})
 }
 
@@ -165,8 +174,46 @@ func checkUserFile11Index(ctx context.Context, t testing.TB, repo *sidecar.EvsRe
 	return zeroTail
 }
 
-// Step 3's last clause and the Also: the turn's words and links reach the store in the vault's index files too, in the
-// run card's companion push, padded as every index file is.
-func TestE2eUserFile11InTheCompanionPush(t *testing.T) {
-	t.Skip("no device writes its vault's index files yet: sidecar's newIndexCompanion (evs_index_companion.go), which folds a run's card and its turns and pushes them beside the record, has no caller outside its unit tests")
+// Step 3's last clause and the Also: the laptop pushes its vault's index files beside its record, and the run's card and
+// the turn hold Dana's words and the file they name there. Of each file evs is told a padded size alone.
+func checkUserFile11Companion(ctx context.Context, t testing.TB, reach *userFileReach, runId sidecar.Id, nodes []*sidecar.SessionReadNode) {
+	t.Helper()
+	if err := reach.desk.record.FlushIndex(ctx); err != nil {
+		t.Fatalf("push the vault's index files: %v", err)
+	}
+	vault := reach.writer.Repo(reach.vaultId)
+	files, err := sidecar.ReadSearchTestEvsCompanionFiles(ctx, vault)
+	if err != nil {
+		t.Fatalf("read the vault's index files: %v", err)
+	}
+	held := bytes.Join(slices.Collect(maps.Values(files)), nil)
+	turn := slices.IndexFunc(nodes, func(node *sidecar.SessionReadNode) bool {
+		return strings.Contains(string(node.Body.GetItem()), userFile11Prompt)
+	})
+	if turn < 0 {
+		t.Fatal("no node of the session holds Dana's words")
+	}
+	nodeId, ok := nodes[turn].NodeId()
+	if !ok {
+		t.Fatal("Dana's words have no node")
+	}
+	run := hex.EncodeToString(runId.Bytes())
+	for what, value := range map[string]string{"the run's card": "run/" + run, "the turn": "turn/" + run + "/" + hex.EncodeToString(nodeId.Bytes()), "Dana's words": userFile11Prompt} {
+		if !bytes.Contains(held, []byte(value)) {
+			t.Errorf("the vault's %d index files hold nothing of %s", len(files), what)
+		}
+	}
+
+	stated, err := sidecar.ReadRecordIndexTestFiles(ctx, vault)
+	if err != nil || len(stated) != len(files) || len(stated) == 0 {
+		t.Fatalf("the pushes of the vault's index state %d files of %d: %v", len(stated), len(files), err)
+	}
+	for _, file := range stated {
+		if file.SignerSidecarId != reach.desk.core.Identity().SidecarId {
+			t.Errorf("%s pushed index files to Dana's vault, not her laptop", file.SignerSidecarId)
+		}
+		if file.PaddedSize < uint64(file.ByteCount) || !sidecar.EvsIsPadme(file.PaddedSize) {
+			t.Errorf("evs is told that an index file of the vault is %d bytes, for %d of its own", file.PaddedSize, file.ByteCount)
+		}
+	}
 }

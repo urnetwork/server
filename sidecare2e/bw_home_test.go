@@ -785,14 +785,15 @@ type bwRepoCreate struct {
 // The repos the network's log makes, in its order.
 func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
-	return bwRepoCreates(t, self.app.Core().ConfigFollower().Client())
+	client := self.app.Core().ConfigFollower().Client()
+	return bwRepoCreates(t, client.BridgeEntries(1, client.Pin().GetVersion()))
 }
 
-// The repos the log client follows makes, in its order.
-func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
+// The repos that the entries of a network's log make, in their order.
+func bwRepoCreates(t testing.TB, entries []*sidecar.BridgeConfigEntry) []*bwRepoCreate {
 	t.Helper()
 	creates := []*bwRepoCreate{}
-	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
+	for _, read := range entries {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the network's log: %v", read.N, err)

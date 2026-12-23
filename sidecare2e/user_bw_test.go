@@ -876,7 +876,7 @@ func TestE2eUserBw2FiveThousand(t *testing.T) {
 		look := laptop.holdMailPass(ctx, t)
 		defer look()
 		began := time.Now()
-		if err := laptop.Mail(ctx, t).AddAddressBlocksForTest(ctx, addresses); err != nil {
+		if err := laptop.Mail(ctx, t).AddAddressBlocksForTest(ctx, addresses, 250); err != nil {
 			t.Fatalf("fill Dana's block set: %v", err)
 		}
 		t.Logf("%d blocks were filed in %s", len(addresses), time.Since(began))

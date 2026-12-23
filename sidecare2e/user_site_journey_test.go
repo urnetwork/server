@@ -257,6 +257,7 @@ func TestE2eUserSite1(t *testing.T) {
 	site, inputs := site1Input(t, "UR_SITE1_SITE"), site1Input(t, sitePageInputEnv)
 	requireLoopbackOnly(t, "SITE-1")
 	closing := newCaseClose(t, "SITE-1", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Sam and Dana sign in, and every byte of the page and the release is public"
 	kit := newReleaseKit(t, 121)
 	staged := filepath.Join(t.TempDir(), "v1")
 	stageSitePage(t.Context(), t, inputs, filepath.Join(inputs, "sidecar.wasm"), staged)
@@ -282,7 +283,8 @@ func TestE2eUserSite1(t *testing.T) {
 	requireSiteVisit(t, visit, pair)
 	served := map[string][]byte{}
 	for _, name := range siteKeyOriginFiles {
-		response, body := getSite(t.Context(), t, address, "sidecar.ur.io", "/v1/"+name)
+		// the page itself is served at its folder's address alone
+		response, body := getSite(t.Context(), t, address, "sidecar.ur.io", "/v1/"+strings.TrimPrefix(name, "index.html"))
 		if served[name] = body; response.StatusCode != http.StatusOK || !bytes.Equal(body, release.Files[name]) {
 			t.Errorf("the key origin answers %d and other bytes than the signed %s", response.StatusCode, name)
 		}
@@ -356,8 +358,11 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 		t.Fatalf("the second tab's sign-out: %+v", ended)
 	}
 	for _, tab := range []string{"first", "second"} {
-		if reply := page.Request(ctx, t, tab, "app_storage", nil); reply.Ok || reply.Code != "signed_out" {
-			t.Errorf("after the sign-out the %s tab is answered %+v", tab, reply)
+		if reply := page.Call(ctx, t, tab, "admissionStatus"); reply.Ok || reply.Code != "signed_out" {
+			t.Errorf("after the sign-out the %s tab is told %s", tab, reply.raw)
+		}
+		if reply := page.Request(ctx, t, tab, "app_storage", nil); reply.Ok {
+			t.Errorf("after the sign-out the %s tab still reads the network's files: %s", tab, reply.raw)
 		}
 	}
 	awaitDevice(sdk.SidecarDeviceRevoked)
@@ -469,6 +474,7 @@ func finishSite1(ctx context.Context, t testing.TB, closing *caseClose, named ma
 		if owner == sam {
 			record.Holds("sidecar_admit", "by first device")
 			record.Holds("sidecar_admit", "by laptop")
+			record.Holds("owner_confirm", "by laptop")
 			record.Holds("sidecar_revoke", "by browser")
 		}
 		record.MayHold("repo_create(vault)", "the first device to need the network's vault makes it, in its own time")

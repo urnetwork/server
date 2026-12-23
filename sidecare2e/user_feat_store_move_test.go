@@ -7,11 +7,16 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -134,8 +139,29 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 		select {
 		case <-terminal.changed:
 		case <-terminal.done:
+			if _, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
+				logFeatMoveStacks(t, native)
+			}
 			terminal.Finish()
 			return terminal.screen()
+		}
+	}
+}
+
+// Ends a daemon whose move did not end in time, and logs what the move's own goroutines waited for.
+func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
+	t.Helper()
+	if err := native.s5NativeUr.process.Signal(syscall.SIGQUIT); err != nil {
+		t.Logf("the %s's daemon has ended: %v", native.Name, err)
+	}
+	select {
+	case <-native.s5NativeUr.done:
+	case <-time.After(10 * time.Second):
+	}
+	kept, _ := os.ReadFile(native.profile.log)
+	for _, stack := range strings.Split(string(kept), "\n\n") {
+		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
+			t.Logf("%s", stack)
 		}
 	}
 }
@@ -277,10 +303,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		}
 
 		// she moves it
-		awaitPassiveVaultT3(t, ctx, "the NAS to offer its store's move", func(ctx context.Context) (bool, error) {
-			words, err := nas.run(ctx, "storage", "status")
-			return strings.Contains(words, "migrations: 1, the newest pending"), err
-		})
+		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
 		if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
 			t.Fatalf("ur storage migrate ended with %q\n%s", words, nas.recentLog())
 		}
@@ -319,9 +342,97 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		if tip := world.HostedTip(ctx, t); tip <= moved {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
 		}
+
+		// each goes on after a restart, and the laptop also with nothing kept of the log it had read at home
+		for _, native := range []*userVariantNative{nas, laptop} {
+			native.Stop()
+			if native == laptop {
+				forgetFeatLog(t, native)
+			}
+			native.Start(ctx, t)
+			startCtx, cancel := context.WithTimeout(ctx, home3Redial)
+			awaitFeatStanding(startCtx, t, native, sidecar.StorageModeHosted)
+			cancel()
+			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
+		}
 		privacy.Check(ctx, t)
 		run.Complete()
 	})
+}
+
+// Removes what a stopped native keeps of the network's log for whichever store, so its next start reads the whole log
+// again from the store it uses, held to its anchor alone.
+func forgetFeatLog(t testing.TB, native *userVariantNative) {
+	t.Helper()
+	kept := []string{}
+	if err := filepath.WalkDir(native.dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		if name := entry.Name(); name == "authlog" || strings.HasPrefix(name, "authlog-") {
+			kept = append(kept, path)
+			return fs.SkipDir
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) == 0 {
+		t.Fatalf("the %s keeps no log of its network under its own folder", native.Name)
+	}
+	for _, path := range kept {
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Waits until the device's storage status reads offer, the move it proposes by itself. A failure tells the status it last
+// printed and its daemon's own lines, which say what the proposal waits for.
+func awaitFeatOffer(ctx context.Context, t testing.TB, native *userVariantNative, what string, offer string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, home3Redial)
+	defer cancel()
+	said := ""
+	if err := s5Wait(ctx, func() error {
+		words, err := native.run(ctx, "storage", "status")
+		if words != "" {
+			said = words
+		}
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(words, offer) {
+			return errors.New("no move is offered")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s does not offer %s: %v; its status last read %q\n%s", native.Name, what, err, said, native.recentLogs())
+	}
+}
+
+// Waits until the device stands after its restart, then until its storage shows mode. A failure tells each thing the
+// daemon said of its configuration on the way, which the wait's own end would otherwise hide behind a call it cut off.
+func awaitFeatStanding(ctx context.Context, t testing.TB, native *userVariantNative, mode sidecar.StorageMode) {
+	t.Helper()
+	said := []string{}
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, native.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		words := fmt.Sprintf("%+v", networks)
+		if len(said) == 0 || said[len(said)-1] != words {
+			said = append(said, words)
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) {
+			return errors.New("the configuration does not stand")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s does not stand after its restart: %v; its daemon said\n%s\n%s", native.Name, err, strings.Join(said, "\n"), native.recentLog())
+	}
+	native.AwaitStorage(ctx, t, mode)
 }
 
 // Waits until native reads journey's repo from the store it moved to: a clone there has head, pushed since the move.
@@ -329,9 +440,17 @@ func awaitFeatFollowed(ctx context.Context, t testing.TB, journey *userStore1Jou
 	t.Helper()
 	url, last := "ur://"+journey.world.NetworkId().String()+"/id:"+journey.repoId.String(), ""
 	defer func() {
-		if t.Failed() {
-			t.Logf("the %s's last clone: %s\n%s", native.Name, last, native.recentLog())
+		if !t.Failed() {
+			return
 		}
+		status, _ := native.run(context.WithoutCancel(ctx), "storage", "status")
+		kept, _ := os.ReadFile(native.profile.log)
+		lines := slices.DeleteFunc(strings.Split(string(kept), "\n"), func(line string) bool {
+			// one a clone, which would leave room for nothing else
+			return strings.Contains(line, "git is served nothing") || strings.Contains(line, "[family]") || strings.Contains(line, "contract set")
+		})
+		t.Logf("the %s's last clone: %s\n%s\n%s\n%s", native.Name, last, status,
+			strings.Join(lines[max(0, len(lines)-80):], "\n"), native.world.recentCalls(native.Name))
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+native.Name+" to use the store the network's went to", func(ctx context.Context) (bool, error) {
 		parent := t.TempDir()
@@ -420,15 +539,14 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			for _, native := range []*userVariantNative{nas, laptop} {
 				native.Stop()
 				native.Start(ctx, t)
-				native.AwaitStorage(ctx, t, mode)
+				startCtx, cancel := context.WithTimeout(ctx, home3Redial)
+				awaitFeatStanding(startCtx, t, native, mode)
+				cancel()
 			}
 		}
 		move := func(what string, to sidecar.StorageMode) {
 			t.Helper()
-			awaitPassiveVaultT3(t, ctx, "the NAS to offer "+what, func(ctx context.Context) (bool, error) {
-				words, err := nas.run(ctx, "storage", "status")
-				return strings.Contains(words, "the newest pending"), err
-			})
+			awaitFeatOffer(ctx, t, nas, what, "the newest pending")
 			if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
 				t.Fatalf("%s ended with %q\n%s", what, words, nas.recentLog())
 			}

@@ -309,6 +309,34 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("example.test/both", text)
         self.assertIn("example.test/only-js", module_file.with_suffix(".sum").read_text(encoding="utf-8"))
 
+    def test_a_case_with_a_second_machine_has_its_shard_give_the_worker_an_address(self):
+        self.build.needs["TestE2eUserIrev12"] = [("lan-address", "192.0.2.7", "")]
+        plain, lan = self.phases("TestE2eUserStart2", "TestE2eUserIrev12")
+        self.assertEqual({"UR_E2E_LAN_ADDRESS": {"value": "192.0.2.7"}}, self.build.manifest["inputs"]["TestE2eUserIrev12"])
+        served = set(self.build.shard_files([lan])) - set(self.build.shard_files([plain]))
+        self.assertEqual({"lan-address/192.0.2.7"}, served)
+        self.assertEqual(["--cap-add", "NET_ADMIN"], worker.network_rights(self.build.shard_files([lan])))
+        self.assertEqual([], worker.network_rights(self.build.shard_files([plain])))
+        self.assertEqual("192.0.2.7\n", self.build.shard_files([lan])["lan-address/192.0.2.7"].read_text(encoding="utf-8"))
+        table = self.folder / "needs.tsv"
+        for value in ("192.0.2.7/24", "192.0.2.7 dev eth0", "lan"):
+            table.write_text(f"TestE2eUserIrev12\tlan-address\t{value}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.read_needs(table)
+
+    def test_a_case_that_runs_a_tunnel_has_its_shard_give_the_worker_the_device_and_the_right(self):
+        self.build.needs["TestE2eUserIrev12"] = [("tun", "/dev/net/tun", "")]
+        plain, tun = self.phases("TestE2eUserStart2", "TestE2eUserIrev12")
+        served = set(self.build.shard_files([tun])) - set(self.build.shard_files([plain]))
+        self.assertEqual({"tun/device"}, served)
+        self.assertEqual(["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun"], worker.network_rights(self.build.shard_files([tun])))
+        self.assertEqual([], worker.network_rights(self.build.shard_files([plain])))
+        table = self.folder / "needs.tsv"
+        for value in ("/dev/mem", "yes", "/dev/net/tun -v"):
+            table.write_text(f"TestE2eUserIrev12\ttun\t{value}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.read_needs(table)
+
     def test_a_case_gets_the_sources_values_and_artifacts_it_needs_alone(self):
         given = self.folder / "given"
         (given / "site").mkdir(parents=True)

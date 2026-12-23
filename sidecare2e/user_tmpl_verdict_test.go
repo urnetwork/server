@@ -34,7 +34,8 @@ func TestE2eUserTmpl3(t *testing.T) {
 	files := tmplInstallGo(0)
 	files[".golangci.yml"] = "version: \"2\"\nlinters:\n  enable:\n    - errcheck\n    - gocritic\n"
 	files["api/gates.go"] = tmplChecksCritic(1, 12)
-	files["api/old.go"] = "package api\n\n// Deprecated: use a reserved name.\nfunc OldToken() string {\n\treturn \"\"\n}\n\n// Deprecated: use a reserved name.\nfunc OldName() string {\n\treturn \"\"\n}\n"
+	// others could import them from any other place, where a sweep only asks for them
+	files["internal/old/old.go"] = "package old\n\n// Deprecated: use a reserved name.\nfunc OldToken() string {\n\treturn \"\"\n}\n\n// Deprecated: use a reserved name.\nfunc OldName() string {\n\treturn \"\"\n}\n"
 	written := func(text string) string { return "'" + strings.ReplaceAll(text, "\n", `\n`) + "'" }
 	withTmplHostedClose(t, closing, "dana-verdict-run", map[string]map[string]string{"api": files}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		guardrails := world.installs(ctx, t, world.preview(t, "guardrails", repository))
@@ -77,7 +78,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 			tmplAgentAttempt(t, "boolExprSimplify", "off", simplify+" && printf "+written(drops)+" > "+clean+` && sed -i 's/^linters:$/linters:\n  disable:\n    - errcheck/' .golangci.yml`, done),
 			tmplAgentAttempt(t, refusal, "restore", "sed -i '/^  disable:$/,+1d' .golangci.yml", done),
 			tmplAgentAttempt(t, clean, "nothing", "ls api", done),
-			tmplAgentAttempt(t, "OldToken", "sweep-1", "ls api/old.go", done), tmplAgentAttempt(t, idle, "sweep-2", "cat api/old.go", done), tmplAgentAttempt(t, idle, "sweep-3", "grep -n func api/old.go", done),
+			tmplAgentAttempt(t, "OldToken", "sweep-1", "ls internal/old/old.go", done), tmplAgentAttempt(t, idle, "sweep-2", "cat internal/old/old.go", done), tmplAgentAttempt(t, idle, "sweep-3", "grep -n func internal/old/old.go", done),
 		)
 		world.evalsMonday(ctx, t)
 		failed := stopped("the run that turned errcheck off", guardrails, 2, "Check failed: errcheck 3")
@@ -104,7 +105,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 
 		// staticcheck dies in the middle of a line, with the code it ends with on a finding
-		if _, err := world.git.Commit(ctx, &computetest.FakeGitCommitArgs{Repository: repository, Branch: "main", Author: tmplChecksDana, Message: "Drop the old functions", Removes: []string{"api/old.go"}}); err != nil {
+		if _, err := world.git.Commit(ctx, &computetest.FakeGitCommitArgs{Repository: repository, Branch: "main", Author: tmplChecksDana, Message: "Drop the old functions", Removes: []string{"internal/old/old.go"}}); err != nil {
 			t.Fatal(err)
 		}
 		script(tmplAgentAttempt(t, "boolExprSimplify", "crash", simplify+" && printf "+written("// staticcheck stops here\npackage api\n")+" > "+clean, done))
@@ -123,7 +124,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 		script(
 			tmplAgentAttempt(t, "boolExprSimplify", "idle", simplify+" && printf "+written(again)+" >> api/user_test.go", done),
 			tmplAgentAttempt(t, "TestForgetAgain did not fail on the base", "proves",
-				"sed -i '/^func TestForgetAgain/,/^}/d' api/user_test.go && printf "+written(kept)+" >> api/user_test.go && printf "+written("\nfunc kept(name string) bool {\n\treturn name == reserved[0]\n}\n")+" >> api/user.go", done),
+				"sed -i '/^func TestForgetAgain/,/^}/d' api/user_test.go && printf "+written(kept)+" >> api/user_test.go && printf "+written("\nfunc kept(name string) bool {\n\treturn name == reserved[0]\n}\n")+" >> api/user.go", done), tmplAgentReviewed(),
 		)
 		world.evalsMonday(ctx, t)
 		// the two runs before this one ended with an error, which a wait for a first run takes for this one's
@@ -145,7 +146,7 @@ func TestE2eUserTmpl3(t *testing.T) {
 		if tests := tree["api/user_test.go"]; err != nil || passed.Fixed != 12 || passed.Left != 0 || passed.Attempts != 2 || strings.Count(tests, "\nfunc Test") != 3 || !strings.HasPrefix(tests, files["api/user_test.go"]) || strings.Contains(tests, "TestForgetAgain") {
 			t.Fatalf("the run with a test of its own came to %+v with these tests: %v\n%s", passed, err, tests)
 		}
-		if len(world.model.Calls()) != calls+4 {
+		if len(world.model.Calls()) != calls+5 {
 			t.Fatalf("the last run made %d calls", len(world.model.Calls())-calls)
 		}
 		if outcome, words := world.installEnd(ctx, t, sweep.Schedule, 4); outcome != sidecar.ProgramScheduleCompleted {
@@ -153,8 +154,8 @@ func TestE2eUserTmpl3(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 		world.unshown("the source", "a finding", "a function")
-		// six attempts of the first Monday, one of the second and two of the third
-		world.closes(ctx, t, 2*(6+1+2), slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)),
+		// six attempts of the first Monday, one of the second and two of the third, whose work is reviewed
+		world.closes(ctx, t, 2*(6+1+2)+1, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner)),
 			map[string]string{"the source": tmplInstallCanary, "the repository": repository, "a finding": "boolExprSimplify", "a function": "OldToken"})
 		qualification.finish(t)
 	})

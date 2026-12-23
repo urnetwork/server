@@ -55,7 +55,7 @@ func TestE2eUserDay1(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	runUserDay1HostedDevelopment(t, true, stock, newCaseClose(t, "DAY-1", nil))
+	runUserDay1HostedDevelopment(t, true, stock, newCaseClose(t, "DAY-1", defaultPebbleCaseCloseSettings("DAY-1")))
 }
 
 // Keeps the original development workflow as the control for the release, which ends in the close.
@@ -253,8 +253,17 @@ func runUserDay1HostedDevelopment(t *testing.T, release bool, stock *userDay1Qua
 		}
 		desktopId := desktop.Sidecar().Identity().SidecarId
 		if release {
+			screens := closing.Screens()
+			screens.Showed("phone", "the reviewed file", string(opened.Data))
+			screens.Showed("phone", "the signed guide", string(signedGuide.Data))
+			note, err := os.ReadFile(filepath.Join(desktopGit.cloneDir, userDayReleasePath))
+			if err != nil {
+				t.Fatal(err)
+			}
+			screens.Showed("desktop", "the release note", string(note))
+			screens.Says("desktop", "the release note", "Dana's reviewed release note.")
 			published, gate := completeUserDay1Release(ctx, t, stack, team, desktop, releaseMember, releaseReader, desktopGit, phone.app,
-				phoneRecord, vaultId, commit, period, private("the mailed release"))
+				phoneRecord, vaultId, commit, period, private("the mailed release"), screens)
 			stock.recover(ctx, t, world, userDay1AfterReleaseMail, phone, codeRepoId, opened)
 			credit := buyUserDay1Credit(ctx, t, compute, network.NetworkId, desktop, phone.app, purchase)
 			digest := readDigest()
@@ -333,12 +342,19 @@ func closeUserDay1(ctx context.Context, t testing.TB, closing *caseClose, networ
 	effects.Read("file version", func(ctx context.Context) ([]string, error) {
 		return caseFileVersions(ctx, guide, deviceNames, userDayGuidePath, userDayDigestPath)
 	})
-	closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(writtenByteCount))
+	ledger := closing.transferLedger(network.T3Network)
+	ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(writtenByteCount))
+	// the Team member's browser opened the published release, whose answer names its commit
+	ledger.DrawsAtLeast(sidecar.QuotaMeterTls+" "+network.Name, network.Name, int64(len(commit)))
 	screens := closing.Screens()
 	screens.Reads("phone", "the day's spend", func(context.Context) (string, error) {
 		return phone.app.Compute().Spend(`{"by":"agent"}`)
 	})
 	screens.Says("phone", "the day's spend", strconv.FormatInt(userDaySpent, 10), string(sidecar.ComputeChargeKindWebSearch.Service()))
+	if err := closing.Surprises().Expect("the fixture's search signer has no operator's exchange account to refill its float from, which its first pass says once",
+		sidecartest.CaseSurpriseError, `\[searchsigner\] compute_search_float's pass failed: failed`, 0, 1); err != nil {
+		t.Fatal(err)
+	}
 	closing.leaveOut("the desktop reads the day's signed steps from Dana's record as it writes the digest, each with its signer and in order",
 		sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)

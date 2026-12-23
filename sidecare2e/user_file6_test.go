@@ -32,6 +32,7 @@ const (
 	userFile6Rows    = "name,pay\nsynthetic person,1\n"
 	userFile6Work    = "Read the pay sheet of March."
 	userFile6Mention = "Check " + userFile6Name + " against the budget of the heron team."
+	userFile6Fits    = "It fits the budget."
 	userFile6Closed  = "a file you can't open"
 )
 
@@ -49,7 +50,8 @@ func openUserFile6Team(ctx context.Context, t testing.TB, world *computeLedgerWo
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.OwnerDeviceSettings = "acme", 1, nil, configure
 	settings.Grants = []string{
-		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		// no read or write, which would open every general repo to every member
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["dial", "route", "send"]}`,
 		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
 	}
 	settings.SidecarLimits = maps.Clone(settings.SidecarLimits)
@@ -115,6 +117,21 @@ func (self *userFile6Team) letIn(ctx context.Context, t testing.TB, repoId sidec
 	}
 }
 
+// Waits until network's devices hold the key the team's owner writes the repo with now. One that lost the repo and got
+// it back still holds the key from before, which opens nothing saved while it was out.
+func (self *userFile6Team) awaitNewestKey(ctx context.Context, t testing.TB, network *WorldNetwork, repoId sidecar.Id) {
+	t.Helper()
+	newest, err := self.owner.Gkm.CurrentRepoKey(ctx, repoId)
+	if err != nil {
+		t.Fatalf("the key the team's owner writes the repo with: %v", err)
+	}
+	for _, device := range network.Clients {
+		if _, err := worldKeysAwaitGeneration(ctx, device, repoId, newest.Generation(), defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("a repo Dana reads again: %v", err)
+		}
+	}
+}
+
 // A link shows its file to its reader alone, whoever holds the words it stands on.
 func TestE2eUserFile6(t *testing.T) {
 	var acme *userFile6Team
@@ -174,6 +191,7 @@ func TestE2eUserFile6(t *testing.T) {
 		if closed.ReadOnly != userFile6Closed || closed.Path != "" || closed.Location != "" || closed.Preview != "" || closed.Why != "" || closed.Size != 0 || closed.Name != userFile6Name {
 			t.Errorf("Dana's mention of a file she can't open shows %+v", closed)
 		}
+		closing.Screens().Says("laptop", "a file's card", userFile6Closed)
 		for _, request := range []map[string]any{{"query": "salaries"}, {"query": "heron budget"}, {"pattern": "**/*.csv"}} {
 			if found := findUserFiles(t, desk.app, request); len(found.Files) != 0 {
 				t.Errorf("Dana's find of %v still gives %v", request, userFoundPaths(found))
@@ -202,7 +220,7 @@ func TestE2eUserFile6(t *testing.T) {
 			t.Errorf("Dana's laptop knows %v of the repo she can't read", userFoundPaths(kept))
 		}
 		acme.letIn(ctx, t, hr.id, acme.dana, true, desk.core, reach.phone.app.Core())
-		awaitWorldRepoKeys(t, ctx, reach.World, reach.network, hr.id)
+		acme.awaitNewestKey(ctx, t, reach.network, hr.id)
 		if card := userFileCard(t, reach, tap); card.Path != salaries || card.ReadOnly == userFile6Closed {
 			t.Errorf("Dana reads the repo again, and her mention shows %+v", card)
 		}
@@ -235,7 +253,7 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	desk.script(
 		userFileStep(&computetest.ScriptedMatch{UserText: userFile6Work}, userToolScriptedCall(t, "sheet", sidecar.HarnessToolEvsRead, map[string]any{"repo": hr.id.String(), "path": userFile6Name})),
 		userFileSays(&computetest.ScriptedMatch{ToolCallId: "sheet", ToolResultText: "synthetic person"}, "I read the sheet."),
-		userFileSays(&computetest.ScriptedMatch{UserText: userFile6Mention}, "It fits the budget."),
+		userFileSays(&computetest.ScriptedMatch{UserText: userFile6Mention}, userFile6Fits),
 	)
 	inputs, err := json.Marshal(map[string]string{"work": userFile6Work})
 	if err != nil {
@@ -254,7 +272,15 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	if opened, err := desk.view.NewAgent(`{"name":"` + agent.Name() + `"}`); err != nil || opened != agent.Id().String() {
 		t.Fatalf("Dana's app did not open her program's run: %v", err)
 	}
+	from := desk.events.count()
 	desk.prompt(ctx, agent, userFile6Mention)
+	// the app opened the run as its first turn ended, whose settling it may show after her prompt is sent
+	desk.events.await(ctx, t, "the answer to Dana's mention", &from, func(event *sidecar.HarnessEvent) bool {
+		message := event.Message()
+		return event.Type == sidecar.HarnessEventMessageEnd && message != nil && message.Text() == userFile6Fits
+	})
+	reach.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+	reach.closing.Screens().Says("laptop", "the app's view of the runs", userFile6Fits)
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +348,7 @@ func exportUserFile6Program(t testing.TB, reach *userFileReach, program sidecar.
 	raw, err := programs.ReviewExport(program.String(), `{"history":true}`)
 	review := userReviewJson[sidecar.ProgramExportReview](t, raw, err)
 	reach.closing.Screens().Showed("laptop", "the program's export sheet", raw)
+	reach.closing.Screens().Says("laptop", "the program's export sheet", `"name":"`+userFile6Agent+`"`, `"history":true`)
 	path := filepath.Join(t.TempDir(), userFile6Agent+".agentx")
 	if _, err := programs.Export(review.ReviewId, path); err != nil {
 		t.Fatalf("export the program: %v", err)
@@ -374,6 +401,7 @@ func openUserFile6Sam(ctx context.Context, t testing.TB, reach *userFileReach, a
 	device := network.Owner()
 	reach.public.awaitPolicy(ctx, device.Sidecar())
 	self := &userFile6Sam{userFileReach: reach, desk: openUserToolDesk(ctx, t, reach.World, device, reach.desk.cli.executable, userFileReachMethods(device)...)}
+	self.desk.model.own = reach.desk.model.own
 	for _, methods := range [][]*sidecar.DaemonMethod{sidecar.ProgramDaemonMethods(self.desk.daemon), sidecar.ProgramImportDaemonMethods(self.desk.daemon)} {
 		for _, method := range methods {
 			if err := self.desk.daemon.RegisterMethod(method); err != nil {

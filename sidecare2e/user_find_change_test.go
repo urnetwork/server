@@ -35,6 +35,7 @@ const (
 
 func runUserFind4(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
@@ -66,6 +67,9 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 			}
 		}
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
+		closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs}, statements: userFindStatements(run, "docs", "code")})
 		run.Complete()
 	})
 }
@@ -91,7 +95,7 @@ func userFindGuide(index int) (string, string) {
 // The repo before Dana's agents work, indexed on both devices.
 func (self *userFind4Journey) seed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.planTail = " opens at nine.\nAsk " + self.privacy.Canary("plan") + " first.\n"
+	self.planTail = " opens at nine, says " + self.privacy.Canary("plan") + ".\nAsk her first.\n"
 	for index := range userFindGuideCount {
 		path, content := userFindGuide(index)
 		self.docs.write(ctx, t, path, content)
@@ -108,8 +112,10 @@ func (self *userFind4Journey) seed(ctx context.Context, t testing.TB) {
 func (self *userFind4Journey) change(ctx context.Context, t testing.TB, repo *userFindRepo, writes []*userFindCall, landed func([]*userToolCall),
 	changed []string, searches ...[]string) {
 	t.Helper()
-	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
+	// The phone hears of the push while the laptop's agent still searches, and its index's round may open the changed
+	// file before the phone's own search asks for it.
 	mark := self.opened.mark()
+	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
 	if notices := repo.searchOn(ctx, t, self.phone, nil, nil, searches...); len(notices) != 0 {
 		t.Fatalf("the phone's search held something back: %q", notices)
 	}
@@ -189,7 +195,7 @@ func (self *userFind4Journey) searchChanged(ctx context.Context, t testing.TB) {
 func (self *userFind4Journey) awaitSearched(ctx context.Context, t testing.TB, agent *userFindAgent, query string, paths ...string) {
 	t.Helper()
 	slices.Sort(paths)
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		shown, uncovered, err := self.docs.appSearch(ctx, agent, query)
 		if err != nil {
 			return err
@@ -287,6 +293,7 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	self.clone.commit(ctx, t, userFindCodePath, moved, "Add the next window")
 	self.clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 	code.files[userFindCodePath] = moved
+	self.startHarness(ctx, t)
 	session, end := openUserBot3LaptopMcp(ctx, t, self.Laptop.s5NativeUr)
 	defer end()
 	today := "The " + userFindLaunch + " moved to noon.\n"
@@ -294,7 +301,7 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	readUserRecordMcp(ctx, t, session, sidecar.HarnessToolEvsWrite, map[string]any{
 		"repo": docs.id.String(), "path": userFindTodayPath, "content": today, "base_version": docs.versions[userFindTodayPath],
 	}, &written)
-	docs.files[userFindTodayPath], docs.versions[userFindTodayPath] = today, written.Version
+	docs.took(userVariantLaptop, userFindTodayPath, today, written.Version)
 
 	for _, repo := range []*userFindRepo{docs, code} {
 		repo.searchAway(ctx, t, older[repo], search...)
@@ -308,6 +315,17 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 		}
 	}
 	self.checkTerminal(ctx, t, docs, search)
+}
+
+// Dana starts Claude Code on the laptop, whose hook tells her sidecar of a session that has read nothing yet. The MCP
+// session of a harness with no hook reads tainted, and every search would withhold what it writes (DESIGN §16.6).
+func (self *userFind4Journey) startHarness(ctx context.Context, t testing.TB) {
+	t.Helper()
+	hook := self.Laptop.command(ctx, "hook", "claude", "--required")
+	hook.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id":"find4","cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, t.TempDir()))
+	if output, err := hook.CombinedOutput(); err != nil {
+		t.Fatalf("the hook of Claude Code's start: %v (%s)", err, output)
+	}
 }
 
 // `ur rg` in the laptop's terminal prints what ripgrep does over the repo's head.
@@ -400,7 +418,7 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	}
 	docs.erased = true
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(docs.id).ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFindPlanPath, Version: self.rolloutVersion}, io.Discard)
 			if !errors.Is(err, sidecar.ErrEvsErased) {
 				return fmt.Errorf("it answers %v", err)
@@ -430,7 +448,7 @@ func (self *userFind4Journey) searchUnindexed(ctx context.Context, t testing.TB)
 	if _, err := self.phone.core.EvsClient().Repo(docs.id).IndexSettings(ctx, &sidecar.EvsIndexSettingsArgs{Action: sidecar.EvsIndexOff}); err != nil {
 		t.Fatalf("turn the repo's index off: %v", err)
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if status := self.phone.app.GetSearch().GetStatus(docs.sdkId); status != nil && status.IndexOn {
 			return errors.New("the phone still shows the index on")
 		}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -57,27 +58,36 @@ func readBw6Pushes(ctx context.Context, t testing.TB, device *bwApp, repoId side
 	return pushes
 }
 
-// The files a push names, as evs sees them: each a path of 16-byte tokens and nothing else. depth is a file's.
-func bw6TokenPaths(t testing.TB, what string, pushes []*protocol.EvsPush, depth int) map[string]int {
+// How many files pushes wrote, as evs sees them: each a path of 16-byte tokens and nothing else. depth is a file's. A
+// push whose changes do not fit in its statement tells their count there, and the token paths that cover them: a Done
+// writes the records again that Dana's choices wrote one by one, so its count is not added to theirs.
+func bw6FileCount(t testing.TB, what string, pushes []*protocol.EvsPush, depth int) int {
 	t.Helper()
-	paths := map[string]int{}
-	for _, push := range pushes {
-		if len(push.GetChanges()) == 0 {
-			t.Errorf("a push of %s holds its changes elsewhere", what)
-		}
-		for _, change := range push.GetChanges() {
-			tokens := change.GetTokenPath()
-			for _, token := range tokens {
-				if len(token) != 16 {
-					t.Errorf("a push of %s names a path by a token of %d bytes", what, len(token))
-				}
-			}
-			if len(tokens) == depth {
-				paths[string(bytes.Join(tokens, nil))]++
+	paths, elsewhere := map[string]bool{}, 0
+	check := func(tokens [][]byte) {
+		for _, token := range tokens {
+			if len(token) != 16 {
+				t.Errorf("a push of %s names a path by a token of %d bytes", what, len(token))
 			}
 		}
 	}
-	return paths
+	for _, push := range pushes {
+		if push.GetChangeCount() != 0 && len(push.GetChangedPrefixes()) == 0 {
+			t.Errorf("a push of %s holds its %d changes elsewhere and covers them by no path", what, push.GetChangeCount())
+		}
+		elsewhere = max(elsewhere, int(push.GetChangeCount()))
+		for _, prefix := range push.GetChangedPrefixes() {
+			check(prefix.GetToken())
+		}
+		for _, change := range push.GetChanges() {
+			tokens := change.GetTokenPath()
+			check(tokens)
+			if len(tokens) == depth {
+				paths[string(bytes.Join(tokens, nil))] = true
+			}
+		}
+	}
+	return max(len(paths), elsewhere)
 }
 
 // Dana blocks the senders of every card the wizard has, a batch a Done, and answers the keys in the order of the Dones.
@@ -132,18 +142,25 @@ func TestE2eUserBw6(t *testing.T) {
 		capture.Forbid("list's address", []byte(lists[2].From))
 		capture.Forbid("list's domain", []byte(domainName))
 		capture.Forbid("decision", []byte(`"decision":"block"`))
-		capture.Forbid("wizard's folder", []byte("bw/"))
 
 		// 1. The first batch of twelve makes her block set. What the second leaves with the services is measured.
 		mailboxId := phone.MailboxId(t)
 		var mailboxHead, secretHead bw6Head
 		var first *sidecar.MailBlockPublicationForTest
 		var logVersion uint64
+		// the version the network's log is at, read from its service: the device's own follower may be a statement behind
+		readLogVersion := func() uint64 {
+			client := phone.app.Core().ConfigFollower().Client()
+			if err := client.CatchUp(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return client.Pin().GetVersion()
+		}
 		blocked := finishBw6Cleanup(ctx, t, phone, func(batch int) {
 			if batch == 1 {
 				first = readBw5Publication(ctx, t, phone.Mail(ctx, t))
 				mailboxHead, secretHead = readBw6Head(ctx, t, phone, mailboxId), readBw6Head(ctx, t, phone, first.Repo)
-				logVersion = phone.app.Core().ConfigFollower().Client().Pin().GetVersion()
+				logVersion = readLogVersion()
 			}
 		})
 		if len(blocked) != senderCount || first == nil {
@@ -154,22 +171,28 @@ func TestE2eUserBw6(t *testing.T) {
 		if mailboxId2 != mailboxId || !slices.Equal(secrets, []sidecar.Id{last.Repo}) || first.Repo != last.Repo || last.Version != first.Version+1 {
 			t.Errorf("Dana has the secret repos %v; her block set moved from version %d to %d", secrets, first.Version, last.Version)
 		}
-		if version := phone.app.Core().ConfigFollower().Client().Pin().GetVersion(); version != logVersion {
+		if version := readLogVersion(); version != logVersion {
 			t.Errorf("a Done with no new receiver filed %d statements", version-logVersion)
 		}
 		// bw/<shard>/<name>: eight records, each named by tokens alone, and the block key's and its receipt's family
-		records := bw6TokenPaths(t, "her mailbox", readBw6Pushes(ctx, t, phone, mailboxId, mailboxHead.version), 3)
-		if want := senderCount - 12; len(records) != want && len(records) != want+1 {
-			t.Errorf("the second batch wrote %d files of her mailbox, not %d records and at most one receipt", len(records), want)
+		records := bw6FileCount(t, "her mailbox", readBw6Pushes(ctx, t, phone, mailboxId, mailboxHead.version), 3)
+		if want := senderCount - 12; records != want && records != want+1 {
+			t.Errorf("the second batch wrote %d files of her mailbox, not %d records and at most one receipt", records, want)
 		}
 		sets := readBw6Pushes(ctx, t, phone, last.Repo, secretHead.version)
-		if files := bw6TokenPaths(t, "her block set", sets, 1); len(sets) != 1 || len(files) != 1 {
-			t.Errorf("the second Done made %d pushes of %d files to her block set, not one new version", len(sets), len(files))
+		if files := bw6FileCount(t, "her block set", sets, 1); len(sets) != 1 || files != 1 {
+			t.Errorf("the second Done made %d pushes of %d files to her block set, not one new version", len(sets), files)
 		}
 		for _, name := range bw6StoredNames(ctx, t, phone, mailboxId) {
 			if len(name) < 32 || strings.ContainsAny(name, "@.:/ ") || strings.ToLower(name) != name {
 				t.Errorf("a record of bw/ is named %q, which is no hash", name)
 			}
+		}
+		for _, record := range phone.Records(ctx, t) {
+			if !strings.HasPrefix(record.Path, "bw/") {
+				t.Errorf("a record of the wizard's is at %q", record.Path)
+			}
+			capture.Forbid("wizard's record", []byte(record.Path))
 		}
 
 		// 2. 64 tags, 20 of them hers, sealed to the receivers alone.
@@ -188,7 +211,7 @@ func TestE2eUserBw6(t *testing.T) {
 		if !slices.Equal(readers, slices.SortedFunc(slices.Values(last.Receivers), sidecar.Id.Cmp)) || !slices.Contains(readers, laptop.sidecarId) {
 			t.Errorf("the block set is sealed to %v, not to its receivers %v", readers, last.Receivers)
 		}
-		for _, secret := range []string{lists[0].Id, lists[1].Name, domainName, "block"} {
+		for _, secret := range []string{lists[0].Id, lists[1].Name, domainName, `"tags"`} {
 			if bytes.Contains(file.Content, []byte(secret)) {
 				t.Errorf("the block set's file holds %q", secret)
 			}
@@ -237,6 +260,21 @@ func bw6StoredNames(ctx context.Context, t testing.TB, device *bwApp, mailboxId 
 		names = append(names, record.Path[strings.LastIndex(record.Path, "/")+1:])
 	}
 	return names
+}
+
+// A device's evs client, with its component on the device's Sidecar. One with gkm's keys lists it as it makes the client.
+func bw6EvsOf(t testing.TB, device *sidecart3.T3Device) *sidecar.EvsClient {
+	t.Helper()
+	client, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.Sidecar().EvsClient() == nil {
+		if _, err := device.Sidecar().AddComponent(sidecar.NewEvsComponent(client)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return client
 }
 
 // What the Team's others may read of it: the designated indexer the set alone, by Dana's share; Ana, a member, nothing;
@@ -300,13 +338,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	}
 
 	// The audit reader is let into the kind, and the file has no entry for it.
-	auditEvs, err := audit.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := audit.Sidecar().AddComponent(sidecar.NewEvsComponent(auditEvs)); err != nil {
-		t.Fatal(err)
-	}
+	auditEvs := bw6EvsOf(t, audit)
 	var read *sidecar.MailBlockFileForTest
 	team.await(ctx, t, "the audit reader to read the block set's file", func() error {
 		if !worldEvsAccess(audit, last.Repo).Rights.Has(sidecar.AclEvsRead) {
@@ -345,13 +377,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 
 	// An agent on Dana's first device, through MCP.
 	first := team.Owner
-	firstEvs, err := first.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := first.Sidecar().AddComponent(sidecar.NewEvsComponent(firstEvs)); err != nil {
-		t.Fatal(err)
-	}
+	bw6EvsOf(t, first)
 	record := ""
 	for _, stored := range phone.Records(ctx, t) {
 		record = stored.Path
@@ -386,6 +412,9 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	}
 }
 
+// Where a device's mail component is about to read the wizard's records, keyed by the device.
+const bw6PassBarrier = "mail.block.pass.before"
+
 // The set's two bounds: the 65th sender doubles its padding, and a sender past 5,000 is refused on its card, beside
 // the oldest blocks she could give up.
 func TestE2eUserBw6Limits(t *testing.T) {
@@ -393,6 +422,10 @@ func TestE2eUserBw6Limits(t *testing.T) {
 	runBwCase(t, "BW-6", adjustBw5Home("BW-6", nil), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop := bw.Handset, bw.Receiver
 		domain := bw.Domains.Get(t, domainName)
+		// the sender whose block is refused, whom only her own card names
+		bw.closing.Plant(bw.World.T3().Net().Capture(), "sender", "late2@"+domainName)
+		// each of the 5,000 is a record of its own, and on Community the relay carries them to the store and back
+		bw.closing.settings.RelayMostByteCount = 1 << 30
 		subjects := []string{"One sender more", "One sender too many"}
 		for index, subject := range subjects {
 			delivery := newBw5Delivery(domain, fmt.Sprintf("late%d", index+1), "", bw.Address, subject, "What the message says.")
@@ -429,9 +462,33 @@ func TestE2eUserBw6Limits(t *testing.T) {
 		checkBw5Set(t, "the set of a 65th sender", held("doubled"), append(keys(64), late), nil)
 		bw.Chaos(t)
 
+		// Months of Dones, and each device looks at the wizard's records after every one of them: held meanwhile, both read
+		// the full set once, as after a long time away.
+		barriers, sites := bw.World.T3().Net().Barriers(), []string{}
+		release := func() {
+			for _, site := range sites {
+				if err := barriers.Release(site); err != nil {
+					t.Errorf("let a device look again: %v", err)
+				}
+			}
+			sites = nil
+		}
+		defer release()
+		for _, device := range []*bwApp{phone, laptop} {
+			site := bw6PassBarrier + "@" + device.sidecarId.String()
+			if err := barriers.Arm(site, "", 0); err != nil {
+				t.Fatal(err)
+			}
+			device.Mail(ctx, t).LookForTest()
+			if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
+				t.Fatalf("the %s does not look at the wizard's records: %v", device.Name, err)
+			}
+			sites = append(sites, site)
+		}
 		if err := mail.AddAddressBlocksForTest(ctx, addresses[64:]); err != nil {
 			t.Fatalf("fill the set: %v", err)
 		}
+		release()
 		full := held("at its limit")
 		checkBw5Set(t, "the set of 5,000 senders", full, append(keys(senderMaxCount-1), late), nil)
 
@@ -443,6 +500,8 @@ func TestE2eUserBw6Limits(t *testing.T) {
 			t.Fatalf("the sender of %q has no one card: %+v", subjects[1], review)
 		}
 		key := review.Cards.Get(0).Key
+		bw.closing.Screens().Showed("phone", "refused sender", review.Cards.Get(0).Name+" "+key)
+		bw.closing.Screens().Says("phone", "refused sender", "late2@"+domainName)
 		phone.Decide(ctx, t, key, "block")
 		refused := phone.TryDone(ctx, t, phone.Batch(ctx, t).Review)
 		if refused == nil || refused.Ok || refused.Done || refused.Code != "MAIL_BLOCK_FULL" || refused.Message == "" {
@@ -461,6 +520,7 @@ func TestE2eUserBw6Limits(t *testing.T) {
 			names = append(names, card.Name)
 		}
 		bw.closing.Screens().Showed("phone", "block sender", strings.Join(names, "\n"))
+		bw.closing.Screens().Says("phone", "block sender", refused.Message)
 		if entry := bwEntries(t, history)[key]; entry != nil {
 			t.Errorf("the refused sender stands in the history as %+v", entry)
 		}

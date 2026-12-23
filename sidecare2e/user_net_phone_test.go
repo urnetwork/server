@@ -395,10 +395,13 @@ func TestE2eUserNet1Tun(t *testing.T) {
 		if err := s5Wait(ctx, func() error { return served.open(ctx, address.String(), defaultUserNetSettings().DialTimeout) }); err != nil {
 			t.Fatalf("a program on the laptop opens the server's page: %v\n%s", err, laptop.recentLogs())
 		}
+		showUserNet(closing, laptop.Name, "the server's page", served.page, served.page)
 		holdNet1Names(ctx, t, dial, net1Zone(ctx, t, world.Phone), address)
-		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), strconv.Itoa(net1LoginPort)), world.World.T3().Net().Capture().CanaryText("net1 tun login")); err != nil {
+		word := world.World.T3().Net().Capture().CanaryText("net1 tun login")
+		if err := served.awaitLogin(ctx, net.JoinHostPort(address.String(), strconv.Itoa(net1LoginPort)), word); err != nil {
 			t.Fatalf("log in to the server: %v\n%s", err, laptop.recentLogs())
 		}
+		showUserNet(closing, laptop.Name, "ssh server", word, word)
 		if route := ip("route", "get", "100.127.255.7"); !strings.Contains(route, other) {
 			t.Errorf("the other VPN lost its own range: %q", route)
 		}

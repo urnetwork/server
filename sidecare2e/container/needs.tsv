@@ -8,8 +8,11 @@
 # site: the case opens this web site, a folder beside the server checkout, in the worker's browser.
 # source: a Go file, as <repository>/<path>, that the case reads. Every other tracked file but Go code is there already.
 # variable: NAME=value, for a setting of the worker's own programs or stores.
+# lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
+# tun: /dev/net/tun, with the right to make a tunnel device in the worker's own network, for a case that runs `ur tun`.
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
+TestE2eUserStore3Page	host-table	store5
 TestE2eUserStore5	host-table	store5
 TestE2eUserUpd1	release-ur	store5
 TestE2eUserUpd1	host-table	store5
@@ -25,6 +28,9 @@ TestE2eUserSite1	release-ur	store5
 TestE2eUserSite1	host-table	store5
 TestE2eSitePageBecomesADevice	host-table	store5
 TestE2eSitePageFiles	host-table	store5
+TestE2eUserOpen10Site	host-table	store5
+TestE2eUserFile9InTheBrowser	host-table	store5
+TestE2eUserOpen1Site	host-table	store5
 TestE2eUserSite3	host-table	store5
 TestE2eUserThr8Page	host-table	store5
 TestE2eUserSite3Desktop	host-table	store5
@@ -219,10 +225,14 @@ TestE2eUserRec4	host-table	store5
 TestE2eUserNet6	host-table	store5
 TestE2eUserNet7	host-table	store5
 TestE2eUserNet7Tun	host-table	store5
+TestE2eUserNet7Tun	tun	/dev/net/tun
+TestE2eUserNet7TunStrict	host-table	store5
+TestE2eUserNet7TunStrict	tun	/dev/net/tun
 TestE2eUserNet1	host-table	store5
 TestE2eUserProg3	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
+TestE2eUserNet1Tun	tun	/dev/net/tun
 TestE2eUserNet2	host-table	store5
 TestE2eUserNet3	host-table	store5
 TestE2eUserNet4	host-table	store5
@@ -236,6 +246,7 @@ TestE2eUserMail8	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
 TestE2eUserMail7Lan	host-table	store5
+TestE2eUserMail7Lan	lan-address	192.0.2.7
 TestE2eUserRec5	host-table	store5
 TestE2eUserRec5ExporterRevoked	host-table	store5
 TestE2eUserRec5TaggedDeposit	host-table	store5

@@ -181,7 +181,7 @@ func TestE2eUserInst18(t *testing.T) {
 			on.RequireNoDaemon(ctx, tb)
 			requireUserOffScriptSteps(tb, on, on.RootSteps()[steps:])
 			// nothing went or changed that is not ur's, the harnesses' files among it
-			mine := slices.Concat(ours, userOffScriptLinks, []string{on.Home() + "/.local/state/ur/update.json", on.Home() + "/.cache/ur/update"})
+			mine := slices.Concat(ours, userOffScriptLinks, []string{on.Home() + "/.local/state/ur/update.json", on.Home() + "/.local/state/ur/update.lock", on.Home() + "/.cache/ur/update"})
 			for _, change := range userOffChanges(before, userOffTree(tb, on)) {
 				file, went := strings.CutPrefix(change, "gone ")
 				if !went || !slices.Contains(mine, file) && (test.folder == "" || file != test.folder && !strings.HasPrefix(file, test.folder+"/")) {

@@ -66,6 +66,7 @@ func defaultNet6HomeSettings() *net6HomeSettings {
 type net6Home struct {
 	settings *net6HomeSettings
 	world    *World
+	closing  *caseClose
 	team     *WorldTeam
 	bridges  *ItBridgeWorld
 	vaultId  sidecar.Id
@@ -176,9 +177,9 @@ func net6Reach(query *sidecar.ListenersReachQuery) sidecar.ListenersReach {
 
 // Dana's network on a Team plan with Cleo in it, the listeners rule open to every member, and every device's list bound
 // and unpublished.
-func newNet6Home(t testing.TB, ctx context.Context, world *World) *net6Home {
+func newNet6Home(t testing.TB, ctx context.Context, world *World, closing *caseClose) *net6Home {
 	t.Helper()
-	home := &net6Home{settings: defaultNet6HomeSettings(), world: world}
+	home := &net6Home{settings: defaultNet6HomeSettings(), world: world, closing: closing}
 	release := userParRelease(t)
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "dana", 3, nil
@@ -223,6 +224,7 @@ func newNet6Home(t testing.TB, ctx context.Context, world *World) *net6Home {
 		t.Fatal(err)
 	}
 	devices := append(dana, cleo[0])
+	hearUserNetLog(ctx, t, closing, dana[1].Follower().Client())
 	for _, device := range devices {
 		if _, err := device.EvsClient(); err != nil {
 			t.Fatalf("open %s's store: %v", device.Name, err)
@@ -280,6 +282,7 @@ func newNet6Home(t testing.TB, ctx context.Context, world *World) *net6Home {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	hearUserNetLog(ctx, t, closing, dana[1].Follower().Client())
 	home.saveListenersRule(t, ctx, "autogroup:member", "autogroup:untagged", "autogroup:tagged")
 
 	home.laptop.bindDesktop(t, ctx, netip.MustParseAddr("192.0.2.80"))
@@ -303,6 +306,7 @@ func (self *net6Home) saveListenersRule(t testing.TB, ctx context.Context, sourc
 	if err := self.bridges.AwaitAdopted(ctx, pin.GetVersion()); err != nil {
 		self.bridges.FailProgress(t, "take the listeners rule", err, nil)
 	}
+	hearUserNetLog(ctx, t, self.closing, self.phone.t3.Follower().Client())
 }
 
 // Binds a desktop's list over its socket tables, its bridge, its filer and its Bonjour discovery, as startUrListeners
@@ -409,15 +413,23 @@ func (self *net6Machine) runs(program *net6Program, shown uint16) {
 // What the app shows for its Listeners section, own view and all.
 func (self *net6Machine) list(t testing.TB) *sidecar.ListenersAppList {
 	t.Helper()
-	raw, err := self.app.Listeners().List(`{"include_own_view":true}`)
+	list, err := self.listed()
 	if err != nil {
 		t.Fatalf("%s lists the network's listeners: %v", self.name, err)
 	}
+	return list
+}
+
+func (self *net6Machine) listed() (*sidecar.ListenersAppList, error) {
+	raw, err := self.app.Listeners().List(`{"include_own_view":true}`)
+	if err != nil {
+		return nil, err
+	}
 	list := &sidecar.ListenersAppList{}
 	if err := json.Unmarshal([]byte(raw), list); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return list
+	return list, nil
 }
 
 // host's row on this device's screen.
@@ -485,6 +497,50 @@ func (self *net6Machine) awaitRow(t testing.TB, ctx context.Context, host *net6M
 	}
 }
 
+// Watches host's row from now while the case goes on, held to ShowTimeout as awaitRow is. The answer waits until ready
+// took the row, and says how long that was from now.
+func (self *net6Machine) watchRow(t testing.TB, ctx context.Context, host *net6Machine, what string, ready func(device *sidecar.ListenersAppDevice) bool) func() time.Duration {
+	t.Helper()
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, self.home.settings.ShowTimeout)
+	shown := make(chan time.Duration, 1)
+	var last atomic.Pointer[sidecar.ListenersAppDevice]
+	go func() {
+		defer close(shown)
+		defer cancel()
+		tick := time.NewTicker(self.home.settings.ReadInterval)
+		defer tick.Stop()
+		for {
+			if list, err := self.listed(); err == nil {
+				index := slices.IndexFunc(list.Devices, func(device *sidecar.ListenersAppDevice) bool {
+					return device.Sidecar == host.SidecarId().String()
+				})
+				if 0 <= index {
+					last.Store(list.Devices[index])
+					if ready(list.Devices[index]) {
+						shown <- time.Since(started)
+						return
+					}
+				}
+			}
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	t.Cleanup(cancel)
+	return func() time.Duration {
+		t.Helper()
+		took, ok := <-shown
+		if !ok {
+			t.Fatalf("%s did not show %s in %v: %s", self.name, what, self.home.settings.ShowTimeout, userBot4Json(t, last.Load()))
+		}
+		return took
+	}
+}
+
 // The network's entry of device at port, nil for none; one its person alone sees is net6OwnEntry's.
 func net6ShownEntry(device *sidecar.ListenersAppDevice, wire string, port uint16) *sidecar.ListenersAppEntry {
 	for _, entry := range device.Entries {
@@ -504,6 +560,7 @@ func net6OwnEntry(device *sidecar.ListenersAppDevice, wire string, port uint16) 
 	return nil
 }
 
+// Whether one of the badges only the person's own devices show.
 func net6OwnBadge(entry *sidecar.ListenersAppEntry) bool {
 	return entry.Hidden || slices.Contains([]string{
 		sidecar.ListenersAppBadgeWord(sidecar.ListenersBadgeThisDeviceOnly), sidecar.ListenersAppBadgeWord(sidecar.ListenersBadgeHidden),
@@ -709,4 +766,14 @@ func net6QuietUdp(t testing.TB, what string, address string) *net6Quiet {
 		}
 	}()
 	return quiet
+}
+
+// Every port device shows, as "tcp/3000", in order.
+func net6Ports(device *sidecar.ListenersAppDevice) []string {
+	ports := []string{}
+	for _, entry := range device.Entries {
+		ports = append(ports, fmt.Sprintf("%s/%d", entry.Proto, entry.Port))
+	}
+	slices.Sort(ports)
+	return ports
 }

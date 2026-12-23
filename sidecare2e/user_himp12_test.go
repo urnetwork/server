@@ -2,8 +2,9 @@
 
 // HIMP-12: an enclave runs the ur Harness and no other, over the world of user_enclave_world_test.go. PiG is only the
 // source of the goldens this file reads (sidecar/testdata/harness, DESIGN-COMPUTE D-HIMP-7), and none of it runs. The
-// device's link opens with `ur harness rpc --manage`: the design's earlier `--new` belongs to the session mode, which is
-// not built.
+// device's link opens with `ur harness rpc --manage` and reaches the agents that are open there. A new session over the
+// link, §7.10's `ur harness rpc --new`, is served at a device's own terminal alone (TestE2eUserBot5DeskSession): the SSH
+// end takes --manage and --session (sidecar/ssh_device_attach.go).
 package sidecare2e
 
 import (
@@ -29,6 +30,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The version the enclave's ur was released as, which a release's build names and a test's doesn't.
+const himp12Version = "2.0.1"
+
 var himp12Pig = regexp.MustCompile(`(?i)\bpig\b`)
 
 // Members whose value is whatever a tool, a program or a card holds.
@@ -38,7 +42,7 @@ var himp12Free = []string{"args", "arguments", "details", "parameters", "data", 
 // come after Pi's and which a Pi reader passes over.
 var himp12Added = map[string][]string{
 	"event":               {"agent", "seq", "enclave"},
-	"event/agent_end":     {"check", "checkDetail"},
+	"event/agent_end":     {"check", "checkDetail", "asks", "leftOpen"},
 	"event/agent_settled": {"agent", "seq", "enclave", "stopReason"},
 	"message/user":        {"personMessage", "sidecarQuestionStartsPrompt"},
 	"message/assistant":   {"errorMessage", "durationMs", "thinkingLevel", "sidecarUsage"},
@@ -362,6 +366,7 @@ func TestE2eUserHimp12(t *testing.T) {
 	settings.Computer = func(settings *sidecar.SidecarSettings) {
 		settings.Ssh.RemoteHarnessProbeInterval = 200 * time.Millisecond
 	}
+	settings.Guest = func(guest *sidecar.SidecarSettings) { guest.AppVersion = himp12Version }
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name   = "dev"
@@ -551,7 +556,7 @@ func TestE2eUserHimp12(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hosts"}, listed),
 		)...)
 		list := desk.prompt(ctx, scout, hosts).call(t, "hosts")
-		if want := regexp.MustCompile(`enclave ` + name + ` \(running, allowed\), harness ur \S+, link up`); list.failed || !want.MatchString(list.text) || himp12Pig.MatchString(list.text) {
+		if want := regexp.MustCompile(`enclave ` + name + ` \(running, allowed\), harness ur ` + regexp.QuoteMeta(himp12Version) + `, link up`); list.failed || !want.MatchString(list.text) || himp12Pig.MatchString(list.text) {
 			t.Errorf("harness_list answered\n%s", list.text)
 		}
 		if count := strings.Count(list.text, "harness "); count != strings.Count(list.text, "harness ur") {

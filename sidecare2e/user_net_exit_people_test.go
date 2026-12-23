@@ -14,6 +14,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
@@ -29,6 +30,7 @@ var net7ExitLine = regexp.MustCompile(`exposed    this host as an exit, rule ([0
 // NET-7's people: Ana, whose Team it is and whose exit server its members leave through, and Dana with her laptop.
 type net7Home struct {
 	team   *userNetTeam
+	ana    *userNetPerson
 	dana   *userNetPerson
 	exit   *userVariantNative
 	laptop *userVariantNative
@@ -40,7 +42,7 @@ func newNet7Home(ctx context.Context, t testing.TB, world *userVariantWorld, clo
 	acme := newUserNetTeam(ctx, t, world, closing, "acme")
 	ana := acme.owner(ctx, t, "ana")
 	dana := acme.join(ctx, t, "dana", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-	self := &net7Home{team: acme, dana: dana, exit: ana.computer(ctx, t, "exit"), laptop: dana.computer(ctx, t, userVariantLaptop)}
+	self := &net7Home{team: acme, ana: ana, dana: dana, exit: ana.computer(ctx, t, "exit"), laptop: dana.computer(ctx, t, userVariantLaptop)}
 	acme.nameDevices(ctx, t, self.exit, self.laptop)
 	acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{
 		`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`,
@@ -49,6 +51,7 @@ func newNet7Home(ctx context.Context, t testing.TB, world *userVariantWorld, clo
 	for _, native := range []*userVariantNative{self.exit, self.laptop} {
 		self.awaitListing(ctx, t, native, "(enforcing_doc)", "  block      100.")
 	}
+	self.showPolicy(ctx, t)
 	// The Team's policy names the exit, so Ana's server becomes one by her command alone.
 	words, err := self.exit.run(ctx, "bridge", "expose", "0.0.0.0/0")
 	exposed := net7ExitLine.FindStringSubmatch(words)
@@ -60,6 +63,22 @@ func newNet7Home(ctx context.Context, t testing.TB, world *userVariantWorld, clo
 	return self
 }
 
+// The Owner's desk reads the policy its Team keeps, with what the admin notes in it, which no service may read.
+func (self *net7Home) showPolicy(ctx context.Context, t testing.TB) {
+	t.Helper()
+	follower := self.team.desk().Follower()
+	base := follower.Client().State().Base()
+	head, err := follower.Heads().ReadConfigHead(ctx, base.GetConfigVersion(), base.GetConfigHeadSha256())
+	if err != nil {
+		t.Fatalf("read the Team's configuration: %v", err)
+	}
+	policy, err := head.ReadFile(sidecar.ConfigHeadPolicyPath)
+	if err != nil {
+		t.Fatalf("read the Team's policy: %v", err)
+	}
+	showUserNet(self.team.closing, "desk", "policy", string(policy), self.exit.Binding.SidecarId.String())
+}
+
 // Waits until `ur bridge` on native says every part, for a step's time and not the case's.
 func (self *net7Home) awaitListing(ctx context.Context, t testing.TB, native *userVariantNative, parts ...string) {
 	t.Helper()
@@ -69,19 +88,37 @@ func (self *net7Home) awaitListing(ctx context.Context, t testing.TB, native *us
 }
 
 // Dana sets her laptop's egress on its terminal and approves it on her phone, whose card says what changes.
-func (self *net7Home) setEgress(ctx context.Context, t testing.TB, spec string, required bool, reads ...string) string {
+func (self *net7Home) setEgress(ctx context.Context, t testing.TB, spec string, reads ...string) string {
 	t.Helper()
-	arguments, question := []string{"bridge", "egress", spec}, fmt.Sprintf("Set this device's default route to %s? [y/N] ", spec)
+	return self.changeEgress(ctx, t, self.dana, "dana's phone", self.laptop,
+		fmt.Sprintf("Set this device's default route to %s? [y/N] ", spec), []string{"bridge", "egress", spec}, reads)
+}
+
+// Ana, who administers the Team, sets the egress of Dana's laptop from her own server, by its name, and approves it on
+// her phone, whose card names the laptop.
+func (self *net7Home) setLaptopEgress(ctx context.Context, t testing.TB, spec string, required bool, reads ...string) string {
+	t.Helper()
+	arguments := []string{"bridge", "egress", spec, "--device=" + self.laptop.Name}
+	question := fmt.Sprintf("Set %s's default route to %s? [y/N] ", self.laptop.Name, spec)
 	if required {
 		arguments = append(arguments, "--require-default-egress")
-		question = fmt.Sprintf("Set this device's default route to %s, and require its devices to keep default egress on? [y/N] ", spec)
+		question = fmt.Sprintf("Set %s's default route to %s, and require its devices to keep default egress on? [y/N] ", self.laptop.Name, spec)
 	}
-	terminal := self.laptop.Terminal(ctx, t, arguments...)
+	laptopId := self.laptop.Binding.SidecarId
+	return self.changeEgress(ctx, t, self.ana, "ana's phone", self.exit, question, arguments, append(reads, hex.EncodeToString(laptopId.Bytes())))
+}
+
+// person answers what native's terminal asks about the egress and approves the change on their phone.
+func (self *net7Home) changeEgress(ctx context.Context, t testing.TB, person *userNetPerson, phone string, native *userVariantNative,
+	question string, arguments []string, reads []string) string {
+	t.Helper()
+	terminal := native.Terminal(ctx, t, arguments...)
 	terminal.Await(question)
 	terminal.Answer("yes")
 	awaitUserNetPending(t, terminal)
-	self.dana.approve(ctx, t, "phone", self.dana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "egress_change", Reads: append(
-		reads, "asked by sidecar "+self.laptop.Binding.SidecarId.String())})
+	reads = append(reads, "asked by sidecar "+native.Binding.SidecarId.String())
+	person.approve(ctx, t, phone, person.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "egress_change", Reads: reads})
+	self.team.closing.Screens().Says(phone, "approval", reads...)
 	return terminal.Finish()
 }
 
@@ -95,9 +132,24 @@ func (self *net7Home) requireLocked(ctx context.Context, t testing.TB, when stri
 	return words
 }
 
-// NET-7, stack leg: Ana's server becomes the Team's exit, and Dana's laptop leaves through it and must. Her laptop holds
-// that requirement whatever becomes of the exit or its own network, until she lifts it. What crosses the exit, and what
-// is refused when it is gone, is TestE2eUserNet7Traffic's.
+// Waits until Dana's laptop has taken Ana's requirement from the network's log.
+func (self *net7Home) awaitLocked(ctx context.Context, t testing.TB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, self.team.settings.StepTimeout)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		if words, err := self.laptop.run(ctx, "tun", "--default-egress=off"); err == nil || !strings.Contains(words, net7Lock) {
+			return fmt.Errorf("ur tun --default-egress=off answers %v %q", err, words)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the laptop never took the requirement: %v\n%s", err, self.laptop.recentLogs())
+	}
+}
+
+// NET-7, stack leg: Ana's server becomes the Team's exit, Dana's laptop leaves through it, and Ana, who administers the
+// Team, requires that it does. The laptop holds the requirement whatever becomes of the exit or its own network, until
+// Ana lifts it. What crosses the exit, and what is refused when it is gone, is TestE2eUserNet7Traffic's.
 func TestE2eUserNet7(t *testing.T) {
 	run := newUserVariantRun(t, "NET-7", userVariantHosted)
 	closing := newCaseClose(t, "NET-7", nil)
@@ -111,7 +163,7 @@ func TestE2eUserNet7(t *testing.T) {
 		laptop := home.laptop
 
 		// Only a person at a terminal changes how a device leaves: an agent's shell has none.
-		if words, err := laptop.run(ctx, "bridge", "egress", "exit", "--require-default-egress"); err == nil || strings.Contains(words, "approval pending") {
+		if words, err := laptop.run(ctx, "bridge", "egress", "exit"); err == nil || strings.Contains(words, "approval pending") {
 			t.Fatalf("a shell with no person set the egress: %v %q", err, words)
 		}
 		home.awaitListing(ctx, t, laptop, "  egress     auto")
@@ -126,11 +178,11 @@ func TestE2eUserNet7(t *testing.T) {
 			fault = world.Ingress.AddFault(disturbed)
 		}
 		exitId := home.exit.Binding.SidecarId
-		words := home.setEgress(ctx, t, "exit", true, "sidecar:"+hex.EncodeToString(exitId.Bytes()), "and require its devices to keep default egress on")
-		if !strings.Contains(words, "egress     exit") || !strings.Contains(words, "required   default egress stays on for the subject's devices") {
+		words := home.setEgress(ctx, t, "exit", "sidecar:"+hex.EncodeToString(exitId.Bytes()))
+		if !strings.Contains(words, "egress     exit") || strings.Contains(words, "required") {
 			t.Fatalf("the laptop's egress: %q", words)
 		}
-		closing.Screens().Showed("laptop", "egress", words)
+		showUserNet(closing, laptop.Name, "egress", words, "egress     exit")
 		if fault != nil {
 			acted := fault.Stop()
 			if acted == 0 {
@@ -139,7 +191,18 @@ func TestE2eUserNet7(t *testing.T) {
 			run.AddFaults(acted)
 		}
 		home.awaitListing(ctx, t, laptop, "  egress     exits")
-		closing.Screens().Showed("laptop", "tun", home.requireLocked(ctx, t, "with the exit up"))
+
+		// Ana requires it of Dana's laptop, by its name. From then on it refuses to leave another way.
+		if words, err := laptop.run(ctx, "tun", "--default-egress=off"); strings.Contains(words, net7Lock) {
+			t.Fatalf("before Ana requires it ur tun --default-egress=off answers %v %q", err, words)
+		}
+		words = home.setLaptopEgress(ctx, t, "exit", true, "sidecar:"+hex.EncodeToString(exitId.Bytes()), "and require its devices to keep default egress on")
+		if !strings.Contains(words, "device     "+laptop.Name) || !strings.Contains(words, "required   default egress stays on for the subject's devices") {
+			t.Fatalf("the egress Ana requires: %q", words)
+		}
+		showUserNet(closing, home.exit.Name, "the laptop's egress", words, "device     "+laptop.Name, "required   default egress stays on")
+		home.awaitLocked(ctx, t)
+		showUserNet(closing, laptop.Name, "tun", home.requireLocked(ctx, t, "with the exit up"), net7Lock)
 
 		// The exit stops and returns, and the laptop changes networks. The lock is the network's word, not the exit's.
 		home.exit.Stop()
@@ -152,8 +215,8 @@ func TestE2eUserNet7(t *testing.T) {
 		home.requireLocked(ctx, t, "with the laptop on another network")
 		home.awaitListing(ctx, t, laptop, "  egress     exits", home.rule)
 
-		// Dana lifts it, by the same two acts, and `ur tun` takes her choice again.
-		words = home.setEgress(ctx, t, "auto", false, "reach the internet through public egress again")
+		// Ana lifts it, by the same two acts, and `ur tun` takes Dana's choice again.
+		words = home.setLaptopEgress(ctx, t, "auto", false, "reach the internet through public egress again")
 		if !strings.Contains(words, "egress     auto") || strings.Contains(words, "required") {
 			t.Fatalf("the laptop's egress: %q", words)
 		}
@@ -163,7 +226,7 @@ func TestE2eUserNet7(t *testing.T) {
 			t.Fatalf("once the requirement is lifted ur tun --default-egress=off answers %v %q", err, words)
 		}
 
-		closing.expect(home.team.expected("bridge_route by exit", "bridge_egress by laptop", "bridge_egress by laptop"))
+		closing.expect(home.team.expected("bridge_route by exit", "bridge_egress by laptop", "bridge_egress by exit", "bridge_egress by exit"))
 		closing.finish(ctx, t)
 	})
 	run.Complete()
@@ -172,22 +235,46 @@ func TestE2eUserNet7(t *testing.T) {
 // The one line `ur tun` shows a person whose network holds default egress on.
 const net7LockLine = "  required   default egress stays on: network "
 
-// NET-7 on a computer that can make a tun: `ur tun` shows the lock and keeps default egress on, and with the host's
-// reverse path filter strict it says how to loosen it and takes nothing (owner decision 479).
+// NET-7 on a computer that can make a tun: `ur tun` shows the lock and keeps default egress on.
 func TestE2eUserNet7Tun(t *testing.T) {
-	const missing = "NET-7's `ur tun` leg needs container/entry.sh to make /dev/net/tun and to leave the worker CAP_NET_ADMIN and a writable rp_filter: "
+	runNet7Tun(t, false, func(ctx context.Context, t testing.TB, home *net7Home) {
+		if words, err := home.laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, net7LockLine) {
+			t.Fatalf("ur tun: %v %q\n%s", err, words, home.laptop.recentLogs())
+		}
+		home.requireLocked(ctx, t, "with a tun up")
+		if words, err := home.laptop.run(ctx, "tun", "down"); err != nil {
+			t.Fatalf("ur tun down: %v %q", err, words)
+		}
+	})
+}
+
+// NET-7's Also: with the host's reverse path filter strict, `ur tun` says how to loosen it and takes nothing (owner
+// decision 479). No container may write the filter, so one that starts strict runs it (`e2e run`'s UR_E2E_TUN=strict).
+func TestE2eUserNet7TunStrict(t *testing.T) {
+	runNet7Tun(t, true, func(ctx context.Context, t testing.TB, home *net7Home) {
+		words, _ := home.laptop.run(ctx, "tun")
+		if !strings.Contains(words, "rp_filter") {
+			t.Fatalf("under a strict reverse path filter ur tun says %q", words)
+		}
+	})
+}
+
+// Runs steps on Dana's laptop, whose network requires it to leave by the exit, where the worker can make a tun and the
+// host's reverse path filter is strict or not.
+func runNet7Tun(t *testing.T, strict bool, steps func(ctx context.Context, t testing.TB, home *net7Home)) {
+	t.Helper()
+	const missing = "NET-7's `ur tun` leg needs /dev/net/tun and CAP_NET_ADMIN of its worker (container/needs.tsv's tun): "
 	tun, err := os.OpenFile(net7NoTun, os.O_RDWR, 0)
 	if err != nil {
 		t.Skip(missing + err.Error())
 	}
 	tun.Close()
-	strictPath := filepath.Join("/proc/sys/net/ipv4/conf", "all", "rp_filter")
-	filter, err := os.ReadFile(strictPath)
+	filter, err := os.ReadFile(filepath.Join("/proc/sys/net/ipv4/conf", "all", "rp_filter"))
 	if err != nil {
-		t.Skip(missing + err.Error())
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(strictPath, filter, 0o644); err != nil {
-		t.Skip(missing + err.Error())
+	if held := strings.TrimSpace(string(filter)) == "1"; held != strict {
+		t.Skipf("the host's reverse path filter is %q, and this leg runs where strict is %t", strings.TrimSpace(string(filter)), strict)
 	}
 	run := newUserVariantRun(t, "NET-7", userVariantHosted)
 	closing := newCaseClose(t, "NET-7", nil)
@@ -198,25 +285,11 @@ func TestE2eUserNet7Tun(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-7"))
 		defer cancel()
 		home := newNet7Home(ctx, t, world, closing)
-		home.setEgress(ctx, t, "exit", true, "and require its devices to keep default egress on")
+		words := home.setLaptopEgress(ctx, t, "exit", true, "and require its devices to keep default egress on")
+		showUserNet(closing, home.exit.Name, "the laptop's egress", words, "device     "+home.laptop.Name, "required   default egress stays on")
 		home.awaitListing(ctx, t, home.laptop, "  egress     exits")
-		if words, err := home.laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, net7LockLine) {
-			t.Fatalf("ur tun: %v %q\n%s", err, words, home.laptop.recentLogs())
-		}
-		home.requireLocked(ctx, t, "with a tun up")
-		if words, err := home.laptop.run(ctx, "tun", "down"); err != nil {
-			t.Fatalf("ur tun down: %v %q", err, words)
-		}
-
-		// Also: the host filters strictly by the way back.
-		if err := os.WriteFile(strictPath, []byte("1\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		defer os.WriteFile(strictPath, filter, 0o644)
-		if words, _ := home.laptop.run(ctx, "tun"); !strings.Contains(words, "rp_filter") {
-			t.Fatalf("under a strict reverse path filter ur tun says %q", words)
-		}
-		closing.expect(home.team.expected("bridge_route by exit", "bridge_egress by laptop"))
+		steps(ctx, t, home)
+		closing.expect(home.team.expected("bridge_route by exit", "bridge_egress by exit"))
 		closing.finish(ctx, t)
 	})
 	run.Complete()

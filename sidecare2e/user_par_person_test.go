@@ -149,9 +149,16 @@ const (
 )
 
 // PAR-11's task from its first notes to the last entry, wherever its store is.
-func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualification *userParQualification) {
+func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, closing *parWaitCase) {
 	t.Helper()
+	qualification := closing.qualification
 	running := startUserPar11Laptop(ctx, t, rig.input)
+	defer func() {
+		// what the laptop tried again and why
+		if t.Failed() {
+			running.explain(t)
+		}
+	}()
 	tools := []string{sidecar.AgentToolWorkPlan, "write"}
 	agentId, runId := running.newAgent(t, "dana-field-guide", tools)
 	if err := running.view.Prompt(agentId, userPar11FirstTask.prompt); err != nil {
@@ -222,7 +229,10 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 		private = append(private, task.prompt, task.answer(), task.card(1), task.card(task.turns))
 	}
 	rig.checkPrivate(t, private)
-	qualification.report(t)
+	closing.plant(private...)
+	closing.showRuns(ctx, t, "phone", rig.record, rig.vaultId, private...)
+	closing.parRunShown(t, "laptop", "its second run", running.of(secondAgentId), userPar11SecondTask.answer())
+	closing.finish(ctx, t)
 }
 
 // The runs list of the phone's app shows the run, whole and written by the laptop.

@@ -113,8 +113,28 @@ func awaitBw8Job(ctx context.Context, t testing.TB, device *bwApp, key string, w
 func approveBw8(ctx context.Context, t testing.TB, person *casePerson, device *bwApp, lists ...*bw8List) {
 	t.Helper()
 	for _, list := range lists {
-		person.approve(ctx, t, device.Name, device.app, &casePersonCard{
+		item := person.approve(ctx, t, device.Name, device.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{list.host},
+		})
+		approvalId, err := sidecar.IdFromBytes(item.ApprovalId.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Her yes reaches the vault in the device's next push, a moment after the tap, and the gate at its next look
+		// there. A test that moves the clock a minute on at once would bring the job's next try before both, as no
+		// person's minute does.
+		device.home.await(ctx, t, "the "+device.Name+"'s record to hold the yes to "+list.Name, func() error {
+			if err := device.stock.Inbox().Poll(ctx); err != nil {
+				return err
+			}
+			status, err := device.stock.Inbox().Status(approvalId)
+			if err != nil {
+				return err
+			}
+			if status.State == sidecar.ApprovalStatusPending {
+				return errors.New("the request still waits")
+			}
+			return nil
 		})
 	}
 }
@@ -192,7 +212,15 @@ func TestE2eUserBw8(t *testing.T) {
 	runBwCase(t, "BW-8", adjustBw5Home("BW-8", func(settings *bwHomeSettings) {
 		public = newUserPublicNet(t, nil)
 		settings.Configure = append(settings.Configure, public.configureWorld)
-		settings.AdjustMail = clocks.adjust
+		settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
+			clocks.adjust(name, mail)
+			// a retry takes another exit than the last, by chance among those on offer: of the world's three, the usual
+			// three draws are all the last one once in 27 times, and her server would miss that retry
+			if mail.Vault.Block == nil {
+				mail.Vault.Block = sidecar.DefaultMailBlockSettings()
+			}
+			mail.Vault.Block.ExitAttemptMaxCount = 24
+		}
 	}), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop := bw.Handset, bw.Receiver
 		dana := newCasePerson(bw.closing, "dana", nil)
@@ -256,7 +284,7 @@ func TestE2eUserBw8(t *testing.T) {
 		// behind the phone's, so nothing is due for it until the case says so.
 		hosted := bw.settings.Variant == userVariantHosted
 		if hosted {
-			laptop.Stop(ctx, t)
+			stopBw5App(ctx, t, bw, laptop)
 		}
 		clocks.advanceTo(ctx, t, "phone", clocks["phone"].Now().Add(time.Hour))
 		requireRefused := func(when string) {
@@ -337,7 +365,11 @@ func TestE2eUserBw8(t *testing.T) {
 		if spent := earliest.Sub(time.UnixMilli(firstAttempt)); last.Attempts != len(delays)+1 || spent < 30*time.Hour || 36*time.Hour < spent {
 			t.Errorf("%s was left after %d attempts and %s", letters.Name, last.Attempts, spent)
 		}
-		awaitBw8Job(ctx, t, phone, chess.key(), chess.Name+" to answer", func(job *bw8Job) bool { return job.State == "unsubscribed" && job.Attempts == 2 })
+		// the resolver on the way keeps the address inside for half a minute of its own (connect's MinCacheTtl), while the
+		// phone's minutes pass in moments, so her second attempt may meet it too; the server's one request is held below
+		if job := awaitBw8Job(ctx, t, phone, chess.key(), chess.Name+" to answer", func(job *bw8Job) bool { return job.State == "unsubscribed" }); job.Attempts < 2 {
+			t.Errorf("%s answered at attempt %d, while its name led inside a network", chess.Name, job.Attempts)
+		}
 
 		for _, asked := range []struct {
 			list  *bw8List
@@ -437,7 +469,7 @@ func TestE2eUserBw8(t *testing.T) {
 				t.Errorf("the history of %s reads %+v, not %s", list.Name, entry, want)
 				continue
 			}
-			texts = append(texts, entry.Card.Name+": "+entry.State)
+			texts = append(texts, entry.Card.Name+": "+entry.State+" "+entry.Card.Key)
 		}
 		bw.closing.Screens().Showed("phone", "history", strings.Join(texts, "\n"))
 		bw.closing.Screens().Says("phone", "history", tides.Name+": unsubscribed", festival.Name+": unsubscribe_failed")
@@ -577,7 +609,7 @@ func TestE2eUserBw8BadServers(t *testing.T) {
 		if entry := history[silent.key()]; entry == nil || entry.State != "unsubscribe_failed" || entry.Failure == "" {
 			t.Errorf("the history of %s reads %+v", silent.Name, entry)
 		} else {
-			bw.closing.Screens().Showed("phone", "history", entry.Card.Name+": "+entry.State)
+			bw.closing.Screens().Showed("phone", "history", entry.Card.Name+": "+entry.State+" "+entry.Card.Key)
 			bw.closing.Screens().Says("phone", "history", silent.Name+": unsubscribe_failed")
 		}
 		publication := readBw5Publication(ctx, t, phone.Mail(ctx, t))

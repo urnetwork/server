@@ -119,12 +119,14 @@ type site6Sam struct {
 // Sam reads a site's code in a page that keeps nothing, twice: he closes the first page and the second one is lost.
 func TestE2eUserSite6(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-6", "node")
+	closing := newCaseClose(t, "SITE-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		sam := &site6Sam{}
 		pageSettings := DefaultSitePageSettings()
 		settings := DefaultUserVariantSettings(userVariantHosted)
 		settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
+		settings.Configure = append(settings.Configure, closing.join)
 		keep := pageSettings.keepCredentials(settings)
 		sam.keepBeacons(settings, pageSettings.Name)
 		sam.world = newUserVariantMailWorld(t, settings)
@@ -179,7 +181,7 @@ func TestE2eUserSite6(t *testing.T) {
 		// his yes opens his mailbox to the page, and nothing else
 		sam.admit(ctx, t, "burner", first)
 		sam.requireGrant(ctx, t, first.SidecarId)
-		sam.requireLetter(ctx, t, "burner", letter, words)
+		shown := sam.requireLetter(ctx, t, "burner", letter, words)
 		sam.requireSearch(ctx, t, "burner", subject)
 		sam.requireMailboxAlone(ctx, t, "burner")
 		if said, err := sam.world.Laptop.run(ctx, "devices"); err != nil || !slices.ContainsFunc(strings.Split(said, "\n"), func(line string) bool {
@@ -219,8 +221,33 @@ func TestE2eUserSite6(t *testing.T) {
 		sam.world.Laptop.Stop()
 		next := privacy.Canary("next subject")
 		sam.deliver(ctx, t, next, "Your order is on its way.")
-		sam.requirePhone(ctx, t, next, subject)
+		inbox := sam.requirePhone(ctx, t, next, subject)
 		privacy.Check(ctx, t)
+
+		network, laptop := sam.world.Network, sam.world.Laptop.Binding.SidecarId
+		screens := closing.Screens()
+		screens.Showed("browser", "the site's letter", shown)
+		screens.Says("browser", "the site's letter", site6Code, words)
+		screens.Showed(userVariantPhone, "the inbox", inbox)
+		screens.Says(userVariantPhone, "the inbox", next, subject, site6Code)
+		closing.Effects().Did("message", subject)
+		closing.Effects().Did("message", next)
+		closing.Effects().Read("message", func(ctx context.Context) ([]string, error) { return site6Subjects(ctx, sam.mail) })
+		record := holdSiteNetwork(closing, network, sam.world.Owner.Follower().Client(), map[sidecar.Id]string{
+			sam.world.Owner.Sidecar().Identity().SidecarId: "first device", sam.world.Phone.app.Core().Identity().SidecarId: userVariantPhone, laptop: userVariantLaptop,
+			sam.id(t, first.SidecarId): "first page", sam.id(t, second.SidecarId): "second page",
+		})
+		for _, signed := range [][2]string{
+			{"sidecar_admit", "by first device"}, {"sidecar_admit", "by first device"}, {"key_register", "by phone"}, {"repo_create(mailcfg)", "by phone"},
+			{"repo_create(mailbox)", "by phone"}, {"sidecar_admit", "by laptop"}, {"evs_share", "by laptop"}, {"sidecar_admit", "by laptop"}, {"evs_share", "by laptop"},
+		} {
+			record.Holds(signed[0], signed[1])
+		}
+		ledger := closing.transferLedger(network)
+		ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(words)))
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, closing.settings.RelayMostByteCount)
+		ledger.DrawsAtLeast(sidecar.QuotaMeterMx+" "+network.Name, network.Name, int64(len(words)))
+		closing.finish(ctx, t)
 	})
 	run.Complete()
 }
@@ -269,6 +296,10 @@ func TestE2eUserSite6Community(t *testing.T) {
 		sam.before = before
 
 		// with the NAS away the page finds no store, and so no mail
+		if err := closing.Surprises().Expect("the NAS, started again, may hear a service a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
+			sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
+			t.Fatal(err)
+		}
 		nas.stopKeeper(ctx, t)
 		if run.Chaos {
 			run.AddFaults(1)
@@ -343,17 +374,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		closing.Screens().Showed("browser", "the site's letter", shown)
 		closing.Screens().Says("browser", "the site's letter", site6Code, words)
 		closing.Effects().Did("message", subject)
-		closing.Effects().Read("message", func(ctx context.Context) ([]string, error) {
-			messages, err := listBwMessages(ctx, nas.home.mail, sidecar.MailFolderInbox)
-			if err != nil {
-				return nil, err
-			}
-			subjects := []string{}
-			for _, message := range messages {
-				subjects = append(subjects, message.Entry.GetSubject())
-			}
-			return subjects, nil
-		})
+		closing.Effects().Read("message", func(ctx context.Context) ([]string, error) { return site6Subjects(ctx, nas.home.mail) })
 		closing.leaveOut("the case reads the page's admission and share in the log of the NAS's store itself, as the phone verified it", sidecartest.CaseCheckRecord)
 		closing.keepsItsOwnStore(world.Network, append(nas.sidecarIds, sam.id(t, first.SidecarId), sam.id(t, second.SidecarId)), sam.mailbox)
 		ledger := closing.transferLedger(world.Network)
@@ -365,8 +386,8 @@ func TestE2eUserSite6Community(t *testing.T) {
 	})
 }
 
-// Opens Sam's Community network: the NAS that holds its store and takes its mail, then his phone and his laptop on that
-// store. The NAS runs the desktop app (user_mail_store_test.go says why no stock one takes mail here), the laptop `ur`.
+// Opens Sam's Community network: the NAS that holds its store, in storage format 2 by his choice, and takes its mail,
+// then his phone and his laptop on that store. The NAS runs the desktop app (user_mail_store_test.go says why no stock one takes mail here), the laptop `ur`.
 func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMailStore {
 	t.Helper()
 	world := self.world
@@ -379,6 +400,10 @@ func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMail
 		t.Fatal("Sam has no mailbox")
 	}
 	self.home, self.mail, self.mailbox = nas.home.laptop, nas.home.mail, mailbox
+	// mail is indexed in storage format 2 alone, which a held store takes once its holder says so, and a page that only
+	// reads the mailbox finds nothing without an index (DESIGN 11.14, 18.8)
+	turnOnUserIslandFormat2(ctx, t, nas.keeper.app, false, false)
+	awaitUserFormat2(ctx, t, "Sam's NAS", nas.keeper.app.Core())
 
 	world.Settings.OpenApp = nil
 	phone := world.NewPhone(ctx, t)
@@ -484,6 +509,14 @@ func (self *site6Sam) takeMail(ctx context.Context, t testing.TB) {
 	userVariantResult(ctx, t, "turn mail on", self.world.Phone.app.GetMail().EnableNetworkMail)
 	home := self.world.Owner
 	if _, err := self.world.World.InstallApprovalGate(ctx, home); err != nil {
+		t.Fatal(err)
+	}
+	// it indexes what it takes in, as `ur`'s daemon does (sidecar/cli's daemon_clients.go)
+	evs, err := home.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := home.Sidecar().BindSearchWrites(evs); err != nil {
 		t.Fatal(err)
 	}
 	mail, err := self.world.World.StartMail(ctx, home, true, nil)
@@ -593,8 +626,13 @@ func (self *site6Sam) logRequest(t testing.TB) {
 func (self *site6Sam) deliver(ctx context.Context, t testing.TB, subject string, text string) {
 	t.Helper()
 	id := sidecar.NewId().String() + "@books.example"
+	// a page's end moves the mailbox to a new key, which the computer at home asks for again after DropKeyWait, 30 s. The
+	// site waits for its answer meanwhile, as RFC 5321 §4.5.3.2.6 has a sender do for 10 minutes: one that hangs up
+	// sooner sends the letter twice
+	settings := DefaultWorldMailSettings()
+	settings.DeliveryTimeout = time.Minute
 	if err := self.world.World.AwaitMailDelivery(ctx, &WorldMailDelivery{Dns: self.route, From: site6Sender, To: []string{self.address},
-		Message: worldMailMessageBytes(site6Sender, self.address, subject, id, text)}, nil); err != nil {
+		Message: worldMailMessageBytes(site6Sender, self.address, subject, id, text)}, settings); err != nil {
 		t.Fatalf("the site's mail: %v", err)
 	}
 }
@@ -701,7 +739,14 @@ func (self *site6Sam) state(ctx context.Context, t testing.TB) *sidecar.ConfigSt
 	} else {
 		config = self.world.Phone.app.Core().ConfigFollower().Client()
 	}
-	if err := config.CatchUp(ctx); err != nil {
+	// a holder that has just started again is offline to the phone until the phone's next dial
+	if err := s5Wait(ctx, func() error {
+		err := config.CatchUp(ctx)
+		if _, away := sidecar.EvsHolderOfflineOf(err); err != nil && !away {
+			t.Fatal(err)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return config.State()
@@ -760,10 +805,21 @@ func (self *site6Sam) requireGrant(ctx context.Context, t testing.TB, shown stri
 	if err != nil || shares != 1 {
 		t.Fatalf("%d shares open the mailbox to the page: %v", shares, err)
 	}
+	// an ephemeral device's ceiling (D-ACL-19): the config, which every admitted device reads, and what its member's own
+	// repos let any device of theirs drop there, and its own file among the network's listed services, which every device
+	// reads (DESIGN-COMPUTE 26.6). The share adds the mailbox's read, and nothing adds a write of Sam's content
 	for _, repoId := range acl.RepoIds() {
 		want := sidecar.AclEvsRights(0)
-		if repoId == self.mailbox {
+		switch acl.Repo(repoId).GetKind() {
+		case protocol.RepoKind_REPO_KIND_CONFIG:
 			want = sidecar.AclEvsRead
+		case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
+			want = sidecar.AclEvsDeposit
+		case protocol.RepoKind_REPO_KIND_LISTENERS:
+			want = sidecar.AclEvsRead | sidecar.AclEvsWrite
+		}
+		if repoId == self.mailbox {
+			want |= sidecar.AclEvsRead
 		}
 		if access := acl.EvsAccess(sidecar.AclSidecarSubject(burner), repoId, sidecar.AclTokenAudienceEvs, time.Now()); access.Rights != want {
 			t.Errorf("the page holds %b on %s of kind %s, want %b", access.Rights, repoId, acl.Repo(repoId).GetKind(), want)
@@ -962,8 +1018,21 @@ func (self *site6Sam) requireNothingShown(ctx context.Context, t testing.TB, clo
 	}
 }
 
-// Sam's phone shows the category with its address, live, and both letters under it.
-func (self *site6Sam) requirePhone(ctx context.Context, t testing.TB, subjects ...string) {
+// The subject of each letter in the inbox mail receives into.
+func site6Subjects(ctx context.Context, mail *sidecar.MailClient) ([]string, error) {
+	messages, err := listBwMessages(ctx, mail, sidecar.MailFolderInbox)
+	if err != nil {
+		return nil, err
+	}
+	subjects := []string{}
+	for _, message := range messages {
+		subjects = append(subjects, message.Entry.GetSubject())
+	}
+	return subjects, nil
+}
+
+// Sam's phone shows the category with its address, live, and both letters under it. Answers what it shows of them.
+func (self *site6Sam) requirePhone(ctx context.Context, t testing.TB, subjects ...string) string {
 	t.Helper()
 	mail := self.world.Phone.app.GetMail()
 	userRecoveryWait(ctx, t, "the category on Sam's phone", func() (bool, error) {
@@ -987,9 +1056,9 @@ func (self *site6Sam) requirePhone(ctx context.Context, t testing.TB, subjects .
 		}
 		return true, nil
 	})
-	messages := map[string]string{}
-	userRecoveryWait(ctx, t, "the site's letters on Sam's phone", func() (bool, error) {
-		listed, err := mail.Inbox().List(`{"folder":"all","limit":50}`)
+	messages, listed := map[string]string{}, ""
+	userRecoveryWait(ctx, t, "the site's letters on Sam's phone", func() (_ bool, err error) {
+		listed, err = mail.Inbox().List(`{"folder":"all","limit":50}`)
 		if err != nil {
 			return false, err
 		}
@@ -1016,6 +1085,7 @@ func (self *site6Sam) requirePhone(ctx context.Context, t testing.TB, subjects .
 	if err != nil || !strings.Contains(read, site6Code) {
 		t.Errorf("the phone does not show the code: %v %.400s", err, read)
 	}
+	return listed + "\n" + read
 }
 
 // The credentials this browser showed the services as a device of the network that api still takes. The person's own

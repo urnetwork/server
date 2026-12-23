@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -78,6 +77,7 @@ func (self *cache16World) loadUserBot9(ctx context.Context, name string, model s
 	if len(calls) != userBot9LoadCalls {
 		t.Fatalf("%s made %d calls, want %d", name, len(calls), userBot9LoadCalls)
 	}
+	self.readCount += len(calls)
 	return agent, calls
 }
 
@@ -295,7 +295,12 @@ func (self *cache16World) checkUserBot9LoadRecord(ctx context.Context, agent sid
 // show.
 func TestE2eUserBot9DeferredTools(t *testing.T) {
 	qualification := cacheQualificationFor(t, "BOT-9")
-	executable := buildUserGatewayUr(t)
+	closing := qualification.close(t, &cacheRunChecks{
+		once:   "the case holds the provider's calls to its runs', one for one (loadUserBot9, checkCharges)",
+		money:  "the case holds each charge and the balance to the provider's usage at the listed prices, to the nano-USD (checkCharges)",
+		record: "Dana's phone opens both signed runs and rebuilds each call (checkUserBot9LoadRecord)",
+	})
+	executable := cache21DeskUr(t)
 	settings := defaultCacheStackSettings()
 	settings.HarnessClock, settings.PolicyLifetime, settings.DeferredOutsidePrefix = true, 48*time.Hour, true
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -353,17 +358,8 @@ func TestE2eUserBot9DeferredTools(t *testing.T) {
 		if refusals := world.provider.Refusals(); len(refusals) != 0 {
 			t.Fatalf("the provider refused %d calls: %+v", len(refusals), refusals[0])
 		}
-		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if findings := world.T3().Net().Capture().Scan(); len(findings) != 0 {
-			t.Fatalf("a server holds a message: %+v", findings[0])
-		}
-		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-			t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
-		}
 		world.checkDirectLog(map[string]string{"the question": userBot9LoadPrompt, "the answer": userBot9LoadAnswer})
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, userBot9LoadPrompt, userBot9LoadAnswer)
+		closing.finish(ctx, t)
 	})
-	qualification.report(t)
 }

@@ -230,6 +230,7 @@ func (self *userMail8Team) turnStrictOn(ctx context.Context, t testing.TB) {
 			return nil
 		})
 	}
+	self.hear(ctx, t, self.Ana)
 	self.requireNoSplice(ctx, t, "handshake failure")
 }
 
@@ -411,11 +412,16 @@ func (self *userMail8Team) send(ctx context.Context, t testing.TB, domain string
 
 var errUserMail8NoServer = errors.New("no server of the domain answered")
 
-// Waits until an address of the domain's MX, any one of them, takes mail for a mailbox. Nothing is sent.
+// Waits until every server a sender may reach at the domain's MX takes mail for a mailbox, since each hears of a new
+// domain at its own next look: behind the routers both of Ana's, and at her own addresses each that answers, one at
+// least. Nothing is sent.
 func (self *userMail8Team) awaitTaken(ctx context.Context, t testing.TB, domain string, to string) {
 	t.Helper()
 	found := self.lookUp(ctx, t, domain)
-	awaitBw(ctx, t, self.settings.Mail.Timeout, "a server of "+domain+" that takes mail for "+to, func() error {
+	routed := slices.Contains(found.Addresses, self.World.settings.LbAddress)
+	// the servers that took it, by their keys
+	taking := map[[sha256.Size]byte]bool{}
+	awaitBw(ctx, t, self.settings.Mail.Timeout, "the servers of "+domain+" to take mail for "+to, func() error {
 		errs := []error{}
 		for _, address := range found.Addresses {
 			mta, err := self.dial(ctx, found, address)
@@ -431,9 +437,12 @@ func (self *userMail8Team) awaitTaken(ctx context.Context, t testing.TB, domain 
 			if !replies[0].Is(250) {
 				return fmt.Errorf("%s says %s", address, replies[0])
 			}
-			return nil
+			taking[mta.Receiver] = true
 		}
-		return errors.Join(errs...)
+		if routed && len(taking) < len(self.Receivers) || len(taking) == 0 {
+			return fmt.Errorf("%d of Ana's servers took it: %w", len(taking), errors.Join(errs...))
+		}
+		return nil
 	})
 }
 
@@ -617,6 +626,12 @@ func (self *userMail8Team) start(ctx context.Context, t testing.TB, receiver *us
 	if err := receiver.Device.Restart(ctx); err != nil {
 		t.Fatalf("start %s again: %v", receiver.Name, err)
 	}
+	// the new run has no sockets of its own yet
+	func() {
+		self.World.socketsLock.Lock()
+		defer self.World.socketsLock.Unlock()
+		delete(self.World.socketsStarted, receiver.Device)
+	}()
 	self.receive(ctx, t, receiver)
 	if !slices.Equal(receiver.SpkiSha256, before) {
 		t.Errorf("%s came back with another key", receiver.Name)

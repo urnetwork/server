@@ -87,16 +87,8 @@ func newUserNetTeam(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	self := &userNetTeam{team: team, world: world, settings: defaultUserNetSettings(), closing: closing, deviceNames: map[sidecar.Id]string{}}
 	self.deviceNames[self.desk().Sidecar().Identity().SidecarId] = "desk"
 	self.recordId = createUserDayTeamRepo(ctx, t, team, self.desk(), protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
-	self.statements = append(self.statements, "repo_create(team_record) by desk")
+	self.statements = append(self.statements, "repo_create(directory) by desk", "repo_create(team_record) by desk")
 	return self
-}
-
-// Keeps the entries client holds of its network's log for the close, before the next save of its configuration.
-func hearUserNetLog(ctx context.Context, t testing.TB, closing *caseClose, client *sidecar.ConfigClient) {
-	t.Helper()
-	if err := closing.hearLog(ctx, client); err != nil {
-		t.Fatalf("read the network's log: %v", err)
-	}
 }
 
 // The Owner's desk.
@@ -163,24 +155,13 @@ func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, 
 		t.Fatalf("%s's phone did not verify the Team: %v", name, err)
 	}
 	allowUserSdkPresence(ctx, t, person.Phone, member.MemberId)
-	person.VaultId = openUserNetVault(ctx, t, name, person.Phone, member.MemberId)
+	// their app makes their own record, now that it may decide what is asked there
+	person.VaultId = awaitWorldMemberVault(ctx, t, person.Phone.app.Core().ConfigFollower(), member.MemberId)
 	if _, err := self.team.Grant(ctx, self.desk(), self.recordId, member.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("let %s ask in the Team's record: %v", name, err)
 	}
-	self.statements = append(self.statements, "key_register by "+name+"'s phone", "repo_create(vault) by "+name+"'s phone", "repo_grant by desk")
+	self.statements = append(self.statements, "key_register by "+name+"'s phone", "repo_grant by desk")
 	return person
-}
-
-// Makes the person's own record from their phone, which signs it by their hand.
-func openUserNetVault(ctx context.Context, t testing.TB, name string, phone *userSdkPhone, memberId sidecar.Id) sidecar.Id {
-	t.Helper()
-	vault, err := phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("make %s's vault: %v", name, err)
-	}
-	return vault.RepoId()
 }
 
 // The Owner admits a device of member's on the desk.
@@ -250,6 +231,9 @@ func (self *userNetTeam) nameDevices(ctx context.Context, t testing.TB, natives 
 // Saves the Team's policy from the desk and waits until each of these devices follows it.
 func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy string, natives ...*userVariantNative) {
 	t.Helper()
+	// the policy is the Team's own: no service reads what its admin notes in it
+	note := self.world.World.T3().Net().Capture().CanaryText("net policy note")
+	policy = "// " + note + "\n" + policy
 	pin, err := self.team.SaveAclPolicy(ctx, self.desk(), policy)
 	if err != nil {
 		t.Fatalf("save the Team's policy: %v", err)
@@ -258,6 +242,16 @@ func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy st
 	for _, native := range natives {
 		native.AwaitConfig(ctx, t, pin.GetVersion())
 	}
+	// the desk reads back what the Team's log holds, note and all
+	plan, err := self.desk().Sidecar().PlanAclPolicy(ctx, []byte(policy))
+	if err != nil {
+		t.Fatalf("read the Team's policy: %v", err)
+	}
+	stored := string(plan.BaseHead.File(sidecar.ConfigHeadPolicyPath))
+	if stored != policy {
+		t.Errorf("the Team's log holds another policy than its admin saved: %q", stored)
+	}
+	showUserNet(self.closing, "desk", "the Team's policy", stored, note)
 }
 
 // What a network without a policy allows, but for its people's standing reach to each other's devices and their word on a
@@ -465,12 +459,6 @@ func awaitUserNetReach(ctx context.Context, t testing.TB, service *userNetServic
 	}
 	t.Cleanup(reached.close)
 	return reached
-}
-
-// Keeps what a device showed its person for the close, which holds it to every part.
-func showUserNet(closing *caseClose, device string, what string, screen string, parts ...string) {
-	closing.Screens().Showed(device, what, screen)
-	closing.Screens().Says(device, what, parts...)
 }
 
 // Nothing on this computer listens on port.

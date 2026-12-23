@@ -24,6 +24,9 @@ const (
 	open6Ask      = "[Enter to open, Esc to the prompt]"
 	open6Unsaved  = "· unsaved"
 	open6Conflict = "↑ ↓ choose · Enter select · Esc prompt, keeps your draft"
+
+	// What the console sends as it gives the terminal to a card, a question or an editor.
+	open6LeftScreen = "\x1b[?1049l"
 )
 
 // Waits until what the window painted since its last clearing is what holds asks for.
@@ -64,9 +67,11 @@ func open6Holds(texts ...string) func(string) bool {
 // Waits for the console's prompt with draft on it.
 func (self *userPar12Console) awaitPrompt(ctx context.Context, t testing.TB, draft string) *userPar12Screen {
 	t.Helper()
-	return self.await(ctx, t, "the prompt with "+draft, func(screen *userPar12Screen) bool {
-		return screen.prompt() == "> "+draft && screen.holds("[Session]")
-	})
+	return parseUserPar12Screen(self.awaitPainted(ctx, t, "the prompt with "+draft, func(frame string) bool {
+		screen := parseUserPar12Screen(frame)
+		// a card and its question stand below the screen the console left, whose old prompt is not back yet
+		return !strings.Contains(frame, open6LeftScreen) && screen.painted() && screen.prompt() == "> "+draft && screen.holds("[Session]")
+	}))
 }
 
 // Waits for the prompt to come back empty with line above it, which says how the edit ended.

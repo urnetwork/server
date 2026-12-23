@@ -32,6 +32,8 @@ const (
 	siteNoticeForged   = "Nothing here is exposed."
 	siteNoticeUnproven = "Look at my notes for the plumber."
 	siteNoticeNothing  = "I can't open your notes here."
+	siteNoticeLast     = "And now, when does the boiler man come?"
+	siteNoticeOpen     = "On Tuesday, your notes are open again."
 )
 
 // Sam's bot at ur.io wants his notes, whose text changed since he accepted it. He says Not now, which stops that call
@@ -60,7 +62,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 
 	self.askForNotes(ctx, t, bot, "first", siteNoticeLater, siteWaitingTurns("first", siteNoticeLeft)...)
 	asked := self.awaitTextAsked(ctx, t, bot, 2)
-	if item := self.sameText(ctx, t); item.Covered || item.Acknowledged != 1 || item.Summary != siteDialogRevised {
+	if item := self.sameText(ctx, t); item.Covered || !item.Changed || item.Acknowledged != 1 || item.Summary != siteDialogRevised {
 		t.Fatalf("before Sam answers, the page shows %+v", item.ComputeDisclosureView)
 	}
 	notNow := map[string]any{"agent": bot.Agent, "response": map[string]any{"id": asked.Id, "cancelled": true}}
@@ -95,12 +97,14 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self.reviseNotes(ctx, t, services, func(text *sidecar.ComputePolicyDisclosure) {
 		text.Revision, text.Locales[0].Summary = text.Revision+1, siteNoticeReworded
 	})
-	bot = self.reopenOn(ctx, t, newSitePageRelease(self.browser, services.policies, services.signed, nil), bot)
-	if item := self.sameText(ctx, t); !item.Covered || item.Version != 2 || item.Revision != 1 || item.Summary != siteNoticeReworded {
+	bots := []*sitePageAgent{bot}
+	bot = self.reopenOn(ctx, t, newSitePageRelease(self.browser, services.policies, services.signed, nil), bot, "sam-reads-again")
+	bots = append(bots, bot)
+	if item := self.sameText(ctx, t); !item.Covered || item.Changed || item.Version != 2 || item.Revision != 1 || item.Summary != siteNoticeReworded {
 		t.Fatalf("the page shows other words as %+v", item.ComputeDisclosureView)
 	}
 	questions := self.textsAsked()
-	self.askForNotes(ctx, t, bot, "third", siteNoticeOnce, userTool4Answered("third", siteNoticeNote, siteNoticeStill))
+	self.askForNotes(ctx, t, bot, "third", siteNoticeOnce, siteReadTurn("third", siteNoticeStill))
 	page.AwaitSaid(ctx, t, "chat", bot, siteNoticeStill)
 	page.AwaitRest(ctx, t, "chat", bot)
 	if again := self.textsAsked(); again != questions {
@@ -113,8 +117,9 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		text.Locales[0].Exposed = append(text.Locales[0].Exposed, siteNoticeFact)
 	})
 	newest := newSitePageRelease(self.browser, services.policies, services.signed, nil)
-	bot = self.reopenOn(ctx, t, newest, bot)
-	if item := self.sameText(ctx, t); item.Covered || !slices.Contains(item.Exposed, siteNoticeFact) {
+	bot = self.reopenOn(ctx, t, newest, bot, "sam-reads-changed")
+	bots = append(bots, bot)
+	if item := self.sameText(ctx, t); item.Covered || !item.Changed || !slices.Contains(item.Exposed, siteNoticeFact) {
 		t.Fatalf("the page shows the changed fact as %+v", item.ComputeDisclosureView)
 	}
 	self.askForNotes(ctx, t, bot, "fourth", siteNoticeChanged, siteWaitingTurns("fourth", siteNoticeSure)...)
@@ -127,38 +132,55 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	forged.Policy = signSiteNotes(t, services, func(text *sidecar.ComputePolicyDisclosure) {
 		text.Version, text.Locales[0].Summary = text.Version+1, siteNoticeForged
 	}).Document
-	bot = self.reopenOn(ctx, t, &forged, bot)
-	if reply := page.Call(ctx, t, "chat", "disclosures", "en"); reply.Ok || reply.Code != "unavailable" || strings.Contains(string(reply.raw), siteNoticeForged) {
-		t.Errorf("a policy under another's signature shows %s", reply.raw)
+	// a page that is not ready yet has no text to show either, so the chat is open before the page is asked for one
+	bot = self.reopenOn(ctx, t, &forged, bot, "sam-reads-unproven")
+	bots = append(bots, bot)
+	unproven := func() {
+		t.Helper()
+		if reply := page.Call(ctx, t, "chat", "disclosures", "en"); reply.Ok || reply.Code != "unavailable" || strings.Contains(string(reply.raw), siteNoticeForged) {
+			t.Errorf("a policy under another's signature shows %s", reply.raw)
+		}
 	}
-	self.askForNotes(ctx, t, bot, "fifth", siteNoticeUnproven, &computetest.ScriptedTurn{
-		Match: &computetest.ScriptedMatch{ToolCallId: "fifth"}, Text: []string{siteNoticeNothing},
-	})
+	unproven()
+	self.askForNotes(ctx, t, bot, "fifth", siteNoticeUnproven, siteReadTurn("fifth", siteNoticeNothing))
 	page.AwaitSaid(ctx, t, "chat", bot, siteNoticeNothing)
 	page.AwaitRest(ctx, t, "chat", bot)
-	self.requireNotesRead(t, notes, 3)
-	bot = self.reopenOn(ctx, t, newest, bot)
+	unproven()
+	if taken := len(notes.taken()); taken != 3 {
+		t.Fatalf("a policy under another's signature let the bot reach Sam's notes: %d calls", taken)
+	}
+	bot = self.reopenOn(ctx, t, newest, bot, "sam-reads-last")
+	bots = append(bots, bot)
 	if item := self.sameText(ctx, t); !item.Covered || item.Acknowledged != 3 || item.Summary != siteNoticeReworded {
 		t.Errorf("the page's true release shows %+v", item.ComputeDisclosureView)
 	}
+	self.askForNotes(ctx, t, bot, "sixth", siteNoticeLast, siteReadTurn("sixth", siteNoticeOpen))
+	page.AwaitSaid(ctx, t, "chat", bot, siteNoticeOpen)
+	page.AwaitRest(ctx, t, "chat", bot)
+	self.requireNotesRead(t, notes, 4)
 	if self.browser.Remaining() != 0 {
 		t.Errorf("%d turns of the script were never asked for", self.browser.Remaining())
 	}
 
 	capture, screens := closing.currentCapture(), closing.Screens()
-	screens.Showed("browser", "the chat", page.Said("chat", bot))
-	screens.Says("browser", "the chat", siteNoticeLeft, siteNoticeRead, siteNoticeStill, siteNoticeSure, siteNoticeNothing)
+	said, chats := []string{}, []string{}
+	for _, each := range bots {
+		said, chats = append(said, page.Said("chat", each)), append(chats, "repo_create(agent) by browser")
+	}
+	screens.Showed("browser", "the chats", strings.Join(said, "\n"))
+	screens.Says("browser", "the chats", siteNoticeLeft, siteNoticeRead, siteNoticeStill, siteNoticeSure, siteNoticeNothing, siteNoticeOpen)
 	closing.Plant(capture, "what Sam's note says", siteNoticeNote)
 	page.Do(ctx, t, "chat", sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
-	self.finishDialogs(ctx, t, "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
-		"repo_create(agents) by browser", "repo_create(agent) by browser")
+	// each chat keeps its record in a repo of its own
+	self.finishDialogs(ctx, t, append([]string{"repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
+		"repo_create(agents) by browser"}, chats...)...)
 }
 
-// Sam asks the bot on chat, whose first turn reads his notes at their service in the call id. rest are the bot's turns
+// Sam asks the bot on chat, whose first turn reads his one note at its service in the call id. rest are the bot's turns
 // after it.
 func (self *userSite3) askForNotes(ctx context.Context, t testing.TB, bot *sitePageAgent, id string, ask string, rest ...*computetest.ScriptedTurn) {
 	t.Helper()
-	call := userTool4Call(t, &computetest.ScriptedMatch{UserText: ask}, id, siteDialogConnection, http.MethodGet, userTool4MicrosoftOrigin+"/v1/notes", nil)
+	call := userTool4Call(t, &computetest.ScriptedMatch{UserText: ask}, id, siteDialogConnection, http.MethodGet, userTool4MicrosoftOrigin+"/v1/notes/note-1", nil)
 	if err := self.browser.Script(append([]*computetest.ScriptedTurn{call}, rest...)...); err != nil {
 		t.Fatal(err)
 	}
@@ -168,9 +190,14 @@ func (self *userSite3) askForNotes(ctx context.Context, t testing.TB, bot *siteP
 // The bot's turns around a call that waits on Sam: it says so, and says answer once it hears what became of the call.
 func siteWaitingTurns(id string, answer string) []*computetest.ScriptedTurn {
 	return []*computetest.ScriptedTurn{
-		{Match: &computetest.ScriptedMatch{ToolCallId: id}, Text: []string{siteDialogWaits}},
+		{Match: &computetest.ScriptedMatch{AfterToolCallId: id}, Text: []string{siteDialogWaits}},
 		{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + id}, Text: []string{answer}},
 	}
+}
+
+// The bot's turn once a call that waited on nobody has its result.
+func siteReadTurn(id string, answer string) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: id}, Text: []string{answer}}
 }
 
 // The last request the bot's model took, as JSON.
@@ -215,28 +242,28 @@ func (self *userSite3) textsAsked() int {
 	return count
 }
 
-// Sam closes ur.io and opens it again once release is out. It is the bot he left there, resting.
-func (self *userSite3) reopenOn(ctx context.Context, t testing.TB, release *sitePageRelease, bot *sitePageAgent) *sitePageAgent {
+// Sam ends the chat he had, closes ur.io, opens it again once release is out and starts the chat name. A chat he had not
+// ended would come back there once the closed page's claim on its run lapsed (DESIGN-COMPUTE 7.10), which SITE-3 is about.
+func (self *userSite3) reopenOn(ctx context.Context, t testing.TB, release *sitePageRelease, left *sitePageAgent, name string) *sitePageAgent {
 	t.Helper()
 	page := self.page
+	page.Do(ctx, t, "chat", sidecar.HarnessPageOpClose, map[string]any{"agent": left.Agent}, nil)
 	page.Close(ctx, t, "chat", false)
 	page.Promote(ctx, t, release)
 	if hello := page.Open(ctx, t, "chat"); !hello.MemberDevice {
 		t.Fatalf("the page opened again as %+v", hello)
 	}
 	page.AwaitAdmission(ctx, t, "chat", "admitted")
-	var reopened *sitePageAgent
+	// the new Worker starts a chat once it has read Sam's vault, and is unavailable until then
+	var started *sitePageReply
 	if err := page.await(ctx, func() bool {
-		view := struct {
-			Harness []*sitePageAgent `json:"harness"`
-		}{}
-		page.Do(ctx, t, "chat", sidecar.HarnessPageOpAgents, nil, &view)
-		if index := slices.IndexFunc(view.Harness, func(agent *sitePageAgent) bool { return agent.Name == bot.Name }); 0 <= index {
-			reopened = view.Harness[index]
+		started = page.Request(ctx, t, "chat", sidecar.HarnessPageOpAgent, map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName})
+		if !started.Ok && started.Code != "unavailable" {
+			t.Fatalf("the page that opened again starts no chat: %s\n%s", started.raw, page.diagnosis())
 		}
-		return reopened != nil && !reopened.Running
+		return started.Ok
 	}); err != nil {
-		t.Fatalf("the page opened again without the chat it closed on: %v\n%s", err, page.diagnosis())
+		t.Fatalf("the page that opened again starts no chat: %v: %s\n%s", err, started.raw, page.diagnosis())
 	}
-	return reopened
+	return page.Agent(ctx, t, "chat", name)
 }

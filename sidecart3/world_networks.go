@@ -934,12 +934,43 @@ func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, 
 // milliseconds, which a container's does (TestFs124CliOnT3's seed 32).
 const computePlanNoticeDelay = time.Minute
 
+// When a plan granted at now begins: computePlanNoticeDelay earlier, or right after the network's newest device where
+// one enrolled at home since. api tells a device that enrolled on its own store from one that enrolled on the hosted
+// one by these dates alone (model.NetworkHasLocalEnrolledSidecar), so a plan dated before the first would have api wait
+// for a hosted log that its first migration has yet to bring, and refuse the devices' tokens until then.
+func computePlanStart(ctx context.Context, networkId server.Id, now time.Time) (startTime time.Time, returnErr error) {
+	startTime = now.Add(-computePlanNoticeDelay)
+	if !model.GetNetworkLogLocalSettings().CommunityLocal {
+		return startTime, nil
+	}
+	if enrolled, err := model.NetworkHasLocalEnrolledSidecar(ctx, networkId); err != nil || !enrolled {
+		return startTime, err
+	}
+	server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			var newest time.Time
+			server.Raise(conn.QueryRow(ctx, `
+				SELECT max(create_time) FROM sidecar_identity WHERE network_id = $1 AND revoke_time IS NULL
+			`, networkId).Scan(&newest))
+			if first := newest.UTC().Add(time.Millisecond); startTime.Before(first) {
+				startTime = first
+			}
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return
+}
+
 // Puts networkId on a compute plan now for period, as a store's first paid period does: the Pro it includes,
 // through the product's own grant, and its compute_tier row, which makes the hosted store the network's current one
 // (§48.11). A binary that does not link the compute ledger has no compute_tier, and there Pro alone is hosted.
 func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Duration) (returnErr error) {
 	now := server.NowUtc()
-	startTime := now.Add(-computePlanNoticeDelay)
+	startTime, err := computePlanStart(ctx, networkId, now)
+	if err != nil {
+		return err
+	}
 	reference := "fixture-plan-" + networkId.String()
 	if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
 		NetworkId:     networkId,

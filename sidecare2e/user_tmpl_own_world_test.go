@@ -190,6 +190,10 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 					}
 					artifact = &sidecar.ProgramTemplateTool{Platform: "linux/amd64", Url: "https://" + tmplOwnTools + "/" + key,
 						Sha256: fmt.Sprintf("%x", sha256.Sum256(body)), Format: sidecar.ProgramTemplateToolFile, Commands: map[string]string{command: ""}}
+					if command == self.lacks {
+						// the tool's own program alone, which its check runs by the command the image would bring
+						artifact.Commands = map[string]string{program.Tool: ""}
+					}
 					served[key] = artifact
 				}
 				tool := *artifact

@@ -9,7 +9,9 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -100,13 +102,24 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	bw.bwHome = &bwHome{userVariantWorld: world, settings: home, Domains: serveBwDomains(t, world.World, home.Sender, home.Domains...)}
 	self.deviceNames[self.Owner.Sidecar().Identity().SidecarId] = "first device"
 	self.statements = append(self.statements, "repo_create(directory) by first device")
+	self.hearLog(ctx, t)
+
+	// The device that writes the Team's configuration turns its mail on: another of hers would make mail settings of her
+	// own scope, which no indexer of the Team may read.
+	mail, err := world.World.StartMail(ctx, self.Owner, false, home.Mail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.World.EnableMail(ctx, self.Owner, mail, home.Mail); err != nil {
+		t.Fatal(err)
+	}
+	mail.Close()
+	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(mailbox) by first device")
 
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
 	self.Phone = self.Receiver.userSdkPhone
 	self.Receiver.takeActs(ctx, t)
-	self.Receiver.enableMail(ctx, t)
-	self.statements = append(self.statements, "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop", "repo_create(mailbox) by laptop")
-	self.Address = self.Receiver.MakeAddress(ctx, t, home.LocalPart)
+	self.Address = self.makeAddress(ctx, t, home.LocalPart)
 	if settings.LaptopReceives {
 		self.Receiver.awaitServing(ctx, t)
 	}
@@ -122,6 +135,24 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	return self
 }
 
+// Dana's address, made on her laptop once its mail works on the Team's settings and holds her mailbox's key.
+func (self *bw6Team) makeAddress(ctx context.Context, t testing.TB, localPart string) string {
+	t.Helper()
+	mail, address := self.Receiver.Mail(ctx, t), ""
+	self.await(ctx, t, "Dana's laptop to make her address", func() error {
+		alias, err := mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: localPart})
+		if errors.Is(err, sidecar.ErrMailUnbound) || errors.Is(err, sidecar.ErrGkmUnavailable) {
+			return err
+		}
+		if err != nil || alias == nil || !alias.Known || alias.Address == "" {
+			t.Fatalf("make Dana's address %s: %v (%+v)", localPart, err, alias)
+		}
+		address = alias.Address
+		return nil
+	})
+	return address
+}
+
 // One of Dana's own devices, admitted by her first.
 func (self *bw6Team) addApp(ctx context.Context, t testing.TB, name string, hostClass string, receives bool) *bwApp {
 	t.Helper()
@@ -129,7 +160,7 @@ func (self *bw6Team) addApp(ctx context.Context, t testing.TB, name string, host
 	userFindAdmitPhone(ctx, t, self.Owner, app.app)
 	self.standApp(ctx, t, app.userSdkPhone)
 	self.deviceNames[app.sidecarId] = name
-	self.statements = append(self.statements, "sidecar_admit by first device", "key_register by "+name)
+	self.statements = append(self.statements, "sidecar_admit by first device")
 	return app
 }
 
@@ -153,10 +184,9 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	if _, err := self.World.InstallApprovalGate(ctx, device); err != nil {
 		t.Fatal(err)
 	}
-	// it looks for the Team's addresses as its mail starts, and next only after its long CheckInterval
-	if _, err := worldKeysAwaitGeneration(ctx, device, self.mailConfigRepo(t), 1, defaultWorldKeysSettings()); err != nil {
-		t.Fatalf("%s cannot read the Team's addresses: %v", name, err)
-	}
+	// a person's block set is hers: an indexer reads it with a receipt in its own record, which a daemon binds as it
+	// starts to follow the network
+	userDay4Record(ctx, t, device, false)
 	if indexer.mail, err = self.World.StartMail(ctx, device, true, self.indexerMail); err != nil {
 		t.Fatalf("start %s's mail: %v", name, err)
 	}
@@ -165,22 +195,6 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	}
 	self.indexers = append(self.indexers, indexer)
 	return indexer
-}
-
-// The repo of the Team's mail settings, its members' addresses among them.
-func (self *bw6Team) mailConfigRepo(t testing.TB) sidecar.Id {
-	t.Helper()
-	acl, err := self.Owner.Follower().VerifiedState().Acl()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, repoId := range acl.RepoIds() {
-		if acl.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_MAILCFG {
-			return repoId
-		}
-	}
-	t.Fatal("the Team has no repo of mail settings")
-	return sidecar.Id{}
 }
 
 // A sidecar of tag's, which is nobody's own device. adjust, where set, changes its settings before it starts.
@@ -219,6 +233,15 @@ func (self *bw6Team) sync(ctx context.Context, t testing.TB) {
 	if err := self.team.Sync(ctx, client.Pin().GetVersion()); err != nil {
 		t.Fatal(err)
 	}
+	self.hearLog(ctx, t)
+}
+
+// Keeps what the Team's log holds so far for the close: a client lets the entries before its last base but one go.
+func (self *bw6Team) hearLog(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := self.closing.hearLog(ctx, self.Owner.Follower().Client()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Waits until the Team's DNS names the key of every device that takes its mail now, which a sender checks by, and each
@@ -249,6 +272,10 @@ func (self *bw6Team) awaitKeys(ctx context.Context, t testing.TB) {
 	}
 	sources, asked := self.settings.Sender.SourceAddresses, 0
 	self.await(ctx, t, "every receiver to know Dana's address", func() error {
+		// it may read the Team's addresses only once its mail runs, and looks for them again after its long CheckInterval
+		for _, indexer := range self.indexers {
+			indexer.mail.LookForTest()
+		}
 		mta, err := openBwMta(ctx, self.World, self.Dns, sources[asked%len(sources)], self.settings.Sender)
 		if err != nil {
 			return err
@@ -333,12 +360,10 @@ func (self *bw6Team) shares(t testing.TB, repoId sidecar.Id) []sidecar.Id {
 // The statements of the Team's log so far, in its order, by the names the close knows them by.
 func (self *bw6Team) logStatements(ctx context.Context, t testing.TB) []string {
 	t.Helper()
+	self.hearLog(ctx, t)
 	client := self.Owner.Follower().Client()
-	if err := client.CatchUp(ctx); err != nil {
-		t.Fatal(err)
-	}
 	statements := []string{}
-	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
+	for _, read := range self.closing.heardEntries(client, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the Team's log: %v", read.N, err)
@@ -427,12 +452,27 @@ func (self *bw6Team) addAuditReader(ctx context.Context, t testing.TB, repoKind 
 	if !ok {
 		t.Fatal("the Team has no audit tag")
 	}
-	if _, err := self.team.FileStatement(ctx, self.Owner, bridge.SignedType_SIGNED_AUDIT_OPT_IN, &protocol.AuditOptIn{
+	// no one signer opts in to an audit reader: it is proposed, and done at once where the Team's owners need no second
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	optIn, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.AuditOptIn{
+		Header: &bridge.StatementHeader{
+			NetworkId: sidecar.Id(self.team.NetworkId).Bytes(), At: self.Owner.Follower().Client().Pin(), Nonce: nonce,
+			NotAfterMs: time.Now().Add(time.Minute).UnixMilli(),
+		},
 		ReaderAtoms: [][]byte{tagId.Bytes()}, NotAfter: time.Now().Add(7 * 24 * time.Hour).UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := self.team.FileStatement(ctx, self.Owner, bridge.SignedType_SIGNED_AUTHORITY_PROPOSAL, &protocol.AuthorityProposal{
+		StatementType: uint32(bridge.SignedType_SIGNED_AUDIT_OPT_IN), Statement: optIn,
 	}); err != nil {
 		t.Fatalf("opt in to the audit reader: %v", err)
 	}
-	self.statements = append(self.statements, "audit_opt_in by first device")
+	self.statements = append(self.statements, "authority_proposal by first device")
 	policy := self.team.AclPolicy(self.team.settings.Grants...)
 	policy = strings.TrimSuffix(policy, "}") + fmt.Sprintf(`, "audit": {"reader": "tag:audit", "repos": ["kind:%s"]}}`, repoKind)
 	if _, err := self.team.SaveAclPolicy(ctx, self.Owner, policy); err != nil {

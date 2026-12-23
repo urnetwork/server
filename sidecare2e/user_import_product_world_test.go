@@ -428,6 +428,8 @@ func (self *userImportProductRoom) path(root string, name string) string {
 func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.EnclaveSshBinding, address netip.Addr, file *sidecar.EnclaveSettingsFile,
 	read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
 	core := self.room.guest.Sidecar()
+	// a failed setup's room can be gone before the case asks whose sessions were its
+	self.noteClient()
 	target := sidecar.EnclaveLifecycleTarget{EnclaveId: file.EnclaveId, SidecarId: core.Identity().SidecarId}
 	for _, incarnation := range file.Incarnations {
 		target.Incarnation = max(target.Incarnation, incarnation.Incarnation)

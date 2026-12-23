@@ -211,6 +211,12 @@ func TestE2eUserHome8(t *testing.T) {
 		for _, network := range []*userHome8Network{dana, kim} {
 			journey.requireShown(ctx, network)
 		}
+		for _, network := range []*userHome8Network{sam, acme, lee, ben} {
+			expected = append(expected, &caseNetwork{
+				network: network.T3Network, gone: "its window ended, and the worker deleted its hosted log and files",
+				draws: map[string]int64{sidecar.QuotaMeterEvs: int64(len(network.text))},
+			})
+		}
 		privacy.Check(ctx, t)
 		closing.expect(expected...)
 		closing.finish(ctx, t)
@@ -248,6 +254,8 @@ type userHome8Network struct {
 	reason string
 	// every warning its owner must have been sent by now, oldest first
 	warnings []*userHome8Warning
+	// it moved home, and evs freed what it had in the hosted store
+	freed bool
 }
 
 type userHome8Warning struct {
@@ -255,6 +263,8 @@ type userHome8Warning struct {
 	reason   string
 	leadDays int
 	end      time.Time
+	// nothing was left to delete when it went out
+	freed bool
 }
 
 // The world with its clock, its worker and its mail.
@@ -450,7 +460,7 @@ func (self *userHome8Journey) requireWarnings(ctx context.Context) {
 					return warning.kind == network.kind && warning.leadDays == days
 				})
 				if !sent && !now.Before(network.end.Add(-lead)) {
-					network.warnings = append(network.warnings, &userHome8Warning{kind: network.kind, reason: network.reason, leadDays: days, end: network.end})
+					network.warnings = append(network.warnings, &userHome8Warning{kind: network.kind, reason: network.reason, leadDays: days, end: network.end, freed: network.freed})
 				}
 			}
 		}
@@ -461,7 +471,8 @@ func (self *userHome8Journey) requireWarnings(ctx context.Context) {
 		for index, want := range network.warnings {
 			mail := mails[index]
 			sent := mail.warning
-			if sent.Kind != want.kind || sent.LeadDays != want.leadDays || !sent.DeletionTime.Equal(want.end) || sent.HostedByteCount < int64(len(network.text)) {
+			if sent.Kind != want.kind || sent.LeadDays != want.leadDays || !sent.DeletionTime.Equal(want.end) ||
+				want.freed != (sent.HostedByteCount == 0) || !want.freed && sent.HostedByteCount < int64(len(network.text)) {
 				t.Fatalf("%s's warning %d is %+v, want %+v", network.Name, index+1, sent, want)
 			}
 			left := fmt.Sprintf("in %d days", want.leadDays)
@@ -621,13 +632,18 @@ func (self *userHome8Journey) requireDeleted(ctx context.Context, networks ...*u
 		self.clock.advanceTo(self.jobs.nextRun())
 		self.jobs.run(ctx)
 	}
+	// a shred waits out the time evs keeps a repo's state, here on the worker's clock alone, which evs does not share
+	select {
+	case <-ctx.Done():
+	case <-time.After(evsservice.DefaultEvsSettings().RepoCacheTtl):
+	}
 	for _, network := range networks {
 		self.requireNoGrace(ctx, network)
 		if ended, err := model.DowngradeGraceDeleteEnded(ctx, network.NetworkId, network.fell); err != nil || !ended {
 			t.Fatalf("%s's deletion did not end as one of the fall at %s: %v", network.Name, network.fell, err)
 		}
-		if _, err := network.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userHome8FilePath, Fresh: true}, &strings.Builder{}); err == nil {
-			t.Fatalf("%s's laptop still reads the hosted copy", network.Name)
+		if _, err := network.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userHome8FilePath, Fresh: true}, &strings.Builder{}); !sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_SHREDDING) {
+			t.Fatalf("%s's laptop is not told that the hosted copy is deleted: %v", network.Name, err)
 		}
 	}
 	// what the last stage takes of a log it takes at once
@@ -824,14 +840,16 @@ func (self *userHome8Mailbox) SendAccountMessageTemplate(recipient string, templ
 	return nil
 }
 
-// The worker's queue with the grace's deletion and evs's shred in it, on the world's clock.
+// The worker's queue with the grace's deletion, evs's shred, its daily reconciler and its hourly evacuation of the shared
+// batches in it, on the world's clock.
 type userHome8Jobs struct {
-	t         testing.TB
-	clock     *caseWorldClock
-	worker    *evsConcurrencyWorker
-	host      sidecar.ServiceHost
-	tasks     *sidecartest.FakeTasks
-	closeGate func()
+	t      testing.TB
+	clock  *caseWorldClock
+	worker *evsConcurrencyWorker
+	host   sidecar.ServiceHost
+	tasks  *sidecartest.FakeTasks
+	// what ends the queue's gate, its quota and its write budget
+	closes []func()
 	// the stores were restored and the devices are putting their logs back, which holds every deletion
 	siteLost atomic.Bool
 	// the jobs' own errors, which the queue would only retry
@@ -849,9 +867,15 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 	if err != nil {
 		t.Fatal(err)
 	}
-	self := &userHome8Jobs{t: t, clock: clock, worker: worker, host: *worker.host, closeGate: closeGate,
+	quota, endQuota, err := world.blockQuota(server.InternalGateCallerEvs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+	self := &userHome8Jobs{t: t, clock: clock, worker: worker, host: *worker.host, closes: []func(){stopBudget, endQuota, closeGate},
 		tasks: sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)}
-	self.host.Clock, self.host.Tasks = clock, self.tasks
+	self.host.Clock, self.host.Tasks, self.host.Budget, self.host.Quota = clock, self.tasks, budget, quota
+	self.host.Blobs = userStoreRetentionBlobs{worker.host.Blobs}
 	first, err := self.host.Blobs.FirstCluster()
 	if err != nil {
 		t.Fatal(err)
@@ -866,6 +890,17 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 		_, err := evsservice.RunShred(ctx, &self.host, shred, args)
 		return err
 	})
+	reconcile := &sidecar.TaskRequest{Name: evsservice.EvsReconcileTaskName, OnceKey: evsservice.EvsReconcileTaskName, RunAt: clock.Now()}
+	self.register(reconcile.Name, func(ctx context.Context, args []byte) error {
+		next := *reconcile
+		next.RunAt = clock.Now().Add(24 * time.Hour)
+		if err := self.tasks.Schedule(ctx, &next); err != nil {
+			return err
+		}
+		_, err := evsservice.RunReconcile(ctx, &self.host, &evsservice.EvsReconcileDeps{Deletions: shred.Deletions})
+		return err
+	})
+	self.register(evsservice.EvsEvacuateTaskName, self.evacuate)
 	deletion := &sidecarrestore.DowngradeGraceDeleteDeps{
 		Blobs: self.host.Blobs, Tasks: self.tasks, Budget: self.host.Budget, Clock: clock,
 		Sequencer: model.NewConfigLogSequencer(first, nil, nil),
@@ -875,14 +910,42 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 	self.register(sidecarrestore.DowngradeGraceDeleteJobName, func(ctx context.Context, args []byte) error {
 		return sidecarrestore.RunDowngradeGraceDeleteJob(ctx, deletion, args)
 	})
-	if err := self.tasks.Schedule(ctx, sidecarrestore.DowngradeGraceDeleteStartRequest(clock.Now())); err != nil {
-		t.Fatal(err)
+	for _, first := range []*sidecar.TaskRequest{
+		reconcile, evsservice.EvsEvacuateStartTaskRequest(clock.Now()), sidecarrestore.DowngradeGraceDeleteStartRequest(clock.Now()),
+	} {
+		if err := self.tasks.Schedule(ctx, first); err != nil {
+			t.Fatal(err)
+		}
 	}
 	model.SetDowngradeGraceDeleteQueue(func(ctx context.Context, _ server.PgTx, _ server.Id, _ *model.NetworkDowngradeGrace) error {
 		return self.tasks.Schedule(ctx, sidecarrestore.DowngradeGraceDeleteStartRequest(clock.Now()))
 	})
 	t.Cleanup(func() { model.SetDowngradeGraceDeleteQueue(nil) })
 	return self
+}
+
+// One run of evs's evacuation as taskworker binds it: the hourly start, or one cluster's batches a day old.
+func (self *userHome8Jobs) evacuate(ctx context.Context, args []byte) error {
+	settings := evsservice.DefaultEvsSettings()
+	settings.InstanceFormat = sidecar.EvsRepoFormat2
+	deps := &evsservice.EvacuatorDeps{EvsSettings: settings, Format2: evsservice.NewFormat2Gate(&self.host)}
+	if len(args) == 0 {
+		_, err := evsservice.RunEvacuation(ctx, &self.host, deps, args)
+		return err
+	}
+	usage, err := sidecar.NewQuotaUsageBatcher(ctx, &self.host, sidecar.QuotaProducerTaskworker, nil)
+	if err != nil {
+		return err
+	}
+	defer usage.Close()
+	deps.Usage = usage
+	if deps.Drops, err = evsservice.NewDropTable(&self.host, evsservice.NewBudgetedBlobs(self.host.Blobs), nil, nil); err != nil {
+		return err
+	}
+	if _, err := evsservice.RunEvacuation(ctx, &self.host, deps, args); err != nil {
+		return err
+	}
+	return usage.Drain(ctx)
 }
 
 func (self *userHome8Jobs) register(name string, run sidecar.TaskFunction) {
@@ -896,7 +959,9 @@ func (self *userHome8Jobs) register(name string, run sidecar.TaskFunction) {
 }
 
 func (self *userHome8Jobs) close() {
-	self.closeGate()
+	for _, end := range self.closes {
+		end()
+	}
 	self.worker.close()
 }
 

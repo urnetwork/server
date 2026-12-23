@@ -704,6 +704,7 @@ func TestE2eUserNotice14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		awaitNoticeRepoKey(ctx, t, "phone", core, folderId)
 		if file := userFindRead(ctx, t, phone.app.GetEvs(), sdkFolderId, folderPath, 0); string(file.Data) != folderText {
 			t.Fatalf("the phone opens the folder's file as %q", file.Data)
 		}

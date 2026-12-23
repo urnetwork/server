@@ -423,6 +423,16 @@ func (self *userStore1Clone) head(ctx context.Context, t testing.TB) string {
 	return self.run(ctx, t, "rev-parse", "HEAD")
 }
 
+// A git command that must go through. Where it does not, the daemons' logs say why, which git's words to a person do not.
+func (self *userStore1Clone) run(ctx context.Context, t testing.TB, args ...string) string {
+	t.Helper()
+	output, err := self.try(ctx, args...)
+	if err != nil {
+		t.Fatalf("git %s on the %s: %v (%s)\n%s", strings.Join(args, " "), self.native.Name, err, output, self.native.recentLogs())
+	}
+	return strings.TrimSpace(output)
+}
+
 // A git command a person sees fail.
 func (self *userStore1Clone) try(ctx context.Context, args ...string) (string, error) {
 	command := exec.CommandContext(ctx, self.binary, args...)

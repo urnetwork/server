@@ -175,6 +175,8 @@ type userParModel struct {
 	stateLock sync.Mutex
 	rules     []*userParRule
 	calls     []*computetest.ScriptedCall
+	// each message a rule answers, as the case wrote it
+	texts []string
 	// what each call asked as it came, for a case that fails
 	asked []string
 }
@@ -199,6 +201,11 @@ func (self *userParModel) rule(count int, match func(*sidecar.InferCall) bool, t
 
 // One answer to the person's or another run's message that holds text.
 func (self *userParModel) onText(text string, turn *computetest.ScriptedTurn) {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.texts = append(self.texts, text)
+	}()
 	self.rule(1, func(call *sidecar.InferCall) bool {
 		return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
 			return message.Role == sidecar.InferRoleUser && strings.Contains(message.Text(), text)
@@ -670,15 +677,16 @@ func withUserParStackWorld(t *testing.T, name string, models []*sidecar.InferMan
 		if _, err := team.SaveAclPolicy(ctx, stack.laptop, `{"evidenceDefault":["device"]}`); err != nil {
 			t.Fatal(err)
 		}
+		// before the phone is here, whose app makes the vault itself where none stands
+		if stack.vaultId, err = createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
+			t.Fatal(err)
+		}
 		stack.phone = openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer stack.phone.close(t)
 		userFindAdmitPhone(ctx, t, stack.laptop, stack.phone.app)
 		registration, err := userBotAgentsClient(t, stack.laptop).RegisterMe(ctx, nil)
 		if err != nil || registration == nil {
 			t.Fatalf("prepare the signed agents repo: %v", err)
-		}
-		if stack.vaultId, err = createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
-			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world, team.WorldNetwork, registration.AgentsRepoId, stack.vaultId)
 		// the approval replica below opens the vault by this file
@@ -719,7 +727,12 @@ func checkUserParPrivacy(t testing.TB, privacy *sidecartest.PrivacyCapture, priv
 		t.Fatalf("the privacy check looks for %d texts in %d parts of requests and answers", len(private), privacy.ItemCount(sidecartest.PrivacyClassHandler))
 	}
 	for _, text := range private {
-		privacy.AddSecret(fmt.Sprintf("%.40q", text), []byte(text))
+		if label := fmt.Sprintf("%.40q", text); len(text) < sidecartest.DefaultPrivacyCaptureSettings().SecretMinByteCount {
+			// as short as a file's name: looked for as it is written, since its encodings turn up by chance
+			privacy.Forbid(label, []byte(text))
+		} else {
+			privacy.AddSecret(label, []byte(text))
+		}
 	}
 	for _, finding := range privacy.Scan() {
 		t.Errorf("the store's front carried %s as %s in %s", finding.Needle, finding.Form, finding.Class)

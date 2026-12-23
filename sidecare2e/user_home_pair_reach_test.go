@@ -22,8 +22,10 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -183,9 +185,11 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(userVariantIsland)
 		settings.Laptop = true
+		// Sam's session on the laptop stands open for the whole case
+		settings.TerminalTimeout = 8 * time.Minute
 		settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), settings.TerminalTimeout)
 		defer cancel()
 		islands, laptop, phone := newHome2Islands(t, world), world.Laptop, world.Phone
 		capture := closing.currentCapture()
@@ -199,7 +203,17 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		// configuration that stands still
 		device := newUserBot5Device(ctx, t, phone.app, laptop.Binding.SidecarId)
 		// the app's shell says that the tunnel runs once its VPN component is up: a harness is dialed over no other
-		startNet1PhonePath(ctx, t, world).device.SetTunnelStarted(true)
+		path := startNet1PhonePath(ctx, t, world)
+		path.device.SetTunnelStarted(true)
+		// the phone's role runs again for its VPN component, and lists nothing until its configuration stands again
+		if err := s5Wait(ctx, func() error {
+			if status := path.status(world.NetworkId()); status == nil || status.Posture != "enforcing_doc" && status.Posture != "enforcing_nodoc" {
+				return fmt.Errorf("the phone's VPN component's network is %+v", status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		view, target := device.view, device.harness
 		listed := func() *sidecar.RemoteHarnessListEntry {
 			list := userBot4Decode[sidecar.RemoteHarnessList](t, func() (string, error) { return view.Harnesses(`{"live":true}`) })
@@ -265,6 +279,8 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 			return 0 <= at
 		})
 		terminal.Await(home2Steered)
+		closing.Screens().Showed("laptop", "Sam's session", terminal.screen())
+		closing.Screens().Says("laptop", "Sam's session", home2Ask, home2Steer, home2Steered)
 		closing.Screens().Showed("phone", "the laptop's bot", heard)
 		closing.Screens().Says("phone", "the laptop's bot", home2Steered)
 		if left := model.Remaining(); left != 0 {
@@ -272,6 +288,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 
 		// once unpaired the laptop is nobody the phone knows
+		islands.expectWindowsEnd(ctx, t, closing)
 		view.Unmanage(target)
 		islands.unpair(ctx, t)
 		if entry := listed(); entry != nil {
@@ -282,10 +299,40 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 		terminal.Answer("/quit")
 		terminal.End()
-		finishHome2Reach(ctx, t, islands, closing, "delegation by phone", "key_register by phone", "sidecar_admit by phone",
+		finishHome2Reach(ctx, t, islands, closing, "key_register by phone", "delegation by phone", "sidecar_admit by phone",
 			"sidecar_revoke by phone")
 	})
 	run.Complete()
+}
+
+// The phone reaches the laptop's harness from clients of its own, each a window's, which end with the link. The laptop's
+// daemon may still have something to send to one that ended, and gets no contract for it. Call it while the link stands:
+// api then still holds those clients' rows.
+func (self *home2Islands) expectWindowsEnd(ctx context.Context, t testing.TB, closing *caseClose) {
+	t.Helper()
+	phoneClientId := self.world.Phone.app.Core().Identity().ClientId
+	ids := []string{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `
+			SELECT client_id FROM network_client WHERE network_id = $1 AND source_client_id = $2
+		`, server.Id(self.world.NetworkId()), server.Id(phoneClientId))
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var clientId server.Id
+				server.Raise(result.Scan(&clientId))
+				ids = append(ids, clientId.String())
+			}
+		})
+	})
+	if len(ids) == 0 {
+		t.Fatal("api holds no window client of the phone, over which it reached the laptop's bot")
+	}
+	pattern := `^\[s\]` + self.laptop.Binding.ClientId.String() + `->\[\]\.\.\.(` + strings.Join(ids, "|") +
+		`) s\([0-9a-f-]+\) exit could not create contract\.$`
+	if err := closing.Surprises().Expect("the laptop still had something to send to a window of the phone that ended",
+		sidecartest.CaseSurpriseError, pattern, 0, len(ids)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The laptop's daemon again with a local model that the case scripts, on the ur that takes one.

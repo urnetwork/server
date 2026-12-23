@@ -171,7 +171,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		}
 
 		// its name on both devices, and its private name on the laptop
-		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
+		nameUserStart2Laptop(ctx, t, closing, laptop, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
 		requireUserStart2PhoneName(ctx, t, world, laptop, "dana-laptop", echo)
 
@@ -470,6 +470,27 @@ func requireUserStart2NoAuthenticator(ctx context.Context, t testing.TB, closing
 	closing.Screens().Says("laptop", "add-presence", sidecar.ErrPresenceUnavailable.Error())
 	if listed, err := laptop.run(ctx, "keys", "ls"); err != nil || !strings.Contains(listed, "no presence key") {
 		t.Fatalf("ur keys ls after it: %v\n%s", err, listed)
+	}
+}
+
+// Dana names the laptop with `ur` on it, after a no and a yes on its terminal.
+func nameUserStart2Laptop(ctx context.Context, t testing.TB, closing *caseClose, laptop *userVariantNative, name string) {
+	t.Helper()
+	for _, answer := range []string{"no", "yes"} {
+		naming := laptop.Terminal(ctx, t, "devices", "name", laptop.Binding.SidecarId.String(), name)
+		if shown := naming.Await("[y/N] "); !strings.Contains(shown, name) {
+			t.Fatalf("the laptop does not say which name it asks about: %q", shown)
+		}
+		naming.Answer(answer)
+		words, says := naming.Finish(), "nothing changed"
+		if answer == "yes" {
+			says = laptop.Binding.SidecarId.String() + " is " + name + " now"
+		}
+		if !strings.Contains(words, says) {
+			t.Fatalf("the laptop answers Dana's %s with %q", answer, words)
+		}
+		closing.Screens().Showed("laptop", "name answered "+answer, words)
+		closing.Screens().Says("laptop", "name answered "+answer, says)
 	}
 }
 
