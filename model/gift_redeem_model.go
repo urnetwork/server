@@ -418,9 +418,7 @@ func endGiftRenewalsInTx(tx server.PgTx, ctx context.Context, clawback *giftClaw
 		return a.Cmp(b)
 	})
 	for _, networkId := range slices.Compact(yearNetworkIds) {
-		if stackedAfter, ok := makeGoodStackedAfter[networkId]; ok {
-			slideStackedMakeGoodsInTx(tx, ctx, networkId, stackedAfter, now)
-		}
+		slideMakeGoodsAfterEndInTx(tx, ctx, networkId, makeGoodStackedAfter, now)
 	}
 	return
 }
@@ -550,9 +548,10 @@ func NetworkLastGiftWindowEnd(ctx context.Context, networkId server.Id) (end tim
 const rebaseQueuedGiftYearsBatchSize = 1000
 
 // RebaseQueuedGiftYears is the hourly reconciliation of the queue of Pro terms
-// that wait: gift years, and terms paid once with a coin (queuedProMarkets). A
+// that wait: gift years, terms paid with a coin or gamma, and card periods
+// (queuedProMarkets). A
 // gift year redeemed while the network had paid Pro is queued after that cover
-// (giftProCoverEndInTx), and so is a coin term (PaidProCoverEndInTx). When the
+// (giftProCoverEndInTx), and so are the others (PaidProCoverEndInTx). When the
 // cover then ends early (a store refund or revocation, a card period cut, a
 // refunded gift year ahead of it), the queued terms would leave the network
 // without Pro until their start. So for every network with a term queued after
@@ -586,8 +585,8 @@ func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[serv
 	return
 }
 
-// The networks with a gift year or a coin term queued after now and no paid
-// cover at now.
+// The networks with a term of queuedProMarkets queued after now and no paid cover
+// at now.
 func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (networkIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -633,13 +632,13 @@ func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (network
 type queuedProTerm struct {
 	market        SubscriptionMarket
 	transactionId string
-	// a gift year's code; nil for a coin term
+	// a gift year's code; nil for a coin or gamma term
 	balanceCodeId *server.Id
 	markerId      server.Id
 	startTime     time.Time
 	endTime       time.Time
-	// where the next term starts: a gift year's end, a coin term's end less its
-	// grace
+	// where the next term starts: a gift year's end, a coin or gamma term's end
+	// less its grace
 	paidEndTime time.Time
 }
 

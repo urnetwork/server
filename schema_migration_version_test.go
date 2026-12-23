@@ -75,6 +75,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the address a password reset code was sent to", sql: userAuthResetAddressSchemaSql, version: UserAuthResetAddressSchemaMigrationVersion},
 		{name: "the OpenVPN profiles a proxy's revoke revoked", sql: proxyClientOpenVpnProfileRevokeSchemaSql, version: ProxyClientOpenVpnProfileRevokeMigrationVersion},
 		{name: "the side tables of a HOT contract close", sql: contractHotCloseSchemaSql, version: ContractHotCloseMigrationVersion},
+		{name: "a Gamma purchase that waits for another one", sql: gammaSecondPurchaseSchemaSql, version: GammaSecondPurchaseSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

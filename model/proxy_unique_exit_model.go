@@ -257,6 +257,11 @@ type UniqueExitSettings struct {
 	// this often
 	ConfirmInterval        time.Duration
 	AssignmentPollInterval time.Duration
+	// an auto proxy's loaded device checks a held exit this often: the check
+	// that finds the exit answering again gives it back to the proxy
+	// (ConfirmProxyExitKeys). Its cost is a strict confirm's. Non-positive
+	// checks at every poll
+	HeldConfirmInterval time.Duration
 	// a strict proxy's device re-confirms its exit this often instead while
 	// the proxy is in use (StrictInUseWindow), and at every poll while its
 	// gate is closed. The default is the poll interval, so every poll of a
@@ -348,6 +353,7 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		CandidateDraws:                       3,
 		ConfirmInterval:                      30 * time.Minute,
 		AssignmentPollInterval:               15 * time.Second,
+		HeldConfirmInterval:                  time.Minute,
 		StrictConfirmInterval:                15 * time.Second,
 		StrictQuietConfirmInterval:           time.Minute,
 		StrictInUseWindow:                    10 * time.Minute,
@@ -388,8 +394,8 @@ func Testing_SetUniqueExitSettings(settings *UniqueExitSettings) func() {
 var (
 	proxyUniqueExitAllocations = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_proxy_unique_exit_allocations_total",
-		Help: "Unique-exit allocations by result: assigned, no_supply, or collision_retry for a candidate another allocation took first",
-	}, []string{"result"})
+		Help: "Unique-exit allocations by result: assigned, no_supply, collision_retry for a candidate another allocation took first, or returned for a held exit given back to its proxy. no_supply alone has the country it was asked in, a two-letter code or other",
+	}, []string{"result", "country"})
 	proxyUniqueExitReplacements = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_proxy_unique_exit_replacements_total",
 		Help: "Unique-exit proxies moved to a new exit, by reason",
@@ -1379,7 +1385,7 @@ func insertProxyExitAssignmentInTx(
 	for _, candidate := range candidates {
 		if !tryLockUniqueExitProviderInTx(ctx, tx, candidate.ProviderClientId) ||
 			!tryLockUniqueExitKeyInTx(ctx, tx, networkId, candidate.EgressKey) {
-			proxyUniqueExitAllocations.WithLabelValues("collision_retry").Inc()
+			proxyUniqueExitAllocations.WithLabelValues("collision_retry", "").Inc()
 			continue
 		}
 		if settings.PinsPerProvider <= proxyExitSlotPinCountInTx(ctx, tx, candidate.ProviderClientId, server.Id{}, settings, now) {
@@ -1427,10 +1433,10 @@ func insertProxyExitAssignmentInTx(
 			assignment.AssignedAt,
 		))
 		if tag.RowsAffected() == 1 {
-			proxyUniqueExitAllocations.WithLabelValues("assigned").Inc()
+			proxyUniqueExitAllocations.WithLabelValues("assigned", "").Inc()
 			return assignment
 		}
-		proxyUniqueExitAllocations.WithLabelValues("collision_retry").Inc()
+		proxyUniqueExitAllocations.WithLabelValues("collision_retry", "").Inc()
 	}
 	return nil
 }
@@ -1922,10 +1928,16 @@ func markProxyExitPinSlotLostInTx(ctx context.Context, tx server.PgTx, assignmen
 // A strict proxy (HOSTED-PROXY-RESIDENTIAL-LOCK.md) never takes a new key: a
 // new address marks the exit failing ip_changed, which the sweeper holds,
 // and a held strict exit whose pinned address answers again is reactivated,
-// unless the sweeper would hold it again (strictProxyExitFailure).
+// unless the sweeper would hold it again (heldProxyExitFailure).
 // A residential-locked proxy in another mode cannot take one either, since
 // only a probed address was classified: the new address marks the exit
 // failing exit_class, which the sweeper replaces (auto) or holds (manual).
+//
+// An auto proxy's held exit that answers its device again is reactivated the
+// same way: the proxy goes back to the exit it still runs on, instead of
+// waiting for another one. An unlocked one may answer from a new address the
+// network does not hold, as an active one may. A manual proxy's hold ends only
+// with a rotate.
 func ConfirmProxyExit(
 	ctx context.Context,
 	proxyClientId server.Id,
@@ -1952,11 +1964,12 @@ func ConfirmProxyExitKeys(
 	observedKey := observedKeys[0]
 	settings := GetUniqueExitSettings()
 	outcome = ProxyExitConfirmStale
-	// the held strict exit whose pinned address answered, and its lock
+	// the held exit that answered, its lock, and what its return is reported as
 	var held *proxyExitAssignment
 	var heldExitClass string
+	var heldOutcome string
 	server.Tx(ctx, func(tx server.PgTx) {
-		held, heldExitClass = nil, ""
+		held, heldExitClass, heldOutcome = nil, "", ""
 		assignment := loadLiveProxyExitAssignmentInTx(ctx, tx, proxyClientId)
 		if assignment == nil || assignment.AssignmentId != assignmentId {
 			outcome = ProxyExitConfirmStale
@@ -1965,8 +1978,11 @@ func ConfirmProxyExitKeys(
 		replaceMode, exitClass := loadProxyUniqueExitModeInTx(ctx, tx, proxyClientId)
 		matched := uniqueExitKeyIndex(observedKeys, assignment.EgressKey)
 		if assignment.State == proxyExitAssignmentReplacing {
-			if replaceMode == UniqueExitReplaceStrict && 0 <= matched {
-				held, heldExitClass = assignment, exitClass
+			switch {
+			case 0 <= matched && (replaceMode == UniqueExitReplaceStrict || replaceMode == UniqueExitReplaceAuto):
+				held, heldExitClass, heldOutcome = assignment, exitClass, ProxyExitConfirmMatch
+			case matched < 0 && replaceMode == UniqueExitReplaceAuto && exitClass == "":
+				held, heldOutcome = assignment, ProxyExitConfirmChangedUnique
 			}
 			outcome = ProxyExitConfirmStale
 			return
@@ -2100,8 +2116,8 @@ func ConfirmProxyExitKeys(
 		))
 		outcome = ProxyExitConfirmChangedUnique
 	})
-	if held != nil && reactivateStrictProxyExit(ctx, held, heldExitClass, now) {
-		outcome = ProxyExitConfirmMatch
+	if held != nil && reactivateHeldProxyExit(ctx, held, heldExitClass, observedKeys, true, now) {
+		outcome = heldOutcome
 	}
 	proxyUniqueExitConfirms.WithLabelValues(outcome).Inc()
 	return
@@ -2127,21 +2143,22 @@ func loadProxyUniqueExitModeInTx(ctx context.Context, tx server.PgTx, proxyClien
 	return
 }
 
-// strictProxyExitFailure is the failure the sweeper would hold a strict exit
-// for now, by what it reads about the exit's provider: a bad verdict, an exit
-// that is no longer residential (for a locked proxy), or a provider that is
-// offline. Empty is none.
+// heldProxyExitFailure is the failure the sweeper would hold or replace an
+// exit for now, by what it reads about the exit's provider: a bad verdict, an
+// exit that is no longer residential (for a locked proxy), or a provider that
+// is offline. Empty is none.
 //
-// A confirm that just saw the pinned address answers the sweeper's two other
-// reasons itself, through the proxy's own tunnel: that the address is the
-// pinned one (ip_changed), and that the device reaches the exit
-// (unreachable).
+// A confirm that just saw the exit's address answers the sweeper's other
+// reasons itself, through the proxy's own tunnel: that a strict proxy's
+// address is the pinned one (ip_changed), and that the device reaches the exit
+// (unreachable). A return without a confirm is never made for an unreachable
+// exit (proxyExitProbe.returns).
 //
 // The reads are the sweeper's own, so the two agree: an exit this passes is not
 // held again at the next pass. A read that fails is an error, and says nothing
 // about the exit: the sweeper decides nothing on it, and a held exit stays
 // held.
-func strictProxyExitFailure(ctx context.Context, providerClientId server.Id, exitClass string, now time.Time) (reason string, returnErr error) {
+func heldProxyExitFailure(ctx context.Context, providerClientId server.Id, exitClass string, now time.Time) (reason string, returnErr error) {
 	providerIds := []server.Id{providerClientId}
 	excluded, err := uniqueExitProviderExcluded(ctx, providerIds)
 	if err != nil {
@@ -2169,15 +2186,19 @@ func strictProxyExitFailure(ctx context.Context, providerClientId server.Id, exi
 	return "", nil
 }
 
-// reactivateStrictProxyExit returns a held strict exit to active when its own
-// pinned address answered again, and reports whether it did. The sweeper must
-// have no reason to hold it (strictProxyExitFailure), its key must still be
-// free in the network, and its provider under its pin cap. What it is held for
-// is read first, without a connection or the assignment's row held. A hold
-// that changed meanwhile is not reopened on what was read: the next confirm
-// reads again.
-func reactivateStrictProxyExit(ctx context.Context, held *proxyExitAssignment, exitClass string, now time.Time) (reactivated bool) {
-	reason, err := strictProxyExitFailure(ctx, held.ProviderClientId, exitClass, now)
+// reactivateHeldProxyExit gives a held exit back to its proxy, and reports
+// whether it did: the proxy never left it, so its device moves nowhere and its
+// exit id stays. keys are the address the exit answers from now, keyed under
+// each secret (UniqueExitEgressKeys), the primary first. confirmed is whether
+// the proxy's own device saw it answer; otherwise a probe did
+// (proxyExitProbe). The sweeper must have no reason to hold it
+// (heldProxyExitFailure), the address must be free in the network, and its
+// provider under its pin cap. What it is held for is read first, without a
+// connection or the assignment's row held. A hold that changed meanwhile is
+// not reopened on what was read: the next confirm, or the held lane's next
+// run, reads again.
+func reactivateHeldProxyExit(ctx context.Context, held *proxyExitAssignment, exitClass string, keys [][]byte, confirmed bool, now time.Time) (reactivated bool) {
+	reason, err := heldProxyExitFailure(ctx, held.ProviderClientId, exitClass, now)
 	if err != nil {
 		glog.Infof("[upe]held exit of proxy %s: %s\n", held.ProxyClientId, err)
 		return false
@@ -2195,35 +2216,56 @@ func reactivateStrictProxyExit(ctx context.Context, held *proxyExitAssignment, e
 			// moved, reopened or held for another reason since
 			return
 		}
-		reactivated = reactivateStrictProxyExitInTx(ctx, tx, live, now)
-	})
+		reactivated = reactivateHeldProxyExitInTx(ctx, tx, live, keys, confirmed, now)
+	}, server.TxReadCommitted)
+	if reactivated {
+		proxyUniqueExitAllocations.WithLabelValues("returned", "").Inc()
+	}
 	return
 }
 
-// reactivateStrictProxyExitInTx returns a held strict exit to active: its key
-// must still be free in the network and the provider must have a free slot
-// under its pin cap (proxyExitSlotCountsSql). The count leaves the exit itself
-// out: a confirmed exit held for under StrictHeldReserve keeps its own slot,
-// so other networks' pins cannot fill the provider meanwhile. The writers'
-// locks are tried, never waited for; a busy one leaves the exit held for the
-// next confirm.
-func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, now time.Time) bool {
+// reactivateHeldProxyExitInTx makes a held exit live again on the address of
+// keys. No two live exits of a network share an address, so the address must
+// be free under every key, and its lock is taken first, which every other
+// writer of the address takes too: of a return and another proxy's allocation
+// of the address, one is made. The provider must have a free slot under its
+// pin cap (proxyExitSlotCountsSql). The count leaves the exit itself out: a
+// strict proxy's confirmed exit held for under StrictHeldReserve keeps its own
+// slot, so other networks' pins cannot fill the provider meanwhile. The
+// writers' locks are tried, never waited for; a busy one leaves the exit held
+// for the next try. The transaction reads committed, so what is read under the
+// locks is what the last holder of each committed.
+//
+// An exit its device just confirmed, or had before the hold, is active. One it
+// never confirmed is pending again: it waits for its first confirm, which
+// takes its slot (claimProxyExitPinSlotInTx).
+func reactivateHeldProxyExitInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, keys [][]byte, confirmed bool, now time.Time) bool {
 	settings := GetUniqueExitSettings()
 	if !tryLockUniqueExitProviderInTx(ctx, tx, assignment.ProviderClientId) ||
-		!tryLockUniqueExitKeyInTx(ctx, tx, assignment.NetworkId, assignment.EgressKey) {
+		!tryLockUniqueExitKeyInTx(ctx, tx, assignment.NetworkId, keys[0]) {
 		return false
 	}
-	if proxyExitKeyTakenInTx(ctx, tx, assignment.NetworkId, assignment.EgressKey, assignment.AssignmentId) ||
-		settings.PinsPerProvider <= proxyExitSlotPinCountInTx(ctx, tx, assignment.ProviderClientId, assignment.AssignmentId, settings, now) {
+	for _, key := range keys {
+		if proxyExitKeyTakenInTx(ctx, tx, assignment.NetworkId, key, assignment.AssignmentId) {
+			return false
+		}
+	}
+	if settings.PinsPerProvider <= proxyExitSlotPinCountInTx(ctx, tx, assignment.ProviderClientId, assignment.AssignmentId, settings, now) {
 		return false
+	}
+	var confirmedAt *time.Time
+	if confirmed {
+		confirmTime := now.UTC()
+		confirmedAt = &confirmTime
 	}
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			UPDATE proxy_exit_assignment
 			SET
-				state = 'active',
-				confirmed_at = $2,
+				state = CASE WHEN COALESCE($2::timestamp, confirmed_at) IS NULL THEN 'pending' ELSE 'active' END,
+				confirmed_at = COALESCE($2::timestamp, confirmed_at),
+				egress_key = $3,
 				failing_since = NULL,
 				failing_reason = ''
 			WHERE
@@ -2231,13 +2273,80 @@ func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignme
 				state = 'replacing'
 		`,
 		assignment.AssignmentId,
-		now.UTC(),
+		confirmedAt,
+		keys[0],
 	))
 	if tag.RowsAffected() != 1 {
 		return false
 	}
 	setProxyUniqueExitStateInTx(ctx, tx, assignment.ProxyClientId, ProxyExitStateAssigned, "", now)
 	return true
+}
+
+// proxyExitProbe is a provider's latest egress probe, as the held lane reads
+// it to give a held exit back to its proxy.
+type proxyExitProbe struct {
+	// the address the probe saw, keyed, the primary first, and under a
+	// cutover's other secret when it has one
+	keys        [][]byte
+	countryCode string
+	observedAt  time.Time
+}
+
+// The latest probe of each of providerClientIds that has one no older than
+// since.
+func loadProxyExitProbes(ctx context.Context, providerClientIds []server.Id, since time.Time) map[server.Id]*proxyExitProbe {
+	probes := map[server.Id]*proxyExitProbe{}
+	if len(providerClientIds) == 0 {
+		return probes
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT client_id, egress_key, egress_key_alt, country_code, egress_key_observed_at
+				FROM provider_egress_location
+				WHERE
+					client_id = ANY($1) AND
+					egress_key IS NOT NULL AND
+					$2 <= egress_key_observed_at
+			`,
+			providerClientIds,
+			since.UTC(),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var clientId server.Id
+				var key []byte
+				var altKey []byte
+				probe := &proxyExitProbe{}
+				server.Raise(result.Scan(&clientId, &key, &altKey, &probe.countryCode, &probe.observedAt))
+				probe.keys = append(probe.keys, key)
+				if altKey != nil {
+					probe.keys = append(probe.keys, altKey)
+				}
+				probes[clientId] = probe
+			}
+		})
+	})
+	return probes
+}
+
+// returns reports whether the probe shows a held exit's provider back. Only a
+// probe taken after the exit failed does: an earlier one names the address
+// from before, and a home that dropped its line often comes back with a new
+// one, which another of the network's proxies may already have. A provider
+// back on a new address must still be in the exit's country. An exit that its
+// device could not reach comes back only when the device reaches it
+// (ConfirmProxyExitKeys): a probe reaching it does not say the device can.
+func (self *proxyExitProbe) returns(assignment *proxyExitAssignment) bool {
+	if assignment.FailingSince == nil || assignment.FailingReason == ProxyExitReasonUnreachable {
+		return false
+	}
+	if !assignment.FailingSince.Before(self.observedAt) {
+		return false
+	}
+	return 0 <= uniqueExitKeyIndex(self.keys, assignment.EgressKey) || self.countryCode == assignment.CountryCode
 }
 
 // ReportProxyExitFailing marks the proxy's exit failing since now, unless it
@@ -2339,10 +2448,13 @@ func recentlyReleasedProviderIds(ctx context.Context, proxyClientId server.Id, s
 // state, with the reason the customer sees. The exit no longer holds the
 // network's key, and takes no slot of its provider, except a strict proxy's
 // confirmed exit for StrictHeldReserve from when it went down
-// (proxyExitSlotCountsSql).
+// (proxyExitSlotCountsSql). An exit read as held that has gone back to its
+// proxy since (reactivateHeldProxyExit) is not held again: what the caller
+// found is about the hold, not about the exit now.
 func holdProxyExit(ctx context.Context, assignment *proxyExitAssignment, failingReason string, state string, stateReason string, now time.Time) {
+	readHeld := assignment.State == proxyExitAssignmentReplacing
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				UPDATE proxy_exit_assignment
@@ -2352,12 +2464,18 @@ func holdProxyExit(ctx context.Context, assignment *proxyExitAssignment, failing
 					failing_reason = CASE WHEN $3 = '' THEN failing_reason ELSE $3 END
 				WHERE
 					assignment_id = $1 AND
-					state IN ('pending', 'active', 'replacing')
+					state IN ('pending', 'active', 'replacing') AND
+					(state = 'replacing' OR NOT $4::boolean)
 			`,
 			assignment.AssignmentId,
 			now.UTC(),
 			failingReason,
+			readHeld,
 		))
+		if tag.RowsAffected() == 0 {
+			// returned to the proxy, or released, since it was read
+			return
+		}
 		setProxyUniqueExitStateInTx(ctx, tx, assignment.ProxyClientId, state, stateReason, now)
 	})
 }
@@ -2436,7 +2554,7 @@ func replaceProxyExit(
 		glog.Infof("[upe]draw for proxy %s: %s\n", current.ProxyClientId, err)
 	}
 	if len(candidates) == 0 {
-		proxyUniqueExitAllocations.WithLabelValues("no_supply").Inc()
+		countUniqueExitNoSupply(ctx, drawSpecs)
 		switch move {
 		case proxyExitMoveSweep:
 			holdProxyExit(ctx, current, reason, ProxyExitStateNoSupply, ProxyExitReasonNoSupply, now)
@@ -2445,7 +2563,7 @@ func replaceProxyExit(
 			// it is in use, its back-off counted from now, when its searches
 			// resume (uniqueExitHeldRetryWait), not from a failure days ago
 			server.Tx(ctx, func(tx server.PgTx) {
-				server.RaisePgResult(tx.Exec(
+				tag := server.RaisePgResult(tx.Exec(
 					ctx,
 					`
 						UPDATE proxy_exit_assignment
@@ -2457,6 +2575,10 @@ func replaceProxyExit(
 					current.AssignmentId,
 					now.UTC(),
 				))
+				if tag.RowsAffected() == 0 {
+					// returned to the proxy, or moved, since it was read
+					return
+				}
 				setProxyUniqueExitStateInTx(ctx, tx, current.ProxyClientId, ProxyExitStateNoSupply, ProxyExitReasonNoSupply, now)
 			})
 		}
@@ -2482,6 +2604,11 @@ func replaceProxyExit(
 		live := loadLiveProxyExitAssignmentInTx(ctx, tx, current.ProxyClientId)
 		if live == nil || live.AssignmentId != current.AssignmentId {
 			// another writer moved the proxy first
+			return
+		}
+		if !rotate && current.State == proxyExitAssignmentReplacing && live.State != proxyExitAssignmentReplacing {
+			// the held exit went back to the proxy during the draw
+			// (reactivateHeldProxyExit): the proxy keeps it
 			return
 		}
 		// the current key stays this proxy's until the new exit commits, so a
@@ -2678,14 +2805,89 @@ func uniqueExitNoSupplyError(exitClass string) *AuthNetworkClientError {
 	}
 }
 
-// planUniqueExitCreate decides a unique-exit create before the create is
-// counted: Pro only, a location that is not one provider, and at least one exit
-// the network can take, of the proxy's exit class. A refusal here spends
-// neither the network's proxy cap nor its create rate.
+// The country label of a draw that names no one country we know: several
+// countries, a location group, or a location without a country.
+const uniqueExitOtherCountry = "other"
+
+// uniqueExitCountryLabel is the metric label of a draw from places in
+// countryCodes: their two-letter code when they are all in one country of
+// known (countryCodeLocationIds), and uniqueExitOtherCountry otherwise, so the
+// label takes no more values than there are countries.
+func uniqueExitCountryLabel(countryCodes []string, known map[string]server.Id) string {
+	label := ""
+	for _, countryCode := range countryCodes {
+		countryCode = strings.ToLower(strings.TrimSpace(countryCode))
+		if _, ok := known[countryCode]; !ok || len(countryCode) != 2 || (label != "" && label != countryCode) {
+			return uniqueExitOtherCountry
+		}
+		label = countryCode
+	}
+	if label == "" {
+		return uniqueExitOtherCountry
+	}
+	return label
+}
+
+// The country of each place a draw reads its specs from: best available is the
+// US, as the draw reads it (uniqueExitDrawSpecs), and a spec that is not a
+// location has none. A location is read from the process's location directory,
+// or the database for one the directory does not hold yet.
+func uniqueExitSpecCountryCodes(ctx context.Context, specs []*ProviderSpec) []string {
+	countryCodes := make([]string, 0, len(specs))
+	snapshot := currentLocationDirectory.snapshot.Load()
+	unread := []server.Id{}
+	for _, spec := range specs {
+		switch {
+		case spec != nil && spec.BestAvailable:
+			countryCodes = append(countryCodes, "us")
+		case spec != nil && spec.LocationId != nil:
+			if snapshot != nil {
+				if entry := snapshot.entries[*spec.LocationId]; entry != nil {
+					countryCodes = append(countryCodes, entry.CountryCode)
+					continue
+				}
+			}
+			unread = append(unread, *spec.LocationId)
+		default:
+			countryCodes = append(countryCodes, "")
+		}
+	}
+	if 0 < len(unread) {
+		locations := GetLocations(ctx, unread)
+		for _, locationId := range unread {
+			countryCode := ""
+			if location := locations[locationId]; location != nil {
+				countryCode = location.CountryCode
+			}
+			countryCodes = append(countryCodes, countryCode)
+		}
+	}
+	return countryCodes
+}
+
+// countUniqueExitNoSupply counts a draw from specs that found no exit the
+// network could take, by the country it was asked in and never by the network.
+// A country that cannot be read counts as uniqueExitOtherCountry: the caller's
+// answer does not fail for a label.
+func countUniqueExitNoSupply(ctx context.Context, specs []*ProviderSpec) {
+	country := uniqueExitOtherCountry
+	server.HandleError(func() {
+		country = uniqueExitCountryLabel(uniqueExitSpecCountryCodes(ctx, specs), countryCodeLocationIds())
+	})
+	proxyUniqueExitAllocations.WithLabelValues("no_supply", country).Inc()
+}
+
+// planUniqueExitCreate decides a unique-exit create before anything is
+// created: Pro only, a location that is not one provider, and at least one exit
+// the network can take, of the proxy's exit class. admitSearch counts the
+// create toward the network's create rate before the draw, and refuses it over
+// the rate. So a refusal without supply spends the rate, as a create does, and
+// any other refusal here spends nothing.
 func planUniqueExitCreate(
 	clientSession *session.ClientSession,
 	proxyConfig *ProxyConfig,
 	deviceState *ProxyDeviceState,
+	admitSearch func() *AuthNetworkClientError,
 ) (*uniqueExitCreatePlan, *AuthNetworkClientError) {
 	var location *sdk.ConnectLocation
 	if deviceState != nil {
@@ -2709,6 +2911,7 @@ func planUniqueExitCreate(
 		return nil, &AuthNetworkClientError{
 			UpgradeRequired: true,
 			Message:         "Unique exit IPs are a UR Pro feature. Upgrade to UR Pro to create unique-exit proxies.",
+			agentMessage:    "The network's plan doesn't include unique exit IPs. A person can add a plan at " + agentPlanUrl + ".",
 		}
 	}
 	settings := GetUniqueExitSettings()
@@ -2723,6 +2926,9 @@ func planUniqueExitCreate(
 	}
 	if err != nil {
 		return nil, &AuthNetworkClientError{Message: err.Error()}
+	}
+	if refusal := admitSearch(); refusal != nil {
+		return nil, refusal
 	}
 	candidates, err := drawUniqueExitCandidates(
 		clientSession.Ctx,
@@ -2739,7 +2945,7 @@ func planUniqueExitCreate(
 		glog.Infof("[upe]draw for network %s: %s\n", networkId, err)
 	}
 	if len(candidates) == 0 {
-		proxyUniqueExitAllocations.WithLabelValues("no_supply").Inc()
+		countUniqueExitNoSupply(clientSession.Ctx, specs)
 		return nil, uniqueExitNoSupplyError(proxyConfig.ExitClass)
 	}
 	return &uniqueExitCreatePlan{
@@ -3021,7 +3227,8 @@ func RotateProxyExit(rotate *RotateProxyExitArgs, clientSession *session.ClientS
 //     signals, and marks, moves (auto) or holds (manual, strict) an exit that
 //     failed;
 //   - the held lane (RetryHeldProxyExits) walks the held exits (replacing).
-//     It retries a held auto proxy once its wait is over
+//     It gives a held auto proxy its exit back once the provider is back, and
+//     otherwise searches for another once its wait is over
 //     (uniqueExitHeldRetryWait).
 //
 // Both release the exit of a removed proxy. Each lane owns its states, so no
@@ -3081,6 +3288,9 @@ type ProxyExitSweepResult struct {
 	ParkedCount     int `json:"parked_count"`
 	ParkedIdleCount int `json:"parked_idle_count"`
 	UnparkedCount   int `json:"unparked_count"`
+	// held auto proxies this run gave their exit back to, its provider being
+	// back (reactivateHeldProxyExit)
+	ReturnedCount int `json:"returned_count"`
 	// where the next run resumes: set when this run stopped at its walk time,
 	// its batch size or its context, nil when it walked past the newest
 	// assignment and the next run starts again at the oldest
@@ -3764,10 +3974,19 @@ func stripReleasedProxyExits(ctx context.Context) (stripped int, scrubbed int) {
 
 // RetryHeldProxyExits is the held lane. It walks the held exits (replacing):
 //   - a removed proxy's held exit is released;
-//   - a held auto proxy is searched for again once its wait is over
+//   - a held auto proxy whose exit's provider is back goes back to that exit at
+//     the run that first reads a probe taken after the exit failed
+//     (proxyExitProbe), if nothing holds the exit any more, its provider has a
+//     free slot and no other of the network's proxies holds the address. It
+//     takes no search, no wait and none of the caps, which count replacements.
+//     A loaded device usually returns its exit before that, at its own check
+//     (ConfirmProxyExitKeys). Until 2026-12-22 neither did: the search leaves
+//     out the exit's provider, so where a location had no other exit free the
+//     proxy stayed held, with its working exit reported as no supply;
+//   - otherwise a held auto proxy is searched for again once its wait is over
 //     (uniqueExitHeldRetryWait), and moved, or held again with the reason the
-//     customer sees; an idle one is parked instead, with no search
-//     (UniqueExitSettings.IdleParkAfter);
+//     customer sees; an idle one is parked instead, with no search and no
+//     return (UniqueExitSettings.IdleParkAfter);
 //   - a parked proxy stays parked while it is idle, and is moved to a new
 //     exit as soon as it is in use again, without the caps: its device asks
 //     for one as it loads (AllocateParkedProxyExit), and this is for a device
@@ -3778,7 +3997,8 @@ func stripReleasedProxyExits(ctx context.Context) (stripped int, scrubbed int) {
 // A run walks the held assignments as walkProxyExitAssignments describes, up
 // to HeldSweepBatchSize. Each retry is a replacement search, so the lane's
 // runs are its searches' time; the health pass does not wait on them. A
-// parked proxy costs one indexed read of its page.
+// parked proxy costs one indexed read of its page, and the held proxies in use
+// share one more, of their providers' probes.
 func RetryHeldProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSettings, after *ProxyExitSweepCursor) *ProxyExitSweepResult {
 	sweep := &ProxyExitSweepResult{}
 	moves := newProxyExitSweepMoves(ctx, settings, sweep)
@@ -3798,6 +4018,15 @@ func RetryHeldProxyExits(ctx context.Context, now time.Time, settings *UniqueExi
 			}
 		}
 		idleProxies := uniqueExitIdleProxyClientIds(ctx, autoProxyIds, settings, pageNow)
+		// the probes of the providers whose held exit a proxy in use waits on
+		returnProviderIds := []server.Id{}
+		for _, assignment := range live {
+			config, ok := configs[assignment.ProxyClientId]
+			if ok && config.ReplaceMode == UniqueExitReplaceAuto && config.State != proxyUniqueExitStateParked && !idleProxies[assignment.ProxyClientId] {
+				returnProviderIds = append(returnProviderIds, assignment.ProviderClientId)
+			}
+		}
+		probes := loadProxyExitProbes(ctx, returnProviderIds, pageNow.Add(-settings.EgressKeyMaxAge))
 
 		// now is the assignment's decision time
 		return func(assignment *proxyExitAssignment, now time.Time) {
@@ -3816,6 +4045,11 @@ func RetryHeldProxyExits(ctx context.Context, now time.Time, settings *UniqueExi
 				} else {
 					moves.unpark(config, assignment, now)
 				}
+				return
+			}
+			if probe := probes[assignment.ProviderClientId]; !idle && probe != nil && probe.returns(assignment) &&
+				reactivateHeldProxyExit(ctx, assignment, config.ExitClass, probe.keys, false, now) {
+				sweep.ReturnedCount += 1
 				return
 			}
 			if now.Sub(config.UpdateTime) < uniqueExitHeldRetryWait(config, assignment, settings) {

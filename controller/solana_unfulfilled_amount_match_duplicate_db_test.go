@@ -76,3 +76,33 @@ func TestSolanaReconcileCreditsAPaymentOfANetworkPaidBefore(t *testing.T) {
 		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana).startTime.Equal(paidEndTime), true)
 	})
 }
+
+// Nor does a term bought before the payment that waits for paid days and starts
+// after it: the payment buys a third term. Before, the waiting term read as paid
+// after the payment, which was left for support and bought nothing.
+func TestSolanaReconcileCreditsAPaymentOfANetworkWhoseTermWaits(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer disableAllReconcileStores(t)()
+		test := newSolanaAmountLegTest(t, ctx)
+
+		networkId, reference, amountMicro := test.quote("waits", 6, 2490, 30*time.Minute)
+		solanaAmountLegTestTerm(t, ctx, networkId, model.SubscriptionMarketStripe, test.now.Add(-20*24*time.Hour))
+		// bought 5 days ago, for the days from the 10th on
+		solanaAmountLegTestTerm(t, ctx, networkId, model.SubscriptionMarketSolana, test.now.Add(15*24*time.Hour))
+		waiting := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana)
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId: networkId,
+			StartTime: waiting.startTime,
+			EndTime:   waiting.endTime,
+			Pro:       true,
+		})
+		solanaTestShiftCredits(ctx, networkId, 5*24*time.Hour)
+		signature := test.pay("waits", amountMicro, 28*time.Minute)
+
+		result := test.reconcile(false)
+		connect.AssertEqual(t, len(test.events(result, model.PaymentReconcileActionCredited)), 1)
+		connect.AssertEqual(t, *model.GetSolanaPaymentIntent(ctx, reference).TxSignature, signature)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana).count, 2)
+	})
+}

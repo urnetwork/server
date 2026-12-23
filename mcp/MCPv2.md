@@ -264,13 +264,14 @@ enforcement, and SSRF refusal.
 
 The x402 path has its own end-to-end test on the same stack,
 `TestFetchX402PaymentRequiredPayRetrySucceeds` (`fetch_x402_e2e_test.go`). A
-free network that holds its plan's one hosted proxy calls `fetch` for a
-location it has no fetch proxy for and is answered with the PaymentRequired;
-the test reads it as an x402 MCP client does, signs an EIP-3009
-`transferWithAuthorization` for the quoted accept with EIP-712, and repeats
-the identical call with the PaymentPayload in `_meta["x402/payment"]`. The
-payment settles, the network is granted a Pro month, `fetch` provisions a new
-proxy and returns the page through the provider, and the settlement is in
+network at its plan's proxy cap is refused with no terms, since no Team month
+is sold. A free network out of data calls `fetch` and is answered with the
+PaymentRequired for a data pack; the test reads it as an x402 MCP client does,
+signs an EIP-3009 `transferWithAuthorization` for the quoted accept with
+EIP-712, and repeats the identical call with the PaymentPayload in
+`_meta["x402/payment"]`. The payment settles, the network is granted the data,
+`fetch` provisions a proxy and returns the page through the provider, and the
+settlement is in
 `_meta["x402/payment-response"]`. The same payment presented again is refused
 with the terms. Everything stays on the machine: the payer key is generated
 for the test and holds nothing; the facilitator is an `httptest` server that
@@ -304,7 +305,8 @@ the provider evaluates the reversed client policy.
   a local facilitator (§9), not against CDP on a chain: x402 is disabled in
   the local vault, and x402 quotes only Base and Solana mainnet, so there is
   no testnet to pay on.
-- **The only thing `fetch` sells is a Pro month**, at pro.yml's price ($5
-  today). x402 clients refuse a payment over $1 unless their owner raises the
-  cap, and some cannot raise it, so a default client cannot pay here; the
-  terms' error and `next_step` say so. Whether to change that is open.
+- **`fetch` sells no UR Pro** (owner 2026-12-18: "agents don't buy UR pro. They
+  buy teams with x402"). Out of data it quotes the smallest data pack, which a
+  client at its default cap of $1 can pay when it is `data_256gib`. At the
+  plan's proxy cap it quotes the Team month once x402 sells it; until then it
+  quotes nothing, and says that a person can add a plan at https://ur.io.

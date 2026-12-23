@@ -873,6 +873,7 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	if a := cfg.AssignmentForSurface(row.NetworkId, model.ExperimentSurfaceOfferNeverConnected, now); a != nil {
 		neverConnectedExperiment, neverConnectedArm = a.ExperimentId, a.Variant
 	}
+	hostedProxies := model.NetworkHostedProxies(ctx, row.NetworkId, now)
 	facts := onboarding.Facts{
 		Path:           path,
 		HasEmail:       row.Email,
@@ -902,6 +903,7 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		OfferEndsSoon:     offer != nil && onboarding.OfferEndsSoon(offer.ExpiresAt, now),
 		LastChanceAt:      onboardingLastChanceAt(offer, offerState, zone, now),
 		DesktopTemplate:   cfg.Brevo.HasTemplateVariant(onboarding.TemplateE2Widget, onboarding.VariantDesktop),
+		ExtensionNeedsPro: hostedProxies.State == model.HostedProxiesGrace || hostedProxies.State == model.HostedProxiesProRequired,
 		FeedbackSubmitted: feedbackSubmitted,
 		FeedbackEmailSent: onboardingFeedbackEmailSent(model.ListNetworkOnboardingEmails(ctx, row.NetworkId)),
 		EmailOpens:        model.CountOnboardingEvents(ctx, row.NetworkId, model.EventEmailOpened),

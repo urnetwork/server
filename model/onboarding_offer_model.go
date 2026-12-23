@@ -33,6 +33,10 @@ const (
 	// Pro there, the welcome offer first (owner 2026-12-15, the out-of-data
 	// upsell's D2)
 	OnboardingOfferSurfaceOutOfData = "out_of_data"
+	// the browser extension's Pro step, for every network without Pro: the
+	// in-app test's holdout gets it there too, and the readout leaves both
+	// arms' networks out (EventOfferExtensionExposed)
+	OnboardingOfferSurfaceExtension = "extension"
 )
 
 // Offer states, as reported by OnboardingOfferState.

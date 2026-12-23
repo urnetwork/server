@@ -489,16 +489,24 @@ func setProNetworkCached(ctx context.Context, networkId server.Id, entitlement p
 //
 // The proxy -> network mapping is cached FOREVER, deliberately: a proxy client belongs
 // to exactly one network for its whole life, so the mapping is immutable and a ttl
-// would only buy pointless re-queries. Only the pro answer can change, and that is
-// what the (short) local ttl above is for.
+// would only buy pointless re-queries. The network's create time never changes either
+// and is kept with it. Only the pro answer can change, and that is what the (short)
+// local ttl above is for.
+
+// proxyNetwork is the network behind a proxy client.
+type proxyNetwork struct {
+	networkId server.Id
+	// zero when the network has no row
+	networkCreateTime time.Time
+}
 
 var proxyNetworkCacheMutex sync.Mutex
-var proxyNetworkCache = map[server.Id]server.Id{}
+var proxyNetworkCache = map[server.Id]proxyNetwork{}
 
 const proxyNetworkCacheMaxSize = 16384
 
-// networkIdForProxy resolves the network behind a proxy client, memoized in-process.
-func networkIdForProxy(ctx context.Context, proxyId server.Id) (networkId server.Id, ok bool) {
+// networkForProxy resolves the network behind a proxy client, memoized in-process.
+func networkForProxy(ctx context.Context, proxyId server.Id) (owner proxyNetwork, ok bool) {
 	proxyNetworkCacheMutex.Lock()
 	cached, found := proxyNetworkCache[proxyId]
 	proxyNetworkCacheMutex.Unlock()
@@ -510,35 +518,41 @@ func networkIdForProxy(ctx context.Context, proxyId server.Id) (networkId server
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT network_client.network_id
+				SELECT
+					network_client.network_id,
+					network.create_time
 				FROM proxy_client
 				INNER JOIN network_client ON
 					network_client.client_id = proxy_client.client_id
+				LEFT JOIN network ON
+					network.network_id = network_client.network_id
 				WHERE proxy_client.proxy_id = $1
 			`,
 			proxyId,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&networkId))
+				var networkCreateTime *time.Time
+				server.Raise(result.Scan(&owner.networkId, &networkCreateTime))
+				owner.networkCreateTime = knownTime(networkCreateTime)
 				ok = true
 			}
 		})
 	})
 
 	if !ok {
-		return server.Id{}, false
+		return proxyNetwork{}, false
 	}
 
 	proxyNetworkCacheMutex.Lock()
 	// bound it; see the pro cache above for why dropping the whole map is fine
 	if proxyNetworkCacheMaxSize <= len(proxyNetworkCache) {
-		proxyNetworkCache = map[server.Id]server.Id{}
+		proxyNetworkCache = map[server.Id]proxyNetwork{}
 	}
-	proxyNetworkCache[proxyId] = networkId
+	proxyNetworkCache[proxyId] = owner
 	proxyNetworkCacheMutex.Unlock()
 
-	return networkId, true
+	return owner, true
 }
 
 // ProxyFeatureAllowed reports whether the network behind a proxy client may USE a proxy
@@ -546,10 +560,15 @@ func networkIdForProxy(ctx context.Context, proxyId server.Id) (networkId server
 //
 // This is the per-connection gate, and it is built to be free:
 //
-//   - While enforce_features is dark it returns true immediately, touching neither
-//     redis nor the db. Shipping the gate costs nothing until the rollout.
-//   - Once on, both lookups it needs are served from in-process caches, so an accepted
+//   - While enforce_features is dark, and hosted proxies are not a part of Pro
+//     (hosted_proxy_plan.go), it returns true immediately, touching neither redis nor
+//     the db. Shipping the gate costs nothing until the rollout.
+//   - Once on, every lookup it needs is served from in-process caches, so an accepted
 //     connection still does no I/O.
+//
+// A network whose plan has no hosted proxies has none of their features, so that rule
+// comes first, and it holds whether or not features are enforced. An Embed allowance
+// adds SOCKS and WireGuard to a network without Pro, from the same launch time on.
 //
 // It FAILS OPEN. If the proxy cannot be resolved to a network, the connection is
 // allowed: a lookup failure must never masquerade as "you are not entitled to this",
@@ -563,14 +582,27 @@ func ProxyFeatureAllowed(ctx context.Context, proxyId server.Id, feature string)
 	// Dark, or no pro.yml at all -> ALLOWED, with zero i/o. This runs per connection, so
 	// the not-enforcing case must not touch redis or the db.
 	c := Pro()
-	if !c.EnforceFeatures {
+	now := server.NowUtc()
+	launched := HostedProxiesPartOfPro(now)
+	if !c.EnforceFeatures && !launched {
 		return true
 	}
 
-	networkId, ok := networkIdForProxy(ctx, proxyId)
+	owner, ok := networkForProxy(ctx, proxyId)
 	if !ok {
 		return true
 	}
 
-	return c.FeatureAllowed(IsProNetwork(ctx, networkId), feature)
+	isPro := IsProNetwork(ctx, owner.networkId)
+	if launched && !proxyHostedProxiesAllowed(ctx, owner, isPro, now) {
+		return false
+	}
+	if c.FeatureAllowed(isPro, feature) {
+		return true
+	}
+	if !embedIncludesProxyFeature(c, feature, now) {
+		return false
+	}
+	embed, ok := embedAllowances.Contains(ctx, owner.networkId, now)
+	return !ok || embed
 }

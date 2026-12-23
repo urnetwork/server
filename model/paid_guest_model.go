@@ -1,8 +1,7 @@
 package model
 
 // A guest network with something paid has one way in: the device it is signed in
-// on. Until a sign-in is added, the idle cleanup leaves that device
-// (RemoveDisconnectedNetworkClients).
+// on. Until a sign-in is added, no cleanup takes that device or the network away.
 
 import (
 	"context"
@@ -11,10 +10,19 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The users among userIds that can sign in again on another device: with a wallet,
-// a seedphrase, an SSO login, or an email or phone whose code was entered. An added
-// email or phone that is not confirmed is none: it may be mistyped, and is released
-// when another account claims it (claimUserAuthInTx).
+// HasUsableAuthMethod reports whether userId can sign in again on another device: a
+// wallet, a seedphrase, an SSO login, or an email or phone whose code was entered.
+// HasAnyAuthMethod also counts an added email or phone that is not confirmed, which
+// may be mistyped and is released when another account claims it
+// (claimUserAuthInTx).
+func HasUsableAuthMethod(ctx context.Context, userId server.Id) bool {
+	usable := false
+	server.Db(ctx, func(conn server.PgConn) {
+		usable = usableAuthUserIds(ctx, conn, []server.Id{userId})[userId]
+	})
+	return usable
+}
+
 func usableAuthUserIds(ctx context.Context, query server.PgCanQuery, userIds []server.Id) map[server.Id]bool {
 	usable := map[server.Id]bool{}
 	result, err := query.Query(
@@ -66,6 +74,16 @@ func paidNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []server
 		}
 	})
 	return paid
+}
+
+// IsPaidGuestNetwork reports whether the network has something paid and nothing that
+// signs back in to it.
+func IsPaidGuestNetwork(ctx context.Context, networkId server.Id) bool {
+	paidGuest := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		paidGuest = paidGuestNetworkIdsInTx(ctx, tx, []server.Id{networkId}, server.NowUtc())[networkId]
+	})
+	return paidGuest
 }
 
 // The networks among networkIds that have something paid and nothing that signs

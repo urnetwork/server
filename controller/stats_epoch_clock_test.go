@@ -426,11 +426,13 @@ func TestStatsEpochUsersFirstRolloverAfterDeploy(t *testing.T) {
 	ctx := context.Background()
 	clock := newStatsEpochClock()
 	store := &testStatsEpochUsersSource{snapshots: map[uint64]int64{}}
+	exchange := newStatsProviderEgressTestStore()
+	shared := newStatsSharedTestRead[int64](exchange)
 
 	// deploy three days into epoch 1
 	window := clock.window(testStatsEpoch1Start.Add(72 * time.Hour))
 	store.users = 100
-	statsPublishEpochUsers(ctx, window, store.source())
+	statsPublishEpochUsers(ctx, window, shared, store.source())
 	if value := testStatsEpochGaugeValue(t, statsEpochUsersGauge); value != 100 {
 		t.Fatalf("epoch users = %f, want 100", value)
 	}
@@ -443,12 +445,14 @@ func TestStatsEpochUsersFirstRolloverAfterDeploy(t *testing.T) {
 
 	// the running count freezes forward until the rollover
 	store.users = 150
-	statsPublishEpochUsers(ctx, clock.window(testStatsEpoch1Start.Add(testStatsEpochWeek-time.Minute)), store.source())
+	exchange.advance(shared.settings.ValueTtl)
+	statsPublishEpochUsers(ctx, clock.window(testStatsEpoch1Start.Add(testStatsEpochWeek-time.Minute)), shared, store.source())
 
-	// the first tick of epoch 2 publishes epoch 1's final count
+	// the first tick of epoch 2 publishes epoch 1's final count, and reads its
+	// own users although epoch 1's are fresh
 	store.users = 5
 	window = clock.window(testStatsEpoch1Start.Add(testStatsEpochWeek))
-	statsPublishEpochUsers(ctx, window, store.source())
+	statsPublishEpochUsers(ctx, window, shared, store.source())
 	if value := testStatsEpochGaugeValue(t, statsEpochUsersGauge); value != 5 {
 		t.Fatalf("epoch 2 users = %f, want 5", value)
 	}
@@ -459,12 +463,58 @@ func TestStatsEpochUsersFirstRolloverAfterDeploy(t *testing.T) {
 	// epoch 3 with no snapshot of epoch 2 (the collector was down through
 	// it) withdraws the previous value instead of keeping epoch 1's
 	delete(store.snapshots, 2)
-	statsPublishEpochUsers(ctx, clock.window(testStatsEpoch1Start.Add(2*testStatsEpochWeek)), store.source())
+	statsPublishEpochUsers(ctx, clock.window(testStatsEpoch1Start.Add(2*testStatsEpochWeek)), shared, store.source())
 	if !testStatsGaugeAbsent(statsPrevEpochUsersGauge.epoch) || !testStatsGaugeAbsent(statsPrevEpochUsersGauge.block) {
 		t.Fatal("a missing snapshot must withdraw the previous epoch users")
 	}
 	if last := store.reads[len(store.reads)-1]; last != 2 {
 		t.Fatalf("read epoch %d's snapshot, want 2's", last)
+	}
+}
+
+// Another process reads the new epoch's users. Until it publishes, this one
+// withdraws the finished epoch's count from the current epoch's gauge, and
+// still publishes it as the previous epoch's; then it exports the stored
+// count. It never reads the users nor writes a snapshot itself.
+func TestStatsEpochUsersFollowerDropsTheFinishedEpochsCount(t *testing.T) {
+	ctx := context.Background()
+	clock := newStatsEpochClock()
+	exchange := newStatsProviderEgressTestStore()
+	reader, follower := newStatsSharedTestRead[int64](exchange), newStatsSharedTestRead[int64](exchange)
+	store := &testStatsEpochUsersSource{snapshots: map[uint64]int64{}}
+	idle := &testStatsEpochUsersSource{users: -1, snapshots: store.snapshots}
+
+	// epoch 1, read by one and exported by both
+	window := clock.window(testStatsEpoch1Start.Add(72 * time.Hour))
+	store.users = 150
+	statsPublishEpochUsers(ctx, window, reader, store.source())
+	statsPublishEpochUsers(ctx, window, follower, idle.source())
+	if value := testStatsEpochGaugeValue(t, statsEpochUsersGauge); value != 150 {
+		t.Fatalf("epoch 1 users = %f, want the stored 150", value)
+	}
+
+	// the rollover, while another process holds the new epoch's lease
+	window = clock.window(testStatsEpoch1Start.Add(testStatsEpochWeek))
+	exchange.put(follower.keys("2").fill, "another", follower.settings.LeaseTtl)
+	statsPublishEpochUsers(ctx, window, follower, idle.source())
+	if !testStatsGaugeAbsent(statsEpochUsersGauge.epoch) || !testStatsGaugeAbsent(statsEpochUsersGauge.block) {
+		t.Fatal("the finished epoch's users stand as the current epoch's")
+	}
+	if value := testStatsEpochGaugeValue(t, statsPrevEpochUsersGauge); value != 150 {
+		t.Fatalf("previous epoch users = %f, want epoch 1's final 150", value)
+	}
+
+	// that lease ends and the other process reads
+	exchange.advance(follower.settings.LeaseTtl)
+	store.users = 5
+	statsPublishEpochUsers(ctx, window, reader, store.source())
+	statsEpochUsersGauge.unset()
+	statsPublishEpochUsers(ctx, window, follower, idle.source())
+	if value := testStatsEpochGaugeValue(t, statsEpochUsersGauge); value != 5 {
+		t.Fatalf("epoch 2 users = %f, want the stored 5", value)
+	}
+	if len(idle.since) != 0 || len(store.since) != 2 || store.snapshots[1] != 150 || store.snapshots[2] != 5 {
+		t.Fatalf("the follower counted %d times, the reader %d; snapshots %v", len(idle.since), len(store.since), store.snapshots)
 	}
 }
 

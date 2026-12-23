@@ -323,8 +323,9 @@ func TestUniqueExitDeviceReportsAnUnreachableExit(t *testing.T) {
 // A parked proxy, idle when its exit failed, gets its new exit when its device
 // asks for one: the device created pinned to the parked exit asks for the
 // allocation at its first step, repins to the new provider and confirms it
-// there. An exit held for another reason (a cap, no supply, manual) asks for
-// nothing: the sweep moves it.
+// there. An exit held for another reason (a cap, no supply, manual) asks for no
+// allocation: the sweep moves it, or the exit comes back
+// (TestUniqueExitDeviceChecksAHeldAutoExit).
 func TestUniqueExitDeviceAsksForAParkedProxysNewExit(t *testing.T) {
 	defer model.Testing_SetUniqueExitKeySecret(bytes.Repeat([]byte{9}, 32))()
 	parkedProvider := server.NewId()
@@ -368,7 +369,6 @@ func TestUniqueExitDeviceAsksForAParkedProxysNewExit(t *testing.T) {
 	heldDevice.loop.step(ctx)
 	connect.AssertEqual(t, heldDevice.source.allocations, 0)
 	connect.AssertEqual(t, len(heldDevice.locations), 0)
-	connect.AssertEqual(t, len(heldDevice.source.confirms), 0)
 }
 
 // WireGuard packets over the share are dropped, counted, and the device's

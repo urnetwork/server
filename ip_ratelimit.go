@@ -657,14 +657,19 @@ func IncrementIpRateLimit(
 	return IncrementRateLimitWindow(ctx, key, duration)
 }
 
-// create_time stores UTC without a zone. Keep the window boundary and retry
-// duration in that same clock, regardless of the PostgreSQL session timezone.
+// The attempts of the window of $2 seconds, and the seconds until few enough are
+// left for one more under the limit $3: until the oldest leaves, or, for a caller
+// whose limit was higher before (a known extender's), until as many as are over
+// it have. create_time stores UTC without a zone. Keep the window boundary and
+// retry duration in that same clock, regardless of the PostgreSQL session
+// timezone.
 const networkCreateIpRateLimitWindowSQL = `
 				SELECT
 					COUNT(*),
 					COALESCE(
 						CEIL(EXTRACT(EPOCH FROM (
-							MIN(create_time) + INTERVAL '1 seconds' * $2 - (now() AT TIME ZONE 'UTC')
+							(array_agg(create_time ORDER BY create_time))[GREATEST(COUNT(*) - $3::int + 1, 1)::int] +
+								INTERVAL '1 seconds' * $2 - (now() AT TIME ZONE 'UTC')
 						)))::bigint,
 						0
 					)
@@ -710,6 +715,7 @@ func CheckNetworkCreateIpRateLimit(
 			networkCreateIpRateLimitWindowSQL,
 			client.clientIpHash[:],
 			int(window/time.Second),
+			limit,
 		)
 		WithPgResult(queryResult, err, func() {
 			if queryResult.Next() {

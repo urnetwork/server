@@ -259,7 +259,7 @@ func (self *TrialEndingTemplate) LoadAccountMessage(ctx context.Context) error {
 		}
 		return fmt.Errorf("read the trial's subscription %s: %w", self.SubscriptionId, err)
 	}
-	if sub.Status != stripe.SubscriptionStatusTrialing || sub.CancelAtPeriodEnd || sub.TrialEnd <= 0 {
+	if sub.Status != stripe.SubscriptionStatusTrialing || sub.CancelAtPeriodEnd || sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return errAccountMessageWithdrawn
 	}
 	self.EndTime = time.Unix(sub.TrialEnd, 0).UTC()
@@ -420,10 +420,10 @@ const stripeTrialEndingMinLead = 24 * time.Hour
 // coming. A trial the customer already cancelled (cancel_at_period_end), a
 // subscription that is no longer trialing, a payment sheet the customer
 // abandoned before adding a card (canceled and replaced, never charged), a
-// trial that ends within stripeTrialEndingMinLead and a subscription with no
-// network get none.
+// trial that ends within stripeTrialEndingMinLead, days paid ahead and a
+// subscription with no network get none.
 func stripeTrialEndingNotice(sub *stripeTrialWillEndSubscription, now time.Time) (networkId server.Id, endTime time.Time, ok bool) {
-	if sub == nil || sub.Id == "" || sub.Status != "trialing" || sub.CancelAtPeriodEnd || sub.TrialEnd <= 0 {
+	if sub == nil || sub.Id == "" || sub.Status != "trialing" || sub.CancelAtPeriodEnd || sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return
 	}
 	if sub.Metadata[stripeMetadataPaymentSheet] == stripePaymentSheetPending && stripeIdFromRaw(sub.DefaultPaymentMethod) == "" {

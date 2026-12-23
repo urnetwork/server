@@ -47,6 +47,7 @@ func TestFindProviders2ExitClassGateAnswersForTheCallersNetwork(t *testing.T) {
 	defer model.Testing_SetFindProviders2ExitClassPro(func(ctx context.Context, networkId server.Id) bool {
 		return networkId == proNetworkId
 	})()
+	defer model.Testing_SetIsAgentSession(func(clientSession *session.ClientSession) bool { return false })()
 
 	var foundExitClasses []string
 	find := findProviders2WithExitClassGate(func(args *model.FindProviders2Args, clientSession *session.ClientSession) (*model.FindProviders2Result, error) {

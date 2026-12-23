@@ -311,7 +311,7 @@ var (
 	contractCloseReportPendingSql = boundContractIdEqualities(`SELECT EXISTS(SELECT 1 FROM transfer_contract
  WHERE contract_id=$1 AND outcome IS NULL AND NOT dispute)`, "contract_id=$1", 1)
 	// the contract lock, unless the report's evidence is already retained
-	admitContractCloseReportLockSql = boundContractIdEqualities(`SELECT source_id,destination_id,outcome,dispute FROM transfer_contract
+	admitContractCloseReportLockSql = boundContractIdEqualities(`SELECT source_id,destination_id,outcome,dispute,close_time FROM transfer_contract
  WHERE contract_id=$1 AND NOT EXISTS(SELECT 1 FROM contract_close_report_evidence WHERE client_id=$2 AND report_id=$3)
  FOR UPDATE`, "contract_id=$1", 1)
 	// an increment an older writer accepted for the client's party
@@ -331,6 +331,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	var sourceId, destinationId server.Id
 	var outcome *ContractOutcome
 	var dispute bool
+	var closeTime *time.Time
 	var retained *retainedContractCloseReport
 	legacyFound := false
 	var legacyAcked ByteCount
@@ -341,7 +342,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	// waited. An exact retry whose original already committed locks nothing.
 	batch := &pgx.Batch{}
 	batch.Queue(renderContractIdDays(admitContractCloseReportLockSql, report.ContractId), report.ContractId, report.ClientId, report.ReportId).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(&sourceId, &destinationId, &outcome, &dispute)
+		err := row.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -381,10 +382,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	// contract's origin the zero id, so a late report from that party matches
 	// neither side. Its contract is final: answer as for any resolved one.
 	if party == "" && outcome != nil && (sourceId == (server.Id{}) || destinationId == (server.Id{})) {
-		if *outcome == ContractOutcomeSettled {
-			return contractCloseReportAdmission{}, fmt.Errorf("%w: %s", errContractAlreadySettled, report.ContractId)
-		}
-		return contractCloseReportAdmission{}, fmt.Errorf("Contract already closed with outcome %s: %s", *outcome, report.ContractId)
+		return contractCloseReportAdmission{}, newContractResolvedCloseError(party, *outcome, closeTime, report.ContractId.String())
 	}
 	if party == "" {
 		return contractCloseReportAdmission{}, fmt.Errorf("Client is not a party to the contract: %s", report.ContractId)
@@ -399,10 +397,7 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 		return contractCloseReportAdmission{}, nil
 	}
 	if outcome != nil {
-		if *outcome == ContractOutcomeSettled {
-			return contractCloseReportAdmission{}, fmt.Errorf("%w: %s", errContractAlreadySettled, report.ContractId)
-		}
-		return contractCloseReportAdmission{}, fmt.Errorf("Contract already closed with outcome %s: %s", *outcome, report.ContractId)
+		return contractCloseReportAdmission{}, newContractResolvedCloseError(party, *outcome, closeTime, report.ContractId.String())
 	}
 	if dispute {
 		return contractCloseReportAdmission{}, fmt.Errorf("Contract in dispute: %s", report.ContractId)

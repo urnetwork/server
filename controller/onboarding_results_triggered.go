@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/onboarding"
 )
 
 // The results rollup's funnel definition and triggered exposure rows
@@ -33,6 +34,11 @@ import (
 // before the event, an API account) is in the experiment's rows and not in
 // these, and so is a network the offer's country rule refuses in every arm
 // (welcomeOfferCountryAllowed): its decision is accepted and not stored.
+//
+// A network whose browser extension reached its Pro step was offered the welcome
+// offer there, whatever its arm (model.EventOfferExtensionExposed), so an in-app
+// offer experiment counts it in no arm, in either kind of row
+// (resultsOutsideInAppOffer).
 
 // The pseudo-experiment of the networks that entered with no app or web
 // platform, beside ResultsExperimentAll. Its only variant is `all`.
@@ -49,6 +55,23 @@ const ResultsCohortExposed = "exposed"
 var resultsTriggeredExposureEvents = map[string]string{
 	model.ExperimentSurfaceOfferInApp:     model.EventOfferScreenEligible,
 	model.ExperimentSurfaceOfferIntroStep: model.EventOfferScreenEligible,
+}
+
+// The surfaces whose experiments decide who gets the welcome offer in an app.
+var resultsInAppOfferSurfaces = []string{
+	model.ExperimentSurfaceOfferInApp,
+	model.ExperimentSurfaceOfferIntroStep,
+	model.ExperimentSurfaceOfferFinalScreen,
+}
+
+// Whether the experiment on the surface leaves the network out, since the
+// browser extension offered it what the experiment withholds from one arm.
+func resultsOutsideInAppOffer(surface string, facts *onboarding.NetworkFacts) bool {
+	if !slices.Contains(resultsInAppOfferSurfaces, surface) {
+		return false
+	}
+	_, extension := facts.FirstEventAt[model.EventOfferExtensionExposed]
+	return extension
 }
 
 // The funnel pseudo-experiment a campaign row counts in:

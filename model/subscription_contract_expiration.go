@@ -27,11 +27,14 @@ const DefaultContractExpiration = 60 * time.Minute
 // linger plus the contract id margin (server contract_origin_linger_schema.go).
 const CompanionOriginCloseLinger = DefaultContractExpiration
 
+// Bound to the contract's day (contract_id_day_bound.go).
+var contractExpirationTimeSql = boundContractIdEqualities(`SELECT expiration_time FROM transfer_contract WHERE contract_id=$1`, "contract_id=$1", 1)
+
 // Reads the actual committed deadline for the signed contract response. Legacy
 // rows remain nil; no deadline is inferred from a contract id or its age.
 func GetContractExpirationTime(ctx context.Context, contractId server.Id) (expirationTime *time.Time, err error) {
 	server.Db(ctx, func(conn server.PgConn) {
-		err = conn.QueryRow(ctx, `SELECT expiration_time FROM transfer_contract WHERE contract_id=$1`, contractId).Scan(&expirationTime)
+		err = conn.QueryRow(ctx, renderContractIdDays(contractExpirationTimeSql, contractId), contractId).Scan(&expirationTime)
 	})
 	return
 }

@@ -852,7 +852,11 @@ func CreateProxyWgConfig(
 	if !NetworkFeatureAllowed(ctx, networkId, FeatureWireguardProxy) {
 		return proxyWgConfigRefusal(proxyWgConfigResultNotAllowed, &ProxyWgConfigError{
 			UpgradeRequired: true,
-			Message:         "WireGuard is part of UR Pro.",
+			Message: planRefusalMessage(
+				clientSession,
+				"WireGuard is part of UR Pro.",
+				"The network's plan doesn't include WireGuard. A person can add a plan at "+agentPlanUrl+".",
+			),
 		}), nil
 	}
 	if GetProxyWgSecretMode() == ProxyWgSecretModeOff {
