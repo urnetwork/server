@@ -66,6 +66,8 @@ type sitePageSettings struct {
 	// Whether the key origin's frame can draw, so the person can answer its private input dialog there. A frame that
 	// cannot declines each one.
 	Draws bool
+	// In that build, the room the browser keeps files' names in, in place of its 32 MiB. Zero leaves it.
+	NamesByteCount int64
 	// How long one request may take, a tab's opening among them: it compiles the page's whole build.
 	ReplyTimeout time.Duration
 	// How long a state the page polls for may take, and how often it asks, as MemberProvider does while it waits.
@@ -246,7 +248,7 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		if err != nil {
 			t.Fatal(err)
 		}
-		test := map[string]any{"device": device, "roots": string(settings.Roots)}
+		test := map[string]any{"device": device, "roots": string(settings.Roots), "names": settings.NamesByteCount}
 		if settings.Release != nil {
 			test["release"] = settings.Release
 		}
@@ -254,6 +256,9 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 	}
 	if settings.Draws {
 		host["draws"] = true
+	}
+	if files := filepath.Join(inputs, "fileEditor.mjs"); userSitePageHas(files) {
+		host["files"] = files
 	}
 	chosen, err := json.Marshal(host)
 	if err != nil {
@@ -317,6 +322,12 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		t.Fatalf("the browser did not start: %v", ctx.Err())
 	}
 	return self
+}
+
+// Whether the page's inputs hold the file at path, which an older build of them may not.
+func userSitePageHas(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // The page's Go build: the release's, or the one that asks the test for its model.
