@@ -274,7 +274,9 @@ func (self *userScope5Desktop) requireWithheld(t testing.TB, reason protocol.Lis
 // each desktop's own first list.
 func TestE2eUserScope5Desktops(t *testing.T) {
 	qualification := newUserVariantRun(t, "SCOPE-5", "default")
+	closing := newCaseClose(t, "SCOPE-5", nil)
 	settings := newUserEncSettings("dana-scope5")
+	settings.ConfigureWorld = closing.join
 	settings.Timeout, settings.ComputerCount = 8*time.Minute, 2
 	settings.Computer = func(device *sidecar.SidecarSettings) {
 		device.Listeners = sidecar.DefaultListenersSettings()
@@ -283,11 +285,13 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 	}
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, publish = "harbor-bench", "Publish this device's list to the network?"
+		world.public.expectImportWindows(closing)
 		computer := world.network.Clients[1]
 		tower := openUserToolDesk(ctx, t, world.World, computer, world.desk.cli.executable)
 		openUserEncCommands(t, tower)
 		room, _ := world.create(ctx, t, name, true)
-		world.takeCards(t, userImportCreateCard)
+		world.expectRoomEnds(closing, room)
+		userEncShowed(closing, "phone", "the create's card", world.takeCards(t, userImportCreateCard)[0].Text, map[string]string{"enclave's name": name})
 		world.requireHostKey(ctx, t, room)
 
 		// Her shell and a command from each desktop, over that desktop's own key. Her interrupt reaches what runs there.
@@ -295,7 +299,7 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 		if os.Getuid() == 0 {
 			prompt = "# "
 		}
-		desks := []*userToolDesk{world.desk, tower}
+		desks, names := []*userToolDesk{world.desk, tower}, []string{"laptop", "tower"}
 		par15RegisterSsh(t, ctx, world.desk.core, tower.core)
 		for index, desk := range desks {
 			word := "lily-" + strconv.Itoa(index)
@@ -314,6 +318,8 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 			if command.err == nil || !strings.Contains(command.output, "orchid-42") {
 				t.Errorf("a command from desktop %d ended with %v, wanted its own code\n%s", index, command.err, command.output)
 			}
+			closing.Screens().Showed(names[index], "ur ssh", command.output)
+			closing.Screens().Says(names[index], "ur ssh", name, "orchid-42")
 			shell := desk.cli.converseSized(ctx, &pty.Winsize{Rows: 40, Cols: 100}, []userFlAnswer{userScope4Connect(),
 				{until: prompt, reply: "echo $TERM-$((40+2)) >" + word + "; stty size >>" + word + "; cat " + word},
 				{until: prompt, reply: "sleep 600"}, {until: "sleep 600", reply: "\x03"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", name)
@@ -386,6 +392,10 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 		if accepted.err != nil {
 			t.Fatalf("the tower's first list, confirmed: %v\n%s", accepted.err, accepted.output)
 		}
+		for name, first := range map[string]string{"laptop": confirmed.output, "tower": accepted.output} {
+			closing.Screens().Showed(name, "its own first list", first)
+			closing.Screens().Says(name, "its own first list", publish)
+		}
 		laptop.awaitLists(ctx, t, "the tower's service", second.id, listsPort(second.port))
 		for _, desktop := range []*userScope5Desktop{laptop, second} {
 			if again := desktop.cli.converse(ctx, nil, "listeners"); again.err != nil {
@@ -399,6 +409,7 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 		world.takeCards(t, userImportDeleteCard)
 		world.requireGone(ctx, t, room)
 		world.requirePrivate(t, map[string]string{"SCOPE-5 command": "echo orchid", "SCOPE-5 enclave name": name})
+		world.finishClose(ctx, t, closing, room)
 		qualification.Complete()
 	})
 }

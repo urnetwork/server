@@ -73,8 +73,9 @@ func (self *userScope5Bridge) DialForward(context.Context, string, netip.AddrPor
 // Dana's enclave with services in its agents' container.
 type userScope5Enclave struct {
 	*userEncWorld
-	room *userImportRoom
-	core *sidecar.Sidecar
+	closing *caseClose
+	room    *userImportRoom
+	core    *sidecar.Sidecar
 }
 
 // Lists the container's services for its sponsor and opens root's route, as startUrEnclaveListeners does in the image.
@@ -153,6 +154,9 @@ func (self *userScope5Enclave) mapIt(ctx context.Context, t testing.TB, port uin
 		return len(self.asks(port)) == 1, nil
 	})
 	item := self.asks(port)[0]
+	card := fmt.Sprintf("the request to map port %d", port)
+	self.closing.Screens().Showed("phone", card, item.Text)
+	self.closing.Screens().Says("phone", card, strconv.Itoa(int(port)), userScope5ContainerAddress.String())
 	if err := self.decideOnPhone(ctx, sidecar.Id(item.ApprovalId.Bytes()), verdict, nil); err != nil {
 		t.Fatalf("answer the map of port %d: %v", port, err)
 	}
@@ -231,7 +235,9 @@ func (self *userScope5Enclave) mapped(ctx context.Context, t testing.TB) []uint1
 // she approved. One she declines stays closed.
 func TestE2eUserScope5ContainerMap(t *testing.T) {
 	qualification := newUserVariantRun(t, "SCOPE-5", "default")
+	closing := newCaseClose(t, "SCOPE-5", nil)
 	settings := newUserEncSettings("dana-scope5-map")
+	settings.ConfigureWorld = closing.join
 	listens := func(device *sidecar.SidecarSettings) {
 		device.Listeners = sidecar.DefaultListenersSettings()
 		device.Listeners.PublishDelay, device.Listeners.PublishMinInterval = 100*time.Millisecond, time.Second
@@ -241,8 +247,10 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name = "harbor-bench"
 		desk := world.desk
+		world.public.expectImportWindows(closing)
 		room, _ := world.create(ctx, t, name, true)
-		world.takeCards(t, userImportCreateCard)
+		world.expectRoomEnds(closing, room)
+		userEncShowed(closing, "phone", "the create's card", world.takeCards(t, userImportCreateCard)[0].Text, map[string]string{"enclave's name": name})
 		world.requireHostKey(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
 		device := room.at().SidecarId
@@ -260,7 +268,7 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 			ports = append(ports, uint16(service.Addr().(*net.TCPAddr).Port))
 		}
 		mapped, declined := ports[0], ports[1]
-		self := &userScope5Enclave{userEncWorld: world, room: room, core: room.room.guest.Sidecar()}
+		self := &userScope5Enclave{userEncWorld: world, closing: closing, room: room, core: room.room.guest.Sidecar()}
 		end := self.serve(ctx, t, ports...)
 		openUserScope5Desktop(t, "laptop", desk)
 
@@ -269,6 +277,8 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 			listed := self.listed(step, t)
 			return userScope5Offered(listed, mapped) && userScope5Offered(listed, declined), nil
 		})
+		closing.Screens().Showed("laptop", "ur listeners --all", desk.mustRun(ctx, "listeners", "--all"))
+		closing.Screens().Says("laptop", "ur listeners --all", strconv.Itoa(int(mapped)), strconv.Itoa(int(declined)))
 		if before := self.mapped(ctx, t); len(before) != 0 {
 			t.Errorf("the enclave maps %v before she asked", before)
 		}
@@ -302,6 +312,7 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 		world.takeCards(t, userImportDeleteCard)
 		world.requireGone(ctx, t, room)
 		world.requirePrivate(t, map[string]string{"SCOPE-5 mapped enclave": name})
+		world.finishClose(ctx, t, closing, room)
 		qualification.Complete()
 	})
 }
