@@ -43,6 +43,11 @@ test adapters detect the private observation marker and execute every production
 batch on their already-owned repeatable-read transaction, without reacquiring or
 nesting transactions. Fault transactions stay read-write only because the test
 owner must retain uncommitted fixture DDL; production stays read-only.
+Five tests that check hundreds of schemas run the same guards, in order, in
+statements of up to 100 columns that one session plans once
+(migration_check_session_test.go). Each also runs the production batches in a new
+session, on the healthy current schema and, where it makes faults, on the first
+of each kind.
 
 Qualification includes pure lexer/frame/budget/transport controls, the original
 published-prefix and schema-fault cases, and explicit real psql file-reader

@@ -23,28 +23,23 @@ func migrationCurrentSuffixTestContract(t testing.TB, version int) snMainnetMigr
 }
 
 func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
-		ctx := t.Context()
+	checkMigrationVersions(t, 793, func(t testing.TB, ctx context.Context, head int, row Row, drift string) {
 		poolRoleSuperuser := migrationPoolRoleSuperuserForTest(t, ctx)
-		for head := 793; head <= server.MigrationCount(); head++ {
-			server.ApplyDbMigrationsUpTo(ctx, head)
-			row, drift := migrationPingDatabaseCheck(t, ctx)
-			if drift != "" {
-				t.Fatalf("published prefix %d reports schema drift: %s", head, drift)
+		if drift != "" {
+			t.Fatalf("published prefix %d reports schema drift: %s", head, drift)
+		}
+		for _, contract := range migrationCurrentSuffixContracts() {
+			artifact := contract.artifact
+			if len(row) <= artifact.rowColumn {
+				t.Fatalf("prefix %d omitted artifact column %d", head, artifact.rowColumn)
 			}
-			for _, contract := range migrationCurrentSuffixContracts() {
-				artifact := contract.artifact
-				if len(row) <= artifact.rowColumn {
-					t.Fatalf("prefix %d omitted artifact column %d", head, artifact.rowColumn)
-				}
-				if artifact.removedVersion != 0 && artifact.removedVersion <= head {
-					// a later migration supersedes this contract and republishes
-					// what it keeps
-					continue
-				}
-				if present := migrationBool(row[artifact.rowColumn]); present != migrationCurrentSuffixExpectedPresenceForTest(artifact, head, poolRoleSuperuser) {
-					t.Fatalf("prefix %d artifact %d=%t", head, artifact.requiredVersion, present)
-				}
+			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
+				// a later migration supersedes this contract and republishes
+				// what it keeps
+				continue
+			}
+			if present := migrationBool(row[artifact.rowColumn]); present != migrationCurrentSuffixExpectedPresenceForTest(artifact, head, poolRoleSuperuser) {
+				t.Fatalf("prefix %d artifact %d=%t", head, artifact.requiredVersion, present)
 			}
 		}
 	})
@@ -570,19 +565,25 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 		if _, drift := migrationPingDatabaseCheck(t, t.Context()); drift != "" {
 			t.Fatalf("healthy suffix reports drift: %s", drift)
 		}
+		session := newMigrationPlannedSession(t, t.Context())
+		defer session.close(t)
+		kinds := map[string]bool{}
 		for _, fault := range faults {
-			snMainnetMigrationFaultTx(t, func(ctx context.Context, tx server.PgTx) {
-				if _, err := tx.Exec(ctx, fault.sql); err != nil {
-					t.Fatalf("apply %s: %v", fault.name, err)
-				}
-				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(&snMainnetMigrationTxSource{tx: tx}))
-				if err != nil {
-					t.Fatalf("inspect %s: %v", fault.name, err)
-				}
-				artifact := migrationCurrentSuffixTestContract(t, fault.version).artifact
-				observed = append(observed, snMainnetMigrationAlertObservation{
-					alerts: alerts, want: fmt.Sprintf("%s@v%d", artifact.name, fault.version),
-				})
+			kind := migrationChangeKind(fault.sql)
+			first := !kinds[kind]
+			kinds[kind] = true
+			// the first fault of a kind also comes between two checks of one
+			// transaction, and gets production's form in a session of its own
+			change := migrationSchemaChange{sql: fault.sql, between: first}
+			ctx, cancel := snMainnetMigrationFixtureContext(t)
+			result := session.check(t, ctx, change)
+			if first {
+				result.requireEqual(t, fault.name, migrationProductionCheck(t, ctx, change))
+			}
+			cancel()
+			artifact := migrationCurrentSuffixTestContract(t, fault.version).artifact
+			observed = append(observed, snMainnetMigrationAlertObservation{
+				alerts: result.alerts, want: fmt.Sprintf("%s@v%d", artifact.name, fault.version),
 			})
 		}
 		if _, drift := migrationPingDatabaseCheck(t, t.Context()); drift != "" {
