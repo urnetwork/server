@@ -521,8 +521,8 @@ func TestE2eUserTier8(t *testing.T) {
 			markets []string
 		}{
 			{instant: miaEnd.Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier, model.SubscriptionMarketMonero}},
-			// past her Monero term
-			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier}},
+			// past her year, in the 30 days a term paid by hand can still be renewed in
+			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier, model.SubscriptionMarketMonero}},
 		} {
 			held := look(mia, expected.instant)
 			if held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) {
