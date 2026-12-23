@@ -772,6 +772,7 @@ user stack default sidecare2e TestE2eUserDec2OnlyCopy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec2MovedCopy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec3
 user stack default sidecare2e TestE2eUserDec4
+user stack default sidecare2e TestE2eUserDec4SpamReport
 user stack default sidecare2e TestE2eUserDec5
 user stack default sidecare2e TestE2eUserDec5Review tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec6
