@@ -749,6 +749,7 @@ user stack default sidecare2e TestE2eUserCache5
 user stack default sidecare2e TestE2eUserDec1
 user stack default sidecare2e TestE2eUserDec2
 user stack default sidecare2e TestE2eUserDec2OnlyCopy tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec2MovedCopy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec3
 user stack default sidecare2e TestE2eUserDec4
 user stack default sidecare2e TestE2eUserDec5
