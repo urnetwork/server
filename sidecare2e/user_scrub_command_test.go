@@ -184,7 +184,7 @@ func scrubShows(text string, body []byte) bool {
 // kept nowhere she typed it, and neither a harness's shell nor any tool of an agent's can redact.
 func TestE2eUserScrub9(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-9", "default", 3)
-	withScrubDesk(t, "dana-redact", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubDesk(t, "SCRUB-9", "dana-redact", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		desk.shareList(t)
 		values := map[string]string{"the password": scrubPassword, "the passphrase": scrubPassphrase, "the console's string": scrubConsoleText}
 		privacy := watchSafePrivacy(t, desk.world, scrubPassword, scrubPassphrase, scrubConsoleText)

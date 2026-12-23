@@ -173,7 +173,7 @@ func (self *scrubGit) pushFromClaude(ctx context.Context, t testing.TB, desk *sc
 // settings all name the four places it left to and never her laptop's model; a string that model alone read never left.
 func TestE2eUserScrub7(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-7", "default", 3)
-	withScrubSellerDesk(t, "dana-caveat", true, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubSellerDesk(t, "SCRUB-7", "dana-caveat", true, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		started := time.Now()
 		git := desk.addGit(ctx, t, false)
 		privacy := watchSafePrivacy(t, desk.world, git.token, scrubLocalPhrase, scrubSoldPhrase)

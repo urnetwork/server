@@ -80,6 +80,8 @@ type safeDeskArgs struct {
 	Case string
 	// Why that close leaves the privacy scan out, for a test that watches the desk itself; empty for safeCloseSameDesk.
 	Privacy string
+	// Why that close leaves the money out, for a desk that buys; empty for safeCloseUnbought.
+	Money string
 	// The network's name.
 	Name string
 	// Runs once every device has its policy, nil for nothing.
@@ -189,7 +191,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 	t.Helper()
 	var closing *caseClose
 	if args.Case != "" {
-		closing = newSafeClose(t, args.Case, cmp.Or(args.Privacy, safeCloseSameDesk), safeCloseUnbought)
+		closing = newSafeClose(t, args.Case, cmp.Or(args.Privacy, safeCloseSameDesk), cmp.Or(args.Money, safeCloseUnbought))
 	}
 	requireUserSdkFixture(t)
 	executable := safeDeskUr(t)

@@ -56,14 +56,17 @@ type scrubDesk struct {
 	openingNanoUsd int64
 }
 
+// Why the shared close of a scrub desk's case leaves the privacy scan out.
+const scrubCloseWatched = "the case scans the desk's traffic, stores and logs for what Dana redacts itself (watchSafePrivacy)"
+
 // Runs a test at a desk of its own, whose agents run on the laptop's own model.
-func withScrubDesk(t *testing.T, name string, run func(t testing.TB, ctx context.Context, desk *scrubDesk)) {
+func withScrubDesk(t *testing.T, caseId, name string, run func(t testing.TB, ctx context.Context, desk *scrubDesk)) {
 	t.Helper()
-	runScrubDesk(t, &scrubDesk{}, &safeDeskArgs{Name: name}, run)
+	runScrubDesk(t, &scrubDesk{}, &safeDeskArgs{Case: caseId, Privacy: scrubCloseWatched, Name: name}, run)
 }
 
 // Runs a test at a desk of its own with a seller, and with a provider's model in a TEE where attested says so.
-func withScrubSellerDesk(t *testing.T, name string, attested bool, run func(t testing.TB, ctx context.Context, desk *scrubDesk)) {
+func withScrubSellerDesk(t *testing.T, caseId, name string, attested bool, run func(t testing.TB, ctx context.Context, desk *scrubDesk)) {
 	t.Helper()
 	settings := DefaultSafeDeskSettings()
 	// a seller's call takes its hold and its settlement over the services beside the answer
@@ -77,6 +80,7 @@ func withScrubSellerDesk(t *testing.T, name string, attested bool, run func(t te
 		scrub.attested = model
 	}
 	runScrubDesk(t, scrub, &safeDeskArgs{
+		Case: caseId, Privacy: scrubCloseWatched, Money: "the case holds each of the seller's calls to its charge and the network's balance (checkCharges)",
 		Name: name, Settings: settings,
 		World: func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") },
 		Device: func(name string, settings *sidecar.SidecarSettings) {
