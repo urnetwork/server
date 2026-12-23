@@ -225,6 +225,14 @@ var deletedNetworkHeldTables = map[string]bool{
 // column of each but compute_auto_renew's store_ref and compute_other_plan's market_ref
 // (sidecarmodel.ComputeDeleteNetworkTables): none holds a credential, and an ACME account's key is never the server's (cert-1).
 func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
+	customHostColumns := []string{
+		"host", "root", "network_id", "owner", "state", "caa_mode", "effective_caa_chain_ok", "map_version",
+		"ready_time", "create_time",
+	}
+	if server.SidecarMailPolicyLinked() {
+		// the mail servers that a policy host's published policy named, and when the policy was withdrawn (QD-2239)
+		customHostColumns = append(customHostColumns, "mail_policy_mx", "mail_policy_departure")
+	}
 	tables := []*holdDeletionTable{
 		{
 			table:     "mail_dns_check",
@@ -254,11 +262,8 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 		{
 			table:     "network_dns_custom_host",
 			keyColumn: "network_id",
-			columns: []string{
-				"host", "root", "network_id", "owner", "state", "caa_mode", "effective_caa_chain_ok", "map_version",
-				"ready_time", "create_time",
-			},
-			linked: server.SidecarMg5Linked,
+			columns:   customHostColumns,
+			linked:    server.SidecarMg5Linked,
 		},
 		{
 			table:     "network_tls_account",

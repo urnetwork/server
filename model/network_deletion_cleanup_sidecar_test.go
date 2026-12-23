@@ -160,7 +160,7 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 // keeps until compute_rollup_day can retire it (QD-1700).
 var (
 	deletedNetworkOwedGoneTables = []string{
-		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source",
+		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source", "feedback_pause",
 		"compute_terms", "compute_auto_renew", "compute_other_plan", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
@@ -321,6 +321,18 @@ func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId serv
 	})
 }
 
+// A support agent's pause of the network.
+func addDeletedNetworkFeedbackPause(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO feedback_pause (network_id, agent, author, create_time) VALUES ($1, 'synthetic-agent', 'synthetic-operator', now())`,
+			networkId,
+		))
+	})
+}
+
 // How many rows of the network each deletion table holds.
 func countDeletedNetworkOwedRows(t testing.TB, ctx context.Context, networkId server.Id) map[string]int64 {
 	t.Helper()
@@ -351,6 +363,7 @@ func newDeletedNetworkOwedWorld(t testing.TB, ctx context.Context, state sidecar
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, world.domain)
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, "removed-"+world.domain)
 	addDeletedNetworkMailRows(t, ctx, world.networkId, world.domain)
+	addDeletedNetworkFeedbackPause(t, ctx, world.networkId)
 	addDeletedNetworkComputeRows(t, ctx, world.networkId, state)
 	return world, weak
 }
@@ -383,6 +396,7 @@ func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 		Testing_CreateNetwork(ctx, liveId, "live-"+liveId.String()[24:], server.NewId())
 		addDeletedNetworkTlsAccount(t, ctx, liveId, "live-"+world.domain)
 		addDeletedNetworkMailRows(t, ctx, liveId, "live-"+world.domain)
+		addDeletedNetworkFeedbackPause(t, ctx, liveId)
 		addDeletedNetworkComputeRows(t, ctx, liveId, sidecarmodel.ComputeAccountStateActive)
 		liveBefore := countDeletedNetworkOwedRows(t, ctx, liveId)
 
@@ -449,6 +463,14 @@ func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
 		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateClosed)
 		caseId := testRetentionHold(t, ctx, world.networkId, server.NowUtc().AddDate(0, 0, -1), server.NowUtc().AddDate(0, 0, 80))
 		before := countDeletedNetworkOwedRows(t, ctx, world.networkId)
+		departure := time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_dns_custom_host SET mail_policy_mx = $2, mail_policy_departure = $3 WHERE host = $1`,
+				weak, []string{"mx1.example", "mx2.example"}, departure,
+			))
+		})
 
 		if removed, _ := RemoveNetwork(ctx, world.networkId, nil); !removed {
 			t.Fatal("the held deletion was refused")
@@ -491,9 +513,21 @@ func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
 			t.Error("the hold kept another plan's reference")
 		}
 		hosts := []string{}
-		hostIndex := slices.Index(tableColumns["network_dns_custom_host"], "host")
+		hostColumns := tableColumns["network_dns_custom_host"]
+		hostIndex := slices.Index(hostColumns, "host")
 		for _, values := range tableRows["network_dns_custom_host"] {
 			hosts = append(hosts, *values[hostIndex])
+			// which mail servers the host's policy named and when it was withdrawn, and neither for a host without one
+			policy, departed := values[slices.Index(hostColumns, "mail_policy_mx")], values[slices.Index(hostColumns, "mail_policy_departure")]
+			if *values[hostIndex] != weak {
+				if policy != nil || departed != nil {
+					t.Errorf("the hold gives %s a mail policy", *values[hostIndex])
+				}
+				continue
+			}
+			if policy == nil || *policy != "{mx1.example,mx2.example}" || departed == nil || *departed != "2026-12-20 09:30:00" {
+				t.Errorf("the hold's copy of %s lacks its mail policy or when that was withdrawn", weak)
+			}
 		}
 		if !slices.Contains(hosts, weak) {
 			t.Errorf("the hold's custom hosts %v, want the weak host among them", hosts)
