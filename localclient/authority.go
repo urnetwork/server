@@ -170,6 +170,12 @@ func (self *Authority) Pro() bool {
 	return self.pro
 }
 
+// The parent credential's network, which pays for what the authority's device
+// carries.
+func (self *Authority) NetworkId() server.Id {
+	return self.networkId
+}
+
 // Sets how the authority learns whether its device can route a new flow. While
 // it cannot, the device's registrations may take the owner's reserved slots
 // (MintAdmission). Set it before the device's windows start; the probe runs

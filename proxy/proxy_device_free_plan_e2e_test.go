@@ -22,6 +22,9 @@ func requireProxyDevicePlan(t testing.TB, pd *ProxyDevice, pro bool) {
 	if pd.localControl.Pro() != pro || pd.freePlan == pro {
 		t.Fatalf("a device whose credential has pro %t has free plan %t, want pro %t", pd.localControl.Pro(), pd.freePlan, pro)
 	}
+	if pd.networkId == nil || *pd.networkId != pd.localControl.NetworkId() {
+		t.Fatal("the device does not count for its credential's network")
+	}
 	wantHold := pd.settings.ProxyDeviceIdleTimeout
 	if !pro {
 		wantHold = pd.settings.FreeProxyDeviceIdleTimeout

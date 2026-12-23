@@ -312,6 +312,9 @@ type ProxyDeviceManager struct {
 	// Records the network bans its devices report (proxy_device_ban.go).
 	// Stops with the manager.
 	bans *proxyDeviceBans
+	// Counts each request's outcome for its payer (dial_payer_metrics.go):
+	// the process's one family in production.
+	dialPayers *proxyDialPayers
 	// The one contract origin notification owner every device's local
 	// authority borrows (settings.ContractOriginNotificationSettings). A
 	// device's watches are per request and closed by their requests before
@@ -407,6 +410,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 		contractAdmission:      localclient.NewContractAdmission(settings.HostedContractConcurrency),
 		schedulerPauseDetector: connect.NewSchedulerPauseDetector(cancelCtx),
 		bans:                   newProxyDeviceBans(cancelCtx, settings),
+		dialPayers:             defaultProxyDialPayers,
 	}
 	if 0 < settings.ContractOriginNotificationSettings.MaxWaiters {
 		// its goroutines park without I/O until a request registers a watch
@@ -1501,6 +1505,10 @@ type ProxyDevice struct {
 	// False for a device built without a credential, which holds as a Pro
 	// one.
 	freePlan bool
+	// The network that pays for the device's traffic, from its hosted
+	// credential, read once at construction; nil for a device built without
+	// one.
+	networkId *server.Id
 
 	// rpcListener serves device-rpc websockets relayed from the resident to
 	// this hosted device (see PushDeviceRpc). deviceGeneration identifies this
@@ -1615,6 +1623,7 @@ func NewProxyDevice(
 	// the plan, read once from the hosted credential's pro claim: a free
 	// device holds for its shorter hold and builds its smaller windows
 	freePlan := !localControl.Pro()
+	networkId := localControl.NetworkId()
 	deviceLocalSettings := newProxyDeviceLocalSettings(ctx, proxyDeviceConfig, settings, freePlan)
 	// a refused packet to SMTP's port 25 warns the proxy's network, and bans
 	// it on a repeat, with nothing of the packet (proxy_device_ban.go)
@@ -1756,6 +1765,7 @@ func NewProxyDevice(
 		tun:                     tun,
 		settings:                settings,
 		freePlan:                freePlan,
+		networkId:               &networkId,
 		receiveMonitor:          connect.NewMonitor(),
 		rpcListener:             rpcListener,
 		deviceGeneration:        deviceGeneration,

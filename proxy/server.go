@@ -685,9 +685,12 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 	socksProxy := proxy.NewSocksProxy(socksSettings)
 	socksProxy.ConnectDialWithRequest = connectDial
 	socksProxy.ValidUser = validUser
-	// each CONNECT's and each UDP flow's one outcome (admission_outcome.go)
+	// each CONNECT's and each UDP flow's one outcome (admission_outcome.go),
+	// and its payer's part of the failed dials (dial_payer_metrics.go)
 	socksProxy.ReportDialOutcome = func(r proxy.SocksRequest, network string, outcome proxy.DialOutcome) {
-		recordProxyDialOutcome("socks", outcome)
+		admissionOutcome := recordProxyDialOutcome("socks", outcome)
+		proxyId := model.RequireEncodedProxyId(r.AuthContext.Payload["username"])
+		self.proxyDeviceManager.recordDialPayer("socks", proxyId, admissionOutcome)
 	}
 	return socksProxy
 }
@@ -924,9 +927,13 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 	httpProxy.GetTlsConfigForClient = self.transportTls.GetTlsConfigForClient
 	httpProxy.ConnectDialContextWithRequest = connectDial
 	// each CONNECT's and each forwarded request's one outcome
-	// (admission_outcome.go)
+	// (admission_outcome.go), and its payer's part of the failed dials
+	// (dial_payer_metrics.go)
 	httpProxy.ReportDialOutcome = func(r *http.Request, outcome proxy.DialOutcome) {
-		recordProxyDialOutcome("http", outcome)
+		admissionOutcome := recordProxyDialOutcome("http", outcome)
+		if proxyId, err := authProxyId(r); err == nil {
+			self.proxyDeviceManager.recordDialPayer("http", proxyId, admissionOutcome)
+		}
 	}
 	return httpProxy
 }

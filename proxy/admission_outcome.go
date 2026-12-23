@@ -179,13 +179,16 @@ func proxyAdmissionOutcome(end proxylib.DialEnd, reason string) string {
 	return "dial_failed"
 }
 
-// Records the one outcome of a request the library reported.
-func recordProxyDialOutcome(protocol string, outcome proxylib.DialOutcome) {
+// Records the one outcome of a request the library reported, and returns its
+// label.
+func recordProxyDialOutcome(protocol string, outcome proxylib.DialOutcome) string {
 	reason := proxyDialReasonNone
 	if outcome.End != proxylib.DialEndDialed {
 		reason = proxyDialReason(outcome.Err)
 	}
-	recordProxyAdmission(protocol, proxyAdmissionOutcome(outcome.End, reason), reason)
+	admissionOutcome := proxyAdmissionOutcome(outcome.End, reason)
+	recordProxyAdmission(protocol, admissionOutcome, reason)
+	return admissionOutcome
 }
 
 // Records one admission outcome.
