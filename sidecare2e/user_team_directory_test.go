@@ -1171,8 +1171,9 @@ func awaitUserTeam6WriterPublication(ctx context.Context, t testing.TB, evs *sid
 		t.Fatalf("the pending writer notice had unexpected EVS metadata (path match %t, ref match %t, requester match %t, push present %t)",
 			file.Path == path, file.RefId == beforeCards.RefId, file.SignerSidecarId == requesterId, file.PushId != (sidecar.Id{}))
 	}
-	// A newly created path starts above its push's base ref version.
-	if file.Version <= beforeCards.HeadVersion || file.CommitVersion <= beforeCards.HeadVersion || file.HeadVersion < file.CommitVersion {
+	// A new path is its push's base ref version + 1. Ana's worker card may land after the version Ben's phone wrote from,
+	// so its commit alone says that the notice came after all that was read before.
+	if file.CommitVersion <= beforeCards.HeadVersion || file.HeadVersion < file.CommitVersion || file.Version == 0 || file.CommitVersion < file.Version {
 		t.Fatalf("the writer notice did not advance the cards ref (path version %d, commit version %d, head version %d, previous ref version %d)",
 			file.Version, file.CommitVersion, file.HeadVersion, beforeCards.HeadVersion)
 	}
