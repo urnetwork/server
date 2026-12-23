@@ -1033,6 +1033,10 @@ func (self *thr17Dana) history(ctx context.Context, t testing.TB) {
 
 func TestE2eUserThr17(t *testing.T) {
 	requireUserSdkFixture(t)
+	// before the bench makes its first folder, so that the close looks once every folder is gone
+	closing := newCaseClose(t, "THR-17", nil)
+	closing.leaveOut("the case reads what Dana's own record keeps of each thread, by model and harness", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.UnshownKindReasons["the first ask"] = "the agent did what it asks, so no thread names it"
 	measured := measureThr17(t, openThr17Pulls(t))
 	measured.check(t)
 	if t.Failed() {
@@ -1044,8 +1048,6 @@ func TestE2eUserThr17(t *testing.T) {
 		model, name := measured.ship(t, style)
 		models, dana.models[style] = append(models, model), name
 	}
-	closing := newCaseClose(t, "THR-17", nil)
-	closing.leaveOut("the case reads what Dana's own record keeps of each thread, by model and harness", sidecartest.CaseCheckRecord)
 	withDueDesk(t, &dueOptions{Models: models, StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		dana.desk = desk
 		desk.clock.advanceTo(t, desk.start)
@@ -1114,9 +1116,10 @@ type thr17Session struct {
 // and model. Neither harness is here, so the script stands in for its models, its own git and its files; the hooks, the
 // relay and all they reach are ur's own.
 func TestE2eUserThr17Attached(t *testing.T) {
-	pulls := openThr17Pulls(t)
+	// before the pull requests' folder, as above
 	closing := newCaseClose(t, "THR-17", nil)
 	closing.leaveOut("the case reads the threads each session left, by harness and model, once all have ended", sidecartest.CaseCheckRecord)
+	pulls := openThr17Pulls(t)
 	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		git, err := exec.LookPath("git")

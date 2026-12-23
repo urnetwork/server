@@ -631,6 +631,8 @@ func TestE2eUserThr16(t *testing.T) {
 	team := &thr16Team{}
 	closing := newCaseClose(t, "THR-16", nil)
 	closing.leaveOut("the case reads each thread's record entry, its kind and what is sealed in it, as its run ends", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.UnshownKindReasons["the repository Dana never adds"] = "no scan reads outside the folders she added"
+	closing.settings.Privacy.UnshownKindReasons["the secret in the uncommitted file"] = "a thread holds a file's path and never its contents"
 	withDueDesk(t, &dueOptions{Models: models, Build: true, StepWait: 90 * time.Second, Network: team.open, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		// her daemon and her shell have one home

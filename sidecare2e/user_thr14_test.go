@@ -368,6 +368,9 @@ func TestE2eUserThr14(t *testing.T) {
 	worker, model := dueNamedModel("thr-starts", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14"})
 	closing := newCaseClose(t, "THR-14", nil)
 	closing.leaveOut("the case reads each thread's state and revision as each step ends, and that no agent changed one", sidecartest.CaseCheckRecord)
+	for _, kind := range []string{"the title of Ben's pull request", "the branch of Ben's pull request"} {
+		closing.settings.Privacy.UnshownKindReasons[kind] = "a colleague's pull request is the agent's context alone, and no review lists it"
+	}
 	withDueDesk(t, &dueOptions{Models: []*sidecar.InferManifestModel{worker}, StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		desk.thrFolderServe(ctx, t, model)

@@ -332,15 +332,15 @@ func (self *thr15Program) wantMergePaused(ctx context.Context, t testing.TB, at 
 	if shown := self.desk.decide(ctx, t, parked.ApprovalId.String(), sdk.SidecarDecisionDeny); !strings.Contains(shown.Text, path) {
 		t.Errorf("Dana's phone shows the merge as %q", shown.Text)
 	}
-	self.role.request(ctx, t, told)
-	told.stall.Release()
-	self.desk.idle(ctx, t, agent)
 	resumed := heard.await(ctx, t, "the end of the held merge", func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventCallResumed && event.Agent == agent.Id().String()
 	}).ParkedCall()
 	if resumed == nil || resumed.Id != parked.Id || resumed.Outcome != sidecar.HarnessParkedDenied {
-		t.Errorf("Dana's no left the merge %+v", resumed)
+		t.Fatalf("Dana's no left the merge %+v", resumed)
 	}
+	self.role.request(ctx, t, told)
+	told.stall.Release()
+	self.desk.idle(ctx, t, agent)
 	pull, err := host.Pull(repository, 1)
 	if err != nil {
 		t.Fatal(err)
