@@ -266,8 +266,6 @@ type maildnsFixNetwork struct {
 	// the network's mail domain, and the person's own address at it
 	domain  string
 	address string
-	// the network's tier while api names it no hosted store
-	tier model.NetworkTier
 }
 
 // Opens a network named name, past the days a new network and new mail wait, whose laptop runs its mail and has the
@@ -292,7 +290,7 @@ func (self *maildnsFix) open(ctx context.Context, t testing.TB, name string, rec
 		}
 	})
 	check(err)
-	opened := &maildnsFixNetwork{fix: self, network: network, laptop: network.Owner(), tier: model.NetworkTierFree}
+	opened := &maildnsFixNetwork{fix: self, network: network, laptop: network.Owner()}
 	check(worldAgeNetwork(ctx, network.NetworkId, self.smoke.SenderNetworkAge))
 	if self.run.Variant == "hosted" {
 		check(world.VerifyNetwork(ctx, network, false, nil))
@@ -857,7 +855,7 @@ func (self *maildnsFixNetwork) openPhone(ctx context.Context, t testing.TB, face
 		// a store on the network's own receiver is reached through its sockets, as the app reaches it
 		components = append(components, sdk.SidecarComponentSockets)
 		// enrolled as the laptop was, before the network moves to its own store
-		if err := worldNameHostedStoreOver(ctx, self.network.NetworkId, true, self.tier); err != nil {
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, true); err != nil {
 			t.Fatal(err)
 		}
 		// api may have read where the network stores for its laptop a moment ago, and would tell the phone the same
@@ -877,7 +875,7 @@ func (self *maildnsFixNetwork) openPhone(ctx context.Context, t testing.TB, face
 	}()
 	userFindAdmitPhone(ctx, t, self.laptop, phone.app)
 	if self.fix.run.Variant == "store" {
-		if err := worldNameHostedStoreOver(ctx, self.network.NetworkId, false, self.tier); err != nil {
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, false); err != nil {
 			t.Fatal(err)
 		}
 	}

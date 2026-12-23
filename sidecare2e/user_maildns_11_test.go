@@ -100,11 +100,9 @@ func TestE2eUserMaildns11(t *testing.T) {
 		fix.mail = func(settings *sidecar.MailSettings) { settings.Receive.MtaSts.RetryInterval = 2 * time.Second }
 		fix.prepare = func(ctx context.Context, t testing.TB, opened *maildnsFixNetwork) {
 			if run.Variant == "store" {
-				// he pays for Pro and keeps his own store: a Community network sends five messages a day, fewer than the case
-				if err := world.VerifyNetwork(ctx, opened.network, true, nil); err != nil {
+				if err := world.VerifyNetwork(ctx, opened.network, false, nil); err != nil {
 					t.Fatal(err)
 				}
-				opened.tier = model.NetworkTierPro
 			}
 			certifyUserTeamDomainPublisher(t, ctx, stack, opened.network, opened.laptop)
 		}
@@ -287,7 +285,13 @@ func TestE2eUserMaildns11(t *testing.T) {
 		if calls.count() != 0 {
 			t.Fatalf("a message that was taken had the laptop ask for %d checks", calls.count())
 		}
-		for index, refusal := range maildns11Refusals() {
+		refusals := maildns11Refusals()
+		if run.Variant == "store" {
+			// a network with its own store is on Community, which sends five messages a day (smtp_connections_per_day):
+			// the two that are taken, one refusal for good and one for now, which goes a second time
+			refusals = refusals[:2]
+		}
+		for index, refusal := range refusals {
 			looked, asked := sam.looks(selector.Owner), calls.count()
 			sendId := letter(refusal.mailbox())
 			userRecoveryWait(ctx, t, "the laptop's look at its key after "+refusal.code, func() (bool, error) {
@@ -307,7 +311,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 				t.Errorf("the refusals had Sam's records checked at %v, more than once a minute", checks.times[3:])
 			}
 		}
-		quiet("after four refusals")
+		quiet("after the refusals")
 
 		// 4. The canary.
 		canary := openMaildns11Canary(ctx, t, fix)
