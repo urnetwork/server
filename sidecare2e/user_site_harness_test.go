@@ -638,7 +638,8 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	self.closing.Screens().Says(userVariantPhone, "the chat", userSite3Settled)
 	calls := self.phone.model.Calls()
 	if len(calls) != 1 || calls[0].Err != nil {
-		t.Fatalf("the phone's model took %d calls", len(calls))
+		read, _ := json.Marshal(shownMessages(entries))
+		t.Fatalf("the phone's model took %d calls; the chat there: %.6000s", len(calls), read)
 	}
 	request, err := json.Marshal(calls[0].Request)
 	if err != nil {
@@ -652,6 +653,15 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	if writes := self.calendar.services.calendar.Writes(); len(writes) != 1 {
 		t.Errorf("going on with the chat wrote to the calendar again: %s", userTool3WritesNamed(writes))
 	}
+}
+
+// The messages of entries, whole, for the report of a chat that went wrong.
+func shownMessages(entries []*userToolEntry) []*sidecar.HarnessPiMessage {
+	messages := []*sidecar.HarnessPiMessage{}
+	for _, entry := range entries {
+		messages = append(messages, entry.message)
+	}
+	return messages
 }
 
 // The page closes while the bot still answers. The bot's work ends with it, and the page opened again shows the chat as
