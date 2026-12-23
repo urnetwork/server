@@ -157,7 +157,7 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 		case <-terminal.changed:
 		case <-terminal.done:
 			if words, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
-				logFeatMoveStacks(t, native)
+				logFeatStacks(t, native, "storageMigrationRun", "evsservice")
 			} else if err != nil && strings.Contains(words, featMoveStillFreeing) {
 				return terminal.screen()
 			}
@@ -250,8 +250,8 @@ func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNa
 	}
 }
 
-// Ends a daemon whose move did not end in time, and logs what the move's own goroutines waited for.
-func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
+// Ends a daemon whose work did not end in time, and logs what its goroutines in any of the named code waited for.
+func logFeatStacks(t testing.TB, native *userVariantNative, names ...string) {
 	t.Helper()
 	if err := native.s5NativeUr.process.Signal(syscall.SIGQUIT); err != nil {
 		t.Logf("the %s's daemon has ended: %v", native.Name, err)
@@ -262,7 +262,7 @@ func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
 	}
 	kept, _ := os.ReadFile(native.profile.log)
 	for _, stack := range strings.Split(string(kept), "\n\n") {
-		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
+		if strings.HasPrefix(stack, "goroutine ") && slices.ContainsFunc(names, func(name string) bool { return strings.Contains(stack, name) }) {
 			t.Logf("%s", stack)
 		}
 	}
@@ -945,14 +945,16 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			return own.repoId
 		}
 		write("Start the notes")
+		// her record, which her laptop makes, goes up and home with the rest though the NAS moves it: the NAS joins the
+		// record's admins as it takes it up, since the hosted log takes no such entry once her plan has ended
+		stated := []sidecar.Id{stateFeatReview(ctx, t, laptop, clone.head(ctx, t))}
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
 		restart(sidecar.StorageModeHosted)
 		move("its store's move up", sidecar.StorageModeHosted)
 		hosted := []*sdk.Id{journey.repoId, holds("in the hosted store", sidecar.StorageModeHosted)}
-		// her record, which her laptop makes, goes home with the rest though the NAS moves it
-		stated := []sidecar.Id{stateFeatReview(ctx, t, laptop, clone.head(ctx, t))}
+		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 
 		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
 		endFeatPlan(ctx, t, networkId)

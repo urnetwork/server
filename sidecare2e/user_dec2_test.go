@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -23,16 +24,22 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
+// How long a failed run waits for a read of its own before it asks the daemon what that read waits for.
+const userDecReadWait = 10 * time.Second
+
 // What the app shows on the device's own row before it asks for the confirmation.
 type userDecSignOut struct {
-	SidecarId  string `json:"sidecar_id"`
-	OnlyCopies []struct {
-		RepoId string `json:"repo_id"`
-		Kind   string `json:"kind"`
-	} `json:"only_copies"`
-	Queued    int    `json:"queued"`
-	OfferMove bool   `json:"offer_move"`
-	Review    string `json:"review"`
+	SidecarId  string               `json:"sidecar_id"`
+	OnlyCopies []userDecSignOutRepo `json:"only_copies"`
+	Queued     int                  `json:"queued"`
+	OfferMove  bool                 `json:"offer_move"`
+	Review     string               `json:"review"`
+}
+
+// A repo the row names, whose only copy the device holds.
+type userDecSignOutRepo struct {
+	RepoId string `json:"repo_id"`
+	Kind   string `json:"kind"`
 }
 
 func (self *userDecSignOut) names(repoIds ...string) bool {
@@ -329,6 +336,35 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 		world.SignUp(ctx, t)
 		openHome3Islands(ctx, t, world)
 		laptop, phone := world.Laptop, world.Phone
+		var store *home3Store
+		defer func() {
+			if t.Failed() {
+				for _, native := range []*userVariantNative{laptop, world.Nas} {
+					if native == nil {
+						continue
+					}
+					t.Logf("the %s's daemon:\n%s", native.Name, native.recentLog())
+				}
+				// what a read of the note waits for on the laptop, asked again past the test's own time
+				if store != nil {
+					readCtx, readCancel := context.WithTimeout(context.Background(), 2*userDecReadWait)
+					defer readCancel()
+					answers := make(chan string, 1)
+					go func() {
+						file := &home3File{}
+						refusal, err := callUserStartSelectionMcp(readCtx, laptop.s5NativeUr, laptop.dir, "evs_read",
+							map[string]any{"repo": store.repoId.String(), "path": userDecNotePath}, file)
+						answers <- fmt.Sprintf("%+v, %+v, %v", file, refusal, err)
+					}()
+					select {
+					case answer := <-answers:
+						t.Logf("the laptop's read now answers %s", answer)
+					case <-time.After(userDecReadWait):
+					}
+				}
+				logFeatStacks(t, laptop, "sidecar/mcp.", "sidecar.(*Evs", "sidecar.(*Gkm")
+			}
+		}()
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
 		}))
@@ -336,17 +372,22 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
-		store := &home3Store{world: world, laptop: laptop, repoId: repoId}
+		store = &home3Store{world: world, laptop: laptop, repoId: repoId}
 		first := privacy.Capture.CanaryText("the phone's first note") + "\n"
 		store.save(ctx, t, userDecNotePath, first)
 		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
 		store.save(ctx, t, userDecNotePath, second)
 
-		// the row names the only copy and offers the move, which she takes
-		before := reviewUserDecSignOut(ctx, t, phone.app)
-		if !before.OfferMove || !before.names(repoId.String()) {
-			t.Fatalf("the phone's row says %+v would go with it, not its repo alone", before)
-		}
+		// the row names the only copy and offers the move, which she takes. Her app makes its vault in its own time, and
+		// the row names that too only until the store can say that it holds nothing
+		var before *userDecSignOut
+		awaitPassiveVaultT3(t, ctx, "the phone's row to name its repo alone", func(ctx context.Context) (bool, error) {
+			before = reviewUserDecSignOut(ctx, t, phone.app)
+			if !before.OfferMove || !slices.ContainsFunc(before.OnlyCopies, func(repo userDecSignOutRepo) bool { return repo.RepoId == repoId.String() }) {
+				t.Fatalf("the phone's row says %+v would go with it, not its repo", before)
+			}
+			return before.names(repoId.String()), nil
+		})
 		designateHome3Nas(ctx, t, world)
 		world.JoinNative(ctx, t, laptop)
 		joinHome3Phone(ctx, t, world)

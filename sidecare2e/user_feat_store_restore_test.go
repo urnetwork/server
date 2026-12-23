@@ -223,7 +223,7 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 			if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
 				waits, err := fresh.app.Core().Recovery()
 				return fmt.Errorf("it stands at %q (%s), the device's log is %+v, the recovery %+v, %v",
-					ended.Phase, ended.Code, fresh.app.Core().ConfigFollower().Status(), waits, err)
+					ended.Phase, ended.Code, featLogStatus(fresh.app.Core()), waits, err)
 			}
 			return nil
 		}); err != nil {
@@ -355,7 +355,7 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 			if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
 				waits, err := fresh.app.Core().Recovery()
 				return fmt.Errorf("it stands at %q (%s), the device's log is %+v, the recovery %+v, %v",
-					ended.Phase, ended.Code, fresh.app.Core().ConfigFollower().Status(), waits, err)
+					ended.Phase, ended.Code, featLogStatus(fresh.app.Core()), waits, err)
 			}
 			return nil
 		}); err != nil {
@@ -392,4 +392,12 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 		privacy.Check(ctx, t)
 		run.Complete()
 	})
+}
+
+// How core follows its network's log, for a wait's own words: a device between two generations follows none for a moment.
+func featLogStatus(core *sidecar.Sidecar) sidecar.SidecarConfigFollowerStatus {
+	if follower := core.ConfigFollower(); follower != nil {
+		return follower.Status()
+	}
+	return sidecar.SidecarConfigFollowerStatus{State: sidecar.SidecarConfigFollowerClosed}
 }
