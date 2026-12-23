@@ -172,7 +172,7 @@ func TestE2eUserHuman10Page(t *testing.T) {
 }
 
 func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
-	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	app, core := self.Phone.app, self.Phone.app.Core()
 	services, repoId := self.connectNotes(ctx, t)
 	pageSettings.Release, pageSettings.Draws = newSitePageRelease(services.policies, services.signed, nil), true
@@ -376,6 +376,12 @@ func (self *userSite3) sealToPage(ctx context.Context, t testing.TB, repoId side
 			return slices.Contains(token.RefreshToken.Holders(), self.pageId)
 		}), nil
 	})
+}
+
+// Has the page hear what Sam's other devices write as they write it, as where an environment names ur.io's key origin: the
+// token his phone seals to it, and the text he accepts on the phone while the page's dialog is open.
+func admitSiteDialogPage(settings *userVariantSettings) {
+	settings.Configure = append(settings.Configure, admitSitePageOrigin)
 }
 
 // Waits until the bot on chat asks Sam to read version of the text about his notes. The dialog names the text and carries

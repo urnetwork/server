@@ -47,7 +47,7 @@ func TestE2eUserSafe2Page(t *testing.T) {
 }
 
 func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
-	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	app := self.Phone.app
 	services, repoId := self.connectNotes(ctx, t)
 	notes := services.microsoftNotes
