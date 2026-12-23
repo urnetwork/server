@@ -613,6 +613,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 	connectDial := func(ctx context.Context, r proxy.SocksRequest, network string, addr string) (net.Conn, error) {
 		// the library dials a SOCKS CONNECT once, as the request comes
 		connectStart := time.Now()
+		connectStages := newProxyConnectStages(connectStart)
 		ctx, cancel := context.WithTimeout(ctx, connectBudget)
 		defer cancel()
 		username := r.AuthContext.Payload["username"]
@@ -658,6 +659,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		// every provider, drops the dial's SYNs and its DoH queries, and the
 		// dial would wait out the stack's backoff, missing a provider that
 		// joins late in the budget. Wait for the first one, within ctx.
+		connectStages.end(proxyConnectStageOpen)
 		routeWaitStart := time.Now()
 		routed := pd.WaitForRoute(ctx, connectBudget)
 		pd.setup.observeRouteWait(connectStart, routed, time.Since(routeWaitStart))
@@ -667,15 +669,17 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			}
 			return nil, newProxyDialError(proxyDialReasonNoRoute, errProxyDeviceNoRoute)
 		}
+		connectStages.end(proxyConnectStageExitWait)
 
 		dialStart := time.Now()
-		conn, err := pd.DialContext(ctx, network, addr)
+		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
 			return nil, newProxyDialError(proxyTunDialReason(err), err)
 		}
+		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("socks", conn)
-		return observeConnectFirstByte(instrumentProxyConnection("socks", conn, pd.UpdateActivity), pd.setup.connectSetup("socks", connectStart)), nil
+		return observeConnectFirstByte(instrumentProxyConnection("socks", conn, pd.UpdateActivity), pd.setup.connectSetup("socks", connectStages)), nil
 	}
 
 	socksSettings := proxy.DefaultSocksProxySettings()
@@ -815,6 +819,7 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		// the library's budget is the same, from the same settings, so this
 		// attempt's CONNECT began one budget before its dial deadline
 		connectStart := proxyConnectStart(ctx, connectBudget, time.Now())
+		connectStages := newProxyConnectStages(connectStart)
 		// CONNECT already supplies its total budget. Ordinary forwarding also
 		// needs a finite setup deadline for admission's Redis socket reads.
 		ctx, cancel := context.WithTimeout(ctx, connectBudget)
@@ -891,6 +896,7 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		// A window still forming has no provider to carry the dial. Wait for its
 		// first one, within ctx, rather than dial into it and be retried on a
 		// timer.
+		connectStages.end(proxyConnectStageOpen)
 		routeWaitStart := time.Now()
 		routed := pd.WaitForRoute(ctx, self.settings.ProxyConnectBudget)
 		pd.setup.observeRouteWait(connectStart, routed, time.Since(routeWaitStart))
@@ -900,15 +906,17 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 			}
 			return nil, newProxyDialError(proxyDialReasonNoRoute, errProxyDeviceNoRoute)
 		}
+		connectStages.end(proxyConnectStageExitWait)
 
 		dialStart := time.Now()
-		conn, err := pd.DialContext(ctx, network, addr)
+		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
 			return nil, newProxyDialError(proxyTunDialReason(err), connectDialRefusal(err))
 		}
+		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("http", conn)
-		return observeConnectFirstByte(instrumentProxyConnection("http", conn, pd.UpdateActivity), pd.setup.connectSetup("http", connectStart)), nil
+		return observeConnectFirstByte(instrumentProxyConnection("http", conn, pd.UpdateActivity), pd.setup.connectSetup("http", connectStages)), nil
 	}
 
 	httpSettings := proxy.DefaultHttpProxySettings()

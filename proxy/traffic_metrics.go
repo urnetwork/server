@@ -336,8 +336,8 @@ type proxyMetricsConn struct {
 	closeOnce    sync.Once
 	readFailure  atomic.Bool
 	writeFailure atomic.Bool
-	// observes the CONNECT's setup at the destination's first byte; nil
-	// observes nothing (setup_metrics.go)
+	// observes the CONNECT's setup at the destination's first byte, and the
+	// client's first bytes before it; nil observes nothing (setup_metrics.go)
 	firstByte *proxyConnectFirstByte
 }
 
@@ -359,6 +359,9 @@ func (self *proxyMetricsConn) Read(buffer []byte) (int, error) {
 
 // Write implements net.Conn.
 func (self *proxyMetricsConn) Write(buffer []byte) (int, error) {
+	if self.firstByte != nil && 0 < len(buffer) {
+		self.firstByte.clientBytes()
+	}
 	count, err := self.Conn.Write(buffer)
 	if 0 < count {
 		self.writeBytes.Add(float64(count))

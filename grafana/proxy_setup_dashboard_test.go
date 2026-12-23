@@ -50,6 +50,12 @@ const (
 	proxyUnroutableRefusalsPanel = 232
 	// each request's one final outcome by reason (proxy/admission_outcome.go)
 	proxyAdmissionReasonsPanel = 233
+
+	// a warm CONNECT's setup by stage (proxy/connect_stages.go)
+	proxyConnectStagesRow       = 250
+	proxyConnectStagesPanel     = 251
+	proxyConnectSlowStagesPanel = 252
+	proxyConnectStagesHostPanel = 253
 )
 
 // Each panel and the metric it must read.
@@ -78,11 +84,15 @@ var proxySetupPanelMetrics = map[int][]string{
 
 	proxyUnroutableRefusalsPanel: {"urnetwork_proxy_connect_unroutable_refusals_total"},
 	proxyAdmissionReasonsPanel:   {"urnetwork_proxy_ingress_admissions_total"},
+
+	proxyConnectStagesPanel:     {"urnetwork_proxy_connect_stage_seconds_bucket"},
+	proxyConnectSlowStagesPanel: {"urnetwork_proxy_connect_slow_stage_seconds_total", "urnetwork_proxy_connect_slow_setups_total"},
+	proxyConnectStagesHostPanel: {"urnetwork_proxy_connect_stage_seconds_bucket"},
 }
 
 func TestProxyDashboardShowsSetupTimeAndHostSaturation(t *testing.T) {
 	dashboard := readTestDashboard(t, "proxy.json")
-	for _, id := range []int{proxySetupRow, proxySaturationRow, proxyLivenessRow} {
+	for _, id := range []int{proxySetupRow, proxySaturationRow, proxyLivenessRow, proxyConnectStagesRow} {
 		if row := dashboardPanelById(dashboard, id); row == nil || row.Type != "row" {
 			t.Fatalf("proxy dashboard row %d is missing", id)
 		}
@@ -183,17 +193,32 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 	// the top of the (5, 8] bucket; of fireside's 10 warm setups 1 is under
 	// 0.25 s and 9 under 0.5 s. Whole counts a second keep the arithmetic
 	// exact.
-	buckets := func(host string, open string, counts map[string]int) []map[string]string {
+	bucketsOf := func(metric string, host string, labels string, counts map[string]int) []map[string]string {
 		out := []map[string]string{}
 		for _, le := range []string{"0.05", "0.1", "0.25", "0.5", "1", "2", "3", "5", "8", "13", "20", "30", "60", "+Inf"} {
-			out = append(out, series("urnetwork_proxy_connect_setup_seconds_bucket", host, fmt.Sprintf(`,protocol="http",open=%q,le=%q`, open, le), fmt.Sprintf("0+%dx120", 60*counts[le])))
+			out = append(out, series(metric, host, fmt.Sprintf(`,protocol="http",%s,le=%q`, labels, le), fmt.Sprintf("0+%dx120", 60*counts[le])))
 		}
 		return out
+	}
+	buckets := func(host string, open string, counts map[string]int) []map[string]string {
+		return bucketsOf("urnetwork_proxy_connect_setup_seconds_bucket", host, fmt.Sprintf("open=%q", open), counts)
 	}
 	coldCrisp := map[string]int{"1": 2, "2": 5, "3": 5, "5": 8, "8": 9, "13": 10, "20": 10, "30": 10, "60": 10, "+Inf": 10}
 	warmFireside := map[string]int{"0.05": 0, "0.1": 0, "0.25": 1, "0.5": 9, "1": 10, "2": 10, "3": 10, "5": 10, "8": 10, "13": 10, "20": 10, "30": 10, "60": 10, "+Inf": 10}
 	input := append(buckets("crisp", "cold", coldCrisp), buckets("fireside", "warm", warmFireside)...)
+	// crisp's connect stage takes the cold setups' times above, and fireside's
+	// first_byte and open stages take the warm ones'
+	input = append(input, bucketsOf("urnetwork_proxy_connect_stage_seconds_bucket", "crisp", `stage="connect"`, coldCrisp)...)
+	input = append(input, bucketsOf("urnetwork_proxy_connect_stage_seconds_bucket", "fireside", `stage="first_byte"`, warmFireside)...)
+	input = append(input, bucketsOf("urnetwork_proxy_connect_stage_seconds_bucket", "fireside", `stage="open"`, warmFireside)...)
 	input = append(input,
+		// a second, crisp's 2 slow setups spend 5 s in connect and 1 s in
+		// lookup, and fireside's 2 spend 3 s in connect
+		series("urnetwork_proxy_connect_slow_stage_seconds_total", "crisp", `,protocol="http",stage="connect"`, "0+300x120"),
+		series("urnetwork_proxy_connect_slow_stage_seconds_total", "crisp", `,protocol="http",stage="lookup"`, "0+60x120"),
+		series("urnetwork_proxy_connect_slow_stage_seconds_total", "fireside", `,protocol="http",stage="connect"`, "0+180x120"),
+		series("urnetwork_proxy_connect_slow_setups_total", "crisp", `,protocol="http"`, "0+120x120"),
+		series("urnetwork_proxy_connect_slow_setups_total", "fireside", `,protocol="http"`, "0+120x120"),
 		// crisp refuses 1 mint a second and admits 3; fireside refuses 3 and admits 1
 		series("urnetwork_hosted_mint_admission_refusals_total", "crisp", "", "0+60x120"),
 		series("urnetwork_jwt_state_queries_total", "crisp", `,caller="hosted",operation="mint",outcome="valid"`, "0+180x120"),
@@ -236,6 +261,9 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 		{proxyGcPanel, "A", []map[string]any{value(`{host="crisp"}`, 30)}},
 		{proxyLivenessUnknownPanel, "A", []map[string]any{value(`{host="crisp",block="g1"}`, 0.25)}},
 		{proxyLivenessHitPanel, "A", []map[string]any{value(`{host="crisp",block="g1"}`, 0.75)}},
+		{proxyConnectStagesPanel, "A", []map[string]any{value(`{protocol="http",stage="connect"}`, 8), value(`{protocol="http",stage="first_byte"}`, 0.5), value(`{protocol="http",stage="open"}`, 0.5)}},
+		{proxyConnectSlowStagesPanel, "A", []map[string]any{value(`{protocol="http",stage="connect"}`, 2), value(`{protocol="http",stage="lookup"}`, 0.25)}},
+		{proxyConnectStagesHostPanel, "A", []map[string]any{value(`{host="crisp",stage="connect"}`, 8), value(`{host="fireside",stage="first_byte"}`, 0.5)}},
 	}
 	tests := []map[string]any{}
 	expressionTests := []map[string]any{}
