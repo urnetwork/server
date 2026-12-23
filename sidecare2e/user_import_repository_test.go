@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -346,27 +345,19 @@ func (self *userImportRoomWorld) hostPushes(t testing.TB) []*computetest.FakeGit
 	return pushes
 }
 
-// The stacks that deliver an import's pull request, decide it or write what comes of it, as a case that fails shows them.
-func userImportRunning() string {
-	buffer := make([]byte, 64<<20)
-	stacks := slices.DeleteFunc(strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n"), func(stack string) bool {
-		return !slices.ContainsFunc([]string{"(*programImportDraft)", "(*programImportStoreRepository)", "(*ApprovalGate)", "(*ThreadStore)", "(*recordWriter)"},
-			func(name string) bool { return strings.Contains(stack, name) })
-	})
-	return strings.Join(stacks[:min(len(stacks), 24)], "\n\n")
-}
-
 // Waits until Dana's phone lists branch in Left open as what, and answers its row.
 func (self *userImportRoomWorld) awaitBranchLeft(ctx context.Context, t testing.TB, branch string, what string) *sidecar.ThreadReviewRow {
 	t.Helper()
 	var found *sidecar.ThreadReviewRow
 	defer func() {
 		if found == nil {
-			t.Logf("the desk said of its imports:\n%s\nand what it still did for them:\n%s", self.deskLogged("[programs]"), userImportRunning())
+			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
 		}
 	}()
 	awaitThrLeft(ctx, t, self.phone.app, "the phone to list "+branch+" as "+what, func(review *sidecar.ThreadReview) bool {
 		found = nil
+		// the desk's record goes out only as the case sends it, as in awaitCard; one it adds to meanwhile, at the next look
+		self.desk.record.Flush(ctx)
 		for _, group := range review.Groups {
 			for _, row := range group.Rows {
 				if row.Branch == branch && row.What == what {
