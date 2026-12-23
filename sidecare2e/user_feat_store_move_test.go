@@ -7,6 +7,8 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -352,7 +354,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 			}
 			native.Start(ctx, t)
 			startCtx, cancel := context.WithTimeout(ctx, home3Redial)
-			native.AwaitStorage(startCtx, t, sidecar.StorageModeHosted)
+			awaitFeatStanding(startCtx, t, native, sidecar.StorageModeHosted)
 			cancel()
 			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
 		}
@@ -386,6 +388,30 @@ func forgetFeatLog(t testing.TB, native *userVariantNative) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// Waits until the device stands after its restart, then until its storage shows mode. A failure tells each thing the
+// daemon said of its configuration on the way, which the wait's own end would otherwise hide behind a call it cut off.
+func awaitFeatStanding(ctx context.Context, t testing.TB, native *userVariantNative, mode sidecar.StorageMode) {
+	t.Helper()
+	said := []string{}
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, native.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		words := fmt.Sprintf("%+v", networks)
+		if len(said) == 0 || said[len(said)-1] != words {
+			said = append(said, words)
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) {
+			return errors.New("the configuration does not stand")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s does not stand after its restart: %v; its daemon said\n%s\n%s", native.Name, err, strings.Join(said, "\n"), native.recentLog())
+	}
+	native.AwaitStorage(ctx, t, mode)
 }
 
 // Waits until native reads journey's repo from the store it moved to: a clone there has head, pushed since the move.
@@ -493,7 +519,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 				native.Stop()
 				native.Start(ctx, t)
 				startCtx, cancel := context.WithTimeout(ctx, home3Redial)
-				native.AwaitStorage(startCtx, t, mode)
+				awaitFeatStanding(startCtx, t, native, mode)
 				cancel()
 			}
 		}
