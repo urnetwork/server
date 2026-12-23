@@ -93,6 +93,9 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 		if _, err := app.ConfigFollower().Client().WaitFor(ctx, world.desk.core.ConfigFollower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
+		if listed, err := world.phone.app.Disclosures(); err != nil || !strings.Contains(listed, strconv.Quote(par15RoomDisclosure)) {
+			t.Fatalf("her app shows no notice of her enclave's provider: %v, %s", err, listed)
+		}
 		if err := world.phone.app.AckDisclosure(par15RoomDisclosure); err != nil {
 			t.Fatalf("Continue on her app: %v", err)
 		}
