@@ -326,14 +326,15 @@ type rec5Auditor struct {
 	logKeys []string
 }
 
-// Runs the verifier over a file with no daemon, account or network, and answers its report and its exit status.
-func (self *rec5Auditor) Verify(ctx context.Context, t testing.TB, name string, data []byte) (*sidecar.RecordVerifyReport, int) {
+// Runs the verifier over a file with no daemon, account or network, and answers what it says of it in format and its exit
+// status.
+func (self *rec5Auditor) run(ctx context.Context, t testing.TB, name string, data []byte, format string) ([]byte, int) {
 	t.Helper()
 	path := filepath.Join(self.folder, name)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	arguments := []string{"record", "verify", path, "--format=json"}
+	arguments := []string{"record", "verify", path, "--format=" + format}
 	for _, half := range self.logKeys {
 		arguments = append(arguments, "--log-key="+half)
 	}
@@ -347,11 +348,21 @@ func (self *rec5Auditor) Verify(ctx context.Context, t testing.TB, name string, 
 	if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
 		t.Fatalf("the auditor cannot verify %s: %v", name, err)
 	}
+	if len(output) == 0 {
+		t.Fatalf("the verifier says nothing of %s: %s", name, complaints.String())
+	}
+	return output, command.ProcessState.ExitCode()
+}
+
+// The verifier's report of a file, and its exit status.
+func (self *rec5Auditor) Verify(ctx context.Context, t testing.TB, name string, data []byte) (*sidecar.RecordVerifyReport, int) {
+	t.Helper()
+	output, status := self.run(ctx, t, name, data, "json")
 	report := &sidecar.RecordVerifyReport{}
 	if err := json.Unmarshal(output, report); err != nil {
-		t.Fatalf("the verifier reports nothing of %s: %v %s", name, err, complaints.String())
+		t.Fatalf("the verifier reports nothing of %s: %v %s", name, err, output)
 	}
-	return report, command.ProcessState.ExitCode()
+	return report, status
 }
 
 // Whether a report is of the entries Ben's letter lists, in the order the log holds them.
@@ -628,9 +639,6 @@ func (self *rec5Auditor) checkRelays(ctx context.Context, t testing.TB, packet *
 		if !regexp.MustCompile(`(?m)^entry ` + entryId.String() + `  reach  .*; ` + regexp.QuoteMeta(words) + `$`).Match(said) {
 			t.Errorf("the verifier does not say %q of the reach %s: %s", words, entryId, said)
 		}
-	}
-	if report, _ := self.Verify(ctx, t, packet.name, packet.data); report == nil {
-		t.Error("the verifier reports nothing")
 	}
 }
 
