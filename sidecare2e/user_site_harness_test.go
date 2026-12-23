@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"slices"
@@ -638,8 +639,7 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	self.closing.Screens().Says(userVariantPhone, "the chat", userSite3Settled)
 	calls := self.phone.model.Calls()
 	if len(calls) != 1 || calls[0].Err != nil {
-		read, _ := json.Marshal(shownMessages(entries))
-		t.Fatalf("the phone's model took %d calls; the chat there: %.6000s", len(calls), read)
+		t.Fatalf("the phone's model took %d calls; the chat there:\n%s", len(calls), toldMessages(entries))
 	}
 	request, err := json.Marshal(calls[0].Request)
 	if err != nil {
@@ -655,13 +655,14 @@ func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId side
 	}
 }
 
-// The messages of entries, whole, for the report of a chat that went wrong.
-func shownMessages(entries []*userToolEntry) []*sidecar.HarnessPiMessage {
-	messages := []*sidecar.HarnessPiMessage{}
+// The messages of entries, one line each with how it ended, for the report of a chat that went wrong.
+func toldMessages(entries []*userToolEntry) string {
+	lines := []string{}
 	for _, entry := range entries {
-		messages = append(messages, entry.message)
+		lines = append(lines, fmt.Sprintf("  %s, stopped %q, error %.600s: %.300s",
+			entry.message.Role(), entry.message.StopReason(), entry.message.Field("errorMessage"), entry.message.Text()))
 	}
-	return messages
+	return strings.Join(lines, "\n")
 }
 
 // The page closes while the bot still answers. The bot's work ends with it, and the page opened again shows the chat as
