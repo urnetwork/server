@@ -1,19 +1,17 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// START-4's Also case of a removal the server withholds from another member (DESIGN.md §6.4, owner decision 129): his
-// phone has no way to learn of it, so it alarms a day after it last met a device of the network that agreed with it, and
-// seals nothing more for the shared repo after three.
+// START-4's Also case of a removal the server withholds from another member (DESIGN.md §6.4, owner decision 129). No service
+// tells his phone: api ends the log before the removal, gkm does not answer, and evs takes what he seals to the old key.
+// What bounds what the removed device can still read is his phone: it alarms a day after it last met a device of the
+// network that agreed with it, and seals nothing more for the shared repo after three.
 //
-// The days pass on Ben's phone alone. Its clock starts a day behind and is put right when the first day is over, since
-// evs keeps the machine's time and takes a push only within minutes of it; the other two days are after the last push it
-// makes on them.
+// The days pass on Ben's phone alone, so evs takes pushes dated days ahead of it (WorldSettings.EvsTimeBound).
 
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,18 +21,17 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// What api answers one device while the server keeps the rest of its network's log from it: the log as the device last
-// had it, and no word that there is more. Safe for concurrent use.
+// What the services answer one device while the server keeps the rest of its network's log from it: api the log as the
+// device last had it, and gkm nothing, whose newest key names the removal. Safe for concurrent use.
 type userStart4Withholder struct {
 	clientId sidecar.Id
 
@@ -43,8 +40,8 @@ type userStart4Withholder struct {
 	withheld, released chan struct{}
 	// the tip of the log api last served the device before it withheld
 	tip *userStart4Tip
-	// how often the device asked for more and was told there is none
-	refusedCount int
+	// how often api told the device that there is no more, and gkm did not answer it
+	cutCount, silentCount int
 }
 
 // GET /network/config/projection's answer, as far as a server that withholds has to change it.
@@ -75,23 +72,38 @@ func (self *userStart4Withholder) withholding() bool {
 	}
 }
 
-func (self *userStart4Withholder) refused() int {
+func (self *userStart4Withholder) counts() (cut int, silent int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.refusedCount
+	return self.cutCount, self.silentCount
+}
+
+// Whether request is the device's own, by the client its token names.
+func (self *userStart4Withholder) asks(request *http.Request) bool {
+	bearer := strings.Fields(request.Header.Get("Authorization"))
+	return len(bearer) != 0 && grantLagSubjectClientId(bearer[len(bearer)-1]) == self.clientId
+}
+
+// gkm, which is unavailable to the device while the server withholds.
+func (self *userStart4Withholder) gkm(served http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if !self.withholding() || !self.asks(request) {
+			served.ServeHTTP(writer, request)
+			return
+		}
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.silentCount += 1
+		}()
+		http.Error(writer, "unavailable", http.StatusServiceUnavailable)
+	})
 }
 
 // The hook in front of api.
 func (self *userStart4Withholder) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
-	bearer := strings.Fields(request.Header.Get("Authorization"))
-	if request.Method != http.MethodGet || len(bearer) == 0 || grantLagSubjectClientId(bearer[len(bearer)-1]) != self.clientId {
-		return serve()
-	}
-	switch request.URL.Path {
-	case "/network/config/projection":
+	if request.Method == http.MethodGet && request.URL.Path == "/network/config/projection" && self.asks(request) {
 		return self.projection(serve)
-	case "/sidecar/sync/poll", "/sidecar/sync/versions":
-		return self.hints(request, serve)
 	}
 	return serve()
 }
@@ -153,7 +165,7 @@ func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *us
 	}
 	// one entry a position, up to the true tip
 	entries = entries[:max(0, len(entries)-int(tip.N-self.tip.N))]
-	self.refusedCount += 1
+	self.cutCount += 1
 	var err error
 	if answer["entries"], err = json.Marshal(entries); err != nil {
 		return nil, err
@@ -164,54 +176,22 @@ func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *us
 	return json.Marshal(answer)
 }
 
-// A poll that hears nothing until the server releases what it withholds. The cursor stays the device's own, so the hints
-// it missed come then.
-func (self *userStart4Withholder) hints(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
-	if !self.withholding() {
-		response, err := serve()
-		if !self.withholding() {
-			return response, err
-		}
-		if err == nil && response != nil {
-			response.Body.Close()
-		}
-	}
-	select {
-	case <-self.released:
-		return serve()
-	case <-request.Context().Done():
-		return nil, request.Context().Err()
-	case <-time.After(20 * time.Second):
-	}
-	cursor, err := base64.RawURLEncoding.DecodeString(request.URL.Query().Get("cursor"))
-	if err != nil {
-		return nil, err
-	}
-	body, err := proto.Marshal(&protocol.PollResponse{Cursor: cursor})
-	if err != nil {
-		return nil, err
-	}
-	return &http.Response{
-		Status: "200 OK", StatusCode: http.StatusOK, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Request: request,
-		Header: http.Header{"Content-Type": {"application/octet-stream"}},
-		Body:   io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)),
-	}, nil
-}
-
-// Ana owns acme, and Ben writes in its shared plan on his phone. Ana loses her tablet and removes it, and api keeps that
-// from Ben's phone, which meets no other device of acme's. A day after the last one that agreed with it the phone alarms
-// and still writes. After three days it writes nothing more, and evs hears nothing of what he tries. Once api tells it and
-// Ana's phone agrees, Ben writes again, under the key the tablet never had.
+// Ana owns acme, and Ben writes in its shared plan on his phone. Ana loses her tablet and removes it, and the server keeps
+// that from Ben's phone, which meets no other device of acme's. A hint that slips through makes the phone say at once that
+// something is kept from it. A day after the last device that agreed with it, it alarms again and still writes, under the
+// key the tablet has. After three days it writes nothing more, and evs hears nothing of what he tries. Once the server
+// tells it and Ana's phone agrees, Ben writes again, under the key the tablet never had.
 func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 	const day = 24 * time.Hour
 	reportUserCase(t, "START-4", userVariantHosted)
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "START-4", nil)
-	bensClock := newCaseWorldClock(t, closing).Skewed("ben's phone", -day)
+	bensClock := newCaseWorldClock(t, closing).Skewed("ben's phone", 0)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.NetworkCount = 0
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+			settings.EvsTimeBound = 4 * day
 		})
 		defer world.Close()
 		defer space.Close()
@@ -244,7 +224,8 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 		capture := world.T3().Net().Capture()
-		before, second := capture.CanaryText("acme's plan"), capture.CanaryText("ben's change after a day")
+		before, first := capture.CanaryText("acme's plan"), capture.CanaryText("ben's change within the day")
+		second := capture.CanaryText("ben's change after a day")
 		stopped, after := capture.CanaryText("ben's change after three days"), capture.CanaryText("ben's change without the tablet")
 		writeUserTeam5Version(ctx, t, anaFiles.Repo(repoId), "plan.md", before)
 
@@ -254,8 +235,8 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		userFindAdmitPhone(ctx, t, ana, anaPhone.app)
 		anaPhoneId := anaPhone.app.Core().Identity().SidecarId
 		alarms := make(chan *sdk.SidecarEvent, 16)
-		if err := closing.Surprises().Expect("nobody who agrees with Ben's phone has met it for a day, and it says so once",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 1, 1); err != nil {
+		if err := closing.Surprises().Expect("Ben's phone says that api keeps something from it, and a day later that no device agreed with it since, each once",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+`\b`, 2, 2); err != nil {
 			t.Fatal(err)
 		}
 		benPhone := openUserSdkPhoneWithApp(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
@@ -278,7 +259,7 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		defer listen.Close()
 		userFindAdmitPhone(ctx, t, ben, benPhone.app)
 		core := benPhone.app.Core()
-		benPhoneId, start := core.Identity().SidecarId, bensClock.Now()
+		benPhoneId := core.Identity().SidecarId
 		userRevokeWait(ctx, t, "acme's plan on Ben's phone", func() (bool, error) {
 			read := readUserRevokeFile(ctx, t, benPhone.app.GetEvs(), sdkRepo, "plan.md")
 			return read.Ok && string(read.Data) == before, fmt.Errorf("%s %s", read.Code, read.Message)
@@ -292,18 +273,27 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// api keeps from Ben's phone what comes next, and Ana's phone is off: her tablet is removed
+		// the server keeps from Ben's phone what comes next, and Ana's phone is off: her tablet is removed
 		if err := anaPhone.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the app on Ana's phone: %v", err)
 		}
 		withholder := newUserStart4Withholder(core.Identity().ClientId)
-		world.T3().Api().SetApiHook(withholder.hook)
-		defer world.T3().Api().SetApiHook(nil)
+		api, keys := world.T3().Api(), world.Block(WorldBlockGkm)
+		api.SetApiHook(withholder.hook)
+		defer api.SetApiHook(nil)
+		if err := api.ServeService(keys.service, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.ServeService(keys.service, withholder.gkm(capture.WrapHandler(WorldBlockGkm, &worldLb{block: keys}))); err != nil {
+			t.Fatal(err)
+		}
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
 		witnessed, heldPin := core.Status().WitnessedAt, core.ConfigFollower().Client().Pin().GetVersion()
 		withholder.withhold()
+		evsservice.SwitchGateOffForTest(true)
+		defer evsservice.SwitchGateOffForTest(false)
 		lostId := tablet.Sidecar().Identity().SidecarId
 		if _, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
 			t.Fatalf("remove Ana's tablet: %v", err)
@@ -315,20 +305,27 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatalf("Ben's phone asks api for the rest of the log: %v", err)
 		}
-		if withholder.refused() == 0 || core.ConfigFollower().Client().Pin().GetVersion() != heldPin || core.ConfigFollower().Client().State().SidecarRow(lostId).GetRevokedAt() != 0 {
-			t.Fatalf("api told Ben's phone of the removal: at %d of %d, cut %d times", core.ConfigFollower().Client().Pin().GetVersion(), heldPin, withholder.refused())
+		cut, _ := withholder.counts()
+		if cut == 0 || core.ConfigFollower().Client().Pin().GetVersion() != heldPin || core.ConfigFollower().Client().State().SidecarRow(lostId).GetRevokedAt() != 0 {
+			t.Fatalf("api told Ben's phone of the removal: at %d of %d, cut %d times", core.ConfigFollower().Client().Pin().GetVersion(), heldPin, cut)
 		}
 
-		// the first day is over
-		awaitUserStart4Alarm(t, alarms, false)
-		bensClock.SetSkew(0)
-		alarm := awaitUserStart4Alarm(t, alarms, true)
-		if alarm.HeadAlarm != string(sidecar.SidecarHeadAlarmUnwitnessed) {
-			t.Fatalf("after a day Ben's phone alarmed of something else: %+v", alarm)
+		requireUserStart4Alarm(t, alarms, sidecar.SidecarHeadAlarmWithheld)
+
+		// a day is nearly over, and then it is
+		bensClock.SetSkew(day - time.Hour)
+		if at := core.Status().WitnessedAt; !at.Equal(witnessed) {
+			t.Fatalf("a device agreed with Ben's phone at %s, after %s", at, witnessed)
 		}
-		if passed := bensClock.Now().Sub(witnessed); passed < day || start.Add(2*day).Before(bensClock.Now()) {
-			t.Fatalf("Ben's phone alarmed %s after the last device that agreed with it", passed)
+		if result := writeUserStart4Plan(ctx, t, benPhone.app, sdkRepo, first); !result.Ok {
+			t.Fatalf("within the day Ben's phone does not write: %s %s", result.Code, result.Message)
 		}
+		closing.Screens().Showed("ben's phone", "change within the day", first)
+		if raised := len(alarms); raised != 0 {
+			t.Fatalf("Ben's phone raised %d alarms before the day was over", raised)
+		}
+		bensClock.SetSkew(day)
+		requireUserStart4Alarm(t, alarms, sidecar.SidecarHeadAlarmUnwitnessed)
 		if result := writeUserStart4Plan(ctx, t, benPhone.app, sdkRepo, second); !result.Ok {
 			t.Fatalf("after a day Ben's phone no longer writes: %s %s", result.Code, result.Message)
 		}
@@ -340,21 +337,23 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		closing.Screens().Showed("ana's laptop", "plan after a day", second)
 
 		// three days are over: what Ben writes stays on his phone, and it says why
-		bensClock.SetSkew(2 * day)
+		bensClock.SetSkew(3 * day)
 		result := writeUserStart4Plan(ctx, t, benPhone.app, sdkRepo, stopped)
 		if result.Ok || !strings.Contains(result.Message, sidecar.ErrHeadStop.Error()) || !strings.Contains(result.Message, string(sidecar.HeadStopUnwitnessed)) {
 			t.Fatalf("after three days with no device that agrees, Ben's phone wrote: %+v", result)
 		}
-		closing.Screens().Showed("ben's phone", "refused change", result.Message)
+		closing.Screens().Showed("ben's phone", "refused change", stopped+"\n"+result.Message)
 		var data bytes.Buffer
-		if info, err := anaFiles.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "plan.md", Fresh: true}, &data); err != nil || info.Version != 2 || data.String() != second {
+		if info, err := anaFiles.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "plan.md", Fresh: true}, &data); err != nil || info.Version != 3 || data.String() != second {
 			t.Fatalf("evs took a change of the third day: %+v, %v", info, err)
 		}
-		if core.GkmHeldKey(repoId, key.Generation()) != nil || core.ConfigFollower().Client().Pin().GetVersion() != heldPin {
-			t.Fatal("Ben's phone learned of the removal while api withheld it")
+		if _, silent := withholder.counts(); silent == 0 || core.GkmHeldKey(repoId, key.Generation()) != nil ||
+			core.ConfigFollower().Client().Pin().GetVersion() != heldPin {
+			t.Fatalf("Ben's phone learned of the removal while the server withheld it: gkm left %d calls without an answer", silent)
 		}
 
-		// api tells it, Ana's phone agrees, and Ben writes under the key the tablet never had
+		// the server tells it, Ana's phone agrees, and Ben writes under the key the tablet never had
+		evsservice.SwitchGateOffForTest(false)
 		withholder.release()
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
@@ -368,7 +367,6 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 			at := core.Status().WitnessedAt
 			return witnessed.Add(3 * day).Before(at), fmt.Errorf("last agreed at %s, before the days at %s", at, witnessed)
 		})
-		bensClock.SetSkew(0)
 		if result := writeUserStart4Plan(ctx, t, benPhone.app, sdkRepo, after); !result.Ok {
 			t.Fatalf("Ben's phone still does not write: %s %s", result.Code, result.Message)
 		}
@@ -393,8 +391,8 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 				anaPhoneId: "ana's phone", benPhoneId: "ben's phone", lostId: "ana's tablet",
 			},
 			files: []*caseRepoFile{{repo: anaFiles.Repo(repoId), path: "plan.md", versions: []*caseFileWrite{
-				{deviceName: "ana's laptop", byteCount: len(before)}, {deviceName: "ben's phone", byteCount: len(second)},
-				{deviceName: "ben's phone", byteCount: len(after)},
+				{deviceName: "ana's laptop", byteCount: len(before)}, {deviceName: "ben's phone", byteCount: len(first)},
+				{deviceName: "ben's phone", byteCount: len(second)}, {deviceName: "ben's phone", byteCount: len(after)},
 			}}},
 			statements: []string{
 				"repo_create(directory) by ana's laptop", "sidecar_admit by ana's laptop", "member_admit by ana's laptop",
@@ -406,23 +404,16 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 	})
 }
 
-// The next alarm of Ben's phone, or none: with none wanted, whatever alarm it raised already fails the case.
-func awaitUserStart4Alarm(t testing.TB, alarms <-chan *sdk.SidecarEvent, wanted bool) *sdk.SidecarEvent {
+// The next alarm of Ben's phone, which is of kind.
+func requireUserStart4Alarm(t testing.TB, alarms <-chan *sdk.SidecarEvent, kind sidecar.SidecarHeadAlarm) {
 	t.Helper()
-	if !wanted {
-		select {
-		case alarm := <-alarms:
-			t.Fatalf("Ben's phone alarmed before a day had passed: %+v", alarm)
-		default:
-		}
-		return nil
-	}
 	select {
 	case alarm := <-alarms:
-		return alarm
+		if alarm.HeadAlarm != string(kind) {
+			t.Fatalf("Ben's phone alarmed of something else than %s: %+v", kind, alarm)
+		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("Ben's phone raised no alarm")
-		return nil
+		t.Fatalf("Ben's phone raised no alarm that its state is %s", kind)
 	}
 }
 
