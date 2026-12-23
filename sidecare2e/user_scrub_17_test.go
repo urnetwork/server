@@ -301,13 +301,13 @@ func (self *userScrub17Bench) run(ctx context.Context, t testing.TB, model, cont
 	return runId
 }
 
-// What Coverage does say of a run a value was redacted in: that it was, how often, and nothing of the value. The counts by
-// kind are TestE2eUserScrub17Coverage's.
-func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, runId sidecar.Id) {
+// What Coverage does say of a run a value was redacted in: that it was, how often and of what kind, and nothing of the
+// value or its name on the list, which listed has. The counts by kind are TestE2eUserScrub17Coverage's.
+func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, runId sidecar.Id, listed *sidecar.RedactionEntry) {
 	t.Helper()
 	desk := self.desk
 	userBot4Flush(ctx, t, desk.laptop.writer)
-	redactions := 0
+	redactions, counted := 0, &protocol.PrivateCounts{}
 	awaitPassiveVaultT3(t, ctx, "the run's coverage on the second device", func(ctx context.Context) (bool, error) {
 		redactions = 0
 		for _, entry := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId, sidecar.RecordKindCoverage) {
@@ -315,14 +315,15 @@ func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, r
 			if err := proto.Unmarshal(entry.Opened, coverage); err != nil {
 				return false, fmt.Errorf("read a run's coverage: %w", err)
 			}
-			for _, secret := range []string{self.token, self.marker, "github-pat"} {
+			for _, secret := range []string{self.token, self.marker, listed.Id[:8]} {
 				if bytes.Contains(entry.Opened, []byte(secret)) {
-					t.Errorf("a run's coverage holds %q", secret)
+					t.Errorf("a run's coverage holds %q: %v", secret, coverage)
 				}
 			}
 			if !bytes.Equal(coverage.GetRunId(), runId[:]) {
 				continue
 			}
+			counted = coverage.GetPrivate()
 			for _, gap := range coverage.GetGaps() {
 				code, count, ok := sidecar.RecordCoverageGapParse(gap)
 				if !ok {
@@ -334,6 +335,13 @@ func (self *userScrub17Bench) checkCoverage(ctx context.Context, t testing.TB, r
 		}
 		return 0 < redactions, nil
 	})
+	found, redacted := uint64(0), uint64(0)
+	for _, value := range counted.GetValues() {
+		found, redacted = found+value.GetFound(), redacted+value.GetRedacted()
+	}
+	if found != 1 || redacted != 1 {
+		t.Errorf("the run's coverage counts %v, want the one value it met, redacted", counted)
+	}
 }
 
 // The bench's report of the rules, then two models at one task on Dana's desk: one writes the marker back where the token
@@ -368,7 +376,10 @@ func TestE2eUserScrub17(t *testing.T) {
 		if counts := bench.report.Models(); !slices.Equal(counts, want) {
 			t.Errorf("the bench counts %+v, want %+v", counts, want)
 		}
-		bench.checkCoverage(ctx, t, runId)
+		bench.checkCoverage(ctx, t, runId, view.Entries[0])
+		if after, raw := userScrubList(t, app); len(after.Entries) != 1 || after.Entries[0].Id != view.Entries[0].Id || strings.Contains(raw, bench.token) {
+			t.Errorf("after the two runs Dana's list, which held the one token, reads %s", raw)
+		}
 	})
 }
 
