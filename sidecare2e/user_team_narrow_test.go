@@ -118,6 +118,10 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		if now := narrow.ana.Follower().Client().Pin().GetVersion(); now != anaPin.GetVersion() {
 			t.Fatalf("the refused save moved the log from %d to %d", anaPin.GetVersion(), now)
 		}
+		// Ana's save left Cleo's rules alone, so with it in force at both ends of her flows not one of them has blinked
+		if err := narrow.bridges.AwaitAdopted(ctx, anaPin.GetVersion()); err != nil {
+			t.Fatal(err)
+		}
 		flows.exchange(ctx, t, "after the refused save", true)
 
 		// A preview Ben declines changes nothing either.
@@ -144,11 +148,12 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		}
 		flows.requireInboxClosed(ctx, t, landed.Add(userTeam4ActsWithin))
 		t.Logf("the change at %d ended Cleo's four flows within %s", version, time.Since(landed))
+		flows.redialPreview(ctx, t)
 		flows.exchange(ctx, t, "after the change", false)
 		if err := narrow.team.Sync(ctx, version); err != nil {
 			t.Fatal(err)
 		}
-		flows.requireNoReturn(ctx, t)
+		flows.requireNoReturn(ctx, t, landed.Add(userTeam4ActsWithin))
 		narrow.checkMatrix(ctx, t, false)
 		qualification.checkpoint(t, narrow.world)
 		narrow.checkLeftSignature(ctx, t)
@@ -788,12 +793,13 @@ func (self *userTeam4Flows) openForwards(ctx context.Context, t testing.TB) {
 	go func() {
 		defer close(watched)
 		for {
-			_, changed := follower.AclFollower().GrantsChanged()
+			state, detail := follower.AclFollower().RulesChanged()
 			self.bridges.GrantsChanged(networkId)
 			select {
 			case <-watchCtx.Done():
 				return
-			case <-changed:
+			case <-state:
+			case <-detail:
 			}
 		}
 	}()
@@ -1033,6 +1039,24 @@ func (self *userTeam4Flows) exchange(ctx context.Context, t testing.TB, when str
 	}
 }
 
+// Connects again through the forward of the preview, which the change allows. build1 cannot tell a subject's flows to one
+// of its addresses apart by their ports, so losing the shell's port ends the preview's connection too
+// (sidecar/device/bridge_disposition.go: a tag's flows end with any row they may have stood on). The forward itself
+// stands and takes the next connection at once.
+func (self *userTeam4Flows) redialPreview(ctx context.Context, t testing.TB) {
+	t.Helper()
+	held := self.conns[userTeam4PreviewPort]
+	if err := net3RoundTrip(held.conn, held.reader, self.narrow.bridges, "cleo", held.service.owner, held.address); err != nil {
+		t.Logf("the preview's connection ended with the shell's: %v", err)
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", self.forwards[userTeam4PreviewPort].LocalAddresses[0])
+	if err != nil {
+		t.Fatalf("the preview's forward takes no connection after the change: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	self.conns[userTeam4PreviewPort] = &userTeam4Forwarded{conn: conn, reader: bufio.NewReader(conn), address: held.address, service: held.service}
+}
+
 func (self *userTeam4Visit) exchange(line string) error {
 	if err := self.conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		return err
@@ -1155,16 +1179,23 @@ func (self *userTeam4Flows) requireInboxClosed(ctx context.Context, t testing.TB
 	}
 }
 
-// None of the four opens again.
-func (self *userTeam4Flows) requireNoReturn(ctx context.Context, t testing.TB) {
+// The shell's forward closes by deadline, and none of the four opens again.
+func (self *userTeam4Flows) requireNoReturn(ctx context.Context, t testing.TB, deadline time.Time) {
 	t.Helper()
 	narrow := self.narrow
+	networkId := narrow.cleoLaptop.Sidecar().Identity().NetworkId
+	userRecoveryWait(ctx, t, "the shell's forward closes", func() (bool, error) {
+		return len(self.bridges.Forwards(networkId)) < 2, nil
+	})
+	if late := time.Since(deadline); 0 < late {
+		t.Errorf("the shell's forward closed %s after the five seconds", late)
+	}
 	denyUserTeam4Socket(ctx, t, narrow.cleoLaptop, userTeam4ShellSocket)
 	if conn, err := net.DialTimeout("tcp4", self.forwards[userTeam4ShellPort].LocalAddresses[0], time.Second); err == nil {
 		conn.Close()
 		t.Error("the shell forward still listens on Cleo's laptop")
 	}
-	if standing := self.bridges.Forwards(narrow.cleoLaptop.Sidecar().Identity().NetworkId); len(standing) != 1 || standing[0].Port != userTeam4PreviewPort {
+	if standing := self.bridges.Forwards(networkId); len(standing) != 1 || standing[0].Port != userTeam4PreviewPort {
 		t.Errorf("Cleo's laptop lists %d forwards, want the preview's alone", len(standing))
 	}
 	if reply, err := self.forward(ctx, userTeam4ShellPort); err == nil && reply.Forward != nil {
