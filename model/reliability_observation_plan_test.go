@@ -92,6 +92,7 @@ func TestReliabilityObservationMillionRowBoundedPlans(t *testing.T) {
 			}
 			server.RaisePgResult(conn.Exec(ctx, `CREATE INDEX reliability_observation_plan_covering
 				ON client_reliability `+clientReliabilitySecondaryIndexShape))
+			testingWaitToVacuum(t, ctx)
 			server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) client_reliability`))
 		})
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {

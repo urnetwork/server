@@ -119,6 +119,19 @@ func testingSeedUrlProbeFleet(t testing.TB, now time.Time, count int) {
 	})
 }
 
+// Waits until no snapshot still sees a row that was replaced or deleted before
+// the call, so that the VACUUM after it removes them all and marks their pages
+// all-visible (server.Testing_WaitForSnapshotHorizon). Without the wait, an
+// automatic ANALYZE of a table that the test has just filled can hold such a
+// snapshot, for longer on a busy host, and a plan's index-only scan then visits
+// every dead row.
+func testingWaitToVacuum(t testing.TB, ctx context.Context) {
+	t.Helper()
+	if err := server.Testing_WaitForSnapshotHorizon(ctx, 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Slot seeks and lazy merging bound empty, dense, and highly uneven due heads.
 // The old residual hash filter scanned 75k/99k foreign rows for empty4/256 shards.
 func TestUrlProbeDueEmptyShardPlan(t *testing.T) {
@@ -141,6 +154,7 @@ func TestUrlProbeDueEmptyShardPlan(t *testing.T) {
 					// A separate cold-update audit measured MVCC cleanup cost. This
 					// plan isolates live routing work after ordinary vacuum cleanup.
 					server.Db(ctx, func(conn server.PgConn) {
+						testingWaitToVacuum(t, ctx)
 						server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 					})
 					var plan testingUrlCompletedPlan

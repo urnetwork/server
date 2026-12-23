@@ -220,6 +220,7 @@ func TestUrlCompletedPriority100kBoundedPromotionAndClaimPlans(t *testing.T) {
 			// Distinguish live routing cost from dead-tuple cleanup after this
 			// fixture's whole-table rewrites; production must monitor both.
 			server.Db(ctx, func(conn server.PgConn) {
+				testingWaitToVacuum(t, ctx)
 				server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 				server.RaisePgResult(conn.Exec(ctx, `ANALYZE provider_url_probe_run`))
 			})

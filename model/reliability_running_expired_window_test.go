@@ -136,6 +136,7 @@ func TestReliabilityRunningExpiredWindowLoadedBound(t *testing.T) {
 				FROM generate_series(-60,36) block`))
 			server.RaisePgResult(conn.Exec(ctx, `CREATE INDEX reliability_expired_covering
 				ON client_reliability `+clientReliabilitySecondaryIndexShape))
+			testingWaitToVacuum(t, ctx)
 			server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) client_reliability`))
 			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 				for _, form := range []struct {
