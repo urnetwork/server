@@ -97,6 +97,10 @@ func TestE2eUserUpd10(t *testing.T) {
 			on := world.LayOut(tb, test.name, computetest.FakeInstallByScript, &computer.Args{Sudo: test.sudo, Password: updPassword}, "claude", "codex")
 			updInstall(ctx, tb, on, test.sudo)
 			updJoin(ctx, tb, world, on)
+			if _, made := world.vault(ctx, tb); !made {
+				// her yes on her first computer makes the vault its sessions are recorded in
+				world.statements = append(world.statements, "repo_create(vault) by "+on.Name)
+			}
 			on.Do(ctx, tb, 0, "ur", "install", "--yes", "claude")
 			// so that every request from here on is one somebody made
 			on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
