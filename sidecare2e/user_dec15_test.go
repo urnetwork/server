@@ -6,12 +6,14 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -61,22 +63,25 @@ func TestE2eUserDec15(t *testing.T) {
 			t.Fatalf("Dana's removal told the company something: %+v, %d requests", grant, ending.requests()-asked)
 		}
 
-		// 2. She joins again and leaves by her own act. No app or command starts a member's Leave yet, so the device's
-		// core runs the act its screen will. Ben's removal of the member who left follows it.
+		// 2. She joins again and leaves by her own act: her app shows what that ends before she says yes. Ben's removal of
+		// the member who left follows it.
 		member = ending.join(t, ctx, "dana-leaves")
 		old := ending.connect(t, ctx, member)
 		qualification.at(t, ctx, plans, 1, member.devices[1])
-		leave, err := member.devices[0].Sidecar().ConnectionLeave()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if plan, err := leave.Plan(ctx); err != nil || len(plan.Plans) != 1 || plan.Plans[0].How != sidecar.PlanEndRevoked {
-			t.Fatalf("what leaving would end: %+v, %v", plan, err)
-		}
+		leaving := ending.leavingApp(t, ctx, member.devices[0]).Connections()
 		since := len(ending.presentations())
-		left, err := leave.Leave(ctx, &sidecar.ConnectionLeaveArgs{Origin: sidecar.SidecarActConfirmed})
-		if err != nil || len(left.Plans) != 1 || !left.Plans[0].Revoked || !left.Plans[0].Deleted {
-			t.Fatalf("Dana's Leave: %+v, %v", left, err)
+		shown, err := leaving.LeavePlan()
+		plan := &sidecar.ConnectionLeavePlan{}
+		if err != nil || json.Unmarshal([]byte(shown), plan) != nil || len(plan.Connections) != 0 || len(plan.Plans) != 1 || plan.Plans[0].How != sidecar.PlanEndRevoked {
+			t.Fatalf("what the app says leaving would end: %s, %v", shown, err)
+		}
+		if now := len(ending.presentations()); now != since || ending.grant(t, old.Id).Ended {
+			t.Fatalf("the app told the company %d times of Dana's Leave before she said yes", now-since)
+		}
+		answer, err := leaving.Leave(shown, false)
+		left := &sidecar.ConnectionLeaving{}
+		if err != nil || json.Unmarshal([]byte(answer), left) != nil || len(left.Plans) != 1 || !left.Plans[0].Revoked || !left.Plans[0].Deleted {
+			t.Fatalf("Dana's Leave: %s, %v", answer, err)
 		}
 		ending.awaitGone(t, ctx, member)
 		ending.requireUnused(t, ctx, member)
@@ -154,6 +159,15 @@ type userDec15 struct {
 func (self *userDec15) join(t testing.TB, ctx context.Context, name string) *userPlanPerson {
 	t.Helper()
 	return self.plans.join(t, ctx, self.team, self.dana, name, 2, nil)
+}
+
+// The device's app, over a daemon that also serves the person's connections and their Leave.
+func (self *userDec15) leavingApp(t testing.TB, ctx context.Context, device *userPlanDevice) *sdk.Sidecar {
+	t.Helper()
+	hosted := func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: device.Sidecar().Identity().NetworkId, Sidecar: device.Sidecar()}}
+	}
+	return net6SdkApp(t, ctx, device.Sidecar(), slices.Concat(userPlanMethods(ctx), sidecar.DaemonConnectionMethods(), sidecar.HarnessDaemonMethods(hosted)))
 }
 
 // Dana signs in at the terminal of her first device, and both devices use the login. The company's side of it.
