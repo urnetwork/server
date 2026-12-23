@@ -162,6 +162,27 @@ func (self *userImportRoom) drive(ctx context.Context, t testing.TB, name string
 	return driven
 }
 
+// Has the broker name who runs the import's enclave as Dana's settings do, once it moved to a measured machine: before
+// each message its owner compares the two.
+func (self *userImportRoomWorld) moveAtBroker(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	enclaveId := room.at().EnclaveId
+	store, err := self.desk.core.EnclaveSettingsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.Read(ctx, enclaveId)
+	if err != nil || read.File == nil {
+		t.Fatalf("read the settings of the import's enclave: %+v, %v", read, err)
+	}
+	self.sponsor.stateLock.Lock()
+	defer self.sponsor.stateLock.Unlock()
+	if self.sponsor.moved == nil {
+		self.sponsor.moved = map[sidecar.Id][2]string{}
+	}
+	self.sponsor.moved[enclaveId] = [2]string{read.File.Provider, read.File.Label}
+}
+
 // The digests of the files as Get sealed them.
 func (self *userImportRoom) sealedFiles(t testing.TB) map[string]sidecar.ProgramSha256 {
 	t.Helper()
@@ -223,6 +244,7 @@ func TestE2eUserImp7Driven(t *testing.T) {
 		world.registerAgents(ctx, t)
 		room := world.get(ctx, t, stack, "stackpack/stackpack", "--harness", "claude")
 		settings.Measured.measure(ctx, t, world, room)
+		world.moveAtBroker(ctx, t, room)
 		world.readsNotice(t, par15RoomDisclosure)
 		world.applyEgress(ctx, t, room)
 		core, app := room.room.guest.Sidecar(), world.phone.app

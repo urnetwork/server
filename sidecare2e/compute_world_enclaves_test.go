@@ -1125,6 +1125,8 @@ type enclaveSponsor struct {
 	// Runs between a launch's admission and its bundle, or nil.
 	beforeBundle func(context.Context) error
 	retired      []sidecar.EnclaveLifecycleTarget
+	// Who runs an enclave a case moved to a measured machine (userTeeEnclaves), by its id: the provider and its label.
+	moved map[sidecar.Id][2]string
 }
 
 // Adds a funded network of one member's two devices, each able to launch with the other's approval.
@@ -1679,6 +1681,12 @@ func (self *enclaveSponsor) observe(ctx context.Context, target sidecar.EnclaveL
 	}
 	if view == nil {
 		return nil, sidecar.ErrEnclaveSettingsUnavailable
+	}
+	self.stateLock.Lock()
+	moved, found := self.moved[target.EnclaveId]
+	self.stateLock.Unlock()
+	if found {
+		view.Provider, view.Label = moved[0], moved[1]
 	}
 	row, err := self.readRow(ctx, target.SidecarId)
 	if err != nil {
