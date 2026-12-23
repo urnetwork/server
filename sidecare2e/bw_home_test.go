@@ -425,6 +425,27 @@ func (self *bwApp) Stop(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Holds the device's mail component where it is about to read the wizard's records, until the answer is called: while a
+// case files months of Dones, the device then reads them once and not after every one, as after a long time away.
+func (self *bwApp) holdMailPass(ctx context.Context, t testing.TB) (release func()) {
+	t.Helper()
+	barriers, site := self.home.World.T3().Net().Barriers(), "mail.block.pass.before@"+self.sidecarId.String()
+	if err := barriers.Arm(site, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() {
+		if err := barriers.Release(site); err != nil {
+			t.Errorf("let the %s look again: %v", self.Name, err)
+		}
+	})
+	self.Mail(ctx, t).LookForTest()
+	if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
+		release()
+		t.Fatalf("the %s does not look at the wizard's records: %v", self.Name, err)
+	}
+	return release
+}
+
 // Opens the app again on the same disk, and waits until it follows Dana's network, and takes her mail where it did.
 func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
