@@ -568,7 +568,8 @@ type directComputeCaller struct {
 	// set by attachDirectCore
 	core          *sidecar.Sidecar
 	inferSettings *sidecar.InferSettings
-	// its member's vault, set by addCallers
+	// its network and its member's vault, set by addCallers
+	network *WorldNetwork
 	vaultId sidecar.Id
 	*sidecar.EnrolledDirectInferTest
 	keeps        *directFixtureEvents
@@ -616,7 +617,7 @@ func (self *directComputeWorld) addCallersWithFunding(ctx context.Context, name 
 	callers := make([]*directComputeCaller, 0, count)
 	for _, device := range network.Clients {
 		caller := self.attachDirectCaller(ctx, device)
-		caller.vaultId = vaultId
+		caller.network, caller.vaultId = network, vaultId
 		callers = append(callers, caller)
 	}
 	return callers
