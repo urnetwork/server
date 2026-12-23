@@ -46,6 +46,10 @@ func newTestStoreTeam(t testing.TB, ctx context.Context) *testStoreTeam {
 	teamStoreProcess = func() *TeamStore { return self.store }
 	appleVerifyNowFunc = func() time.Time { return self.now }
 	t.Cleanup(func() { teamStoreProcess, appleVerifyNowFunc = previousStore, previousAppleNow })
+	previousPackage, previousRate := playPackageNameFunc, playVerifyRateLimitFunc
+	playPackageNameFunc = func() string { return testComputePlayPackage }
+	playVerifyRateLimitFunc = func(clientSession *session.ClientSession) error { return nil }
+	t.Cleanup(func() { playPackageNameFunc, playVerifyRateLimitFunc = previousPackage, previousRate })
 	testSetTeamSeatNow(t, func() time.Time { return self.now })
 	return self
 }
