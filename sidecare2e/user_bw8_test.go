@@ -212,7 +212,15 @@ func TestE2eUserBw8(t *testing.T) {
 	runBwCase(t, "BW-8", adjustBw5Home("BW-8", func(settings *bwHomeSettings) {
 		public = newUserPublicNet(t, nil)
 		settings.Configure = append(settings.Configure, public.configureWorld)
-		settings.AdjustMail = clocks.adjust
+		settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
+			clocks.adjust(name, mail)
+			// a retry takes another exit than the last, by chance among those on offer: of the world's three, the usual
+			// three draws are all the last one once in 27 times, and her server would miss that retry
+			if mail.Vault.Block == nil {
+				mail.Vault.Block = sidecar.DefaultMailBlockSettings()
+			}
+			mail.Vault.Block.ExitAttemptMaxCount = 24
+		}
 	}), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop := bw.Handset, bw.Receiver
 		dana := newCasePerson(bw.closing, "dana", nil)
@@ -357,7 +365,11 @@ func TestE2eUserBw8(t *testing.T) {
 		if spent := earliest.Sub(time.UnixMilli(firstAttempt)); last.Attempts != len(delays)+1 || spent < 30*time.Hour || 36*time.Hour < spent {
 			t.Errorf("%s was left after %d attempts and %s", letters.Name, last.Attempts, spent)
 		}
-		awaitBw8Job(ctx, t, phone, chess.key(), chess.Name+" to answer", func(job *bw8Job) bool { return job.State == "unsubscribed" && job.Attempts == 2 })
+		// the resolver on the way keeps the address inside for half a minute of its own (connect's MinCacheTtl), while the
+		// phone's minutes pass in moments, so her second attempt may meet it too; the server's one request is held below
+		if job := awaitBw8Job(ctx, t, phone, chess.key(), chess.Name+" to answer", func(job *bw8Job) bool { return job.State == "unsubscribed" }); job.Attempts < 2 {
+			t.Errorf("%s answered at attempt %d, while its name led inside a network", chess.Name, job.Attempts)
+		}
 
 		for _, asked := range []struct {
 			list  *bw8List
