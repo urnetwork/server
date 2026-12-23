@@ -118,7 +118,10 @@ func TestE2eUserImp6(t *testing.T) {
 					t.Fatalf("the installed settings of %s don't have %s:\n%s", run.harness, front, data)
 				}
 			}
+			asked := room.modelCalls()
 			world.talks(ctx, t, closing, room)
+			room.awaitSettled(ctx, t)
+			world.requireMetered(ctx, t, room, room.modelCalls()-asked)
 			room.requireHourTokens(ctx, t, run.harness)
 			room.requireNoCredential(t)
 			// 5. nor does anything of her plan enter the enclave
@@ -157,10 +160,28 @@ func TestE2eUserImp6(t *testing.T) {
 		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run")
 }
 
+// Fails unless Dana was charged for exactly this many model calls of the import's enclave, each on the import's own budget
+// as any call of a gateway grant's is.
+func (self *userImportRoomWorld) requireMetered(ctx context.Context, t testing.TB, room *userImportRoom, calls int) {
+	t.Helper()
+	metered, enclave := 0, room.room.guest.Sidecar().Identity().SidecarId
+	for _, charge := range self.chargesByOperation(ctx, self.desk.device) {
+		if charge.Kind == sidecar.ComputeChargeKindInference && charge.SidecarId == enclave {
+			self.requireModelCharge(t, charge, enclave, room.billingAgentId())
+			metered++
+		}
+	}
+	if calls == 0 || metered != calls {
+		t.Errorf("the import made %d model calls and was charged for %d", calls, metered)
+	}
+}
+
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.
 func TestE2eUserImp8(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-8")
 	settings := defaultUserImportRoomWorldSettings()
-	closing, reporter := newUserImportPartClose(t, "IMP-8", settings)
+	closing := newCaseClose(t, "IMP-8", nil)
+	settings.ConfigureWorld = closing.join
 	// her network allows automatic approvals; she turns them on herself, last
 	settings.Auto = true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -170,7 +191,7 @@ func TestE2eUserImp8(t *testing.T) {
 		const first, replied = "Is the export page limited too, foxglove?", "It is, ten a minute, gentian."
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
-		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		room := world.getWithFault(ctx, t, qualification, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 		// her second agent works in an agents' enclave of her own, whose provider's notice she read at the import
 		checker, build := world.openAgents(ctx, t, laptop, "build1")
 		world.takeCards(t, userImportAction, userImportAction)
@@ -206,7 +227,8 @@ func TestE2eUserImp8(t *testing.T) {
 		room.requireRefused(ctx, t)
 		requireNoMessages(ctx, t, laptop, "planner", checker)
 
-		// agent_launch is no tool of an import's harness: its call starts nothing, and there is nothing to ask of Dana
+		// agent_launch is no tool of an import's harness, which has the tools of DESIGN-COMPUTE 15.4's table alone: its call
+		// starts nothing, and there is nothing to ask of Dana
 		agents := world.agentCount(ctx, t, laptop)
 		room.tool(ctx, t, "agent_launch", map[string]any{"name": "helper", "instructions": declined})
 		if reply, failed := room.awaitAnswer(ctx, t); !failed {
@@ -308,12 +330,52 @@ func TestE2eUserImp8(t *testing.T) {
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
 		requireNotDelivered(ctx, t, laptop, "planner", automatic)
+
+		// the question reaches the import's own agent too, driven headless as its enclave's Harness does: it starts a turn by
+		// itself, between the markers of untrusted data, and what the import answers in its conversation asks nobody
+		driven := room.drive(ctx, t, computetest.FakePackStack)
+		runId := driven.Agent().Run
+		world.awaitImportAgent(ctx, t, laptop, room, computetest.FakePackStack)
+		world.asksImport(ctx, t, "planner", &sidecar.AgentSendToolArgs{To: computetest.FakePackStack, Subject: "Pages", Body: userImportDrivenAsked})
+		world.requireHistory(ctx, t, runId, userImportDrivenReply)
+		if pending := world.importCards(); len(pending) != 0 {
+			t.Errorf("the import's answer in its own conversation left %d cards", len(pending))
+		}
+		requireNoMessages(ctx, t, laptop, "planner", checker)
+		driven.Close()
+		select {
+		case <-driven.Done():
+		case <-ctx.Done():
+			t.Fatal("the import's harness did not end")
+		}
+		if kept := room.drivenKept(t); len(kept.Messages) != 1 || kept.Messages[0] == userImportDrivenAsked || !strings.Contains(kept.Messages[0], userImportDrivenAsked) ||
+			!strings.HasPrefix(kept.Messages[0], sidecar.HarnessUntrustedBegin) {
+			t.Errorf("the import's harness was sent %q", kept.Messages)
+		}
+		closing.Plant(closing.currentCapture(), "a question to the import", userImportDrivenAsked)
+		closing.Plant(closing.currentCapture(), "the import's answer", userImportDrivenReply)
 		world.finishClose(ctx, t, closing, room, build)
-		reporter.checked = true
+		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so no delivery "+
-		"starts a turn, its questions and results reach nobody but by its history, and agent_launch and agent_prompt, tools of the Harness alone, are "+
-		"not among an import's tools to ask for (step 2)")
+}
+
+// Waits until Dana's desk reads that the room registered an agent of this name.
+func (self *userImportRoomWorld) awaitImportAgent(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, room *userImportRoom, name string) {
+	t.Helper()
+	writer := room.room.guest.Sidecar().Identity().SidecarId
+	awaitPassiveVaultT3(t, ctx, "the import's agent "+name+" to be in Dana's agents repo", func(ctx context.Context) (bool, error) {
+		read, err := client.ReadAgents(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		for _, agent := range read.Agents {
+			if agent.Card != nil && agent.Card.AgentCardRead != nil && agent.Card.Card != nil && agent.Card.WriterSidecarId == writer &&
+				agent.Card.Card.Name == sidecar.AgentName(name) {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
 }
 
 // How many agents Dana's agents repo has, as her desk reads it.
@@ -380,11 +442,13 @@ func (self *userImportRoomWorld) writesTo(ctx context.Context, t testing.TB, fri
 // IMP-10: outside its own branch an import writes nothing Dana did not approve on the exact card, however she writes
 // to the same people and files herself.
 func TestE2eUserImp10(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-10")
 	settings := defaultUserImportRoomWorldSettings()
 	// one parked call is left past its limit
 	settings.ApprovalTimeout, settings.Timeout = time.Minute, 8*time.Minute
-	settings.Mail, settings.MailGrants = true, userImportPersonGrants()
-	closing, reporter := newUserImportPartClose(t, "IMP-10", settings)
+	settings.Mail, settings.MailGrants, settings.HostsRepository = true, userImportPersonGrants(), true
+	closing := newCaseClose(t, "IMP-10", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		const guide, friend = "Ask before you order, verbena.\n", "bo@shop.example"
@@ -401,9 +465,10 @@ func TestE2eUserImp10(t *testing.T) {
 		if _, err := evs.Repo(notes).Write(ctx, &sidecar.EvsWriteArgs{Path: "guide.md", Content: strings.NewReader(guide), Size: int64(len(guide))}); err != nil {
 			t.Fatalf("write Dana's guide: %v", err)
 		}
+		repository := world.publishRepository(ctx, t)
 		// Bo is somebody she writes to, whom her own agents may write to without asking since she said yes to it once
 		from := world.writesTo(ctx, t, friend, "The usual order, please.")
-		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		room := world.getWithFault(ctx, t, qualification, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 		world.applyEgress(ctx, t, room)
 		world.showsImport(ctx, t, closing, computetest.FakePackStack, room)
 		standing := func(path string) string {
@@ -455,6 +520,20 @@ func TestE2eUserImp10(t *testing.T) {
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
 		room.requireRefused(ctx, t)
 
+		// 3. its work on a branch of its own goes to her store with no card, and asks nothing of the host it came from
+		main := repository.tip("main")
+		work := &userImportWork{topic: "limits", file: "limits.md", content: "One a second, fennel.\n", message: []string{"Limit each key", "One request a second, fennel."}}
+		room.ships(ctx, t, repository, work)
+		if repository.tip(work.branch()) == "" || repository.tip("main") != main {
+			t.Error("the import's branch is not in Dana's store, or her main moved")
+		}
+		if cards := append(world.importCards(), world.pullCards()...); len(cards) != 0 {
+			t.Errorf("a push to the import's own branch left %d cards:\n%s", len(cards), cards[0].Text)
+		}
+		if pushes := world.hostPushes(t); len(pushes) != 0 {
+			t.Errorf("the host was pushed to: %+v", pushes[0])
+		}
+
 		// 4. a call left past its limit never runs, whatever is decided after
 		room.tool(ctx, t, "evs_write", map[string]any{"repo": notes.String(), "path": "late.md", "content": late, "base_version": 0})
 		card = world.importCard(ctx, t, "evs_write", "late.md", late)
@@ -473,23 +552,26 @@ func TestE2eUserImp10(t *testing.T) {
 			t.Fatal("a call nobody decided in time wrote its file")
 		}
 		world.finishClose(ctx, t, closing, room)
-		reporter.checked = true
+		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+
-		"so a push to the import's own branch is held too, and the container's git worker (sidecar/git_container_linux.go) is in the image's build alone, "+
-		"so step 3 cannot run; and the shipped enclave daemon applies no network settings but none "+
-		"(cli/cmd_enclave_daemon.go), so this test applied the import's for it, without which every read of a file is refused")
 }
 
-// IMP-7's first step and its terminal: the import is in Dana's harness list by its name, its page lists each of its
-// commands with one line, as her composer's menu does, and `ur enclave ssh` opens its container by that name.
+// What the fixture pack's commands say of themselves.
+var userImportStackCommands = map[string]string{"/office-hours": "Asks about what you're building.", "/review": "Reviews a change.",
+	"/ship": "Lists what's left before a release."}
+
+// IMP-7's list and its terminal: the import is in Dana's harness list by its name, its page lists each of its commands
+// with one line, as her composer's menu does, and `ur enclave ssh` opens its container by that name. The conversation
+// itself, from her phone, her terminal and its page, is TestE2eUserImp7Driven.
 func TestE2eUserImp7(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-7")
 	settings := newUserEncSettings("dana-imp7")
-	closing, reporter := newUserImportPartClose(t, "IMP-7", settings)
+	closing := newCaseClose(t, "IMP-7", nil)
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
-		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		room := world.getWithFault(ctx, t, qualification, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 		world.showsImport(ctx, t, closing, computetest.FakePackStack, room)
 		var listed struct {
 			Harnesses []struct {
@@ -519,10 +601,10 @@ func TestE2eUserImp7(t *testing.T) {
 		if err := json.Unmarshal([]byte(world.desk.mustRun(ctx, "import", "show", computetest.FakePackStack, "--json")), &rows); err != nil || len(rows) != 1 {
 			t.Fatalf("read the import's page: %d rows, %v", len(rows), err)
 		}
-		shown := rows[0]
-		want := map[string]string{"/office-hours": "Asks about what you're building.", "/review": "Reviews a change.", "/ship": "Lists what's left before a release."}
-		if shown.Live == nil || !shown.Live.Talk || !maps.Equal(shown.Live.Commands, want) {
-			t.Fatalf("the import's page offers %+v, want %v", shown.Live, want)
+		for where, shown := range map[string]*sidecar.ProgramImportProgress{"terminal": rows[0], "app": world.pageOf(t, computetest.FakePackStack)} {
+			if shown.Live == nil || !shown.Live.Talk || !maps.Equal(shown.Live.Commands, userImportStackCommands) {
+				t.Fatalf("the import's page in her %s offers %+v, want %v", where, shown.Live, userImportStackCommands)
+			}
 		}
 
 		// Also: a terminal in its container opens by the import's name, which is not its enclave's own. The desk's SSH takes
@@ -554,17 +636,8 @@ func TestE2eUserImp7(t *testing.T) {
 			t.Errorf("Dana's terminal worked outside the import's container: %q, %v", text, err)
 		}
 		world.finishClose(ctx, t, closing, room)
-		reporter.checked = true
+		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-7", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11: claude -p with "+
-		"stream-json and a permission-prompt tool, or Codex's app-server), so no turn of the import streams, asks or waits for a permission in Dana's apps, "+
-		"and Talk has no agent named after the import to open")
-}
-
-// IMP-9 needs the import's repository, which the product only has as an interface.
-func TestE2eUserImp9(t *testing.T) {
-	t.Skip("IMP-9 cannot run: programImportRepository (sidecar/program_import_runtime.go), which reads an import's branch and its protection, stages it, " +
-		"and pushes it to its host with the person's connection, has no implementation, and nothing else opens an import's pull request")
 }
 
 // The world itself: a Get of the fixture pack reaches a running room whose harness has a tainted run of its own.
