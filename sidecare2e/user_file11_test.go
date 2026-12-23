@@ -133,11 +133,13 @@ func TestE2eUserFile11(t *testing.T) {
 		checkUserFile11Companion(ctx, t, reach, agent.Run().Id(), nodes)
 
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", userFile11Answer)
 		phoneSaid := []string{}
 		for _, node := range nodes {
 			phoneSaid = append(phoneSaid, string(node.Body.GetItem()))
 		}
 		closing.Screens().Showed("phone", "the run's session", strings.Join(phoneSaid, "\n"))
+		closing.Screens().Says("phone", "the run's session", userFile11Answer)
 	})
 }
 

@@ -20,8 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -112,13 +116,15 @@ func TestE2eUserFile9(t *testing.T) {
 			registerUserParKey(ctx, t, view, cores[index], cores)
 		}
 		attachUserFile9(ctx, t, desk, phone.app.Core(), phoneView, agent.Run().Id().String(), agent.id)
-		name := userFile9HostName(ctx, t, phone.app.Core(), target)
+		const name = "build1"
+		nameUserFile9Build(ctx, t, desk, phone, target, name)
 		phoneView.Unmanage(target)
 		if _, err := phone.link.Down(); err != nil {
 			t.Fatal(err)
 		}
 		found := findUserFiles(t, phone.app, map[string]any{"pattern": "*-000.md"})
 		closing.Screens().Showed("phone", "the find offline", string(userProgramJson(t, found)))
+		closing.Screens().Says("phone", "the find offline", handover, "; "+name+" not searched")
 		if !slices.Equal(slices.Sorted(slices.Values(userFoundPaths(found))), slices.Sorted(slices.Values([]string{invoice, handover}))) {
 			t.Errorf("offline the phone found %v, want the files of the two repos it holds", userFoundPaths(found))
 		}
@@ -234,23 +240,33 @@ func attachUserFile9(ctx context.Context, t testing.TB, desk *userParDesk, calle
 	}
 }
 
-// What core's person calls target.
-func userFile9HostName(ctx context.Context, t testing.TB, core *sidecar.Sidecar, target string) string {
+// Dana names build1 in her network's config, and her phone calls it so.
+func nameUserFile9Build(ctx context.Context, t testing.TB, desk *userParDesk, phone *casePhone, target, name string) {
 	t.Helper()
-	list, err := core.RemoteHarnessList(ctx)
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ConfigNameTable{Names: []*protocol.ConfigName{
+		{SidecarId: desk.build.core.Identity().SidecarId.Bytes(), Name: name}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range list.Harnesses {
-		if row.Id == target {
-			if row.Name == "" {
-				t.Fatal("build1 has no name on the person's other devices")
-			}
-			return row.Name
-		}
+	// opening the desk saved a base too, and the network takes one a minute
+	pin, err := saveWorldBase(ctx, desk.world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return desk.laptop.device.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		t.Fatalf("name build1: %v", err)
 	}
-	t.Fatal("the person's other devices do not list build1")
-	return ""
+	if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatalf("follow build1's name on the phone: %v", err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the phone to call "+target+" by its name", func(step context.Context) (bool, error) {
+		list, err := phone.app.Core().RemoteHarnessList(step)
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(list.Harnesses, func(row *sidecar.RemoteHarnessListEntry) bool { return row.Id == target && row.Name == name }), nil
+	})
 }
 
 // The offline line names each repo that answered with a time since the case started, and then the host nobody asked.
