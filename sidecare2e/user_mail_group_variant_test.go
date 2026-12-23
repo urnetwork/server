@@ -28,6 +28,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -40,6 +41,7 @@ const (
 	userMail5Customers = "tuning-shop.example"
 	userMail5Bookings  = "bookings"
 	userMail5Backstage = "backstage"
+	userMail5Keepsake  = "keepsake"
 
 	userMail5Question = "Is the larger room free on Friday?"
 	userMail5Booked   = "The room is booked"
@@ -1036,6 +1038,44 @@ func requireUserMail5AdminReserved(t testing.TB, person *userMail5Person) {
 	}
 }
 
+// Ana keeps a group she alone reads. The app Cleo would remove her with names that inbox, and not the one Cleo reads
+// too, and holds the removal with the server asked for nothing, since nobody could read Ana's group again.
+func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, cleo *userMail5Person) {
+	t.Helper()
+	self.makeGroup(ctx, t, userMail5Keepsake, false)
+	keepsakeId, _ := self.group(ctx, t, self.Ana, userMail5Keepsake, self.Ana)
+	self.follow(ctx, t, cleo)
+	answer, err := cleo.Phone.app.Team().RemoveMember(`{"member_id":"` + self.team.Owner.MemberId.String() + `"}`)
+	var held struct {
+		Ok     bool   `json:"ok"`
+		Denied bool   `json:"denied"`
+		Code   string `json:"code"`
+		Plan   struct {
+			Inboxes []struct {
+				RepoId sidecar.Id `json:"repo_id"`
+				Keys   string     `json:"keys"`
+				Holds  bool       `json:"holds"`
+			} `json:"inboxes"`
+		} `json:"plan"`
+	}
+	if err != nil || json.Unmarshal([]byte(answer), &held) != nil || held.Ok || held.Denied || held.Code != "inbox_keys" {
+		t.Fatalf("Cleo's app answered the removal of a group's last reader with %s: %v", answer, err)
+	}
+	named := false
+	for _, inbox := range held.Plan.Inboxes {
+		if inbox.RepoId == self.GroupId {
+			t.Errorf("the removal names the group Cleo reads: %+v", inbox)
+		}
+		named = named || inbox.RepoId == keepsakeId && inbox.Keys == sidecar.InboxKeysNobody && inbox.Holds
+	}
+	if !named {
+		t.Errorf("the removal does not name the group Ana alone reads: %s", answer)
+	}
+	if model.GetNetworkMember(ctx, server.Id(self.team.Owner.MemberId)) == nil {
+		t.Fatal("a held removal ended Ana's membership at the server")
+	}
+}
+
 // Ana, whose laptop made the group, hands the studio to Cleo and leaves it. The group's address was hers to keep, so it
 // takes no more mail, and what it held stays with the people who read it. The admin inbox was the studio's, so Cleo, who
 // owns it now, reads what came to it before her.
@@ -1048,6 +1088,7 @@ func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *
 			self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
 		}
 	}
+	self.holdForLastReader(ctx, t, cleo)
 	// Ana goes once Cleo reads the studio's admin mail: until then Ana's devices alone hold its keys, and nobody could
 	// give them to Cleo after
 	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address, func() {
