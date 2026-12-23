@@ -305,28 +305,21 @@ func changeUserImportFile(ctx context.Context, t testing.TB, room *userImportRoo
 	}
 }
 
-// IMP-5: an import stops when idle, costs nothing stopped, and starts again from its snapshot on Dana's word alone.
+// IMP-5's steps 1 to 3: an import stops when idle, costs nothing stopped, and starts again from its snapshot on Dana's
+// word alone, or on a run's once she says yes. Its idle stop takes five of the ten minutes a case has, so the steps with
+// no such wait are TestE2eUserImp5StartsAgain's.
 func TestE2eUserImp5(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-5")
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Name, settings.Product, settings.Timeout = "dana-imp5", true, 22*time.Minute
-	settings.Packs = []string{computetest.FakePackSkills, computetest.FakePackDocs, computetest.FakePackStack}
+	settings.Name, settings.Product, settings.Timeout = "dana-imp5", true, 14*time.Minute
+	settings.Packs = []string{computetest.FakePackSkills}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
-	// a release's own limits on Community, but fewer starts a day than its ten
-	const running, starts, idleMinutes = 2, 4, 5
-	if tiers := sidecar.DefaultEnclaveTierLimits(); tiers.Community.EnclaveMaxCount != running || tiers.Community.IncarnationMaxCountPerDay != 10 {
-		t.Fatalf("a release's limits on Community are %+v", tiers.Community)
-	}
-	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
-		limits := *broker.Enclave.Tiers.Pro
-		limits.EnclaveMaxCount, limits.IncarnationMaxCountPerDay = running, starts
-		broker.Enclave.Tiers.Pro = &limits
-	}
+	const idleMinutes = 5
 	closing := newCaseClose(t, "IMP-5", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
-		skills, docs, stack := world.pack(t, computetest.FakePackSkills), world.pack(t, computetest.FakePackDocs), world.pack(t, computetest.FakePackStack)
+		skills := world.pack(t, computetest.FakePackSkills)
 		meter := newUserImportMeter(t, world)
 		stopped := func(room *userImportRoom) {
 			t.Helper()
@@ -441,16 +434,52 @@ func TestE2eUserImp5(t *testing.T) {
 			t.Errorf("the woken import's agent is %s, not %s", name, importAgent)
 		}
 
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, third)
+		world.finishClose(ctx, t, closing, first, second, third)
+		qualification.hold()
+	})
+}
+
+// IMP-5's steps 4 to 6: what the plan lets run and start in a day, and a start whose snapshot was changed.
+func TestE2eUserImp5StartsAgain(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-5")
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Name, settings.Product, settings.Timeout = "dana-imp5-again", true, 14*time.Minute
+	settings.Packs = []string{computetest.FakePackSkills, computetest.FakePackDocs, computetest.FakePackStack}
+	// a release's own limits on Community, but fewer starts a day than its ten
+	const running, starts = 2, 2
+	if tiers := sidecar.DefaultEnclaveTierLimits(); tiers.Community.EnclaveMaxCount != running || tiers.Community.IncarnationMaxCountPerDay != 10 {
+		t.Fatalf("a release's limits on Community are %+v", tiers.Community)
+	}
+	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
+		limits := *broker.Enclave.Tiers.Pro
+		limits.EnclaveMaxCount, limits.IncarnationMaxCountPerDay = running, starts
+		broker.Enclave.Tiers.Pro = &limits
+	}
+	closing := newCaseClose(t, "IMP-5", nil)
+	settings.ConfigureWorld = closing.join
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		world.public.expectImportWindows(closing)
+		skills, docs, stack := world.pack(t, computetest.FakePackSkills), world.pack(t, computetest.FakePackDocs), world.pack(t, computetest.FakePackStack)
+		stopped := func(room *userImportRoom) {
+			t.Helper()
+			world.sponsor.awaitState(ctx, room.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+		}
+		first := world.getWithFault(ctx, t, qualification, skills.Name, skills.Repo, "--harness", "claude")
+		world.takeCards(t, userImportAction)
+		installed, placed := world.installed(t, skills.Name), first.skills(t)
+		world.showsImport(ctx, t, closing, skills.Name, first)
+
 		// 4. two others run: Start names the limit and offers to stop the one that has been idle the longest
 		world.mustPress(t, skills.Name, "stop")
-		stopped(third)
+		stopped(first)
 		onDocs := world.getMore(ctx, t, docs.Name, docs.Repo, "--harness", "claude")
 		onStack := world.getMore(ctx, t, stack.Name, stack.Repo, "--harness", "claude")
 		world.takeCards(t, userImportAction, userImportAction)
 		docsPlaced := onDocs.skills(t)
 		world.expectRoomEnds(closing, onDocs, onStack)
 		world.talks(ctx, t, closing, onStack)
-		rooms = len(world.enclaves.rooms.all())
+		rooms := len(world.enclaves.rooms.all())
 		limited := world.mustPress(t, skills.Name, "wake")
 		if limited.Phase != "stopped" || limited.Live == nil || limited.Live.StopFirst == nil || limited.Live.StopFirst.Input != docs.Name ||
 			limited.Live.Log != "enclave limit reached, stop another enclave or an idle import first" {
@@ -466,24 +495,23 @@ func TestE2eUserImp5(t *testing.T) {
 		if page := world.mustPress(t, skills.Name, "wake"); page.Phase != "ready" {
 			t.Fatalf("Start once another import stopped left %s, %+v", page.Phase, page.Live)
 		}
-		fourth := world.newestRoom(t, installed.Reference.Enclave)
-		if incarnation := fourth.at().Incarnation; incarnation != starts {
+		second := world.newestRoom(t, installed.Reference.Enclave)
+		if incarnation := second.at().Incarnation; incarnation != starts {
 			t.Fatalf("the day's last start is incarnation %d of %d", incarnation, starts)
 		}
-		world.expectRoomEnds(closing, fourth)
-		world.talks(ctx, t, closing, fourth)
+		requireUserImportSkills(t, second, placed)
+		world.expectRoomEnds(closing, second)
+		world.talks(ctx, t, closing, second)
 		world.mustPress(t, skills.Name, "stop")
-		stopped(fourth)
-		// the broker's day ends at its own midnight, which step 1's meter brought nearer to her computer's clock
-		nextDay := world.compute.clock.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
-		early := time.Until(world.compute.clock.Now())
-		err = world.press(t, skills.Name, "wake")
+		stopped(second)
+		nextDay := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
+		err := world.press(t, skills.Name, "wake")
 		if err == nil {
 			t.Fatal("an import started past the day's limit")
 		}
 		_, said, _ := strings.Cut(err.Error(), "daily start limit reached, retry at ")
-		if again, parseErr := time.Parse(time.RFC3339, said); parseErr != nil || 2*time.Second < again.Sub(nextDay.Add(-early)).Abs() {
-			t.Errorf("the start past the day's limit was refused with %v, the broker's next day starting %v, %v ahead of her clock", err, nextDay, early)
+		if again, parseErr := time.Parse(time.RFC3339, said); parseErr != nil || 2*time.Second < again.Sub(nextDay).Abs() {
+			t.Errorf("the start past the day's limit was refused with %v, the next day starting %v", err, nextDay)
 		}
 		if page := world.installed(t, skills.Name); page.Phase != "stopped" {
 			t.Errorf("a start past the day's limit left the page %s, %+v", page.Phase, page.Live)
@@ -529,7 +557,7 @@ func TestE2eUserImp5(t *testing.T) {
 		world.talks(ctx, t, closing, anew)
 
 		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, onStack, anew)
-		world.finishClose(ctx, t, closing, first, second, third, onDocs, onStack, fourth, refused, anew)
+		world.finishClose(ctx, t, closing, first, onDocs, onStack, second, refused, anew)
 		qualification.hold()
 	})
 }
