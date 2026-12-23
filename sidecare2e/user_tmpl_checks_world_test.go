@@ -141,7 +141,8 @@ func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[s
 	runTmplChecksClosed(t, nil, name, repositories, own, body, options...)
 }
 
-// The same in a world that joins closing, which its caller made before anything else. Nil is none.
+// The same in a world that joins closing, which its caller made before anything else. Nil is none. The options are taken
+// before the world is made, which a connected git host changes.
 func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld), options ...func(testing.TB, *tmplChecksWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -154,7 +155,16 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
+		self := &tmplChecksWorld{closing: closing, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, asked: map[[2]string]*sidecar.ProgramTemplateResult{},
+			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
+		for _, option := range options {
+			option(t, self)
+		}
 		settings := DefaultWorldSettings()
+		if self.link != nil {
+			// a connection to a service is kept in versionless records, which the hosted store takes in format 2 alone
+			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		}
 		if closing != nil {
 			closing.join(settings)
 		}
@@ -162,11 +172,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, closing: closing, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, asked: map[[2]string]*sidecar.ProgramTemplateResult{},
-			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
-		for _, option := range options {
-			option(t, self)
-		}
+		self.World = world
 		self.addRepositories(ctx, t, repositories)
 		self.host.own, self.reports.installed = own, self.host.installed
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
