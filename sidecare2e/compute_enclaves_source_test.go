@@ -170,8 +170,13 @@ func (self *computeEnclaveWorld) leadWithShape(shape string) {
 }
 
 // The sponsor's laptop with the source its host ships and nothing of the fixture's in its place, and its phone's gate.
-// Keys is how its host has a signed-in person make an indexer's key, nil for no way.
-func (self *computeEnclaveWorld) addShippedSponsor(ctx context.Context, name string, keys sidecar.EnclaveAdminCommandRunner) *enclaveSponsor {
+func (self *computeEnclaveWorld) addShippedSponsor(ctx context.Context, name string) *enclaveSponsor {
+	self.t.Helper()
+	return self.addShippedSponsorWithKeys(ctx, name, nil)
+}
+
+// addShippedSponsor on a host that has a signed-in person make an indexer's key through keys, nil for no way.
+func (self *computeEnclaveWorld) addShippedSponsorWithKeys(ctx context.Context, name string, keys sidecar.EnclaveAdminCommandRunner) *enclaveSponsor {
 	t := self.t
 	t.Helper()
 	network := self.addNetwork(ctx, name, 2, func(name string, settings *sidecar.SidecarSettings) {
@@ -252,7 +257,7 @@ func TestComputeEnclaveShippedSource(t *testing.T) {
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
 		world.runPriceJob(ctx)
-		laptop := world.addShippedSponsor(ctx, "enclave-source", nil)
+		laptop := world.addShippedSponsor(ctx, "enclave-source")
 		person := newEnclaveSourceApprover(ctx, laptop)
 		defer person.close()
 		core := laptop.device.Sidecar()
@@ -406,7 +411,7 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 		}
 		world.runPriceJob(ctx)
 		keys := sidecar.NewEnclaveKeyRelay(sidecar.RealClock{}, nil)
-		laptop := world.addShippedSponsor(ctx, "enclave-mail", keys)
+		laptop := world.addShippedSponsorWithKeys(ctx, "enclave-mail", keys)
 		person := newEnclaveSourceApprover(ctx, laptop)
 		defer person.close()
 		world.publishRoomImage()
