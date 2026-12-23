@@ -121,8 +121,10 @@ func (self *userMail7App) download(first int, last int, got *userMail7Download) 
 		return fmt.Errorf("messages %d to %d were answered %q: %w", first, last, status, err)
 	}
 	for _, line := range lines {
+		// beside the messages asked for the server tells of flags that another app changed (RFC 9051, 7.5.2), here Apple
+		// Mail's \Seen of the newest one
 		fetched := userMail7Fetched.FindStringSubmatch(line)
-		if fetched == nil {
+		if fetched == nil || !strings.Contains(fetched[1], "BODY[]") {
 			continue
 		}
 		uid := userMail7Uid.FindStringSubmatch(fetched[1])
