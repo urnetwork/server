@@ -1015,7 +1015,6 @@ user stack default sidecare2e TestE2eUserScrub5Devices
 user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
-user stack default sidecare2e TestE2eUserScrub8Ingest
 user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks

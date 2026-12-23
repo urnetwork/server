@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // SCRUB-8 (INTEGRATION.md; DESIGN-COMPUTE 37.13): what an attached harness's transcript held is sealed as its marker and
-// asked about once, and no store of the harness's own changes without the person's answer.
+// asked about once, and each file the harness keeps itself is named, asked about each time and changed only where Dana
+// says so, one that is still open once its session ends.
 package sidecare2e
 
 import (
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -25,30 +28,46 @@ import (
 // A token of a published format, made up here.
 const scrubPrintedToken = "ghp_" + "q7Rk2ZtW9xLbV4mNc8HdYs1JgPf5AeUo3TiX"
 
-// One recorded session of a harness attached to the laptop, and the files its harness keeps of it.
-type scrubSession struct {
-	id      string
-	runId   sidecar.Id
-	harness *sidecartest.FakeHarness
-	// the transcript its hooks name, and every other store, each with what the harness wrote there
-	transcript string
-	stores     map[string][]byte
+// What Claude Code writes of a shell that printed the token, twice over, and of a session under Remote Control.
+const (
+	scrubClaudeTurns = `{"parentUuid":null,"isSidechain":%[3]t,"userType":"external","cwd":%[2]q,"sessionId":%[1]q,"version":"2.1.334","type":"user","message":{"role":"user","content":"Deploy the app."},"uuid":"turn-1"}
+{"parentUuid":"turn-1", "isSidechain":%[3]t,"cwd":%[2]q,"sessionId":%[1]q,"version":"2.1.334","type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat deploy.env"}}]},"uuid":"turn-2"}
+{"parentUuid":"turn-2","isSidechain":%[3]t,"cwd":%[2]q,"sessionId":%[1]q,"version":"2.1.334","type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"the deploy token is %[4]s"}]},"toolUseResult":{"stdout":"the deploy token is %[4]s","stderr":""},"uuid":"turn-3"}
+`
+	scrubClaudeRemote = `{"type":"system","subtype":"bridge_status","content":"Remote Control is on","sessionId":%q,"version":"2.1.334","uuid":"turn-0"}` + "\n"
+	scrubClaudeAsked  = `{"display":"deploy with %s","pastedContents":{},"timestamp":1796428800000,"project":%q,"sessionId":%q}` + "\n"
+	scrubCodexTurns   = `{"timestamp":"2026-12-05T00:00:00.000Z","type":"session_meta","payload":{"id":%[1]q,"cwd":%[2]q,"originator":"codex_cli_rs","cli_version":"0.172.0"}}
+{"timestamp":"2026-12-05T00:00:01.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"cat\",\"deploy.env\"]}","call_id":"call_1"}}
+{"timestamp":"2026-12-05T00:00:02.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"the deploy token is %[3]s"}}
+`
+	scrubCodexSnapshot = "# Snapshot file\nexport DEPLOY_TOKEN=%s\n"
+)
+
+// One file a harness keeps itself: what it is, and what the harness wrote there.
+type scrubStore struct {
+	kind, path string
+	written    []byte
 }
 
-// Starts a session of harness in home, whose agent then prints the token in a shell, as the harness files it.
-func (self *userRestoreMcp) startPrinting(ctx context.Context, t testing.TB, home, repo, harness, id, transcript string, others ...string) *scrubSession {
+// One recorded session of a harness attached to the laptop, and the files its harness keeps of it.
+type scrubSession struct {
+	id string
+	// the harness as a person reads it
+	name    string
+	runId   sidecar.Id
+	harness *sidecartest.FakeHarness
+	// its transcript first, which its hooks name
+	stores []*scrubStore
+}
+
+// Starts a session of harness, whose agent then prints the token in a shell, as the harness files it in stores.
+func (self *userRestoreMcp) startPrinting(ctx context.Context, t testing.TB, repo, harness, name, id string, stores ...*scrubStore) *scrubSession {
 	t.Helper()
-	session := &scrubSession{id: id, transcript: filepath.Join(home, transcript), stores: map[string][]byte{}}
-	line, err := json.Marshal(map[string]any{"session_id": id, "role": "tool", "content": "the deploy token is " + scrubPrintedToken})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, store := range append(others, transcript) {
-		file := filepath.Join(home, store)
-		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, append(line, '\n'), 0o600)); err != nil {
+	session := &scrubSession{id: id, name: name, stores: stores}
+	for _, store := range stores {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(store.path), 0o700), os.WriteFile(store.path, store.written, 0o600)); err != nil {
 			t.Fatal(err)
 		}
-		session.stores[file] = append(line, '\n')
 	}
 	session.harness = sidecartest.NewFakeHarness(self.processes, 1, harness, repo, func(hello *sidecar.DaemonHello, payload []byte) error {
 		return self.server.HandleHook(ctx, hello, self.networkId, self.network, &mcp.HookEventParams{Payload: payload, ByteCount: int64(len(payload))})
@@ -56,42 +75,129 @@ func (self *userRestoreMcp) startPrinting(ctx context.Context, t testing.TB, hom
 	session.hook(t, "SessionStart", map[string]any{"source": "startup", "model": "fixture-model"})
 	session.hook(t, "PostToolUse", map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_" + id,
 		"tool_input": map[string]any{"command": "cat deploy.env"}, "tool_response": map[string]any{"stdout": "the deploy token is " + scrubPrintedToken, "stderr": ""}})
+	session.runId = self.boundRun(ctx, t, id)
+	return session
+}
+
+// The run a harness's session is captured in.
+func (self *userRestoreMcp) boundRun(ctx context.Context, t testing.TB, sessionId string) sidecar.Id {
+	t.Helper()
 	files, err := self.runs.List(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	index := slices.IndexFunc(files, func(run *sidecar.RunFile) bool { return slices.Contains(run.SessionIds, id) })
+	index := slices.IndexFunc(files, func(run *sidecar.RunFile) bool { return slices.Contains(run.SessionIds, sessionId) })
 	if index < 0 {
-		t.Fatalf("the session %s is bound to no run", id)
+		t.Fatalf("the session %s is bound to no run", sessionId)
 	}
-	session.runId = files[index].RunId
-	return session
+	return files[index].RunId
 }
 
 // One hook of the session's, naming its transcript as the harness does.
 func (self *scrubSession) hook(t testing.TB, event string, fields map[string]any) {
 	t.Helper()
-	fields["transcript_path"] = self.transcript
+	fields["transcript_path"] = self.stores[0].path
 	if err := self.harness.Hook(self.harness.Payload(self.id, event, fields)); err != nil {
 		t.Fatalf("capture the session's %s: %v", event, err)
 	}
 }
 
-// Holds that each store is as its harness wrote it.
-func (self *scrubSession) checkStores(t testing.TB) {
+// Holds that each of the session's files is as its harness wrote it, or with marker given, the same but for the token.
+func (self *scrubSession) checkStores(t testing.TB, when, marker string) {
 	t.Helper()
-	for file, written := range self.stores {
-		if held, err := os.ReadFile(file); err != nil || !bytes.Equal(held, written) {
-			t.Errorf("the store %s changed with nobody's answer: %v", filepath.Base(file), err)
+	for _, store := range self.stores {
+		want := store.written
+		if marker != "" {
+			want = bytes.ReplaceAll(want, []byte(scrubPrintedToken), []byte(marker))
+		}
+		held, err := os.ReadFile(store.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(held, want) {
+			t.Errorf("%s, %s's %s holds the token in %d places and is %d bytes, not %d", when, self.name, store.kind,
+				bytes.Count(held, []byte(scrubPrintedToken)), len(held), len(want))
+		}
+		if info, err := os.Stat(store.path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s, %s's %s has another mode: %v", when, self.name, store.kind, err)
 		}
 	}
 }
 
-// The part of SCRUB-8 that is built: two recorded sessions' transcripts are ingested with the token as its marker, Dana
-// is asked about it once with each harness's own model named, and her redaction changes no store she was not asked about.
-// A session still open goes on as its marker too.
-func TestE2eUserScrub8Ingest(t *testing.T) {
-	run := newSafeQualification(t, "SCRUB-8 ingest", "default", 2)
+// The rows a screen shows for the session's files in state, each with "Redact there too" where it is offered.
+func (self *scrubSession) rows(state, reason string) []sdk.SidecarPrivacyStore {
+	rows := []sdk.SidecarPrivacyStore{}
+	for _, store := range self.stores {
+		rows = append(rows, sdk.SidecarPrivacyStore{Harness: self.name, Kind: store.kind, Path: store.path,
+			Count: bytes.Count(store.written, []byte(scrubPrintedToken)), State: state, Reason: reason, CanRedact: state == sidecar.RedactionStoreOffered})
+	}
+	return rows
+}
+
+// Dana's Privacy screen, kept open while she answers what it asks.
+type scrubStoresScreen struct {
+	view *sdk.SidecarPrivacyViewController
+}
+
+// Holds that the screen lists the files want names and no other, every known one searched.
+func (self *scrubStoresScreen) check(t testing.TB, when string, want ...[]sdk.SidecarPrivacyStore) *sdk.SidecarPrivacySnapshot {
+	t.Helper()
+	snapshot := self.view.GetSnapshot()
+	for snapshot.StoresRemaining {
+		// a search is bounded in time, and the next goes on from there
+		if err := self.view.SearchStores(snapshot.Version, -1); err != nil {
+			t.Fatalf("%s, search the rest of the harnesses' files: %v", when, err)
+		}
+		snapshot = self.view.GetSnapshot()
+	}
+	shown := []sdk.SidecarPrivacyStore{}
+	for index := range snapshot.Stores.Len() {
+		store := *snapshot.Stores.Get(index)
+		store.Version = 0
+		shown = append(shown, store)
+	}
+	byPath := func(a, b sdk.SidecarPrivacyStore) int { return strings.Compare(a.Path, b.Path) }
+	expected := slices.Concat(want...)
+	slices.SortFunc(shown, byPath)
+	slices.SortFunc(expected, byPath)
+	if !slices.Equal(shown, expected) || snapshot.StoresIncomplete {
+		t.Fatalf("%s, the screen names, complete %t:\n%+v\nand not\n%+v", when, !snapshot.StoresIncomplete, shown, expected)
+	}
+	return snapshot
+}
+
+// Taps "Redact there too" on the file at path, or with all, on every one of its harness's.
+func (self *scrubStoresScreen) redact(t testing.TB, path string, all bool) {
+	t.Helper()
+	snapshot := self.view.GetSnapshot()
+	for index := range snapshot.Stores.Len() {
+		if snapshot.Stores.Get(index).Path == path {
+			if err := self.view.RedactStore(snapshot.Version, index, all); err != nil {
+				t.Fatalf("redact in %s too: %v", filepath.Base(path), err)
+			}
+			return
+		}
+	}
+	t.Fatalf("the screen does not name %s", filepath.Base(path))
+}
+
+// Holds that destinations are want, in any order.
+func checkScrubDestinations(t testing.TB, when string, destinations, want []scrubDestination) {
+	t.Helper()
+	sorted := func(of []scrubDestination) []scrubDestination {
+		return slices.SortedFunc(slices.Values(of), func(a, b scrubDestination) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	}
+	if !slices.Equal(sorted(destinations), sorted(want)) {
+		t.Errorf("%s, the token went to %+v, and Dana is told of %+v", when, want, destinations)
+	}
+}
+
+// Two recorded sessions printed a token, which their harnesses keep in five files. Dana is asked about it once, redacts
+// it, and is offered each file: Claude Code's three are rewritten in place, and Codex's two stay as they are and are
+// named. A third session's file, still open, is rewritten once the session ends. What a harness's vendor holds is named
+// among the places the token went and never offered.
+func TestE2eUserScrub8(t *testing.T) {
+	run := newSafeQualification(t, "SCRUB-8", "default", 4)
 	withScrubDesk(t, "dana-stores", func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		gitPath, err := exec.LookPath("git")
 		if err != nil {
@@ -100,11 +206,17 @@ func TestE2eUserScrub8Ingest(t *testing.T) {
 		privacy, audit := watchSafePrivacy(t, desk.world, scrubPrintedToken), newScrubAudit(map[string]string{"the token": scrubPrintedToken})
 		repo := newUserRestoreWorktree(ctx, t, gitPath, map[string]string{"README.md": "The app.\n"})
 		home, attached := t.TempDir(), newUserRestoreMcp(t, desk.laptop, gitPath)
+		store := func(kind, path, format string, args ...any) *scrubStore {
+			return &scrubStore{kind: kind, path: filepath.Join(home, path), written: fmt.Appendf(nil, format, args...)}
+		}
 
-		claude := attached.startPrinting(ctx, t, home, repo, sidecartest.FakeHarnessClaudeCode, "claude-prints", ".claude/projects/app/claude-prints.jsonl",
-			".claude/projects/app/claude-prints/subagents/agent-1.jsonl", ".claude/history.jsonl")
-		codex := attached.startPrinting(ctx, t, home, repo, sidecartest.FakeHarnessCodex, "codex-prints", ".codex/sessions/rollout-codex-prints.jsonl",
-			".codex/shell_snapshots/codex-prints.sh")
+		claude := attached.startPrinting(ctx, t, repo, sidecartest.FakeHarnessClaudeCode, "Claude Code", "claude-prints",
+			store(sidecar.RedactionStoreTranscript, ".claude/projects/app/claude-prints.jsonl", scrubClaudeTurns, "claude-prints", repo, false, scrubPrintedToken),
+			store(sidecar.RedactionStoreSubagent, ".claude/projects/app/claude-prints/subagents/agent-1.jsonl", scrubClaudeTurns, "claude-prints", repo, true, scrubPrintedToken),
+			store(sidecar.RedactionStoreHistory, ".claude/history.jsonl", scrubClaudeAsked, scrubPrintedToken, repo, "claude-prints"))
+		codex := attached.startPrinting(ctx, t, repo, sidecartest.FakeHarnessCodex, "Codex", "codex-prints",
+			store(sidecar.RedactionStoreTranscript, ".codex/sessions/2026/12/05/rollout-2026-12-05T00-00-00-codex-prints.jsonl", scrubCodexTurns, "codex-prints", repo, scrubPrintedToken),
+			store(sidecar.RedactionStoreShellSnapshot, ".codex/shell_snapshots/codex-prints.sh", scrubCodexSnapshot, scrubPrintedToken))
 		claude.hook(t, "Stop", map[string]any{})
 		claude.hook(t, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 		claude.harness.Exit()
@@ -127,59 +239,196 @@ func TestE2eUserScrub8Ingest(t *testing.T) {
 		if destinations := scrubDestinations(t, caveats); !slices.Equal(destinations, want) {
 			t.Fatalf("the token was read by %+v, and the question says %+v", want, destinations)
 		}
-		card := scrubPrivacyScreen(ctx, t, desk.desktop, &claude.runId)
-		checkScrubRow(t, "the run's card", card.Entries, sidecar.RedactionStateAsked, caveats)
+		card := &scrubStoresScreen{view: desk.desktop.OpenRunPrivacyViewController(claude.runId.String())}
+		defer card.view.Close()
+		shown := startScrubPrivacy(ctx, t, card.view)
+		checkScrubRow(t, "the run's card", shown.Entries, sidecar.RedactionStateAsked, caveats)
+		if shown.Stores.Len() != 0 {
+			t.Errorf("the card names %d of the harnesses' files before Dana decided", shown.Stores.Len())
+		}
 		desk.checkTranscripts(ctx, t, audit, marker, claude, codex)
 
 		run.pass(t, desk.world, 1)
-		// 2. Dana redacts it: the answer names each harness's model, and no store of theirs changes
-		encoded, err := desk.desktop.Redactions().Decide(fmt.Sprintf(`[{"entry_id":%q,"answer":%q}]`, entry.Id, sidecar.RedactionAnswerRedact))
-		if err != nil {
+		// 2. Dana redacts it: the card names the five files with "Redact there too", and none has changed
+		if err := card.view.Decide(shown.Version, 0, false, false); err != nil {
 			t.Fatalf("redact the token from its card: %v", err)
 		}
-		decided := &sidecar.RedactionDecided{}
-		if err := json.Unmarshal([]byte(encoded), decided); err != nil || !slices.Equal(scrubDestinations(t, decided.Caveats), want) {
-			t.Fatalf("the answer to Dana's redaction: %v\n%s", err, encoded)
+		shown = card.check(t, "after Dana's redaction", claude.rows(sidecar.RedactionStoreOffered, ""), codex.rows(sidecar.RedactionStoreOffered, ""))
+		checkScrubRow(t, "the run's card after the redaction", shown.Entries, sidecar.RedactionStateRedact, caveats)
+		if unsearched := shown.StoresUnsearched.Len(); unsearched != 0 {
+			t.Errorf("%d harnesses' files are not searched", unsearched)
 		}
-		claude.checkStores(t)
-		codex.checkStores(t)
+		claude.checkStores(t, "after Dana's redaction", "")
+		codex.checkStores(t, "after Dana's redaction", "")
 
-		// 4. a third session, still open, holds it too
-		later := attached.startPrinting(ctx, t, home, repo, sidecartest.FakeHarnessClaudeCode, "claude-goes-on", ".claude/projects/app/claude-goes-on.jsonl")
-		later.hook(t, "Stop", map[string]any{})
-		desk.checkTranscripts(ctx, t, audit, marker, claude, codex, later)
-		later.checkStores(t)
-		list = scrubList(t, desk.desktop)
-		want = append(want, scrubDestination{kind: sidecar.RedactionSentToHarness, provider: "Anthropic", model: "Claude Code", label: "none", runId: later.runId})
-		if destinations := scrubDestinations(t, list.Entries[0].Caveats()); len(list.Entries) != 1 || list.Asks[0].Open() || !slices.Equal(destinations, want) {
-			t.Errorf("after the third session the list says %+v, not %+v, with %d values", destinations, want, len(list.Entries))
+		run.pass(t, desk.world, 2)
+		// 3. she says yes for Claude Code's three. Codex's two stay, are named, and are asked about again in the terminal,
+		// where she says no
+		card.redact(t, claude.stores[0].path, true)
+		card.check(t, "after Dana's yes for Claude Code's", claude.rows(sidecar.RedactionStoreRedacted, ""), codex.rows(sidecar.RedactionStoreOffered, ""))
+		claude.checkStores(t, "after Dana's yes", marker)
+		codex.checkStores(t, "after Dana's yes for Claude Code's", "")
+		const question = "Redact there too, in "
+		answered, err := userHumanTerminal(t, desk.terminal.command(ctx, desk.terminal.executable, "redactions", "stores", entry.Id),
+			userHumanPrompt{prompt: question, answer: "n"}, userHumanPrompt{prompt: question, answer: "n"})
+		if err != nil || strings.Count(answered, question) != 2 || !strings.Contains(answered, "No harness's file was changed.") {
+			t.Fatalf("ur redactions stores: %v\n%s", err, answered)
 		}
+		for _, words := range []string{
+			fmt.Sprintf("Also in Codex's session transcript %q: 1 place.", codex.stores[0].path), fmt.Sprintf("Also in Codex's shell snapshot %q: 1 place.", codex.stores[1].path),
+			fmt.Sprintf("Redacted in Claude Code's session transcript %q: 2 places.", claude.stores[0].path),
+		} {
+			if !strings.Contains(answered, words) {
+				t.Errorf("ur redactions stores does not say %s:\n%s", words, answered)
+			}
+		}
+		codex.checkStores(t, "after Dana's no", "")
+
+		run.pass(t, desk.world, 3)
+		// 4. a third session, under Remote Control and still open, holds it too. Its file waits for the session's end, and
+		// what the harness writes meanwhile is redacted with the rest
+		later := attached.startPrinting(ctx, t, repo, sidecartest.FakeHarnessClaudeCode, "Claude Code", "claude-goes-on",
+			store(sidecar.RedactionStoreTranscript, ".claude/projects/app/claude-goes-on.jsonl", scrubClaudeRemote+"%s",
+				"claude-goes-on", fmt.Sprintf(scrubClaudeTurns, "claude-goes-on", repo, false, scrubPrintedToken)))
+		later.hook(t, "Stop", map[string]any{})
+		shown = card.view.GetSnapshot()
+		if err := card.view.SearchStores(shown.Version, 0); err != nil {
+			t.Fatalf("look through the harnesses' files again: %v", err)
+		}
+		redacted := claude.rows(sidecar.RedactionStoreRedacted, "")
+		card.check(t, "with a session open", redacted, codex.rows(sidecar.RedactionStoreOffered, ""), later.rows(sidecar.RedactionStoreOffered, ""))
+		later.checkStores(t, "before Dana's yes for the open session", "")
+		card.redact(t, later.stores[0].path, false)
+		card.check(t, "after Dana's yes for the open session", redacted, codex.rows(sidecar.RedactionStoreOffered, ""),
+			later.rows(sidecar.RedactionStoreWaiting, sidecar.RedactionStoreReasonOpen))
+		later.checkStores(t, "while its session is open", "")
+		listed := desk.redactions(ctx, t)
+		if words := fmt.Sprintf("Waiting: Claude Code's session transcript %q is in use. It will be rewritten once its session ends.", later.stores[0].path); !strings.Contains(listed, words) {
+			t.Errorf("ur redactions does not say %s:\n%s", words, listed)
+		}
+		audit.add("ur redactions with a session open", []byte(listed))
+
+		more := fmt.Sprintf(scrubClaudeTurns, "claude-goes-on", repo, false, scrubPrintedToken)
+		later.stores[0].written = append(later.stores[0].written, more...)
+		if err := os.WriteFile(later.stores[0].path, later.stores[0].written, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		later.hook(t, "Stop", map[string]any{})
 		later.hook(t, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 		later.harness.Exit()
-		later.checkStores(t)
-
-		listed, err := desk.terminal.command(ctx, desk.terminal.executable, "redactions").CombinedOutput()
-		if err != nil {
-			t.Fatalf("ur redactions: %v\n%s", err, listed)
+		awaitUserRedactList(ctx, t, desk.desktop, "the open session's file rewritten after its end", func(listed *sidecar.RedactionListView) bool {
+			return slices.ContainsFunc(listed.Stores, func(store *sidecar.RedactionStore) bool {
+				return store.Path == later.stores[0].path && store.State == sidecar.RedactionStoreRedacted
+			})
+		})
+		later.checkStores(t, "after its session's end", marker)
+		listed = desk.redactions(ctx, t)
+		if words := fmt.Sprintf("Redacted in Claude Code's session transcript %q: 4 places.", later.stores[0].path); !strings.Contains(listed, words) {
+			t.Errorf("ur redactions does not say %s:\n%s", words, listed)
 		}
-		for _, caveat := range list.Entries[0].Caveats() {
-			if words := scrubTokenCaveat(caveat.Sent); !strings.Contains(string(listed), words) {
+		audit.add("ur redactions after the session", []byte(listed))
+		desk.checkTranscripts(ctx, t, audit, marker, claude, codex)
+		desk.checkTranscripts(ctx, t, audit, marker, later, later)
+
+		// a session of a harness whose vendor may keep a copy: it is named, and nothing is offered for it
+		copilot := attached.startCopilot(ctx, t, repo, "copilot-asks")
+		want = append(want,
+			scrubDestination{kind: sidecar.RedactionSentToHarness, provider: "Anthropic", model: "Claude Code", label: "none", runId: later.runId},
+			scrubDestination{kind: sidecar.RedactionSentToSync, provider: "Anthropic", model: "Claude Code", runId: later.runId},
+			scrubDestination{kind: sidecar.RedactionSentToHarness, provider: "GitHub", model: "Copilot CLI", label: "none", runId: copilot},
+			scrubDestination{kind: sidecar.RedactionSentToSync, provider: "GitHub", model: "Copilot CLI", runId: copilot, possible: true})
+		list = scrubList(t, desk.desktop)
+		if len(list.Entries) != 1 || list.Asks[0].Open() {
+			t.Fatalf("Dana is asked again about the token, one of %d values", len(list.Entries))
+		}
+		checkScrubDestinations(t, "at the end", scrubDestinations(t, list.Entries[0].Caveats()), want)
+		listed = desk.redactions(ctx, t)
+		for _, words := range []string{`Synced by "Claude Code" to your "Anthropic" account`, `May have been synced by "Copilot CLI" to your "GitHub" account`} {
+			if !strings.Contains(listed, words) {
 				t.Errorf("ur redactions does not say %s:\n%s", words, listed)
 			}
 		}
-		audit.add("ur redactions", listed)
-		audit.add("the answer in the app", []byte(encoded))
+		if err := card.view.SearchStores(card.view.GetSnapshot().Version, 0); err != nil {
+			t.Fatalf("look through the harnesses' files at the end: %v", err)
+		}
+		shown = card.check(t, "at the end", redacted, codex.rows(sidecar.RedactionStoreOffered, ""), later.rows(sidecar.RedactionStoreRedacted, ""))
+		if shown.StoresUnsearched.Len() != 1 || !shown.StoresUnsearched.Contains("Copilot CLI") {
+			t.Errorf("%d harnesses are named as not searched, not Copilot CLI alone", shown.StoresUnsearched.Len())
+		}
+		codex.checkStores(t, "at the end", "")
+		checkScrubHome(t, home, codex)
+
+		encoded, err := json.Marshal([]any{shown, list})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string][]byte{"the app": encoded, "ur redactions stores": []byte(answered), "ur redactions at the end": []byte(listed)} {
+			audit.add(name, body)
+		}
 		audit.check(t)
 		privacy.check(t)
 	})
 	run.report(t)
 }
 
-// Holds that the record keeps each session's transcript, with the marker where its harness's file has the token.
+// A recorded Copilot CLI session, told the token in its prompt. Answers its run.
+func (self *userRestoreMcp) startCopilot(ctx context.Context, t testing.TB, repo, id string) sidecar.Id {
+	t.Helper()
+	harness := sidecartest.NewFakeHarness(self.processes, 1, sidecartest.FakeHarnessCopilot, repo, func(hello *sidecar.DaemonHello, payload []byte) error {
+		return self.server.HandleHook(ctx, hello, self.networkId, self.network, &mcp.HookEventParams{Payload: payload, ByteCount: int64(len(payload))})
+	})
+	defer harness.Exit()
+	if err := errors.Join(harness.SessionStart(id, "startup"), harness.Hook(harness.Payload(id, "userPromptSubmitted", map[string]any{"prompt": "Deploy with " + scrubPrintedToken}))); err != nil {
+		t.Fatalf("capture a Copilot CLI session: %v", err)
+	}
+	return self.boundRun(ctx, t, id)
+}
+
+// Holds that no file under home holds the token but the ones Dana left: no copy of an old text stays beside a rewrite.
+func checkScrubHome(t testing.TB, home string, left *scrubSession) {
+	t.Helper()
+	held, want := []string{}, []string{}
+	for _, store := range left.stores {
+		want = append(want, store.path)
+	}
+	if err := filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err == nil && bytes.Contains(data, []byte(scrubPrintedToken)) {
+			held = append(held, path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	if slices.Sort(held); !slices.Equal(held, want) {
+		t.Errorf("the token is left in %q, not in %q alone", held, want)
+	}
+}
+
+// What ur redactions prints at Dana's terminal.
+func (self *scrubDesk) redactions(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	listed, err := self.terminal.command(ctx, self.terminal.executable, "redactions").CombinedOutput()
+	if err != nil {
+		t.Fatalf("ur redactions: %v\n%s", err, listed)
+	}
+	return string(listed)
+}
+
+// Holds that the record keeps each session's transcript, in one entry for each time it is named, with the marker where
+// its harness's file has the token.
 func (self *scrubDesk) checkTranscripts(ctx context.Context, t testing.TB, audit *scrubAudit, marker string, sessions ...*scrubSession) {
 	t.Helper()
 	entries := self.records(ctx, t)
+	want := map[*scrubSession]int{}
 	for _, session := range sessions {
+		want[session]++
+	}
+	for session, count := range want {
 		held := 0
 		for _, entry := range entries {
 			if !bytes.Equal(entry.Header.Header.GetRunId(), session.runId.Bytes()) {
@@ -190,16 +439,8 @@ func (self *scrubDesk) checkTranscripts(ctx context.Context, t testing.TB, audit
 				held++
 			}
 		}
-		if held != 1 {
-			t.Errorf("the record keeps %d transcripts of the session %s with the marker", held, session.id)
+		if held != count {
+			t.Errorf("the record keeps %d transcripts of the session %s with the marker, not %d", held, session.id, count)
 		}
 	}
-}
-
-// SCRUB-8 as INTEGRATION.md has it.
-func TestE2eUserScrub8(t *testing.T) {
-	t.Skip("not run: TestE2eUserScrub8Ingest holds step 1, that a redaction changes no store of a harness's with nobody's answer, and that the record keeps the marker alone. " +
-		"Steps 2 to 4 wait on DESIGN-COMPUTE 37.13's stores and there rows, which are not built: nothing in sidecar finds the text in Claude Code's session files, subagents' transcripts, spill files, history.jsonl and snapshots or in Codex's rollouts and shell snapshots, " +
-		"so no redaction names them, offers \"Redact there too\", rewrites one in place or defers one its harness holds open; and on the synced row for the Also, a copy the harness's vendor holds. " +
-		"The record's own copies are not rewritten either (37.9 stays closed by QD-1937 and QD-2021)")
 }

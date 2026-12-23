@@ -84,6 +84,12 @@ func scrubPrivacyScreen(ctx context.Context, t testing.TB, app *sdk.Sidecar, run
 		view = app.OpenRunPrivacyViewController(runId.String())
 	}
 	defer view.Close()
+	return startScrubPrivacy(ctx, t, view)
+}
+
+// Opens a Privacy screen and answers what it shows once it has read the list.
+func startScrubPrivacy(ctx context.Context, t testing.TB, view *sdk.SidecarPrivacyViewController) *sdk.SidecarPrivacySnapshot {
+	t.Helper()
 	changed := make(scrubPrivacyListener, 1)
 	subscription := view.AddListener(changed)
 	defer subscription.Close()
@@ -281,7 +287,7 @@ func TestE2eUserScrub7(t *testing.T) {
 		run.pass(t, desk.world, 2)
 		// 3. what only the laptop's own model read
 		terminal := &scrubTerminal{desk: desk, audit: audit}
-		if shown := terminal.redact(ctx, t, scrubLocalPhrase, ""); !strings.Contains(shown, "It never left your devices in the clear.") ||
+		if shown := terminal.redact(ctx, t, scrubLocalPhrase, "", "Found in 1 place: 1 run."); !strings.Contains(shown, "It never left your devices in the clear.") ||
 			strings.Contains(shown, "Sent to") || strings.Contains(shown, "Rotate") {
 			t.Errorf("the string only the laptop's model read:\n%s", shown)
 		}
