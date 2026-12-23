@@ -398,22 +398,32 @@ func (self *userVariantWorld) AddPhone(ctx context.Context, t testing.TB) *userS
 	return phone
 }
 
+// Has the case's close look through what the apps log, which is where this process does: a case whose every device is an
+// app has no other device's log.
+func (self *userVariantWorld) hearAppsLog(t testing.TB) {
+	t.Helper()
+	closing := caseCloseRunning.Load()
+	if closing == nil {
+		return
+	}
+	self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+		log, err := closing.readServiceLog()
+		if err != nil {
+			t.Errorf("read the apps' log: %v", err)
+			return nil
+		}
+		return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
+	})
+}
+
 func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdkPhone {
 	t.Helper()
 	openApp := self.Settings.OpenApp
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
-	if closing := caseCloseRunning.Load(); closing != nil && self.Phone == nil {
-		// the apps log where this process does, so a case whose only device is a phone has its log looked through too
-		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
-			log, err := closing.readServiceLog()
-			if err != nil {
-				t.Errorf("read the apps' log: %v", err)
-				return nil
-			}
-			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
-		})
+	if self.Phone == nil {
+		self.hearAppsLog(t)
 	}
 	components := slices.Clone(self.Settings.PhoneComponents)
 	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
