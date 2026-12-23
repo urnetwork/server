@@ -773,6 +773,8 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 	case <-ctx.Done():
 		t.Fatalf("the push sent less than half its file: %v", ctx.Err())
 	}
+	// the NAS still answers what it was sent, and finds no contract once the agent is out
+	expectUserStartGone(t, self.closing, "the removed agent", agent.native.Binding.ClientId.String())
 	revoking := self.world.Laptop.Terminal(ctx, t, "devices", "revoke", agent.id.String())
 	if screen := revoking.Await("Revoke it? [y/N] "); !strings.Contains(screen, agent.id.String()) {
 		t.Fatalf("the laptop asks about another device: %q", screen)
