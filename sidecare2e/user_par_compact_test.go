@@ -486,10 +486,11 @@ func parClearsAlone(ctx context.Context, t testing.TB, stack *parStack, task *pa
 func parLeanTrims(ctx context.Context, t testing.TB, stack *parStack) {
 	t.Helper()
 	const prefix, count, trimmed = "lean", 12, 3
-	agent, err := stack.harness(t).NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "lean", Model: parLeanModel, Tools: []string{"read", "context_edit"}})
+	agentId, err := stack.view.NewAgent(fmt.Sprintf(`{"name":"lean","model":%q,"tools":["read","context_edit"]}`, parLeanModel))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open lean in the desktop app: %v", err)
 	}
+	agent := userBotFileAgent(t, stack.laptop.Sidecar(), agentId)
 	task := &parLongTask{ask: stack.canary("PAR-10 lean prompt"), summary: stack.canary("PAR-10 lean summary"), view: stack.view,
 		events: stack.events, record: stack.laptopRecord, agent: agent}
 	// the laptop's one agent now, in a workspace of its own
