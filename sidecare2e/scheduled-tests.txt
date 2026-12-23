@@ -1025,6 +1025,7 @@ user stack default sidecare2e TestE2eUserScrub2
 user stack default sidecare2e TestE2eUserScrub3
 user stack default sidecare2e TestE2eUserScrub4
 user stack default sidecare2e TestE2eUserScrub4Devices
+user stack default sidecare2e TestE2eUserScrub4Enclave
 user stack default sidecare2e TestE2eUserScrub4Reasoning
 user stack default sidecare2e TestE2eUserScrub5
 user stack default sidecare2e TestE2eUserScrub5Devices
