@@ -61,6 +61,9 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 	self.own.language = ""
 	self.connect(ctx, t)
 	self.addPhone(ctx, t)
+	if world.paid == nil {
+		self.pick(ctx, t)
+	}
 	var err error
 	if self.roomGate, err = world.InstallApprovalGate(ctx, world.room); err != nil {
 		t.Fatal(err)
@@ -83,6 +86,21 @@ func (self *tmplHostedWorld) addPhone(ctx context.Context, t testing.TB) {
 	services := &userToolServices{t: t}
 	services.awaitConnection(ctx, phone, "work", nil)
 	services.shareSealed(ctx, &userToolDesk{userToolStation: &userToolStation{core: self.laptop.core}}, phone, self.link.connection)
+}
+
+// Makes the world's first local model the one that Dana's agents work with, as she picks it, which her phone then reads
+// too. No template chooses a model for her.
+func (self *tmplHostedWorld) pick(ctx context.Context, t testing.TB) {
+	t.Helper()
+	first := self.model.Manifest().Models[0]
+	name := "local-" + first.Model + "-" + string(first.DefaultEffort)
+	if _, err := self.laptop.core.InferSetModels(ctx, &sidecar.InferModelsChange{Default: &name}); err != nil {
+		t.Fatalf("make %s Dana's model: %v", name, err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the phone to read Dana's model", func(ctx context.Context) (bool, error) {
+		settings, err := self.phone.core.InferModelsSettings(ctx)
+		return err == nil && settings.Default == name, err
+	})
 }
 
 // What the install or update last asked for came to: the count-th one that build1 ended for its schedule, as Dana's
