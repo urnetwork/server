@@ -766,6 +766,7 @@ user stack default sidecare2e TestE2eUserImp1
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
+user stack default sidecare2e TestE2eUserImp5StartsAgain
 user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9Repository
 user stack default sidecare2e TestE2eUserImp15
