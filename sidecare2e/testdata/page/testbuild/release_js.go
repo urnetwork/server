@@ -1,0 +1,63 @@
+//go:build js && wasm && sidecar_page && sidecar_testhooks
+
+// Added to sidecarwasm in the page a case opens (build.sh). A release carries the compute policy and the featured skills
+// its signers passed, and this checkout carries neither. Where a case gives the page a release of its own, the page
+// verifies that policy under the case's release key and reads that list, as every other device of the world does through
+// the same seams. A page with none given is as the build without this file.
+
+package main
+
+import (
+	"encoding/json"
+	"syscall/js"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/urnetwork/sidecar"
+)
+
+// The release a case gives the page (sidecare2e's sitePageRelease).
+type testPageRelease struct {
+	// The release key's public half in SSH's wire form, and the policy it stands behind with its signature.
+	Key       []byte `json:"key"`
+	Policy    []byte `json:"policy"`
+	Signature []byte `json:"signature"`
+	// featured.json, and what its names are reserved for.
+	Featured   []byte                                            `json:"featured"`
+	Identities map[string]sidecar.ProgramFeaturedIdentityForTest `json:"identities"`
+}
+
+func init() {
+	given := js.Global().Get("sidecarPageTest").Get("release")
+	if given.Type() != js.TypeString {
+		return
+	}
+	release := &testPageRelease{}
+	if err := json.Unmarshal([]byte(given.String()), release); err != nil {
+		panic("the case's release: " + err.Error())
+	}
+	if release.Featured != nil {
+		if _, err := sidecar.SetProgramFeaturedReleaseForTest(release.Featured, release.Identities); err != nil {
+			panic("the case's featured skills: " + err.Error())
+		}
+	}
+	if release.Policy != nil {
+		registerPageComponent(&pageComponentRegistration{name: "test release", configure: release.configure})
+	}
+}
+
+// Has the network's Sidecar take the case's policy as its release's copy, and fetch no other.
+func (self *testPageRelease) configure(settings *sidecar.SidecarSettings) error {
+	key, err := ssh.ParsePublicKey(self.Key)
+	if err != nil {
+		return err
+	}
+	attest := *sidecar.DefaultAttestSettings()
+	if settings.Attest != nil {
+		attest = *settings.Attest
+	}
+	attest.FetchBaseUrls = nil
+	attest.SetTestReleaseForTest([]ssh.PublicKey{key}, false, self.Policy, self.Signature)
+	settings.Attest = &attest
+	return nil
+}

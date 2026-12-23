@@ -89,7 +89,7 @@ func runComputeTopup(args []string, settings *computeTopupSettings, out io.Write
 	if settings.prepare == nil {
 		return errors.New("no operator venue or signer linked, no step started")
 	}
-	forecasts, err := computeservice.ComputeTreasuryForecasts(env, ctx, config, nil, settings.now(), settings.treasury)
+	forecasts, err := computeservice.ComputeTreasuryForecasts(env, ctx, config, computeTreasuryEnclaveRates(), settings.now(), settings.treasury)
 	if err != nil {
 		return err
 	}

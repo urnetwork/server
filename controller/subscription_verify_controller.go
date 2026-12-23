@@ -165,6 +165,10 @@ func VerifyPlayPurchase(
 	if sidecar.ComputeStoreProductFamilyOf(verifyPlayPurchase.ProductId) {
 		return computePlayStoreProcess().VerifyPurchase(verifyPlayPurchase, clientSession)
 	}
+	if teamStoreProductOf(verifyPlayPurchase.ProductId) {
+		// a Team's included seats, which are no Pro (team_store.go)
+		return teamStoreProcess().VerifyPlay(clientSession.Ctx, purchaseToken, clientSession.ByJwt.NetworkId)
+	}
 
 	sub, err := playGetSubscription(clientSession.Ctx, packageName, purchaseToken)
 	if err != nil {
@@ -402,6 +406,10 @@ func VerifyAppleTransactionClaims(
 ) (*VerifyStorePurchaseResult, error) {
 	if productId, _ := appleControllerStringClaim(transactionClaims, "productId"); sidecar.ComputeStoreProductFamilyOf(productId) {
 		return computeAppleStoreProcess().VerifyReport(clientSession, transactionClaims)
+	}
+	if teamStoreProductOf(appleClaimProductId(transactionClaims)) {
+		// a Team's included seats, which are no Pro (team_store.go)
+		return teamStoreProcess().VerifyApple(clientSession.Ctx, transactionClaims, clientSession.ByJwt.NetworkId)
 	}
 	// SignedDate here is only the "claims are being judged now" anchor for the
 	// purchase-date plausibility window; the JWS's own signedDate was already

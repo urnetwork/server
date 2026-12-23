@@ -712,8 +712,3 @@ func TestE2eUserHome1EachDeviceItsOwnIsland(t *testing.T) {
 		run.Complete()
 	})
 }
-
-// HOME-1's browser that holds an island of its own.
-func TestE2eUserHome1BrowserIsland(t *testing.T) {
-	t.Skip("a browser holds no Community island yet: the page's Worker becomes a member device with a store of its own in M13a (DESIGN.md §18, D-SDK-36), and the page's sdk has no Storage() until then")
-}

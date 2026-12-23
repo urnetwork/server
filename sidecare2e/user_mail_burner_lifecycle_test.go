@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/quotedprintable"
 	"net/http"
 	"net/mail"
 	"net/textproto"
@@ -782,9 +783,13 @@ func checkBurnerWireReply(ctx context.Context, t testing.TB, world *World, trans
 		message.Header.Get("In-Reply-To") != "<"+replyTo+">" || message.Header.Get("References") != "<"+replyTo+">" {
 		t.Fatalf("the shop did not read a reply from the expected burner: %v", err)
 	}
-	text, err := io.ReadAll(io.LimitReader(message.Body, 16*1024))
+	// a line over 76 characters is broken by the encoding, so the shop reads the decoded text (RFC 2045 section 6.7)
+	if encoding := message.Header.Get("Content-Transfer-Encoding"); encoding != "quoted-printable" {
+		t.Fatalf("the reply's body is encoded as %q", encoding)
+	}
+	text, err := io.ReadAll(io.LimitReader(quotedprintable.NewReader(message.Body), 16*1024))
 	if err != nil || strings.TrimSpace(string(text)) != body {
-		t.Fatalf("the reply body the shop received: %v", err)
+		t.Fatalf("the reply body the shop received: %q (%v)", text, err)
 	}
 	for _, name := range []string{"Received", "User-Agent", "X-Mailer", "X-Client-Id", "Reply-To", "Bcc"} {
 		if _, found := message.Header[textproto.CanonicalMIMEHeaderKey(name)]; found {

@@ -7,3 +7,9 @@ package sidecare2e
 import "testing"
 
 func runUserRec1(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserRec2(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserRec3(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserRec4(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

@@ -83,8 +83,8 @@ func tmpl15Points(value float64) int {
 	return int(math.Round(100 * value))
 }
 
-// TMPL-15's report, its first Holds line and its Also, as far as they go without the product's own miner and weekly
-// evaluation: the product plans a rule's comparison and measures it over the runs of a scripted agent, and Dana's app
+// TMPL-15's report, its first Holds line and its Also, over runs a test counts itself (user_tmpl_evals_run_test.go has
+// the product's own miner, rooms and agents): the product plans a rule's comparison and measures it over the runs of a scripted agent, and Dana's app
 // shows the verdict that the product works out again from each task's mean. The effect the tasks can show is fixed
 // before the first run, a rule that costs more for nothing carries the pull request that would remove it, and 8 pull
 // requests give no verdict. An altered report shows nothing.
@@ -258,12 +258,4 @@ func TestE2eUserTmpl15Report(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
-}
-
-// TMPL-15 whole.
-func TestE2eUserTmpl15(t *testing.T) {
-	t.Skip("not run. TestE2eUserTmpl15Report covers the plan's figures, the three verdicts, the clustered interval, the removal's place in the report and the 8 pull requests, over a scripted agent's runs. " +
-		"Missing in the product: the miner that makes tasks of merged pull requests; any caller of the evaluation (templateEvalPlan's prepare, evaluate and due are called by tests alone), " +
-		"so no preview of its tasks and cost before the install, no kind 21 raise a person approves, no pull request that carries a report or removes a rule, and no weekly run on a changed rule; " +
-		"and an install that can finish with the real Inspect: the template's one check is a bare `inspect eval`, which has no task to run in a person's repository and prints no JSON list, the only report its reader takes")
 }

@@ -261,6 +261,23 @@ type stripeDunningSubscription struct {
 	// charge after the trial gets the trial's notice
 	// (stripeDunningTrialFirstCharge)
 	TrialEnd int64 `json:"trial_end"`
+	// Its items, nil when the answer holds none; a Team's further seats are
+	// one (team_seat_controller.go)
+	Items *stripeSubscriptionItems `json:"items"`
+	// unix seconds; API versions from 2025-03-31 give it on the items instead
+	CurrentPeriodEnd int64 `json:"current_period_end"`
+}
+
+// A subscription's items as Stripe lists them.
+type stripeSubscriptionItems struct {
+	Data []*stripeSubscriptionItem `json:"data"`
+}
+
+type stripeSubscriptionItem struct {
+	Id               string                 `json:"id"`
+	Price            *StripeLineItemProduct `json:"price"`
+	Quantity         int64                  `json:"quantity"`
+	CurrentPeriodEnd int64                  `json:"current_period_end"`
 }
 
 // Whether Stripe is retrying a failed renewal of the subscription: past_due

@@ -321,7 +321,7 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 		}
 		return nil
 	})
-	self.schedule.away(ctx, t)
+	self.schedule.away(ctx, t, true)
 	if got, err := self.open(ctx, t, self.Handset, userDay3NotePath); err != nil || got != self.note {
 		t.Fatalf("the phone does not show the notebook it had opened: %v", err)
 	}
@@ -477,6 +477,7 @@ func TestE2eUserDay3(t *testing.T) {
 			t.Fatal(err)
 		}
 		phone, nas := month.Handset, month.Receiver
+		phone.awaitMailKeys(ctx, t)
 		words := readUserStart5PrivateBindingInput(ctx, t, phone.app)
 		defer clear(words)
 		world.World.T3().Net().Capture().Forbid("recovery words", words)

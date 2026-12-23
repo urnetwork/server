@@ -177,6 +177,8 @@ func rec6Harnesses() []*rec6Harness {
 				output:    "tool_response",
 				askMember: "decision", askValue: "ask",
 			},
+			// its hooks give a call no id, and ur's reads and outward calls are recorded from them alone
+			gaps: []string{"no_tool_id"},
 		},
 		{
 			name: "copilot", program: "copilot", client: mcpclient.Implementation{Name: "github-copilot-cli", Version: "1.4.2"},
@@ -195,8 +197,8 @@ func rec6Harnesses() []*rec6Harness {
 				output:     "toolResult",
 				askMember:  "permissionDecision", askValue: "ask",
 			},
-			// its hooks name no transcript, so its run says one is missing
-			gaps: []string{"missed_event"},
+			// its hooks name no transcript, so its run says one is missing, and give a call no id
+			gaps: []string{"missed_event", "no_tool_id"},
 		},
 	}
 }

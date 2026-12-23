@@ -432,8 +432,8 @@ func (self *tierMonthHost) keeps(ctx context.Context, caller *computeservice.Com
 	return err == nil && read.File != nil && read.File.Keeper != nil && *read.File.Keeper == caller.SidecarId
 }
 
-// See computeservice.EnclaveBrokerAuthority, which no deployment supplies yet.
-// This broker is asked for one thing, a restart by the enclave's own keeper.
+// See computeservice.EnclaveBrokerAuthority. A deployment's own refuses every keeper's restart, since nothing it
+// verifies names a keeper (computeservice.ComputeEnclaveAuthority), so this broker is asked for that one thing.
 func (self *tierMonthHost) AuthorizeEnclave(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
 	if check.Launch == nil || check.Launch.StartAuthority != sidecar.EnclaveStartKeeper || !self.keeps(ctx, caller, check.Current) {
 		return computeservice.ErrEnclaveInvalid
