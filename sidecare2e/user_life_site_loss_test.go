@@ -224,7 +224,7 @@ func (self *life5Site) loseStores(ctx context.Context, t testing.TB) int {
 	return lost
 }
 
-// Loses the site: the blocks stop, the buckets and Redis are empty and the database is yesterday's.
+// Loses the site: the blocks and api stop, the buckets and Redis are empty and the database is yesterday's.
 func (self *life5Site) lose(ctx context.Context, t testing.TB, blocks []string) {
 	t.Helper()
 	for _, name := range blocks {
@@ -232,6 +232,8 @@ func (self *life5Site) lose(ctx context.Context, t testing.TB, blocks []string) 
 			t.Fatal(err)
 		}
 	}
+	// api is down with the site, and its worker, which would write a revocation it still owes into the empty bucket
+	self.world.T3().StopApi()
 	self.setGates(true, false)
 	lost := self.loseStores(ctx, t)
 	if lost == 0 {
@@ -280,7 +282,7 @@ func (self *life5Site) newFrame(t testing.TB) {
 				return err
 			}
 			if 0 < len(objects) {
-				return errors.New("a replacement bucket is not empty")
+				return fmt.Errorf("a replacement bucket on %s holds %s", cluster.ClusterId(), objects[0].Key)
 			}
 		}
 		self.setGates(true, true)

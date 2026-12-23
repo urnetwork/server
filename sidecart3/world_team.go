@@ -231,6 +231,12 @@ func (self *T3World) stopApi() {
 	}
 }
 
+// Api goes down and stays down until RestartApi, as with its host: its worker is drained, so it writes nothing more, and
+// api answers what a process with nothing installed answers.
+func (self *T3World) StopApi() {
+	self.stopApi()
+}
+
 // The chaos hook at api: drops api's process state, its sequencer with its caches, its gate cache and the installs
 // over it, as a host restart drops a process, and builds them again on the same stores; between the two, api answers
 // what a process with nothing installed answers. A test holds or loses the requests around it with T3Api.SetApiHook.
