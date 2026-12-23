@@ -24,7 +24,7 @@ func selectionTestRows(reason string, count float64) []map[string]any {
 		if outcome {
 			labels["target_kind"], labels["request_class"], labels["ip_family"] = "country", "default_minimum", "any"
 			labels["rank_mode"], labels["outcome"], labels["reason"] = "quality", "zero", reason
-			if strings.HasPrefix(reason, "returned") {
+			if strings.HasPrefix(reason, "returned") || reason == "online_fallback" {
 				labels["outcome"] = "nonempty"
 			}
 		}
