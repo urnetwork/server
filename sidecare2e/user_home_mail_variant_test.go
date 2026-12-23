@@ -253,6 +253,13 @@ func (self *userHome9) nameOf(t testing.TB, sidecarId string) string {
 // Waits until the device's own island stands, then standOwn.
 func (self *userHome9) standIsland(t testing.TB, device *bwApp) {
 	t.Helper()
+	self.awaitIsland(t, device)
+	self.standOwn(t, device)
+}
+
+// Waits until the device keeps its own store and follows that store's log.
+func (self *userHome9) awaitIsland(t testing.TB, device *bwApp) {
+	t.Helper()
 	core := device.app.Core()
 	self.await(self.ctx, t, "the "+device.Name+"'s own island", func() error {
 		if follower := core.ConfigFollower(); core.StorageMode() != sidecar.StorageModeIsland || follower == nil || follower.VerifiedState() == nil {
@@ -260,7 +267,6 @@ func (self *userHome9) standIsland(t testing.TB, device *bwApp) {
 		}
 		return nil
 	})
-	self.standOwn(t, device)
 }
 
 // Lets a device that holds its log do what a person's own device may.
@@ -1057,7 +1063,7 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
 		// a mailbox is searched through its index, whose files are of the store's second format: Sam turned it on in the
 		// laptop's storage settings
-		home.standIsland(t, laptop)
+		home.awaitIsland(t, laptop)
 		turnOnUserIslandFormat2(ctx, t, laptop.app, false, false)
 		awaitUserFormat2(ctx, t, laptop.Name, laptop.app.Core())
 		home.receiveOn(t, laptop)
@@ -1153,6 +1159,8 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		home.awaitPlace(t, phone, sdk.SidecarMailPlaceStore, false, "")
 		home.liveMail(t, phone)
 		kept := home.letters[0]
+		// his mail is open on the desktop too
+		home.requireInbox(t, desktop)
 
 		// the laptop sleeps, and with it the store
 		home.sleep(t, laptop)
