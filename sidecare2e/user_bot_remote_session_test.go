@@ -147,27 +147,45 @@ func (self *userBot5Typed) prompt(t testing.TB, agentId sidecar.Id, message stri
 	}
 }
 
-// The session's recorded text, its user's and its agent's in turn, once the vault holds it.
-func (self *userBot5Typed) messages(ctx context.Context, t testing.TB, runId sidecar.Id, want ...string) {
+// The session's recorded text, its person's and its agent's in turn, once the vault holds it.
+func (self *userBot5Typed) messages(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, runId sidecar.Id, want ...string) {
 	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "the session's recorded text", func(context.Context) (bool, error) {
-		record := self.ask(t, sidecar.HarnessRpcGetMessages, nil)
-		if !record.Success {
-			return false, nil
+	userBot4Flush(ctx, t, record)
+	texts, refusal := []string{}, ""
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		read := self.ask(t, sidecar.HarnessRpcGetMessages, nil)
+		if refusal = read.Error; !read.Success {
+			continue
 		}
 		answer := &sidecar.HarnessRemoteMessages{}
-		if err := json.Unmarshal(record.Data, answer); err != nil {
-			return false, err
+		if err := json.Unmarshal(read.Data, answer); err != nil || answer.Run != runId {
+			t.Fatalf("the session of %s answered %s: %v", runId, read.Data, err)
 		}
-		texts := []string{}
+		texts = texts[:0]
 		for _, message := range answer.Messages {
 			texts = append(texts, message.Text())
 		}
-		if answer.Run != runId {
-			t.Fatalf("the session shows run %s, want %s", answer.Run, runId)
+		if slices.Equal(texts, want) {
+			return
 		}
-		return slices.Equal(texts, want), nil
-	})
+	}
+	t.Fatalf("the session of %s reads %q (%s), want %q", runId, texts, refusal, want)
+}
+
+// The node of the session's tree that holds the last thing said in it.
+func (self *userBot5Typed) said(t testing.TB) sidecar.Id {
+	t.Helper()
+	answer := struct {
+		Tree []*sidecar.SessionTreeNode `json:"tree"`
+	}{}
+	self.told(t, &answer, sidecar.HarnessRpcGetTree, nil)
+	for _, node := range slices.Backward(answer.Tree) {
+		if node.Type == sidecar.SessionNodeMessage && node.NodeId != nil {
+			return *node.NodeId
+		}
+	}
+	t.Fatalf("the session's tree of %d nodes holds no message", len(answer.Tree))
+	return sidecar.Id{}
 }
 
 // The terminal's end of input ends ur and nothing else.
@@ -189,8 +207,8 @@ func (self *userBot5Typed) end(t testing.TB) {
 func TestE2eUserBot5DeskSession(t *testing.T) {
 	reportUserCase(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
-	executable := buildUserGatewayUr(t)
 	closing := newCaseClose(t, "BOT-5", nil)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot5TypedPrompt, bot5TypedAnswer),
 			userBot4Turn(bot4DeskModel, bot5TypedNext, bot5TypedReply), userBot4Turn(bot4DeskModel, bot5BranchPrompt, bot5BranchReply))
@@ -215,7 +233,7 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 		desk := network.Owner().Sidecar()
-		prepareUserBotFileRecord(ctx, t, desk)
+		record := prepareUserBotFileRecord(ctx, t, desk)
 		harness := userBot4Harness(t, desk, model)
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
 		cli, daemon := newUserModelPolicyDaemon(t, ctx, executable, desk)
@@ -232,34 +250,25 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		}
 		first.told(t, nil, sidecar.HarnessRpcSubscribe, nil)
 		first.prompt(t, state.Id, bot5TypedPrompt)
-		first.messages(ctx, t, state.Run, bot5TypedPrompt, bot5TypedAnswer)
+		first.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer)
+		answered := first.said(t)
 		first.end(t)
 
 		// the same one, reached by its id, which kept what was said in it
 		again := openUserBot5Typed(ctx, t, cli, "--session="+state.Run.String())
 		again.told(t, nil, sidecar.HarnessRpcSubscribe, nil)
 		again.prompt(t, state.Id, bot5TypedNext)
-		again.messages(ctx, t, state.Run, bot5TypedPrompt, bot5TypedAnswer, bot5TypedNext, bot5TypedReply)
+		again.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer, bot5TypedNext, bot5TypedReply)
 
 		// a fork at her first answer takes another way, and the session it came from stays as it was
-		tree := struct {
-			Tree []*sidecar.SessionTreeNode `json:"tree"`
-		}{}
-		again.told(t, &tree, sidecar.HarnessRpcGetTree, nil)
-		said := []string{}
-		for _, node := range tree.Tree {
-			if node.Type == sidecar.SessionNodeMessage && node.NodeId != nil {
-				said = append(said, node.NodeId.String())
-			}
-		}
-		if len(said) != 4 {
-			t.Fatalf("the session's tree has the messages %v, want two prompts and two answers", said)
+		if later := again.said(t); later == answered {
+			t.Fatalf("the session's tree still ends at %s", answered)
 		}
 		moved := struct {
 			Session sidecar.Id `json:"session"`
 			Agent   sidecar.Id `json:"agent"`
 		}{}
-		again.told(t, &moved, sidecar.HarnessRpcFork, map[string]any{"entryId": said[1]})
+		again.told(t, &moved, sidecar.HarnessRpcFork, map[string]any{"entryId": answered.String()})
 		if moved.Session == state.Run || moved.Agent == state.Id {
 			t.Fatalf("the fork is the session itself: %+v", moved)
 		}
@@ -281,7 +290,7 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 			t.Fatalf("the desk has the sessions %+v, want both", list.Sessions)
 		}
 		again.told(t, nil, sidecar.HarnessRpcSwitchSession, map[string]any{"sessionPath": state.Run.String()})
-		again.messages(ctx, t, state.Run, bot5TypedPrompt, bot5TypedAnswer, bot5TypedNext, bot5TypedReply)
+		again.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer, bot5TypedNext, bot5TypedReply)
 		again.end(t)
 
 		// one opened and never used goes with its link

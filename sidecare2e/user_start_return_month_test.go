@@ -369,10 +369,11 @@ func (self *userOffComputer) requireNoAlarm(ctx context.Context, t testing.TB) i
 // Runs `ur status` until its screen passes check, and answers it.
 func (self *userOffComputer) awaitStatus(ctx context.Context, t testing.TB, what string, check func(screen string) bool) string {
 	t.Helper()
-	ctx, cancel := userOffStep(ctx)
+	// the last command ends by itself, so that a wait which is over says what the screen showed
+	step, cancel := userOffStep(ctx)
 	defer cancel()
 	screen := ""
-	if err := s5Wait(ctx, func() error {
+	if err := s5Wait(step, func() error {
 		if screen = self.Do(ctx, t, 0, "ur", "status"); !check(screen) {
 			return errors.New(screen)
 		}

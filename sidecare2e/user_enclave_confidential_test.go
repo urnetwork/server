@@ -583,7 +583,7 @@ func (self *userEnc6Maker) signInGcp(ctx context.Context, t testing.TB, stackId 
 	if err != nil {
 		t.Fatal(err)
 	}
-	start.ExpiresMs = self.sam.clock.Now().Add(10 * time.Minute).UnixMilli()
+	start.HoldForTest(stackId, self.sam.clock.Now().Add(10*time.Minute))
 	redirect, err := self.sam.gcp.Approve(start.Url)
 	if err != nil {
 		t.Fatal(err)

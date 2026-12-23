@@ -190,8 +190,19 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	ctx, cancel := self.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)
 	core := self.Phone.app.Core()
-	self.vaultId = makeUserPlanVault(ctx, t, core, self.Network.MemberId())
-	awaitUserPlanVault(ctx, t, "phone", core, self.vaultId)
+	// the phone files her vault by itself, since it decides her requests
+	userRecoveryWait(ctx, t, "the vault the phone made", func() (bool, error) {
+		config, err := core.MemberHarnessConfig()
+		if err != nil {
+			return false, err
+		}
+		read, err := config.Read(ctx)
+		if err != nil || read.VaultId == (sidecar.Id{}) {
+			return false, err
+		}
+		self.vaultId = read.VaultId
+		return true, nil
+	})
 	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) { return core.EvsClient().Format2Admitted(), nil })
 	self.reader = userBot4Record(t, core)
 	self.openPage(ctx, t, pageSettings)

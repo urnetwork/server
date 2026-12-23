@@ -401,7 +401,7 @@ func TestTeamSeatsNotSold(t *testing.T) {
 
 		server.Tx(ctx, func(tx server.PgTx) {
 			model.EndTeamSubscriptionInTx(ctx, tx, self.networkId, self.subscriptionId, server.NowUtc())
-		})
+		}, server.TxReadCommitted, server.OptNoRetry())
 		requireTeamSeatError(t, refusal(1), TeamSeatErrorCodeNotSold)
 		connect.AssertEqual(t, self.seats(t, self.owner).Sold, false)
 
