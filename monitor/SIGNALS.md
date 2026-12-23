@@ -27530,6 +27530,20 @@ backend. A redeploy solely for the already-present cadence/checkpoint changes,
 larger MaxTime, query cancel, or database restart is not the repair for this
 variant.
 
+`UpdateNetworkReliabilities` keeps the seven-day network window in a run of its
+own. Most runs only add and remove the blocks since the previous run and are
+short; once the window's marker is `NetworkReanchorInterval` old, one run reads
+all seven days again. That daily rebuild is far longer than the median-tail
+guard by design, and too rare for the duration history to show it. The guard
+therefore reads the marker (lookback 1000 of `client_reliability_running_window`)
+once such a run crosses it, and allows three quarters of the task's own limit
+when the rebuild was due as the run began, or when the marker is missing or
+revoked. The marker changes only when a run completes, so it still shows what
+the live run found. `network_window_rebuild_due=false` means a run that should
+have been short is not; `true` means a rebuild that will probably reach its
+limit, lose its reads and start again. An unread marker is unknown, never an
+overrun or health. Only the networks' own reliability charts wait for this task.
+
 Task-family variants:
 
 - `RefreshVerifyProxyEgress`, `Interrupted: Done` / `Interrupted: context

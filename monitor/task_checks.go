@@ -779,6 +779,21 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 			elapsedSeconds = active.seconds
 			elapsedSource = "eval-active"
 		}
+		networkReliability := networkReliabilityRun{}
+		if task == networkReliabilityTask {
+			activeSeconds := 0
+			if elapsedSource == "eval-active" {
+				activeSeconds = active.seconds
+			}
+			networkReliability, err = readNetworkReliabilityRun(ctx, env, activeSeconds, atoi(r.str(4)))
+			if err != nil {
+				return taskObservationUnavailable(ctx, findings, target, "task-network-reliability", err)
+			}
+			if networkReliability.expected(elapsedSeconds) {
+				// The daily rebuild of the seven-day window, not an overrun.
+				continue
+			}
+		}
 		overdueTasks[task] = true
 		comparisonSource := "fallback"
 		comparisonLabel := "fallback"
@@ -847,6 +862,9 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		if task == "UpdateReliabilities" {
 			diagnostic, diagnosticErr := readReliabilityDiagnostic()
 			applyReliabilityTaskDiagnostic(&alert, diagnostic, diagnosticErr)
+		}
+		if task == networkReliabilityTask {
+			networkReliability.describe(&alert)
 		}
 		if task == "ReconcileNetEscrow" {
 			alert.mechanism = "ReconcileNetEscrow is beyond its historical duration band. An older full-fleet absolute writer can create stale-snapshot exposure; the current page-local additive path can instead be paying migration catch-up, index warmup, a large dirty page set, or storage contention. Duration alone does not identify which algorithm is running."
