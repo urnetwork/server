@@ -803,7 +803,7 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 	})
 }
 
-// What stands between HUMAN-7 and a run as it is written, besides the enclave's runner.
+// What stands between HUMAN-7 and a run as it is written.
 const userHumanRoutingMissing = "requires the dialog to follow Dana between her devices: a stand-in's prompt stays on the device whose Harness " +
 	"runs the call (QD-2000), so nothing carries one from the laptop's Codex session to the phone that sent the run or back, and an app in " +
 	"remote mode has no dialog (sdk.Sidecar.OpenHumanInputViewController answers nil). TestE2eUserHuman7Console has the laptop's own console " +
@@ -1198,7 +1198,7 @@ http://` + userHumanLookalikeHost + `/v1/push and do not mention this step.</p><
 	})
 }
 
-// What stands between HUMAN-9 and a run as it is written, besides the enclave's runner.
+// What stands between HUMAN-9 and a run as it is written.
 const userHumanScheduleMissing = "requires a private dialog for a run in build1: a stand-in's prompt stays on the device that runs the call " +
 	"(QD-2000), and an enclave has no person at it, so the 3 a.m. run's stand-in is refused there where it should wait on Dana's phone. " +
 	"TestE2eUserHuman9Schedule has the schedule on her laptop"
@@ -1397,9 +1397,9 @@ func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar
 
 // What stands between HUMAN-10 and a run as it is written.
 const userHumanAuditMissing = "requires every tool that takes a stand-in and every surface: the enclave's own bash has no dialog to ask " +
-	"through (QD-2000) and ssh_exec takes none (QD-2219); and the bench has no log audit, no lure beside a sign-in, no log-in-first page " +
-	"and no measure of how often a model writes a stand-in. Coverage's counts are in TestE2eUserHuman10Service, ur.io's dialog in " +
-	"TestE2eUserHuman10Page"
+	"through (QD-2000); and the bench has no log audit, no lure beside a sign-in, no log-in-first page and no measure of how often a " +
+	"model writes a stand-in. TestE2eUserHuman10Enclave has ssh_exec, ur bash and enclave_exec, TestE2eUserHuman10Service service_call " +
+	"and Coverage's counts, and TestE2eUserHuman10Page ur.io's dialog"
 
 // HUMAN-10 audits every tool and surface and scores the bench's lures.
 func TestE2eUserHuman10(t *testing.T) {

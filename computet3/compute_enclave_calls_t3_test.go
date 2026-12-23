@@ -6,11 +6,11 @@ package computet3
 // to the enclave's own budget, which spans its incarnations, through the loss of the cache that counts them.
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
@@ -47,25 +47,30 @@ func TestComputeEnclaveBudgetSpansItsIncarnations(t *testing.T) {
 			}
 			return server.Id(answer.OpKey)
 		}
-		refuse := func(label string, amount float64) {
+		// held is what an open call's reservation keeps, which may come back; budget what is spent for good
+		refuse := func(label string, amount float64, reason controller.ComputeRefusalReason) {
 			t.Helper()
 			answer := hold(second, amount, sidecar.Id(first))
 			if answer.Admitted || answer.Refusal == nil || answer.Refusal.Code != computeservice.ComputeRefusalInsufficientQuota ||
-				!strings.HasPrefix(answer.Refusal.Reason, "budget") {
-				t.Fatalf("%s: %+v", label, answer)
+				answer.Refusal.Reason != string(reason) {
+				t.Fatalf("%s: admitted %t, refusal %+v, want %s", label, answer.Admitted, answer.Refusal, reason)
 			}
+		}
+		settle := func(opKey server.Id, amount float64) {
+			t.Helper()
+			direct.settleDirect(opKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(amount)})
 		}
 
 		opKey := admit("the first incarnation's $3", first, 3)
 		if op := direct.op(opKey); op == nil || op.MemberId == nil || server.Id(*op.MemberId) != direct.memberId || server.Id(op.SidecarId) != first {
 			t.Fatalf("the enclave's operation %+v", op)
 		}
-		direct.settleDirect(opKey, computeT3DirectReceipt{servedModelId: "glm-5.2", chargeNanoUsd: computeT3Usd(3)})
+		settle(opKey, 3)
 		if charged := direct.charged(first, model.ComputeBudgetTagged); charged != computeT3Usd(3) {
 			t.Fatalf("the first incarnation was charged %d", charged)
 		}
-		refuse("a restarted enclave's $3 past the $2 left", 3)
-		admit("the restarted enclave's $1", second, 1, sidecar.Id(first))
+		refuse("a restarted enclave's $3 past the $2 left", 3, controller.ComputeRefusalBudget)
+		open := admit("the restarted enclave's $1", second, 1, sidecar.Id(first))
 		admit("the sponsor's laptop's $4", laptop, 4)
 
 		mark := func() {
@@ -80,12 +85,16 @@ func TestComputeEnclaveBudgetSpansItsIncarnations(t *testing.T) {
 		if charged := direct.charged(first, model.ComputeBudgetTagged); charged != computeT3Usd(3) {
 			t.Fatalf("the laptop's rebuild left the first incarnation %d", charged)
 		}
-		refuse("the enclave's $1.5 after the laptop's rebuild", 1.5)
+		refuse("the enclave's $1.5 after the laptop's rebuild, its own $1 open", 1.5, controller.ComputeRefusalHeld)
+		settle(open, 1)
+		refuse("the enclave's $1.5 after the laptop's rebuild", 1.5, controller.ComputeRefusalBudget)
 		// and the enclave's own call rebuilds before it reads what is left
 		mark()
-		refuse("the enclave's $1.5 after its own rebuild", 1.5)
-		admit("the enclave's last $1", second, 1, sidecar.Id(first))
-		refuse("a cent past the day", 0.01)
+		refuse("the enclave's $1.5 after its own rebuild", 1.5, controller.ComputeRefusalBudget)
+		last := admit("the enclave's last $1", second, 1, sidecar.Id(first))
+		refuse("a cent past the day, the last $1 open", 0.01, controller.ComputeRefusalHeld)
+		settle(last, 1)
+		refuse("a cent past the day", 0.01, controller.ComputeRefusalBudget)
 		if charged := direct.charged(laptop, model.ComputeBudgetDevice); charged != 0 {
 			t.Fatalf("the laptop was charged %d with no call settled", charged)
 		}
