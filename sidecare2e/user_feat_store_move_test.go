@@ -34,11 +34,14 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 	}
 	migration := migrations.Get(0)
 	acts := app.Storage().Migrations()
-	if state := userVariantResult(ctx, t, "start the "+device+"'s move", func(callback sdk.SidecarResultCallback) {
-		acts.Start(migration.MigrationId, migration.DestinationId, callback)
-	}); state == "pending" || state == "failed" {
-		t.Fatalf("the %s's move is %s once started", device, state)
+	start := func(what string) {
+		if state := userVariantResult(ctx, t, what+" the "+device+"'s move", func(callback sdk.SidecarResultCallback) {
+			acts.Start(migration.MigrationId, migration.DestinationId, callback)
+		}); state == "pending" || state == "failed" {
+			t.Fatalf("the %s's move is %s once started", device, state)
+		}
 	}
+	start("start")
 	defer func() {
 		if t.Failed() {
 			t.Logf("the %s's move reads %+v", device, migration)
@@ -54,6 +57,11 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 		migration = home4Migrations(ctx, t, app).Get(0)
 		if migration.State == "failed" {
 			t.Fatalf("the %s's move failed: %s", device, migration.Message)
+		}
+		if migration.State == "paused" && migration.NeedsReview && !migration.Reviewed && !migration.Running {
+			// the wizard shows what the move found it will carry, and the person goes on
+			start("go on with")
+			return false, nil
 		}
 		if migration.State != "clash" || migration.Running {
 			return migration.State == "done", nil
