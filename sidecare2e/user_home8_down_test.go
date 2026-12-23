@@ -472,12 +472,24 @@ func TestE2eUserHome8Suspended(t *testing.T) {
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 
 		// 1. Read-only from now, with the move offered.
-		shown := world.appBalance(acme.phone.app)
-		if shown.State != sidecar.ComputeAccountStateSuspended || shown.StorageDeleteTime == nil {
+		// the app also reads the balance for itself as the suspension reaches it, and of two reads under way the older one
+		// names no day (ComputeClient.Balance), so the screen has it from the newer
+		var shown *sidecar.ComputeBalance
+		var warning *userTierStorageWarning
+		reads := 0
+		if err := controlPlaneAwait(ctx, 10*time.Second, 200*time.Millisecond, func() (bool, error) {
+			reads++
+			shown, warning = world.appBalance(acme.phone.app), world.appStorageWarning(acme.phone.app)
+			return shown.StorageDeleteTime != nil && warning != nil, nil
+		}); err != nil {
+			t.Fatalf("with nothing left to spend the app shows %+v, held %+v, and the warning %+v after %d reads: %v", shown, shown.StorageReserve,
+				warning, reads, err)
+		}
+		t.Logf("the app named the day the files go on read %d", reads)
+		if shown.State != sidecar.ComputeAccountStateSuspended {
 			t.Fatalf("with nothing left to spend the app shows %+v", shown)
 		}
-		warning := world.appStorageWarning(acme.phone.app)
-		if warning == nil || !warning.MoveToIslands || warning.DaysLeft != 30 {
+		if !warning.MoveToIslands || warning.DaysLeft != 30 {
 			t.Fatalf("the app does not offer the move to local storage: %+v (credits on sale %t)", warning, shown.SalesOpen)
 		}
 		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%d days left, move to local storage %t", warning.DaysLeft, warning.MoveToIslands))
