@@ -141,7 +141,8 @@ func TestE2eUserFind4(t *testing.T) {
 }
 
 // Also in FIND-4: with the store away the searches answer from the phone's copies and say so, and they catch up once it
-// is back; a 3 MiB log changes in its second MiB; and a text file turns binary.
+// is back; a 3 MiB log changes in its second MiB; a text file turns binary; and rg prints the same with the repo's index
+// off.
 func TestE2eUserFind4StoreAway(t *testing.T) {
 	runUserFind4StoreAway(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
