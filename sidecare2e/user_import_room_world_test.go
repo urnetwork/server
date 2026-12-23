@@ -128,13 +128,13 @@ type userImportRoomWorld struct {
 	t        testing.TB
 	settings *userImportRoomWorldSettings
 	compute  *directComputeWorld
+	// What signs the world's names and certificates, nil but in one that shares.
+	certs    *dnsCertsStack
 	plan     *cache21DeskPlan
 	enclaves *computeEnclaveWorld
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
-	// What signs the world's names and certificates, nil but in one that shares.
-	certs *dnsCertsStack
 	// The release's ur, which each room's container has too.
 	executable  string
 	markers     string
