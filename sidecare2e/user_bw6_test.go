@@ -353,6 +353,8 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 
 	// The audit reader is let into the kind, and the file has no entry for it.
 	auditEvs := bw6EvsOf(t, audit)
+	// what it reads of another member's leaves a receipt, in the record a daemon binds as it starts to follow the network
+	userDay4Record(ctx, t, audit, false)
 	var read *sidecar.MailBlockFileForTest
 	team.await(ctx, t, "the audit reader to read the block set's file", func() error {
 		if !worldEvsAccess(audit, last.Repo).Rights.Has(sidecar.AclEvsRead) {
