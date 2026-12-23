@@ -534,6 +534,15 @@ func (self *userPar11Laptop) kill(t testing.TB) {
 	}
 }
 
+// Shows what the laptop's process wrote, which ends it if it still runs.
+func (self *userPar11Laptop) explain(t testing.TB) {
+	t.Helper()
+	// both fail for one that has ended already
+	self.command.Process.Kill()
+	self.command.Wait()
+	t.Logf("the laptop wrote:\n%s", self.output)
+}
+
 // Closes the laptop as its person quits it.
 func (self *userPar11Laptop) close(t testing.TB) {
 	t.Helper()
@@ -790,8 +799,8 @@ type userPar11Reading struct {
 func readUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runId sidecar.Id) *userPar11Reading {
 	t.Helper()
 	view, err := rig.record.SessionReader().Open(ctx, rig.vaultId, runId)
-	if errors.Is(err, sidecar.ErrSessionRunUnknown) {
-		// nothing of it has landed yet
+	if errors.Is(err, sidecar.ErrSessionRunUnknown) || err != nil && ctx.Err() != nil {
+		// nothing of it has landed yet, or the wait that reads it is over and says so itself
 		return &userPar11Reading{view: &sidecar.SessionRunView{LogId: rig.vaultId, RunId: runId}}
 	}
 	if err != nil {
