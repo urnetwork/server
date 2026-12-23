@@ -300,6 +300,7 @@ func TestE2eUserAttach5(t *testing.T) {
 		home.checkOrigins(t, ctx, watered.Id)
 		requireUserFlBrokerIdle(t, world)
 		plan.show(t, closing, planTask)
+		other.show(t, closing, deskTask)
 		inTeam.close(t)
 		inHome.close(t)
 		inHome.show(t, closing, homeTask)

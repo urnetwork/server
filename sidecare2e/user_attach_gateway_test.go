@@ -124,6 +124,7 @@ func TestE2eUserAttach3(t *testing.T) {
 		requireAttach3Seals(t, ctx, world, overlay)
 
 		version := requireAttach3Resend(t, ctx, world)
+		charged := world.callCount()
 
 		// 2. The gateway as Claude Code's default, whatever starts it.
 		world.converse(t, ctx, []userFlAnswer{{question: attach3Install, reply: "y"}}, "install", userFlClaude, "--gateway", "--default")
@@ -227,7 +228,7 @@ func TestE2eUserAttach3(t *testing.T) {
 		if seals := world.seals(t); len(seals) != 0 {
 			t.Fatalf("the uninstall left %v sealed", seals)
 		}
-		world.requireCharged(t, ctx)
+		world.requireChargedAfter(t, ctx, charged)
 	})
 }
 

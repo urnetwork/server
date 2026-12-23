@@ -51,6 +51,7 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "ATTACH-6")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Disclosures = "dana-attach6", userFlHarnessDisclosures(t)
+	settings.Egress = string(sidecar.EnclaveEgressNone)
 	closing := newCaseClose(t, "ATTACH-6", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -84,6 +85,8 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		room := world.launchAgents(ctx, t, userAttach6Room)
 		world.expectRoomEnds(closing, room)
 		guest := room.room.guest.Sidecar()
+		// the one mode ur's enclave daemon applies (cli/cmd_enclave_daemon.go), as BOT-14's enclave does
+		(&par15RoomEdge{}).installMode(ctx, t, guest, sidecar.EnclaveEgressNone)
 		holdAttachPolicy(ctx, t, world, guest)
 		if _, err := room.exec(ctx, nil, "ur", "install", userFlClaude, "--gateway"); err != nil {
 			t.Fatalf("install Claude Code in %s: %v", userAttach6Room, err)
