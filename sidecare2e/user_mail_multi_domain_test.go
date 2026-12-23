@@ -543,15 +543,15 @@ func TestE2eUserMail4(t *testing.T) {
 
 		recipients := []string{"stage@" + daneDomain, "sound@" + daneDomain, "proof@" + stsDomain, "stock@" + looseDomain, "desk@" + looseDomain}
 		const subject = "Rehearsal plan with attachment"
-		sendId := sidecar.Id(sidecar.NewEvsRandomToken())
-		messageId := sidecar.MailOutboxMessageId(sendId, senderDomain)
+		pricedId := sidecar.Id(sidecar.NewEvsRandomToken())
+		pricedMessageId := sidecar.MailOutboxMessageId(pricedId, senderDomain)
 		const attachedFile = "a file Dana attached"
 		attachment := append([]byte(capture.CanaryText(attachedFile)+"\n"), bytes.Repeat([]byte("Rehearsal room layout and cue sheet.\n"), 256)...)
 		closing.settings.Privacy.UnshownKindReasons[attachedFile] = "a message shows its file's name and size, and the case reads the file at the recipients' servers"
-		raw := userMail4MimeMessage(t, alias.Address, recipients, subject, messageId, attachment)
-		effectKey := sha256.Sum256(raw)
+		priced := userMail4MimeMessage(t, alias.Address, recipients, subject, pricedMessageId, attachment)
+		effectKey := sha256.Sum256(priced)
 		price, err := sender.Sender.Check(ctx, &sidecar.SmtpOutboundMessage{
-			EffectKey: effectKey[:], SendId: sendId, Sender: alias.Address, Recipients: recipients, Message: raw, CreateTime: time.Now(),
+			EffectKey: effectKey[:], SendId: pricedId, Sender: alias.Address, Recipients: recipients, Message: priced, CreateTime: time.Now(),
 		})
 		if err != nil || price == nil || len(price.Domains) != 3 {
 			t.Fatalf("pricing the native MIME submission per domain: %+v, %v", price, err)
@@ -573,12 +573,12 @@ func TestE2eUserMail4(t *testing.T) {
 		}
 		stsEvents := len(sts.Events())
 		retryingDane.held.Store(true)
+		// Dana's mail program names its message its own way, and the message leaves under its send's name (DESIGN.md 15.10)
+		raw := bytes.Replace(priced, []byte(pricedMessageId), []byte(userMail4ProgramMessageId), 1)
 		large := queue(subject, recipients, func(ctx context.Context) (*sidecar.MailSendResult, error) {
 			return ownerMail.SubmitMessage(ctx, &sidecar.MailSubmitArgs{Message: raw, Recipients: recipients})
 		})
-		if large.SendId != sendId {
-			t.Fatalf("the native MIME submission changed its retrievable send ID: %s, want %s", large.SendId, sendId)
-		}
+		messageId := sidecar.MailOutboxMessageId(large.SendId, senderDomain)
 		partial := await("attachment partial results while DANE is unavailable", large.SendId, func(result *sidecar.SmtpSendResult) bool {
 			return len(result.Domains) == 3 && result.Domains[0].Domain == daneDomain && result.Domains[0].Outcome == sidecar.SmtpOutcomeDeferred &&
 				result.Domains[1].Domain == stsDomain && result.Domains[1].Outcome == sidecar.SmtpOutcomeTooLarge &&
@@ -966,7 +966,11 @@ func checkUserMail4Transaction(ctx context.Context, t testing.TB, world *World, 
 	return message
 }
 
-const userMail4AttachmentName = "rehearsal-plan.txt"
+const (
+	userMail4AttachmentName = "rehearsal-plan.txt"
+	// what Dana's mail program calls the message it writes
+	userMail4ProgramMessageId = "rehearsal-plan.1@mail-program.example"
+)
 
 func userMail4MimeMessage(t testing.TB, from string, to []string, subject string, messageId string, attachment []byte) []byte {
 	t.Helper()

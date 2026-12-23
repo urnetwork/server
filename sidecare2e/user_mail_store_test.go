@@ -254,10 +254,13 @@ func (self *userMailStore) saveMailPolicy(ctx context.Context, t testing.TB, cor
 func awaitUserMailStorage(ctx context.Context, t testing.TB, app *sdk.Sidecar, mode sidecar.StorageMode) {
 	t.Helper()
 	core := app.Core()
+	// an app just opened has no follower until its replica starts
+	var follower *sidecar.SidecarConfigFollower
 	awaitPassiveVaultT3(t, ctx, "the app's storage to be "+string(mode), func(context.Context) (bool, error) {
-		return core.StorageMode() == mode, nil
+		follower = core.ConfigFollower()
+		return follower != nil && core.StorageMode() == mode, nil
 	})
-	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
+	if _, err := follower.WaitStanding(ctx); err != nil {
 		t.Fatalf("the app's verified configuration did not stand: %v", err)
 	}
 }
