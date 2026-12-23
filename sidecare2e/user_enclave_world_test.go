@@ -690,6 +690,11 @@ func (self *userEncWorld) unmeasure(ctx context.Context, t testing.TB, room *use
 // Decides a call that waits in the enclave on the phone, and answers the turn its agent then takes. what is on the card.
 func (self *userEncWorld) decided(ctx context.Context, t testing.TB, phone *userEncPhone, agentId string, action string, what string, verdict string) *userToolTurn {
 	t.Helper()
+	defer func() {
+		if t.Failed() {
+			phone.logLast(t, agentId)
+		}
+	}()
 	self.answerCard(ctx, t, self.awaitAsked(ctx, t, action, what), verdict)
 	return phone.awaitTurn(ctx, t, agentId)
 }
@@ -853,6 +858,21 @@ func (self *userEncPhone) tell(t testing.TB, agentId string, text string) {
 	t.Helper()
 	if err := self.view.Prompt(agentId, text); err != nil {
 		t.Fatalf("prompt the enclave's agent from the phone: %v", err)
+	}
+}
+
+// Logs the last events the phone was sent of an agent, for a step that failed.
+func (self *userEncPhone) logLast(t testing.TB, agentId string) {
+	t.Helper()
+	self.stateLock.Lock()
+	events := slices.DeleteFunc(slices.Clone(self.events), func(event *sidecar.HarnessEvent) bool {
+		return event.Agent != agentId || event.Type != sidecar.HarnessEventToolExecutionEnd && event.Type != sidecar.HarnessEventMessageEnd &&
+			event.Type != sidecar.HarnessEventAgentSettled
+	})
+	self.stateLock.Unlock()
+	for _, event := range events[max(0, len(events)-8):] {
+		shown, err := event.Json()
+		t.Logf("the phone was sent %s %.700s %v", event.Type, shown, err)
 	}
 }
 
