@@ -185,6 +185,8 @@ func TestE2eUserTier21Migration(t *testing.T) {
 		// Her credits paid for the hours of storage and nothing for the move.
 		charged, _, _ := tier.charged(ctx, networkId)
 		tier.checkSignedInStorageSpend(ctx, world.userVariantWorld, charged)
+		// PAY-2's clause, on Community
+		checkUserPay2OwnersTerms(ctx, t, world.userVariantWorld)
 
 		notes, err := os.ReadFile(filepath.Join(world.journey.clone(ctx, t, world.Laptop).dir, "notes.txt"))
 		if err != nil || string(notes) != world.text {
