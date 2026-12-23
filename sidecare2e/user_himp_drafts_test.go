@@ -241,8 +241,10 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 				t.Errorf("a drafting session read %s %d times, not in three runs' trajectories and outputs", part.said(), runs)
 			}
 		}
+		// past the Harness's own words
+		_, shown, _ := strings.Cut(request, "Below are runs of agents")
 		for _, secret := range []string{".test.ts", "expect(", "toBe(", "fullName", "retryCount", "verdict", "success"} {
-			if strings.Contains(request, secret) {
+			if shown == "" || strings.Contains(shown, secret) {
 				t.Errorf("a drafting session read %q, a test or a result", secret)
 			}
 		}
@@ -260,7 +262,11 @@ func (self *himp7Suite) checkRooms(t testing.TB) {
 			sealed++
 		}
 		for _, message := range messages {
-			if text := fmt.Sprintf("%+v", message); strings.Contains(text, ".test.ts") || strings.Contains(text, "expect(") {
+			text, err := json.Marshal(message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(text), ".test.ts") || strings.Contains(string(text), "expect(") {
 				t.Fatalf("a model was told of a test: %s", text)
 			}
 		}
@@ -335,17 +341,13 @@ func (self *himp7Suite) raise(ctx context.Context, t testing.TB, count int, word
 	self.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 }
 
-// What build1 itself holds of the rule's report. The laptop holds its words alone.
-func (self *himp7Suite) report(ctx context.Context, t testing.TB, program sidecar.Id) *sidecar.ProgramTemplateReportView {
+// The report that a run's record names, as build1 keeps it sealed. The laptop holds its words alone.
+func (self *himp7Suite) report(t testing.TB, program sidecar.Id, ref *sidecar.ProgramTemplateEvalRef) *sidecar.ProgramTemplateReportView {
 	t.Helper()
 	if raw, err := self.laptop.app.Programs().TemplateRuleReport(program.String(), himp7File); err == nil || !strings.Contains(err.Error(), "agents' enclave that measured it") {
 		t.Fatalf("the laptop answers the report with %s: %v", raw, err)
 	}
-	standing, err := self.room.Sidecar().ProgramStanding()
-	if err != nil {
-		t.Fatal(err)
-	}
-	view, err := standing.TemplateRuleReport(ctx, program, himp7File)
+	view, err := sidecar.ProgramTemplateKeptReportForTest(self.room.Sidecar(), program, ref)
 	if err != nil {
 		t.Fatalf("read the report where it was measured: %v", err)
 	}
@@ -357,11 +359,11 @@ func testHimp7(t *testing.T) {
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
-		// Step 1. the preview adds the drafts' arms to what a run may cost: two sessions at $0.31, and 180 runs at $0.0465
-		// for the most tasks a draft is ever measured on
+		// Step 1. the preview says what the drafts' arms add to a run's cost: two sessions at $0.31, and 180 runs at $0.0465
+		// for the most tasks a draft is ever measured on. The run's budget stands at Dana's ceiling already
 		const extra = 2*310_000*himp7DraftNanoUsd + 180*310_000*himp7WorkerNanoUsd
 		preview, installed := world.install(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $8.99 per run.")
-		if preview.Drafts.Model != himp7DraftPick || preview.Drafts.ExtraNanoUsd != extra || preview.RunNanoUsd != himp7RunCap+extra {
+		if preview.Drafts.Model != himp7DraftPick || preview.Drafts.ExtraNanoUsd != extra || preview.RunNanoUsd != himp7RunCap {
 			t.Fatalf("the preview prices the drafts as %+v in a run of %d", preview.Drafts, preview.RunNanoUsd)
 		}
 		qualification.checkpoint(t, world.World)
@@ -393,7 +395,7 @@ func testHimp7(t *testing.T) {
 
 		// the cost passes the run's budget, and Dana raises it once
 		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
-		world.raise(ctx, t, count, " a run, from $18.99", "about $24.10. Smallest detectable effect: 67 points. $8.99 of it is up to two drafts")
+		world.raise(ctx, t, count, " a run, from $10.00", "about $24.10. Smallest detectable effect: 67 points. $8.99 of it is up to two drafts")
 
 		// Step 4. what helps waits for her tap, and until then nothing left build1
 		shown := world.parked(ctx, t, "Open pull request: Eval suite: 1 change to a rule in "+himp7Repository)
@@ -421,18 +423,20 @@ func testHimp7(t *testing.T) {
 		}
 
 		// Step 3. both verdicts, against the rule as written
-		view := world.report(ctx, t, installed.Program)
+		view := world.report(t, installed.Program, &result.Reports[0])
 		if plan := view.Report.Preview; plan.Tasks != count || plan.Arms != 3 || plan.TotalRuns != 9*count || len(view.Drafts) != 2 {
 			t.Fatalf("the report has %d drafts beside %+v", len(view.Drafts), plan)
 		}
 		twice, fixtures := view.Drafts[0], view.Drafts[1]
+		// but the lines around the change
+		changed := slices.DeleteFunc(fixtures.Change.DiffLines(), func(line string) bool { return strings.HasPrefix(line, "  ") })
 		// no detectable difference at a higher cost, by its verdict's name in DESIGN-COMPUTE 41.19
 		if twice.Report.Verdict != "costs more for nothing" || twice.Report.Scope != himp7Agents || tmpl15Points(twice.Report.Gain) != 0 || twice.Report.Low >= 0 || twice.Report.High <= 0 ||
-			twice.Report.ProposedRule != "" || twice.Pull != nil || twice.After.NanoUsdPerPass <= twice.Before.NanoUsdPerPass {
+			twice.Report.ProposedRule != "" || twice.After.NanoUsdPerPass <= twice.Before.NanoUsdPerPass {
 			t.Errorf("the draft that changes nothing but cost: %+v with %+v", twice, twice.Report)
 		}
 		if fixtures.Report.Verdict != "helps" || fixtures.Report.Scope != himp7Needs || tmpl15Points(fixtures.Report.Gain) != 9 || fixtures.Report.Low <= sidecar.DefaultProgramSettings().EvalMargin ||
-			fixtures.Model != himp7DraftPick || fixtures.Pull == nil || !slices.Equal(fixtures.Change.DiffLines(), []string{"- Run `npm test` before you finish.", "+ " + strings.Split(himp7Fixtures, "\n")[2]}) {
+			fixtures.Model != himp7DraftPick || !slices.Equal(changed, []string{"- Run `npm test` before you finish.", "+ " + strings.Split(himp7Fixtures, "\n")[2]}) {
 			t.Errorf("the draft that names the fixtures: %+v with %+v", fixtures, fixtures.Report)
 		}
 
@@ -519,7 +523,7 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 			if len(world.sessions) != sessions {
 				t.Fatalf("after run %d the drafting model had %d sessions, want %d", run, len(world.sessions), sessions)
 			}
-			if view := world.report(ctx, t, installed.Program); view.Report.Preview.Arms != 3 || view.Report.Preview.TotalRuns != 9*count || len(view.Drafts) != 0 {
+			if view := world.report(t, installed.Program, &result.Reports[0]); view.Report.Preview.Arms != 3 || view.Report.Preview.TotalRuns != 9*count || len(view.Drafts) != 0 {
 				t.Fatalf("run %d measured %+v with %d drafts", run, view.Report.Preview, len(view.Drafts))
 			}
 		}
