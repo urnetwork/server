@@ -804,6 +804,93 @@ func TestPayinSweepCapHoldsAboveTwiceTheShadowWeek(t *testing.T) {
 	}
 }
 
+// An unavailable balance cannot postpone the decision to hold receipts
+// over the cap. The second week receives nothing new.
+func TestPayinSweepCapHoldsBeforeBalanceLimits(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true, "zec": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	week := payinSweepWeek(start)
+	next := start.AddDate(0, 0, 7)
+	h.receipt(model.CryptoAssetBtc, 200_000, 100, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetBtc, 800_000, 400, start.Add(time.Minute))
+	h.receipt(model.CryptoAssetZec, 250_000_000, 100, payinTestStart.Add(time.Hour))
+	h.receipt(model.CryptoAssetZec, 1_000_000_000, 400, start.Add(time.Minute))
+	h.ex.available["BTC"] = "0.004"
+	h.zec.spendable = 500_000_000
+	check := func(now time.Time) *payinSweepState {
+		t.Helper()
+		h.run(now)
+		state := h.state(model.PayinSweepModeLive)
+		for coin, units := range map[string]uint64{"btc": 600_000, "zec": 750_000_000} {
+			key := week + "/" + coin
+			if state.CommittedMicro[key] != 200_000_000 || state.HeldMicro[key] != 300_000_000 || state.HeldBase8[key] != units ||
+				state.CommittedMicro[payinSweepWeek(next)+"/"+coin] != 0 || state.PendingBase8[coin] != 0 || state.WalletBase8[coin] != 0 {
+				t.Fatalf("%s at %s, held %v, committed %v, pending %v, wallet %v", coin, now, state.HeldMicro, state.CommittedMicro, state.PendingBase8, state.WalletBase8)
+			}
+		}
+		if len(h.zec.sent) != 1 || len(state.Slices) != 1 || state.Slices[0].SizeBase8 != 400_000 {
+			t.Fatalf("unexpected transfers or sales at %s, %v, %v", now, h.zec.sent, state.Slices)
+		}
+		return state
+	}
+	check(start.Add(2 * time.Minute))
+	h.ex.available["BTC"] = "0.006"
+	h.zec.spendable = 750_000_000
+	state := check(next.Add(time.Minute))
+	for _, coin := range []string{"btc", "zec"} {
+		if release := releasePayinSweepHeld(state, week, coin, next.Add(time.Hour)); release == nil || release.Micro != 300_000_000 {
+			t.Fatalf("missing %s release, %v", coin, release)
+		}
+	}
+	h.saveLive(state)
+	h.run(next.Add(2 * time.Hour))
+	state = h.state(model.PayinSweepModeLive)
+	if len(state.HeldMicro) != 0 || len(h.zec.sent) != 2 || state.Transfers[1].Base8 != 750_000_000 ||
+		len(state.Slices) != 2 || state.Slices[1].SizeBase8 != 600_000 || len(state.CommittedMicro) != 2 {
+		t.Fatalf("release did not move only the held units, %+v", state)
+	}
+}
+
+// At an exchange increment boundary, approved units stay approved and
+// only the ordinary units that actually enter the plan consume the cap.
+func TestPayinSweepReleaseKeepsItsIncrementRemainder(t *testing.T) {
+	for _, pending := range []uint64{0, 100_002} {
+		h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+		h.cfg.Enabled = map[string]bool{"btc": true}
+		h.approved()
+		_, start := payinSweepShadowWeek(payinTestStart)
+		h.ex.products["BTC-USDC"].BaseIncrement = "0.001"
+		h.receipt(model.CryptoAssetBtc, int64(pending), 100, payinTestStart.Add(time.Hour))
+		state := newPayinSweepState(model.PayinSweepModeLive, func() float64 { return 0 })
+		state.ReleasedBase8["btc"] = 100_001
+		h.saveLive(state)
+		h.run(start)
+		state = h.state(model.PayinSweepModeLive)
+		if pending == 0 {
+			if state.ReleasedBase8["btc"] != 1 || state.PendingBase8["btc"] != 0 || len(state.CommittedMicro) != 0 {
+				t.Fatal("release dust entered ordinary pending or consumed the cap")
+			}
+		} else if state.ReleasedBase8["btc"] != 0 || state.PendingBase8["btc"] != 3 ||
+			state.CommittedMicro[payinSweepWeek(start)+"/btc"] != 49_999_500 {
+			t.Fatalf("mixed increment accounting, released %v, pending %v, committed %v", state.ReleasedBase8, state.PendingBase8, state.CommittedMicro)
+		}
+	}
+}
+
+// Persist operator changes through the same versioned state the next run loads.
+func (self *payinTestHarness) saveLive(state *payinSweepState) {
+	self.t.Helper()
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if _, ok := self.store.SaveState(self.t.Context(), model.PayinSweepModeLive, encoded, self.store.versions[model.PayinSweepModeLive]); !ok {
+		self.t.Fatal("live state conflict")
+	}
+}
+
 // The caps read the rail's own USD values, 1e9 nano cents to the USD
 // (model.UsdToNanoCents), as its credit stores them. 0.001 BTC at $50,000,
 // valued as the rail values a receipt, is a $50 shadow week: the cap is $100,
@@ -913,6 +1000,66 @@ func TestPayinSweepWeeklySendIsIdempotent(t *testing.T) {
 	}
 }
 
+// A pending or uncertain send stays reserved. A confirmed cancellation
+// releases it once, and the next week includes the unsent proceeds.
+func TestPayinSweepWeeklySendRecoversFromCancellation(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	next := start.AddDate(0, 0, 7)
+	h.receipt(model.CryptoAssetUsdcSolana, 50_000_000, 50, payinTestStart.Add(time.Hour))
+	h.run(start)
+	idem := h.ex.sends[0].idem
+	result := h.ex.found[idem]
+	h.run(start.Add(time.Minute))
+	delete(h.ex.found, idem)
+	if _, err := h.runErr(start.Add(2 * time.Minute)); err == nil || len(h.ex.sends) != 1 || h.harnessJob().owedMicro() != 0 {
+		t.Fatal("unresolved send lost its reservation or was retried")
+	}
+	h.ex.found[idem] = result
+	result.Status = "canceled"
+	h.run(start.Add(3 * time.Minute))
+	h.run(start.Add(4 * time.Minute))
+	state := h.state(model.PayinSweepModeLive)
+	if len(h.ex.sends) != 1 || state.Sends[0].Stage != "canceled" || h.harnessJob().owedMicro() != 50_000_000 || state.SentMicro != 0 ||
+		strings.Count(strings.Join(h.store.kinds(), ","), "send_canceled") != 1 || state.summary().CanceledSendsMicro[payinSweepWeek(start)] != 50_000_000 {
+		t.Fatalf("canceled send was not released once, %+v, events %v", state.Sends[0], h.store.kinds())
+	}
+	h.receipt(model.CryptoAssetUsdcSolana, 75_000_000, 75, next.Add(-time.Hour))
+	h.run(next)
+	h.run(next.Add(time.Minute))
+	if len(h.ex.sends) != 2 || h.ex.sends[1].amount != "125" || h.ex.sends[1].idem == idem || !h.ex.sends[1].journaled {
+		t.Fatalf("next week sent the wrong amount or reused a key, %v", h.ex.sends)
+	}
+	h.ex.found[h.ex.sends[1].idem].Status = "completed"
+	h.run(next.Add(2 * time.Minute))
+	h.run(next.Add(3 * time.Minute))
+	if len(h.ex.sends) != 2 || h.harnessJob().owedMicro() != 0 || h.state(model.PayinSweepModeLive).SentMicro != 125_000_000 {
+		t.Fatal("the successful send counted incorrectly after restart")
+	}
+}
+
+// A crash between saving the journal and submitting the request leaves
+// no transaction to find. Resume under the original key and amount.
+func TestPayinSweepResumesJournaledSendBeforeSubmission(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	state := newPayinSweepState(model.PayinSweepModeLive, func() float64 { return 0 })
+	state.ProceedsMicro = 80_000_000
+	week := payinSweepWeek(start)
+	send := &payinSweepSend{Week: week, Idem: payinSweepIdem(state.Instance, week), To: payinTestDestination, Stage: payinSweepSendSending, Micro: 50_000_000}
+	state.Sends = append(state.Sends, send)
+	h.saveLive(state)
+	h.run(start)
+	h.run(start.Add(time.Minute))
+	if len(h.ex.sends) != 1 || h.ex.sends[0].idem != send.Idem || h.ex.sends[0].amount != "50" || h.harnessJob().owedMicro() != 30_000_000 {
+		t.Fatalf("journal recovery changed the send or its reservation, %v", h.ex.sends)
+	}
+}
+
 // USDC pay-ins go only from the exchange: landed at the destination they are
 // delivered in place, and landed anywhere else the sweep cannot spend from
 // they are held and said so; neither sends.
@@ -951,7 +1098,7 @@ func TestPayinSweepUsdcGoesOnlyFromTheExchange(t *testing.T) {
 
 // XMR without a venue is held and said so; with one, its week is journaled,
 // then sent to the venue, at most its cap at the rail's rate, and the venue's
-// BTC deposits to the pinned address become what sells as its proceeds.
+// matched withdrawal alone becomes what sells as its proceeds.
 func TestPayinSweepXmrHeldWithoutVenueAndTransferredWithIt(t *testing.T) {
 	held := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
 	held.cfg.Enabled = map[string]bool{"xmr": true}
@@ -967,6 +1114,17 @@ func TestPayinSweepXmrHeldWithoutVenueAndTransferredWithIt(t *testing.T) {
 	h := newPayinTestHarness(t, payinTestYaml("shadow", "", payinTestAsbYaml), true)
 	h.cfg.Enabled = map[string]bool{"xmr": true}
 	h.approved()
+	key := "BTC/" + payinTestAsbBtcDeposit
+	txId := strings.Repeat("ab", 32)
+	h.ex.deposits[key] = []*payinSweepDeposit{
+		{Id: "historical", Amount: "0.0119", Completed: true, NetworkHash: txId, CreatedAt: payinTestStart.Add(-time.Minute)},
+	}
+	h.run(shadowEnd)
+	if state := h.state(model.PayinSweepModeLive); len(state.Slices) != 0 || len(state.CountedDeposits) != 0 {
+		t.Fatal("historical deposit entered a sale before any xmr was transferred")
+	}
+	// The first pass marked today's transfer period with no receipts.
+	shadowEnd = shadowEnd.AddDate(0, 0, 1)
 	// $300 in the shadow week: a $600 cap; 6 XMR at $150 is $900 waiting
 	h.receipt(model.CryptoAssetXmr, 2_000_000_000_000, 300, payinTestStart.Add(time.Hour))
 	h.receipt(model.CryptoAssetXmr, 4_000_000_000_000, 600, shadowEnd.Add(time.Minute))
@@ -980,7 +1138,32 @@ func TestPayinSweepXmrHeldWithoutVenueAndTransferredWithIt(t *testing.T) {
 	if state.WalletBase8["xmr"] != 0 || state.HeldBase8[week+"/xmr"] != 200_000_000 || state.CommittedMicro[week+"/xmr"] != 600_000_000 || state.HeldMicro[week+"/xmr"] != 300_000_000 {
 		t.Fatalf("wallet %v, committed %v, held %v %v", state.WalletBase8, state.CommittedMicro, state.HeldBase8, state.HeldMicro)
 	}
-	h.ex.deposits["BTC/"+payinTestAsbBtcDeposit] = []*payinSweepDeposit{{Id: "deposit-1", Amount: "0.0119", Completed: true}, {Id: "deposit-2", Amount: "1", Completed: false}}
+	at := shadowEnd.Add(10 * time.Minute)
+	h.ex.deposits[key] = append(h.ex.deposits[key],
+		&payinSweepDeposit{Id: "unrelated", Amount: "0.0119", Completed: true, NetworkHash: strings.Repeat("cd", 32), CreatedAt: at},
+		&payinSweepDeposit{Id: "before-send", Amount: "0.0119", Completed: true, NetworkHash: txId, CreatedAt: shadowEnd},
+		&payinSweepDeposit{Id: "no-date", Amount: "0.0119", Completed: true, NetworkHash: txId},
+		&payinSweepDeposit{Id: "wrong-amount", Amount: "1", Completed: true, NetworkHash: txId, CreatedAt: at},
+		&payinSweepDeposit{Id: "deposit-2", Amount: "0.0119", Completed: false, NetworkHash: txId, CreatedAt: at},
+		&payinSweepDeposit{Id: "deposit-1", Amount: "0.0119", Completed: true, NetworkHash: txId, CreatedAt: at},
+		&payinSweepDeposit{Id: "duplicate", Amount: "0.0119", Completed: true, NetworkHash: txId, CreatedAt: at},
+	)
+	h.run(at)
+	state = h.state(model.PayinSweepModeLive)
+	if len(state.CountedDeposits) != 0 || len(state.Slices) != 0 {
+		t.Fatal("an xmr send alone authorized a btc deposit")
+	}
+	transferId := state.Transfers[0].Id
+	if swap := state.summary().PendingSwaps[transferId]; swap == nil || swap.XmrTxId != state.Transfers[0].TxId {
+		t.Fatal("operator status omitted the unsettled swap")
+	}
+	if err := settlePayinSweepSwap(state, transferId, strings.ToUpper(txId), "0.0119", at); err != nil {
+		t.Fatal(err)
+	}
+	if settlePayinSweepSwap(state, transferId, txId, "0.0119", at) == nil {
+		t.Fatal("recorded the same settlement twice")
+	}
+	h.saveLive(state)
 	h.run(shadowEnd.Add(time.Hour))
 	h.run(shadowEnd.Add(2 * time.Hour))
 	proceeds := h.state(model.PayinSweepModeLive)
@@ -990,7 +1173,8 @@ func TestPayinSweepXmrHeldWithoutVenueAndTransferredWithIt(t *testing.T) {
 			sliced += slice.SizeBase8
 		}
 	}
-	if sliced+proceeds.PendingBase8["xmr"] != 1_190_000 || !proceeds.CountedDeposits["deposit-1"] || proceeds.CountedDeposits["deposit-2"] {
+	if sliced != 1_190_000 || proceeds.PendingBase8["xmr"] != 0 || !proceeds.CountedDeposits["deposit-1"] || len(proceeds.CountedDeposits) != 1 ||
+		proceeds.Transfers[0].Stage != payinSweepTransferArrived || proceeds.Transfers[0].SwapDepositId != "deposit-1" {
 		t.Fatalf("proceeds sliced %d, pending %d, counted %v", sliced, proceeds.PendingBase8["xmr"], proceeds.CountedDeposits)
 	}
 }
@@ -1072,7 +1256,7 @@ func TestPayinCoinbaseClientRequestShapes(t *testing.T) {
 		case r.URL.Path == "/v2/accounts/zec-account/addresses":
 			w.Write([]byte(`{"data":[{"id":"a-2","address":"` + payinTestZecDeposit + `"}],"pagination":{"next_uri":null}}`))
 		case r.URL.Path == "/v2/accounts/zec-account/addresses/a-2/transactions":
-			w.Write([]byte(`{"data":[{"id":"t-9","type":"send","status":"completed","amount":{"amount":"1.5","currency":"ZEC"},"network":{"hash":"h-1"}},` +
+			w.Write([]byte(`{"data":[{"id":"t-9","type":"send","status":"completed","created_at":"2027-01-11T00:00:00Z","amount":{"amount":"1.5","currency":"ZEC"},"network":{"hash":"h-1"}},` +
 				`{"id":"t-10","type":"send","status":"completed","amount":{"amount":"-0.5","currency":"ZEC"},"network":{"hash":"h-2"}}],"pagination":{"next_uri":null}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1106,7 +1290,8 @@ func TestPayinCoinbaseClientRequestShapes(t *testing.T) {
 	// its id read once
 	for i := 0; i < 2; i += 1 {
 		deposits, err := client.Deposits(ctx, "ZEC", payinTestZecDeposit)
-		if err != nil || len(deposits) != 1 || deposits[0].Id != "t-9" || deposits[0].Amount != "1.5" || !deposits[0].Completed || deposits[0].NetworkHash != "h-1" {
+		if err != nil || len(deposits) != 1 || deposits[0].Id != "t-9" || deposits[0].Amount != "1.5" || !deposits[0].Completed || deposits[0].NetworkHash != "h-1" ||
+			!deposits[0].CreatedAt.Equal(time.Date(2027, 1, 11, 0, 0, 0, 0, time.UTC)) {
 			t.Fatalf("deposits %+v %v", deposits, err)
 		}
 	}
@@ -1198,4 +1383,103 @@ func (deterministicPayinReader) Read(p []byte) (int, error) {
 		p[i] = byte(i*7 + 3)
 	}
 	return len(p), nil
+}
+
+// A v1 live journal has no evidence tying unsold btc to a venue withdrawal.
+// Preserve settled sales, cancel an open maker on the next live pass and
+// quarantine its final fill without repricing it or selling the remainder.
+func TestPayinSweepLegacySwapInventoryRequiresReview(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", payinTestAsbYaml), true)
+	h.cfg.Enabled = map[string]bool{"xmr": true}
+	h.approved()
+	_, now := payinSweepShadowWeek(payinTestStart)
+	state := newPayinSweepState(model.PayinSweepModeLive, func() float64 { return 0 })
+	state.Version = 1
+	state.CountedDeposits["old"] = true
+	state.PendingBase8["xmr"] = 100_000
+	state.ArrivedBase8["xmr"] = 100_000
+	state.ProceedsMicro = 1_000_000
+	state.Slices = []*payinSweepSlice{
+		{Id: "sold", Coin: "xmr", Stage: payinSweepSliceSold, GrossMicro: state.ProceedsMicro},
+		{Id: "planned", Coin: "xmr", Product: "BTC-USDC", Stage: payinSweepSlicePlanned, SizeBase8: 100_000},
+		{Id: "active", Coin: "xmr", Product: "BTC-USDC", Stage: payinSweepSliceSelling, SizeBase8: 100_000,
+			Orders: []*payinSweepOrderRecord{{Kind: "maker", OrderId: "open", CreatedAt: now}}},
+	}
+	h.saveLive(state)
+	h.ex.orders["open"] = &payinSweepOrder{OrderId: "open", Status: "OPEN"}
+	migrated := h.state(model.PayinSweepModeLive)
+	if migrated.Version != payinSweepStateVersion || migrated.ReviewBtcBase8 != 100_000 || migrated.PendingBase8["xmr"] != 0 ||
+		migrated.ArrivedBase8["xmr"] != 0 || len(migrated.summary().ReviewSlices) != 2 || h.ex.writes != 0 {
+		t.Fatalf("migration did not isolate unattributed inventory, %+v", migrated)
+	}
+	h.run(now)
+	if len(h.ex.cancels) != 1 || h.ex.cancels[0] != "open" || len(h.ex.created) != 0 || len(h.ex.edits) != 0 {
+		t.Fatalf("old order was replaced or left open, %+v", h.ex)
+	}
+	h.ex.orders["open"] = &payinSweepOrder{OrderId: "open", Status: "CANCELLED", FilledSize: "0.0005", FilledValue: "25", TotalFees: "0"}
+	h.run(now.Add(time.Minute))
+	h.run(now.AddDate(0, 0, 7))
+	after := h.state(model.PayinSweepModeLive)
+	if after.ReviewBtcBase8 != 100_000 || len(after.Slices) != 3 || !after.CountedDeposits["old"] || after.Slices[0].Stage != payinSweepSliceSold ||
+		after.Slices[1].Stage != payinSweepSliceReview || after.Slices[2].Stage != payinSweepSliceReview || after.Slices[2].GrossMicro != 25_000_000 ||
+		after.ProceedsMicro != 1_000_000 || len(h.ex.created) != 0 || len(h.ex.sends) != 0 {
+		t.Fatalf("migration replayed a sale or lost journal history, %+v", after)
+	}
+}
+
+// An older worker already recorded cancellation but kept subtracting the
+// send. Recover from that durable reply even when history is unavailable.
+func TestPayinSweepLegacyCanceledSendReleasesItsReservation(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"usdc": true}
+	h.approved()
+	_, start := payinSweepShadowWeek(payinTestStart)
+	state := newPayinSweepState(model.PayinSweepModeLive, func() float64 { return 0 })
+	state.Version = 1
+	state.ProceedsMicro = 200_000_000
+	week := payinSweepWeek(start)
+	state.Sends = []*payinSweepSend{{Week: week, Stage: payinSweepSendSent, Status: "canceled", Id: "previous", Micro: 50_000_000}}
+	h.saveLive(state)
+	h.run(start)
+	summary := h.state(model.PayinSweepModeLive).summary()
+	if summary.CanceledSendsMicro[week] != 50_000_000 || summary.OwedMicro != 200_000_000 || len(h.ex.sends) != 0 {
+		t.Fatalf("legacy cancellation left an incorrect balance, %+v", summary)
+	}
+	h.run(start.AddDate(0, 0, 7))
+	if len(h.ex.sends) != 1 || h.ex.sends[0].amount != "200" {
+		t.Fatalf("next week's send did not recover all proceeds, %v", h.ex.sends)
+	}
+}
+
+// A settlement must name a sent xmr transfer, specify exact satoshis and
+// reserve the btc transaction only once across the entire journal.
+func TestPayinSweepSwapRejectsAmbiguousSettlements(t *testing.T) {
+	state := newPayinSweepState(model.PayinSweepModeLive, func() float64 { return 0 })
+	now := payinTestStart.Add(time.Hour)
+	txId := strings.Repeat("12", 32)
+	state.Transfers = []*payinSweepTransfer{
+		{Id: "one", Stage: payinSweepTransferSent, Coin: "xmr", TxId: "wallet-one", Base8: 1, CreatedAt: payinTestStart},
+		{Id: "two", Stage: payinSweepTransferSent, Coin: "xmr", TxId: "wallet-two", Base8: 1, CreatedAt: payinTestStart},
+		{Id: "other", Stage: payinSweepTransferSent, Coin: "zec", TxId: "wallet-three", Base8: 1, CreatedAt: payinTestStart},
+		{Id: "unknown", Stage: payinSweepTransferUnknown, Coin: "xmr", Base8: 1, CreatedAt: payinTestStart},
+	}
+	for _, transferId := range []string{"other", "unknown", "missing"} {
+		if settlePayinSweepSwap(state, transferId, txId, "0.00000001", now) == nil {
+			t.Fatalf("accepted invalid transfer %s", transferId)
+		}
+	}
+	for _, amount := range []string{"0", "-1", "0.000000011", "1/2", "1e-7"} {
+		if settlePayinSweepSwap(state, "one", txId, amount, now) == nil {
+			t.Fatalf("accepted invalid settlement amount %s", amount)
+		}
+	}
+	if settlePayinSweepSwap(state, "one", "malformed", "0.00000001", now) == nil {
+		t.Fatal("accepted a malformed transaction id")
+	}
+	if err := settlePayinSweepSwap(state, "one", txId, "0.00000001", now); err != nil {
+		t.Fatal(err)
+	}
+	if settlePayinSweepSwap(state, "two", txId, "0.00000001", now) == nil {
+		t.Fatal("the same btc withdrawal was assigned to two transfers")
+	}
 }

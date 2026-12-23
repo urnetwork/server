@@ -4831,7 +4831,7 @@ type ResidentForward struct {
 	// activity is tracked with an atomic, not a mutex, so UpdateActivity is
 	// lock-free on the per-frame forward path. A mark can be behind its
 	// activity (resident_activity_clock.go).
-	lastActivityNanos atomic.Int64
+	lastActivityNanos activityTime
 
 	// What the mover's affinity reads (move_affinity.go): the host of the
 	// destination's exchange this forward last reached over a socket, nil
@@ -5054,7 +5054,7 @@ func (self *ResidentForward) UpdateActivity() bool {
 
 // How long the forward may still stay idle, not positive once it expires.
 func (self *ResidentForward) idleRemaining() time.Duration {
-	return self.exchange.activityClock.idleRemaining(self.lastActivityNanos.Load(), self.exchange.settings.ForwardIdleTimeout)
+	return self.exchange.activityClock.idleRemaining(&self.lastActivityNanos, self.exchange.settings.ForwardIdleTimeout)
 }
 
 func (self *ResidentForward) CancelIfIdle() bool {
@@ -5181,7 +5181,7 @@ type Resident struct {
 	// activity is tracked with an atomic, not stateLock, so UpdateActivity is
 	// lock-free on the per-frame inbound and forward paths. A mark can be
 	// behind its activity (resident_activity_clock.go).
-	lastActivityNanos atomic.Int64
+	lastActivityNanos activityTime
 	// transports, and forwards to this resident, attached in process
 	// (resident_local_transport.go, resident_local_forward.go). While any is
 	// attached the resident is active, as an exchange socket's pings kept it:
@@ -6410,7 +6410,7 @@ func (self *Resident) activityClock() *activityClock {
 
 // How long the resident may still stay idle, not positive once it retires.
 func (self *Resident) idleRemaining() time.Duration {
-	return self.activityClock().idleRemaining(self.lastActivityNanos.Load(), self.exchange.settings.ExchangeResidentTtl)
+	return self.activityClock().idleRemaining(&self.lastActivityNanos, self.exchange.settings.ExchangeResidentTtl)
 }
 
 // TransportCount is the number of client transports attached to this

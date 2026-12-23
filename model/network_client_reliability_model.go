@@ -574,7 +574,7 @@ func upsertClientReliabilityStatsBlock(
 				continue
 			}
 			key = rowKey{
-				clientAddressHashHex: parts[0],
+				clientAddressHashHex: strings.ToLower(parts[0]),
 				networkIdStr:         parts[1],
 				clientIdStr:          parts[2],
 			}
@@ -604,12 +604,16 @@ func upsertClientReliabilityStatsBlock(
 	// block's valid rows of the subnets it applies to; every other row keeps
 	// 1/k. The block is final, so its valid rows are all here.
 	keySharePpbs := map[rowKey]int64{}
+	settings := DefaultSubnetLatencySplitAbSettings()
 	func() {
 		drainRows := []subnetLatencyDrainRow{}
 		drainKeys := []rowKey{}
 		for _, key := range orderedKeys {
 			counters := rows[key]
 			if !subnetLatencyRowValid(counters) {
+				continue
+			}
+			if _, err := server.ParseId(key.networkIdStr); err != nil {
 				continue
 			}
 			clientAddressHash, err := hex.DecodeString(key.clientAddressHashHex)
@@ -627,7 +631,6 @@ func upsertClientReliabilityStatsBlock(
 			})
 			drainKeys = append(drainKeys, key)
 		}
-		settings := DefaultSubnetLatencySplitAbSettings()
 		blockTime := reliabilityBlockTime(blockNumber)
 		snapshot := subnetLatencySplitSnapshots.current(ctx, server.NowUtc(), settings)
 		sharePpbs, outcome := subnetLatencySplitDrainShares(drainRows, blockTime, snapshot, settings.Split)
@@ -637,8 +640,15 @@ func upsertClientReliabilityStatsBlock(
 		observeSubnetLatencySplitDrain(snapshot, outcome)
 	}()
 
-	rollupChunkCount := 5000
-	for chunk := range slices.Chunk(orderedKeys, rollupChunkCount) {
+	// The split is one decision per subnet. Never expose half of it if
+	// the worker stops between commits and retries with another snapshot.
+	for 0 < len(orderedKeys) {
+		end := min(len(orderedKeys), settings.DrainBatchRows)
+		for end < len(orderedKeys) && orderedKeys[end].clientAddressHashHex == orderedKeys[end-1].clientAddressHashHex {
+			end++
+		}
+		chunk := orderedKeys[:end]
+		orderedKeys = orderedKeys[end:]
 		clientAddressHashes := [][]byte{}
 		networkIdStrs := []string{}
 		clientIdStrs := []string{}
@@ -768,9 +778,21 @@ func upsertClientReliabilityStatsBlock(
 					send_byte_count = EXCLUDED.send_byte_count,
 					connection_excused_new_count = EXCLUDED.connection_excused_new_count,
 					valid = EXCLUDED.valid,
-					-- written once: a re-drain keeps the share the running
-					-- sums already hold
-					latency_share_ppb = COALESCE(client_reliability.latency_share_ppb, EXCLUDED.latency_share_ppb)
+					-- Preserve a completed allocation, including a NULL equal
+					-- split. An old worker may have committed just a prefix
+					-- before the high water mark advanced. Only if this subnet
+					-- lacked members at statement start, replace that prefix
+					-- with the same allocation as its newly inserted rows.
+					latency_share_ppb = CASE WHEN EXCLUDED.client_address_hash IN (
+						SELECT incoming.address_hash
+						FROM unnest($2::bytea[], $4::uuid[]) AS incoming(address_hash, client_id)
+						WHERE NOT EXISTS (
+							SELECT 1 FROM client_reliability AS stored
+							WHERE stored.block_number = $1
+								AND stored.client_address_hash = incoming.address_hash
+								AND stored.client_id = incoming.client_id
+						)
+					) THEN EXCLUDED.latency_share_ppb ELSE client_reliability.latency_share_ppb END
 				`,
 				blockNumber,
 				clientAddressHashes,

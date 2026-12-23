@@ -358,6 +358,8 @@ func payinSweepConfigFromVault() (*payinSweepConfig, error) {
 // week's batch sells in even slices over the next week, maker first, with a
 // bounded IOC for the rest.
 type payinSweepSettings struct {
+	// Journal write attempts per operator change under contention.
+	StateWriteAttempts int
 	// each week's batch sells in slices spread over this period
 	SpreadPeriod time.Duration
 	// at most this many slices of one coin in a batch
@@ -397,7 +399,8 @@ type payinSweepSettings struct {
 
 func defaultPayinSweepSettings() *payinSweepSettings {
 	return &payinSweepSettings{
-		SpreadPeriod: 7 * 24 * time.Hour,
+		StateWriteAttempts: 5,
+		SpreadPeriod:       7 * 24 * time.Hour,
 		// two a day at most
 		MaxSlices:     14,
 		MinSliceMicro: 25 * 1_000_000,

@@ -2,7 +2,6 @@ package connect
 
 import (
 	"context"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -47,7 +46,7 @@ func TestMessagesWithinASweepTickMarkActivityOnce(t *testing.T) {
 		for _, owner := range []struct {
 			name              string
 			updateActivity    func() bool
-			lastActivityNanos *atomic.Int64
+			lastActivityNanos *activityTime
 		}{
 			{name: "resident", updateActivity: resident.UpdateActivity, lastActivityNanos: &resident.lastActivityNanos},
 			{name: "forward", updateActivity: forward.UpdateActivity, lastActivityNanos: &forward.lastActivityNanos},
@@ -84,7 +83,7 @@ func TestActivityClockMarkWritesOnlyANewTime(t *testing.T) {
 		const tickCount = 5
 		time.Sleep(timersweep.DefaultTick)
 		synctest.Wait()
-		var lastActivityNanos atomic.Int64
+		var lastActivityNanos activityTime
 		writeCount := 0
 		for range tickCount {
 			for range 1000 {
@@ -165,8 +164,7 @@ func TestActivityClockCountsALateTickInTheIdleAllowance(t *testing.T) {
 		defer sweep.close()
 		tick := sweep.sweep.Tick()
 		// ticked by hand
-		clock := &activityClock{}
-		clock.lagNanos.Store(int64(tick))
+		clock := &activityClock{interval: tick}
 		exchange := &Exchange{
 			settings:      DefaultExchangeSettings(),
 			timerSweep:    sweep.sweep,
@@ -204,6 +202,44 @@ func TestActivityClockCountsALateTickInTheIdleAllowance(t *testing.T) {
 	})
 }
 
+// Activity and the idle watcher can both run before the clock goroutine
+// resumes. Only marks that read the stalled tick need its extra time.
+func TestActivityClockWatcherResumesBeforeLateTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sweep := newBubbleTimerSweep()
+		defer sweep.close()
+		tick := sweep.sweep.Tick()
+		clock := &activityClock{interval: tick}
+		exchange := &Exchange{
+			settings:      DefaultExchangeSettings(),
+			timerSweep:    sweep.sweep,
+			activityClock: clock,
+		}
+		allowance := exchange.settings.ForwardIdleTimeout
+		clock.tick()
+		forward := NewResidentForward(context.Background(), exchange, server.NewId())
+		defer forward.Cancel()
+		time.Sleep(allowance + time.Second)
+		if !forward.UpdateActivity() || forward.CancelIfIdle() {
+			t.Fatal("a fresh message lost its forward before the clock resumed")
+		}
+		clock.tick()
+		next := NewResidentForward(context.Background(), exchange, server.NewId())
+		defer next.Cancel()
+		next.UpdateActivity()
+		time.Sleep(tick)
+		clock.tick()
+		time.Sleep(allowance - tick - time.Nanosecond)
+		if forward.CancelIfIdle() || next.CancelIfIdle() {
+			t.Fatal("a forward lost part of its idle allowance")
+		}
+		time.Sleep(tick + time.Nanosecond)
+		if !forward.CancelIfIdle() || !next.CancelIfIdle() {
+			t.Fatal("a stalled tick extended a forward beyond its own idle allowance")
+		}
+	})
+}
+
 // Before the first tick, after the exchange ends and in an exchange without a
 // clock, a mark is the wall clock's own time.
 func TestActivityMarksReadTheWallClockWhileNoClockRuns(t *testing.T) {
@@ -228,7 +264,7 @@ func TestActivityMarksReadTheWallClockWhileNoClockRuns(t *testing.T) {
 
 		time.Sleep(10 * timersweep.DefaultTick)
 		synctest.Wait()
-		if exchange.activityClock.nanos.Load() == 0 {
+		if exchange.activityClock.current.Load() == nil {
 			t.Fatal("the exchange's clock did not run")
 		}
 		exchange.Close()

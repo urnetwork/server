@@ -149,6 +149,7 @@ Usage:
     bringyourctl payins approve-config
     bringyourctl payins release --week=<week> --coin=<coin>
     bringyourctl payins settle --transfer=<transfer> (--sent=<txid> | --not-sent)
+    bringyourctl payins settle-swap --transfer=<transfer> --btc-tx=<txid> --btc-amount=<amount>
 		bringyourctl wallets sync-circle
     bringyourctl wallets remove-refused-key --key=<key> [(--commit --expect=<digest>)]
     bringyourctl wallets disconnect --network_id=<network_id> [(--commit --expect=<digest>)]
@@ -471,7 +472,9 @@ Options:
     --intent=<intent_id>  A crypto invoice id.
     --week=<week>    With payins release, the sweep's week: its Monday, as YYYY-MM-DD.
     --coin=<coin>    With payins release, a sweep coin: btc, eth, sol, tao, usdc, zec or xmr.
-    --transfer=<transfer>  With payins settle, a wallet send whose outcome is unknown, by the id payins status names.
+    --transfer=<transfer>  A wallet send by the id payins status names.
+    --btc-tx=<txid>  With payins settle-swap, the verified venue withdrawal transaction for this XMR send.
+    --btc-amount=<amount>  Exact BTC delivered to the pinned exchange address after fees.
     --sent=<txid>    With payins settle, the transaction id the wallet shows for that send.
     --not-sent       With payins settle, the wallet shows no such send: its amount goes with the next week's transfer.
     --sanctions-cleared  With crypto credit, credit an invoice whose payment the sanctions screen held as a match (sanctions_hold): only once the owner and counsel cleared it. With crypto return, record the return of such a payment: only once the owner and counsel cleared it.

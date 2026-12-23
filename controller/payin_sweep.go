@@ -20,7 +20,8 @@ package controller
 //     sweep sends the week's ZEC to its pinned exchange deposit address, and
 //     the week's XMR to the swap venue, which sells it for BTC over the
 //     trustless XMR-BTC swap; that BTC is withdrawn to a pinned exchange
-//     deposit address and sold as the XMR's proceeds. USDC pay-ins are
+//     deposit address. Only a withdrawal the operator matched to a sent
+//     transfer with payins settle-swap sells as XMR proceeds. USDC pay-ins are
 //     credited, not sold.
 //   - Each coin's week, cut off at Monday 00:00 UTC, is sold in even slices
 //     over the next week. Each slice starts at a point of its share drawn with
@@ -54,6 +55,7 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,7 +71,9 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-const payinSweepStateVersion = 1
+// Older workers must refuse the new journal. They would otherwise treat
+// every deposit at the swap address as approved proceeds on the next run.
+const payinSweepStateVersion = 2
 
 // What the exchange tells about a product.
 type payinSweepProduct struct {
@@ -96,6 +100,7 @@ type payinSweepOrder struct {
 type payinSweepDeposit struct {
 	Id          string
 	NetworkHash string
+	CreatedAt   time.Time
 	// the amount, a decimal of the currency
 	Amount    string
 	Completed bool
@@ -222,6 +227,7 @@ const (
 	payinSweepSlicePlanned = "planned"
 	payinSweepSliceSelling = "selling"
 	payinSweepSliceSold    = "sold"
+	payinSweepSliceReview  = "review"
 )
 
 // One order of a slice.
@@ -259,6 +265,8 @@ type payinSweepSlice struct {
 	FeesMicro   int64     `json:"fees_micro,omitempty"`
 	StartedAt   time.Time `json:"started_at,omitzero"`
 	CompletedAt time.Time `json:"completed_at,omitzero"`
+	// An open order inherited from a journal without swap attribution.
+	Review bool `json:"review,omitempty"`
 }
 
 const (
@@ -275,23 +283,29 @@ const (
 // One week's send of a wallet coin: ZEC to its exchange deposit address, XMR
 // to the swap venue.
 type payinSweepTransfer struct {
-	Id         string    `json:"id"`
-	Coin       string    `json:"coin"`
-	Week       string    `json:"week"`
-	To         string    `json:"to"`
-	Base8      uint64    `json:"base8"`
-	ValueMicro int64     `json:"value_micro"`
-	Stage      string    `json:"stage"`
-	TxId       string    `json:"tx_id,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	Id         string `json:"id"`
+	Coin       string `json:"coin"`
+	Week       string `json:"week"`
+	To         string `json:"to"`
+	Base8      uint64 `json:"base8"`
+	ValueMicro int64  `json:"value_micro"`
+	Stage      string `json:"stage"`
+	TxId       string `json:"tx_id,omitempty"`
+	// The venue's withdrawal attested by the operator, and the exchange
+	// deposit that actually matched it once the transfer arrived.
+	SwapTxId      string    `json:"swap_tx_id,omitempty"`
+	SwapBase8     uint64    `json:"swap_base8,omitempty"`
+	SwapDepositId string    `json:"swap_deposit_id,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 const (
 	payinSweepSendSending   = "sending"
 	payinSweepSendSent      = "sent"
 	payinSweepSendCompleted = "completed"
+	payinSweepSendCanceled  = "canceled"
 )
 
 // One week's send of USDC to the destination.
@@ -332,6 +346,8 @@ type payinSweepState struct {
 	Transfers        []*payinSweepTransfer `json:"transfers"`
 	// exchange deposits taken in already, by their id
 	CountedDeposits map[string]bool `json:"counted_deposits"`
+	// Unattributed btc from the old journal, outside the sale plan.
+	ReviewBtcBase8 uint64 `json:"review_btc_base8,omitempty"`
 	// the week each batch last ran; for a wallet coin's transfer
 	// (key coin/transfer), its last period (payinSweepTransferPeriod)
 	BatchedWeek    map[string]string    `json:"batched_week"`
@@ -390,6 +406,31 @@ func decodePayinSweepState(raw []byte, mode string) (*payinSweepState, error) {
 	var state payinSweepState
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return nil, fmt.Errorf("payin sweep state: %w", err)
+	}
+	if state.Version == 1 {
+		// The old journal retained the deposit ids but no link to the
+		// venue. Preserve completed history and isolate unverified inventory.
+		if state.Mode == model.PayinSweepModeLive {
+			// A v1 worker may already have persisted the terminal reply
+			// while leaving the reservation in the sent stage.
+			for _, send := range state.Sends {
+				if send.Stage == payinSweepSendSent && send.Id != "" && send.Status == "canceled" {
+					send.Stage = payinSweepSendCanceled
+				}
+			}
+			state.ReviewBtcBase8 = state.PendingBase8["xmr"]
+			delete(state.PendingBase8, "xmr")
+			delete(state.ArrivedBase8, "xmr")
+			for _, slice := range state.Slices {
+				if slice.Coin == "xmr" && slice.Stage != payinSweepSliceSold {
+					slice.Review = true
+					if slice.Stage == payinSweepSlicePlanned {
+						slice.Stage = payinSweepSliceReview
+					}
+				}
+			}
+		}
+		state.Version = payinSweepStateVersion
 	}
 	if state.Version != payinSweepStateVersion || state.Mode != mode {
 		return nil, fmt.Errorf("payin sweep state is version %d in %s mode, not version %d in %s mode", state.Version, state.Mode, payinSweepStateVersion, mode)
@@ -940,29 +981,33 @@ func (self *payinSweepJob) batch(ctx context.Context, coin payinSweepCoin, now t
 		if err != nil {
 			return err
 		}
-		released = min(released, availableBase8)
-		take = min(take, availableBase8-released)
+		// The full week's receipts face the cap, even if some are
+		// temporarily unavailable. Wallet arrivals were capped on send.
 		if !coin.Wallet {
 			if allowed := self.allowance(coin.Name, week); allowed < payinSweepValueMicro(take, bid) {
 				capped := min(take, payinSweepUnitsFor(allowed, bid))
 				held, take = take-capped, capped
 			}
 		}
+		released = min(released, availableBase8)
+		take = min(take, availableBase8-released)
 	}
 	mark()
-	self.state.PendingBase8[coin.Name] = pending - take - held
+	self.state.PendingBase8[coin.Name] = pending - held
 	self.hold(ctx, coin.Name, week, held, payinSweepValueMicro(held, bid), now)
 	sell := (take + released) / increment * increment
 	value := payinSweepValueMicro(sell, bid)
 	if sell < minimum || value < self.settings.MinSliceMicro {
 		// too little to sell now: it waits for the next batch
-		self.state.PendingBase8[coin.Name] += take
 		self.event(ctx, now, "batch_waits", map[string]any{"coin": coin.Name, "week": week, "units": payinSweepDecimal(take + released), "value_micro": payinSweepValueMicro(take+released, bid)})
 		return nil
 	}
+	// Spend the release first. Each increment remainder keeps its
+	// original approval, and only scheduled ordinary units use the cap.
+	released = min(released, sell)
+	take = sell - released
 	self.state.ReleasedBase8[coin.Name] -= released
-	// what the increment leaves waits for the next batch
-	self.state.PendingBase8[coin.Name] += take + released - sell
+	self.state.PendingBase8[coin.Name] -= take
 	if !coin.Wallet {
 		self.commit(coin.Name, week, payinSweepValueMicro(take, bid))
 	}
@@ -1111,6 +1156,10 @@ func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSl
 		return nil
 	}
 	if now.Sub(record.CreatedAt) > self.settings.OrderRecoverAfter {
+		if slice.Review {
+			slice.Stage = payinSweepSliceReview
+			return nil
+		}
 		slice.Orders = slice.Orders[:len(slice.Orders)-1]
 		if len(slice.Orders) == 0 {
 			slice.Stage = payinSweepSlicePlanned
@@ -1125,6 +1174,9 @@ func (self *payinSweepJob) recoverOrder(ctx context.Context, slice *payinSweepSl
 func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
 	if len(slice.Orders) == 0 {
 		slice.Stage = payinSweepSlicePlanned
+		if slice.Review {
+			slice.Stage = payinSweepSliceReview
+		}
 		return nil
 	}
 	record := slice.Orders[len(slice.Orders)-1]
@@ -1149,7 +1201,7 @@ func (self *payinSweepJob) manage(ctx context.Context, slice *payinSweepSlice, n
 	if record.Kind != "maker" || record.Cancelling {
 		return nil
 	}
-	if now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
+	if slice.Review || now.Sub(record.CreatedAt) >= self.settings.MakerTimeout {
 		if err := self.ex.CancelOrder(ctx, record.OrderId); err != nil {
 			return err
 		}
@@ -1214,6 +1266,12 @@ func (self *payinSweepJob) settleOrder(ctx context.Context, slice *payinSweepSli
 // nextOrder completes the slice, or journals and sends a bounded IOC for its
 // remainder at the bid less the tolerance.
 func (self *payinSweepJob) nextOrder(ctx context.Context, slice *payinSweepSlice, now time.Time) error {
+	// Follow a pre-upgrade order to its final fill, with no replacement
+	// or automatic credit of its unverified proceeds.
+	if slice.Review {
+		slice.Stage = payinSweepSliceReview
+		return nil
+	}
 	product, err := self.product(ctx, slice.Product)
 	if err != nil {
 		return err
@@ -1481,13 +1539,14 @@ func (self *payinSweepJob) transfer(ctx context.Context, coin payinSweepCoin, no
 	if err != nil {
 		return err
 	}
-	released = min(released, spendable)
-	take = min(take, spendable-released)
 	held := uint64(0)
 	if allowed := self.allowance(coin.Name, week); allowed < payinSweepValueMicro(take, price8) {
 		capped := min(take, payinSweepUnitsFor(allowed, price8))
 		held, take = take-capped, capped
 	}
+	// As for exchange balances, availability limits today's send only.
+	released = min(released, spendable)
+	take = min(take, spendable-released)
 	mark()
 	self.state.WalletBase8[coin.Name] = pending - take - held
 	self.state.ReleasedBase8[coin.Name] -= released
@@ -1623,9 +1682,48 @@ func settlePayinSweepTransferById(state *payinSweepState, transferId string, txI
 	return fmt.Errorf("the live sweep has no send %s", transferId)
 }
 
-// arrivals takes in, live, what reached the exchange: ZEC deposits to its
-// pinned address whose hash is a sent transfer's, and every completed BTC
-// deposit to the swap venue's pinned address as XMR's proceeds.
+// A positive, exact count of satoshis. A settlement cannot be rounded.
+func payinSwapUnits(amount string) (uint64, error) {
+	whole, fraction, _ := strings.Cut(strings.TrimSpace(amount), ".")
+	if whole == "" || len(fraction) > 8 || strings.Trim(whole+fraction, "0123456789") != "" {
+		return 0, errors.New("expected a positive btc amount with at most eight decimal places")
+	}
+	units, err := payinSweepUnits8(amount)
+	if err != nil || units == 0 {
+		return 0, errors.New("invalid btc settlement amount")
+	}
+	return units, nil
+}
+
+// The venue has no withdrawal feed. Bind one verified withdrawal to one
+// journaled wallet send, without authorizing any other deposit at the address.
+func settlePayinSweepSwap(state *payinSweepState, transferId string, txId string, amount string, now time.Time) error {
+	txId = strings.ToLower(strings.TrimSpace(txId))
+	if hash, err := hex.DecodeString(txId); err != nil || len(hash) != 32 {
+		return errors.New("expected a 64-digit hexadecimal btc transaction id")
+	}
+	units, err := payinSwapUnits(amount)
+	if err != nil {
+		return err
+	}
+	var sent *payinSweepTransfer
+	for _, transfer := range state.Transfers {
+		if strings.EqualFold(transfer.SwapTxId, txId) {
+			return errors.New("this btc withdrawal is already recorded")
+		}
+		if transfer.Id == transferId {
+			sent = transfer
+		}
+	}
+	if state.Mode != model.PayinSweepModeLive || sent == nil || sent.Coin != "xmr" || sent.Stage != payinSweepTransferSent ||
+		sent.TxId == "" || sent.Base8 == 0 || sent.SwapTxId != "" || sent.CreatedAt.IsZero() || now.Before(sent.CreatedAt) {
+		return errors.New("expected an unsettled live xmr transfer with a confirmed wallet transaction")
+	}
+	sent.SwapTxId, sent.SwapBase8, sent.UpdatedAt = txId, units, now
+	return nil
+}
+
+// Credit only deposits matched to wallet sends or verified swap withdrawals.
 func (self *payinSweepJob) arrivals(ctx context.Context, now time.Time) error {
 	if !self.live() {
 		return nil
@@ -1640,7 +1738,7 @@ func (self *payinSweepJob) arrivals(ctx context.Context, now time.Time) error {
 				continue
 			}
 			for _, deposit := range deposits {
-				if deposit.Completed && !self.state.CountedDeposits[deposit.Id] && strings.EqualFold(deposit.NetworkHash, transfer.TxId) {
+				if deposit.Completed && deposit.Id != "" && transfer.TxId != "" && !self.state.CountedDeposits[deposit.Id] && strings.EqualFold(deposit.NetworkHash, transfer.TxId) {
 					units, err := payinSweepUnits8(deposit.Amount)
 					if err != nil {
 						return err
@@ -1650,40 +1748,75 @@ func (self *payinSweepJob) arrivals(ctx context.Context, now time.Time) error {
 					self.state.ArrivedBase8["zec"] += units
 					transfer.Stage, transfer.UpdatedAt = payinSweepTransferArrived, now
 					self.event(ctx, now, "transfer_arrived", map[string]any{"transfer": transfer.Id, "deposit": deposit.Id, "units": deposit.Amount})
+					break
 				}
 			}
 		}
 	}
 	if self.cfg.Enabled["xmr"] && self.cfg.XmrAsb != nil {
+		withdrawals := map[string]*payinSweepTransfer{}
+		for _, transfer := range self.state.Transfers {
+			if transfer.Coin == "xmr" && transfer.Stage == payinSweepTransferSent && transfer.TxId != "" &&
+				transfer.SwapTxId != "" && transfer.To == self.cfg.XmrAsb.MoneroAddress && !transfer.CreatedAt.Before(self.cfg.Start) {
+				withdrawals[transfer.SwapTxId] = transfer
+			}
+		}
+		if len(withdrawals) == 0 {
+			return nil
+		}
 		deposits, err := self.ex.Deposits(ctx, "BTC", self.cfg.XmrAsb.CoinbaseBtcDepositAddress)
 		if err != nil {
 			return err
 		}
 		for _, deposit := range deposits {
-			if !deposit.Completed || self.state.CountedDeposits[deposit.Id] {
+			transfer := withdrawals[strings.ToLower(deposit.NetworkHash)]
+			if transfer == nil || !deposit.Completed || deposit.Id == "" || self.state.CountedDeposits[deposit.Id] ||
+				deposit.CreatedAt.IsZero() || deposit.CreatedAt.Before(self.cfg.Start) || deposit.CreatedAt.Before(transfer.CreatedAt) || now.Before(deposit.CreatedAt) {
 				continue
 			}
-			units, err := payinSweepUnits8(deposit.Amount)
-			if err != nil {
-				return err
+			units, err := payinSwapUnits(deposit.Amount)
+			if err != nil || units != transfer.SwapBase8 {
+				continue
 			}
+			delete(withdrawals, transfer.SwapTxId)
+			transfer.Stage, transfer.SwapDepositId, transfer.UpdatedAt = payinSweepTransferArrived, deposit.Id, now
 			self.state.CountedDeposits[deposit.Id] = true
 			self.state.PendingBase8["xmr"] += units
 			self.state.ArrivedBase8["xmr"] += units
-			self.event(ctx, now, "swap_proceeds", map[string]any{"deposit": deposit.Id, "btc": deposit.Amount})
+			self.event(ctx, now, "swap_proceeds", map[string]any{"transfer": transfer.Id, "deposit": deposit.Id, "btc": deposit.Amount})
 		}
 	}
 	return nil
 }
 
+// Only a confirmed cancellation releases an unresolved send's reservation.
 func (self *payinSweepJob) owedMicro() int64 {
 	inflight := int64(0)
 	for _, send := range self.state.Sends {
-		if send.Stage != payinSweepSendCompleted {
+		if send.Stage != payinSweepSendCompleted && send.Stage != payinSweepSendCanceled {
 			inflight += send.Micro
 		}
 	}
 	return self.state.ProceedsMicro + self.state.UsdcPayinMicro - self.state.SentMicro - inflight
+}
+
+// Creation, recovery and polling can all deliver a terminal outcome.
+// The stage keeps it final across restarts and consumes the week's key.
+func (self *payinSweepJob) observeSend(ctx context.Context, send *payinSweepSend, result *payinSweepSendResult, now time.Time) error {
+	if result == nil || result.Id == "" || send.Id != "" && send.Id != result.Id {
+		return fmt.Errorf("payin sweep: no matching status for the %s send", send.Week)
+	}
+	send.Stage, send.Id, send.Status, send.NetworkHash, send.UpdatedAt = payinSweepSendSent, result.Id, result.Status, result.NetworkHash, now
+	switch result.Status {
+	case "completed":
+		send.Stage = payinSweepSendCompleted
+		self.state.SentMicro += send.Micro
+		self.event(ctx, now, "send_completed", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "network_hash": result.NetworkHash})
+	case "canceled":
+		send.Stage = payinSweepSendCanceled
+		self.event(ctx, now, "send_canceled", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "send_id": send.Id})
+	}
+	return nil
 }
 
 // send journals, then makes, the week's one send of USDC to the destination,
@@ -1698,27 +1831,21 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 			if err != nil {
 				return true, err
 			}
+			// A crash after saving the journal can precede the request.
+			// Resume that request only under its original idempotency key.
 			if found == nil {
-				result, err := self.ex.SendUsdc(ctx, send.To, payinSweepDecimal(uint64(send.Micro)*100), send.Idem)
+				found, err = self.ex.SendUsdc(ctx, send.To, payinSweepDecimal(uint64(send.Micro)*100), send.Idem)
 				if err != nil {
 					return true, err
 				}
-				found = result
 			}
-			send.Stage, send.Id, send.Status, send.NetworkHash, send.UpdatedAt = payinSweepSendSent, found.Id, found.Status, found.NetworkHash, now
-			return true, nil
+			return true, self.observeSend(ctx, send, found, now)
 		case payinSweepSendSent:
 			found, err := self.ex.SendStatus(ctx, send.Id)
 			if err != nil {
 				return true, err
 			}
-			send.Status, send.NetworkHash, send.UpdatedAt = found.Status, found.NetworkHash, now
-			if found.Status == "completed" {
-				send.Stage = payinSweepSendCompleted
-				self.state.SentMicro += send.Micro
-				self.event(ctx, now, "send_completed", map[string]any{"week": send.Week, "usdc_micro": send.Micro, "network_hash": found.NetworkHash})
-			}
-			return true, nil
+			return true, self.observeSend(ctx, send, found, now)
 		}
 	}
 	if slices.ContainsFunc(self.state.Sends, func(s *payinSweepSend) bool { return s.Week == week }) {
@@ -1758,7 +1885,9 @@ func (self *payinSweepJob) send(ctx context.Context, now time.Time) (bool, error
 		// unknown: looked up by its key next run
 		return true, err
 	}
-	send.Stage, send.Id, send.Status, send.NetworkHash, send.UpdatedAt = payinSweepSendSent, result.Id, result.Status, result.NetworkHash, now
+	if err := self.observeSend(ctx, send, result, now); err != nil {
+		return true, err
+	}
 	self.event(ctx, now, "send", map[string]any{"week": week, "usdc_micro": send.Micro, "send_id": result.Id})
 	return true, nil
 }
