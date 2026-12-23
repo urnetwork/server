@@ -125,6 +125,11 @@ func (self *userOvrSam) checkQuestion(ctx context.Context, label, state string, 
 	}
 }
 
+// newUserVariantBase and runUserOvrSam: Sam's phone takes in his NAS and his laptop, whose app makes the agents.
+func userOvrSamLog(agents int) []string {
+	return append([]string{"sidecar_admit by Sam's phone", "sidecar_admit by Sam's phone"}, userOvrAgentsLog("Sam", agents)...)
+}
+
 // How a case on Sam's network ends. URnetwork's services hold none of what was said, and no object of Sam's at all: his
 // NAS has the network's store.
 func (self *userOvrSam) came(ctx context.Context, said []string, came *userOvrCame) {
@@ -197,7 +202,7 @@ func TestE2eUserOvr3Community(t *testing.T) {
 		sam.phone.answer(ctx, "saygm", "keep")
 		sam.checkWakes(ctx, 2)
 		sam.checkQuestion(ctx, "after Sam's answer", "kept", false, 1)
-		sam.came(ctx, []string{task}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(1)})
+		sam.came(ctx, []string{task}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(1), statements: userOvrSamLog(1), alarms: map[string]int{userOvrAlarmMismatch: 1}})
 	})
 }
 
@@ -236,7 +241,7 @@ func TestE2eUserOvr4Community(t *testing.T) {
 		sam.checkQuestion(ctx, "after Use again", "in_use", false, 1)
 		const back, backAnswer = "Run the tests again.", "Thirteen tests pass."
 		laptop.serves(ctx, tester, userOvrSaygmFlash, back, backAnswer)
-		sam.came(ctx, []string{task, refused, carry, carried, back, backAnswer}, &userOvrCame{saygm: "in use", engy: "in use",
+		sam.came(ctx, []string{task, refused, carry, carried, back, backAnswer}, &userOvrCame{saygm: "in use", engy: "in use", statements: userOvrSamLog(3), alarms: map[string]int{userOvrAlarmMismatch: 1},
 			costs: append(userOvrOverrunCosts(1), userOvrCost{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1},
 				userOvrCost{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1})})
 	})

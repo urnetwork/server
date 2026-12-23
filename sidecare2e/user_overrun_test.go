@@ -194,7 +194,7 @@ func TestE2eUserOvr1(t *testing.T) {
 		// Release-notes asks for more itself, and Dana answers it with ur approve on her phone.
 		desk.close(writer)
 		dana.raiseByTool(ctx, writerId)
-		dana.came(ctx, []string{task, answer, next, nextAnswer, notes, notesAnswer, aliasAnswer}, &userOvrCame{saygm: "in use", engy: "in use", costs: []userOvrCost{
+		dana.came(ctx, []string{task, answer, next, nextAnswer, notes, notesAnswer, aliasAnswer}, &userOvrCame{saygm: "in use", engy: "in use", statements: userOvrDanaLog(2), alarms: map[string]int{userOvrAlarmMismatch: 2}, costs: []userOvrCost{
 			{model: "engy-" + userOvrEarlier, amount: userOvrEarlierWorst, count: 5}, {model: "saygm-" + userOvrR2, amount: userOvrPastCharge, count: 1},
 			// build-helper's next call and the three that read its balance, the notes and their alias, and the four of the raise
 			{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1 + 3 + 2 + 4}, {model: "saygm-" + userOvrR2, amount: 3 * userOvrCent, count: 1},
@@ -319,7 +319,7 @@ func TestE2eUserOvr1Midnight(t *testing.T) {
 		world.checkCounted(ctx, "in the new day", networkId, agentId, computemodel.ComputeBudgetAgent, computemodel.ComputeBudgetPeriodDay, userOvrSmallCharge, 0)
 		desk.checkBalance(ctx, "in the new day", world.settings.FundingNanoUsd-695*userOvrCent-userOvrSmallCharge, 0)
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 0)
-		dana.came(ctx, []string{task, next, last, answer}, &userOvrCame{saygm: "in use", engy: "in use",
+		dana.came(ctx, []string{task, next, last, answer}, &userOvrCame{saygm: "in use", engy: "in use", statements: userOvrDanaLog(1), alarms: map[string]int{userOvrAlarmMismatch: 1},
 			costs: append(userOvrOverrunCosts(1), userOvrCost{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1})})
 	})
 }
@@ -493,7 +493,7 @@ func TestE2eUserOvr2(t *testing.T) {
 		// Every charge is the network's, whole.
 		world.book(ctx, networkId, 10)
 		dana.checkOwed(ctx, len(hands))
-		dana.came(ctx, []string{ask, again, userOvrShelf, userOvrGuide}, &userOvrCame{saygm: "kept", engy: "in use", toppedUp: 1000 * userOvrCent, costs: []userOvrCost{
+		dana.came(ctx, []string{ask, again, userOvrShelf, userOvrGuide}, &userOvrCame{saygm: "kept", engy: "in use", toppedUp: 1000 * userOvrCent, statements: userOvrDanaLog(len(hands) + 1), alarms: map[string]int{userOvrAlarmMismatch: len(hands)}, costs: []userOvrCost{
 			{model: userOvrDayWork, amount: 450 * userOvrCent, count: len(hands)}, {model: "saygm-" + userOvrR2, amount: userOvrR2Worst, count: len(hands)},
 		}})
 	})
@@ -683,7 +683,7 @@ func TestE2eUserOvr2Holds(t *testing.T) {
 		desk.checkBalance(ctx, "after the record past the model's bounds", funding-hold-userPay7SearchPrice, hold)
 		corrected := world.correctRecord(ctx, 1_000, 250)
 		desk.checkBalance(ctx, "after the record was put right", funding-hold-userPay7SearchPrice-corrected, 0)
-		dana.came(ctx, []string{ask, answer, task, found}, &userOvrCame{saygm: "in use", engy: "in use", costs: []userOvrCost{
+		dana.came(ctx, []string{ask, answer, task, found}, &userOvrCame{saygm: "in use", engy: "in use", statements: userOvrDanaLog(2), costs: []userOvrCost{
 			{model: userOvrTeeCharged, amount: hold, count: 1}, {model: userOvrTeeCharged, amount: corrected, count: 1},
 			{kind: computemodel.ComputeChargeKindWebSearch, amount: userPay7SearchPrice, count: 1},
 		}})
@@ -834,7 +834,12 @@ func TestE2eUserOvr3(t *testing.T) {
 		if shown := ana.checkPrints(ctx, nil, "status"); strings.Contains(shown, "SayGM") {
 			t.Errorf("ur status still asks Ana:\n%s", shown)
 		}
-		acme.came(ctx, []string{task, again, ask, said, "The linker ran out of memory."}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(2)})
+		acme.came(ctx, []string{task, again, ask, said, "The linker ran out of memory."}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(2), alarms: map[string]int{userOvrAlarmMismatch: 2},
+			// Ana's phone and the directory of their tags, Cleo with a laptop and a phone, Ben and Dee whom she has administer
+			// the team, Finn and the runner, then their vaults and agents
+			statements: slices.Concat([]string{"sidecar_admit by Ana's laptop", "repo_create(directory) by Ana's laptop"}, userOvrAdmitLog(1), []string{"sidecar_admit by Cleo's laptop"},
+				userOvrAdmitLog(2), []string{"admin_set by Ana's laptop"}, userOvrAdmitLog(1), []string{"sidecar_admit by Ana's laptop"},
+				userOvrVaultLog("Ana", "Cleo", "Ben", "Dee", "Finn"), userOvrAgentsLog("Cleo", 1), userOvrAgentsLog("Ben", 1), []string{"repo_create(agent) by Cleo's laptop"})})
 	})
 }
 
@@ -893,7 +898,7 @@ func TestE2eUserOvr3Personal(t *testing.T) {
 				t.Errorf("%s's overrun after Keep using left the question %+v", step.agent, saygm)
 			}
 		}
-		dana.came(ctx, []string{task}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(4)})
+		dana.came(ctx, []string{task}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(4), statements: userOvrDanaLog(4), alarms: map[string]int{userOvrAlarmMismatch: 4}})
 	})
 }
 
@@ -991,6 +996,7 @@ func TestE2eUserOvr4(t *testing.T) {
 			t.Errorf("Acme's spend totals %+v, want %d with nothing refunded", spend.AllTotal, spent)
 		}
 		acme.came(ctx, []string{task, early, earlyAnswer, next, nextAnswer, plan, back, backAnswer, again}, &userOvrCame{saygm: "in use", engy: "in use",
+			statements: slices.Concat(userOvrTeamLog(), userOvrAgentsLog("Cleo", 7)), alarms: map[string]int{userOvrAlarmMismatch: 2},
 			costs: append(append(userOvrOverrunCosts(2), others.costs...),
 				userOvrCost{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 2}, userOvrCost{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1})})
 	})
@@ -1122,6 +1128,7 @@ func TestE2eUserOvr5(t *testing.T) {
 		world.checkBrokerRefuses(ctx, cleo.caller, computeservice.ComputeDirectRefusedStopped)
 		ana.checkBalance(ctx, "at the end", settings.FundingNanoUsd-spent, 0)
 		acme.came(ctx, []string{task, going, goingAnswer, lint, next, nextAnswer, plan, pack, back, backAnswer}, &userOvrCame{saygm: "stopped", engy: "kept",
+			statements: slices.Concat(userOvrTeamLog(), userOvrAgentsLog("Cleo", 7), userOvrAgentsLog("Ana", 1), userOvrAgentsLog("Cleo", 3)[1:]), alarms: map[string]int{userOvrAlarmMismatch: 5},
 			costs: append(append(userOvrOverrunCosts(4), others.costs...),
 				userOvrCost{model: userOvrDayWork, amount: userOvrDayWorkCharge, count: 1}, userOvrCost{model: "engy-" + userOvrR2, amount: userOvrPastCharge, count: 1},
 				userOvrCost{model: "saygm-" + userOvrR2, amount: 3 * userOvrCent, count: 1},
@@ -1173,6 +1180,7 @@ func TestE2eUserOvr5Window(t *testing.T) {
 			t.Errorf("%d calls were counted as served by another model, want 5", served)
 		}
 		acme.came(ctx, []string{task, lengthen}, &userOvrCame{saygm: "paused", engy: "in use",
+			statements: slices.Concat(userOvrTeamLog(), userOvrAgentsLog("Cleo", 5)), alarms: map[string]int{userOvrAlarmMismatch: 5},
 			costs: append(userOvrOverrunCosts(3), userOvrCost{model: "saygm-" + userOvrR2, amount: 3 * userOvrCent, count: 2})})
 	})
 }

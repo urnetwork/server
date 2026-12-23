@@ -55,6 +55,8 @@ type userOvrCame struct {
 	toppedUp int64
 	// every charge of the network
 	costs []userOvrCost
+	// what the broker tells its operator of the network's calls, by the alarm's kind, how many times
+	alarms map[string]int
 	// every signed statement of its log, as caseNetwork takes them
 	statements []string
 }
@@ -64,8 +66,11 @@ func userOvrOverrunCosts(runs int) []userOvrCost {
 	return []userOvrCost{{model: userOvrDayWork, amount: userOvrDayWorkCharge, count: runs}, {model: "saygm-" + userOvrR2, amount: userOvrPastCharge, count: runs}}
 }
 
-func userOvrCostKey(kind computemodel.ComputeChargeKind, model string, amount int64) string {
-	return fmt.Sprintf("%s of %s at %d nanodollars", kind, model, amount)
+// Charges of one kind, model and amount are told apart by their number alone, which counts gives out.
+func userOvrCostKey(counts map[string]int, kind computemodel.ComputeChargeKind, model string, amount int64) string {
+	charge := fmt.Sprintf("%s of %s at %d nanodollars", kind, model, amount)
+	counts[charge] += 1
+	return fmt.Sprintf("%s, number %d", charge, counts[charge])
 }
 
 // Every charge of a network, by its kind, the model it names and its amount.
@@ -77,6 +82,7 @@ func (self *userOvrWorld) costKeys(ctx context.Context, networkId sidecar.Id) ([
 	var keys []string
 	err = db.Tx(ctx, func(tx operator.DbTx) error {
 		keys = []string{}
+		counts := map[string]int{}
 		result, err := tx.Query(ctx, `SELECT kind, provider, coalesce(catalog_id, ''), amount_nano_usd FROM compute_charge WHERE network_id = $1`, networkId)
 		if err != nil {
 			return err
@@ -93,7 +99,7 @@ func (self *userOvrWorld) costKeys(ctx context.Context, networkId sidecar.Id) ([
 			if chargeKind := computemodel.ComputeChargeKind(kind); model == "" && chargeKind == computemodel.ComputeChargeKindInference {
 				model = userOvrDayWork
 			}
-			keys = append(keys, userOvrCostKey(computemodel.ComputeChargeKind(kind), model, amount))
+			keys = append(keys, userOvrCostKey(counts, computemodel.ComputeChargeKind(kind), model, amount))
 		}
 		return result.Err()
 	}, operator.DbIsolationReadCommitted, operator.DbReadOnly)
@@ -111,11 +117,11 @@ func (self *userOvrWorld) came(ctx context.Context, said []string, came *userOvr
 	}
 	screens, effects, networkId, name := closing.Screens(), closing.Effects(), sidecar.Id(came.network.NetworkId), came.network.Name
 	self.bookNetworks(ctx, networkId)
-	chargeKind, kindSpent := "charge of "+name, map[computemodel.ComputeChargeKind]int64{}
+	chargeKind, kindSpent, counts := "charge of "+name, map[computemodel.ComputeChargeKind]int64{}, map[string]int{}
 	for _, cost := range came.costs {
 		kindSpent[cost.chargeKind()] += int64(cost.count) * cost.amount
 		for range cost.count {
-			effects.Did(chargeKind, userOvrCostKey(cost.chargeKind(), cost.model, cost.amount))
+			effects.Did(chargeKind, userOvrCostKey(counts, cost.chargeKind(), cost.model, cost.amount))
 		}
 	}
 	effects.Read(chargeKind, func(ctx context.Context) ([]string, error) { return self.costKeys(ctx, networkId) })
@@ -145,6 +151,7 @@ func (self *userOvrWorld) came(ctx context.Context, said []string, came *userOvr
 		// the network's own log and vaults
 		network.draws = map[string]int64{sidecar.QuotaMeterEvs: 1}
 	}
+	self.expectAlarms(came.alarms)
 	closing.expect(network)
 	closing.finish(ctx, t)
 }

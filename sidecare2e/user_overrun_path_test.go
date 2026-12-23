@@ -92,7 +92,7 @@ func (self *userOvrOthers) goOn(ctx context.Context) int64 {
 		return err == nil && balance.HeldNanoUsd == 0, err
 	})
 	self.costs = []userOvrCost{
-		{kind: computemodel.ComputeChargeKindEnclaveRun, amount: userPayRoomDebit, count: 1},
+		{kind: computemodel.ComputeChargeKindEnclaveRun, model: payRoomShape, amount: userPayRoomDebit, count: 1},
 		{model: userOvrTeeCharged, amount: (inputTokens*prices.InputMicroUsdPerMillion + outputTokens*prices.OutputMicroUsdPerMillion) / 1_000, count: 1},
 		{kind: computemodel.ComputeChargeKindWebSearch, amount: userPay7SearchPrice, count: 1}, {model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1},
 	}
