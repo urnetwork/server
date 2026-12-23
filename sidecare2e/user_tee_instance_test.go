@@ -66,7 +66,8 @@ func (self *userTeeWorld) refusalCount(status int) int {
 }
 
 // Whether every script was taken and no call found none: the app made the calls the case names and no other, and gave up
-// canceledCount of them before an answer, as it does a hedge's loser.
+// canceledCount of them before an answer, as it does a hedge's loser. The seller refused none but for a machine's room,
+// and goneCount for a machine it had taken down.
 func (self *userTeeWorld) requireScriptSpent(canceledCount int) {
 	self.t.Helper()
 	if remaining := self.seller.service.Remaining(); remaining != 0 {
@@ -76,12 +77,15 @@ func (self *userTeeWorld) requireScriptSpent(canceledCount int) {
 	for _, refusal := range self.seller.service.Refusals() {
 		if errors.Is(refusal.Err, context.Canceled) {
 			canceled += 1
-		} else if refusal.Status != http.StatusTooManyRequests {
+		} else if refusal.Status != http.StatusTooManyRequests && refusal.Status != http.StatusNotFound {
 			self.t.Fatalf("the seller refused a call: %d %s, %v", refusal.Status, refusal.Reason, refusal.Err)
 		}
 	}
 	if canceled != canceledCount {
 		self.t.Fatalf("the app gave up %d calls, wanted %d", canceled, canceledCount)
+	}
+	if gone := self.refusalCount(http.StatusNotFound); gone != self.goneCount {
+		self.t.Fatalf("%d calls went to a machine the seller had taken down, wanted %d", gone, self.goneCount)
 	}
 }
 
@@ -152,7 +156,7 @@ func TestE2eUserTee1(t *testing.T) {
 	runUserTeeCase(t, 1, &userTeeWorldArgs{Instances: machines, CacheLifetime: 24 * time.Hour, FirstTokenP95: time.Millisecond, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: line 01 stands.", "Maple canary: line 15 stands.", "The second answers.",
-			"The second takes it.", "A third machine takes it.", "The lines are right.")
+			"The second takes it.", "A third machine takes it.", "The lines are right.", "The next machine takes it.")
 	}}, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-1-dana")
 		service := world.seller.service
@@ -356,6 +360,32 @@ func TestE2eUserTee1(t *testing.T) {
 		world.reached("her other runs")
 		checkUserTeeGateway(ctx, world, dana, gateway)
 		world.reached("the gateway")
+
+		// The seller takes the kept machine down while her device holds the nonces it fetched for the next call. The seller
+		// answers that call that the machine is gone, and the same call goes on with a fresh pair: she is asked nothing.
+		world.script("One more line.")
+		agent.prompt(ctx, "And one more line?")
+		awaitPassiveVaultT3(world.t, ctx, "the next call's admission", func(context.Context) (bool, error) {
+			return sidecar.InferTeeAheadForTest(dana.running, agent.runId)
+		})
+		down, ok := dana.pair(agent.runId)
+		if !ok {
+			world.t.Fatal("the run keeps no pair")
+		}
+		service.Instance(down.First.InstanceId).Withdraw()
+		world.goneCount += 1
+		base = len(service.Calls())
+		world.script("The next machine takes it.")
+		turn = agent.prompt(ctx, "Close the last line.")
+		replaced, ok := dana.pair(agent.runId)
+		if !ok || replaced.First.InstanceId == down.First.InstanceId || replaced.Second.InstanceId == down.First.InstanceId {
+			world.t.Fatalf("the run keeps %+v after the seller took down %s", replaced, down.First.InstanceId)
+		}
+		requireUserTeeServedBy(world.t, turn, replaced.First.InstanceId)
+		if gone := world.refusalCount(http.StatusNotFound); gone != world.goneCount || len(service.Calls()) != base+1 {
+			world.t.Fatalf("the seller answered %d calls that a machine is gone and served %d", gone, len(service.Calls())-base)
+		}
+		world.reached("the machine taken down")
 		world.requireScriptSpent(1)
 
 		runInstances := map[string]bool{}
@@ -364,7 +394,8 @@ func TestE2eUserTee1(t *testing.T) {
 				runInstances[call.body.GetAttestation().GetInstanceId()] = true
 			}
 		}
-		if kept := (map[string]bool{first.Id(): true, second.Id(): true, fresh.First.InstanceId: true, rekeyed.First.InstanceId: true}); !maps.Equal(runInstances, kept) {
+		if kept := (map[string]bool{first.Id(): true, second.Id(): true, fresh.First.InstanceId: true, rekeyed.First.InstanceId: true,
+			replaced.First.InstanceId: true}); !maps.Equal(runInstances, kept) {
 			world.t.Fatalf("the record names machines %v for the run, which kept %v", runInstances, kept)
 		}
 		// the broker's recovery comes round to the refused calls and the hedge's loser
