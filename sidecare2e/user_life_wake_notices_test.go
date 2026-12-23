@@ -565,7 +565,13 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			if index == 0 {
 				continue
 			}
+			pending, err := directory.Requests().Get(ctx, request)
+			if err != nil {
+				t.Fatal(err)
+			}
 			sam.approve(ctx, t, phone.name, phone.phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAccessRequest, Reads: []string{repoId.String()}})
+			// what the open app's next syncs do: they read the answer back and write it on the notice the others read
+			awaitUserTeam6DecisionNotice(ctx, t, directory, pending, sidecar.DirectoryRequestApproved)
 		}
 		if _, err := worldKeysAwaitGeneration(ctx, ben, repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("Ben was let in and has no key for the repo: %v", err)

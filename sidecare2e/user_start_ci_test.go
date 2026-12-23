@@ -450,6 +450,15 @@ func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
 		if !ok {
 			t.Fatal("the team policy does not hold tag:ci")
 		}
+		// what the job would build, which only the Owner's laptop holds
+		project, err := team.CreateRepo(ctx, owner, protocol.RepoKind_REPO_KIND_GENERAL)
+		if err != nil {
+			t.Fatalf("create the build's repo: %v", err)
+		}
+		const input = "fixture build input of the refused job"
+		if _, err := project.Write(ctx, &sidecar.EvsWriteArgs{Path: userStart3InputPath, Content: strings.NewReader(input), Size: int64(len(input))}); err != nil {
+			t.Fatalf("write the build's input: %v", err)
+		}
 		ana := userTeam4Enroll(ctx, t, world, team, owner, "ana", bridge.MemberRole_MEMBER_ROLE_ADMIN, false).member
 		if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{ana}); err != nil {
 			t.Fatalf("make Ana an Admin: %v", err)
@@ -512,7 +521,14 @@ func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
 		}
 
 		closing.Screens().Showed("second runner", "connect", sidecar.RedactAuthKey(output))
-		closing.Screens().Says("second runner", "connect", "auth key")
+		closing.Screens().SaysError("second runner", "connect", "the auth key is not valid", "Make a new key")
+		closing.Plant(world.T3().Net().Capture(), "build input", input)
+		closing.Screens().Reads("Olga's laptop", "build input", func(ctx context.Context) (string, error) {
+			var content bytes.Buffer
+			_, err := project.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userStart3InputPath, Fresh: true}, &content)
+			return content.String(), err
+		})
+		closing.Screens().Says("Olga's laptop", "build input", input)
 		closing.Effects().Refused("lease", "second runner")
 		closing.Effects().Read("lease", func(ctx context.Context) ([]string, error) {
 			active, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
@@ -530,8 +546,9 @@ func TestE2eUserStart3RefusesAKeyWhoseMakerLostTheRole(t *testing.T) {
 		}
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: owner.Follower().Client(), deviceNames: names,
-			statements: []string{"repo_create(directory) by Olga's laptop", "member_admit by Olga's laptop", "sidecar_admit by Olga's laptop",
-				"admin_set by Olga's laptop", "admin_set by Olga's laptop"},
+			files: []*caseRepoFile{{repo: project, path: userStart3InputPath, versions: []*caseFileWrite{{deviceName: "Olga's laptop", byteCount: len(input)}}}},
+			statements: []string{"repo_create(directory) by Olga's laptop", "repo_create by Olga's laptop", "member_admit by Olga's laptop",
+				"sidecar_admit by Olga's laptop", "admin_set by Olga's laptop", "admin_set by Olga's laptop"},
 		})
 		closing.finish(ctx, t)
 	})

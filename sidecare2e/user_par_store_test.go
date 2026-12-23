@@ -242,6 +242,7 @@ func runUserPar11Laptop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the laptop's app: %v", err)
 	}
+	hearCaseApp(t, app)
 	defer app.Close()
 	startCtx, stop := context.WithTimeout(ctx, 60*time.Second)
 	defer stop()
@@ -258,6 +259,16 @@ func runUserPar11Laptop(t *testing.T) {
 	state := sidecar.SidecarStateOnline
 	if input.StoreAtHome && input.Away {
 		state = sidecar.SidecarStateOffline
+		// an app is offline from its first moment, so the state alone does not say that it is up
+		s12SdkResult(startCtx, t, "unlock the restarted laptop", func(callback sdk.SidecarResultCallback) { app.Unlock("", callback) })
+		if err := s5Wait(startCtx, func() error {
+			if core := app.Core(); core == nil || core.ConfigFollower() == nil {
+				return errors.New("the restarted laptop follows no signed policy yet")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	userBot4AwaitReopenedAs(startCtx, t, app, input.LaptopId, state)
 	core := app.Core()

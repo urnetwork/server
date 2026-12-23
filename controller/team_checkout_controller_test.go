@@ -143,14 +143,8 @@ func testTeamStripePrice(item stripeTeamItem) *stripe.Price {
 		price.UnitAmount = 10000
 		price.UnitAmountDecimal = 10000
 	case stripeTeamItemSeats:
-		price.BillingScheme = stripe.PriceBillingSchemeTiered
-		price.TiersMode = stripe.PriceTiersModeGraduated
-		price.Tiers = []*stripe.PriceTier{
-			{UpTo: 5},
-			{UnitAmount: 2000, UnitAmountDecimal: 2000},
-		}
-		price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered
-		price.Recurring.Meter = "mtr_synthetic_seats"
+		price.UnitAmount = 2000
+		price.UnitAmountDecimal = 2000
 	case stripeTeamItemTransferOverage:
 		// $3 a TiB is 300/1024 cents a GiB
 		price.UnitAmountDecimal = 0.29296875
@@ -166,8 +160,8 @@ func testTeamStripePrice(item stripeTeamItem) *stripe.Price {
 }
 
 // Each item's Stripe price passes at pro.yml's amount and shape, and each way it can differ is
-// named: the amount, a seat tier, the included seats, the interval, the currency, an archived
-// price, a metered base and a licensed overage.
+// named: the amount, the interval, the currency, an archived price, a metered base or seat and a
+// licensed overage.
 func TestStripeTeamPriceMismatch(t *testing.T) {
 	prices := testTeamPrices()
 	prices.StorageGibMonthUsd = 0.02
@@ -203,20 +197,10 @@ func TestStripeTeamPriceMismatch(t *testing.T) {
 	differs(stripeTeamItemBase, func(price *stripe.Price) { price.UnitAmount = 9900; price.UnitAmountDecimal = 9900 })
 	differs(stripeTeamItemBase, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered })
 	differs(stripeTeamItemBase, func(price *stripe.Price) { price.BillingScheme = stripe.PriceBillingSchemeTiered })
-	// seats: another seat price, other included seats, a charge for the included seats, volume
-	// tiers, a flat fee, a third tier, a licensed price
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[1].UnitAmountDecimal = 1500 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[0].UpTo = 10 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[0].UnitAmountDecimal = 100 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[0].FlatAmountDecimal = 100 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.TiersMode = stripe.PriceTiersModeVolume })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[1].FlatAmountDecimal = 500 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Tiers[1].UpTo = 25 })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) {
-		price.Tiers = append(price.Tiers, &stripe.PriceTier{UnitAmountDecimal: 1000})
-	})
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeLicensed })
-	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Recurring.Meter = "" })
+	// a further seat at another amount, or the metered price that counted seats after the fact
+	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.UnitAmount = 1500; price.UnitAmountDecimal = 1500 })
+	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.BillingScheme = stripe.PriceBillingSchemeTiered })
+	differs(stripeTeamItemSeats, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeMetered })
 	// overage: another rate, or not metered
 	differs(stripeTeamItemTransferOverage, func(price *stripe.Price) { price.UnitAmountDecimal = 0.3 })
 	differs(stripeTeamItemTransferOverage, func(price *stripe.Price) { price.Recurring.UsageType = stripe.PriceRecurringUsageTypeLicensed })

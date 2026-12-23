@@ -23,7 +23,14 @@ import (
 // forms a new group for content read by the phone.
 func userFindAdmitPhone(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sdk.Sidecar) {
 	t.Helper()
-	identity := phone.Core().Identity()
+	userAdmitCore(ctx, t, owner, phone.Core())
+}
+
+// Admits a device that has opened its member replica, whatever runs it, and waits until it holds the network's config
+// and has signed its reader key.
+func userAdmitCore(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sidecar.Sidecar) {
+	t.Helper()
+	identity := phone.Identity()
 	if identity == nil || identity.SidecarId == owner.Sidecar().Identity().SidecarId ||
 		identity.ClientId == owner.Sidecar().Identity().ClientId {
 		t.Fatal("the phone has no independent identity")
@@ -37,7 +44,7 @@ func userFindAdmitPhone(ctx context.Context, t testing.TB, owner *sidecart3.T3De
 	if err := owner.Sidecar().DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the phone on the laptop: %v", err)
 	}
-	if _, err := phone.Core().ConfigFollower().WaitStanding(ctx); err != nil {
+	if _, err := phone.ConfigFollower().WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)
 	}
 	config := owner.Follower().Client()

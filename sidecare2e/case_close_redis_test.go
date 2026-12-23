@@ -24,6 +24,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered := func(row string, says string, pattern string) {
 		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Row: row, Says: says})
 	}
+	covered("api-3", "under POST /auth/sso-discover's own key prefix", `sso_discover\.\{address_`+caseRedisHash+`\}\.address`)
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "{dpop_<client_id>} (proof jti)", `\{dpop_`+caseRedisId+`\}[A-Za-z0-9_-]+`)
@@ -35,7 +36,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
 	covered("compute-1", "{cmpd_<k_p>} (direct calls in flight",
 		`\{cmpd_`+caseRedisHash+`\}:(n:[0-9]+|h:[0-9]+|q|r:[0-9a-f]{32}:[0-9a-f]{32})`)
-	covered("compute-1", "{cmpp_<k_p>} (direct calls pending", `\{cmpp_`+caseRedisHash+`\}:(f|p|d:[0-9]{8}:[cro])`)
+	covered("compute-1", "{cmpp_<k_p>} (direct calls pending", `\{cmpp_`+caseRedisHash+`\}:(f|p|d:[0-9]{8}:([crow]|n:[0-9a-f]{32}))`)
 	covered("api-13", "Redis network_tier_versioned:<network_id>", `network_tier_versioned:`+caseRedisId)
 	covered("api-13", "the connected_sidecar sorted set", `\{sq_`+caseRedisId+`\}connected_sidecar`)
 	covered("api-13", "the verified flag", `\{sq_`+caseRedisId+`\}verified`)

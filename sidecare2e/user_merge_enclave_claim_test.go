@@ -219,8 +219,18 @@ func (self *merge7Team) refuse(ctx context.Context, t testing.TB, what string, s
 		_, err := self.PostStatement(ctx, signer, signed)
 		return err
 	})
+	// the same admission under an id nobody claimed is one every reader takes, so the claim alone refuses it
+	unclaimed := proto.CloneOf(admission)
+	unclaimed.TagIds = merge7Tags(sidecar.NewEnclaveId())
+	unclaimedSigned, err := self.SignStatement(signer, bridge.SignedType_SIGNED_SIDECAR_ADMIT, unclaimed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, reader := range []*sidecart3.T3Device{self.desktop, self.laptop} {
 		merge7State(ctx, t, reader)
+		if verdict := reader.Follower().Client().Log().Check(unclaimedSigned, time.Now().UnixMilli()); !verdict.Accepted() {
+			t.Errorf("%s refuses %s even under an id of its own: %v", reader.Name, what, verdict.Refusal)
+		}
 		if verdict := reader.Follower().Client().Log().Check(signed, time.Now().UnixMilli()); !errors.Is(verdict.Refusal, sidecar.ErrConfigAuthority) {
 			t.Errorf("%s judges %s: %v", reader.Name, what, verdict.Refusal)
 		}

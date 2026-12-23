@@ -167,8 +167,14 @@ func checkUserTeepPicks(t testing.TB, dana *userTeePerson, prices map[string]str
 	if err := json.Unmarshal([]byte(encoded), disclosures); err != nil {
 		t.Fatal(err)
 	}
-	if view := dana.disclosure(disclosures, 1); strings.TrimSpace(view.Summary) == "" {
-		t.Fatal("the seller's disclosure has no summary line")
+	signed := dana.world.verified.Load().Disclosure(userTeeDisclosure).Locales[0].Summary
+	if view := dana.disclosure(disclosures, 1); signed == "" || view.Summary != signed {
+		t.Fatalf("the seller's disclosure is summed up as %q, the policy signs %q", view.Summary, signed)
+	}
+	for model := range prices {
+		if entry := userTeepEntry(dana.listing(), model); entry == nil || entry.DisclosureId != userTeeDisclosure || entry.DisclosureLine != signed {
+			t.Fatalf("the row of %s does not carry the summary line: %+v", model, entry)
+		}
 	}
 	if err := models.SetPick("chat", userTeeModel, false); err != nil {
 		t.Fatalf("pick the seller's model: %v", err)
@@ -270,8 +276,8 @@ func runUserTeep2(t *testing.T) {
 			{id: "unbound-key", wrapper: computetest.FakeInstanceFaultKey, checks: []string{sidecar.AttestTeeCheckBinding}},
 			// the quote's report data names the nonce too, so a machine that answers another fails to bind its key as well
 			{id: "other-nonce", wrapper: computetest.FakeInstanceFaultReplay, checks: []string{sidecar.AttestCheckBody, sidecar.AttestTeeCheckBinding}},
-			{id: "gpu-cc-off", gpus: 1, gpu: computetest.FakeGpuFaultCcOff, checks: []string{sidecar.AttestCheckGpu}},
-			{id: "gpu-devtools", gpus: 1, gpu: computetest.FakeGpuFaultDevTools, checks: []string{sidecar.AttestCheckGpu}},
+			{id: "gpu-cc-off", gpus: 1, gpu: computetest.FakeGpuFaultCcOff, claims: userTeepGpuUnmeasured, checks: []string{sidecar.AttestCheckGpu}},
+			{id: "gpu-devtools", gpus: 1, gpu: computetest.FakeGpuFaultDevTools, claims: append([]string{"dbgstat"}, userTeepGpuUnmeasured...), checks: []string{sidecar.AttestCheckGpu}},
 			// Also: the vendor's collateral past the policy's age, and under its evaluation number.
 			{id: "old-collateral", cpu: computetest.FakeTeeFaultCollateralAged, checks: []string{sidecar.AttestTeeCheckCollateral}},
 			{id: "low-evaluation", cpu: computetest.FakeTeeFaultTcbEvaluationLow, checks: []string{sidecar.AttestTeeCheckCollateral}},
@@ -299,7 +305,9 @@ func runUserTeep2(t *testing.T) {
 			alone := *machine
 			alone.id = "one-" + machine.id
 			world.listTeepMachines(&alone, beside)
+			judged := len(world.seller.evidence.NrasCalls())
 			refused = append(refused, dana.requireTeepRefused(ctx, alone.id, 0, 2, append(slices.Clone(alone.checks), beside.checks...)...))
+			world.requireTeepJudged(&alone, judged)
 		}
 		// NVIDIA's verdict is under a key no policy pins, on a machine whose GPU is sound.
 		asked := len(world.seller.evidence.NrasCalls())
@@ -314,6 +322,7 @@ func runUserTeep2(t *testing.T) {
 		}) {
 			t.Fatalf("NVIDIA answered %d times, wanted two verdicts under another root", len(verdicts))
 		}
+		dana.requireTeepGpusRead(ctx)
 		world.reached("each failure alone")
 		world.cutAt(ctx, 0, 2, dana)
 
@@ -553,6 +562,7 @@ func runUserTeep4(t *testing.T) {
 	}}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		service := world.seller.service
+		started := world.seller.clock.Now()
 		broker := world.openTeepFaults()
 		dana := world.addPerson(ctx, "user-teep-4-dana")
 
@@ -589,6 +599,7 @@ func runUserTeep4(t *testing.T) {
 		// Step 3: a relay that changes an answer, sends part of it, none of it or the one before. The seller answered, so
 		// each call was made once, and nothing of it is shown.
 		const hidden = "Osprey canary"
+		refused := []sidecar.Id{}
 		for _, fault := range []computetest.FakeBrokerFault{
 			computetest.FakeBrokerFaultFlipAnswer, computetest.FakeBrokerFaultCutAnswer, computetest.FakeBrokerFaultDropAnswer, computetest.FakeBrokerFaultReplayAnswer,
 		} {
@@ -608,6 +619,7 @@ func runUserTeep4(t *testing.T) {
 			if made := len(service.Calls()) - before; made != 2 || broker.Count(fault) != 2 {
 				t.Fatalf("%s: the seller opened %d calls and the broker altered %d, wanted two of each", fault, made, broker.Count(fault))
 			}
+			refused = append(refused, altered.runId)
 		}
 		world.lieTeep(broker)
 		agent.requireServed(ctx, "And low water?", "At noon.", userTeeRegion)
@@ -621,6 +633,19 @@ func runUserTeep4(t *testing.T) {
 		if len(service.Calls()) != opened {
 			t.Fatal("a nonce sent a second time opened a call")
 		}
+
+		// Her record holds a verified result for each answer that opened, and of the others that they were refused.
+		kept := dana.modelCalls(ctx)
+		if len(kept) != 3 {
+			t.Fatalf("the record holds %d model calls, wanted the three whose answers opened: %s", len(kept), dana.recordState())
+		}
+		for _, call := range kept {
+			world.requireTeepAttested(call.body, started)
+			if call.runId != agent.runId {
+				t.Fatalf("the record holds a result for run %s, whose answer never opened", call.runId)
+			}
+		}
+		dana.requireTeepRefusalsRecorded(ctx, refused...)
 
 		// Holds: nothing of a request or an answer is outside her device and the machine.
 		texts := []string{"Juniper canary", "Maple canary", "Cedar canary", hidden}
@@ -659,6 +684,7 @@ func runUserTeep5(t *testing.T) {
 		t := world.t
 		service := world.seller.service
 		ledger := world.computeLedgerWorld.settings
+		started := world.seller.clock.Now()
 		broker := world.openTeepFaults()
 		dana := world.addPerson(ctx, "user-teep-5-dana")
 		networkId := dana.running.Identity().NetworkId
@@ -702,6 +728,12 @@ func runUserTeep5(t *testing.T) {
 			t.Fatalf("a charge that agrees was disputed: %+v", mismatches[0])
 		}
 
+		// 60 input tokens more are over 50 and under 2%: her device lets them stand, as it does 6 output tokens.
+		near := &computetest.FakeInferenceUsage{InputTokens: 4060, OutputTokens: 306}
+		if row := charged(near); row.AmountNanoUsd != userTeepPrice(t, catalog, near) || len(shown.mismatches()) != 0 {
+			t.Fatalf("a charge of %+v against %+v sealed was disputed %d times", row.Units, sealed, len(shown.mismatches()))
+		}
+
 		// Step 2: the seller's clear usage is 5% over what the machine sealed.
 		disputed := charged(over)
 		mismatches := shown.mismatches()
@@ -724,8 +756,10 @@ func runUserTeep5(t *testing.T) {
 		world.reached("the held charge")
 
 		// Step 3: the seller's record of the request, once it is read again, agrees with the machine. A person at
-		// URnetwork settles the charge at it, and deciding again moves nothing more.
-		call := service.Calls()[1]
+		// URnetwork settles the charge at it, by the two calls `sidecarctl compute adjust` makes, first with --refund and
+		// --amount and then with --dispute and --uphold. Deciding again moves nothing more.
+		sold := service.Calls()
+		call := sold[len(sold)-1]
 		record, err := service.Records().ByProviderRequestId(call.InvocationId)
 		if err != nil || !service.Records().Drop(call.InvocationId) {
 			t.Fatalf("the seller's record of the call: %v", err)
@@ -740,7 +774,7 @@ func runUserTeep5(t *testing.T) {
 			t.Fatalf("the review returns %d nano-USD, wanted %d", back, want)
 		}
 		refund, err := computeledger.ComputeRefundCharge(world.env, ctx, ledger, &computeledger.ComputeRefundChargeRequest{
-			NetworkId: &networkId, ChargeId: disputed.ChargeId, AmountNanoUsd: back, CostBackNanoUsd: back, SubjectRef: &mismatch.RequestId,
+			NetworkId: &networkId, ChargeId: disputed.ChargeId, AmountNanoUsd: back, CostBackNanoUsd: back,
 		})
 		if err != nil || refund.Write == nil || !refund.Write.Written {
 			t.Fatalf("return what the seller did not bill: %+v, %v", refund, err)
@@ -838,6 +872,17 @@ func runUserTeep5(t *testing.T) {
 		}
 		unmetered := dana.newAgent("unmetered", userTeeModel, sidecar.HarnessHedgeOff)
 		unmetered.awaitRefusal(ctx, unmetered.send("Juniper canary: how much is it?"), sidecar.InferErrorTeeUnverified, "the provider's answer sealed no usage")
+		dana.requireTeepRefusalsRecorded(ctx, unmetered.runId)
+
+		// Her record holds each answered call with its verified result, and none of the one she stopped. The unmetered
+		// call was read above, by its refusal.
+		kept := slices.DeleteFunc(dana.modelCalls(ctx), func(call *userTeeModelCall) bool { return call.runId == unmetered.runId })
+		if answered := len(service.Calls()) - 2; len(kept) != answered {
+			t.Fatalf("the record holds %d model calls, wanted the %d answered: %s", len(kept), answered, dana.recordState())
+		}
+		for _, call := range kept {
+			world.requireTeepAttested(call.body, started)
+		}
 
 		world.clock.Advance(time.Hour)
 		world.requireLedger(ctx, directFixtureFunding, dana)

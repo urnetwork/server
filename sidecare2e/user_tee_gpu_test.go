@@ -233,6 +233,11 @@ func TestE2eUserTee11(t *testing.T) {
 			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
 			settings.SessionClaimRenewAfter = 16 * time.Hour
 		},
+		Close: func(closing *caseClose) {
+			leaveUserTeeChecks(closing, userTeeRecorded)
+			// each refusal names the check it failed
+			closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: filed.", "Filed too.", string(sidecar.InferErrorTeeUnverified), "need 2 ("+gpu+")", "need 2 ("+measurement+")")
+		},
 	}, func(ctx context.Context, world *userTeeWorld) {
 		// the policy pins a machine of one GPU and one of eight, whose driver and VBIOS stand at its floor
 		for _, gpus := range []int{1, userTeeGpuCount} {

@@ -378,6 +378,8 @@ func (self *home3Store) wakePhone(ctx context.Context, t testing.TB, closing *ca
 	}
 	app.SetForeground(false)
 	awaitPaused(true)
+	// the system lets the app end its work, its stream to the NAS too, before it takes the network from it
+	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOffline, "")
 	world.Ingress.SetOffline(userVariantPhone, true)
 	before := len(phone.vendor.Submissions())
 	if status := self.write(ctx, t, self.laptop, home3Asleep, text, 0); status != "written" {
@@ -729,9 +731,11 @@ func TestE2eUserHome3OlderHead(t *testing.T) {
 			t.Fatalf("copy the NAS's disk: %v\n%s", err, output)
 		}
 		store.plugIn(ctx, t)
-		if status := store.write(ctx, t, world.Laptop, home3Plan, second, base.Version); status != "written" {
+		// a laptop that has not found the NAS again yet keeps the change until it has
+		if status := store.write(ctx, t, world.Laptop, home3Plan, second, base.Version); status != "written" && status != "queued" {
 			t.Fatalf("the laptop's second plan is %s", status)
 		}
+		store.delivered(ctx, t)
 		store.awaitOpen(ctx, t, app, home3Plan, second)
 		// a write alone raises no pin: the laptop has seen a version once it reads it (§11.9)
 		store.awaitRead(ctx, t, world.Laptop, home3Plan, second)

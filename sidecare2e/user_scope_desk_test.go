@@ -37,13 +37,21 @@ func openUserScopeDesk(ctx context.Context, t testing.TB, world *teeComputeWorld
 	if err := worldAgeNetwork(ctx, network.NetworkId, smoke.Mail.SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), string(userFl4Policy(t, smoke.Mail.AclGrants))); err != nil {
+	grants := []json.RawMessage{}
+	for _, grant := range smoke.Mail.AclGrants {
+		grants = append(grants, json.RawMessage(grant))
+	}
+	// Dana lets a run that read her mail use a TEE machine whose holder nobody has proved, as her Harness's model is (TEE-5)
+	policy := userFlPolicy(t, map[string]any{"providers": []string{"*"}, "anonymous_private": true}, map[string]any{"grants": grants})
+	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), string(policy)); err != nil {
 		t.Fatal(err)
 	}
 	mailbox := worldSmokeMailInbound(t, world.World, smoke, network)
 	desk := &userScopeDesk{world: world, letters: map[string]*userFlMail{}}
 	for name, code := range codes {
-		message := deliverUserFlMail(t, ctx, world.World, mailbox, "Your sign-in code for "+name, "Your verification code is "+code+".")
+		letter := "Your verification code is " + code + "."
+		closing.Plant(closing.currentCapture(), userScopeLetterKind(name), letter)
+		message := deliverUserFlMail(t, ctx, world.World, mailbox, "Your sign-in code for "+name, letter)
 		desk.letters[name] = newUserFlMail(t, message.Read.RepoId, message.Entry.Entry, mcp.McpTrustUntrusted)
 	}
 	desk.place = &userFlPlace{world: world, store: &userPlanHostedStore{world: world.World}, networkId: sidecar.Id(network.NetworkId),
@@ -61,6 +69,9 @@ func openUserScopeDesk(ctx context.Context, t testing.TB, world *teeComputeWorld
 	desk.harness = harness
 	return desk
 }
+
+// What the close calls the text of the letter to a reader, which is the member's devices' alone.
+func userScopeLetterKind(name string) string { return "letter to the " + name }
 
 // An agent of the stock Harness on one model, allowed to read mail alone.
 type userScopeAgent struct {
@@ -103,6 +114,13 @@ func (self *userScopeAgent) read(ctx context.Context, t testing.TB, mail *userFl
 	ended := self.events.await(ctx, t, "the letter read on "+self.model, &self.next, func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventToolExecutionEnd
 	})
+	settled := self.events.await(ctx, t, "the run's end on "+self.model, &self.next, func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventAgentSettled
+	})
+	stopReason := ""
+	if settled.Decode("stopReason", &stopReason); stopReason != sidecar.HarnessStopEnded {
+		t.Fatalf("the agent on %s read the letter and then stopped with %q: %s", self.model, stopReason, settled.Field("errorMessage"))
+	}
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatalf("the agent on %s did not finish: %v", self.model, err)
 	}

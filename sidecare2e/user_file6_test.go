@@ -49,7 +49,8 @@ func openUserFile6Team(ctx context.Context, t testing.TB, world *computeLedgerWo
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.OwnerDeviceSettings = "acme", 1, nil, configure
 	settings.Grants = []string{
-		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		// no read or write, which would open every general repo to every member
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["dial", "route", "send"]}`,
 		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
 	}
 	settings.SidecarLimits = maps.Clone(settings.SidecarLimits)
@@ -134,6 +135,7 @@ func TestE2eUserFile6(t *testing.T) {
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
 		closing.Plant(closing.currentCapture(), "a prompt", userFile6Mention)
+		reach.keepHistory(t)
 		owner := openUserFileWriter(ctx, t, acme.owner)
 		created, err := acme.CreateRepo(ctx, acme.owner, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {
@@ -173,6 +175,7 @@ func TestE2eUserFile6(t *testing.T) {
 		if closed.ReadOnly != userFile6Closed || closed.Path != "" || closed.Location != "" || closed.Preview != "" || closed.Why != "" || closed.Size != 0 || closed.Name != userFile6Name {
 			t.Errorf("Dana's mention of a file she can't open shows %+v", closed)
 		}
+		closing.Screens().Says("laptop", "a file's card", userFile6Closed)
 		for _, request := range []map[string]any{{"query": "salaries"}, {"query": "heron budget"}, {"pattern": "**/*.csv"}} {
 			if found := findUserFiles(t, desk.app, request); len(found.Files) != 0 {
 				t.Errorf("Dana's find of %v still gives %v", request, userFoundPaths(found))
@@ -221,7 +224,9 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	}
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: userFile6Agent, Description: "Checks the pay sheet", Entry: userFile6Agent, Trusted: true,
 		Agents: []sidecar.ProgramAgent{{Role: "Checker", Spec: sidecar.HarnessAgentSpec{Name: userFile6Agent, Profile: sidecar.HarnessProfileLocal,
-			Model: computetest.ScriptedModelDefaultName, Instructions: "Check what Dana asks for.", Tools: []string{sidecar.HarnessToolEvsRead}, SingleAttempt: true}}},
+			Model: computetest.ScriptedModelDefaultName, Instructions: "Check what Dana asks for.", Tools: []string{sidecar.HarnessToolEvsRead},
+			// no reviewer of its deliveries, whose model this world has none of
+			Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}},
 		Inputs: []sidecar.ProgramInput{{Name: "work", Kind: sidecar.ProgramInputText, Prompt: "What to check"}}}
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save Dana's program: %v", err)
@@ -319,6 +324,7 @@ func exportUserFile6Program(t testing.TB, reach *userFileReach, program sidecar.
 	raw, err := programs.ReviewExport(program.String(), `{"history":true}`)
 	review := userReviewJson[sidecar.ProgramExportReview](t, raw, err)
 	reach.closing.Screens().Showed("laptop", "the program's export sheet", raw)
+	reach.closing.Screens().Says("laptop", "the program's export sheet", `"name":"`+userFile6Agent+`"`, `"history":true`)
 	path := filepath.Join(t.TempDir(), userFile6Agent+".agentx")
 	if _, err := programs.Export(review.ReviewId, path); err != nil {
 		t.Fatalf("export the program: %v", err)
@@ -371,6 +377,7 @@ func openUserFile6Sam(ctx context.Context, t testing.TB, reach *userFileReach, a
 	device := network.Owner()
 	reach.public.awaitPolicy(ctx, device.Sidecar())
 	self := &userFile6Sam{userFileReach: reach, desk: openUserToolDesk(ctx, t, reach.World, device, reach.desk.cli.executable, userFileReachMethods(device)...)}
+	self.desk.model.own = reach.desk.model.own
 	for _, methods := range [][]*sidecar.DaemonMethod{sidecar.ProgramDaemonMethods(self.desk.daemon), sidecar.ProgramImportDaemonMethods(self.desk.daemon)} {
 		for _, method := range methods {
 			if err := self.desk.daemon.RegisterMethod(method); err != nil {

@@ -449,6 +449,7 @@ type cache11Upstream struct {
 
 func runUserCache11(t *testing.T) {
 	stock := readCacheStackRun(t, "CACHE-11")
+	closing := stock.close(t)
 	transcript := userGate2Transcript(t)
 	executable := buildUserGatewayUr(t)
 	writeCache11Claude(t, executable)
@@ -470,7 +471,8 @@ func runUserCache11(t *testing.T) {
 				Id: fmt.Sprintf("3f6ab3ac-84d2-4f05-a511-00000000001%d", index), Model: upstream.model, TurnCount: cache11TurnCount, Again: true,
 			})
 		}
-		installCache11Gateway(t, ctx, world, cli, running)
+		closing.Screens().Showed(cache21DeskLaptop, cacheRunTerminal, installCache11Gateway(t, ctx, world, cli, running))
+		closing.Screens().Says(cache21DeskLaptop, cacheRunTerminal, "run ur claude")
 
 		salts := map[string]bool{}
 		for index, upstream := range upstreams {
@@ -493,16 +495,17 @@ func runUserCache11(t *testing.T) {
 		}
 
 		checkCache11Charges(t, ctx, world, callers[0], len(world.provider.Calls()), world.callCount())
+		checkCacheStackMoney(t, ctx, world.client(callers[0].device), settings, world.usages())
 		checkCache11Record(t, ctx, world, callers, records, upstreams, stock)
-		checkCache11Privacy(t, world, upstreams)
+		checkCache11Privacy(t, world, upstreams, closing)
 
 		cli.confirm(t, ctx, "take the gateway's settings out", "uninstall", "claude", "--gateway")
 		if removed := cli.status(t, ctx); removed.Listener.Serving || len(removed.Grants.Grants) != 0 {
 			t.Fatalf("the uninstall left a gateway grant: %+v", removed)
 		}
 		stock.completed = true
+		closing.finish(ctx, t)
 	})
-	stock.report(t)
 }
 
 // The calls that reached an instance, as the direct provider's are read. What tells two apart there is the key each
@@ -524,8 +527,8 @@ func cache11TeeCalls(t testing.TB, world *cacheStackWorld) []*computetest.FakeIn
 }
 
 // Dana reads and acknowledges the provider's disclosure, then installs the gateway for Claude Code, whose tiers the
-// models key names already.
-func installCache11Gateway(t testing.TB, ctx context.Context, world *cacheStackWorld, cli *userGatewayCli, running *sidecar.Sidecar) {
+// models key names already. Returns what her terminal showed of the install.
+func installCache11Gateway(t testing.TB, ctx context.Context, world *cacheStackWorld, cli *userGatewayCli, running *sidecar.Sidecar) string {
 	t.Helper()
 	view := userDirectDisclosureView(t, ctx, running, 2, 0)
 	if output, err := answerUserCliPrompt(t, cli.command(ctx, cli.executable, "disclosures", "ack", directFixtureDisclosure),
@@ -545,6 +548,7 @@ func installCache11Gateway(t testing.TB, ctx context.Context, world *cacheStackW
 	if !grant.Listener.Serving || len(grant.Grants.Grants) != 1 || grant.Grants.Grants[0].Grant.Harness != sidecar.HarnessModelsClaudeCode {
 		t.Fatalf("the install left no serving grant for Claude Code: %+v", grant)
 	}
+	return shown
 }
 
 // One whole session of Claude Code's, started by ur claude and ended after its last answer. before, where a case has
@@ -796,6 +800,7 @@ func checkCache11Record(t testing.TB, ctx context.Context, world *cacheStackWorl
 			if got := cache11RequestBlocks(rebuilt.Request); !slices.Equal(got, want) {
 				t.Fatalf("the record of call %d of %s is not what Claude Code sent:\nsent     %.1200q\nrecorded %.1200q", index+1, upstream.model, want, got)
 			}
+			caseCloseRunning.Load().Screens().Showed(cacheStackOther, cacheStackRecorded, cache11RequestText(rebuilt.Request))
 		}
 		for _, node := range view.Nodes {
 			if node.Invalid != nil || node.Body == nil {
@@ -847,18 +852,34 @@ func cache11RequestBlocks(request *sidecar.InferRequest) []cache11Block {
 	return blocks
 }
 
-// The broker's log names no text, salt or key of a call, and a sealed call crossed it as ciphertext alone.
-func checkCache11Privacy(t testing.TB, world *cacheStackWorld, upstreams []*cache11Upstream) {
+// A rebuilt request as a person reads it: a line for each of its blocks.
+func cache11RequestText(request *sidecar.InferRequest) string {
+	text := strings.Builder{}
+	for _, block := range cache11RequestBlocks(request) {
+		text.WriteString(block.place + "\n")
+	}
+	return text.String()
+}
+
+// The broker's log names no text, salt or key of a call, nor does anything else the case's services hold, and a sealed
+// call crossed it as ciphertext alone.
+func checkCache11Privacy(t testing.TB, world *cacheStackWorld, upstreams []*cache11Upstream, closing *caseClose) {
 	t.Helper()
 	forbidden := map[string]string{"the system text": "Read each of the rehearsal's notes in order", "a tool's result": "The second arrangement held",
 		"an answer": "Every note names"}
+	needles, unshown := map[string]string{"the system text": forbidden["the system text"], "a tool's result": forbidden["a tool's result"]}, map[string]string{}
+	closing.Screens().Says(cacheStackOther, cacheStackRecorded, needles["the system text"], needles["a tool's result"])
 	for _, upstream := range upstreams {
 		key, err := sidecar.InferCacheSaltRoutingKey(upstream.salt)
 		if err != nil {
 			t.Fatal(err)
 		}
-		forbidden["the salt of "+upstream.model], forbidden["the cache key of "+upstream.model] = upstream.salt, key
+		for name, value := range map[string]string{"the salt of " + upstream.model: upstream.salt, "the cache key of " + upstream.model: key} {
+			forbidden[name], needles[name] = value, value
+			unshown[name] = "the gateway puts it into each request itself and shows it to nobody"
+		}
 	}
+	plantUserCache(closing, closing.currentCapture(), needles, unshown)
 	world.checkDirectLog(forbidden)
 	if envelopes := world.tee.faults.Envelopes(); len(envelopes) != cache11TurnCount+1 || slices.ContainsFunc(envelopes, func(envelope []byte) bool {
 		return slices.ContainsFunc([]string{"rehearsal's notes", "second arrangement", upstreams[len(upstreams)-1].salt}, func(text string) bool {

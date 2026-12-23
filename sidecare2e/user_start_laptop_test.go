@@ -171,7 +171,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		}
 
 		// its name on both devices, and its private name on the laptop
-		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
+		nameUserStart2Laptop(ctx, t, closing, laptop, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
 		requireUserStart2PhoneName(ctx, t, world, laptop, "dana-laptop", echo)
 
@@ -195,14 +195,14 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		closing.Screens().Says("phone", "new note", note)
 		files := phone.app.Core().EvsClient()
 		closing.expect(&caseNetwork{
-			network: world.Network, client: config,
+			network: world.Network, client: config, reached: true,
 			deviceNames: map[sidecar.Id]string{phoneId: "phone", laptop.Binding.SidecarId: "laptop"},
 			files: []*caseRepoFile{
 				{repo: files.Repo(sidecar.Id(repoId.Bytes())), path: userStart2SavedPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(saved)}}},
 				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
 			statements: []string{"repo_create by phone", "sidecar_admit by phone", "key_register by laptop", "key_revoke by laptop", "repo_create by laptop",
-				"bridge_address by laptop", "bridge_map by laptop"},
+				"bridge_address by laptop", "bridge_map by laptop", "delegation by phone"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
@@ -297,7 +297,10 @@ func newUserStart2World(t testing.TB, closing *caseClose, variant string) *userV
 	settings := DefaultUserVariantSettings(variant)
 	settings.Laptop = false // she adds it in the case
 	settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentSockets}
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+		// she names her laptop and bridges a port of it within the minute, and api takes one base a minute
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	}, closing.join)
 	world := newUserVariantBase(t, settings)
 	if world.binary == "" {
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
@@ -470,8 +473,29 @@ func requireUserStart2NoAuthenticator(ctx context.Context, t testing.TB, closing
 	}
 }
 
+// Dana names the laptop with `ur` on it, after a no and a yes on its terminal.
+func nameUserStart2Laptop(ctx context.Context, t testing.TB, closing *caseClose, laptop *userVariantNative, name string) {
+	t.Helper()
+	for _, answer := range []string{"no", "yes"} {
+		naming := laptop.Terminal(ctx, t, "devices", "name", laptop.Binding.SidecarId.String(), name)
+		if shown := naming.Await("[y/N] "); !strings.Contains(shown, name) {
+			t.Fatalf("the laptop does not say which name it asks about: %q", shown)
+		}
+		naming.Answer(answer)
+		words, says := naming.Finish(), "nothing changed"
+		if answer == "yes" {
+			says = laptop.Binding.SidecarId.String() + " is " + name + " now"
+		}
+		if !strings.Contains(words, says) {
+			t.Fatalf("the laptop answers Dana's %s with %q", answer, words)
+		}
+		closing.Screens().Showed("laptop", "name answered "+answer, words)
+		closing.Screens().Says("laptop", "name answered "+answer, says)
+	}
+}
+
 // The laptop serves the program at target in Dana's private network, and her phone's VPN component answers the laptop's
-// name with the address it is served on. A name nobody has does not exist there.
+// name with the address it is served on. A name nobody has gets none.
 func requireUserStart2PhoneName(ctx context.Context, t testing.TB, world *userVariantWorld, laptop *userVariantNative, name string, target string) {
 	t.Helper()
 	words, err := laptop.run(ctx, "bridge", "expose", ":80="+target)
@@ -507,9 +531,12 @@ func requireUserStart2PhoneName(ctx context.Context, t testing.TB, world *userVa
 	}); err != nil {
 		t.Fatalf("the laptop's private name on the phone: %v", err)
 	}
-	if answer, err := askNet1Name(ctx, component.tun.DialContext, resolver, "nobody."+zone, dns.TypeA); err != nil || answer.Rcode != dns.RcodeNameError {
+	// any other name passes through to the internet's DNS (DESIGN 12.9), and her phone has none here
+	if answer, err := askNet1Name(ctx, component.tun.DialContext, resolver, "nobody."+zone, dns.TypeA); err != nil || answer.Rcode == dns.RcodeSuccess || len(answer.Answer) != 0 {
 		t.Errorf("a name nobody has answers %v, %v on the phone", answer, err)
 	}
+	// its requests end before the case looks for what is left running
+	component.close()
 }
 
 // The network the phone verified lists the laptop's new repo, made and administered by the laptop, and gives the phone

@@ -53,6 +53,7 @@ func (self *cache12Sum) join(other *cache12Sum) {
 func runUserCache12(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-12")
+	closing := stock.close(t)
 	transcript := userGate2Transcript(t)
 	executable := buildUserGatewayUr(t)
 	writeCache11Claude(t, executable)
@@ -60,7 +61,7 @@ func runUserCache12(t *testing.T) {
 	settings.Tee = true
 	runCacheStackCase(t, settings, cache11Answer(cache12TurnCount), func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
-		callers, _ := world.addDana(ctx, "dana-cache-writes", 1)
+		callers, records := world.addDana(ctx, "dana-cache-writes", 2)
 		dana := callers[0]
 		running := dana.device.Sidecar()
 		cli := newUserGatewayCli(t, ctx, executable, running, dana.Router)
@@ -107,11 +108,16 @@ func runUserCache12(t *testing.T) {
 			t.Fatalf("the balance is %+v, %v, want the funding less %d", balance, err, charged.amount)
 		}
 		checkCache12Rollups(t, ctx, world, networkId, charged)
-		checkCache12Views(t, ctx, cli, running, calls[0].Started.UTC().Format("2006-01"), runs, charged)
-		world.checkDirectLog(map[string]string{"the system text": "Read each of the rehearsal's notes in order", "a tool's result": "The second arrangement held"})
+		checkCacheStackMoney(t, ctx, world.client(dana.device), settings, world.usages())
+		checkCache12Views(t, ctx, cli, running, calls[0].Started.UTC().Format("2006-01"), runs, charged, closing)
+		showCacheStackRecord(t, ctx, records[0], records[1], world.callCount())
+		needles := map[string]string{"the system text": "Read each of the rehearsal's notes in order", "a tool's result": "The second arrangement held"}
+		world.checkDirectLog(needles)
+		plantUserCache(closing, closing.currentCapture(), needles, nil)
+		closing.Screens().Says(cacheStackOther, cacheStackRecorded, needles["a tool's result"])
 		stock.completed = true
+		closing.finish(ctx, t)
 	})
-	stock.report(t)
 }
 
 // What usage costs at the catalog's prices, in nano-USD rounded up, summed here from the provider's own count.
@@ -286,7 +292,8 @@ func checkCache12Rollups(t testing.TB, ctx context.Context, world *cacheStackWor
 }
 
 // The month's statement and the spend by model, as the app reads them through the sdk and as ur prints them.
-func checkCache12Views(t testing.TB, ctx context.Context, cli *userGatewayCli, running *sidecar.Sidecar, month string, runs []*cache12Sum, want *cache12Sum) {
+func checkCache12Views(t testing.TB, ctx context.Context, cli *userGatewayCli, running *sidecar.Sidecar, month string, runs []*cache12Sum, want *cache12Sum,
+	closing *caseClose) {
 	t.Helper()
 	app := openCacheStackApp(t, ctx, cli, running)
 	statement := &sidecar.ComputeStatementView{}
@@ -321,8 +328,10 @@ func checkCache12Views(t testing.TB, ctx context.Context, cli *userGatewayCli, r
 		if err != nil {
 			t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 		}
+		closing.Screens().Showed(cache21DeskLaptop, cacheRunTerminal, string(output))
 		for _, run := range runs {
 			line := fmt.Sprintf("\n    Cache writes  %d tokens\n", run.written)
+			closing.Screens().Says(cache21DeskLaptop, cacheRunTerminal, line)
 			if bytes.Count(output, []byte(line)) != 1 || !bytes.Contains(output, []byte(sidecar.ComputeMoneyText(run.amount))) {
 				t.Fatalf("ur %s shows no line of %d written tokens and %s:\n%s", strings.Join(args, " "), run.written, sidecar.ComputeMoneyText(run.amount), output)
 			}

@@ -4,9 +4,10 @@
 // model of her own or on a seller's outside any TEE, her phone, which reads the record her desk signs, and the list of
 // secret values the desk has met, which she answers for in her app and at her terminal.
 //
-// The list is this device's alone, and an answer holds from then on: decisions QD-1937, QD-1938 and QD-2021 close the
-// list's sync between devices and the rewrite of what is sealed already, and a value nobody has answered for is sealed
-// as its marker. The cases hold the product to those rules, and name what the plan wants beyond them.
+// Each device runs its record's own component, as `ur daemon` and the app do: it shares the list once Dana has answered
+// for a value, and rewrites what is sealed already (DESIGN-COMPUTE §37.6, §37.9). As ur ships, a value nobody has answered
+// for goes to the model as written and is sealed as its marker; asWritten has it sealed as written, as the owner chose
+// (CO-75). user_scrub_share_test.go holds what needs more devices than these two.
 package sidecare2e
 
 import (
@@ -66,6 +67,8 @@ type userScrubListArgs struct {
 	environment func() []string
 	// Whether her agents' model is a seller's outside any TEE, whose label is none. Else it is the laptop's own.
 	remote bool
+	// Whether a new value is sealed as written until Dana answers, which a release turns on (ScrubSettings).
+	asWritten bool
 }
 
 // Dana with her desk, her phone and her list.
@@ -129,7 +132,9 @@ func runUserScrubList(t *testing.T, args *userScrubListArgs, run func(ctx contex
 			refresh.RefreshWindowStart, refresh.RefreshWindowEnd = 2, 2
 			device.TokenRefreshSettings = &refresh
 		}
+		userRedactSharing(device)
 		ingest, scrub := *device.Ingest, *device.Ingest.Scrub
+		scrub.KeepNewValuesUntilAnswered = args.asWritten
 		// the test's own process is no shell of Dana's
 		scrub.Environment = func() []string { return nil }
 		if args.environment != nil {
@@ -149,6 +154,9 @@ func runUserScrubList(t *testing.T, args *userScrubListArgs, run func(ctx contex
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		dana.userToolWorld = world
 		dana.app = dana.openApp(ctx, t)
+		if _, err := world.desk.core.AddComponent(sidecar.NewRecordComponent(world.desk.record)); err != nil {
+			t.Fatalf("run the record's component on the desk: %v", err)
+		}
 		dana.errand = closing.currentCapture().CanaryText("Dana's errand")
 		if args.remote {
 			dana.joinSeller(ctx, t)
@@ -437,8 +445,27 @@ func (self *userScrubListDana) list(t testing.TB, values map[string]string) *sid
 	return view
 }
 
-// Dana's answers in the app, by the entry each is about.
-func (self *userScrubListDana) decides(t testing.TB, answers map[string]string) *sidecar.RedactionDecided {
+// Dana's apps, by the device each is on.
+func (self *userScrubListDana) apps() map[string]*sdk.Sidecar {
+	return map[string]*sdk.Sidecar{userScrubListLaptop: self.app, userScrubListPhone: self.phone.app}
+}
+
+// Waits until both devices say that the redaction of entryId is done, from placeCount places.
+func (self *userScrubListDana) redacted(ctx context.Context, t testing.TB, entryId string, placeCount int) {
+	t.Helper()
+	done := fmt.Sprintf("Redacted from %d places on 2 devices", placeCount)
+	for name, app := range self.apps() {
+		if progress := awaitUserRedactProgress(ctx, t, app, name, entryId, func(progress *sidecar.RedactionProgress) bool { return progress.Done }); progress.Text() != done {
+			t.Errorf("the %s says %q, want %q", name, progress.Text(), done)
+		}
+		if listed, _ := userRedactList(t, app); listed.HistoryRewritePending || listed.DeviceOnly {
+			t.Errorf("the %s still has earlier history to rewrite: %t, or keeps the list to itself: %t", name, listed.HistoryRewritePending, listed.DeviceOnly)
+		}
+	}
+}
+
+// Dana's answers in one of her apps, by the entry each is about.
+func (self *userScrubListDana) decides(t testing.TB, app *sdk.Sidecar, answers map[string]string) *sidecar.RedactionDecided {
 	t.Helper()
 	decisions := []*sidecar.RedactionDecision{}
 	for entryId, answer := range answers {
@@ -448,7 +475,7 @@ func (self *userScrubListDana) decides(t testing.TB, answers map[string]string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := self.app.Redactions().Decide(string(encoded))
+	raw, err := app.Redactions().Decide(string(encoded))
 	if err != nil {
 		t.Fatalf("answer the question in the app: %v", err)
 	}
@@ -584,7 +611,7 @@ func (self *userScrubListDana) promptRemembering(ctx context.Context, t testing.
 // Waits until neither device lists an open redaction question.
 func (self *userScrubListDana) answered(ctx context.Context, t testing.TB) {
 	t.Helper()
-	for name, app := range map[string]*sdk.Sidecar{userScrubListLaptop: self.app, userScrubListPhone: self.phone.app} {
+	for name, app := range self.apps() {
 		awaitPassiveVaultT3(t, ctx, "no question left on the "+name, func(ctx context.Context) (bool, error) {
 			if err := self.desk.record.Flush(ctx); err != nil {
 				return false, err
@@ -635,6 +662,35 @@ func (self *userScrubListDana) history(ctx context.Context, t testing.TB, answer
 	return items
 }
 
+// What Dana's phone opens of a recorded session's run, by kind, once it holds an entry of each kind.
+func (self *userScrubListDana) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, kinds ...sidecar.RecordKind) map[sidecar.RecordKind]string {
+	t.Helper()
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the desk's record: %v", err)
+	}
+	texts := map[sidecar.RecordKind]string{}
+	reader := self.phoneRecord.Reader()
+	awaitPassiveVaultT3(t, ctx, "the phone to read the recorded session", func(step context.Context) (bool, error) {
+		if err := reader.Sync(step, self.vaultId); err != nil {
+			return false, err
+		}
+		clear(texts)
+		rows, _ := reader.EntriesOfKinds(self.vaultId, 0, kinds...)
+		for _, row := range rows {
+			if !bytes.Equal(row.Header.Header.GetRunId(), runId.Bytes()) {
+				continue
+			}
+			body := row.BodyBytes()
+			if len(body) == 0 {
+				return false, nil
+			}
+			texts[row.Kind()] += string(body)
+		}
+		return len(texts) == len(kinds), nil
+	})
+	return texts
+}
+
 // What the desk's app has shown since the event from, a line an event.
 func (self *userScrubListDana) shownSince(from int) []string {
 	events := self.desk.events
@@ -644,7 +700,7 @@ func (self *userScrubListDana) shownSince(from int) []string {
 }
 
 // Each value joins the list once, however often it is met again (check 3): want names it by its rule and the run that
-// met it first.
+// met it first, or no run for one Dana gave herself.
 func (self *userScrubListDana) listedOnce(t testing.TB, values map[string]string, want ...string) {
 	t.Helper()
 	const effect = "a value on the redaction list"
@@ -654,10 +710,11 @@ func (self *userScrubListDana) listedOnce(t testing.TB, values map[string]string
 	self.closing.Effects().Read(effect, func(context.Context) ([]string, error) {
 		view, keys := self.list(t, values), []string{}
 		for _, entry := range view.Entries {
-			if entry.FirstSeenRunId == nil {
-				return nil, fmt.Errorf("a value of %s names no run", entry.Rule)
+			run := "no run"
+			if entry.FirstSeenRunId != nil {
+				run = view.RunName(*entry.FirstSeenRunId)
 			}
-			keys = append(keys, entry.Rule+" in "+view.RunName(*entry.FirstSeenRunId))
+			keys = append(keys, entry.Rule+" in "+run)
 		}
 		return keys, nil
 	})

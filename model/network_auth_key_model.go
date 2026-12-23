@@ -270,12 +270,14 @@ const (
 )
 
 // The refusals of a caller's role, each a 403 as the route's role gate
-// answers, and the 503 of a log that cannot say who owns a tag.
+// answers, the 503 of a log that cannot say who owns a tag, and the 403 of an
+// admin token that asks for a pre-approved key.
 const (
-	authKeyRoleRefusedMessage          = "Your role in this network does not permit auth keys."
-	authKeyOwnDevicesRefusedMessage    = "Your role in this network makes auth keys for your own devices only: untagged and not pre-approved."
-	authKeyOwnedTagsRefusedMessage     = "Your role in this network makes auth keys for your own devices, untagged and not pre-approved, or tagged keys only for tags you own under the network's tagOwners."
-	authKeyTagOwnersUnavailableMessage = "The network's log cannot say who owns its tags now."
+	authKeyRoleRefusedMessage           = "Your role in this network does not permit auth keys."
+	authKeyOwnDevicesRefusedMessage     = "Your role in this network makes auth keys for your own devices only: untagged and not pre-approved."
+	authKeyOwnedTagsRefusedMessage      = "Your role in this network makes auth keys for your own devices, untagged and not pre-approved, or tagged keys only for tags you own under the network's tagOwners."
+	authKeyTagOwnersUnavailableMessage  = "The network's log cannot say who owns its tags now."
+	authKeyAdminTokenPreApprovedMessage = "An admin token cannot make a pre-approved auth key: make it on an admin device."
 )
 
 // What the session's credential may create (§7.5's roles): a personal
@@ -497,6 +499,11 @@ func createAuthKeyCheckedAt(
 	adminCommand := clientSession.AdminCommand
 	if adminCommand != nil && !slices.Contains(adminCommand.Scopes, authKeysAdminScope) {
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, "The admin token does not carry the auth_keys scope.")
+	}
+	if adminCommand != nil && createAuthKey.PreApproved {
+		// its Delegation is a device's act, which signs it and builds the key's
+		// bundle; a command's token signs nothing (QD-2030)
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, authKeyAdminTokenPreApprovedMessage)
 	}
 	reach := authKeyReachOf(clientSession)
 	switch reach {

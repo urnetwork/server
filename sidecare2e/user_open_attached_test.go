@@ -288,9 +288,9 @@ func open7DraftTitle(path string) string {
 // OPEN-7, step 4: Dana has the notes open in place in her own editor when her Claude Code session writes them. Nothing
 // can hold that write, so her daemon keeps it, and offers it once her editor closes over it.
 func TestE2eUserOpen7Attached(t *testing.T) {
+	place := openOpen6Case(t, "OPEN-7", open7BeforeAttached)
 	openUserFlHarnessPaths(t)
-	qualification := userParQualificationFor(t, "OPEN-7", []string{"default"}, open7BeforeAttached)
-	withUserParStack(t, "dana-open-7-attached", func(t testing.TB, ctx context.Context, stack *userParStack) {
+	place.run(t, "dana-open-7-attached", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		claude := stack.openClaude(ctx, t, open8Text)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		claude.session.prompt(t, "Read the notes.")
@@ -305,7 +305,7 @@ func TestE2eUserOpen7Attached(t *testing.T) {
 			t.Errorf("her editor opened %s with %q, want the file in its place", run.Path, run.Before)
 		}
 
-		qualification.at(t, stack.world, open7BeforeAttached)
+		place.qualification.at(t, stack.world, open7BeforeAttached)
 		theirs := strings.Replace(open8Text, "Two rooms", "Three rooms", 1)
 		claude.file(t, open8Write, open6Path, theirs)
 		claude.want(t, "after the session's write", open6Path, theirs)
@@ -314,8 +314,9 @@ func TestE2eUserOpen7Attached(t *testing.T) {
 
 		mine := strings.Replace(open8Text, "Three desks", "Four desks", 1)
 		editors.tell(ctx, t, window, "line 2 Four desks for the new studio.", "save", "quit")
-		window.awaitText(ctx, t, "the version her save replaced", "Changed while you edited. Your save replaced a write from a connected harness.",
-			"Review their version (r), keep it as a draft (d), or keep the current file (Enter) ")
+		open6Showed(open6Laptop, open6TerminalShown, window.awaitText(ctx, t, "the version her save replaced",
+			"Changed while you edited. Your save replaced a write from a connected harness.",
+			"Review their version (r), keep it as a draft (d), or keep the current file (Enter) "))
 		claude.want(t, "with the offer open", open6Path, mine)
 		window.press(t, "d"+userPar12Enter)
 		window.ended(ctx, t)
@@ -324,23 +325,26 @@ func TestE2eUserOpen7Attached(t *testing.T) {
 		if edited, held := stack.heldDraft(ctx, t, draft.Id); held == nil || edited != theirs {
 			t.Errorf("the session's version is kept as %q, want %q", edited, theirs)
 		}
+		place.saved(open6Path)
 		stack.personChanges(ctx, t, open6Path, 1)[0].check(t, theirs, mine, false)
+		open6Showed(open6Laptop, "her own editor", mine)
+		place.Screens().Says(open6Laptop, open6TerminalShown, "Changed while you edited. Your save replaced a write from a connected harness.")
 		claude.session.finish(t)
 
 		laptop.decide(t, sidecar.ThreadDrop, draft.Id)
 		laptop.awaitWork(ctx, t, stack, 0)
 		claude.session.close(t)
-		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Four desks for the new studio.", "Three rooms on the north side."})
-		qualification.report(t)
+		place.private(t, "Three desks for the new studio.", "Four desks for the new studio.")
+		place.privateUnshown(t, "Three rooms on the north side.", "the session wrote it, and Dana kept that version as a draft she did not open")
 	})
 }
 
 // OPEN-8, steps 4 and 5: Dana's Claude Code session edited the notes, and she saves them after it. Its next prompt says
 // so once, and restoring what its run changed leaves her save.
 func TestE2eUserOpen8Attached(t *testing.T) {
+	place := openOpen6Case(t, "OPEN-8", open8BeforeAttached)
 	openUserFlHarnessPaths(t)
-	qualification := userParQualificationFor(t, "OPEN-8", []string{"default"}, open8BeforeAttached)
-	withUserParStack(t, "dana-open-8-attached", func(t testing.TB, ctx context.Context, stack *userParStack) {
+	place.run(t, "dana-open-8-attached", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		claude := stack.openClaude(ctx, t, open8Text)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		text := strings.Replace(open8Text, "Two rooms", "Three rooms", 1)
@@ -356,7 +360,7 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 		claude.await(ctx, t, laptop, open6Path, text)
 
 		// she saves the file it edited
-		qualification.at(t, stack.world, open8BeforeAttached)
+		place.qualification.at(t, stack.world, open8BeforeAttached)
 		opened := laptop.open(t, sidecar.FileOpenArgs{Path: claude.path(open6Path)})
 		if opened.State != sidecar.HarnessFileOpened || opened.Text != text {
 			t.Fatalf("the laptop opened %+v", opened)
@@ -368,7 +372,9 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 		}
 		laptop.leave(t, opened.SessionId)
 		claude.want(t, "after her save", open6Path, mine)
+		place.saved(open6Path)
 		stack.personChanges(ctx, t, open6Path, 1)[0].check(t, text, mine, false)
+		place.Screens().Says(open6Laptop, open6EditorShown, "Saved notes/123.md · +2 −1")
 
 		// 4: the session's next prompt says so, and no prompt after it
 		told := claude.session.prompt(t, "Go on with the rooms.").Context
@@ -397,8 +403,7 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 		laptop.awaitWork(ctx, t, stack, 0)
 		claude.session.close(t)
 
-		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Four desks for the new studio.", "Three rooms on the north side."})
-		qualification.report(t)
+		place.private(t, "Three desks for the new studio.", "Four desks for the new studio.", "Three rooms on the north side.")
 	})
 }
 

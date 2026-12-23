@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +61,7 @@ func TestE2eUserFile8(t *testing.T) {
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		reach.useModels(t, models)
 		desk, closing := reach.desk, reach.closing
+		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a prompt", userFile8NotesPrompt)
 
 		// the other computer of Dana's writes the repo, so the laptop has read none of its files
@@ -117,6 +120,7 @@ func TestE2eUserFile8(t *testing.T) {
 		if !strings.Contains(beside, "1 file from an untrusted writer withheld\n") || strings.Contains(strings.Join(rows, "\n"), userFile8ScrapePath) {
 			t.Errorf("ur find --everywhere said %q of the file a tainted run wrote", beside)
 		}
+		closing.Screens().Says("laptop", "ur find", app.url(userFile8Policy(1))+" — ", "1 file from an untrusted writer withheld")
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
@@ -223,27 +227,40 @@ func checkUserFile8Outside(ctx context.Context, t testing.TB, reach *userFileRea
 	}
 }
 
-// 4. ur rg --files prints every file the glob takes, as ripgrep does, and reads no file.
+// 4. ur rg --files prints what ripgrep prints over the same files, and reads none of them.
 func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileReach, app *userFileRepo, atlasByteCount int) {
 	t.Helper()
-	want := []string{app.url("guides/atlas.md"), app.url(userFile8Release)}
+	paths := []string{"guides/atlas.md", "src/retry/policy.go", userFile8Release}
 	for index := 1; index <= userFile8PolicyCount; index++ {
-		want = append(want, app.url(userFile8Policy(index)))
+		paths = append(paths, userFile8Policy(index))
 	}
-	slices.Sort(want)
+	tree := t.TempDir()
+	for _, path := range paths {
+		writeUserFile(t, filepath.Join(tree, path), "A file.\n")
+	}
+	command := exec.CommandContext(ctx, "rg", "--no-config", "--sort", "path", "--files", "-g", "*.md", tree)
+	listing, err := command.Output()
+	if err != nil {
+		t.Fatalf("list the files with ripgrep: %v", err)
+	}
+	want := strings.ReplaceAll(string(listing), tree, app.remote)
+	if strings.Count(want, "\n") != len(paths)-1 {
+		t.Fatalf("ripgrep lists\n%s", want)
+	}
 	before := reach.evsAnswered()
 	output, beside, err := reach.desk.run(ctx, "rg", "--files", "-g", "*.md", app.remote)
 	listed := reach.evsAnswered() - before
-	// what a tainted run wrote is withheld here as in every listing (§32.4), and said beside the list
-	got := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
-	slices.Sort(got)
-	if err != nil || !slices.Equal(got, want) {
-		t.Errorf("ur rg --files printed\n%s\nand %q: %v, want\n%s", output, beside, err, strings.Join(want, "\n"))
+	// what a tainted run wrote is withheld here as in every listing, and one line after ripgrep's own counts it (§32.4)
+	got, notices := userFindRgText(&userToolCall{text: output})
+	if err != nil || beside != "" || got != want ||
+		!slices.Equal(notices, []string{"[sidecar] 1 files from untrusted writers matched and are withheld; --ur-untrusted=include shows them, after tainting this run."}) {
+		t.Errorf("ur rg --files printed\n%s\nand %q, %q: %v, want\n%s", got, notices, beside, err, want)
 	}
 	if atlasByteCount/4 < listed {
 		t.Errorf("listing the files had evs answer %d bytes, where the atlas alone holds %d", listed, atlasByteCount)
 	}
 	reach.closing.Screens().Showed("laptop", "ur rg --files", output+beside)
+	reach.closing.Screens().Says("laptop", "ur rg --files", notices...)
 	// the control: a search of the text does read the files, from the same store
 	before = reach.evsAnswered()
 	output, beside, err = reach.desk.run(ctx, "rg", "-l", userFile8AtlasMarker, app.remote)

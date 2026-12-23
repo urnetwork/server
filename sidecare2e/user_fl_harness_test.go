@@ -737,6 +737,12 @@ func republishUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeW
 // The authored texts of the two harness disclosures, as the policy carries them.
 func userFlHarnessDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	t.Helper()
+	return userAuthoredDisclosures(t, "harness:"+userFlClaude, "harness:"+userFlCodex)
+}
+
+// The authored disclosures of ids, as the policy carries them, in the order they were written.
+func userAuthoredDisclosures(t *testing.T, ids ...string) []*sidecar.ComputePolicyDisclosure {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join(safetyDisclosureModule(t), "testdata", "disclosure", "disclosures.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -747,12 +753,12 @@ func userFlHarnessDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	}
 	texts := []*sidecar.ComputePolicyDisclosure{}
 	for _, disclosure := range authored {
-		if disclosure != nil && (disclosure.Id == "harness:"+userFlClaude || disclosure.Id == "harness:"+userFlCodex) {
+		if disclosure != nil && slices.Contains(ids, disclosure.Id) {
 			texts = append(texts, disclosure)
 		}
 	}
-	if len(texts) != len(userFlHarnessClients) {
-		t.Fatalf("the authored policy holds %d harness disclosures", len(texts))
+	if len(texts) != len(ids) {
+		t.Fatalf("the authored policy holds %d of the disclosures %q", len(texts), ids)
 	}
 	return texts
 }

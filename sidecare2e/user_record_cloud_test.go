@@ -212,7 +212,7 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	proxy := self.Ingress.proxyFor(t, name)
-	profile := &s5NativeUr{binary: self.Laptop.profile.binary, dir: dir, env: append(home.Environ(), "TMPDIR="+dir, "UR_INSTANCE=s5",
+	profile := &s5NativeUr{binary: self.Laptop.profile.binary, version: self.Laptop.profile.version, dir: dir, env: append(home.Environ(), "TMPDIR="+dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+dir, "XDG_CONFIG_HOME="+dir, "XDG_CACHE_HOME="+dir, "HTTPS_PROXY="+proxy,
 		connect.ExtraRootCAFileEnv+"="+self.Ingress.RootPath, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "no-session-bus"))}
 	vm := &rec7Vm{proxy: proxy, inst1Laptop: &inst1Laptop{
@@ -260,7 +260,10 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	t.Helper()
 	inner, cloud := *self.inst1World, *self.rec6World
 	inner.Laptop, cloud.inst1World = vm.inst1Laptop, &inner
-	vm.window = cloud.Open(ctx, t, self.named(t, "claude"), rec6Start{Trusted: true})
+	// the session starts before its device is admitted, so its first events wait there for a vault, and its run says so
+	claude := *self.named(t, "claude")
+	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
+	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true})
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}
@@ -340,8 +343,19 @@ func (self *rec7World) checkReadsNothing(ctx context.Context, t testing.TB, vm *
 			}
 		}
 	}
-	if left, err := os.ReadDir(copied); err == nil && len(left) != 0 {
-		t.Errorf("%s copied %d files out of Dana's vault", vm.Name, len(left))
+	// an export refused leaves the empty repository it began
+	for _, name := range []string{"objects", "refs"} {
+		if err := filepath.WalkDir(filepath.Join(copied, name), func(path string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err == nil && !entry.IsDir() {
+				t.Errorf("%s copied %s out of Dana's vault", vm.Name, path)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -410,9 +424,11 @@ func (self *rec7Vm) checkNoKey(t testing.TB) {
 			}
 		}
 	}
-	transcript := self.Path(filepath.Join(".claude", rec6SessionsFolder, self.window.sessionId+".jsonl"))
-	if kept, err := os.ReadFile(transcript); err != nil || len(kept) == 0 {
-		t.Errorf("%s keeps no transcript of its session: %v", self.Name, err)
+	if 0 < len(self.window.prompts) {
+		transcript := self.Path(filepath.Join(".claude", rec6SessionsFolder, self.window.sessionId+".jsonl"))
+		if kept, err := os.ReadFile(transcript); err != nil || len(kept) == 0 {
+			t.Errorf("%s keeps no transcript of its session: %v", self.Name, err)
+		}
 	}
 	for _, root := range []string{self.Home.Root, self.dir} {
 		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {

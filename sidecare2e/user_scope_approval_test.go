@@ -63,7 +63,7 @@ func TestE2eUserScope9(t *testing.T) {
 	closing := newCaseClose(t, "SCOPE-9", nil)
 	closing.leaveOut("the agents' model runs on Dana's own laptop, so nothing is bought", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case holds every decision her phone verified to the device that signed it (checkAutomatic, checkPerson)", sidecartest.CaseCheckRecord)
-	withSafeDesk(t, &safeDeskArgs{Name: "acme", Team: true, Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl()}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
+	withSafeDesk(t, &safeDeskArgs{Name: "acme", Team: true, Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl(), World: closing.join}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		approvals := &scope9Approvals{safeDesk: desk, closing: closing}
 		approvals.deviceOnly(ctx, t)
 		run.pass(t, desk.world, 0)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,6 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	support := shop.Address("support")
 	capture := world.T3().Net().Capture()
 	effects := closing.Effects()
-	const arrived, answered = "a message in Sam's mailbox", "a reply at the shops' server"
 	zone, err := worldDeviceZone(ctx, home.laptop)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	deliver := func(route *WorldMailDns, address, subject, id, body string) {
 		t.Helper()
 		home.deliver(ctx, t, route, "support", address, subject, id+"@"+shop.Domain(), body)
-		effects.Did(arrived, id+"@"+shop.Domain())
+		effects.Did(userMail1ListEffect, id+"@"+shop.Domain())
 		if _, err := world.AwaitMailMessage(ctx, home.laptop, home.mail, subject, nil, home.settings); err != nil {
 			t.Fatalf("%q did not reach Sam: %v", subject, err)
 		}
@@ -123,7 +123,7 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 			t.Fatalf("queue the reply %q: %+v, %v", subject, sent, err)
 		}
 		awaitBurnerSendResult(ctx, t, world, home.laptop, home.mail, sent.SendId, shop.Domain(), home.settings)
-		effects.Did(answered, subject)
+		effects.Did(userMail4TakenEffect, userMailTakenKey(subject, shop.Domain()))
 		replies++
 		transactions := shop.Mx().Transactions()
 		if len(transactions) != replies {
@@ -239,7 +239,7 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 		refused(notebook)
 		return nil
 	})
-	effects.Did(arrived, "notebook-last@"+shop.Domain())
+	effects.Did(userMail1ListEffect, "notebook-last@"+shop.Domain())
 	awaitUserMailRow(ctx, t, inbox, inCategory, last)
 	const shipped = "Your notebooks have shipped"
 	deliver(newRoute, rotated.Address, shipped, "notebook-shipped", "They arrive on Wednesday.")
@@ -306,28 +306,8 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 		t.Errorf("a reply from the burned address answered %v", err)
 	}
 
-	effects.Read(arrived, func(ctx context.Context) ([]string, error) {
-		page, err := home.mail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: home.settings.ListEntryCount})
-		if err != nil {
-			return nil, err
-		}
-		ids := []string{}
-		for _, entry := range page.Entries {
-			ids = append(ids, entry.Entry.GetMessageId())
-		}
-		return ids, nil
-	})
-	effects.Read(answered, func(context.Context) ([]string, error) {
-		subjects := []string{}
-		for _, transaction := range shop.Mx().Transactions() {
-			message, err := mail.ReadMessage(bytes.NewReader(transaction.Message))
-			if err != nil {
-				return nil, err
-			}
-			subjects = append(subjects, message.Header.Get("Subject"))
-		}
-		return subjects, nil
-	})
+	effects.Read(userMail1ListEffect, userMailListed(home.mail, sidecar.MailFolderInbox, ""))
+	effects.Read(userMail4TakenEffect, userMailTaken(shop.Mx()))
 	leaveOutUserMailReads(closing)
 	home.finish(ctx, t, closing)
 }
@@ -347,9 +327,14 @@ func compareUserMail3Correspondents(t testing.TB, home *userMailHome, first, sec
 	if first.selector == second.selector {
 		t.Error("two addresses sign with one selector")
 	}
-	if first.reply.Sender == second.reply.Sender || !strings.Contains(first.reply.Sender, first.made.Label) || !strings.Contains(second.reply.Sender, second.made.Label) {
-		t.Errorf("the two replies' envelopes name %s and %s", first.reply.Sender, second.reply.Sender)
+	// the envelope is where a bounce goes: a random name in the network's bounce zone (section 14.6), which holds neither
+	// address. It is the mailbox's one for all it sends, as a network's burners may be linked (owner decision 32).
+	for _, category := range []*userMail3Category{first, second} {
+		if sender := strings.Trim(category.reply.Sender, "<>"); !regexp.MustCompile(`^bounces\+[a-z2-7]{26}@b\.` + regexp.QuoteMeta(home.domain) + `$`).MatchString(sender) {
+			t.Errorf("the reply from %s has the envelope %s", category.made.Address, category.reply.Sender)
+		}
 	}
+	t.Logf("the replies' envelopes are one: %t", first.reply.Sender == second.reply.Sender)
 	if first.reply.Helo != second.reply.Helo || strings.Contains(first.reply.Helo, home.domain) {
 		t.Errorf("the replies greeted as %q and %q", first.reply.Helo, second.reply.Helo)
 	}
@@ -372,8 +357,13 @@ func compareUserMail3Correspondents(t testing.TB, home *userMailHome, first, sec
 	if !slices.Equal(names(firstHeader), names(secondHeader)) {
 		t.Errorf("the replies carry different headers: %q and %q", names(firstHeader), names(secondHeader))
 	}
-	// what any two messages of the service may share: the recipient, the minute, and the form
-	shared := []string{"To", "Date", "Mime-Version", "Content-Type", "Content-Transfer-Encoding"}
+	// what any two messages of the service may share: the recipient, the minute, and the form. A provider's feedback goes
+	// by the network's report token, which its public _dmarc record names too (section 14.8): its name for the network,
+	// and nothing of an address.
+	shared := []string{"To", "Date", "Mime-Version", "Content-Type", "Content-Transfer-Encoding", "Feedback-Id"}
+	if first, second := firstHeader.Get("Feedback-Id"), secondHeader.Get("Feedback-Id"); first == "" || first != second {
+		t.Errorf("one network's replies carry the feedback names %q and %q", first, second)
+	}
 	for name, values := range firstHeader {
 		if slices.Contains(shared, name) {
 			continue

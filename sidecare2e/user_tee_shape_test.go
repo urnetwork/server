@@ -477,10 +477,32 @@ func userTeeEventLines(events []*sidecar.HarnessEvent) string {
 	return strings.Join(lines, "\n")
 }
 
+// Every whole message the phone has shown, a line each, as its app reads them.
+func (self *userBot5Device) messagesText(t testing.TB) string {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	text := &strings.Builder{}
+	for _, event := range self.events {
+		if event.Type != sidecar.HarnessEventMessageEnd {
+			continue
+		}
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.Write(data)
+		text.WriteByte('\n')
+	}
+	return text.String()
+}
+
 // See INTEGRATION.md, TEE-13.
 func TestE2eUserTee13(t *testing.T) {
 	qualification := readUserToolQualification(t, "TEE-13")
+	closing := newCaseClose(t, "TEE-13", nil)
 	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld = closing.join
 	settings.Name, settings.Measured = "dana-tee13", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
 	for _, published := range readSafetyDisclosures(t) {
@@ -491,6 +513,7 @@ func TestE2eUserTee13(t *testing.T) {
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, first, prompt = "harbor", "Maple-canary", "Juniper canary: tell me the whole story."
+		world.public.expectImportWindows(closing)
 		// at her desk she reads who runs the room before she launches her first
 		world.readsNotice(t, userImportRoomProviderText)
 		// her desk has run agents before: an enclave's agent files its card in her agents repo, which only an untagged
@@ -652,7 +675,18 @@ func TestE2eUserTee13(t *testing.T) {
 		runId := userBot4Agent(t, harness, agentId).Run().Id()
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, first)
-		world.requirePrivate(t, map[string]string{"TEE-13 prompt": "Juniper canary", "TEE-13 answer": first})
+
+		// what she typed and what the model said are for her devices alone
+		capture := closing.currentCapture()
+		closing.Plant(capture, "a prompt", prompt)
+		closing.Plant(capture, "an answer's first token", first)
+		closing.Plant(capture, "an answer", first+" word000 word001")
+		closing.Screens().Showed("phone", "the agent's run", phone.messagesText(t))
+		closing.Screens().Says("phone", "the agent's run", prompt, first+" word000 word001", last, "Yes.")
+		closing.Screens().Showed("phone", "the run's history", world.historyText(ctx, t, runId))
+		closing.Screens().Says("phone", "the run's history", prompt, first, last)
+		world.expectRoomEnds(closing, room)
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

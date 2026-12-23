@@ -221,6 +221,7 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		fixedIn   = "1.4.0"
 	)
 	run := newSafeQualification(t, "HELP-1", "default", 1)
+	t.Cleanup(func() { run.report(t) })
 	withHelp1Desk(t, &help1DeskArgs{Name: "sam-service", StepTimeout: 6 * time.Minute, Service: true}, func(t testing.TB, ctx context.Context, desk *help1Desk) {
 		privacy := watchSafePrivacy(t, desk.world, append([]string{help1Token()}, help1Corpus...)...)
 		phone, service := desk.phone.app, desk.service
@@ -268,6 +269,17 @@ func TestE2eUserHelp1Service(t *testing.T) {
 			t.Fatalf("the workspace holds Sam's file as %q", data)
 		}
 
+		// a failure of sidecar's own, once Sam turned automatic reports on: the service takes its closed fields and nothing
+		// else, and his phone, which did not send it, says what it was
+		if _, err := phone.Support().SetAutomaticReports(`{"on":true}`); err != nil {
+			t.Fatalf("turn automatic reports on at the phone: %v", err)
+		}
+		desk.ring(t, 0).Event(sidecar.SupportLogCodeStorageOpenFailed)
+		failedEntry, failedLine := help1Reported(ctx, t, phone, sidecar.SupportLogCodeStorageOpenFailed)
+		if item, _ := service.shown(ctx, t, failedEntry); item.Tier != string(sidecar.SupportTierAuto) || len(item.Body) != 0 || !strings.Contains(string(item.Report), "open_failed") {
+			t.Fatalf("the workspace holds the automatic report as %+v, %s", item, item.Report)
+		}
+
 		// a release of the service, and of evs in a chaos run, before a person answers
 		service.deploy(t)
 		run.pass(t, desk.world, 0)
@@ -294,6 +306,8 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		want := map[string][]string{
 			samEntry:   {"you: " + userHelpPersonText, "you: " + fileText, "reply of support: " + userHelpReply},
 			buildEntry: {"builder: " + userHelpBuildText, "reply of support: " + fixedText},
+			// the same line on each of his devices, sent or not
+			failedEntry: {failedLine},
 		}
 		for name, app := range map[string]*sdk.Sidecar{"phone": phone, "laptop": desk.desktop} {
 			desk.checkConversation(ctx, t, name, app, want)
@@ -326,5 +340,4 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		}
 		privacy.check(t)
 	})
-	run.report(t)
 }

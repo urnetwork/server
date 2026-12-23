@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -14,8 +15,8 @@ import (
 )
 
 const (
-	userBot2LoopLead  = "planner"
-	userBot2LoopChild = "scheduler"
+	userBot2LoopLead  = "tour-planner"
+	userBot2LoopChild = "tour-timekeeper"
 )
 
 // One device's engine for two agents: each reads and answers for itself.
@@ -37,10 +38,13 @@ func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall,
 // child's next message waits in the lead's inbox, both are idle, and the lead's status says why.
 func TestE2eUserBot2ChildLoop(t *testing.T) {
 	reportUserCase(t, "BOT-2", "default")
+	closing := newCaseClose(t, "BOT-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world := NewWorld(t, DefaultWorldSettings())
+		worldSettings := DefaultWorldSettings()
+		worldSettings.CaseClose = closing
+		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
@@ -110,5 +114,33 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		if lead.Run().Tainted() || child.Run().Tainted() || len(harness.Agents()) != 2 {
 			t.Fatal("the loop tainted a run or launched another agent")
 		}
+		const sent = "message of the loop"
+		effects := closing.Effects()
+		// as each side's model numbers what it sends
+		for name, count := range map[string]int{userBot2LoopLead: userBot3TalkWakes, userBot2LoopChild: userBot3TalkWakes + 1} {
+			for number := range count {
+				effects.Did(sent, fmt.Sprintf("%s: What about the %dth?", name, number+1))
+			}
+		}
+		effects.Read(sent, func(ctx context.Context) ([]string, error) {
+			inbox, err := client.PersonInbox(ctx, &sidecar.AgentPersonInboxArgs{Thread: waiting[0].Message.Thread.String()})
+			if err != nil {
+				return nil, err
+			}
+			said := []string{}
+			for _, thread := range inbox.Threads {
+				for _, message := range thread.Messages {
+					said = append(said, message.From+": "+message.Body)
+				}
+			}
+			return said, nil
+		})
+		showUserBotAgents(closing, "desktop", "what the lead heard", pair.lead.texts(), userBot2LoopChild)
+		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot2LoopChild}})
+		// Dana's own inbox, the lead's, and the child's at its first message (DESIGN-COMPUTE §20.5)
+		expectUserBotNetwork(closing, network, []string{userBot3Ask}, map[sidecar.Id]string{core.Identity().SidecarId: "desktop"},
+			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by desktop",
+			"repo_create(agent) by desktop")
+		closing.finish(ctx, t)
 	})
 }

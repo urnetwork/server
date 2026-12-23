@@ -143,12 +143,34 @@ func (self *userTeam6Agents) open(ctx context.Context, t testing.TB, space *sdk.
 	self.benPhone = openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(benMember.Root, "Bearer "), sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, ben, self.benPhone.app)
 
+	// what each records of their own work goes to a vault of theirs, which their phone writes too
+	for _, person := range []struct {
+		laptop   *sidecart3.T3Device
+		phone    *userSdkPhone
+		memberId sidecar.Id
+	}{
+		{laptop: ana, phone: self.anaPhone, memberId: team.Owner.MemberId},
+		{laptop: ben, phone: self.benPhone, memberId: benMember.MemberId},
+	} {
+		vaultId := makeUserDayTeamVault(ctx, t, person.laptop, person.memberId)
+		core := person.phone.app.Core()
+		awaitPassiveVaultT3(t, ctx, "the vault's key on the phone of "+person.laptop.Name, func(wait context.Context) (bool, error) {
+			_, err := core.EvsClient().Repo(vaultId).RefIdOf(wait, sidecar.RecordStreamRefName(core.Identity().SidecarId))
+			return err == nil, nil
+		})
+	}
+
 	capture := self.world.T3().Net().Capture()
 	for kind, text := range map[string]string{
 		"a private repo's name": userTeam6AgentRepoName, "a private file": userTeam6AgentBody, "an agent's reason": userTeam6AgentReason,
 	} {
 		self.closing.Plant(capture, kind, text)
 	}
+	screens := self.closing.Screens()
+	screens.Says("ben's phone", "the agent's ask", fmt.Sprint(userTeam6PreviewPort))
+	screens.Says("ana's phone", "the agent's request", userTeam6AgentReason, `"filed_by":"agent"`)
+	screens.Says("ben's laptop", "the granted file", userTeam6AgentBody)
+	screens.Says("ben's laptop", "the team's directory", userTeam6AgentRepoName)
 
 	anaId, anaPhoneId := ana.Sidecar().Identity().SidecarId, self.anaPhone.app.Core().Identity().SidecarId
 	document, err := json.Marshal(map[string]any{
@@ -258,7 +280,10 @@ func (self *userTeam6Agents) openWorker(ctx context.Context, t testing.TB) {
 		name   string
 		device *sidecart3.T3Device
 		wire   **itBridgeDevice
-	}{{"ana", self.team.Owner.Devices()[0], &self.anaWire}, {"ben", self.benMember.Devices()[0], &self.benWire}} {
+	}{
+		{name: "ana", device: self.team.Owner.Devices()[0], wire: &self.anaWire},
+		{name: "ben", device: self.benMember.Devices()[0], wire: &self.benWire},
+	} {
 		self.world.T3().OnClose(each.device.Sidecar().InstallConfigKeys(&itBridgeConfigKeys{follower: each.device.Follower()}))
 		peer := &itBridgeDevice{world: self.bridges, t3: each.device, settings: settings.Wire, name: each.name,
 			postureDirectory: filepath.Join(root, each.name), dialer: newItBridgeDialer(each.name)}
@@ -272,7 +297,7 @@ func (self *userTeam6Agents) openWorker(ctx context.Context, t testing.TB) {
 	for _, each := range []struct {
 		name    string
 		service **itBridgeService
-	}{{"ana-preview", &self.preview}, {"ana-quiet", &self.quiet}} {
+	}{{name: "ana-preview", service: &self.preview}, {name: "ana-quiet", service: &self.quiet}} {
 		service, err := newItBridgeService(each.name, settings.ReadByteCount)
 		if err != nil {
 			t.Fatal(err)
@@ -419,6 +444,11 @@ func (self *userTeam6Agents) decide(ctx context.Context, t testing.TB, requestId
 	if item.Kind != sdk.SidecarApprovalKindAccessRequest || item.AccessRequest == nil || !check(item.AccessRequest) {
 		t.Fatalf("Ana's phone shows the request as %+v", item.AccessRequest)
 	}
+	shown, err := json.Marshal(item.AccessRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.closing.Screens().Showed("ana's phone", "the agent's request", string(shown))
 	s12SdkResult(ctx, t, "answer the agent's request", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(item.ApprovalId, decision, callback)
 	})
@@ -471,6 +501,7 @@ func (self *userTeam6Agents) askToRead(ctx context.Context, t testing.TB, sessio
 	if _, err := benEvs.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userTeam6AgentPath, Fresh: true}, &body); err != nil || body.String() != userTeam6AgentBody {
 		t.Fatalf("Ben's laptop reads the granted file as %q: %v", body.String(), err)
 	}
+	self.closing.Screens().Showed("ben's laptop", "the granted file", body.String())
 	// the grant is the laptop's the agent runs on, not Ben's phone's
 	checkUserTeam6Rights(t, self.benPhone.app.Core().ConfigFollower().Client(), self.benPhone.app.Core().Identity().SidecarId, repoId, false)
 	self.closing.Effects().Read(userTeam6ReadEffect, func(context.Context) ([]string, error) { return self.approved(ctx, true) })
@@ -634,10 +665,16 @@ func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, ses
 	s12SdkResult(ctx, t, "announce the repo by name", func(callback sdk.SidecarResultCallback) {
 		directory.AnnounceRepo(repoId, &sdk.SidecarRepoAnnouncement{DisplayName: userTeam6AgentRepoName}, callback)
 	})
+	var listed *sidecar.DirectoryStub
 	awaitPassiveVaultWithinT3(t, ctx, userTeam6DecideTimeout, "the repo's name in the agent's listing", func(wait context.Context) (bool, error) {
-		stub := self.announcedRepo(wait, t, session)
-		return stub != nil && named(stub), nil
+		listed = self.announcedRepo(wait, t, session)
+		return listed != nil && named(listed), nil
 	})
+	shown, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.closing.Screens().Showed("ben's laptop", "the team's directory", string(shown))
 	benEvs, err := self.ben.device.EvsClient()
 	if err != nil {
 		t.Fatal(err)

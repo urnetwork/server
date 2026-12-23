@@ -51,7 +51,10 @@ func (self *userReviewSetup) world(t testing.TB) []func(*WorldSettings) {
 	}
 	self.public = newUserPublicNet(t, nil)
 	self.sites(self.public)
-	return []func(*WorldSettings){self.public.configureWorld}
+	return []func(*WorldSettings){self.public.configureWorld, func(settings *WorldSettings) {
+		// a device asks the compute service for its network's policy before it fetches, and the world runs no block of it
+		settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
+	}}
 }
 
 // The scripted models of the case, the writer and the grader every case has among them.
@@ -71,7 +74,8 @@ func (self *userReviewSetup) models() []*sidecar.InferManifestModel {
 	return append(models, judge)
 }
 
-// Dana's network with her computers: her own, verified as a person's is, or the Team she owns.
+// Dana's network with her computers: her own or the Team she owns, verified before anything reads its standing, since only
+// a verified network mails anyone outside it.
 func (self *userReviewSetup) network(ctx context.Context, t testing.TB, world *World, computerCount int, device func(string, *sidecar.SidecarSettings)) *WorldNetwork {
 	t.Helper()
 	const name = "dana-release"
@@ -91,6 +95,9 @@ func (self *userReviewSetup) network(ctx context.Context, t testing.TB, world *W
 	team, err := world.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatalf("make Dana's Team: %v", err)
+	}
+	if err := world.VerifyNetwork(ctx, team.WorldNetwork, false, nil); err != nil {
+		t.Fatal(err)
 	}
 	self.team = team
 	return team.WorldNetwork
@@ -140,6 +147,10 @@ func (self *userReviewSetup) start(ctx context.Context, world *World) func() {
 		return func() {}
 	}
 	self.public.start(ctx, world)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// the one page a run opens takes a window or two
+		self.public.expectWindowEnds(closing, 2)
+	}
 	return self.public.close
 }
 

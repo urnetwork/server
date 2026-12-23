@@ -40,6 +40,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -75,6 +76,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 	closing.leaveOut("the case reads who signed each rule change in the network's own log", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		narrow := newUserTeam4Narrow(t, closing)
+		defer installSite1DeviceGrant(t)()
 		ctx, cancel := narrow.world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		narrow.open(ctx, t)
@@ -219,6 +221,9 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	handles := *self.base
 	handles.Network, handles.Credential = team.T3Network, strings.TrimPrefix(self.ben.Root, "Bearer ")
 	self.benLaptop = handles.openNative(ctx, t, "ben-laptop")
+	// ur's own sign-in is an OAuth client, which trusts Go's system roots alone
+	self.benLaptop.profile.env = append(slices.Clone(self.benLaptop.profile.env), "SSL_CERT_FILE="+self.base.Ingress.RootPath)
+	self.benLaptop.env = self.benLaptop.profile.env
 	approveUserStartSelectionDevice(ctx, t, self.ana, self.benLaptop.Binding, self.ben.MemberId)
 	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 
@@ -471,10 +476,23 @@ func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *si
 	return pin
 }
 
-// `ur acl push` of source on Ben's laptop, up to its first question.
+// The page and the code `ur` shows for the one command it wants to run.
+var userTeam4CommandPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nApprove only if the page shows this code:\r\n\r\n  (\S+)\r\n`)
+
+// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members,
+// which he approves at the page it names, signed in there as himself, once the page shows his terminal's code.
 func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string, source string) *userVariantTerminal {
 	t.Helper()
-	return self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
+	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
+	prompt := userTeam4CommandPrompt.FindStringSubmatch(pushing.Await("Approve only if the page shows this code:\r\n\r\n") + pushing.Await("\r\n\r\n"))
+	if prompt == nil {
+		t.Fatalf("ur acl push shows no page and code: %q", pushing.screen())
+	}
+	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
+	if code := answerUserCommandConsent(ctx, t, self.base, "ben's laptop", prompt[1], signIn, "/network/members", true); code != prompt[2] {
+		t.Fatalf("the page shows the code %s and Ben's terminal %s", code, prompt[2])
+	}
+	return pushing
 }
 
 func (self *userTeam4Narrow) file(t testing.TB, name string, source string) string {

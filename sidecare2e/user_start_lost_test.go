@@ -34,6 +34,8 @@ const (
 	userStart4AppSocket = "phone/echo"
 	// By when a removed device's connections are closed.
 	userStart4CloseTimeout = 90 * time.Second
+	// How often Dana opens her tablet again while it does not reach her store.
+	userStart4LookInterval = 5 * time.Second
 )
 
 // Dana's devices around the stolen phone.
@@ -65,14 +67,22 @@ func TestE2eUserStart4(t *testing.T) {
 		world.openStolen(ctx, t)
 		stolen := world.stolen.app
 		allowUserSdkPresence(ctx, t, world.stolen, memberId)
+		if community {
+			expectUserStartGone(t, closing, "the phone that was removed", world.identity.ClientId.String())
+		}
 
 		// what the phone holds before it is taken: her notes, her address, her laptop, a wake token and her say on new devices
 		before, after := capture.CanaryText("Dana's note"), capture.CanaryText("Dana's note after the theft")
 		repoId := world.shareNote(ctx, t, before)
 		userRecoveryWait(ctx, t, "Dana's note and her address on the phone", func() (bool, error) {
 			read := readUserRevokeFile(ctx, t, stolen.GetEvs(), repoId, userStart4NotePath)
-			return read.Ok && string(read.Data) == before && userStart1HoldsAddress(stolen, address), errors.New(read.Code)
+			if !read.Ok || string(read.Data) != before {
+				return false, errors.New(read.Code)
+			}
+			closing.Screens().Showed("phone", "note", string(read.Data))
+			return userStart1HoldsAddress(stolen, address), nil
 		})
+		closing.Screens().Says("phone", "note", before)
 		held := userEncGeneration(stolen.Core(), sidecar.Id(repoId.Bytes()))
 		if held == 0 {
 			t.Fatal("the phone holds no key of Dana's notes")
@@ -140,7 +150,13 @@ func TestE2eUserStart4(t *testing.T) {
 
 		// 2. The phone comes back, and the tablet, which was in the same place, goes on
 		world.Ingress.SetOffline(userVariantPhone, false)
+		looked := time.Time{}
 		userRevokeWait(ctx, t, "the tablet to list the phone as removed", func() (bool, error) {
+			if community && userStart4LookInterval <= time.Since(looked) {
+				// an app she opens asks the NAS at once, where one left alone waits out its next redial
+				looked = time.Now()
+				tablet.Core().RefreshStoreJoin()
+			}
 			if err := config.CatchUp(ctx); err != nil {
 				return false, err
 			}
@@ -222,6 +238,7 @@ func TestE2eUserStart4(t *testing.T) {
 			newCasePerson(closing, "dana", nil).decline(ctx, t, "tablet", tablet, &casePersonCard{
 				Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{waiting.Binding.SidecarId.String()},
 			})
+			closing.Screens().Says("tablet", "approval", waiting.Binding.SidecarId.String())
 		}
 
 		if community {
@@ -236,7 +253,7 @@ func TestE2eUserStart4(t *testing.T) {
 		closing.Plant(capture, "new note", after)
 		closing.Screens().Says("laptop", "note", after)
 		closing.expect(world.expected(repoId, []int{len(before), len(after)}, []string{
-			"repo_create(mailcfg) by tablet", "repo_create(mailbox) by tablet", "repo_create(vault) by tablet",
+			"repo_create(mailcfg) by tablet", "repo_create(mailbox) by tablet",
 		}, "key_register by phone"))
 		closing.finish(ctx, t)
 		run.Complete()
@@ -363,10 +380,7 @@ func newUserStart4World(t testing.TB, closing *caseClose, variant string, compon
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 	}, closing.join)
-	if err := closing.Surprises().Expect("removing the phone ends its sessions, and one that was still opening logs so",
-		sidecartest.CaseSurpriseError, `^\[tls\].* completeHandshake failed: context canceled$`, 0, 4); err != nil {
-		t.Fatal(err)
-	}
+	expectUserStartCutSessions(t, closing, "removing the phone ends its sessions, and one that was still opening logs so")
 	if slices.Contains(components, sdk.SidecarComponentMail) {
 		return &userStart4World{userVariantWorld: newUserVariantMailWorld(t, settings), closing: closing}
 	}
@@ -509,7 +523,7 @@ func (self *userStart4World) requireNoThiefFile(ctx context.Context, t testing.T
 func (self *userStart4World) expected(repoId *sdk.Id, byteCounts []int, mail []string, more ...string) *caseNetwork {
 	tablet := self.Phone.app.Core()
 	expected := &caseNetwork{
-		network: self.Network, client: tablet.ConfigFollower().Client(), community: self.Settings.Variant != userVariantHosted,
+		network: self.Network, client: tablet.ConfigFollower().Client(), community: self.Settings.Variant != userVariantHosted, reached: true,
 		deviceNames: map[sidecar.Id]string{
 			tablet.Identity().SidecarId: "tablet", self.Laptop.Binding.SidecarId: "laptop", self.identity.SidecarId: "phone",
 		},

@@ -22,6 +22,8 @@ package controller
 //	computeStorePlanChange   §9.5's plan change taking effect at once (TIER-2): the new tier's grant less the old
 //	                         tier's for the part of its period the store gives back, so stepping through the tiers in
 //	                         one sitting grants about the largest tier's grant, not their sum.
+//	computeStoreReported     the device a credited report came from, kept with the network's tier (§48.6), so another
+//	                         device's sheet says where the plan is changed.
 //	computeStoreGrantPro     each period of a tier grants Pro through Pro's cycle chain (ComputeTierGrantPro), so a
 //	                         tier includes Pro as D-TIER-2 has it; computeStoreEndPro ends it with the period's lot.
 //
@@ -42,6 +44,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // What one store path reads the ledger and the network from. A field left nil takes the process's own: operator's
@@ -258,5 +261,27 @@ func computeStoreRecordUnowned(ctx context.Context, market model.SubscriptionMar
 	}
 	if added {
 		glog.Errorf("[compute]store purchase %s is paid and no live network can be credited (%s); recorded for support\n", evidence, reason)
+	}
+}
+
+// Keeps the sidecar of the app a store report came from with the tier marketRef stands for (§48.6), the first report's:
+// the client is the one the report's own credential names, never one its body claims, so a report with the network's
+// credential, and an app that runs no sidecar, name none. It is a name for a person to read, so an error is logged and
+// the report's answer, on which the app finishes the purchase, stays.
+func computeStoreReported(clientSession *session.ClientSession, deps *ComputeStoreDeps, result *VerifyStorePurchaseResult, market sidecarmodel.ComputeMarket, marketRef string) {
+	if clientSession.ByJwt.ClientId == nil || (result.Status != VerifyPurchaseStatusCredited && result.Status != VerifyPurchaseStatusAlreadyCredited) {
+		return
+	}
+	var reportErr error
+	server.HandleError(func() {
+		networkId := clientSession.ByJwt.NetworkId
+		if sidecarId := model.GetAppSidecarId(clientSession.Ctx, networkId, *clientSession.ByJwt.ClientId); sidecarId != nil {
+			_, reportErr = sidecarmodel.ComputeTierReport(deps.Env(), clientSession.Ctx, networkId, market, marketRef, *sidecarId)
+		}
+	}, func(err error) {
+		reportErr = err
+	})
+	if reportErr != nil {
+		glog.Infof("[compute]the device of a store report was not kept: %s\n", reportErr)
 	}
 }

@@ -13,11 +13,13 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
@@ -41,6 +43,7 @@ func (self *userVariantWorld) LoginNative(ctx context.Context, t testing.TB, nat
 	self.ConsentLogin(ctx, t, native.Name, prompt[2], prompt[3])
 	words := terminal.FinishDeclining(userOffLoginOffers...)
 	native.Binding = readUserStartSelectionBinding(ctx, t, native.s5NativeUr, self.Network.NetworkId, native.Name)
+	requireCaseAuthKeys(ctx, t, self.World.T3().Net().Capture())
 	return words
 }
 
@@ -152,20 +155,27 @@ func (self *userVariantWorld) SaveHead(ctx context.Context, t testing.TB, what s
 	return pin.GetVersion()
 }
 
-// Gives one of Dana's devices its name, which its private name comes from, and keeps the others'.
+// Names one of Dana's devices in her phone's app, which its private name comes from, and answers a position of the
+// network's log at which the phone holds it.
 func (self *userVariantWorld) NameDevice(ctx context.Context, t testing.TB, sidecarId sidecar.Id, name string) uint64 {
 	t.Helper()
-	return self.SaveHead(ctx, t, "name a device "+name, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-		table, err := head.Names()
-		if err != nil {
-			return nil, err
+	deviceId, err := sdk.ParseId(sidecarId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	self.Phone.app.GetApprovals().NameDevice(deviceId, name, callback)
+	select {
+	case answer := <-results:
+		if answer.Error != nil || answer.Result == nil || !answer.Result.Ok || !strings.HasPrefix(answer.Result.Value, name) {
+			t.Fatalf("the phone names a device %s: %+v, %v", name, answer.Result, answer.Error)
 		}
-		table.Names = slices.DeleteFunc(table.Names, func(row *protocol.ConfigName) bool { return slices.Equal(row.GetSidecarId(), sidecarId.Bytes()) })
-		table.Names = append(table.Names, &protocol.ConfigName{SidecarId: sidecarId.Bytes(), Name: name})
-		wire, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
-		if err != nil {
-			return nil, err
-		}
-		return head.WithFile(sidecar.ConfigHeadNamesPath, wire)
-	})
+	case <-ctx.Done():
+		t.Fatalf("name a device %s: %v", name, ctx.Err())
+	}
+	config := self.Phone.app.Core().ConfigFollower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatalf("the phone did not verify the name %s: %v", name, err)
+	}
+	return config.State().Pin().GetVersion()
 }

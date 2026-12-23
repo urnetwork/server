@@ -30,16 +30,20 @@ const (
 	life6Format = "enclaves"
 )
 
-// The services that read the network's log, in the order they are updated, as sidecar.yml's auth_features names them.
-var life6LogReaders = []string{server.SidecarAuthFeatureServiceApi, WorldBlockEvs, WorldBlockGkm, "mxedge", "compute"}
+// The services that serve the network and read its log, in the order they are updated, as sidecar.yml's auth_features
+// names them.
+var life6LogReaders = []string{server.SidecarAuthFeatureServiceApi, WorldBlockEvs, WorldBlockGkm, "mxedge"}
+
+// A log's reader that this world opens to nobody. It stays on the release before, and the turn-on does not wait for it.
+const life6UnusedReader = "compute"
 
 // sidecar.yml while the first count of the log's readers run this release and the others the one before.
 func life6ServicesYaml(world *World, networkId server.Id, count int) string {
 	implemented := sidecar.AuthFeaturesImplemented()
 	entries := []string{}
-	for index, service := range life6LogReaders {
+	for index, service := range append(slices.Clone(life6LogReaders), life6UnusedReader) {
 		features := implemented
-		if count <= index {
+		if count <= index || service == life6UnusedReader {
 			features &^= sidecar.AuthFeatureEnclaves
 		}
 		entries = append(entries, fmt.Sprintf("%s: [%s]", service, strings.Join(features.Names(), ", ")))
@@ -190,8 +194,14 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		for count := range len(life6LogReaders) + 1 {
 			restore := server.Testing_PushSidecarConfig(life6ServicesYaml(world.World, world.Network.NetworkId, count))
 			defer restore()
+			// a process reads the formats of its release from its start on
 			if 0 < count {
-				if name := life6LogReaders[count-1]; world.World.Block(name) != nil {
+				switch name := life6LogReaders[count-1]; {
+				case name == server.SidecarAuthFeatureServiceApi:
+					if err := world.World.T3().RestartApi(); err != nil {
+						t.Fatalf("api's start on the new release: %v", err)
+					}
+				case world.World.Block(name) != nil:
 					if err := world.World.Restart(name); err != nil {
 						world.World.FailProgress(t, name+"'s start on the new release", err, nil)
 					}

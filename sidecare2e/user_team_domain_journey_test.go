@@ -139,6 +139,10 @@ func runUserTeamDomainLifecycle(t *testing.T, journey *userTeam7Journey) {
 			checkUserTeamDomainOwner(t, other)
 		}
 		if journey.ana != nil {
+			// the DNS API checks the bearers of the edge, of the certs worker and of the monitor
+			if err := world.T3().Net().Capture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+				t.Fatal(err)
+			}
 			defer journey.ana.open(ctx, t, team)()
 			journey.ana.add(ctx, t)
 		}
@@ -201,7 +205,17 @@ func runUserTeamDomainLifecycle(t *testing.T, journey *userTeam7Journey) {
 			incumbent.visit(t, ctx, stack)
 			t.Log("Cleo signed in with the verified Team domain while its Pebble app served the same response and leaf.")
 			if journey.mail {
+				if journey.ana != nil {
+					capture := world.T3().Net().Capture()
+					journey.ana.closing.Plant(capture, "a mail's subject", userTeam7MailSubject)
+					journey.ana.closing.Plant(capture, "a mail's text", userTeam7MailBody)
+				}
 				mail = checkUserTeamDomainMail(t, ctx, world, team, cleo, invite, domain)
+				if journey.ana != nil {
+					// the check above held the message her laptop opened to exactly these
+					journey.ana.closing.Screens().Showed("cleo's laptop", "her company mail", userTeam7MailSubject+"\n"+userTeam7MailBody)
+					journey.ana.closing.Screens().Says("cleo's laptop", "her company mail", userTeam7MailBody)
+				}
 			}
 			userTeamDomainRecover(t, ctx, stack, proof, claim, incumbent, added.Domain.TxtValue, candidate.Domain.TxtValue)
 		}

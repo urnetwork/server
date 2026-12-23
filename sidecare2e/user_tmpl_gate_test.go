@@ -373,12 +373,3 @@ func TestE2eUserTmpl11Weekly(t *testing.T) {
 		qualification.finish(t)
 	})
 }
-
-// TMPL-11 whole. Steps 3 and 4 need parts the product does not have.
-func TestE2eUserTmpl11(t *testing.T) {
-	t.Skip("not run: TestE2eUserTmpl11Gate holds steps 1 and 2, the empty suite and the Also, and TestE2eUserTmpl11Weekly the weekly run's five shuffled runs, its run with no cache and that no test is deleted. " +
-		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
-		"the \"Changes checks:\" pull request of step 3, since a finished run's result is kept in private and nothing makes a quarantine, an owner or an expiry of it, or reads the .ur/ci-gate/quarantine.json an install writes; " +
-		"step 4's count of lost and newly skipped tests in a person's pull request, with Dana's approval of the reason, which the product counts for its own attempts alone; " +
-		"and in that pull request the five shuffled runs of new tests, zizmor and actionlint, which only a weekly run's evidence speaks for")
-}

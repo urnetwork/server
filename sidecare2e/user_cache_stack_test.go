@@ -67,6 +67,9 @@ type cacheStackSettings struct {
 	Priors         []sidecar.ComputePolicyCachePrior
 	BurstCap       time.Duration
 	PolicyLifetime time.Duration
+	// Whether the Messages model reads a deferred tool where a result refers to it, as Anthropic's does, and not where it
+	// is listed (computetest.FakePrefixCacheSettings.DeferredOutsidePrefix).
+	DeferredOutsidePrefix bool
 }
 
 // CACHE-12's and CACHE-15's prices: a write at 1.25 and 2 times the input's, a read at 0.1.
@@ -216,6 +219,7 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 	apis := map[string]sidecar.InferApiForm{cacheStackMarkedPart: sidecar.InferApiMessages, cacheStackBreakpointPart: sidecar.InferApiResponses}
 	marked := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheMessages)
 	marked.Lifetime, marked.LongLifetime, marked.OpeningTokenCount = settings.Lifetime, settings.LongLifetime, settings.OpeningTokens
+	marked.DeferredOutsidePrefix = settings.DeferredOutsidePrefix
 	breakpoints := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheResponses)
 	breakpoints.Explicit, breakpoints.Lifetime = true, settings.BreakpointLifetime
 	caches := map[sidecar.InferApiForm]*computetest.FakePrefixCache{}
@@ -527,7 +531,7 @@ func (self *cacheStackRun) report(t testing.TB) {
 		t.Fatalf("%s completed=%t and verified %d cuts, want %d", self.name, self.completed, self.faults, wantFaults)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
+		userCaseOf(self.name), strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
 }
 
 // The broker's log holds none of a call's content, each under the name a finding is reported by.

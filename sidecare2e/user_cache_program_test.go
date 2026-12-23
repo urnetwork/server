@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -52,19 +53,22 @@ type cache14Head struct {
 	opening []*cache11Content
 }
 
-// Reads the notes, then answers with the digest.
-func cache14Respond(repoId func() sidecar.Id) func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
+// Reads the notes, then answers with the digest. A request it has no answer for fails the test by its last message.
+func cache14Respond(t testing.TB, repoId func() sidecar.Id) func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 	return func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 		body := &cache11MessagesBody{}
 		if json.Unmarshal(call.Body, body) != nil || len(body.Messages) == 0 {
+			t.Errorf("the model was sent no message: %.900q", call.Body)
 			return nil
 		}
-		last := []*cache11Content{}
-		if json.Unmarshal(body.Messages[len(body.Messages)-1].Content, &last) != nil {
+		last, message := []*cache11Content{}, body.Messages[len(body.Messages)-1].Content
+		if json.Unmarshal(message, &last) != nil || len(last) == 0 {
+			t.Errorf("the model has no answer for %.900q", message)
 			return nil
 		}
 		if slices.ContainsFunc(last, func(block *cache11Content) bool { return block.Type == "tool_result" }) {
 			if !strings.Contains(string(last[0].Content), "Bring the blue score") {
+				t.Errorf("the model has no answer for %.900q", message)
 				return nil
 			}
 			return &computetest.FakeInferenceTurn{Deltas: []string{cache14Digest}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
@@ -81,6 +85,7 @@ func cache14Respond(repoId func() sidecar.Id) func(call *computetest.FakeInferen
 func runUserCache14(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readCacheStackRun(t, "CACHE-14")
+	closing := stock.close(t)
 	executable := buildUserGatewayUr(t)
 	settings := defaultCacheStackSettings()
 	settings.HarnessClock = true
@@ -88,9 +93,9 @@ func runUserCache14(t *testing.T) {
 	settings.BurstCap = 30 * time.Minute
 	settings.PolicyLifetime = 7 * 24 * time.Hour
 	var notes sidecar.Id
-	runCacheStackCase(t, settings, cache14Respond(func() sidecar.Id { return notes }), func(ctx context.Context, world *cacheStackWorld) {
+	runCacheStackCase(t, settings, cache14Respond(t, func() sidecar.Id { return notes }), func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
-		callers, records := world.addDana(ctx, "dana-daily-digest", 1)
+		callers, records := world.addDana(ctx, "dana-daily-digest", 2)
 		dana := callers[0]
 		running := dana.device.Sidecar()
 		userDirectDisclosureView(t, ctx, running, 2, 0)
@@ -109,12 +114,16 @@ func runUserCache14(t *testing.T) {
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
 		cli := newUserGatewayCli(t, ctx, executable, running, dana.Router)
-		for _, method := range slices.Concat(sidecar.ProgramDaemonMethods(cli.daemon), sidecar.ProgramImportDaemonMethods(cli.daemon)) {
+		for _, method := range slices.Concat(sidecar.ProgramDaemonMethods(cli.daemon), sidecar.ProgramImportDaemonMethods(cli.daemon), cli.daemon.HarnessMethods()) {
 			if err := cli.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
 			}
 		}
 		app := openCacheStackApp(t, ctx, cli, running)
+		view, err := app.NewHarness("{}")
+		if err != nil {
+			t.Fatalf("open the agents in Dana's app: %v", err)
+		}
 
 		programs, err := running.ProgramStore()
 		if err != nil {
@@ -138,6 +147,13 @@ func runUserCache14(t *testing.T) {
 			t.Fatalf("Dana's programs after the import: %+v, %v", imported, err)
 		}
 		program := imported[0].Program
+		// no file may choose who reviews its agents' work, so Dana does, on the program's card
+		turnOffCache14Review(t, view, program)
+		push()
+		if reviewed, err := programs.Get(ctx, program.Id); err != nil || reviewed.Program.Trusted || reviewed.Program.Agents[0].Spec.Reviewer == nil ||
+			reviewed.Program.Agents[0].Spec.Reviewer.On {
+			t.Fatalf("the digest after Dana turned its review off: %+v, %v", reviewed, err)
+		}
 		// a program from a file starts untrusted, until Dana has read its text
 		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
 		push()
@@ -169,6 +185,7 @@ func runUserCache14(t *testing.T) {
 		byTerminal := func(day *cache14Day) (string, error) {
 			output, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "program", "run", program.Id.String(),
 				"--input=date="+day.date, "--input=agenda="+day.agenda, "--json"))
+			closing.Screens().Showed(cache21DeskLaptop, cacheRunTerminal, string(output))
 			return string(output), err
 		}
 		nextDay := func() {
@@ -190,32 +207,48 @@ func runUserCache14(t *testing.T) {
 			return app.Programs().Run(program.Id.String(), string(inputs))
 		})
 		nextDay()
-		version, err := programs.Get(ctx, program.Id)
-		if err != nil || !version.Program.Trusted {
-			t.Fatalf("the digest Dana trusted: %+v, %v", version, err)
+		// Only the release's own templates, which check a repository, offer a program their update. Dana takes this one's
+		// new text into her program in the app, over the version it shows her.
+		review := &sidecar.ProgramTrustReview{}
+		if shown, err := app.Programs().ReviewTrust(program.Id.String()); err != nil || json.Unmarshal([]byte(shown), review) != nil ||
+			!review.Trusted || len(review.Agents) != 1 || review.Agents[0].Instructions != cache14Text {
+			t.Fatalf("the app shows another digest than the one Dana trusted: %s, %v", shown, err)
 		}
-		// no file updates a program Dana holds, and only the release's own templates offer one theirs, which ends in this
-		// write of a next version
-		updated := *version.Program
-		updated.Agents = slices.Clone(updated.Agents)
-		updated.Agents[0].Spec.Instructions = cache14UpdatedText
-		// new text is as untrusted as the first was
-		updated.Trusted = false
-		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: &updated, Replaces: &version.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-			t.Fatalf("take the template's update: %v", err)
+		saved := &sidecar.ProgramInstructionsResult{}
+		if answered, err := app.Programs().SetInstructions(program.Id.String(), review.Version.String(), "", cache14UpdatedText, true); err != nil ||
+			json.Unmarshal([]byte(answered), saved) != nil || !saved.Changed || saved.ProgramId != program.Id || saved.Version == review.Version {
+			t.Fatalf("take the template's update in the app: %s, %v", answered, err)
 		}
-		push()
-		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
 		push()
 		run("the finale at three", byTerminal)
 
 		checkCache14Heads(t, days)
 		world.book(ctx, running.Identity().NetworkId, len(world.provider.Calls()))
 		world.heldDirect(ctx, dana, 0)
-		world.checkDirectLog(map[string]string{"the program's text": "You write Dana's daily digest", "a day's input": "scene four at noon", "the notes": "Bring the blue score"})
+		checkCacheStackMoney(t, ctx, world.client(dana.device), settings, world.usages())
+		showCacheStackRecord(t, ctx, records[0], records[1], len(world.provider.Calls()))
+		needles := map[string]string{"the program's text": "You write Dana's daily digest", "a day's input": "scene four at noon", "the notes": "Bring the blue score"}
+		world.checkDirectLog(needles)
+		plantUserCache(closing, closing.currentCapture(), needles, nil)
+		closing.Screens().Says(cache21DeskLaptop, cacheRunTerminal, program.Id.String())
+		closing.Screens().Says(cacheStackOther, cacheStackRecorded, needles["a day's input"], needles["the notes"])
 		stock.completed = true
+		closing.finish(ctx, t)
 	})
-	stock.report(t)
+}
+
+// Dana turns off independent review on program's card (§49.10), whose call would come on top of the two of each day. Her
+// switch for the agents nobody watches leaves a program's own alone.
+func turnOffCache14Review(t testing.TB, view *sdk.SidecarHarness, program *sidecar.Program) {
+	t.Helper()
+	preview := &sidecar.HarnessReviewerPreview{}
+	if read, err := view.ReviewerPreview("", program.Id.String(), "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil ||
+		preview.Choice.On || preview.Summary != fmt.Sprintf("Turn off independent review for program %q?", program.Name) {
+		t.Fatalf("the app shows another review switch on the program's card: %s, %v", read, err)
+	}
+	if err := view.SetReviewer("", program.Id.String(), "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn off the program's review in the app: %v", err)
+	}
 }
 
 // Writes the digest's template to path, as its author publishes it: one agent, its fixed text and its one tool, and the
@@ -224,7 +257,7 @@ func writeCache14File(t testing.TB, path string) {
 	t.Helper()
 	spec, err := json.Marshal(map[string]any{
 		"model": cacheStackMarkedModel, "profile": sidecar.HarnessProfileLocal, "tools": []string{sidecar.HarnessToolEvsRead}, "budget": nil,
-		"role": "Writes the digest", "task": sidecar.PickerChat, "reviewer": sidecar.HarnessReviewer{On: false, Model: "auto"},
+		"role": "Writes the digest", "task": sidecar.PickerChat,
 	})
 	if err != nil {
 		t.Fatal(err)

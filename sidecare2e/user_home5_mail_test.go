@@ -71,12 +71,16 @@ func TestE2eUserHome5MailWaitsWhileFull(t *testing.T) {
 			closing.keepsItsOwnStore(world.Network, store.sidecarIds)
 		} else {
 			world.OpenDevices(ctx, t)
+			openUserMailVault(ctx, t, "Dana's phone", world.Network.MemberId(), world.Phone.app.Core())
 			world.AllowMail(ctx, t)
 			if err := world.World.VerifyNetwork(ctx, &WorldNetwork{T3Network: world.Network}, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			holds = world.Phone.app
 			address = makeUserStart1Address(ctx, t, holds, "dana")
+			// making the address brings a gate of its own, and the receiver opens only behind the phone's
+			_, ungate := gateUserDecPhone(ctx, t, holds.Core())
+			defer ungate()
 			closing.keepsItsOwnStore(world.Network, []sidecar.Id{holds.Core().Identity().SidecarId})
 		}
 		app := world.Phone.app

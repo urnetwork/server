@@ -97,3 +97,79 @@ func TestComputePlanRequestsFollowTheCurrentRoleAndPlan(t *testing.T) {
 		read(bridge.MemberRole_MEMBER_ROLE_OWNER, 0)
 	})
 }
+
+// TIER-2. The device whose store holds the plan is answered to the members who may buy, and to no other. A Stripe
+// plan has none, and a report about another subscription names none.
+func TestComputeTiersNameTheStoresDeviceToBuyers(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		now := time.Date(2027, time.January, 13, 12, 0, 0, 0, time.UTC)
+		n := newComputeT3Clocked(t3, now)
+		network, phone, tablet, device, member := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		public, err := handler.ComputePublicTiersOf(n.env, t3.ctx, &model.ComputePriceList{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		put := func(market model.ComputeMarket, ref string) {
+			t.Helper()
+			db, err := n.env.Db()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Tx(t3.ctx, func(tx operator.DbTx) error {
+				return model.ComputeTierPutInTx(n.env, t3.ctx, tx, &model.ComputeTier{
+					NetworkId: network, Tier: model.ComputeTierLevelPro, Market: market, MarketRef: ref,
+					PeriodStart: now, PeriodEnd: now.AddDate(0, 1, 0), State: model.ComputeTierStateActive,
+				}, now)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shown := func(role bridge.MemberRole, want *server.Id) {
+			t.Helper()
+			caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: network, SidecarId: &device, MemberId: &member, Role: role}
+			result, err := handler.ComputePrivateTiersOf(n.env, t3.ctx, caller, public)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := &sidecar.ComputeTiers{}
+			if err := json.Unmarshal(data, answer); err != nil {
+				t.Fatal(err)
+			}
+			period := answer.Period
+			if period == nil || period.StoreDevice != "" || (period.StoreSidecarId == nil) != (want == nil) ||
+				(want != nil && *period.StoreSidecarId != sidecar.Id(*want)) {
+				t.Fatalf("%v is shown the period %+v, want the device %v", role, period, want)
+			}
+		}
+		put(model.ComputeMarketAppStore, "2000000000000301")
+		for _, report := range []struct {
+			ref   string
+			id    server.Id
+			named bool
+		}{
+			{ref: "2000000000000999", id: tablet},
+			{ref: "2000000000000301", id: phone, named: true},
+			{ref: "2000000000000301", id: tablet},
+		} {
+			named, err := model.ComputeTierReport(n.env, t3.ctx, network, model.ComputeMarketAppStore, report.ref, report.id)
+			if err != nil || named != report.named {
+				t.Fatalf("the report of %s: %t, %v", report.ref, named, err)
+			}
+		}
+		for role, want := range map[bridge.MemberRole]*server.Id{
+			bridge.MemberRole_MEMBER_ROLE_OWNER: &phone, bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN: &phone,
+			bridge.MemberRole_MEMBER_ROLE_ADMIN: nil, bridge.MemberRole_MEMBER_ROLE_MEMBER: nil,
+		} {
+			shown(role, want)
+		}
+		if _, err := model.ComputeTierReport(n.env, t3.ctx, network, model.ComputeMarketStripe, "sub_store", phone); err == nil {
+			t.Fatal("Stripe's plan took a store's device")
+		}
+		put(model.ComputeMarketStripe, "sub_store")
+		shown(bridge.MemberRole_MEMBER_ROLE_OWNER, nil)
+	})
+}

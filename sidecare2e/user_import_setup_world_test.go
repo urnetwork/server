@@ -151,6 +151,7 @@ func (self *userImportRoomWorld) gotUsage(t testing.TB) (reached map[string]uint
 func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]string) {
 	t.Helper()
 	self.expectEnrollmentKeys(t)
+	requireCaseAuthKeys(t.Context(), t, self.T3().Net().Capture())
 	self.userToolWorld.requirePrivate(t, values)
 }
 

@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +22,9 @@ import (
 
 func TestE2eUserEnc3Held(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-3", "default")
+	closing := newCaseClose(t, "ENC-3", nil)
 	settings := newUserEncSettings("dana-enc3-held")
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.SignsAgents = newUserTeeEnclaves(t), true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
@@ -33,6 +36,8 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			written = "It is written."
 		)
 		desk := world.desk
+		world.public.expectImportWindows(closing)
+		closing.currentCapture().Forbid("calendar password", []byte(userCalendarPassword))
 		world.registerAgents(ctx, t)
 		calendar := keepUserTool3(ctx, t, world.userToolWorld, startUserToolServices(t, world.public))
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
@@ -49,6 +54,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 
 		touch := world.approveAtDesk(ctx, t)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		phone := world.manage(ctx, t, room, name)
@@ -107,7 +113,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 
 		// She releases it with her touch at the computer that wrote it. Her phone cannot read the version its card names.
 		releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: question, reply: "y"}}, "enclave", "release", name, ref)
-		asked := world.askedAtDesk(ctx, t)
+		asked := world.askedAtDesk(ctx, t, releasing)
 		if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), first) || !strings.Contains(asked.Render.Text(), path) ||
 			asked.Channel != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE {
 			t.Fatalf("the desk shows the release as %+v", asked)
@@ -122,10 +128,10 @@ func TestE2eUserEnc3Held(t *testing.T) {
 		if approved := desk.cli.converse(ctx, []userFlAnswer{{question: "approve it?", reply: "y"}}, "approve", asked.ApprovalId.String()); approved.err != nil || !strings.Contains(approved.output, first) {
 			t.Fatalf("approve the release at the desk: %v\n%s", approved.err, approved.output)
 		}
-		if released := <-releasing; released.err != nil || !strings.Contains(released.output, "Release submitted for enclave") {
+		if released := world.endedAtDesk(ctx, t, releasing); released.err != nil || !strings.Contains(released.output, "Release submitted for enclave") {
 			t.Fatalf("release the version: %v\n%s", released.err, released.output)
 		}
-		if count := touch.AssertCount(); count != 1 {
+		if count := touch.AssertCount() - userHumanRegisterTouches; count != 1 {
 			t.Errorf("one release asked for Dana's touch %d times", count)
 		}
 		if lines := held(); len(lines) != 0 {
@@ -157,7 +163,11 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			t.Errorf("beside a held version the enclave's agent read %s", read.text)
 		}
 		phone.check(t)
-		world.requirePrivate(t, map[string]string{"ENC-3 invitation": "hyssop canary", "ENC-3 released note": "sorrel canary", "ENC-3 held note": "lovage canary"})
+		runId := clerk.Run().Id()
+		world.requireHistory(ctx, t, runId, second)
+		userEncShowed(closing, "phone", "the desktop's run", world.historyText(ctx, t, runId),
+			map[string]string{"invitation": "hyssop canary", "released note": "sorrel canary", "held note": "lovage canary"})
+		world.finishClose(ctx, t, closing, room)
 		qualification.Complete()
 	})
 }
@@ -172,7 +182,8 @@ func (self *userEncWorld) approveAtDesk(ctx context.Context, t testing.TB) *side
 		t.Fatalf("register Dana's touch at her computer: %v", err)
 	}
 	desk.daemon.SetPresenceProvider(touch)
-	for _, method := range sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
+	methods := []*sidecar.DaemonMethod{sidecar.DaemonApprovalListMethod(desk.core.PendingApprovals)}
+	for _, method := range append(methods, sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
 		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
 			approver, err := desk.core.ApprovalApprover()
 			if err != nil {
@@ -194,7 +205,7 @@ func (self *userEncWorld) approveAtDesk(ctx context.Context, t testing.TB) *side
 			}
 			return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
 		},
-	}) {
+	})...) {
 		if err := desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatalf("answer %s at the desk: %v", method.Name, err)
 		}
@@ -202,8 +213,9 @@ func (self *userEncWorld) approveAtDesk(ctx context.Context, t testing.TB) *side
 	return touch
 }
 
-// The request that waits at Dana's computer.
-func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB) *sidecar.SidecarRequestItem {
+// The request that waits at Dana's computer, asked by the release she started there. A release that ends before it has
+// asked anything fails with what its terminal says.
+func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB, releasing <-chan *userFlTerminal) *sidecar.SidecarRequestItem {
 	t.Helper()
 	approver, err := self.desk.core.ApprovalApprover()
 	if err != nil {
@@ -211,6 +223,15 @@ func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB) *sideca
 	}
 	var asked *sidecar.SidecarRequestItem
 	awaitPassiveVaultWithinT3(t, ctx, 30*time.Second, "the release's request at the desk", func(step context.Context) (bool, error) {
+		select {
+		case ended := <-releasing:
+			return false, fmt.Errorf("the release ended before Dana was asked: %v\n%s", ended.err, ended.output)
+		default:
+		}
+		// the desk of this world sends its record when it is told to, as ur's daemon does by itself
+		if err := self.desk.record.Flush(step); err != nil {
+			return false, err
+		}
 		waiting, err := approver.Pending(step)
 		if 0 < len(waiting) {
 			asked = waiting[0]
@@ -220,19 +241,49 @@ func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB) *sideca
 	return asked
 }
 
+// What the terminal of the release Dana has answered says once it ends, with her answer sent as ur's daemon sends it.
+func (self *userEncWorld) endedAtDesk(ctx context.Context, t testing.TB, releasing <-chan *userFlTerminal) *userFlTerminal {
+	t.Helper()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if err := self.desk.record.Flush(ctx); err != nil {
+			t.Fatalf("send the desk's record: %v", err)
+		}
+		select {
+		case ended := <-releasing:
+			return ended
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the release did not end: %v", ctx.Err())
+		}
+	}
+}
+
 // Whether the enclave reads its sponsor's settings with path's version released.
 func userEncReleasedThere(ctx context.Context, room *userImportRoom, repoId sidecar.Id, path string) (bool, error) {
-	store, err := room.room.guest.Sidecar().EnclaveSettingsStore()
+	settings, err := userEncSettingsThere(ctx, room)
 	if err != nil {
 		return false, err
 	}
-	read, err := store.Read(ctx, room.at().EnclaveId)
-	if err != nil || read.File == nil {
-		return false, err
-	}
-	return slices.ContainsFunc(read.File.Released, func(released *sidecar.EnclaveReleasedVersion) bool {
+	return slices.ContainsFunc(settings.Released, func(released *sidecar.EnclaveReleasedVersion) bool {
 		return released.RepoId == repoId && released.Path == path
 	}), nil
+}
+
+// The sponsor's settings of the enclave as its own daemon reads them. The enclave is no device of the member's by its
+// row, so the store a device reads them with answers it nothing.
+func userEncSettingsThere(ctx context.Context, room *userImportRoom) (*sidecar.EnclaveSettingsFile, error) {
+	guest := room.room.guest.Sidecar()
+	read, err := guest.EnclaveDaemonSponsorReader(room.at().EnclaveId, guest.Identity().SidecarId)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return settings.Enclave, nil
 }
 
 // The newest version of a path as a device reads it.

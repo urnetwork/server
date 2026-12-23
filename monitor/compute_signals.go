@@ -531,6 +531,8 @@ const (
 	computeMetricMargin       = "urnetwork_compute_margin_ratio"
 	// a direct provider's costliest worst case, in nano-USD
 	computeMetricDirectWorstCase = "urnetwork_compute_direct_worst_case_nano_usd"
+	// a provider's listed models that take no new work, too few instances serving them
+	computeMetricModelsUnavailable = "urnetwork_compute_models_unavailable"
 )
 
 // Every metric §33 names, for the test that holds them to SIGNALS.md.
@@ -545,7 +547,7 @@ var computeMetricNames = []string{
 	computeMetricSearchSettled, computeMetricSearchDayUnbalanced, computeMetricSignerUnsettled,
 	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchScreenAge,
 	computeMetricPolicyExpiry, computeMetricTicketHorizon, computeMetricReconcileGap, computeMetricCanaryGap,
-	computeMetricMargin, computeMetricDirectWorstCase,
+	computeMetricMargin, computeMetricDirectWorstCase, computeMetricModelsUnavailable,
 }
 
 // §33's five signals, one a family, in its order.

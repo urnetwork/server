@@ -185,7 +185,7 @@ func TestE2eUserDay2(t *testing.T) {
 		edCall := settleUserDayTeamAgent(ctx, t, world, edDevice, edAgent, inferenceAmount)
 		search := settleUserPaySearch(ctx, world, deeDevice, searchAmount)
 		world.book(ctx, sidecar.Id(team.NetworkId), 3)
-		room := startUserDayTeamRoom(ctx, t, world, team, ed, edDevice, project, benDirectory, git, bundlePath, edCommit)
+		room := startUserDayTeamRoom(ctx, t, world, team, ed, edDevice, edVault, project, benDirectory, git, bundlePath, edCommit)
 		if _, err := world.client(edDevice).Balance(ctx); err != nil {
 			t.Fatalf("Ed does not read the Team's balance while he is a member: %v", err)
 		}
@@ -267,7 +267,9 @@ func TestE2eUserDay2(t *testing.T) {
 		}, files: []*caseRepoFile{
 			{repo: project, path: fridayPath, versions: []*caseFileWrite{{deviceName: "Ana's desk", byteCount: len(fridayBody)}}},
 			{repo: ci.repo, path: userDayTeamCiReportPath, versions: []*caseFileWrite{{deviceName: "the CI runner", byteCount: len(ci.body)}}},
-		}})
+		}}, &caseNetwork{network: partner.share.y.network.T3Network, client: partner.guest.Follower().Client(), deviceNames: map[sidecar.Id]string{
+			partner.guest.Sidecar().Identity().SidecarId: "Globex's desk",
+		}, draws: map[string]int64{sidecar.QuotaMeterEvs: 1}})
 		closing.leaveOut("the auditor reads the week's commits and approvals, and the admins' policy edits, from their own signed logs in the steps above",
 			sidecartest.CaseCheckRecord)
 		closing.finish(ctx, t)

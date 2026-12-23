@@ -536,16 +536,18 @@ func ClearSpentNetworks(ctx context.Context, now time.Time, after *server.Id) (r
 }
 
 // The refusal for a network over its storage limit with storedByteCount: its limit, and whether a
-// higher tier lifts it (a row holds whatever the tier).
+// higher tier lifts it (a row holds whatever the tier). A Pro network whose plan keeps its store on its devices
+// is told so too: a compute plan or a Team, which keep a hosted store, lifts its 0, whatever pro.yml says of Team.
 func networkStorageRefusal(ctx context.Context, networkId server.Id, storedByteCount int64) *sidecar.QuotaRefusal {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 	hasRow := networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey)
-	limitByteCount := networkStorageLimitByteCount(tier, limits, &Pro().Team, networkStorageHostingOf(ctx, networkId), hasRow)
+	hosting := networkStorageHostingOf(ctx, networkId)
+	noHostedStore := hosting != nil && !hasRow && tier == NetworkTierPro && !networkStorageOnCreditsOf(tier, hosting)
 	return &sidecar.QuotaRefusal{
 		LimitKey: quotaStorageLimitKey,
-		Limit:    limitByteCount,
+		Limit:    networkStorageLimitByteCount(tier, limits, &Pro().Team, hosting, hasRow),
 		Used:     storedByteCount,
-		Upgrade:  quotaRefusalUpgrade(tier, quotaStorageLimitKey, storedByteCount, hasRow),
+		Upgrade:  noHostedStore || quotaRefusalUpgrade(tier, quotaStorageLimitKey, storedByteCount, hasRow),
 	}
 }
 
@@ -631,7 +633,10 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 	}
 	for _, row := range rows {
 		if enforced && row.storageOver {
-			overLimit.StorageNetworkIdRefusals[connect.Id(row.networkId)] = networkStorageRefusal(ctx, row.networkId, row.storedByteCount)
+			// a plan bought since the count was taken may admit it: the flag follows at the next count, the list at once
+			if refusal := networkStorageRefusal(ctx, row.networkId, row.storedByteCount); networkStorageOver(row.storedByteCount, refusal.Limit) {
+				overLimit.StorageNetworkIdRefusals[connect.Id(row.networkId)] = refusal
+			}
 		}
 		if row.spent {
 			overLimit.SpentNetworkIdRefusals[connect.Id(row.networkId)] = networkSpentRefusal()

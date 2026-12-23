@@ -800,10 +800,12 @@ func TestE2eUserTier20(t *testing.T) {
 		raised.requireCard(t, "a day later", world.jobClock.Now(), after)
 
 		// The bench measures half of Qwen3.8 27B's input as cached, and the blend
-		// and the model's place on the list follow it.
-		world.signPolicy(2, map[string][]sidecar.InferBenchCache{tierPriceQwen38: {
+		// and the model's place on the list follow it once the processes read the
+		// policy that says so.
+		world.publishPolicy(2, map[string][]sidecar.InferBenchCache{tierPriceQwen38: {
 			{TaskType: "code", Strength: "strong", InputTokens: 3000, CachedTokens: 1200}, {TaskType: "research", Strength: "weak", InputTokens: 1000, CachedTokens: 800},
 		}})
+		world.awaitPolicy(ctx, 2)
 		measured := []*tierPriceModel{}
 		for _, listed := range after {
 			if listed.id != tierPriceQwen38 {
@@ -1430,12 +1432,6 @@ func TestE2eUserTier19Team(t *testing.T) {
 		closing.finish(ctx, t)
 	})
 	qualification.report(t)
-}
-
-// TIER-19, the wizard. A network moves its hosted store to its own islands, and the charges stop. The wizard names the
-// move and cannot make it yet, so this reports that it did not run.
-func TestE2eUserTier19Wizard(t *testing.T) {
-	t.Skip("no hosted store can move to local islands yet: sidecar/storage_migrate_whole.go refuses a whole move before anything moves (errStorageMigrateWholeIncomplete), since its log handover, config and repo copy are not wired")
 }
 
 // TIER-22's routing: Sam's home server routes his LAN on his Community network exactly as on his Pro one, each route
@@ -2123,10 +2119,4 @@ func TestE2eUserTier22Mail(t *testing.T) {
 		runUserTier22Mail(t, closing, run)
 	})
 	run.report(t)
-}
-
-// TIER-21's move: Dana takes a repo from the hosted store to a local island with the migration wizard. The copy is one
-// crossing of evs on her transfer balance, and the next hour's storage charge falls by the bytes that left.
-func TestE2eUserTier21Migration(t *testing.T) {
-	t.Skip("the wizard moves no repo off the hosted store: Sidecar.StorageMigrations gives its engine neither Groups, which a move within one Genesis needs, nor MergeAccess, which a move into an island of its own Genesis needs, so each ends with ErrStorageMigrationIncomplete")
 }

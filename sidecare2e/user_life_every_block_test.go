@@ -289,15 +289,22 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 		mailSettings := *smoke.Mail.Mail
-		mailSettings.DeliveryTimeout = 10 * time.Second
+		// a sender waits minutes for the word on its message, which stands only once evs has it (RFC 5321 4.5.3.2.6)
+		mailSettings.DeliveryTimeout = time.Minute
 		mailSubject := func(index int) string { return fmt.Sprintf("Order %03d", index) }
 		mailed := 0
+		// how often a session ended between a message's last byte and the word on it, so that its sender sent it again
+		// and the mailbox may rightly hold both (§15.5)
+		cuts := map[int]int{}
 		deliver := func(ctx context.Context, index int) error {
 			message := worldMailMessageBytes(smoke.Mail.Sender, mailbox.Address, mailSubject(index), fmt.Sprintf("order-%03d@sender.example", index), smoke.Mail.Body)
 			err := world.DeliverMail(ctx, &WorldMailDelivery{Dns: mailDns, From: smoke.Mail.Sender, To: []string{mailbox.Address}, Message: message}, &mailSettings)
 			if err == nil {
 				mailed = index + 1
 				return nil
+			}
+			if mailCutAfterData(err) {
+				cuts[index] += 1
 			}
 			// a sender gives a message back to its writer on a permanent refusal
 			if reply := (&textproto.Error{}); errors.As(err, &reply) && 500 <= reply.Code {
@@ -447,13 +454,19 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			if err != nil || content.String() != pushText(index) || info.PushId != result.PushId || info.Version != result.PathVersion {
 				t.Errorf("%s reads %s as %q at %+v after the update, not as push %s: %v", reader.Name, pushPath(index), content.String(), info, result.PushId, err)
 			}
+			closing.Screens().Showed(reader.Name, pushPath(index), content.String())
 		}
 		if len(pushed) == 0 || mailed == 0 {
 			t.Fatalf("%d pushes and %d messages were taken", len(pushed), mailed)
 		}
-		if _, err := world.AwaitMailMessage(ctx, mailbox.Reader, mailbox.Mail, mailSubject(mailed-1), nil, smoke.Mail.Mail); err != nil {
+		newest, err := world.AwaitMailMessage(ctx, mailbox.Reader, mailbox.Mail, mailSubject(mailed-1), nil, smoke.Mail.Mail)
+		if err != nil {
 			t.Fatal(err)
 		}
+		if text := strings.TrimSpace(newest.Read.Text); text != strings.TrimSpace(smoke.Mail.Body) {
+			t.Errorf("the office reads its newest message as %q", text)
+		}
+		closing.Screens().Showed(mailbox.Reader.Name, "mail", newest.Read.Text)
 		listed := map[string]int{}
 		var after *sidecar.MailListCursor
 		for {
@@ -469,8 +482,8 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			}
 		}
 		for index := range mailed {
-			if count := listed[mailSubject(index)]; count != 1 {
-				t.Errorf("%q was taken once and the mailbox holds it %d times", mailSubject(index), count)
+			if count := listed[mailSubject(index)]; count < 1 || 1+cuts[index] < count {
+				t.Errorf("%q was taken once, after %d sessions cut before their answer, and the mailbox holds it %d times", mailSubject(index), cuts[index], count)
 			}
 		}
 

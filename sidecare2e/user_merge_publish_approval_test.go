@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -31,7 +32,7 @@ const merge8SignInVersion = 6
 // invitations are, Dana says at her terminal.
 func TestE2eUserMerge8(t *testing.T) {
 	runMergeTls(t, "MERGE-8", 3, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
-		team, dana := world.team(ctx, t, "dana-gate", mergeTlsRequests(t, "autogroup:member", "cafe", "shop", "wiki"))
+		team, dana := world.team(ctx, t, "dana-gate", mergeTlsRequests(t, "autogroup:member", "cafe", "till", "shop", "wiki"))
 		cleo, devices := joinMergeTeam(ctx, t, team, "cleo", 2, world.configure)
 		desk := newMerge8Desk(ctx, t, world, team, dana, cleo, devices)
 		world.checkpoint(t)
@@ -41,6 +42,7 @@ func TestE2eUserMerge8(t *testing.T) {
 		desk.rules(ctx, t, cafe, wiki)
 		desk.routes(ctx, t, cafe, wiki)
 		merge8Standalone(ctx, t, world)
+		desk.expect()
 		world.checkpoint(t)
 	})
 }
@@ -51,6 +53,8 @@ type merge8Approver struct {
 	device   *sidecart3.T3Device
 	record   *sidecar.SidecarRecord
 	approver *sidecar.ApprovalApprover
+	// the same requests as the device's app lists them and signs their answers
+	approvals *sdk.SidecarApprovals
 }
 
 // Cleo's laptop, which asks, and the devices that answer.
@@ -111,7 +115,7 @@ func newMerge8Desk(ctx context.Context, t testing.TB, world *mergeTlsWorld, team
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &merge8Approver{name: name, device: device, record: record, approver: approver}
+		return &merge8Approver{name: name, device: device, record: record, approver: approver, approvals: sdk.NewSidecarApprovalsForTest(t, device.Sidecar())}
 	}
 	self := &merge8Desk{world: world, dana: dana, record: open(devices[0])}
 	self.laptop = world.publisher(ctx, t, team.WorldNetwork, devices[0])
@@ -132,6 +136,32 @@ func (self *merge8Desk) ask(ctx context.Context, t testing.TB, settings *sidecar
 		t.Fatal(err)
 	}
 	return pending.ApprovalId
+}
+
+// What the Team's signed log holds at the close: who joined it, the repos of its record, and one grant for each publish
+// that an approval it takes let through. A request a member's word was not enough for left nothing there.
+func (self *merge8Desk) expect() {
+	names := map[sidecar.Id]string{}
+	for name, device := range map[string]*sidecart3.T3Device{self.admin.name: self.admin.device, self.member.name: self.member.device, "Cleo's laptop": self.laptop.device} {
+		names[device.Sidecar().Identity().SidecarId] = name
+	}
+	record := self.world.keepsRecord("Dana's Team", self.dana.device.Follower().Client(), names)
+	for _, entry := range []struct {
+		kind, signer string
+		count        int
+	}{
+		// Dana's second device, then the Team's directory
+		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "repo_create(directory)", signer: self.admin.name, count: 1},
+		{kind: "member_admit", signer: self.admin.name, count: 1},
+		{kind: "sidecar_admit", signer: self.admin.name, count: 1}, {kind: "sidecar_admit", signer: "Cleo's laptop", count: 1},
+		{kind: "repo_create(team_record)", signer: self.admin.name, count: 1},
+		{kind: "repo_grant", signer: self.admin.name, count: 2}, {kind: "repo_create(vault)", signer: self.admin.name, count: 1},
+		{kind: "repo_create(vault)", signer: "Cleo's laptop", count: 1}, {kind: "grant_activate", signer: "Cleo's laptop", count: 4},
+	} {
+		for range entry.count {
+			record.Holds(entry.kind, "by "+entry.signer)
+		}
+	}
 }
 
 // The request as who's device shows it, once the Team's record brings it.
@@ -163,16 +193,18 @@ func (self *merge8Desk) await(ctx context.Context, t testing.TB, what string, ch
 	}
 }
 
-// who approves the request, and Cleo's laptop hears of it.
-func (self *merge8Desk) approve(ctx context.Context, t testing.TB, who *merge8Approver, id sidecar.Id) {
+// who approves the request to publish host on the card their app shows, and Cleo's laptop hears of it.
+func (self *merge8Desk) approve(ctx context.Context, t testing.TB, who *merge8Approver, id sidecar.Id, host string) {
 	t.Helper()
-	item := self.shown(ctx, t, who, id)
-	if item.Refused != "" || item.Render == nil || !item.Render.Whole() || !slices.Contains(item.Decisions, sidecar.SidecarDecisionApprove) {
-		t.Fatalf("%s may not approve the request it shows: %+v", who.name, item)
+	self.shown(ctx, t, who, id)
+	card := awaitUserRecordApprovalItem(ctx, t, who.approvals, id)
+	if card.Kind != sdk.SidecarApprovalKindRequest || card.Action != "publish" || card.Refused != "" ||
+		!card.Decisions.Contains(sdk.SidecarDecisionApprove) || !strings.Contains(card.Text, "host: "+host+"\n") {
+		t.Fatalf("%s may not approve the request it shows for %s: %+v", who.name, host, card)
 	}
-	if err := who.approver.Decide(ctx, id, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("%s approves: %v", who.name, err)
-	}
+	s12SdkResult(ctx, t, who.name+" approves "+host, func(callback sdk.SidecarResultCallback) {
+		who.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionApprove, callback)
+	})
 	if err := who.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +236,8 @@ func (self *merge8Desk) requireUnpublished(ctx context.Context, t testing.TB, wh
 	}
 }
 
-// Step 1: the three ways Cleo asks to open a site, and whose word each takes.
+// Step 1: each way Cleo asks to open a site, and whose word it takes: a payment asked of members is a member's to let,
+// and an account anyone may open or a page with no sign-in is an admin's, whether the site asks a payment or not.
 func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *mergeTlsSite) {
 	t.Helper()
 	sites := map[string]*mergeTlsSite{}
@@ -221,8 +254,12 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 			fields:   map[string]string{"audience": "6 (invited)"}, version: 1,
 		},
 		{
-			settings: &sidecar.TlsPublishSettings{Host: "shop", SignIn: true, Audience: sidecar.TlsPublishAudienceAccounts, VisitorPays: "ask"},
-			fields:   map[string]string{"audience": "5 (accounts)", "visitor_pays": "2 (ask)"}, version: merge8SignInVersion, admin: true,
+			settings: &sidecar.TlsPublishSettings{Host: "till", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, VisitorPays: "ask"},
+			fields:   map[string]string{"visitor_pays": "2 (ask)"}, version: merge8SignInVersion,
+		},
+		{
+			settings: &sidecar.TlsPublishSettings{Host: "shop", SignIn: true, Audience: sidecar.TlsPublishAudienceAccounts},
+			fields:   map[string]string{"audience": "5 (accounts)"}, version: 1, admin: true,
 		},
 		{
 			settings: &sidecar.TlsPublishSettings{Host: "wiki", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, OpenRoutes: true},
@@ -236,7 +273,7 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 		id := self.ask(ctx, t, row.settings)
 		self.requireShown(ctx, t, id, host, row.fields, row.version)
 		self.requireUnpublished(ctx, t, "before anyone answered", host)
-		self.approve(ctx, t, self.member, id)
+		self.approve(ctx, t, self.member, id, host)
 		if row.admin {
 			if result, err := core.PublishTls(ctx, row.settings); result != nil || sidecar.SpendRefusalCodeOf(err) != sidecar.SpendRefusalQuorum {
 				t.Fatalf("a member's word opened %s: %+v, %v", host, result, err)
@@ -244,7 +281,7 @@ func (self *merge8Desk) publish(ctx context.Context, t testing.TB) (cafe, wiki *
 			self.requireUnpublished(ctx, t, "on a member's word", host)
 			// she asks again, and Dana answers
 			row.settings.ExpiresAt = row.settings.ExpiresAt.Add(time.Minute)
-			self.approve(ctx, t, self.admin, self.ask(ctx, t, row.settings))
+			self.approve(ctx, t, self.admin, self.ask(ctx, t, row.settings), host)
 		}
 		result, err := self.laptop.publishTls(ctx, row.settings)
 		if err != nil || len(result.GrantId) == 0 {
@@ -348,8 +385,8 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 	for _, args := range [][]string{table(wiki.host, "/api=public"), guests} {
 		// a script has no terminal to ask on, and a person may still say no
 		command := terminal.terminal.command(ctx, terminal.terminal.executable, args...)
-		if output, err := runUserCliWithoutTty(command); err == nil {
-			t.Errorf("ur %s wrote the rules with nobody there:\n%s", strings.Join(args, " "), output)
+		if output, err := runUserCliWithoutTty(command); err == nil || !strings.Contains(string(output), "this needs a terminal") {
+			t.Errorf("ur %s with nobody there: %v\n%s", strings.Join(args, " "), err, output)
 		}
 		command = terminal.terminal.command(ctx, terminal.terminal.executable, args...)
 		if output, err := answerUserCliPrompt(t, command, question, "[y/N] ", "n", nil); err == nil {
@@ -389,6 +426,7 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 			t.Errorf("ur %s: %s", strings.Join(row.args, " "), output)
 		}
 	}
+	self.world.closing.Screens().Says("Dana's terminal", "the rules", "saved in the network's config")
 	if version() == before {
 		t.Fatal("the confirmed rules made no version of the config")
 	}
@@ -518,6 +556,9 @@ func merge8Standalone(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 	if strings.Contains(string(projection), guest) || strings.Contains(string(projection), "outside.example") {
 		t.Error("the rules the network's servers read name an invited person")
 	}
+	// his rules are the config's, and no statement of his network's log carries them
+	world.keepsRecord("Sam's network", device.Follower().Client(), map[sidecar.Id]string{device.Sidecar().Identity().SidecarId: "Sam's desktop"}).
+		HoldsNothing("Sam sets the rules of a name he has not published, on the one desktop he has")
 	local := device.Follower().AclLocal().TlsEndpointRules(name)
 	if !slices.Equal(sidecar.TlsSignInRoutesOf(local.Routes), routes) || !slices.Equal(local.Invites, []string{guest}) {
 		t.Errorf("Sam's desktop reads the rules %+v", local)

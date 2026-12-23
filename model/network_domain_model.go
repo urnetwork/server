@@ -694,6 +694,7 @@ func (self *networkDomains) verify(args *NetworkDomainArgs, clientSession *sessi
 				now,
 				acmeToken,
 			))
+			clearMovedDmarcInTx(ctx, tx, networkId, domain)
 			clearDepartedPolicyInTx(ctx, tx, domain)
 			verified := getNetworkDomainWithQuery(ctx, tx, networkId, domain, false)
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainVerify, AdminEventTargetDomain, nil))

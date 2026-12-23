@@ -157,6 +157,11 @@ func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorl
 	if err != nil {
 		t.Fatalf("publish %s once approved: %v", publish.Host, err)
 	}
+	// the two devices, and the one grant the phone's yes made
+	names := map[sidecar.Id]string{network.Clients[0].Sidecar().Identity().SidecarId: "desktop", network.Clients[1].Sidecar().Identity().SidecarId: "phone"}
+	record := world.keepsRecord(name+"'s network", network.Owner().Follower().Client(), names)
+	record.Holds("sidecar_admit", "by desktop")
+	record.Holds("grant_activate", "by desktop")
 	return publisher.serve(ctx, t, publish, result, service), world.account(ctx, t, name, network.OwnerUserId, network.NetworkId)
 }
 

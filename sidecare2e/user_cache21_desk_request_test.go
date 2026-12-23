@@ -93,6 +93,34 @@ func (self *cache21DeskRequest) fixed() map[string]json.RawMessage {
 	return fixed
 }
 
+// The settings no run sends, so a provider's own default stands for each and nothing can change it mid-run: a service
+// tier, an output schema, a verbosity, parallel tool calls and how images are read. Answers those the request holds.
+func (self *cache21DeskRequest) unsent(t testing.TB) []string {
+	t.Helper()
+	held := []string{}
+	for _, name := range []string{"service_tier", "response_format", "output_format", "text", "verbosity", "parallel_tool_calls", "modalities", "media_resolution"} {
+		if _, ok := self.members[name]; ok {
+			held = append(held, name)
+		}
+	}
+	var config map[string]json.RawMessage
+	if raw, ok := self.members["output_config"]; ok {
+		if err := json.Unmarshal(raw, &config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := config["format"]; ok {
+		held = append(held, "output_config.format")
+	}
+	var choice map[string]json.RawMessage
+	if json.Unmarshal(self.members["tool_choice"], &choice) == nil {
+		if _, ok := choice["disable_parallel_tool_use"]; ok {
+			held = append(held, "tool_choice.disable_parallel_tool_use")
+		}
+	}
+	return held
+}
+
 // The role and text of the first message, which holds the head on Responses and Chat Completions.
 func (self *cache21DeskRequest) head(t testing.TB) (string, string) {
 	t.Helper()

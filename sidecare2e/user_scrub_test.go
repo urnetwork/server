@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os/exec"
 	"slices"
@@ -161,7 +162,15 @@ func TestE2eUserScrub1(t *testing.T) {
 			t.Errorf("the model got %d requests, want 6, the last of them %.300q", len(requests), requests[len(requests)-1])
 		}
 		dana.qualification.at(t, dana.World, userScrubListSealed)
-		history := dana.history(ctx, t, "It pushed with", recorded, runId, streaming.Run().Id())
+		history := dana.history(ctx, t, "It pushed with", runId, streaming.Run().Id())
+		// a recorded session's text is in the harness's own calls and transcript, and every copy has the nine markers
+		for kind, text := range dana.recorded(ctx, t, recorded, sidecar.RecordKindToolCall, sidecar.RecordKindTranscript) {
+			for rule, entry := range first {
+				if !strings.Contains(text, userScrubListMarker(entry)) {
+					t.Errorf("the recorded session's entries of kind %d have no marker for the value of %s", kind, rule)
+				}
+			}
+		}
 		if found := userScrubListFound(history, values); len(found) != 0 {
 			t.Errorf("Dana's record holds values: %s", strings.Join(found, "; "))
 		}
@@ -286,11 +295,11 @@ func TestE2eUserScrub2(t *testing.T) {
 	})
 }
 
-// SCRUB-3. A run on a seller's model outside any TEE meets a GitHub token and a database password. Both go to the model,
-// and Dana is asked once about the two, on both her devices, for as long as it takes: eight days later the question
-// stands, with no default. The token turning up in another run asks nothing more. No agent and no process of a harness
-// can answer, and Dana can. She answers at her desk: the list is one device's, so her phone shows the question and does
-// not take the answer (QD-2021).
+// SCRUB-3. A run on a seller's model outside any TEE meets a GitHub token and a database password. Both go to the model
+// and into the record as written, and Dana is asked once about the two, on both her devices, for as long as it takes:
+// eight days later the question stands, with no default. The token turning up in another run asks nothing more. No agent
+// and no process of a harness can answer. Dana answers on her phone, which has her list since she first answered for a
+// value (§37.6), and what she redacts leaves the record on both devices.
 func TestE2eUserScrub3(t *testing.T) {
 	const (
 		card   = "2 new secrets in run fix-login: redact them from history?"
@@ -300,9 +309,18 @@ func TestE2eUserScrub3(t *testing.T) {
 		tried  = "I cannot answer that for you."
 	)
 	token, password := userScrubListToken("login token"), userScrubListText("login password", userScrubListLetters, 24)
-	values := map[string]string{"the GitHub token": token, "the database password": password}
-	runUserScrubList(t, &userScrubListArgs{caseId: "SCRUB-3", name: "dana-scrub-question", checkpoints: []string{userScrubListSealed, userScrubListAnswered}, remote: true}, func(ctx context.Context, t testing.TB, dana *userScrubListDana) {
+	old := userScrubListText("old password", userScrubListLetters, 24)
+	values := map[string]string{"the GitHub token": token, "the database password": password, "an old password": old}
+	args := &userScrubListArgs{caseId: "SCRUB-3", name: "dana-scrub-question", checkpoints: []string{userScrubListSealed, userScrubListAnswered}, remote: true, asWritten: true}
+	runUserScrubList(t, args, func(ctx context.Context, t testing.TB, dana *userScrubListDana) {
 		dana.forbid(values)
+		// Dana gave her list a password of her own before, so both her devices hold the list
+		if _, err := dana.app.Redactions().Redact([]byte(old)); err != nil {
+			t.Fatalf("redact an old password in the app: %v", err)
+		}
+		awaitUserRedactList(ctx, t, dana.phone.app, "Dana's list on her phone", func(listed *sidecar.RedactionListView) bool {
+			return len(listed.Entries) == 1 && !listed.DeviceOnly
+		})
 		agent, folder := dana.agent(t, "fix-login", "read", "ur")
 		runId := agent.Run().Id()
 
@@ -316,7 +334,7 @@ func TestE2eUserScrub3(t *testing.T) {
 		view := dana.list(t, values)
 		entries, asks := userScrubListByRule(t, view), userScrubListOpen(view)
 		github, database := entries[userScrubListGitHub], entries["url-credential"]
-		if len(entries) != 2 || github == nil || database == nil || len(asks) != 1 || asks[0].RunId == nil || *asks[0].RunId != runId || len(asks[0].EntryIds) != 2 {
+		if len(entries) != 3 || github == nil || database == nil || len(asks) != 1 || asks[0].RunId == nil || *asks[0].RunId != runId || len(asks[0].EntryIds) != 2 {
 			t.Fatalf("the log left %d values and the questions %+v", len(entries), asks)
 		}
 		if shown := asks[0].CardTitle(view.RunName(runId)); shown != card {
@@ -358,7 +376,7 @@ func TestE2eUserScrub3(t *testing.T) {
 		tests, testsFolder := dana.agent(t, "tests-2", "read")
 		dana.reads(ctx, t, tests, testsFolder, "tests.log", "12:20:07 the suite pushed with "+token+"\n", same)
 		view = dana.list(t, values)
-		if again := userScrubListByRule(t, view)[userScrubListGitHub]; len(view.Entries) != 2 || len(userScrubListOpen(view)) != 1 || !slices.Equal(again.SeenAgainRunIds, []sidecar.Id{tests.Run().Id()}) {
+		if again := userScrubListByRule(t, view)[userScrubListGitHub]; len(view.Entries) != 3 || len(userScrubListOpen(view)) != 1 || !slices.Equal(again.SeenAgainRunIds, []sidecar.Id{tests.Run().Id()}) {
 			t.Errorf("the token's second run left %d values, %d questions and %+v", len(view.Entries), len(userScrubListOpen(view)), again)
 		}
 		if terminal := dana.terminal(ctx, t, values); !strings.Contains(terminal, "seen again in run tests-2") {
@@ -380,9 +398,15 @@ func TestE2eUserScrub3(t *testing.T) {
 		}
 		stands("after the agent's answer")
 		dana.qualification.at(t, dana.World, userScrubListSealed)
-		history := dana.history(ctx, t, tried, tests.Run().Id(), runId)
-		if found := userScrubListFound(history, values); len(found) != 0 {
-			t.Errorf("Dana's record holds values she has not answered for: %s", strings.Join(found, "; "))
+		forms, both := newUserRedactForms(t, token), []string{runId.String(), tests.Run().Id().String()}
+		dana.history(ctx, t, tried, tests.Run().Id(), runId)
+		for name, met := range map[string]struct {
+			forms *userRedactForms
+			runs  []string
+		}{"the GitHub token": {forms: forms, runs: both}, "the database password": {forms: newUserRedactForms(t, password), runs: both[:1]}} {
+			if recorded := met.forms.recorded(ctx, t, dana.phoneRecord, dana.vaultId); !slices.Equal(slices.Sorted(maps.Keys(recorded)), slices.Sorted(slices.Values(met.runs))) {
+				t.Errorf("before Dana answers %s is sealed as written in %v, want the runs %v", name, recorded, met.runs)
+			}
 		}
 
 		// Step 2: eight days later. The spec has this before the token's second run; the desk's clock moves here, after
@@ -400,23 +424,43 @@ func TestE2eUserScrub3(t *testing.T) {
 		}
 		dana.days.Advance(-eightDays)
 
-		decided := dana.decides(t, map[string]string{github.Id: sidecar.RedactionAnswerRedact, database.Id: sidecar.RedactionAnswerKeep})
-		if !slices.Equal(decided.ClosedAskIds, []string{asks[0].Id}) || !decided.HistoryRewritePending {
+		// Step 4: Dana answers the same question on her phone.
+		shown := awaitUserRedactList(ctx, t, dana.phone.app, "the question's values on the phone", func(listed *sidecar.RedactionListView) bool {
+			open := userRedactOpen(listed)
+			return len(open) == 1 && len(open[0].EntryIds) == 2
+		})
+		open := userRedactOpen(shown)[0]
+		if open.RunId == nil || *open.RunId != runId || !slices.Contains(open.EntryIds, github.Id) || !slices.Contains(open.EntryIds, database.Id) {
+			t.Fatalf("the phone asks %+v, want the desk's question about run %s", open, runId)
+		}
+		signed := forms.held(ctx, t, dana.phoneRecord, dana.vaultId)
+		decided := dana.decides(t, dana.phone.app, map[string]string{github.Id: sidecar.RedactionAnswerRedact, database.Id: sidecar.RedactionAnswerKeep})
+		if !slices.Equal(decided.ClosedAskIds, []string{open.Id}) || !decided.HistoryRewritePending {
 			t.Errorf("Dana's answers closed %v, with earlier history still to rewrite: %t", decided.ClosedAskIds, decided.HistoryRewritePending)
 		}
 		dana.qualification.at(t, dana.World, userScrubListAnswered)
 		dana.answered(ctx, t)
-		entries = userScrubListByRule(t, dana.list(t, values))
-		if entries[userScrubListGitHub].State != sidecar.RedactionStateRedact || entries["url-credential"].State != sidecar.RedactionStateKept {
-			t.Errorf("Dana's answers stand as %s and %s", entries[userScrubListGitHub].State, entries["url-credential"].State)
+		for name, app := range dana.apps() {
+			awaitUserRedactList(ctx, t, app, "Dana's answers on the "+name, func(listed *sidecar.RedactionListView) bool {
+				answered, kept := userRedactEntry(listed, github.Id), userRedactEntry(listed, database.Id)
+				return answered != nil && kept != nil && answered.State == sidecar.RedactionStateRedact && kept.State == sidecar.RedactionStateKept && len(userRedactOpen(listed)) == 0
+			})
 		}
-		dana.listedOnce(t, values, userScrubListGitHub+" in fix-login", "url-credential in fix-login")
+		dana.redacted(ctx, t, github.Id, len(signed))
+		if left := forms.recorded(ctx, t, dana.phoneRecord, dana.vaultId); len(signed) == 0 || len(left) != 0 {
+			t.Errorf("the token was in %d entries, and is left in %v", len(signed), left)
+		}
+		if kept := newUserRedactForms(t, password).recorded(ctx, t, dana.phoneRecord, dana.vaultId); kept[runId.String()] == 0 {
+			t.Errorf("the password Dana kept left the record with the token: %v", kept)
+		}
+		dana.listedOnce(t, values, "redact in no run", userScrubListGitHub+" in fix-login", "url-credential in fix-login")
 	})
 }
 
-// SCRUB-4, as far as the product goes today. A token is in nine runs, in a call that was refused, in a note and in a
-// thread. Nothing of the record holds it in any form, before Dana is asked or after. She answers Redact at her terminal,
-// which says what that does not do: from then on a model gets the marker, and an export carries it.
+// SCRUB-4 for a token Dana never answered for, as ur ships: it is in nine runs, in a call that was refused, in a note and
+// in a thread, and nothing of the record holds it in any form, before Dana is asked or after. She answers Redact at her
+// terminal: from then on a model gets the marker, and an export carries it, and both her devices confirm that there was
+// nothing to rewrite. TestE2eUserScrub4Devices holds the rewrite of what was sealed as written.
 func TestE2eUserScrub4(t *testing.T) {
 	const (
 		runCount = 9
@@ -498,10 +542,11 @@ func TestE2eUserScrub4(t *testing.T) {
 		userScrubListHoldsNone(t, "ur redactions redact", ended.output, values)
 		dana.closing.Screens().Showed(userScrubListLaptop, "ur redactions redact", ended.output)
 		dana.closing.Screens().Says(userScrubListLaptop, "ur redactions redact", "1 decided, closing "+asks[0].Id, "Redacted from now on. Earlier history has not been rewritten.")
-		if view = dana.list(t, values); view.Entries[0].State != sidecar.RedactionStateRedact || len(userScrubListOpen(view)) != 0 || !view.HistoryRewritePending || !view.DeviceOnly {
+		if view = dana.list(t, values); view.Entries[0].State != sidecar.RedactionStateRedact || len(userScrubListOpen(view)) != 0 {
 			t.Errorf("after Dana's Redact the list reads %+v with %d questions open, %+v", view.Entries[0], len(userScrubListOpen(view)), view)
 		}
 		dana.answered(ctx, t)
+		dana.redacted(ctx, t, entry.Id, 0)
 
 		// From then on the marker goes in its place.
 		later, folder := dana.agent(t, "later", "read")
@@ -531,16 +576,10 @@ func TestE2eUserScrub4(t *testing.T) {
 	})
 }
 
-// SCRUB-4's rewrite of what is sealed already, which the product doesn't have.
-func TestE2eUserScrub4Rewrite(t *testing.T) {
-	t.Skip("SCRUB-4's rewrite of sealed history is not built: DESIGN-COMPUTE.md §37.9 and decision QD-2021 close it, record kinds 62 and 63 " +
-		"are not published, no erasure carries reason 5, and no holder confirms one, so there is no \"Redacting: waits for dana-phone\" to wait on")
-}
-
 // SCRUB-5. Dana keeps a database password: from then on it is sealed as written, and a shared repo takes it, while it
 // refuses a token she has not kept. She drops the question about a GitHub token, which keeps it too, and it goes on
 // saying where it went. Weeks later she redacts the password after all: a model gets the marker, an export carries it,
-// and the list says that earlier history still holds it.
+// and it leaves what both her devices have sealed. TestE2eUserScrub5Devices holds the second computer's half.
 func TestE2eUserScrub5(t *testing.T) {
 	const (
 		keptPath  = "deploy/db.txt"
@@ -575,7 +614,7 @@ func TestE2eUserScrub5(t *testing.T) {
 		if history := dana.history(ctx, t, connects, runId); len(userScrubListFound(history, values)) != 0 || !userScrubListItemsHold(history, userScrubListMarker(entry)) {
 			t.Error("a password Dana has not answered for is not sealed as its marker")
 		}
-		if decided := dana.decides(t, map[string]string{entry.Id: sidecar.RedactionAnswerKeep}); len(decided.ClosedAskIds) != 1 || decided.HistoryRewritePending {
+		if decided := dana.decides(t, dana.app, map[string]string{entry.Id: sidecar.RedactionAnswerKeep}); len(decided.ClosedAskIds) != 1 || decided.HistoryRewritePending {
 			t.Errorf("Keep closed %v, with history to rewrite: %t", decided.ClosedAskIds, decided.HistoryRewritePending)
 		}
 		dana.answered(ctx, t)
@@ -678,6 +717,8 @@ func TestE2eUserScrub5(t *testing.T) {
 		if preview.Listed != sidecar.RedactionStateKept || !preview.PlacesCounted || preview.PlaceCount == 0 || len(preview.Caveats) == 0 {
 			t.Errorf("the app shows the kept password as %+v", preview)
 		}
+		forms := newUserRedactForms(t, password)
+		signed := forms.held(ctx, t, dana.phoneRecord, dana.vaultId)
 		if raw, err = dana.app.Redactions().Redact([]byte(password)); err != nil {
 			t.Fatalf("redact the password in the app: %v", err)
 		}
@@ -687,6 +728,10 @@ func TestE2eUserScrub5(t *testing.T) {
 		}
 		if !slices.Equal(decided.EntryIds, []string{entry.Id}) || !decided.HistoryRewritePending {
 			t.Errorf("the app's Redact answered %+v", decided)
+		}
+		dana.redacted(ctx, t, entry.Id, len(signed))
+		if left := forms.recorded(ctx, t, dana.phoneRecord, dana.vaultId); len(signed) == 0 || len(left) != 0 {
+			t.Errorf("the password was in %d entries, and is left in %v", len(signed), left)
 		}
 		dana.reads(ctx, t, agent, folder, "last.txt", settings, redacted)
 		requests = dana.requests(t, 0)
@@ -698,13 +743,7 @@ func TestE2eUserScrub5(t *testing.T) {
 		userScrubListHoldsNone(t, "an export after Dana's Redact", dana.export(ctx, t, runId), secret)
 		terminal = dana.terminal(ctx, t, values)
 		dana.closing.Screens().Showed(userScrubListLaptop, "ur redactions once redacted", terminal)
-		dana.closing.Screens().Says(userScrubListLaptop, "ur redactions once redacted", "Earlier history has not been rewritten.", "kept on this device alone")
+		dana.closing.Screens().Says(userScrubListLaptop, "ur redactions once redacted", fmt.Sprintf("Redacted from %d places on 2 devices", len(signed)))
 		dana.listedOnce(t, values, database+" in settings", userScrubListGitHub+" in settings", userScrubListGitHub+" in mirror")
 	})
-}
-
-// SCRUB-5's second computer, which the product doesn't serve.
-func TestE2eUserScrub5Desktop(t *testing.T) {
-	t.Skip("SCRUB-5's desktop cannot know what Dana kept on her laptop: decisions QD-1937 and QD-2021 keep the redaction list and its key on " +
-		"one device until record kind 62 is published, so a second device asks about the same value again")
 }

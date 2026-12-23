@@ -268,18 +268,25 @@ func (self *maildnsManaged) openPerson(ctx context.Context, t testing.TB, name s
 	}))
 	t.Cleanup(subscription.Close)
 
-	// The app's mail binds once the device's admission stands, with no event for it.
+	person.awaitRecords(ctx, t)
+	return person
+}
+
+// Waits until the person's app reads the network's mail records: its mail binds once the device's admission stands,
+// with no event for it.
+func (self *maildnsManagedPerson) awaitRecords(ctx context.Context, t testing.TB) {
+	t.Helper()
 	mailSettings := DefaultWorldMailSettings()
 	bindCtx, cancel := context.WithTimeout(ctx, mailSettings.Timeout)
 	defer cancel()
 	for {
-		answer := person.readRecords(bindCtx, t, person.phone.app.GetMail().GetMailRecords)
+		answer := self.readRecords(bindCtx, t, self.phone.app.GetMail().GetMailRecords)
 		if answer.Ok {
-			return person
+			return
 		}
 		select {
 		case <-bindCtx.Done():
-			t.Fatalf("%s's app never read the Team's mail records: %s (%s)", name, answer.Message, answer.Code)
+			t.Fatalf("%s's app never read the network's mail records: %s (%s)", self.name, answer.Message, answer.Code)
 		case <-time.After(mailSettings.RetryInterval):
 		}
 	}

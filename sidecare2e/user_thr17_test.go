@@ -29,6 +29,7 @@ import (
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
@@ -144,6 +145,8 @@ type thr17Worker struct {
 	model *computetest.ScriptedModel
 	// an enclave's worker has a shell in place of the file tools
 	shell bool
+	// a weak harness asks for no first pass and no deadline in a plan, and this worker's plans have none
+	weak bool
 
 	stateLock    sync.Mutex
 	turns, after []thr17Turn
@@ -180,6 +183,9 @@ func (self *thr17Worker) plan(id string, asks []string, marked int, done bool) *
 	}
 	plan := &thr17Plan{duePlan: duePlan{Goal: "Do the task", Ask: "Do the task.", Done: "Every request is done or filed.", FirstPass: []string{"work"},
 		Deadline: "in an hour", Estimate: 5, Steps: []dueStep{{Id: "work", Title: "Do the task", State: state, Pass: 1, Estimate: 5}}}}
+	if self.weak {
+		plan.FirstPass, plan.Deadline, plan.Estimate, plan.Steps[0].Pass = nil, "", 0, nil
+	}
 	for i, ask := range asks {
 		answer := sidecar.AgentWorkAsk{Text: ask}
 		if i < marked {
@@ -349,7 +355,7 @@ func (self *thr17Bench) host(ctx context.Context, arm thr17Arm) *thr17Host {
 	if arm.profile == harnessbench.ProfileEnclave {
 		host.shared = held.Workspace()
 	}
-	host.worker = &thr17Worker{t: self.t, model: host.model, shell: host.shared != ""}
+	host.worker = &thr17Worker{t: self.t, model: host.model, shell: host.shared != "", weak: arm.strength == harnessbench.StrengthWeak}
 	host.par16Host.worker = host.worker.infer
 	self.hosts[arm] = host
 	return host
@@ -886,8 +892,9 @@ func (self *thr17Dana) at(t testing.TB, start time.Time, after time.Duration) {
 	self.desk.clock.advanceTo(t, start.Add(after))
 }
 
-// Dana's own runs. Each model leaves two questions, and she deals with one after the other over the day.
-func (self *thr17Dana) use(ctx context.Context, t testing.TB) {
+// Dana's own runs. Each model leaves two questions, and she deals with one after the other over the day. Returns the question she
+// answered.
+func (self *thr17Dana) use(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	desk := self.desk
 	word := desk.privacy.word
@@ -918,7 +925,8 @@ func (self *thr17Dana) use(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	files.role.request(ctx, t, file)
-	last := files.role.turn(t, "Two questions are with you.")
+	// it asks one of them in its words, so her next message answers that one and leaves the other to the review
+	last := files.role.turn(t, "Two questions are with you. "+region)
 	file.stall.Release()
 	files.role.request(ctx, t, last)
 	last.stall.Release()
@@ -963,6 +971,7 @@ func (self *thr17Dana) use(ctx context.Context, t testing.TB) {
 	desk.thrFolderDrop(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: found[asks[1]]}, asks[1])
 	self.at(t, start, 5*time.Hour)
 	desk.thrFolderDrop(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: found[fits], NotOpen: true}, fits)
+	return region
 }
 
 // Her vault, read on her phone, keeps each model's threads for her own history.
@@ -1024,6 +1033,10 @@ func (self *thr17Dana) history(ctx context.Context, t testing.TB) {
 
 func TestE2eUserThr17(t *testing.T) {
 	requireUserSdkFixture(t)
+	// before the bench makes its first folder, so that the close looks once every folder is gone
+	closing := newCaseClose(t, "THR-17", nil)
+	closing.leaveOut("the case reads what Dana's own record keeps of each thread, by model and harness", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.UnshownKindReasons["the first ask"] = "the agent did what it asks, so no thread names it"
 	measured := measureThr17(t, openThr17Pulls(t))
 	measured.check(t)
 	if t.Failed() {
@@ -1035,7 +1048,7 @@ func TestE2eUserThr17(t *testing.T) {
 		model, name := measured.ship(t, style)
 		models, dana.models[style] = append(models, model), name
 	}
-	withDueDesk(t, &dueOptions{Models: models, StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, &dueOptions{Models: models, StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		dana.desk = desk
 		desk.clock.advanceTo(t, desk.start)
 		for _, method := range sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}) {
@@ -1044,11 +1057,12 @@ func TestE2eUserThr17(t *testing.T) {
 			}
 		}
 		dana.catalog(ctx, t)
-		dana.use(ctx, t)
+		question := dana.use(ctx, t)
 		desk.interruptStore(t)
 		dana.history(ctx, t)
 		// what she dropped, and why, changed nothing the bench measures
 		dana.catalog(ctx, t)
+		desk.closesThr(ctx, t, closing, map[string]string{"a question": question})
 	})
 }
 
@@ -1102,8 +1116,11 @@ type thr17Session struct {
 // and model. Neither harness is here, so the script stands in for its models, its own git and its files; the hooks, the
 // relay and all they reach are ur's own.
 func TestE2eUserThr17Attached(t *testing.T) {
+	// before the pull requests' folder, as above
+	closing := newCaseClose(t, "THR-17", nil)
+	closing.leaveOut("the case reads the threads each session left, by harness and model, once all have ended", sidecartest.CaseCheckRecord)
 	pulls := openThr17Pulls(t)
-	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		git, err := exec.LookPath("git")
 		if err != nil {
@@ -1226,5 +1243,7 @@ func TestE2eUserThr17Attached(t *testing.T) {
 				}
 			}
 		}
+		left := sessions[slices.IndexFunc(sessions, func(session *thr17Session) bool { return session.left.branch })]
+		desk.closesThr(ctx, t, closing, map[string]string{"a repository's folder": filepath.Join(left.folder, thr17Shop)})
 	})
 }

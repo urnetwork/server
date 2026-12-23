@@ -81,6 +81,7 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		release := userParRelease(t)
 		settings := DefaultUserVariantSettings(userVariantIsland)
+		settings.KeepsSignIn = true
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
@@ -196,6 +197,9 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 				break
 			}
 		}
+		if !phone.space.GetApi().HasNetworkCredential() {
+			t.Error("the phone holds no sign-in to list the account's devices with")
+		}
 		if found == nil || found.Waiting != "disclosure" || len(found.Entries) != 0 {
 			t.Errorf("the phone's section shows of the laptop %s\n%s", userBot4Json(t, found), laptop.recentLogs())
 		}
@@ -212,6 +216,11 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 				awaitUserSdkState(ctx, t, island.app, sidecar.SidecarStateOnline, "")
 			}
 			run.AddFaults(1)
+			// The ask of the outage may reach the desktop only now, and a repeat within the interval is answered from that
+			// one's dump, so the phone asks anew before the server stops.
+			if row := phone.ask(t, ctx, desktop); net6PortEntry(row, net6DevPort) == nil {
+				t.Errorf("once the phone is back it shows of the desktop %s", userBot4Json(t, row))
+			}
 		}
 
 		// 3. The dev server stops, and the next Refresh shows it gone.

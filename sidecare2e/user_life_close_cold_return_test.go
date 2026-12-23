@@ -42,9 +42,10 @@ func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 		runUserLife4CloseChild(t)
 		return
 	}
+	closing := newLife4Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		defer server.Vault.PushSimpleResource("stripe.yml", []byte("api:\n  token: "+userLife4CloseStripeToken+"\n"))()
-		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
 			settings.NetworkCount = 0
 			settings.KeyResyncInterval = time.Second
 		})
@@ -175,7 +176,9 @@ func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 		if err != nil || string(saved) != content {
 			t.Fatalf("reopen the signed source's separate exported copy after the account closes: %v", err)
 		}
+		lifePlant(world, "Sam's phone", "exported file", string(saved))
 		t.Log("the same profile returned and its hosted refresh was refused while its inactive client row was retained. The separately exported copy remained readable")
+		closing.finish(ctx, t)
 	})
 }
 

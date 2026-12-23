@@ -28,6 +28,7 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 	settings := userTool3Settings("dana-start4")
 	settings.ConfigureWorld = closing.join
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		world.public.expectWindowEnds(closing, 8)
 		services := openUserTool4(ctx, t, world)
 		calendar := keepUserTool3(ctx, t, world, services)
 		desk, app := world.desk, world.phone.app
@@ -45,8 +46,8 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 			if signedIn.Refusal != nil || signedIn.Connection == nil {
 				t.Fatalf("connecting %s in the app ended as %+v", label, signedIn)
 			}
-			if revoked, standing := userTool4Grants(issuer, "dana"); revoked != 0 || standing != 1 {
-				t.Fatalf("%s has %d of Dana's grants revoked and %d standing before the theft", label, revoked, standing)
+			if ended, standing := userStart4Grants(issuer); ended != 0 || standing != 1 {
+				t.Fatalf("%s has %d of Dana's grants ended and %d standing before the theft", label, ended, standing)
 			}
 			views[label] = services.awaitConnection(ctx, stolen.app.Core(), label, nil)
 		}
@@ -81,7 +82,8 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 			t.Errorf("the app lists the calendars %q to change the password of", labels)
 		}
 
-		// each service in turn: the new sign-in ends the grant whose token the phone held
+		// each service in turn: the new sign-in ends the grant whose token the phone held. Google ends it when asked;
+		// Microsoft ends no single token, so the app sends her to its page to remove the app first (DESIGN 25.3)
 		left := []string{"google", "microsoft"}
 		for _, label := range slices.Clone(left) {
 			replaced := services.signInApp(ctx, app, browser, func(connections *sdk.SidecarConnections, listener sdk.SidecarConnectListener) error {
@@ -90,8 +92,11 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 			if replaced.Refusal != nil || replaced.Connection == nil || replaced.Connection.RepoId != views[label].RepoId || replaced.Connection.Account != views[label].Account {
 				t.Fatalf("replacing %s in the app ended as %+v", label, replaced)
 			}
-			if revoked, standing := userTool4Grants(issuers[label], "dana"); revoked != 1 || standing != 1 {
-				t.Errorf("replacing %s revoked %d of Dana's grants at its provider and left %d", label, revoked, standing)
+			if ended, standing := userStart4Grants(issuers[label]); ended != 1 || standing != 1 {
+				t.Errorf("replacing %s ended %d of Dana's grants at its provider and left %d", label, ended, standing)
+			}
+			if sentTo := browser.removedAt; (label == "google" && len(sentTo) != 0) || (label == "microsoft" && !slices.Equal(sentTo, []string{userStart4MicrosoftPage})) {
+				t.Errorf("replacing %s sent Dana to %q first", label, sentTo)
 			}
 			left = left[1:]
 			requireUserStart4Connections(ctx, t, closing, app, lost, views, left...)
@@ -115,9 +120,38 @@ func TestE2eUserStart4ReplacesWhatThePhoneHeld(t *testing.T) {
 		capture := world.T3().Net().Capture()
 		for name, text := range private {
 			closing.Plant(capture, name, text)
+			closing.settings.Privacy.UnshownKindReasons[name] = "it signs in at a provider, and no view shows it"
 		}
+		closing.Plant(capture, "her account", "dana@oauth.example")
+		closing.Effects().Did("grant ended at its provider", "google")
+		closing.Effects().Did("grant ended at its provider", "microsoft")
+		closing.Effects().Read("grant ended at its provider", func(context.Context) ([]string, error) {
+			keys := []string{}
+			for label, issuer := range issuers {
+				ended, _ := userStart4Grants(issuer)
+				keys = append(keys, slices.Repeat([]string{label}, ended)...)
+			}
+			return keys, nil
+		})
 		closing.finish(ctx, t)
 	})
+}
+
+// Where Dana removes the app at Microsoft, which ends no single token.
+const userStart4MicrosoftPage = "https://" + computetest.FakeMicrosoftLoginHost + "/consent/manage"
+
+// Dana's grants at a provider: those that ended, whoever ended them, and those that still open something.
+func userStart4Grants(issuer *computetest.FakeOauthIssuer) (ended int, standing int) {
+	for _, grant := range issuer.Grants() {
+		switch {
+		case grant.User != "dana":
+		case grant.Ended:
+			ended += 1
+		default:
+			standing += 1
+		}
+	}
+	return ended, standing
 }
 
 // Waits until the app's list of connections to replace holds labels, each as the stolen device's.
@@ -137,6 +171,9 @@ func requireUserStart4Connections(ctx context.Context, t testing.TB, closing *ca
 			view := views[offer.Label]
 			if view == nil || offer.RepoId != view.RepoId || offer.SidecarId != lost || offer.Service != view.Service || offer.Account != view.Account {
 				return false, fmt.Errorf("the offer for %s names %s, %s and %s", offer.Label, offer.RepoId, offer.SidecarId, offer.Account)
+			}
+			if sends := slices.ContainsFunc(offer.Pages, func(page *sidecar.ServiceRevocationPage) bool { return page.Url == userStart4MicrosoftPage }); sends != (offer.Label == "microsoft") {
+				return false, fmt.Errorf("the offer for %s sends Dana to %d pages", offer.Label, len(offer.Pages))
 			}
 			listed = append(listed, offer.Label)
 		}

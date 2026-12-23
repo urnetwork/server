@@ -16,6 +16,9 @@ package model
 //	            network's own data (§8.6, §21.7), and the sealed copies are the only content evidence an appeal may
 //	            volunteer (§14.8). Rows that name no such repo give no sidecar read, since no copy has an audience
 //	            then; a network the cache has not loaded answers unavailable
+//	Community   a network whose log is in a local store has no projection at api, a downgrade's grace included, whose
+//	            copy its devices no longer write: any client of the network has both checks on membership alone
+//	            (§14.14, owner decision 816), under the same standing. A local network's rows are never asked for
 //
 // Neither check reads an alias, a recipient or a client IP (I-13). Safe for concurrent use.
 
@@ -48,9 +51,17 @@ func (self *smtpApiCacheGate) MaySendMail(ctx context.Context, networkId server.
 	if self.states == nil {
 		return false, fmt.Errorf("%w: no gate cache", ErrSmtpApiUnavailable)
 	}
+	local, err := SmtpNetworkLogLocal(ctx, networkId)
+	if err != nil {
+		return false, fmt.Errorf("%w: whether the network's log is local: %w", ErrSmtpApiUnavailable, err)
+	}
+	states := self.states
+	if local {
+		states = smtpApiLocalStates{}
+	}
 	// a view of this one call: its standing is the asked network's, read at now
 	standing := &smtpApiNetworkStanding{ctx: ctx, networkId: networkId, now: now}
-	decision := sidecar.NewAclGateView(self.states, standing, nil).MaySendMail(sidecar.Id(networkId), sidecar.AclSidecarSubject(sidecar.Id(sidecarId)), now)
+	decision := sidecar.NewAclGateView(states, standing, nil).MaySendMail(sidecar.Id(networkId), sidecar.AclSidecarSubject(sidecar.Id(sidecarId)), now)
 	switch {
 	case decision.Allowed:
 		return true, nil
@@ -65,6 +76,15 @@ func (self *smtpApiCacheGate) MayReadReports(ctx context.Context, networkId serv
 	if self.states == nil {
 		return false, fmt.Errorf("%w: no gate cache", ErrSmtpApiUnavailable)
 	}
+	local, err := SmtpNetworkLogLocal(ctx, networkId)
+	if err != nil {
+		return false, fmt.Errorf("%w: whether the network's log is local: %w", ErrSmtpApiUnavailable, err)
+	}
+	if local {
+		// the route found the caller's sidecar in the network; the rows carry fields alone, since a local network's
+		// reports are sealed to none (controller.SmtpReportKeySource)
+		return true, nil
+	}
 	snapshot := sidecar.RequestAclGateSnapshot(self.states, sidecar.Id(networkId))
 	if snapshot == nil || snapshot.Acl == nil {
 		self.states.Changed(sidecar.Id(networkId))
@@ -76,6 +96,27 @@ func (self *smtpApiCacheGate) MayReadReports(ctx context.Context, networkId serv
 	}
 	access := snapshot.Acl.EvsAccess(sidecar.AclSidecarSubject(sidecar.Id(sidecarId)), repoId, sidecar.AclTokenAudienceEvs, now)
 	return access.Rights.Has(sidecar.AclEvsRead), nil
+}
+
+// Whether a local store holds the network's log, a downgrade's grace included (NetworkLogLocal), with a read that
+// raised as its error.
+func SmtpNetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, returnErr error) {
+	if r := server.HandleError(func() {
+		local, _, returnErr = NetworkLogLocal(ctx, networkId)
+	}); r != nil {
+		return false, fmt.Errorf("the network's tier and log: %v", r)
+	}
+	return local, returnErr
+}
+
+// The states of a network whose log is in a local store, as a gate cache says them: none, and never asked for.
+type smtpApiLocalStates struct{}
+
+func (self smtpApiLocalStates) State(networkId sidecar.Id) (*sidecar.AclGateSnapshot, sidecar.AclGateStatus) {
+	return nil, sidecar.AclGateLocalStore
+}
+
+func (self smtpApiLocalStates) Changed(networkId sidecar.Id) {
 }
 
 // §21.7's standing of the one network a mail_send check asks, read from Postgres when the view asks it

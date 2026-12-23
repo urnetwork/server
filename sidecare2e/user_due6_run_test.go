@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -175,6 +176,9 @@ type due6Settings struct {
 	Approvals bool
 	// Whether Api may wake the person's phone.
 	Wake bool
+	// The case's shared close (INTEGRATION.md 10.3), which hears the world from its start and ends the case once run
+	// and the desk's own checks are done. Nil for a case that makes none.
+	Close *caseClose
 }
 
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
@@ -236,6 +240,9 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		world, space := newUserSdkWorld(t, func(options *WorldSettings) {
 			if settings.Wake {
 				options.SidecarYamlLines = append(options.SidecarYamlLines, "  wake: {enabled: true}")
+			}
+			if settings.Close != nil {
+				settings.Close.join(options)
 			}
 		})
 		defer world.Close()
@@ -302,6 +309,9 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			t.Errorf("the case left %d of its scripted answers unused", left)
 		}
 		privacy.check(t, world)
+		if settings.Close != nil {
+			settings.Close.finish(ctx, t)
+		}
 	})
 }
 
@@ -366,7 +376,8 @@ func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable 
 // command that asks reads answer once its prompt is on the screen.
 func (self *due6Desk) ur(ctx context.Context, t testing.TB, answer string, args ...string) string {
 	t.Helper()
-	terminal, err := pty.Start(self.terminal.command(ctx, self.terminal.executable, args...))
+	command := self.terminal.command(ctx, self.terminal.executable, args...)
+	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatalf("open a terminal for ur %v: %v", args, err)
 	}
@@ -385,6 +396,11 @@ func (self *due6Desk) ur(ctx context.Context, t testing.TB, answer string, args 
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EIO) {
 				t.Fatalf("read ur %v: %v", args, err)
+			}
+			// a command that refuses says so on the terminal, which the case reads
+			var exited *exec.ExitError
+			if err := command.Wait(); err != nil && !errors.As(err, &exited) {
+				t.Fatalf("wait for ur %v: %v", args, err)
 			}
 			return strings.ReplaceAll(shown.String(), "\r\n", "\n")
 		}

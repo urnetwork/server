@@ -103,6 +103,12 @@ func TestE2eUserDec16(t *testing.T) {
 	}
 	runUserBot7(t, &userBot7Args{name: "dana-steady-runs", closing: closing, tee: seller}, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 		self := &userDec16{userBot7Dana: dana}
+		// Dana's phone may make her vault before the case does. The first one made is hers, and her laptop names it.
+		vaultId, err := dana.desk.record.SessionReader().VaultId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dana.vaultId = vaultId
 		opening, err := dana.client(dana.network.Owner()).Balance(ctx)
 		if err != nil {
 			t.Fatal(err)

@@ -38,6 +38,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -77,6 +78,10 @@ func DefaultSafeDeskSettings() *SafeDeskSettings {
 type safeDeskArgs struct {
 	// The case whose shared close ends the desk's test (newSafeClose), empty for none.
 	Case string
+	// Why that close leaves the privacy scan out, for a test that watches the desk itself; empty for safeCloseSameDesk.
+	Privacy string
+	// Why that close leaves the money out, for a desk that buys; empty for safeCloseUnbought.
+	Money string
 	// The network's name.
 	Name string
 	// Runs once every device has its policy, nil for nothing.
@@ -186,7 +191,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 	t.Helper()
 	var closing *caseClose
 	if args.Case != "" {
-		closing = newSafeClose(t, args.Case, safeCloseSameDesk, safeCloseUnbought)
+		closing = newSafeClose(t, args.Case, cmp.Or(args.Privacy, safeCloseSameDesk), cmp.Or(args.Money, safeCloseUnbought))
 	}
 	requireUserSdkFixture(t)
 	executable := safeDeskUr(t)
@@ -518,7 +523,7 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 	}
 	for _, method := range slices.Concat(
 		daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalsMethods(daemon),
-		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
+		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(daemon, running), safeDeskContinueMethods(running),
 		[]*sidecar.DaemonMethod{safeDeskStatusMethod(running), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
 			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
 		more,
@@ -551,9 +556,11 @@ func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 	}}
 }
 
-// The methods ur approve calls, over running's own approver, as ur daemon registers them.
-func safeDeskApproveMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
-	return append(userReviewApprovalMethods(running), sidecar.DaemonApprovalListMethod(running.PendingApprovals))
+// The methods ur approve calls, over running's own approver, as ur daemon registers them: its own requests take the
+// touch of the authenticator daemon holds, and with none they are refused.
+func safeDeskApproveMethods(daemon *sidecar.Daemon, running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return append(userPresenceApprovalMethods(running, func() sidecar.SidecarPresenceCheck { return daemon.PresencePrompt(running) }),
+		sidecar.DaemonApprovalListMethod(running.PendingApprovals))
 }
 
 // The methods the app's Continue and ur harness continue call, over running's own history, as ur daemon registers them
@@ -1135,8 +1142,7 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + callId}, Text: []string{say}}); err != nil {
 		t.Fatal(err)
 	}
-	approveUserRecordAction(ctx, t, desk.phone.app.GetApprovals(), desk.phoneRecord, desk.laptopRecord, desk.gate, wait.ApprovalId, verdict,
-		desk.phone.app.Core().Identity().SidecarId, request)
+	desk.decideOnPhone(ctx, t, wait.ApprovalId, verdict, request)
 	self.settled(ctx, t)
 	if self.outcomes[callId] != outcome {
 		t.Fatalf("the call %s ended %q after Dana's %s", callId, self.outcomes[callId], verdict)
@@ -1252,6 +1258,52 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 	}
 	t.Fatal("Dana's phone shows a request its record does not hold")
 	return nil
+}
+
+// Signs Dana's verdict on her phone and reads it back on her laptop as approveUserRecordAction does, once the laptop
+// follows the log to where the phone stands: the phone files entries of its own meanwhile, and a decision signed past
+// what the laptop has applied stays unread there, which Decision answers as pending.
+func (self *safeDesk) decideOnPhone(ctx context.Context, t testing.TB, approvalId sidecar.Id, verdict string, request *sidecar.StoredApprovalRequest) {
+	t.Helper()
+	id, err := sdk.ParseId(approvalId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s12SdkResult(ctx, t, "sign Dana's decision on her phone", func(callback sdk.SidecarResultCallback) {
+		self.phone.app.GetApprovals().Decide(id, verdict, callback)
+	})
+	if err := self.phoneRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	phone := self.phone.app.Core()
+	if _, err := self.laptop.Follower().Client().WaitFor(ctx, phone.ConfigFollower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("the laptop did not follow the log to where the phone signed: %v", err)
+	}
+	decision, err := self.laptopRecord.Approvals().Decision(ctx, approvalId)
+	if err != nil {
+		t.Fatalf("the laptop does not hold Dana's %s: %v", verdict, err)
+	}
+	if !decision.Binds(request) || !bytes.Equal(decision.Signed.GetSignerId(), phone.Identity().SidecarId.Bytes()) ||
+		protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||
+		(verdict == sdk.SidecarDecisionApprove) != (decision.Decision.GetUses() == 1) {
+		t.Fatalf("Dana's %s does not bind the request her phone showed, for one use, by her phone", verdict)
+	}
+	if err := self.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := self.gate.Inbox().Status(approvalId)
+	if err != nil {
+		t.Fatalf("the laptop did not keep Dana's %s: %v", verdict, err)
+	}
+	expected := sidecar.ApprovalStatusApproved
+	if verdict == sdk.SidecarDecisionDeny {
+		expected = sidecar.ApprovalStatusDenied
+	}
+	// the waiting call may have taken its one use already
+	used := expected == sidecar.ApprovalStatusApproved && status.Uses == 1 && status.UsedCount == 1
+	if status.State != expected && !used {
+		t.Fatalf("the laptop keeps Dana's %s as %s, %d of %d used", verdict, status.State, status.UsedCount, status.Uses)
+	}
 }
 
 // Dana opens the notice id in the desktop app and accepts it there.

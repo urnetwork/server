@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -393,6 +394,19 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		})
 		closing.Screens().Showed("laptop", "storage status", words)
 		closing.Screens().Says("laptop", "storage status", "Storage full on nas")
+		// his laptop's cache has no cap until he gives it one, and none again at the default
+		for _, cache := range []struct{ size, says, shows string }{
+			{size: "1GiB", says: "cache capped at 1 GiB", shows: " of 1 GiB"},
+			{size: "default", says: "cache at this device's default", shows: ", unbounded"},
+		} {
+			if output, err := laptop.run(ctx, "storage", "cache", cache.size); err != nil || !strings.Contains(output, cache.says) {
+				t.Fatalf("ur storage cache %s: %v\n%s", cache.size, err, output)
+			}
+			output, err := laptop.run(ctx, "storage", "status")
+			if err != nil || !regexp.MustCompile(`(?m)^cache: .*`+regexp.QuoteMeta(cache.shows)+`$`).MatchString(output) {
+				t.Fatalf("with its cache at %s the laptop's ur storage status does not show %q: %v\n%s", cache.size, cache.shows, err, output)
+			}
+		}
 
 		// the phone keeps one repo offline, and its cache fills while the NAS is off: what was used longest ago goes, never
 		// the repo it keeps, nor a change that waits for the NAS
@@ -416,6 +430,11 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 				closing.Screens().Showed("phone", used.name, string(file.Data))
 			}
 		}
+		// the three saves the full store refused as Sam made them are kept as refused: nothing joins them from here on
+		settled, err := app.Core().EvsClient().QueueStatus()
+		if err != nil || settled.Count != 0 || settled.Refused != 3 || settled.Conflicts != 0 {
+			t.Fatalf("before the NAS goes off the phone's queue is %+v, %v", settled, err)
+		}
 		store := &par15Store{world: world, run: run, repoId: photos}
 		store.away(ctx, t)
 		waiting := userHome5Content(run.Seed, "waiting")
@@ -437,7 +456,11 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		requireUserHome5Cached(ctx, t, journey, travel, "map.bin", true)
 		requireUserHome5Cached(ctx, t, journey, photos, "kept.bin", false)
 		if status := journey.status(ctx, t); status.QueuedCount != 1 || status.HolderReachable || !status.Full {
-			t.Fatalf("with the NAS off the phone shows %+v", status)
+			entries, err := app.Core().EvsClient().QueueWaiting(false)
+			for _, entry := range entries {
+				t.Logf("%s waits: %s of %v in repo %s", entry.State, entry.Kind, entry.Paths, entry.RepoId)
+			}
+			t.Fatalf("with the NAS off the phone shows %+v, and %d changes wait in its queue: %v", status, len(entries), err)
 		}
 
 		// the NAS comes back as full as it was: the photo made meanwhile waits on the phone until there is room, and what Sam
@@ -458,8 +481,8 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 			}
 			return nil
 		})
-		if queue, err := app.Core().EvsClient().QueueStatus(); err != nil || queue.Count != 1 || queue.Refused != 0 || queue.Conflicts != 0 {
-			t.Fatalf("the photo that waits for room is %+v, %v", queue, err)
+		if queue, err := app.Core().EvsClient().QueueStatus(); err != nil || queue.Count != 1 || queue.Refused != settled.Refused || queue.Conflicts != 0 {
+			t.Fatalf("the photo that waits for room is %+v, %v, and the queue was %+v", queue, err, settled)
 		}
 		if run.Chaos {
 			// the NAS goes off once more while the photo waits

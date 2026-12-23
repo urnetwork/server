@@ -152,6 +152,7 @@ func updPass(ctx context.Context, t testing.TB, on *userOffComputer, passes time
 // and writes nothing the package owns itself. The way back is the manager's too, and another vendor's ur is left alone.
 func TestE2eUserUpd5(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-5", "default")
+	closing := newCaseClose(t, "UPD-5", nil)
 	kit := newReleaseKit(t, 125)
 	old, next := kit.release(t, updRelease2, nil), kit.release(t, updRelease3, nil)
 	const vendor = "Example Packages"
@@ -167,19 +168,12 @@ func TestE2eUserUpd5(t *testing.T) {
 		}
 		args.Files[computetest.FakeReleaseArtifactName(updRelease2, computetest.FakeReleaseDeb, "linux", runtime.GOARCH)] = data
 	})
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 
 		for _, test := range upd5Computers {
 			world.release = kit.promote(t, old)
 			on := world.NewComputer(ctx, tb, test.name, test.method, &computer.Args{ClockMoves: true})
-			updSignIn(ctx, tb, on)
+			updJoin(ctx, tb, world, on)
 			test.Installed(ctx, tb, on, updRelease2)
 			kit.promote(t, next)
 			asked, steps, writes := len(kit.Site.Requests()), len(on.RootSteps()), len(on.Writes())
@@ -193,6 +187,7 @@ func TestE2eUserUpd5(t *testing.T) {
 			preview := updPreviewOf(tb, screen, updRelease2, updRelease3)
 			updSays(tb, on.Name+"'s preview", preview.Text, "a "+test.kind+" package (ur)", "signed by both release keys", name, "    sudo "+test.command+copied+"\n")
 			updSays(tb, on.Name+"'s end", screen, "ur is "+updRelease3+" now, through "+test.kind+".")
+			userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now, through "+test.kind+".")
 			want := []string{"install -d -m 0755 " + upd5Cache, "install -m 0644 " + on.Home() + "/.cache/ur/update/" + name + " " + copied, test.command + copied, "rm -f " + copied}
 			if ran := on.RootSteps()[steps:]; !slices.Equal(ran, want) || !slices.Equal(preview.Steps, want) {
 				tb.Errorf("%s: sudo ran %q, and the preview named %q, want %q", on.Name, ran, preview.Steps, want)
@@ -238,7 +233,7 @@ func TestE2eUserUpd5(t *testing.T) {
 				tb.Error(err)
 			}
 			// each holds two releases, and the worker's disk is small
-			releaseKitDiscard(t, on.FakeReleaseComputer)
+			updDiscard(tb, world, on)
 		}
 
 		// also: another vendor's package owns /usr/bin/ur
@@ -249,12 +244,11 @@ func TestE2eUserUpd5(t *testing.T) {
 		screen := on.At(ctx, tb, 0, []string{"ur", "update"})
 		tb.Logf("%s: ur update:\n%s", on.Name, screen)
 		updSays(tb, on.Name+"'s ur update", screen, "A package of another vendor, ur ("+vendor, "owns /usr/bin/ur: it is not URnetwork's, so ur update leaves it alone.")
+		userDocShowed(on, updScreen, screen, "A package of another vendor, ur ("+vendor, "owns /usr/bin/ur: it is not URnetwork's, so ur update leaves it alone.")
 		updSaysNot(tb, on.Name+"'s ur update", screen, userOffNoQuestion, "sudo ")
 		if changes, ran := userOffChanges(before, releaseKitInstalled(t, on.FakeReleaseComputer)), on.RootSteps()[steps:]; len(changes) != 0 || len(ran) != 0 {
 			tb.Errorf("%s: ur changed %q, and sudo ran %q", on.Name, changes, ran)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
 
@@ -285,9 +279,11 @@ func (self *upd6Way) require(ctx context.Context, t testing.TB, kit *releaseKit)
 	if built {
 		out = ""
 	}
-	if screen := on.At(ctx, t, 0, []string{"ur", "update"}); screen != out+self.line+"\n" {
+	screen := on.At(ctx, t, 0, []string{"ur", "update"})
+	if screen != out+self.line+"\n" {
 		t.Errorf("%s: ur update says\n%s\nwant\n%s%s", on.Name, screen, out, self.line)
 	}
+	userDocShowed(on, updScreen, screen, self.line)
 	words := strings.TrimSuffix(out, "\n")
 	if built {
 		words = self.line
@@ -336,6 +332,7 @@ func (self *upd6Way) require(ctx context.Context, t testing.TB, kit *releaseKit)
 // macOS; the Mac and the Windows computer themselves are TestE2eUserUpd6Devices.
 func TestE2eUserUpd6(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-6", "default")
+	closing := newCaseClose(t, "UPD-6", nil)
 	kit := newReleaseKit(t, 126)
 	pair := kit.pair(t, 1)
 	old := updMake(t, kit, pair, updRelease2, nil, func(args *computetest.FakeReleaseArgs) {
@@ -357,14 +354,7 @@ func TestE2eUserUpd6(t *testing.T) {
 	built := updMake(t, kit, pair, updRelease2, source, nil)
 	// only its statement and sums are read
 	next := updMake(t, kit, pair, updRelease3, computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3}), nil)
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		// a shell of a computer whose ur is where its installer keeps it, SNAP set as snapd sets it
 		shell := func(on *userOffComputer) *userOffComputer {
 			for _, pair := range on.UrEnviron() {
@@ -395,7 +385,7 @@ func TestE2eUserUpd6(t *testing.T) {
 		world.release = old
 		// the indexer is a machine of her network's, which goes on through it all
 		indexer := ways[2].on
-		updSignIn(ctx, tb, indexer)
+		updJoin(ctx, tb, world, indexer)
 		daemon := updService(indexer, "", "pid")
 
 		kit.promote(t, next)
@@ -407,8 +397,6 @@ func TestE2eUserUpd6(t *testing.T) {
 		}
 		indexer.AwaitListed(ctx, tb, true)
 		indexer.RequireLive(tb)
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
 

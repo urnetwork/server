@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,5 +75,15 @@ func (self *userVariantRun) report(t *testing.T) {
 		t.Fatalf("%s on %s ended with completed %t and %d faults, chaos %t", self.Case, self.Variant, self.completed, self.faults, self.Chaos)
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
-		self.Case, self.Variant, strconv.FormatUint(self.Seed, 10), self.Chaos, self.faults)
+		userCaseOf(self.Case), self.Variant, strconv.FormatUint(self.Seed, 10), self.Chaos, self.faults)
+}
+
+var userCaseName = regexp.MustCompile(`^[A-Z]+-[0-9]+`)
+
+// The planned case of a test that names itself after one, as "SCOPE-6-uninstall" does. The runner knows the case alone.
+func userCaseOf(name string) string {
+	if planned := userCaseName.FindString(name); planned != "" {
+		return planned
+	}
+	return name
 }

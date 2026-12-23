@@ -170,8 +170,8 @@ func requireTeamCheckoutEvents(t testing.TB, ctx context.Context, clientSession 
 	}
 }
 
-// A checkout creates one subscription session: the base once, the seats and transfer overage by
-// their meters, no storage item while storage is unpriced, expiring in an hour and anchored at
+// A checkout creates one subscription session: the base once, transfer overage by its meter, no
+// further seat, no storage item while storage is unpriced, expiring in an hour and anchored at
 // the first 00:00:00 UTC after that, across a day end and a month end, with the network and the
 // team mark on the subscription.
 func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
@@ -214,12 +214,10 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 			// the base once; a metered item takes no quantity
 			connect.AssertEqual(t, form.Get("line_items[0][price]"), testTeamPriceBase)
 			connect.AssertEqual(t, form.Get("line_items[0][quantity]"), "1")
-			connect.AssertEqual(t, form.Get("line_items[1][price]"), testTeamPriceSeats)
+			connect.AssertEqual(t, form.Get("line_items[1][price]"), testTeamPriceTransfer)
 			connect.AssertEqual(t, form.Has("line_items[1][quantity]"), false)
-			connect.AssertEqual(t, form.Get("line_items[2][price]"), testTeamPriceTransfer)
-			connect.AssertEqual(t, form.Has("line_items[2][quantity]"), false)
-			// storage overage is unpriced: no item
-			connect.AssertEqual(t, form.Has("line_items[3][price]"), false)
+			// a further seat is bought when someone needs it, and storage overage is unpriced: no item
+			connect.AssertEqual(t, form.Has("line_items[2][price]"), false)
 		}
 
 		// embedded: the client secret and the publishable key
@@ -246,8 +244,8 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 		}
 		forms := env.postedCheckoutForms()
 		form := forms[len(forms)-1]
-		connect.AssertEqual(t, form.Get("line_items[2][price]") != "", true)
-		connect.AssertEqual(t, form.Has("line_items[3][price]"), false)
+		connect.AssertEqual(t, form.Get("line_items[1][price]"), testTeamPriceTransfer)
+		connect.AssertEqual(t, form.Has("line_items[2][price]"), false)
 		for name, values := range form {
 			if slices.Contains(values, testTeamPriceStorage) {
 				t.Errorf("the checkout sells storage in %s", name)
@@ -327,13 +325,10 @@ func TestTeamCheckoutRefusals(t *testing.T) {
 			func() func() {
 				previous := env.prices[testTeamPriceSeats]
 				env.setPrice(testTeamPriceSeats, map[string]any{
-					"billing_scheme": "tiered",
-					"tiers_mode":     "graduated",
-					"tiers": []any{
-						map[string]any{"up_to": 5, "unit_amount": 0, "unit_amount_decimal": "0"},
-						map[string]any{"up_to": nil, "unit_amount": 1500, "unit_amount_decimal": "1500"},
-					},
-					"recurring": map[string]any{"interval": "month", "interval_count": 1, "usage_type": "metered", "meter": "mtr_synthetic_seats"},
+					"billing_scheme":      "per_unit",
+					"unit_amount":         1500,
+					"unit_amount_decimal": "1500",
+					"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 				})
 				return func() { env.prices[testTeamPriceSeats] = previous }
 			},

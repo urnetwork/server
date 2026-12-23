@@ -120,6 +120,20 @@ func TestE2eUserMerge12(t *testing.T) {
 			}
 		}
 		listed("before the hour retires", bound)
+		raw, err := apps.State()
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.closing.Screens().Showed("Ann's phone", "the sites she signed in to", raw)
+		world.closing.Screens().Says("Ann's phone", "the sites she signed in to", tips.origin, plain.origin, grant.GrantId.String())
+		// the hours below take the connections' records with them
+		world.settle(ctx, t)
+		world.visitsOn = true
+		if paid := world.paidByteCounts[ann.networkId]; paid != bound {
+			t.Errorf("Ann's network paid the edge for %d bytes, and her app counts %d", paid, bound)
+		}
+		dana.await(ctx, t, tips)
+		dana.await(ctx, t, plain)
 		charge := &merge12Charge{site: tips, visitor: ann, grantId: server.Id(grant.GrantId)}
 		now := server.NowUtc()
 		charge.retire(ctx, t, now, bound, now.Add(25*time.Hour), now.Add(25*time.Hour))

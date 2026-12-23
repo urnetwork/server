@@ -56,10 +56,33 @@ type userToolWorldSettings struct {
 	// What the phone is to the person's connected services: which of a service's clients it signs in with. Empty leaves
 	// it the desktop this system is.
 	PhonePlatform sidecar.DeviceSealPlatform
+	// Opens the phone's app, nil for openUserSdkApp. PhonePlatform takes its place.
+	OpenPhone func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
+	// What signs for the person's presence on their phone; nil for a phone with no such check.
+	Presence sdk.SidecarPresenceSigner
 	// What the desk's daemon answers beyond every desk's methods.
 	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
 	// The local models the release's manifest lists. Nil takes the scripted model's own.
 	Models []*sidecar.InferManifestModel
+}
+
+// Makes the vault of the person whose computer the network's first is, and answers the one that stands. Their phone, let
+// in a moment before, files one by itself, and of two the earlier in the network's log is the person's, which every
+// device then records to (sidecar/record_vault.go).
+func createUserToolVault(ctx context.Context, network *WorldNetwork) (sidecar.Id, error) {
+	if _, err := createWorldMemberVault(ctx, network); err != nil {
+		return sidecar.Id{}, err
+	}
+	owner := network.Owner()
+	config := owner.Follower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		return sidecar.Id{}, err
+	}
+	vaultId, ok := sidecar.NewRecordAuthView(config.State()).Vault(owner.MemberId)
+	if !ok {
+		return sidecar.Id{}, errors.New("the network's log names no vault of the person's")
+	}
+	return vaultId, nil
 }
 
 func defaultUserToolWorldSettings() *userToolWorldSettings {
@@ -160,13 +183,23 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			root = userSdkOwnerRoot(self.network.NetworkId, self.network.OwnerUserId)
 		}
 		openApp := openUserSdkApp
+		if settings.OpenPhone != nil {
+			openApp = settings.OpenPhone
+		}
 		if settings.PhonePlatform != "" {
 			openApp = openUserSdkAppOn(settings.PhonePlatform)
+		}
+		if settings.Presence != nil {
+			open := openApp
+			openApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+				phone.presence = settings.Presence
+				return open(t, phone)
+			}
 		}
 		self.phone = openUserSdkPhoneWithApp(ctx, t, space, root, openApp, phoneComponents...)
 		defer self.phone.close(t)
 		userFindAdmitPhone(ctx, t, computer, self.phone.app)
-		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {
+		if self.vaultId, err = createUserToolVault(ctx, self.network); err != nil {
 			t.Fatalf("create the member's vault: %v", err)
 		}
 		awaitWorldRepoKeys(t, ctx, base, self.network, self.vaultId)
@@ -178,7 +211,11 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		awaitPassiveVaultT3(t, ctx, "the phone to hold the vault's key", func(context.Context) (bool, error) {
 			return phoneCore.GkmRepoKeyHeld(self.vaultId), nil
 		})
-		self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
+		if settings.Person != nil {
+			self.phoneRecord = awaitUserToolTeamRecord(ctx, t, phoneCore)
+		} else {
+			self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
+		}
 		if self.mail != nil {
 			self.mail.phone = self.phone.app
 			awaitUserMailShopSdkMail(t, ctx, phoneCore)
@@ -192,7 +229,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		}
 		self.desk = openUserToolDesk(ctx, t, base, computer, executable, methods...)
 		if closing != nil {
-			closing.begin(self, settings.Mail)
+			closing.begin(t, self, settings.Mail)
 		}
 		run(ctx, t, self)
 		self.desk.model.check(t)
@@ -204,6 +241,23 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			closing.end(ctx, t)
 		}
 	})
+}
+
+// The record of a Team member's new device, once it can write each of its logs, whose keys reach it one after another.
+func awaitUserToolTeamRecord(ctx context.Context, t testing.TB, core *sidecar.Sidecar) *sidecar.SidecarRecord {
+	t.Helper()
+	record := userBot4Record(t, core)
+	if err := record.BindMemberReplica(core.ConfigFollower().Client(), core.EvsClient()); err != nil {
+		t.Fatalf("bind the device's signed Record replica: %v", err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the keys of the Team's logs on the device", func(step context.Context) (bool, error) {
+		err := record.PrepareDirectWrites(step)
+		if errors.Is(err, sidecar.ErrGkmUnavailable) || errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	return record
 }
 
 // Reads the desk's last run on the phone up to the agent's last answer, once

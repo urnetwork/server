@@ -26,6 +26,9 @@ import (
 const (
 	userTeam5NotesPath   = "reports/notes.txt"
 	userTeam5OutlinePath = "reports/outline.txt"
+	// what no server may learn: a line of the notes and what Cleo writes with her request
+	userTeam5NotesLine    = "The team's notes, as Ana first wrote them."
+	userTeam5AccessReason = "Cleo writes the harbor's part."
 	// how long a write is given while the key service is away
 	userTeam5HeldTimeout = 10 * time.Second
 	// how long a person's answer may take to reach every device of the person it is about
@@ -112,8 +115,8 @@ func (self *userTeam5People) open(ctx context.Context, t testing.TB, base *userV
 		member   *WorldTeamMember
 		approver *sidecart3.T3Device
 	}{
-		{&self.anaPhone, &self.anaTerminal, "ana-laptop", team.Owner, self.ana},
-		{&self.cleoPhone, &self.cleoTerminal, "cleo-laptop", self.cleo, self.cleoLaptop},
+		{app: &self.anaPhone, native: &self.anaTerminal, name: "ana-laptop", member: team.Owner, approver: self.ana},
+		{app: &self.cleoPhone, native: &self.cleoTerminal, name: "cleo-laptop", member: self.cleo, approver: self.cleoLaptop},
 	} {
 		root := strings.TrimPrefix(each.member.Root, "Bearer ")
 		phone, closePhone := openUserDecTeamPhone(ctx, t, self.world, root)
@@ -194,7 +197,11 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 	if _, err := self.team.Grant(ctx, self.ana, repoId, self.team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("let Ana's other devices write the report: %v", err)
 	}
-	first := self.write(ctx, t, userTeam5NotesPath, strings.Repeat("The team's notes, as Ana first wrote them.\n", 64))
+	capture := self.world.T3().Net().Capture()
+	self.closing.Plant(capture, "a line of the notes", userTeam5NotesLine)
+	self.closing.Plant(capture, "a request's reason", userTeam5AccessReason)
+	self.closing.Screens().Says("cleo's phone", "the notes", userTeam5NotesLine, "Ana added the harbor.")
+	first := self.write(ctx, t, userTeam5NotesPath, strings.Repeat(userTeam5NotesLine+"\n", 64))
 	second := self.write(ctx, t, userTeam5NotesPath, first.content+"Ana added the harbor.\n")
 	self.write(ctx, t, userTeam5OutlinePath, strings.Repeat("The outline of the report.\n", 64))
 	self.closing.Effects().Read(userTeam5VersionEffect, func(readCtx context.Context) ([]string, error) {
@@ -218,7 +225,7 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 	answer := make(chan *sdk.SidecarResult, 1)
 	s12SdkResult(ctx, t, "ask for the report on Cleo's phone", func(callback sdk.SidecarResultCallback) {
 		self.cleoPhone.GetDirectory().Request(&sdk.SidecarAccessRequest{
-			TargetKind: sdk.SidecarAccessTargetRepo, RepoId: sdkRepoId, Access: "writer", Reason: "Cleo writes the harbor's part.",
+			TargetKind: sdk.SidecarAccessTargetRepo, RepoId: sdkRepoId, Access: "writer", Reason: userTeam5AccessReason,
 		}, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 			answer <- result
 			callback.Result(result, err)
@@ -234,6 +241,12 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 		asked.Access != "writer" || !asked.SubjectIsMember || asked.SubjectId == nil || asked.SubjectId.String() != self.cleo.MemberId.String() {
 		t.Fatalf("Ana's phone shows Cleo's request as %+v", item.AccessRequest)
 	}
+	asked, err := json.Marshal(item.AccessRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.closing.Screens().Showed("ana's phone", "Cleo's request", string(asked))
+	self.closing.Screens().Says("ana's phone", "Cleo's request", userTeam5AccessReason)
 	s12SdkResult(ctx, t, "give Cleo the report on Ana's phone", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})
@@ -243,9 +256,9 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 		core   *sidecar.Sidecar
 		config *sidecar.ConfigClient
 	}{
-		{"phone", self.cleoPhone.Core(), cleoConfig},
-		{"laptop", self.cleoLaptop.Sidecar(), self.cleoLaptop.Follower().Client()},
-		{"tablet", self.cleoTablet.Sidecar(), self.cleoTablet.Follower().Client()},
+		{name: "phone", core: self.cleoPhone.Core(), config: cleoConfig},
+		{name: "laptop", core: self.cleoLaptop.Sidecar(), config: self.cleoLaptop.Follower().Client()},
+		{name: "tablet", core: self.cleoTablet.Sidecar(), config: self.cleoTablet.Follower().Client()},
 	} {
 		awaitPassiveVaultWithinT3(t, ctx, userTeam5AnswerTimeout, "the report on Cleo's "+reader.name, func(context.Context) (bool, error) {
 			return self.mayWrite(reader.config, reader.core.Identity().SidecarId)
@@ -261,6 +274,7 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 		if shown := userFindRead(ctx, t, self.cleoPhone.GetEvs(), sdkRepoId, version.path, int64(version.ack.PathVersion)); string(shown.Data) != version.content {
 			t.Fatalf("Cleo's phone shows another version %d of the notes", version.ack.PathVersion)
 		}
+		self.closing.Screens().Showed("cleo's phone", "the notes", version.content)
 	}
 	edit := second.content + "Cleo added the ferries.\n"
 	s12SdkResult(ctx, t, "write Cleo's part on her phone", func(callback sdk.SidecarResultCallback) {

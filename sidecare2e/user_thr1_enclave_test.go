@@ -20,11 +20,14 @@ import (
 // enclave's name, and her answer over the enclave's link closes it.
 func TestE2eUserThr1Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "THR-1")
+	closing := newCaseClose(t, "THR-1", nil)
 	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld = closing.join
 	settings.Name, settings.Measured = "dana-thr1", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, prompt, last = "harbor", "Quince-canary: tidy up the release notes.", "Medlar-canary: I tidy 2.3 then."
+		world.public.expectImportWindows(closing)
 		world.readsNotice(t, userImportRoomProviderText)
 		// an enclave's agent files its card in her agents repo, which only an untagged device of hers can make
 		world.registerAgents(ctx, t)
@@ -39,6 +42,10 @@ func TestE2eUserThr1Enclave(t *testing.T) {
 		app := world.phone.app
 		relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: app.Core().Identity().SidecarId, enclave: core.Identity().SidecarId}
 		app.Core().UseEnclaveSshDialForTest(t, relay.dial)
+		// her laptop knows her enclaves too, as ur's daemon does (cli/bridge_device_ssh.go)
+		desk := world.desk.core
+		deskRelay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: desk.Identity().SidecarId, enclave: core.Identity().SidecarId}
+		desk.UseEnclaveSshDialForTest(t, deskRelay.dial)
 		phone := newUserBot5Device(ctx, t, app, sidecar.Id{})
 		phone.harness = "enclave:" + name
 		if err := phone.view.Manage(phone.harness); err != nil {
@@ -116,7 +123,30 @@ func TestE2eUserThr1Enclave(t *testing.T) {
 		userBot4Idle(ctx, t, userBot4Agent(t, harness, agentId))
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, last)
-		world.requirePrivate(t, map[string]string{"THR-1 question": "quince orchard", "THR-1 prompt": "Quince-canary", "THR-1 answer": "Medlar-canary"})
+
+		// what she typed, what the agent asked and what it answered are for her devices alone
+		capture := closing.currentCapture()
+		closing.Plant(capture, "a prompt", prompt)
+		closing.Plant(capture, "a question", release.text)
+		closing.Plant(capture, "an answer", last)
+		closing.Screens().Showed("phone", "the agent's run", phone.messagesText(t))
+		closing.Screens().Says("phone", "the agent's run", prompt, last)
+		for device, deviceApp := range map[string]*sdk.Sidecar{"phone": app, "laptop": world.desk.app} {
+			closing.Screens().Showed(device, thrCloseReview, thrReviewText(thrLeftOf(t, deviceApp)))
+			closing.Screens().Says(device, thrCloseReview, release.text, " in the enclave "+name)
+		}
+		closing.Effects().Did(thrCloseQuestion, release.text)
+		closing.Effects().Read(thrCloseQuestion, func(context.Context) ([]string, error) {
+			asked := []string{}
+			for _, group := range thrLeftOf(t, app).Groups {
+				for _, row := range group.Rows {
+					asked = append(asked, row.Title)
+				}
+			}
+			return asked, nil
+		})
+		world.expectRoomEnds(closing, room)
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

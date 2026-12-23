@@ -232,6 +232,13 @@ class UserQualificationTest(unittest.TestCase):
             missing += [f"{package} {name}" for name in phase["required"] if name not in held[(package, frozenset(tags))]]
         self.assertEqual([], missing)
 
+    def test_every_smoke_case_has_its_row(self):
+        """Merges lost FIND-1's hosted row once, and the smoke then only said `not run`."""
+        users = user_inventory(USER_TESTS)
+        qualified = select_tests("smoke", users)[1]
+        self.assertEqual([], [f"{user.name} {user.smoke}" for user in users.values()
+                              if user.smoke != "-" and (user.name, user.smoke) not in qualified])
+
     def test_the_build_without_test_hooks_asks_for_none(self):
         """A lane builds the suite with the hooks alone, so one call in a file both builds share stops every scheduled run."""
         shared = [path for path in USER_TESTS.parent.glob("*_test.go")
@@ -241,11 +248,18 @@ class UserQualificationTest(unittest.TestCase):
     def test_every_scheduled_case_can_print_the_receipt_its_row_needs(self):
         """A case that passes without its receipt, or with one that names no planned case, fails in every scheduled run."""
         users = user_inventory(USER_TESTS)
-        suite, silent = SuiteSource(), []
+        suite, silent, longer = SuiteSource(), [], []
         for name in sorted({name for name, _ in select_tests("full", users)[1]}):
-            if not suite.always_skips(name) and "SIDECAR_E2E_QUALIFICATION" not in suite.reach(name):
-                silent.append(f"{planned_test(users, name).case} {name}")
+            source, case = suite.reach(name), planned_test(users, name).case
+            if not suite.always_skips(name) and "SIDECAR_E2E_QUALIFICATION" not in source:
+                silent.append(f"{case} {name}")
+            # The plan knows SCOPE-6 alone, so a receipt of "SCOPE-6-uninstall" is refused.
+            if ("userCaseOf(" not in source and 'strings.Cut(self.name, " ")' not in source and
+                    ('QUALIFICATION {"case":%q' in source or "QUALIFICATION %s" in source) and
+                    re.search(rf'\(t, "{case}[- ][a-z]', source)):
+                longer.append(f"{case} {name}")
         self.assertEqual([], silent)
+        self.assertEqual([], longer)
 
     def test_a_failure_names_the_error_that_go_marked(self):
         lines = (("    user_pay_test.go:70: the refund arrived\n", {}),

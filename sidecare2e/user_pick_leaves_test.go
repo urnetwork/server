@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,6 +156,8 @@ type userPick14Request struct {
 	service, method, path string
 	// the names of its headers, sorted
 	headers []string
+	// the header that tells the broker of a model call, beside the sealed envelope it relays unread
+	call string
 }
 
 func (self userPick14Request) String() string {
@@ -180,8 +183,11 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 			}
 			request := userPick14Request{service: service, method: method, path: path}
 			for _, line := range lines[1:] {
-				name, _, _ := strings.Cut(line, ":")
+				name, value, _ := strings.Cut(line, ":")
 				request.headers = append(request.headers, name)
+				if name == "Ur-Compute-Infer" {
+					request.call = strings.TrimSpace(value)
+				}
 			}
 			slices.Sort(request.headers)
 			requests = append(requests, request)
@@ -221,6 +227,43 @@ func userPick14Broker(requests []userPick14Request) []string {
 	}
 	slices.Sort(shapes)
 	return shapes
+}
+
+// All that a run told the broker in the clear of the calls it prepared and made, in no order, without what is random in
+// each: its ids, its nonce and the instance it took.
+func userPick14Told(t testing.TB, prepares []*protocol.InferPrepareRequest, requests []userPick14Request) []string {
+	t.Helper()
+	told := []string{}
+	tell := func(message proto.Message, agentId []byte) {
+		if unknown := message.ProtoReflect().GetUnknown(); len(unknown) != 0 {
+			t.Errorf("a call tells the broker what it has no field for: %x", unknown)
+		}
+		told = append(told, fmt.Sprintf("%s %v, by an agent's id of %d bytes", message.ProtoReflect().Descriptor().Name(), message, len(agentId)))
+	}
+	for _, prepare := range prepares {
+		agentId := prepare.GetAgentId()
+		prepare = proto.CloneOf(prepare)
+		prepare.RequestId, prepare.AgentId = nil, nil
+		tell(prepare, agentId)
+	}
+	for _, request := range requests {
+		if request.call == "" {
+			continue
+		}
+		header := &protocol.ComputeInferHeader{}
+		encoded, err := base64.RawURLEncoding.DecodeString(request.call)
+		if err == nil {
+			err = proto.Unmarshal(encoded, header)
+		}
+		if err != nil {
+			t.Fatalf("read what a call tells the broker: %v", err)
+		}
+		agentId := header.GetAgentId()
+		header.InstanceId, header.E2ENonce, header.RequestId, header.AgentId = "", "", nil, nil
+		tell(header, agentId)
+	}
+	slices.Sort(told)
+	return told
 }
 
 // The tag every row of the picker shows is worked out on the device, from its release and the signed policy. No service
@@ -340,7 +383,7 @@ func TestE2eUserPick14(t *testing.T) {
 		// Step 2: a run on the Files pick, between two that name the model themselves in a run of no type. The first of them
 		// opens the evidence each later call has at hand.
 		called := userPickQwen + " " + sidecar.RecordModelCallRouteTee
-		shapes := [][]string{}
+		shapes, told := [][]string{}, [][]string{}
 		for index, run := range []struct {
 			name, model string
 			task        sidecar.PickerTask
@@ -378,14 +421,13 @@ func TestE2eUserPick14(t *testing.T) {
 			if len(named) != 2 {
 				t.Errorf("%s prepared %d calls on %s, want its own and the next", run.name, len(named), userPickQwen)
 			}
-			for _, request := range named {
-				if len(request.ProtoReflect().GetUnknown()) != 0 {
-					t.Errorf("%s's prepare holds fields the broker does not know: %x", run.name, request.ProtoReflect().GetUnknown())
-				}
-			}
+			told = append(told, userPick14Told(t, named, requests))
 		}
 		if len(shapes[1]) == 0 || !slices.Equal(shapes[1], shapes[2]) {
 			t.Errorf("a picked run asked the broker for\n%s\nwhere a run that names its model asks for\n%s", strings.Join(shapes[2], "\n"), strings.Join(shapes[1], "\n"))
+		}
+		if len(told[1]) != 3 || !slices.Equal(told[1], told[2]) {
+			t.Errorf("a picked run told the broker\n%s\nwhere a run that names its model tells it of its two prepares and its call\n%s", strings.Join(told[2], "\n"), strings.Join(told[1], "\n"))
 		}
 		networkId := desktop.device.Sidecar().Identity().NetworkId
 		world.bookNetworks(ctx, networkId)

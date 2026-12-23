@@ -65,7 +65,7 @@ func writeUserDayTeamCanary(ctx context.Context, t testing.TB, closing *caseClos
 
 // Ed starts an enclave, and its agent checks his last commit there: it takes the work in the directory, opens the
 // project as his device and writes what it found.
-func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, team *WorldTeam, ed *WorldTeamMember, edDevice *sidecart3.T3Device,
+func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, team *WorldTeam, ed *WorldTeamMember, edDevice *sidecart3.T3Device, edVault sidecar.Id,
 	project *sidecar.EvsRepo, reader *sidecar.DirectoryClient, git, bundlePath, commit string) *userDayTeamRoom {
 	t.Helper()
 	grid := world.settings.EnclaveInterval
@@ -75,8 +75,11 @@ func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedge
 	builder := &merge7Team{WorldTeam: team}
 	room.machine = builder.enroll(ctx, t, "ed-enclave", ed)
 	builder.admit(ctx, t, edDevice, room.machine, merge7Admission(room.machine, ed, room.running.Ref.EnclaveId))
-	if _, err := worldKeysAwaitGeneration(ctx, room.machine, project.RepoId(), 1, defaultWorldKeysSettings()); err != nil {
-		t.Fatalf("Ed's enclave did not receive the project's key: %v", err)
+	// the project, and the two logs its record writer reads before it signs: the directory's and its sponsor's
+	for name, repoId := range map[string]sidecar.Id{"the project": project.RepoId(), "the directory": team.DirectoryId(), "Ed's vault": edVault} {
+		if _, err := worldKeysAwaitGeneration(ctx, room.machine, repoId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("Ed's enclave did not receive the key of %s: %v", name, err)
+		}
 	}
 	evs, err := room.machine.EvsClient()
 	if err != nil {
@@ -86,6 +89,10 @@ func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedge
 	record, directory := userDayTeamRecord(ctx, t, room.machine)
 	agent := newUserDayTeamAgent(ctx, t, edDevice, directory, project.RepoId(), "night-check")
 	room.claim = claimUserDayTeamRun(ctx, t, room.machine, record, agent, "Check the demo overnight.")
+	// a reader judges an announcement at the place in the config log its writer named, so the Team's devices reach it first
+	if err := team.Sync(ctx, room.machine.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
 	readUserDayTeamRun(ctx, t, reader, *room.claim.AnnouncementId, room.machine.Sidecar().Identity().SidecarId, room.claim.Version, sidecar.DirectoryItemActive)
 	worktree := openUserDayTeamBundle(ctx, t, git, room.project, bundlePath, edDevice)
 	if head := runUserDayTeamGit(ctx, t, git, worktree, "rev-parse", "HEAD"); head != commit {
@@ -171,7 +178,7 @@ func requireUserDayTeamLeaverIdle(ctx context.Context, t testing.TB, world *comp
 	}
 }
 
-// Cleo's app shows the week's costs by member and by agent as her device reads them.
+// Cleo's app shows its thirty days' costs by member and by agent, whose last week is as her device reads it.
 func readUserDayTeamSpendInApp(ctx context.Context, t testing.TB, device *sidecart3.T3Device, client *sidecar.ComputeClient) {
 	t.Helper()
 	app := net6SdkApp(t, ctx, device.Sidecar(), sidecar.DaemonComputeMethods(nil))
@@ -188,8 +195,9 @@ func readUserDayTeamSpendInApp(ctx context.Context, t testing.TB, device *sideca
 		if err != nil {
 			t.Fatalf("Cleo's app shows no costs by %s: %v", by, err)
 		}
-		var shown, read any
-		if json.Unmarshal([]byte(answer), &shown) != nil || json.Unmarshal(want, &read) != nil || !reflect.DeepEqual(shown, read) {
+		var shown, read map[string]any
+		if json.Unmarshal([]byte(answer), &shown) != nil || json.Unmarshal(want, &read) != nil || len(spend.Days) == 0 ||
+			!reflect.DeepEqual(userDayTeamSpendWeek(shown, read, len(spend.Days)), any(read)) {
 			t.Errorf("Cleo's app shows other costs by %s than her device reads:\n%s\n%s", by, answer, want)
 		}
 		if closing := caseCloseRunning.Load(); closing != nil {
@@ -197,6 +205,34 @@ func readUserDayTeamSpendInApp(ctx context.Context, t testing.TB, device *sideca
 			closing.Screens().Says(device.Name, "costs by "+string(by), string(sidecar.ComputeChargeKindEnclaveRun.Service()), string(sidecar.ComputeChargeKindWebSearch.Service()))
 		}
 	}
+}
+
+// The app's costs over the last dayCount of its days alone, the window week starts at.
+func userDayTeamSpendWeek(shown map[string]any, week map[string]any, dayCount int) any {
+	var last func(value any) any
+	last = func(value any) any {
+		switch value := value.(type) {
+		case map[string]any:
+			cut := map[string]any{}
+			for key, field := range value {
+				if days, ok := field.([]any); ok && (key == "days" || key == "all_days") && dayCount < len(days) {
+					field = days[len(days)-dayCount:]
+				}
+				cut[key] = last(field)
+			}
+			return cut
+		case []any:
+			cut := []any{}
+			for _, each := range value {
+				cut = append(cut, last(each))
+			}
+			return cut
+		}
+		return value
+	}
+	cut := last(shown).(map[string]any)
+	cut["window_start"] = week["window_start"]
+	return cut
 }
 
 // Globex's page of the demo, by the address its alias gives.

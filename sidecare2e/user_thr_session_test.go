@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -59,6 +61,8 @@ type thrSession struct {
 	desk       *thrDesk
 	id         string
 	repository string
+	// What holds the session at the laptop's host, for as long as it is open.
+	relay *sidecar.AttachedHarnessRelay
 	// owner/name at the host
 	fullName string
 	pulls    bool
@@ -75,6 +79,12 @@ type thrSession struct {
 // laptop up to take a session. It opens none.
 func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessions {
 	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			desk.logLaptop(t)
+		}
+	})
+	desk.nameDevices(ctx, thr4Laptop, thr4Phone)
 	laptop, phone := desk.desk.core, desk.phone.app.Core()
 	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: t.Name(), Clock: sidecar.RealClock{}})
 	if err != nil {
@@ -124,7 +134,21 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, desk.World, desk.network, registration.InboxRepoId)
-	return &thrSessions{desk: desk, laptop: desk.desk.device.Name, open: map[string]*thrSession{}}
+	// the person's own agent and Claude Code
+	desk.closing.registered(userToolLaptop, userToolLaptop)
+	desk.sessions = &thrSessions{desk: desk, laptop: thr4Laptop, open: map[string]*thrSession{}}
+	return desk.sessions
+}
+
+// Shows what the laptop logged of its threads and approvals. A Finish goes on after the call that confirmed it, so what
+// ended it early is said there alone.
+func (self *thrDesk) logLaptop(t testing.TB) {
+	t.Helper()
+	for _, line := range self.World.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.desk.device.Name) {
+		if text := string(line); strings.HasPrefix(text, "[harness]") || strings.HasPrefix(text, "[approval]") {
+			t.Logf("the laptop logged %s", text)
+		}
+	}
 }
 
 // Dana starts Claude Code in a repository and leaves it at its prompt. pulls says whether its host takes pull requests.
@@ -145,6 +169,11 @@ func (self *thrSessions) start(ctx context.Context, t testing.TB, repository str
 		self.host = host
 	}
 	session := &thrSession{desk: self.desk, id: "claude-in-" + filepath.Base(repository), repository: repository, fullName: fullName, pulls: pulls}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the session in %s last did %q", repository, session.take())
+		}
+	})
 	self.stateLock.Lock()
 	self.open[repository] = session
 	pid := 500 + len(self.open)
@@ -157,6 +186,7 @@ func (self *thrSessions) start(ctx context.Context, t testing.TB, repository str
 	hook := sidecar.AttachedHarnessHook{NetworkId: network, Process: process, Binary: userPar12Claude.binary, Version: userPar12Claude.version,
 		Session: session.id, Project: filepath.Base(repository), Directory: repository, Permission: "ask", Model: "recorded", Effort: "high",
 		RecordStart: func(context.Context, sidecar.AttachedTaskOrigin) error { return nil }, Start: true, Paths: []string{"hook"}}
+	session.relay = relay
 	if err := self.host.Observe(ctx, relay, &hook); err != nil {
 		t.Fatalf("start Claude Code in %s: %v", repository, err)
 	}
@@ -166,6 +196,19 @@ func (self *thrSessions) start(ctx context.Context, t testing.TB, repository str
 		t.Fatalf("leave Claude Code in %s at its prompt: %v", repository, err)
 	}
 	return session
+}
+
+// Dana quits Claude Code in every repository, which gives back the runs the laptop held for it.
+func (self *thrSessions) quit(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.stateLock.Lock()
+	sessions := slices.Collect(maps.Values(self.open))
+	self.stateLock.Unlock()
+	for _, session := range sessions {
+		if err := self.host.CloseRelay(ctx, session.relay); err != nil {
+			t.Errorf("quit Claude Code in %s: %v", session.repository, err)
+		}
+	}
 }
 
 // The session that works in a repository.
@@ -509,11 +552,11 @@ func (self *thrDesk) finishRequests(ctx context.Context) ([]*sidecar.StoredAppro
 func (self *thrDesk) approveFinish(ctx context.Context, items []sidecar.ThreadFinishStep, leftOut ...string) {
 	self.t.Helper()
 	var requests []*sidecar.StoredApprovalRequest
-	awaitPassiveVaultT3(self.t, ctx, "the Finish on Dana's phone", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultT3(self.t, ctx, "the Finish on Dana's phone", thrPaced(func(ctx context.Context) (bool, error) {
 		var err error
 		requests, err = self.finishRequests(ctx)
 		return len(requests) != 0, err
-	})
+	}))
 	if len(requests) != 1 {
 		self.t.Fatalf("%d approvals of one Finish wait on the phone", len(requests))
 	}

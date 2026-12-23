@@ -47,6 +47,9 @@ const (
 // decision and leaves none.
 const merge15Outsider = "stage.door@playhouse.example"
 
+// What every message says.
+const merge15Text = "Rehearsal starts at seven."
+
 // The programs world with Ben's computer beside it.
 type merge15Desk struct {
 	*programWorld
@@ -89,7 +92,7 @@ func (self *merge15Desk) digest(ctx context.Context, t testing.TB, name string, 
 	digest.recipients = slices.Sorted(slices.Values(recipients))
 	digest.program, digest.version = self.saveFor(ctx, t, digest.model, name, []string{"mail_send"}, "Send today's "+name+" digest.")
 	if len(calls) == 0 {
-		calls = []*computetest.ScriptedToolCall{self.send(t, digest.call(), self.mailbox.Address, digest.subject(), "Rehearsal starts at seven.")}
+		calls = []*computetest.ScriptedToolCall{self.send(t, digest.call(), self.mailbox.Address, digest.subject(), merge15Text)}
 	}
 	self.turns(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: digest.model}, Stall: digest.started, ToolCalls: calls},
@@ -141,7 +144,7 @@ func (self *merge15Desk) checkDisclosed(ctx context.Context, t testing.TB, diges
 		t.Fatalf("the review of %s shows %+v", digest.name, terms)
 	}
 	shown := self.decide(ctx, t, digest.approval, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, "")
-	lines := terms.Lines()
+	lines, said := terms.Lines(), []string{}
 	for _, start := range []string{"Runner ", "Tools: mail_send", "Mail to: " + wanted[0], "Budget "} {
 		index := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, start) })
 		if index < 0 {
@@ -150,7 +153,9 @@ func (self *merge15Desk) checkDisclosed(ctx context.Context, t testing.TB, diges
 		if !strings.Contains(shown.Text, lines[index]) {
 			t.Fatalf("Dana's phone does not show %q:\n%s", lines[index], shown.Text)
 		}
+		said = append(said, lines[index])
 	}
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, said...)
 
 	stored := self.request(ctx, t, digest.approval).Action
 	body, err := terms.Body(nil)
@@ -367,25 +372,24 @@ func (self *merge15Desk) checkSigners(ctx context.Context, t testing.TB, digest 
 	}
 }
 
-// One write of a DNS record through api under a decision, as the desktop sends it.
-func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *sidecar.StoredCanonicalAction, approvalId sidecar.Id, decision []byte) (int, string) {
+// One call of the hosted DNS service's records routes, as the desktop makes it on its own token.
+func (self *merge15Desk) callDns(ctx context.Context, t testing.TB, method string, path string, body []byte, effectKey []byte) (int, string) {
 	t.Helper()
-	fields, api := action.Action, self.world.T3().Api()
-	encoded, err := json.Marshal(&sidecar.DnsRecordsRequest{
-		Upserts:  []sidecar.DnsRecordUpsert{{Name: fields.GetDnsName(), Type: fields.GetDnsType(), Ttl: fields.GetDnsTtl(), Values: []string{fields.GetDnsValue()}}},
-		Approval: &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: action.Bytes},
-	})
+	api := self.world.T3().Api()
+	origin := api.ServiceOrigin("dns")
+	token, err := self.core.ServiceToken(ctx, origin, nil)
+	if err != nil {
+		t.Fatalf("the desktop's token for the DNS service: %v", err)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, origin+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, api.Settings().ApiOrigin+sidecar.DnsRecordsPath, bytes.NewReader(encoded))
-	if err != nil {
-		t.Fatal(err)
+	request.Header.Set("Authorization", "Bearer "+token)
+	if 0 < len(effectKey) {
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(sidecar.DnsIdempotencyKeyHeader, base64.RawURLEncoding.EncodeToString(effectKey))
 	}
-	effectKey := sidecar.ApprovalEffectKey(approvalId, action.ActionId(approvalId))
-	request.Header.Set("Authorization", self.mailbox.Reader.Bearer())
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(sidecar.DnsIdempotencyKeyHeader, base64.RawURLEncoding.EncodeToString(effectKey[:]))
 	response, err := api.Transport().RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
@@ -398,18 +402,33 @@ func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *
 	return response.StatusCode, string(answer)
 }
 
-// The version of the Team's zone, as api answers the desktop.
+// One write of a DNS record under a decision, as the desktop sends it.
+func (self *merge15Desk) writeRecord(ctx context.Context, t testing.TB, action *sidecar.StoredCanonicalAction, approvalId sidecar.Id, decision []byte) (int, string) {
+	t.Helper()
+	fields := action.Action
+	encoded, err := json.Marshal(&sidecar.DnsRecordsRequest{
+		Upserts:  []sidecar.DnsRecordUpsert{{Name: fields.GetDnsName(), Type: fields.GetDnsType(), Ttl: fields.GetDnsTtl(), Values: []string{fields.GetDnsValue()}}},
+		Approval: &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: action.Bytes},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	effectKey := sidecar.ApprovalEffectKey(approvalId, action.ActionId(approvalId))
+	return self.callDns(ctx, t, http.MethodPost, sidecar.DnsRecordsPath, encoded, effectKey[:])
+}
+
+// The version of the Team's zone, as the DNS service answers the desktop.
 func (self *merge15Desk) zone(ctx context.Context, t testing.TB) *sidecar.DnsZone {
 	t.Helper()
-	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodGet, sidecar.DnsZonePath, self.mailbox.Reader.Bearer(), nil)
+	status, answer := self.callDns(ctx, t, http.MethodGet, sidecar.DnsZonePath, nil, nil)
 	zone := &sidecar.DnsZone{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(answer, zone) != nil || zone.Apex() == "" {
-		t.Fatalf("read the Team's zone: %d %s, %v", status, answer, err)
+	if status != http.StatusOK || json.Unmarshal([]byte(answer), zone) != nil || zone.Label == "" {
+		t.Fatalf("read the Team's zone: %d %s", status, answer)
 	}
 	return zone
 }
 
-// api's own gate takes no standing approval, even one the runner signed for Dana on her real schedule. The same record
+// The hosted gate takes no standing approval, even one the runner signed for Dana on her real schedule. The same record
 // goes in on her phone's yes.
 func (self *merge15Desk) checkServerGate(ctx context.Context, t testing.TB, digest *merge15Digest) {
 	t.Helper()
@@ -426,13 +445,13 @@ func (self *merge15Desk) checkServerGate(ctx context.Context, t testing.TB, dige
 		return self.writeRecord(ctx, t, action, approvalId, self.forge(t, digest, action, request, sha256.Sum256(action.Bytes), channel, signer, dana))
 	}
 	if status, answer := write(sidecar.ApprovalChannelStanding, self.core); status != http.StatusForbidden || !strings.Contains(answer, "a schedule decision is local to its runner") {
-		t.Fatalf("api answered a standing approval with %d %s", status, answer)
+		t.Fatalf("the DNS service answered a standing approval with %d %s", status, answer)
 	}
 	if after := self.zone(ctx, t); after.Version != before.Version {
 		t.Fatalf("a refused write moved the zone from version %d to %d", before.Version, after.Version)
 	}
 	if status, answer := write(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE, self.app.Core()); status != http.StatusOK {
-		t.Fatalf("api refused Dana's own yes with %d %s", status, answer)
+		t.Fatalf("the DNS service refused Dana's own yes with %d %s", status, answer)
 	}
 	if after := self.zone(ctx, t); after.Version <= before.Version {
 		t.Fatalf("Dana's yes left the zone at version %d", after.Version)
@@ -480,6 +499,7 @@ func (self *merge15Desk) requireWaits(ctx context.Context, t testing.TB, digest 
 	if self.delivered(ctx, t, self.mailbox.Address, digest.subject()) != 0 {
 		t.Fatalf("%s went out", digest.name)
 	}
+	self.settle(digest.subject(), false)
 	return parked
 }
 
@@ -496,13 +516,10 @@ func TestE2eUserMerge15(t *testing.T) {
 	names := []string{covered, "recipient", "runbudget", "monthbudget", "off", "manifest", "revoked", evidence}
 	setup := &userReviewSetup{writers: names, member: "ben"}
 	qualification := qualifyUserReview(t, "MERGE-15", 2)
+	closing := closeUserReviewSends(t, "MERGE-15")
 	withProgramWorldOf(t, setup, func(t testing.TB, ctx context.Context, world *programWorld) {
 		desk := &merge15Desk{programWorld: world, ben: setup.memberDevice}
 		approved, other := world.mailbox.Address, world.sender
-		// only a verified network may mail anyone outside it
-		if err := world.world.VerifyNetwork(ctx, world.mailbox.Network, false, nil); err != nil {
-			t.Fatal(err)
-		}
 		mismatches := []*merge15Mismatch{
 			{name: "recipient", recipients: []string{approved, other}, change: func(digest *merge15Digest) {
 				desk.narrow(ctx, t, digest, func(request *sidecar.ProgramPageScheduleRequest) {
@@ -546,8 +563,8 @@ func TestE2eUserMerge15(t *testing.T) {
 		qualification.checkpoint(t, world.world)
 		outside := fmt.Sprintf("%s, again", covered)
 		inside := desk.digest(ctx, t, covered, []string{approved, merge15Outsider},
-			desk.sendTo(t, "inside", []string{approved, merge15Outsider}, "Digest "+covered, "Rehearsal starts at seven."),
-			desk.send(t, "outside", other, outside, "Rehearsal starts at seven."))
+			desk.sendTo(t, "inside", []string{approved, merge15Outsider}, "Digest "+covered, merge15Text),
+			desk.send(t, "outside", other, outside, merge15Text))
 		digests := []*merge15Digest{inside}
 		defer func() {
 			for _, digest := range digests {
@@ -571,11 +588,14 @@ func TestE2eUserMerge15(t *testing.T) {
 		parked := desk.awaitParked(ctx, t, "outside")
 		desk.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		desk.requirePaused(ctx, t, parked, other)
+		sayUserReview(irevPhone, irevNeedsYou, desk.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, "").Text, other, outside, merge15Text)
 		desk.awaitDelivered(ctx, t, approved, inside.subject())
 		desk.checkBasis(ctx, t, inside)
+		desk.settle(inside.subject(), true)
+		desk.settle(outside, false)
 
-		// 2. Every other signer, member, scope, budget, schedule, manifest and evidence pauses the send, and api never
-		// takes the standing approval.
+		// 2. Every other signer, member, scope, budget, schedule, manifest and evidence pauses the send, and the DNS
+		// service never takes the standing approval.
 		qualification.checkpoint(t, world.world)
 		desk.checkSigners(ctx, t, inside, parked)
 		desk.checkServerGate(ctx, t, inside)
@@ -596,6 +616,34 @@ func TestE2eUserMerge15(t *testing.T) {
 			}
 		})
 		desk.checkBasis(ctx, t, inside)
+
+		closing.Effects().Read(irevMessage, func(ctx context.Context) ([]string, error) {
+			subjects, err := world.subjects(ctx)
+			if err != nil {
+				return nil, err
+			}
+			page, err := world.mailbox.Mail.ListAddress(ctx, other, nil)
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range page.Entries {
+				// the sender's own copy of what went out is no second message
+				if subject := entry.Entry.GetSubject(); entry.RepoId == world.mailbox.MailboxId && subject == outside {
+					subjects = append(subjects, subject)
+				}
+			}
+			return subjects, nil
+		})
+		const instructions = "a program's instructions"
+		closing.settings.Privacy.UnshownKindReasons[instructions] = "a schedule's card shows its runner, tools, places and budgets, and the instructions stand in the program's signed definition"
+		for kind, texts := range map[string][]string{
+			"a subject": {outside}, "a message": {merge15Text}, instructions: {inside.program.Agents[0].Spec.Instructions, "Send today's digest to everyone."},
+		} {
+			for _, text := range texts {
+				closing.Plant(closing.currentCapture(), kind, text)
+			}
+		}
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }

@@ -284,14 +284,13 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := config.Pin().GetVersion()
-		// Ben sees the right number on his own device and approves, which the network does not take
-		preview, err := ben.Sidecar().PreviewDeviceAdmission(ctx, identity.SidecarId)
-		if err != nil || preview.SafetyNumber != number {
-			t.Fatalf("Ben's first device looks at his laptop: %+v, %v", preview, err)
+		// Ben's own device offers him no approval, and says whose the laptop needs
+		_, err = ben.Sidecar().PreviewDeviceAdmission(ctx, identity.SidecarId)
+		if !errors.Is(err, sidecar.ErrSidecarAdmissionAdmin) {
+			t.Fatalf("Ben's own device answers for his laptop with %v", err)
 		}
-		if err := ben.Sidecar().ConfirmDeviceAdmission(ctx, identity.SidecarId, *preview, nil); !errors.Is(err, sidecar.ErrSidecarApprovalAuthority) {
-			t.Fatalf("Ben's own device answers his approval with %v", err)
-		}
+		closing.Screens().Showed("ben's phone", "the laptop's approval", err.Error())
+		closing.Screens().SaysError("ben's phone", "the laptop's approval", "only with an Owner's or an Admin's approval", "ask one of them to approve it")
 		// and a log that is asked anyway refuses the statement
 		if _, err := team.FileStatement(ctx, ben, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 			NetworkId: sidecar.Id(team.NetworkId).Bytes(), SidecarId: identity.SidecarId.Bytes(), IdentityPublicKey: identity.IdentityPublicKey,
@@ -306,6 +305,10 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			t.Fatalf("the log moved from %d to %d on Ben's approval", before, tip)
 		}
 
+		if err := closing.Surprises().Expect("Ben's own device warns of a device under his name that none of his signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		newCasePerson(closing, "ana", nil).approve(ctx, t, "ana's phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, identity.SidecarId.String()},
 		})
@@ -328,9 +331,11 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			t.Fatal(err)
 		}
 		readUserTeam5Version(ctx, t, laptopFiles.Repo(repoId), userTeam5Version{path: "plan.md", ack: ack, content: note, signer: ana.Sidecar().Identity().SidecarId})
+		closing.Screens().Showed("ben's laptop", "plan", note)
 
 		closing.Plant(capture, "plan", note)
 		closing.Screens().Says("ana's phone", "approval", number)
+		closing.Screens().Says("ben's laptop", "plan", note)
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: config,
 			deviceNames: map[sidecar.Id]string{

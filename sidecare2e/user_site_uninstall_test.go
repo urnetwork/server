@@ -212,13 +212,13 @@ func TestE2eUserInst20(t *testing.T) {
 	// 3. The visitor checks what the links answered against the newest release's signed sums.
 	requireInst20Sums(t, kit, address, visit)
 
-	// The Install page stays as it is, and the CLI page's install box installs.
+	// The Install page stays as it is, and the CLI page's install box has install.sh's line and then ur setup's.
 	for path, page := range visit.Pages {
 		if page.Status != http.StatusOK || strings.Contains(strings.ToLower(page.Text), "uninstall") {
 			t.Fatalf("%s: status %d, and its text: %q", path, page.Status, page.Text)
 		}
 	}
-	if box := visit.Pages["/cli"].Box; box == nil || len(box.Commands) != 1 || !strings.Contains(box.Commands[0], "curl -fsSL https://ur.io/app/install.sh | sh") || strings.Contains(box.Text, "uninstall") {
+	if box := visit.Pages["/cli"].Box; box == nil || !slices.Equal(box.Commands, []string{"curl -fsSL https://ur.io/app/install.sh | sh ur setup"}) || strings.Contains(strings.ToLower(box.Text), "uninstall") {
 		t.Fatalf("the CLI page's install box shows %+v", box)
 	}
 	runInst20Commands(t, kit, newest, guide.Commands)

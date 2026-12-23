@@ -110,6 +110,7 @@ func TestE2eUserPick12(t *testing.T) {
 		march    = "March has the most boxes."
 		standIn  = "April is 25 short."
 		april    = "April is short by 25 boxes."
+		fewest   = "April has the fewest."
 		exit     = sidecar.ModelEgress("auto:ca")
 	)
 	qualification := readUserPlanQualification(t, "PICK-12", 2, "hosted")
@@ -380,6 +381,18 @@ func TestE2eUserPick12(t *testing.T) {
 		if count := len(userPlanCalls(t, world.companies.chat)); count != 3 || world.chutes.Remaining() != 0 {
 			t.Errorf("ChatGPT was asked %d times, and %d of the worker's turns are left", count, world.chutes.Remaining())
 		}
+
+		// Dana ends the pairing at her terminal. The open run's next question for its mentor reaches neither one.
+		cli.confirm(t, ctx, `Remove the mentor for agent "desk-boxes", its open run included?`, "harness", "mentor", "none", "--agent=desk-boxes")
+		world.answerQwen(t, userPick12Call("ask-alone", "mentor_ask", `{"question":"Which month has the fewest boxes?"}`), userPick12Says(fewest))
+		desktop.exchange(t, ctx, chat, userPickQuestion, "Which month has the fewest boxes?", fewest)
+		alone := world.chutes.Calls()
+		if !slices.ContainsFunc(userPick12Heard(alone[len(alone)-1]), func(text string) bool { return strings.Contains(text, "no mentor is paired") }) {
+			t.Error("the worker was not told that it has no mentor any more")
+		}
+		if chats, local := len(userPlanCalls(t, world.companies.chat)), len(world.engines[desktop.device].Calls()); chats != 3 || local != 1 {
+			t.Errorf("with the pairing ended ChatGPT has %d calls and the stand-in %d, want 3 and 1", chats, local)
+		}
 		checkUnread("after the limit")
 		phone.show(t, "the picker for Files and data", phone.picker(t, sidecar.PickerFiles, true))
 		closing.Screens().Says(phone.name, "the picker for Files and data", "7.5×"+userPickProjected)
@@ -390,7 +403,8 @@ func TestE2eUserPick12(t *testing.T) {
 		want := slices.Repeat([]string{userPickQwen + " tee"}, 2*attempts)
 		want = append(want, userPickGrokBig+" plan", userPickGrokBig+" plan",
 			userPickQwen+" tee", userPickQwen+" tee", userPickSol+" plan", userPickQwen+" tee", userPickSol+" plan",
-			userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickGemma26b+" local", userPickQwen+" tee")
+			userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickGemma26b+" local", userPickQwen+" tee",
+			userPickQwen+" tee", userPickQwen+" tee")
 		world.checkCalls(t, ctx, closing, phone.device, dana.vault, want...)
 		unspent()
 		world.checkUnnamed(t)

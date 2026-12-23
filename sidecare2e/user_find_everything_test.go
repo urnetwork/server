@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,6 +32,8 @@ const (
 	// How long a claim filed on one device may take to be found on another: the record's push and the index's round,
 	// which a hint starts within Search.HintCoalesce, a minute.
 	userFindIndexBound = 90 * time.Second
+	// longer than the pause between two calls of one round of an app's
+	userFindStill = 2 * time.Second
 )
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
@@ -214,21 +217,50 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 	t.Fatalf("the phone's inbox does not hold %q", item.name)
 }
 
-// Two searches with different words over one state ask the store the same, which is nothing about either.
+// Two searches with different words over one state ask the store the same, which is nothing about either. The apps' own
+// work, as an open agent session's claim every 30 seconds, moves that state and asks the store beside a search. A pair
+// counts only between two still moments, and with no call left over once the second search has answered.
 func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 	t.Helper()
+	calls := func() []userVariantCall { return self.Ingress.Calls(userVariantPhone, "evs", "") }
 	trace := func(query string) []string {
-		before := len(self.Ingress.Calls(userVariantPhone, "evs", ""))
+		before := len(calls())
 		self.shown(ctx, t, query, 50)
 		requests := []string{}
-		for _, call := range self.Ingress.Calls(userVariantPhone, "evs", "")[before:] {
+		for _, call := range calls()[before:] {
 			requests = append(requests, call.Method+" "+call.Path)
 		}
 		return requests
 	}
-	first, second := trace("harbor master"), trace("tide")
-	if !slices.Equal(first, second) {
-		t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
+	for {
+		self.awaitStill(ctx, t, calls)
+		first, second := trace("harbor master"), trace("tide")
+		asked := len(calls())
+		if self.awaitStill(ctx, t, calls); len(calls()) != asked {
+			// work that went on past the pair ran beside it
+			continue
+		}
+		if !slices.Equal(first, second) {
+			t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
+		}
+		return
+	}
+}
+
+// Waits until the apps have asked the store nothing for userFindStill.
+func (self *userFind1Journey) awaitStill(ctx context.Context, t testing.TB, calls func() []userVariantCall) {
+	t.Helper()
+	count, since := -1, time.Now()
+	if err := s5Wait(ctx, func() error {
+		if now := len(calls()); now != count {
+			count, since = now, time.Now()
+		}
+		if time.Since(since) < userFindStill {
+			return errors.New("the apps still ask for something")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("wait for the apps to rest: %v", err)
 	}
 }
 

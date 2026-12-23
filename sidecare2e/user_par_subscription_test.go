@@ -19,7 +19,7 @@ import (
 const parPlanModelAtEngy = "engy-judge-off"
 
 // Runs the case over the two plan companies and engy, each of which lists the model.
-func withParSubscriptions(t *testing.T, run func(ctx context.Context, plans *userPlanWorld)) {
+func withParSubscriptions(t *testing.T, closing *caseClose, run func(ctx context.Context, plans *userPlanWorld)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// the network keeps a plan's login only in the newer format of its encrypted store
@@ -27,6 +27,7 @@ func withParSubscriptions(t *testing.T, run func(ctx context.Context, plans *use
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
+		closing.join(settings)
 		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledger.Close()
 		if err := ledger.Start(worldBlockComputeLedger); err != nil {
@@ -44,11 +45,12 @@ func withParSubscriptions(t *testing.T, run func(ctx context.Context, plans *use
 	})
 }
 
-func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, qualification *userPlanQualification) {
+func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, qualification *userPlanQualification, closing *caseClose) {
 	t := plans.t
 	t.Helper()
 	dana := plans.enrollAlone(t, ctx, "dana-one-provider", 1, nil)
 	laptop, chat := dana.devices[0], plans.companies.chat
+	screens := closing.Screens()
 	terminal := laptop.terminal(t, ctx, executable)
 	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
 	awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop)
@@ -59,12 +61,16 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, 
 			t.Fatalf("ur models does not list %s:\n%s", name, models)
 		}
 	}
+	screens.Showed("laptop", "ur models", models)
+	screens.Says("laptop", "ur models", userPlanChatGptModel, parPlanModelAtEngy)
 	for _, pair := range [][2]string{{userPlanChatGptModel, parPlanModelAtEngy}, {parPlanModelAtEngy, userPlanChatGptModel}} {
 		shown, err := terminal.planConverse(t, ctx, []userPlanStep{{prompt: "set the models key?", answer: "y"}},
 			"models", "set", "--alternate="+pair[0]+"="+pair[1])
 		if err == nil || !strings.Contains(shown, userPlanChatGptModel+" is a subscription's model, which has one provider and takes no alternates") {
 			t.Fatalf("naming %s as an alternate of %s ended %v:\n%s", pair[1], pair[0], err, shown)
 		}
+		screens.Showed("laptop", "ur models set --alternate="+pair[0], shown)
+		screens.Says("laptop", "ur models set --alternate="+pair[0], userPlanChatGptModel+" is a subscription's model, which has one provider and takes no alternates")
 	}
 
 	qualification.at(t, ctx, plans, 1, laptop)
@@ -75,7 +81,8 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, 
 	if err := chat.Script(computetest.FakePlanTurn{Model: "judge", Status: 429, ResetAt: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	question := agent.limit(t, ctx, "Count the boxes.")
+	prompt := "Count the boxes. " + plans.T3().Net().Capture().CanaryText("PAR-9 plan prompt")
+	question := agent.limit(t, ctx, prompt)
 	if slices.Contains(question.Options, sidecar.HarnessFailureAnotherProvider) || !slices.Contains(question.Options, sidecar.PlanLimitWait) {
 		t.Fatalf("Dana is offered %q for a plan with one provider", question.Options)
 	}
@@ -83,5 +90,15 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, 
 		t.Fatalf("the refused call reached the company %d times, engy %d and the broker %d, want the company once alone",
 			calls, len(plans.provider.Calls()), plans.authorizeCount.Load())
 	}
+	screens.Showed("laptop", "the question at the plan's limit", strings.Join(slices.Concat([]string{question.Title, question.Message}, question.Options), "\n"))
+	screens.Says("laptop", "the question at the plan's limit", sidecar.PlanLimitWait)
+	record, err := laptop.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userBot4Flush(ctx, t, record)
+	screens.Showed("laptop", parSignedRuns, parSignedHistory(ctx, t, record, dana.vault))
+	screens.Says("laptop", parSignedRuns, prompt)
+	closing.finish(ctx, t)
 	qualification.complete()
 }

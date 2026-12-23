@@ -25,9 +25,12 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 		agentName  = "ci-review"
 		runnerText = "The nightly build of the panel failed at its last step."
 	)
-	requireUserSdkFixture(t)
 	run := newSafeQualification(t, "HELP-1", "default", 1)
+	t.Cleanup(func() { run.report(t) })
+	closing := newSafeClose(t, "HELP-1", safeCloseWatched, "nobody buys anything: the runner's model is scripted")
+	requireUserSdkFixture(t)
 	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+		privacy := watchSafePrivacy(t, world.World, runnerText, userHelpPersonText, userHelpReply)
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
 			Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)},
 		})
@@ -220,6 +223,7 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 		if err := support.Party().Check(); err != nil {
 			t.Fatal(err)
 		}
+		privacy.check(t)
+		closing.finish(ctx, t)
 	})
-	run.report(t)
 }

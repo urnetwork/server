@@ -6,7 +6,8 @@
 # The arguments, and what STAGE/site holds, are ../inst20/stage.sh's. STAGE/site is ur.io once the CLI is released and
 # before its bench has measured a pair with a mentor, built with ledger-projected.json; STAGE/site/measured is the same
 # site built with ledger-measured.json. STAGE/site/claims holds what writes such a ledger, scripts/cli-claim-evidence.mjs,
-# and the ledger the checkout ships: the test writes both ledgers again from the bench's files and compares them.
+# and the ledger the checkout ships: the test writes both ledgers again from the bench's files and compares all but the
+# digests of those files, which no page shows.
 set -eu
 umask 077
 [ $# = 4 ] || { printf '%s\n' 'stage.sh STAGE MMM_CHECKOUT SDK_CHECKOUT PACKAGES' >&2; exit 64; }

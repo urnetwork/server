@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -30,8 +31,9 @@ import (
 // exact simulated build crossing from the already tainted mail run.
 func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-3", "default")
+	closing := newCaseClose(t, "ENC-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newUserMailWorld(t)
+		world := newUserMailWorld(t, closing.join)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -74,9 +76,48 @@ func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
 		checkUserEnc3CrossingConsent(ctx, t, world, dana, danaRunId, privateMarker)
 		userEncRestartVaults(t, world, qualification)
 		checkUserEnc3Mailbox(ctx, t, leeMcp, lee.MailboxId, buildSubject, buildBody, privateMarker)
+		finishUserEnc3Mail(ctx, t, closing, &userEnc3Letter{whose: "Dana's", inbox: dana, subject: privateSubject, body: privateBody},
+			&userEnc3Letter{whose: "Lee's", inbox: lee, subject: buildSubject, body: buildBody})
 		qualification.Complete()
 		t.Log("Dana's signed approval let one crossing through and Lee's mailbox stayed isolated")
 	})
+}
+
+// The one letter a household was sent, which its phone read (checkUserEnc3PhoneMail).
+type userEnc3Letter struct {
+	whose         string
+	inbox         *worldSmokeMailbox
+	subject, body string
+}
+
+// The last step of a case of two households' mail: each letter stands once in its own inbox and nothing else does, and
+// what it says is for its household's devices alone.
+func finishUserEnc3Mail(ctx context.Context, t testing.TB, closing *caseClose, letters ...*userEnc3Letter) {
+	t.Helper()
+	for _, letter := range letters {
+		userEncShowed(closing, letter.whose+" phone", "the letter", letter.subject+"\n"+letter.body,
+			map[string]string{letter.whose + " subject": letter.subject, letter.whose + " letter": letter.body})
+		closing.Effects().Did("letter", letter.whose+" "+letter.subject)
+	}
+	closing.Effects().Read("letter", func(ctx context.Context) ([]string, error) {
+		held := []string{}
+		for _, letter := range letters {
+			page, err := letter.inbox.Mail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: 10})
+			if err != nil {
+				return nil, err
+			}
+			if page.Next != nil || page.Unreadable != 0 {
+				return nil, fmt.Errorf("%s inbox holds more than the case sent, or %d it cannot read", letter.whose, page.Unreadable)
+			}
+			for _, entry := range page.Entries {
+				held = append(held, letter.whose+" "+entry.Entry.GetSubject())
+			}
+		}
+		return held, nil
+	})
+	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads each signed admission and approval it asks for as it is made", sidecartest.CaseCheckRecord)
+	closing.finish(ctx, t)
 }
 
 // Associates the ordinary MCP session with a fixed fixture step label.

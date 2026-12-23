@@ -41,31 +41,35 @@ func TestE2eUserBot3(t *testing.T) {
 	if run != nil {
 		t.Cleanup(func() { run.report(t) })
 	}
+	closing := newCaseClose(t, "BOT-3", nil)
 	executable := os.Getenv("UR_START3_CLI")
 	if executable == "" {
 		executable = buildUserGatewayUr(t)
 	} else if !filepath.IsAbs(executable) {
 		t.Fatal("UR_START3_CLI must be an absolute path")
 	}
-	testUserBotAgents(t, executable, true, run)
+	testUserBotAgents(t, executable, true, run, closing)
 }
 
 // Dana finds the parser agent, exchanges signed messages on two devices and
 // broadcasts while the reviewer is off. Delivery uses the production watch.
 func TestE2eUserBot3HostedAgents(t *testing.T) {
+	reportUserCase(t, "BOT-3", userVariantHosted)
 	requireUserSdkFixture(t)
-	testUserBotAgents(t, buildUserGatewayUr(t), false, nil)
+	// before the case's first folder, which goes before the close looks for what is left
+	closing := newCaseClose(t, "BOT-3", nil)
+	testUserBotAgents(t, buildUserGatewayUr(t), false, nil, closing)
 }
 
 // BOT-3 on hosted. reviewRecords adds the two recorded runs and the review note between them; run is nil outside a schedule.
-func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run *userBot3Qualification) {
+func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run *userBot3Qualification, closing *caseClose) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		if reviewRecords {
 			model := newUserBotFileModel(t, nil)
 			sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		}
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		if run != nil {
@@ -150,6 +154,7 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		}
 		listed := readUserBotAgentsJson[sidecar.AgentList](t, phoneAgents.List)
 		checkUserBotAgentsList(t, listed, string(first.Name), second.Name, parserSummary)
+		showUserBotOutput(closing, "phone", "the agents' feed", userBot4Json(t, listed), string(first.Name), second.Name, "Checking its retry path", parserSummary)
 		terminal := newUserBotAgentsCli(ctx, t, executable, desktop.Sidecar(), desktop.Settings.LocalSettings)
 		checkUserBotAgentsList(t, readUserBotAgentsJson[sidecar.AgentList](t, func() (string, error) {
 			output, err := terminal.command(ctx, executable, "agents", "ls", "--json").Output()
@@ -179,10 +184,7 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 			})
 		}
 
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatalf("create the native Harness's member vault: %v", err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.Owner().MemberId)
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 		const report = "The retry condition is now reproducible."
 		var replyId string
@@ -213,6 +215,7 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		thread := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
 			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, opened.Thread))
 		})
+		showUserBotOutput(closing, "phone", "the parser's thread", userBot4Json(t, thread), request, report, next)
 		messages := agentsInboxMessages(t, thread)
 		if messages[0].Id != opened.Id || messages[0].Body != request || messages[1].Id != replyId || messages[1].Body != report ||
 			messages[1].From != string(first.Name) || messages[1].Trust != string(sidecar.AgentMessageTrustMemberRun) || !messages[1].FromVerified ||
@@ -268,6 +271,10 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		}
 		deliveries, _ = readUserBotAgentDeliveries(ctx, t, builder, first.Name, builderLimiter)
 		checkUserBotAgentDelivery(t, deliveries, first.Name, broadcast.Id, notice, phoneId, sidecar.AgentMessageTrustPerson)
+		told := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
+			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, broadcast.Thread))
+		})
+		showUserBotOutput(closing, "phone", "the broadcast", userBot4Json(t, told), notice)
 		if run.selects(userBot3OfflineBroadcast) {
 			run.verifyRecovery(ctx, t, world, builderHost.Sidecar(), userBot3MessageWitness{
 				checkpoint: "offline broadcast", reader: "parser host",
@@ -314,6 +321,27 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 				t.Fatalf("Dana's phone does not list the parser's one run: %+v", runs.Runs)
 			}
 		}
+		const wakes, broadcasts = "take of a message by the parser", "take of the broadcast by the returning reviewer"
+		effects := closing.Effects()
+		for _, id := range []string{opened.Id, messages[2].Id, broadcast.Id} {
+			effects.Did(wakes, id)
+		}
+		effects.Refused(wakes, limitedId)
+		effects.Read(wakes, func(ctx context.Context) ([]string, error) {
+			return readUserBotAgentTakes(ctx, builder, first.Name, opened.Id, messages[2].Id, broadcast.Id, limitedId)
+		})
+		effects.Did(broadcasts, broadcast.Id)
+		effects.Read(broadcasts, func(ctx context.Context) ([]string, error) {
+			return readUserBotAgentTakes(ctx, reviewer, sidecar.AgentName(second.Name), broadcast.Id)
+		})
+		plantUserBotWords(closing, map[string][]string{
+			"a message": {request, report, next, notice}, "an agent's summary": {parserSummary}, "an agent's name": {second.Name},
+		})
+		expectUserBotNetwork(closing, network, []string{request, report, next, notice, parserSummary}, map[sidecar.Id]string{
+			desktopId: "desktop", builderHost.Sidecar().Identity().SidecarId: "parser host", reviewerId: "reviewer host", phoneId: "phone",
+		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",
+			"repo_create(agent) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by reviewer host")
+		closing.finish(ctx, t)
 		if run != nil {
 			run.finish(t)
 		}
@@ -808,6 +836,17 @@ func readUserBotAgentDeliveries(ctx context.Context, t testing.TB, client *sidec
 		t.Fatalf("read %s's signed inbox: %v", agent, err)
 	}
 	return deliveryLog.deliveries, refusals
+}
+
+// Those of ids that agent has taken, each as often as it is absent from what its own host still holds untaken.
+func readUserBotAgentTakes(ctx context.Context, client *sidecar.AgentsClient, agent sidecar.AgentName, ids ...string) ([]string, error) {
+	untaken, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: agent})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id string) bool {
+		return slices.ContainsFunc(untaken, func(read *sidecar.AgentMessageRead) bool { return read.Message.Id.String() == id })
+	}), nil
 }
 
 // Verifies the signed source, exact message and wake decision for one recipient.

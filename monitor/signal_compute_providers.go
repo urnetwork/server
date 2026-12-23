@@ -9,11 +9,13 @@ package monitor
 //   - compute-provider-balance-low: compute_provider_balance's page (GAMMA-M12-10), a provider's balance under its
 //     method's page line of its forecast (gamma 3 days, a prepaid account 5, QD-1776) or unreadable after its tries;
 //   - compute-gamma-unknown-spend: the legacy gamma_unknown_spend alarm for an unexplained wallet movement;
+//   - compute-provider-uncredited: a gamma payment uncredited after 48 hours, its provider suspended (§10.9);
 //   - compute-reconcile-gap: compute_reconcile's gap over 1%;
 //   - compute-dispute-rate: disputes from at least 3 networks past 0.5% of a provider's requests in a day;
 //   - compute-canary-gap: compute_canary's gap over 2%;
 //   - compute-margin-low: a provider's realized margin under 5% for a week, business hours;
-//   - compute-direct-worst-case-rise: a direct provider's costliest worst case above its value an hour before.
+//   - compute-direct-worst-case-rise: a direct provider's costliest worst case above its value an hour before;
+//   - compute-model-instances-low: a provider's listed TEE model served by fewer than E7's 2 instances (§4.3).
 //
 // Its liveness is the calls' counter, which the broker publishes while it runs.
 
@@ -52,8 +54,10 @@ func computeProviderGaugeRule(class string, metric string, line func(settings *C
 
 // Keep the operator page and monitor finding on the same procedure (QD-1636 through QD-1638).
 const (
-	computeProviderBalanceAction   = "Check sidecarctl compute payout status. For gamma use sidecarctl compute treasury topup to reach 7 days. Fund a manual account to 14 days and record the payment once with sidecarctl compute payout record. Chutes USDC requires K-112."
-	computeGammaUnknownSpendAction = "Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure."
+	computeProviderBalanceAction    = "Check sidecarctl compute payout status. For gamma use sidecarctl compute treasury topup to reach 7 days. Fund a manual account to 14 days and record the payment once with sidecarctl compute payout record. Chutes USDC requires K-112."
+	computeModelInstancesAction     = "compute_provider_prices' log names the model, which stays listed and takes no new work. Ask the provider for more instances of it: the first hourly read that counts 2 lists it again. Record E7 at the provider's next G-PROV-any."
+	computeProviderUncreditedAction = "The provider is suspended until the payment is settled, which sidecarctl compute payout status lists first. Raise it with the provider, mark it with sidecarctl compute payout record --method=gamma --credited, at 0 dollars where it is written off, then run sidecarctl compute provider resume."
+	computeGammaUnknownSpendAction  = "Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure."
 )
 
 // The providers' family.
@@ -130,6 +134,12 @@ func computeProvidersFamily() *computeFamily {
 				"an unexplained finalized gamma wallet movement",
 				computeGammaUnknownSpendAction,
 			),
+			computeAlarmRule(
+				"compute-provider-uncredited",
+				[]string{"compute_provider_uncredited"},
+				"a gamma payment stands uncredited 48 hours after it was paid, and its provider takes no new work",
+				computeProviderUncreditedAction,
+			),
 			computeProviderGaugeRule("compute-reconcile-gap", computeMetricReconcileGap,
 				func(settings *ComputeMonitorSettings) float64 { return settings.ReconcileGapShare }, false,
 				"a reconciliation gap passes 1%",
@@ -184,6 +194,11 @@ func computeProvidersFamily() *computeFamily {
 				symptom: "a direct provider's costliest worst case is rising",
 				action:  "compute_provider_prices' exposure rule: hold the provider out of direct at the next sitting if the rise outruns the holds",
 			},
+			computeProviderGaugeRule("compute-model-instances-low", computeMetricModelsUnavailable,
+				func(settings *ComputeMonitorSettings) float64 { return 0 }, false,
+				"a listed model runs on fewer than 2 of its provider's instances, so it takes no new work",
+				computeModelInstancesAction,
+			),
 		},
 	}
 }

@@ -23,9 +23,11 @@ type tier12Price struct {
 }
 
 // Ana sets up the mail enclave with Compute Mini. For five mailboxes her app and terminal show cpu-1 and its month's
-// price, and for eight cpu-2s, whose dearer month her plan's credits pay for. The prices are the plan sheet's own. No
-// release has a sidecar.EnclaveProvisionSource, which counts the network's mailboxes and quotes its room, so both come
-// from this test's host (user_tier_month_host_test.go), and the case is no evidence of that count.
+// price, and for eight cpu-2s, whose dearer month her plan's credits pay for. The prices are the plan sheet's own. The
+// count of mailboxes and the seller's room come from this test's host (user_tier_month_host_test.go), so the case is no
+// evidence of them: a build's own source counts and quotes in TestComputeEnclaveShippedIndexer, which launches the
+// network's indexer with it, and its count of members and groups is sidecar's
+// TestEnclaveIndexerQuoteCountsTheMailboxes.
 func TestE2eUserTier12Setup(t *testing.T) {
 	qualification := readTierDeskRun(t, "TIER-12", "default", 0)
 	qualification.part = true

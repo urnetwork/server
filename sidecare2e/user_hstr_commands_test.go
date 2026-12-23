@@ -38,7 +38,7 @@ var hstr17Commands = []*hstr17Command{
 	{line: "ur agents inbox", tool: "agent_inbox"},
 	{line: "ur agents summary <text>", tool: "agent_summary"},
 	{line: "ur agents register [name]", tool: "agent_register"},
-	{line: "ur agents close", tool: "agent_close"},
+	{line: "ur agents close <thread>", tool: "agent_close"},
 	{line: "ur agents wait <agent>", tool: "agent_wait"},
 	{line: "ur agents stop <agent>", tool: "agent_stop"},
 	{line: "ur harness ls [--enclave <name>] [--live] [--untrusted <withhold|include>]", tool: "harness_list"},

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,6 +124,7 @@ func TestE2eUserAttach3(t *testing.T) {
 		requireAttach3Seals(t, ctx, world, overlay)
 
 		version := requireAttach3Resend(t, ctx, world)
+		charged := world.callCount()
 
 		// 2. The gateway as Claude Code's default, whatever starts it.
 		world.converse(t, ctx, []userFlAnswer{{question: attach3Install, reply: "y"}}, "install", userFlClaude, "--gateway", "--default")
@@ -150,15 +152,16 @@ func TestE2eUserAttach3(t *testing.T) {
 		if left.seal.Gateway != nil || left.seal.ConfigSha256 != plain.seal.ConfigSha256 || !strings.Contains(removed, attach3Sealed+plain.seal.ConfigSha256) {
 			t.Fatalf("taking the gateway out left the seal %+v, want the plain install's %s:\n%s", left.seal, plain.seal.ConfigSha256, removed)
 		}
-		if !strings.Contains(removed, "revoked    grant ") || strings.Contains(strings.ToLower(removed), "mail") {
+		// one question and no more: mail is a setting of its own (QD-1658)
+		if !strings.Contains(removed, "revoked    grant ") || strings.Count(removed, "[y/N]") != 1 {
 			t.Fatalf("the uninstall says:\n%s", removed)
 		}
 		world.closing.Screens().Says("laptop", "ur uninstall claude --gateway", "revoked    grant ", attach3Sealed+plain.seal.ConfigSha256)
 		if after := laptop.cli.status(t, ctx); after.Listener.Serving || len(after.Grants.Grants) != 0 {
 			t.Fatalf("taking the gateway out left %+v", after)
 		}
-		if status, err := inst7GatewayModels(ctx, port, string(token)); err == nil {
-			t.Fatalf("the gateway that Dana took out answers %d", status)
+		if status, err := inst7GatewayModels(ctx, port, string(token)); err == nil && status == http.StatusOK {
+			t.Fatal("the gateway that Dana took out still takes the revoked grant's token")
 		}
 
 		// ur is still in Claude Code. A session on Dana's own plan is recorded and reads what the streamed one wrote.
@@ -189,10 +192,14 @@ func TestE2eUserAttach3(t *testing.T) {
 				t.Errorf("the installs and the uninstall tainted the run %s: %s", id, taint)
 			}
 		}
-		// installing again asks what it asked, and not about mail
-		world.converse(t, ctx, []userFlAnswer{{question: attach3Install, reply: "y"}}, "install", userFlClaude)
-		if again := readAttach3State(t, world); again.seal.ConfigSha256 != plain.seal.ConfigSha256 {
-			t.Fatalf("installing again sealed %s, want %s", again.seal.ConfigSha256, plain.seal.ConfigSha256)
+		// installing again finds the install whole, so it asks nothing, about mail neither, and changes nothing
+		repeated := world.converse(t, ctx, nil, "install", userFlClaude)
+		if strings.Contains(repeated, "[y/N]") || !strings.Contains(repeated, "claude: ur's entries are installed as they are: nothing to change") {
+			t.Fatalf("installing again says:\n%s", repeated)
+		}
+		again := readAttach3State(t, world)
+		if changed := again.changed(t, world, plain.home); len(changed) != 0 || again.seal.ConfigSha256 != plain.seal.ConfigSha256 {
+			t.Fatalf("installing again changed %v and sealed %s, want %s", changed, again.seal.ConfigSha256, plain.seal.ConfigSha256)
 		}
 
 		// All of it goes, but the skill Dana made her own.
@@ -221,7 +228,7 @@ func TestE2eUserAttach3(t *testing.T) {
 		if seals := world.seals(t); len(seals) != 0 {
 			t.Fatalf("the uninstall left %v sealed", seals)
 		}
-		world.requireCharged(t, ctx)
+		world.requireChargedAfter(t, ctx, charged)
 	})
 }
 
@@ -325,8 +332,8 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 		t.Fatalf("the phone reads the note's versions %+v: %v", history, err)
 	}
 	// one for the broken stream with its resend, one for the turn after the tool
-	world.closing.Effects().Did(inst7CallEffect, attach3Session)
-	world.closing.Effects().Did(inst7CallEffect, attach3Session)
+	world.closing.Effects().Did(inst7CallEffect, inst7CallKey(attach3Session, 0))
+	world.closing.Effects().Did(inst7CallEffect, inst7CallKey(attach3Session, 1))
 	world.closing.Screens().Showed("laptop", "the answer after the broken stream", ended.Answer)
 	world.closing.Screens().Says("laptop", "the answer after the broken stream", attach3Closing)
 	run := world.runs(t, ctx)[attach3Session]
@@ -338,6 +345,7 @@ func requireAttach3Resend(t testing.TB, ctx context.Context, world *inst7Gateway
 			t.Errorf("the run records a call to %s by %s", call.Body.GetModel(), call.Body.GetRoute())
 		}
 	}
+	world.showCalls(t, ctx, attach3Session, run)
 	world.requireCharged(t, ctx)
 	return version
 }

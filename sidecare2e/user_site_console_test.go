@@ -413,11 +413,24 @@ func signInSite5(ctx context.Context, t testing.TB, page *sitePage, person *site
 	page.Session = answer.ByJwt
 }
 
+// Waits until tab shows the number a person compares. The page has none until it read the network's log, and says so.
+func (self *sitePage) awaitNumber(ctx context.Context, t testing.TB, tab string) *sitePageAdmission {
+	t.Helper()
+	var last *sitePageReply
+	if err := self.await(ctx, func() bool {
+		last = self.Call(ctx, t, tab, "admissionStatus")
+		return last.Ok && last.Admission != nil && last.Admission.State == "waiting" && last.Admission.SafetyNumber != ""
+	}); err != nil {
+		t.Fatalf("%s shows no number to compare: %v %s\n%s", tab, err, last.raw, self.diagnosis())
+	}
+	return last.Admission
+}
+
 // The person admits the browser that shows in tab on a device of theirs, once both show one number. mode says whether it
 // becomes a full device or only reads.
 func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string, device *sidecart3.T3Device, mode string) sidecar.Id {
 	t.Helper()
-	waiting := page.AwaitAdmission(ctx, t, tab, "waiting")
+	waiting := page.awaitNumber(ctx, t, tab)
 	target, err := sidecar.ParseId(waiting.SidecarId)
 	if err != nil {
 		t.Fatalf("the page names no device: %+v", waiting)
@@ -442,7 +455,7 @@ func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string,
 // number alone.
 func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console *sitePage, other *sitePage) sidecar.Id {
 	t.Helper()
-	waiting := other.AwaitAdmission(ctx, t, "team", "waiting")
+	waiting := other.awaitNumber(ctx, t, "team")
 	shown := struct {
 		BrowserAdmission struct {
 			SidecarId    string `json:"sidecar_id"`

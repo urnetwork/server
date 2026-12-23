@@ -30,7 +30,8 @@ var computeT3LedgerIndexes = []string{
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,
 // BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd, entry 25's cache writes in
-// the rollups, DESIGN-SECOND-PASS.md §50.11, and a suspension's storage warnings and deletion, QD-1898).
+// the rollups, DESIGN-SECOND-PASS.md §50.11, a suspension's storage warnings and deletion, QD-1898, and
+// the device a store sold a tier on, DESIGN-COMPUTE §48.6).
 var computeT3LedgerColumns = map[string][2]string{
 	"compute_account_credit_expire":    {"compute_account", "credit_expire_time"},
 	"compute_account_state_time":       {"compute_account", "state_time"},
@@ -42,6 +43,7 @@ var computeT3LedgerColumns = map[string][2]string{
 	"compute_charge_overrun":           {"compute_charge", "overrun_nano_usd"},
 	"compute_charge_day_cache_write":   {"compute_charge_day", "cache_write_tokens"},
 	"compute_charge_total_cache_write": {"compute_charge_total", "cache_write_tokens"},
+	"compute_tier_store_sidecar":       {"compute_tier", "store_sidecar_id"},
 
 	"compute_account_storage_warned_lead_days": {"compute_account", "storage_warned_lead_days"},
 	"compute_account_storage_warned_time":      {"compute_account", "storage_warned_time"},

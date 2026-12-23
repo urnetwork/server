@@ -110,14 +110,15 @@ func help1Policy(t testing.TB, policy *sidecar.ComputePolicy, host string, versi
 	words.Private = []string{"Everything else in your workspace stays on your devices."}
 }
 
-// Runs a test at a desk of Sam's, whose network's policy names the workspace.
+// Runs a test at a desk of Sam's, whose network's policy names the workspace. The shared close ends it; the test itself
+// watches for what the network's servers may not see.
 func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx context.Context, desk *help1Desk)) {
 	t.Helper()
 	desk := &help1Desk{name: args.Name, rings: map[string]*sidecar.SupportLog{}, watching: make(chan struct{}, 64)}
 	settings := DefaultSafeDeskSettings()
 	settings.StepTimeout = args.StepTimeout
 	withSafeDesk(t, &safeDeskArgs{
-		Name: args.Name, Settings: settings, Port: 443,
+		Case: "HELP-1", Privacy: safeCloseWatched, Name: args.Name, Settings: settings, Port: 443,
 		Manifest: func(manifest *sidecar.InferManifest) { manifest.Support = true },
 		Policy:   func(policy *sidecar.ComputePolicy) { help1Policy(t, policy, help1Host, 1, help1Provider) },
 		Opened: func(ctx context.Context, t testing.TB, world *World) {
@@ -140,6 +141,8 @@ func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx
 			t.Cleanup(ring.Close)
 			settings.SupportLog, desk.rings[name] = ring, ring
 			settings.Skill.MaxWakesPerSender = help1WakeMaxCount
+			// what an agent waits for shows in its status at once, not a minute after the last
+			settings.Skill.StatusMinInterval = time.Second
 		},
 	}, func(t testing.TB, ctx context.Context, opened *safeDesk) {
 		desk.safeDesk = opened
@@ -399,7 +402,7 @@ func (self *help1Desk) decide(ctx context.Context, t testing.TB, place *help1Pla
 		t.Fatalf("Sam's phone was given another message than the agent wrote: %q", draft.GetText())
 	}
 	if withheld := len(draft.GetFiles()) != 0; withheld == shown.Decisions.Contains(sdk.SidecarDecisionApprove) {
-		// a file's bytes are not on the phone, so its card can only refuse the message
+		// a file's bytes are on the computer that asks alone, so the phone's card can only refuse the message
 		t.Fatalf("a message with %d files offers Sam %+v", len(draft.GetFiles()), shown.Decisions)
 	}
 	approveUserRecordAction(ctx, t, approvals, self.phoneRecord, place.record, place.gate, approvalId, verdict,
@@ -433,6 +436,8 @@ func (self *help1Desk) openEnclave(ctx context.Context, t testing.TB, files map[
 	self.policies = append(self.policies, policy)
 	guest := &WorldNetwork{T3Network: self.network.T3Network, Clients: []*sidecart3.T3Device{device}}
 	awaitWorldRepoKeys(t, ctx, self.world, guest, self.vaultId)
+	// no measured boot starts this enclave's daemon, whose reader is what tells it Sam's switches
+	sidecar.ReadSupportSponsorForTest(t, core, enclave.id)
 	record := bindUserMailApprovalRecord(ctx, t, device, self.vaultId)
 	gate, err := self.world.InstallApprovalGate(ctx, device)
 	if err != nil {

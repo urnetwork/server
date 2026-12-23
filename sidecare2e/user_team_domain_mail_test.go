@@ -18,6 +18,12 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// What the company's sender writes to Cleo.
+const (
+	userTeam7MailSubject = "The Team's rehearsal booking"
+	userTeam7MailBody    = "The main room is reserved for Cleo on Thursday."
+)
+
 type userTeamDomainMailWitness struct {
 	delivery      *WorldMailDelivery
 	settings      *WorldMailSettings
@@ -114,8 +120,7 @@ func checkUserTeamDomainMail(t testing.TB, ctx context.Context, world *World, te
 	route := userTeamDomainMailRoute(t, ctx, world, domain, hostedDomain, spki[:])
 	sender := world.dnssec.sender
 	from := sender.Address("notices")
-	const subject = "The Team's rehearsal booking"
-	const body = "The main room is reserved for Cleo on Thursday."
+	const subject, body = userTeam7MailSubject, userTeam7MailBody
 	messageId := "team7-booking@" + sender.Domain()
 	message, err := sender.Message(ctx, worldSenderAligned, from, cleo.Email, subject, messageId, body)
 	if err != nil {
