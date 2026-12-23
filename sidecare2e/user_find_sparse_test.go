@@ -153,9 +153,9 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	if held := self.held(t, dir); !slices.Equal(held, docs) {
 		t.Fatalf("the sparse clone holds %q, wanted %q", held, docs)
 	}
-	check(docs, "-n", "parse_", "-g", "docs/**")
-	// an ignore file decides what is searched, so the search brings it
+	// an ignore file decides what is searched, so the search brings it: ripgrep enters every directory whatever the glob
 	ignored := append(slices.Clone(docs), "src/.ignore")
+	check(ignored, "-n", "parse_", "-g", "docs/**")
 	check(ignored, "--files")
 	rust := append(slices.Clone(ignored), userFindSparseCode, "src/rs/two.rs")
 	check(rust, "-n", userFindFnPattern, "-g", "*.rs")
