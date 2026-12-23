@@ -339,6 +339,10 @@ func closeUserDay1(ctx context.Context, t testing.TB, closing *caseClose, networ
 		return phone.app.Compute().Spend(`{"by":"agent"}`)
 	})
 	screens.Says("phone", "the day's spend", strconv.FormatInt(userDaySpent, 10), string(sidecar.ComputeChargeKindWebSearch.Service()))
+	if err := closing.Surprises().Expect("the fixture's search signer has no operator's exchange account to refill its float from, which its first pass says once",
+		sidecartest.CaseSurpriseError, `\[searchsigner\] compute_search_float's pass failed: failed`, 0, 1); err != nil {
+		t.Fatal(err)
+	}
 	closing.leaveOut("the desktop reads the day's signed steps from Dana's record as it writes the digest, each with its signer and in order",
 		sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)
