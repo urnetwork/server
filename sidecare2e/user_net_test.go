@@ -224,13 +224,27 @@ func TestE2eUserNet3(t *testing.T) {
 		}
 		agentConn := awaitUserNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
 
-		// Also: Dana and her agent hold the same forward at once, on the grant she has, each on its own port.
+		// Also: Dana and her agent hold the same forward at once, each on its own port. No hook binds this agent's session to
+		// a run, so it counts as tainted and Dana's own grant is not its to use: a person answers it too, for a grant of
+		// its own.
 		sharedLocal := userNetFreePort(t)
-		shared := callUserNetMcp(ctx, t, session, "bridge_forward", map[string]any{
-			"target": target.Name, "port": database.Port(), "local_port": sharedLocal,
-		})
-		if shared.Status != "forwarding" {
-			t.Fatalf("the agent's forward of a port Dana holds: %+v", shared)
+		sharedAsks := map[string]any{"target": target.Name, "port": database.Port(), "local_port": sharedLocal}
+		shared := callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+		if shared.Status != "approval_pending" || shared.ApprovalId == "" || shared.ApprovalId == answer.ApprovalId {
+			t.Fatalf("the agent's forward of a port Dana holds did not wait for a person: %+v", shared)
+		}
+		if err := userNetClosed(ctx, sharedLocal, timeout); err != nil {
+			t.Fatalf("before anybody's yes to the agent's second forward: %v", err)
+		}
+		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), sharedLocal))
+		if err := s5Wait(ctx, func() error {
+			shared = callUserNetMcp(ctx, t, session, "bridge_forward", sharedAsks)
+			if shared.Status != "forwarding" {
+				return fmt.Errorf("the agent's second forward is %s", shared.Status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the agent's forward of a port Dana holds, after the yes: %v\n%s", err, laptop.recentLogs())
 		}
 		listed := listUserNetMcp(ctx, t, session)
 		grants := map[string]string{}
@@ -240,11 +254,11 @@ func TestE2eUserNet3(t *testing.T) {
 				t.Errorf("the list names a forward to %s", each.Target)
 			}
 		}
-		if len(grants) != 4 || grants[forward.Id] == "" || grants[forward.Id] != grants[shared.ForwardId] ||
-			grants[answer.ForwardId] == "" || grants[answer.ForwardId] == grants[forward.Id] {
-			t.Fatalf("the agent's list is not the four forwards and their grants: %+v", listed.Forwards)
+		held := map[string]bool{grants[forward.Id]: true, grants[shared.ForwardId]: true, grants[answer.ForwardId]: true}
+		if len(grants) != 4 || len(held) != 3 || held[""] {
+			t.Fatalf("the agent's list is not the four forwards, three on a grant each: %+v", listed.Forwards)
 		}
-		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), userNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
+		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), awaitUserNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
 		if closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": shared.ForwardId}); closed.Status != "forward_closed" {
 			t.Fatalf("the agent ends its forward: %+v", closed)
 		}
@@ -306,7 +320,7 @@ func TestE2eUserNet3(t *testing.T) {
 // The case's end: each device admitted once and the network's log as its people wrote it.
 func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
-	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
+	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
 	if self.team != nil {
 		closing.expect(self.team.expected(asks...))
 		closing.finish(ctx, t)
