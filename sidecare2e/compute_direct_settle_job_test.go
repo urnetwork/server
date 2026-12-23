@@ -88,14 +88,20 @@ func TestComputeDirectJobAndBrokerSettleOnce(t *testing.T) {
 		if answer.GetState() != protocol.InferSettleState_INFER_SETTLE_STATE_SETTLED || answer.GetChargeNanoUsd() != directFixtureCharge {
 			t.Fatalf("the broker told the device %+v, want the one charge of %d", answer, directFixtureCharge)
 		}
-		world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
 
-		// Both meet the settled call again and add nothing.
+		// Both meet the settled call again, before its charge is booked and after, and add nothing.
 		if err := job.Run(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if answer, err := settleDirectAtBroker(ctx, caller, call); err != nil || answer.GetChargeNanoUsd() != directFixtureCharge {
 			t.Fatalf("the repeated settlement answered %+v, %v", answer, err)
+		}
+		world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
+		if err := job.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if answer, err := settleDirectAtBroker(ctx, caller, call); err != nil || answer.GetState() != protocol.InferSettleState_INFER_SETTLE_STATE_SETTLED || answer.GetChargeNanoUsd() != 0 {
+			t.Fatalf("a settlement past the booked charge answered %+v, %v, want settled with nothing more", answer, err)
 		}
 		world.book(ctx, caller.device.Sidecar().Identity().NetworkId, 0)
 		balance, err := world.client(caller.device).Balance(ctx)
