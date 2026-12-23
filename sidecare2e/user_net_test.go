@@ -613,12 +613,18 @@ func TestE2eUserNet4(t *testing.T) {
 		}
 		activating.Answer("yes")
 		if err := s5Wait(ctx, func() error {
-			if screen := activating.screen(); !strings.Contains(screen, "activated  share ") && !strings.Contains(screen, "; waiting") && !strings.Contains(screen, "ur: ") {
+			select {
+			case <-activating.done:
+				// what it said is judged below
+				return nil
+			default:
+			}
+			if screen := activating.screen(); !strings.Contains(screen, "; waiting") {
 				return fmt.Errorf("the activation says %q", screen)
 			}
 			return nil
 		}); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v\n%s", err, laptop.recentLogs())
 		}
 		if strings.Contains(activating.screen(), "; waiting") {
 			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
