@@ -291,7 +291,7 @@ func TestE2eUserNet3(t *testing.T) {
 		// apart by no grant (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: her client connects
 		// again through the forward she has, and nobody is asked.
 		dana = awaitUserNetReach(ctx, t, database, loopback(local), "select 6", timeout)
-		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, laptop.Binding.SidecarId, grants[answer.ForwardId])
+		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, target, laptop.Binding.SidecarId, grants[answer.ForwardId])
 		// it counts the connections: each is decided before its first byte, and no byte of it after (bridge_reach.go)
 		if receipt.GetStreamCount() == 0 {
 			t.Fatalf("the receipt counts no connection: %+v", receipt)
