@@ -96,6 +96,10 @@ type userImportRoomWorldSettings struct {
 	SignsAgents bool
 	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
 	Models []*sidecar.InferManifestModel
+	// Whether the rooms' containers run the image's own workers, which read and write the files in there for the daemon: a
+	// run's end check, the person's Finish, Drop and Restore, and the agents' ur git (user_thr16_enclave_test.go). Off,
+	// a room has no worker, and its Harness reads none of its agents' repositories.
+	Workers bool
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// Answers what the desk fetches its policy and tickets from in place of the world's host. Nil for that host.
