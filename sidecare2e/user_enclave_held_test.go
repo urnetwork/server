@@ -65,7 +65,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			if err := phone.model.Script(
 				// after the ask a long run is reminded of its plan
 				parDeskCalls(&computetest.ScriptedMatch{AfterUserText: ask}, parDeskCall(t, id, sidecar.HarnessToolEvsRead, map[string]any{"repo": repoId.String(), "path": path})),
-				parDeskText(&computetest.ScriptedMatch{ToolCallId: id}, "That is all."),
+				parDeskText(&computetest.ScriptedMatch{AfterToolCallId: id}, "That is all."),
 			); err != nil {
 				t.Fatal(err)
 			}
