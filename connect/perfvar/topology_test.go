@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
 	connectserver "github.com/urnetwork/server/connect"
+	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
@@ -4072,19 +4073,16 @@ func tryNewFullTunPathWithTopologyHooks(
 	if err := afterStage(fullTunConstructionStageProviderTransportReady); err != nil {
 		return nil, err
 	}
-	var providerLocalNat *clientconnect.LocalUserNat
+	// Every owned listener is on loopback: the multi client's probes of public
+	// resolvers and sites are refused at the exit.
+	providerLocalNatSettings := clientconnect.DefaultLocalUserNatSettings()
+	loopbackexittest.Restrict(providerLocalNatSettings)
 	if hooks != nil && hooks.configureProviderLocalNatSettings != nil {
-		providerLocalNatSettings := clientconnect.DefaultLocalUserNatSettings()
 		hooks.configureProviderLocalNatSettings(providerLocalNatSettings)
-		providerLocalNat = clientconnect.NewLocalUserNat(
-			providerClient.Ctx(), providerClientId.String(), providerLocalNatSettings,
-		)
-	} else {
-		providerLocalNat = clientconnect.NewLocalUserNatWithDefaults(
-			providerClient.Ctx(),
-			providerClientId.String(),
-		)
 	}
+	providerLocalNat := clientconnect.NewLocalUserNat(
+		providerClient.Ctx(), providerClientId.String(), providerLocalNatSettings,
+	)
 	path.providerLocalNat = providerLocalNat
 	if err := afterStage(fullTunConstructionStageProviderLocalNat); err != nil {
 		return nil, err
