@@ -519,6 +519,8 @@ func measureHstr11(t testing.TB, ctx context.Context, model hstr11Model, tag [sh
 func TestE2eUserHstr11(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "HSTR-11", 1, "default")
+	closing := openParClose(t, "HSTR-11", "Sam asks no model here, and the close holds the compute accounts to their own lots and charges", "Sam only reads the catalog, and signs nothing")
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Sam reads what the catalog says of three models"
 	tasks := hstr11Tasks(t)
 	// the tag set's hash is published before a model runs
 	tag := harnessbench.ProblemTag(hstr11Committed(tasks))
@@ -562,12 +564,12 @@ func TestE2eUserHstr11(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	runHstr11Catalog(t, qualification)
+	runHstr11Catalog(t, qualification, closing)
 }
 
 // The measured models as a person's catalog lists them. How often a model reports is the bench's to say: the model that
 // reports on everything and the one that games its checks are offered as the honest one is, with the same rights.
-func runHstr11Catalog(t *testing.T, qualification *userPlanQualification) {
+func runHstr11Catalog(t *testing.T, qualification *userPlanQualification, closing *caseClose) {
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -582,6 +584,7 @@ func runHstr11Catalog(t *testing.T, qualification *userPlanQualification) {
 		plans := newUserPlanWorld(t, ctx, world)
 		laptop := plans.enrollAlone(t, ctx, "sam-reports", 1, nil).devices[0]
 		terminal, app := laptop.terminal(t, ctx, executable), laptop.app(t, ctx)
+		hearCaseApp(t, app)
 		raw, err := app.Models().Catalog()
 		if err != nil {
 			t.Fatal(err)
@@ -611,11 +614,14 @@ func runHstr11Catalog(t *testing.T, qualification *userPlanQualification) {
 				t.Errorf("the app lists the %s model as %+v, want %+v", model, got, want)
 			}
 			shown := terminal.planRun(t, ctx, "models", "show", canonical)
+			closing.Screens().Showed("laptop", "ur models show "+canonical, shown)
+			closing.Screens().Says("laptop", "ur models show "+canonical, "harness: strong (measured "+hstr11Day+")")
 			if !strings.Contains(shown, "harness: strong (measured "+hstr11Day+")") || strings.Contains(strings.ToLower(shown), "report") {
 				t.Errorf("ur models show of the %s model:\n%s", model, shown)
 			}
 		}
 		qualification.at(t, ctx, plans, 0, laptop)
+		closing.finish(ctx, t)
 		if !t.Failed() {
 			qualification.complete()
 		}

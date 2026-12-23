@@ -690,6 +690,8 @@ func (self *hstr13Bench) evidence(trial harnessbench.CalibrationRequest, ran *hs
 func TestE2eUserHstr13(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "HSTR-13", 1, "default")
+	closing := openParClose(t, "HSTR-13", "the case counts each call that reached a provider, and the close holds the compute accounts to their own lots and charges",
+		"its one call is an ordinary one outside any run, and the case is about the calls that must not be made")
 	var rendered map[sidecar.HarnessStrength]*hstr15Rendered
 	synctest.Test(t, func(t *testing.T) { rendered = renderHstr15(t, t.Context(), harnessbench.ProfileLocal) })
 	bench := newHstr13Bench(t, rendered)
@@ -701,7 +703,7 @@ func TestE2eUserHstr13(t *testing.T) {
 	bench.checkRequests()
 	bench.checkRefusals(ctx)
 	if !t.Failed() {
-		runHstr13Person(t, qualification, bench)
+		runHstr13Person(t, qualification, closing, bench)
 	}
 }
 
@@ -1084,7 +1086,7 @@ func (self *hstr13Bench) checkRefusals(ctx context.Context) {
 }
 
 // Holds: no catalog of a person's lists the baseline, and no name reaches its route from their device.
-func runHstr13Person(t *testing.T, qualification *userPlanQualification, bench *hstr13Bench) {
+func runHstr13Person(t *testing.T, qualification *userPlanQualification, closing *caseClose, bench *hstr13Bench) {
 	executable := buildUserGatewayUr(t)
 	measured := len(bench.api.requests(0))
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
@@ -1095,8 +1097,12 @@ func runHstr13Person(t *testing.T, qualification *userPlanQualification, bench *
 		laptop := plans.enrollAlone(t, ctx, "sam-baseline", 1, nil).devices[0]
 		world.paidLot(ctx, laptop.Sidecar().Identity().NetworkId, directFixtureFunding)
 		terminal, app, served := laptop.terminal(t, ctx, executable), laptop.app(t, ctx), "engy-"+userModel10Weak+"-off"
+		hearCaseApp(t, app)
 		acknowledgeUserModel9(t, ctx, terminal)
 		qualification.at(t, ctx, plans, 0, laptop)
+		const private = "HSTR-13 private question"
+		question := "Count the jars. " + closing.currentCapture().CanaryText(private)
+		closing.settings.Privacy.UnshownKindReasons[private] = "a bare call of a model has no screen, and its answer does not repeat the question"
 
 		raw, err := app.Models().Catalog()
 		if err != nil {
@@ -1119,11 +1125,15 @@ func runHstr13Person(t *testing.T, qualification *userPlanQualification, bench *
 				t.Errorf("Sam's catalog lists the baseline: %s", name)
 			}
 		}
-		if shown := terminal.planRun(t, ctx, "models", "show", served); !strings.Contains(shown, served) {
+		shown := terminal.planRun(t, ctx, "models", "show", served)
+		if !strings.Contains(shown, served) {
 			t.Errorf("ur models show %s:\n%s", served, shown)
 		}
+		closing.Screens().Showed("laptop", "ur models", listed)
+		closing.Screens().Showed("laptop", "ur models show", shown)
+		closing.Screens().Says("laptop", "ur models show", served)
 		world.provider.Script(directFixtureTurn())
-		if answer, err := laptop.ask(ctx, served, "Count the jars."); err != nil || answer != directFixtureAnswer {
+		if answer, err := laptop.ask(ctx, served, question); err != nil || answer != directFixtureAnswer {
 			t.Fatalf("%s answers Sam %q, %v", served, answer, err)
 		}
 		calls := len(world.provider.Calls())
@@ -1132,13 +1142,14 @@ func runHstr13Person(t *testing.T, qualification *userPlanQualification, bench *
 			if err == nil {
 				t.Errorf("ur models show %s:\n%s", name, output)
 			}
-			if answer, err := laptop.ask(ctx, name, "Count the jars."); err == nil || answer != "" {
+			if answer, err := laptop.ask(ctx, name, question); err == nil || answer != "" {
 				t.Errorf("%s answers Sam %q, %v", name, answer, err)
 			}
 		}
 		if called := len(world.provider.Calls()); called != calls || len(bench.api.requests(0)) != measured {
 			t.Errorf("Sam's calls of the baseline reached a provider %d times and the bench's route %d times", called-calls, len(bench.api.requests(0))-measured)
 		}
+		closing.finish(ctx, t)
 		if !t.Failed() {
 			qualification.complete()
 		}
