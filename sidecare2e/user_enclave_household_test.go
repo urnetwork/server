@@ -230,6 +230,10 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatalf("continue the run in the enclave: %v\n%s", moved.err, moved.output)
 		}
 		there := runs[1]
+		// the phone opens the enclave again, and so shows the run another device started there
+		if err := phone.view.Manage(phone.harness); err != nil {
+			t.Fatalf("open the enclave again on the phone: %v", err)
+		}
 		phone.read[there] = 0
 		phone.follow(ctx, t)
 		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."))
