@@ -43,10 +43,9 @@ func countryCheckTestPosition(city string) solve.LatLon {
 
 // The nodes, networks, true positions and terms of a country check test.
 type countryCheckTestWorld struct {
-	settings   *DeriveCountryCheckSettings
-	nodeKeys   map[string]deriveNodeKey
-	geneses    map[string]*deriveGenesis
-	networkIds map[string]server.Id
+	settings *DeriveCountryCheckSettings
+	nodeKeys map[string]deriveNodeKey
+	geneses  map[string]*deriveGenesis
 	// where each node really is
 	positions map[string]solve.LatLon
 	terms     []solve.Term
@@ -54,16 +53,16 @@ type countryCheckTestWorld struct {
 
 func newCountryCheckTestWorld() *countryCheckTestWorld {
 	return &countryCheckTestWorld{
-		settings:   DefaultDeriveCountryCheckSettings(),
-		nodeKeys:   map[string]deriveNodeKey{},
-		geneses:    map[string]*deriveGenesis{},
-		networkIds: map[string]server.Id{},
-		positions:  map[string]solve.LatLon{},
+		settings:  DefaultDeriveCountryCheckSettings(),
+		nodeKeys:  map[string]deriveNodeKey{},
+		geneses:   map[string]*deriveGenesis{},
+		positions: map[string]solve.LatLon{},
 	}
 }
 
 func (self *countryCheckTestWorld) node(nodeKind int, listedCity string, city string, radiusKm float64) string {
 	id := server.NewId()
+	networkId := server.NewId()
 	nodeId := deriveNodeId(nodeKind, id)
 	i := slices.IndexFunc(countryCheckTestCities, func(place *geo.Place) bool {
 		return place.City == listedCity
@@ -73,8 +72,8 @@ func (self *countryCheckTestWorld) node(nodeKind int, listedCity string, city st
 		position:    countryCheckTestPosition(listedCity),
 		radiusKm:    radiusKm,
 		countryCode: countryCheckTestCities[i].CountryCode,
+		networkId:   &networkId,
 	}
-	self.networkIds[nodeId] = server.NewId()
 	self.positions[nodeId] = countryCheckTestPosition(city)
 	return nodeId
 }
@@ -127,7 +126,7 @@ func (self *countryCheckTestWorld) mesh(extenderNodeIds []string) {
 
 func (self *countryCheckTestWorld) check() *deriveCountryCheck {
 	cells := deriveCountryCells(slices.Values(countryCheckTestCities), self.settings.CellDegrees)
-	return checkCountries(self.terms, self.nodeKeys, self.geneses, self.networkIds, cells, self.settings)
+	return checkCountries(self.terms, self.nodeKeys, self.geneses, cells, self.settings)
 }
 
 // A provider listed in Japan that really sends from Germany, behind a line
@@ -224,7 +223,7 @@ func TestCountryCheckMisplacedExtendersJudgeNoOne(t *testing.T) {
 			genesis := world.geneses[term.Target]
 			anchors = append(anchors, deriveCountryAnchor{
 				nodeId:      term.Target,
-				networkId:   world.networkIds[term.Target],
+				networkId:   *genesis.networkId,
 				countryCode: genesis.countryCode,
 				position:    genesis.position,
 				radiusKm:    genesis.radiusKm,
@@ -255,7 +254,7 @@ func TestCountryCheckFleetDoesNotDisproveExtenders(t *testing.T) {
 	const fleetSize = 40
 	for i := range fleetSize {
 		nodeId := world.provider("Tokyo", "Frankfurt")
-		world.networkIds[nodeId] = fleetNetworkIds[i%len(fleetNetworkIds)]
+		world.geneses[nodeId].networkId = &fleetNetworkIds[i%len(fleetNetworkIds)]
 		for _, extenderNodeId := range extenderNodeIds {
 			world.ping(nodeId, extenderNodeId, 0)
 		}
@@ -276,12 +275,12 @@ func TestCountryCheckOwnNetworkProvesNothing(t *testing.T) {
 	fleet := []string{}
 	for _, city := range cities {
 		nodeId := world.extender(city, city)
-		world.networkIds[nodeId] = networkId
+		world.geneses[nodeId].networkId = &networkId
 		fleet = append(fleet, nodeId)
 	}
 	world.mesh(fleet)
 	nodeId := world.provider("Tokyo", "Frankfurt")
-	world.networkIds[nodeId] = networkId
+	world.geneses[nodeId].networkId = &networkId
 	for _, extenderNodeId := range fleet {
 		world.ping(nodeId, extenderNodeId, 0)
 	}

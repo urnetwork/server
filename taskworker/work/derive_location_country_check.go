@@ -223,7 +223,6 @@ func checkCountries(
 	terms []solve.Term,
 	nodeKeys map[string]deriveNodeKey,
 	geneses map[string]*deriveGenesis,
-	networkIds map[string]server.Id,
 	cells []deriveCountryCell,
 	settings *DeriveCountryCheckSettings,
 ) *deriveCountryCheck {
@@ -231,7 +230,7 @@ func checkCountries(
 	for _, cell := range cells {
 		countryCells[cell.countryCode] = append(countryCells[cell.countryCode], cell)
 	}
-	extenders, proven := proveExtenders(terms, nodeKeys, geneses, networkIds, countryCells, settings)
+	extenders, proven := proveExtenders(terms, nodeKeys, geneses, countryCells, settings)
 	check := &deriveCountryCheck{
 		extenders:       extenders,
 		provenExtenders: len(proven),
@@ -257,7 +256,7 @@ func checkCountries(
 		extenderGenesis := geneses[term.Target]
 		providerAnchors[term.Source] = append(providerAnchors[term.Source], deriveCountryAnchor{
 			nodeId:      term.Target,
-			networkId:   networkIds[term.Target],
+			networkId:   *extenderGenesis.networkId,
 			countryCode: extenderGenesis.countryCode,
 			position:    extenderGenesis.position,
 			radiusKm:    extenderGenesis.radiusKm,
@@ -332,7 +331,6 @@ func proveExtenders(
 	terms []solve.Term,
 	nodeKeys map[string]deriveNodeKey,
 	geneses map[string]*deriveGenesis,
-	networkIds map[string]server.Id,
 	countryCells map[string][]deriveCountryCell,
 	settings *DeriveCountryCheckSettings,
 ) (extenders int, proven map[string]bool) {
@@ -373,11 +371,10 @@ func proveExtenders(
 		if !ok {
 			return
 		}
-		extenderNetworkId, extenderOk := networkIds[extenderNodeId]
-		witnessNetworkId, witnessOk := networkIds[witnessNodeId]
-		if !extenderOk || !witnessOk || extenderNetworkId == witnessNetworkId {
+		if extenderGenesis.networkId == nil || witnessGenesis.networkId == nil || *extenderGenesis.networkId == *witnessGenesis.networkId {
 			return
 		}
+		witnessNetworkId := *witnessGenesis.networkId
 		// how far apart the two are listed, at least
 		distanceKm := 0.0
 		if witnessNodeKind := nodeKeys[witnessNodeId].nodeKind; witnessNodeKind == model.DerivedLocationNodeKindExtender {

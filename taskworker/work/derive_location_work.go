@@ -441,25 +441,8 @@ func deriveLocations(
 	countryVerdicts := []*model.DeriveCountryVerdict{}
 	countryCheckHeld := false
 	server.HandleError(func() {
-		networkIds := map[string]server.Id{}
-		clientIds, extenderIds := []server.Id{}, []server.Id{}
-		for _, key := range inputs.nodeKeys {
-			switch key.nodeKind {
-			case model.DerivedLocationNodeKindProvider:
-				clientIds = append(clientIds, key.id)
-			case model.DerivedLocationNodeKindExtender:
-				extenderIds = append(extenderIds, key.id)
-			}
-		}
-		clientIdNetworkIds, extenderIdNetworkIds := model.GetDeriveNodeNetworkIds(ctx, clientIds, extenderIds)
-		for clientId, networkId := range clientIdNetworkIds {
-			networkIds[deriveNodeId(model.DerivedLocationNodeKindProvider, clientId)] = networkId
-		}
-		for extenderId, networkId := range extenderIdNetworkIds {
-			networkIds[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)] = networkId
-		}
 		cells := deriveCountryCells(places.Cities(), jobSettings.CountryCheck.CellDegrees)
-		check := checkCountries(inputs.terms, inputs.nodeKeys, geneses, networkIds, cells, jobSettings.CountryCheck)
+		check := checkCountries(inputs.terms, inputs.nodeKeys, geneses, cells, jobSettings.CountryCheck)
 		previousRunTime, previousVerdicts, _ := model.GetDeriveCountryVerdicts(ctx)
 		countryVerdicts, countryCheckHeld = continueCountryVerdicts(check, previousRunTime, previousVerdicts, now, jobSettings.CountryCheck)
 		countryCheck = check
@@ -969,6 +952,9 @@ type deriveGenesis struct {
 	// case, whatever the genesis was placed from; "" for an extender and for a
 	// provider without a fresh probe
 	probeCountryCode string
+	// the network the node belongs to, nil when the rows that place it do not
+	// say
+	networkId *server.Id
 }
 
 // Whether the genesis places the node at no city of its own: a lookup that
@@ -1100,7 +1086,11 @@ func loadDeriveGeneses(
 		var ok bool
 		switch key.nodeKind {
 		case model.DerivedLocationNodeKindExtender:
-			genesis, ok = resolver.extenderGenesis(activations[key.id])
+			activation := activations[key.id]
+			genesis, ok = resolver.extenderGenesis(activation)
+			if ok {
+				genesis.networkId = &activation.NetworkId
+			}
 		case model.DerivedLocationNodeKindProvider:
 			genesis, ok = resolver.providerGenesis(probes[key.id], connections[key.id])
 			if probe := probes[key.id]; ok && probe != nil {
@@ -1112,6 +1102,11 @@ func loadDeriveGeneses(
 					lastCountryLocationId = &countryLocationId
 				}
 				genesis, ok = resolver.departedProviderGenesis(recordedLookups[key.id], lastCountryLocationId)
+			}
+			for _, connection := range []*model.ConnectionGenesisLocation{recordedLookups[key.id], connections[key.id]} {
+				if ok && connection != nil && connection.NetworkId != nil {
+					genesis.networkId = connection.NetworkId
+				}
 			}
 		}
 		if ok {

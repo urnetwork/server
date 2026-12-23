@@ -760,35 +760,6 @@ func GetDeriveCountryVerdicts(ctx context.Context) (runTime time.Time, verdicts 
 	return
 }
 
-// The networks of provider clients and of extenders, for the nodes that have
-// one. The country check takes no evidence from a node about its own network.
-func GetDeriveNodeNetworkIds(ctx context.Context, clientIds []server.Id, extenderIds []server.Id) (
-	clientIdNetworkIds map[server.Id]server.Id,
-	extenderIdNetworkIds map[server.Id]server.Id,
-) {
-	clientIdNetworkIds = map[server.Id]server.Id{}
-	extenderIdNetworkIds = map[server.Id]server.Id{}
-	server.Db(ctx, func(conn server.PgConn) {
-		read := func(sql string, ids []server.Id, idNetworkIds map[server.Id]server.Id) {
-			if len(ids) == 0 {
-				return
-			}
-			result, err := conn.Query(ctx, sql, ids)
-			server.WithPgResult(result, err, func() {
-				for result.Next() {
-					var id server.Id
-					var networkId server.Id
-					server.Raise(result.Scan(&id, &networkId))
-					idNetworkIds[id] = networkId
-				}
-			})
-		}
-		read(`SELECT client_id, network_id FROM network_client WHERE client_id = ANY($1)`, clientIds, clientIdNetworkIds)
-		read(`SELECT extender_id, network_id FROM network_extender WHERE extender_id = ANY($1)`, extenderIds, extenderIdNetworkIds)
-	})
-	return
-}
-
 // The runs are kept in Redis as a list, newest first. The monitor compares a
 // run with the ones before it (SIGNALS.md §2.19c: a published count against
 // the previous run's, a residual over two runs, the sweep cap over three), so
@@ -865,6 +836,7 @@ func GetDeriveLocationsRun(ctx context.Context) (run *DeriveLocationsRun, ok boo
 // none. The extender's genesis (§5.1).
 type NetworkExtenderGenesis struct {
 	ExtenderId        server.Id
+	NetworkId         server.Id
 	LocationId        *server.Id
 	CityLocationId    *server.Id
 	RegionLocationId  *server.Id
@@ -895,6 +867,7 @@ func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map
 			`
 			SELECT
 				extender_id,
+				network_id,
 				location_id,
 				city_location_id,
 				region_location_id,
@@ -917,6 +890,7 @@ func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map
 				genesis := &NetworkExtenderGenesis{}
 				server.Raise(result.Scan(
 					&genesis.ExtenderId,
+					&genesis.NetworkId,
 					&genesis.LocationId,
 					&genesis.CityLocationId,
 					&genesis.RegionLocationId,
@@ -941,6 +915,7 @@ func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map
 			`
 			SELECT DISTINCT ON (network_extender_activation.extender_id)
 				network_extender_activation.extender_id,
+				network_extender.network_id,
 				network_extender_activation.location_id,
 				network_extender_activation.city_location_id,
 				network_extender_activation.region_location_id,
@@ -970,6 +945,7 @@ func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map
 				}
 				server.Raise(result.Scan(
 					&genesis.ExtenderId,
+					&genesis.NetworkId,
 					&genesis.LocationId,
 					&genesis.CityLocationId,
 					&genesis.RegionLocationId,
@@ -1031,6 +1007,8 @@ func GetFreshProviderEgressLocations(
 // phase reads its genesis.
 type ConnectionGenesisLocation struct {
 	ClientId server.Id
+	// nil on rows written before the column
+	NetworkId *server.Id
 	// the published location; a coarser location stores its coarsest id in the
 	// finer columns (SetConnectionLocation)
 	CityLocationId    server.Id
@@ -1056,6 +1034,7 @@ func GetConnectionGenesisLocations(ctx context.Context, clientIds []server.Id) m
 			`
 			SELECT DISTINCT ON (network_client_location.client_id)
 				network_client_location.client_id,
+				network_client_location.network_id,
 				network_client_location.city_location_id,
 				network_client_location.region_location_id,
 				network_client_location.country_location_id,
@@ -1078,6 +1057,7 @@ func GetConnectionGenesisLocations(ctx context.Context, clientIds []server.Id) m
 				genesisLocation := &ConnectionGenesisLocation{}
 				server.Raise(result.Scan(
 					&genesisLocation.ClientId,
+					&genesisLocation.NetworkId,
 					&genesisLocation.CityLocationId,
 					&genesisLocation.RegionLocationId,
 					&genesisLocation.CountryLocationId,
