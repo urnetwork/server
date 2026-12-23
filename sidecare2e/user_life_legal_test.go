@@ -448,6 +448,7 @@ func TestE2eUserLife3(t *testing.T) {
 		preservedParts := userLife3HoldParts(t, ctx, networkId, caseId)
 		scanUserLife3Deletion(t, capture, preservedParts, networkId, deviceId, clientId, networkName, userAuth, publicKey, clientKey, signatures, earlyBindingTimeText)
 		preservedObject := requireUserLife3HoldObject(t, ctx, store, networkId, caseId, true)
+		closing.currentCapture().Add(sidecartest.PrivacyClassObject, "the legal hold", preservedObject.Body)
 		checkReceipt(life3AfterHeldDeletion)
 		deps := &controller.AbuseHoldPassDeps{Store: store, Tasks: tasks, Now: clock.Now}
 		clock.AdvanceTo(hold.ExpireTime.Add(-time.Millisecond))
