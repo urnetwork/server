@@ -9,6 +9,8 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -286,7 +288,7 @@ func TestE2eUserScrub15(t *testing.T) {
 		if err := record.PrepareDirectWrites(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// as ur's daemon does, the desk shares her list and confirms what the laptop rewrites
+		// as ur's daemon does, the desk shares her list and rewrites what the laptop redacts
 		if _, err := desk.AddComponent(sidecar.NewRecordComponent(record)); err != nil {
 			t.Fatalf("run the record's component on the desk: %v", err)
 		}
@@ -386,14 +388,15 @@ func TestE2eUserScrub15(t *testing.T) {
 			}
 		}
 		outageUserScrub15(ctx, t, world, record, vaultId, run)
-		// the laptop rewrites each place, and the desk confirms it
+		// the desk, the one admin of the vault, rewrites each place, and the laptop, which files no grant for itself, confirms it
 		places := fmt.Sprintf("%d places", len(signed))
 		if len(signed) == 1 {
 			places = "1 place"
 		}
 		done := "Redacted from " + places + " on 2 devices."
 		scrub.awaitListed(ctx, t, entryId, "github-pat", "  redact by ", done)
-		forms.checkReplaced(ctx, t, "the desk", record, vaultId, signed, userScrub15Marker+entryId[:8]+"]")
+		marker := userScrub15Marker + entryId[:8] + "]"
+		forms.checkReplaced(ctx, t, "the desk", record, vaultId, signed, marker)
 
 		// 2. the same export again
 		after := scrub.export(ctx, t, "Export run "+runId.String()+" as a Pi session", "run-12-again.jsonl", exportArgs...)
@@ -407,7 +410,7 @@ func TestE2eUserScrub15(t *testing.T) {
 		// 3. and the whole vault, bodies and all
 		vault := scrub.export(ctx, t, "Export "+sidecar.RecordLogNameVault+": ", "vault.jsonl", "record", "export", "--log="+sidecar.RecordLogNameVault, "--bodies")
 		scrub.checkClean(t, "the vault's export", vault)
-		checkUserScrub15Lines(t, vault, runId, token)
+		checkUserScrub15Lines(t, vault, signed, marker)
 
 		// a packet of the rewritten entry carries the header its writer signed, and nothing that opens it
 		packet := scrub.export(ctx, t, "Open the bodies of 1 entries of your vault for ", "again.packet", openArgs...)
@@ -439,38 +442,48 @@ func TestE2eUserScrub15(t *testing.T) {
 		showUserBotAgents(closing, "desk", "the run", answers, userScrub15Answer)
 		plantUserBotWords(closing, map[string][]string{"an answer": answers})
 		expectUserBotNetwork(closing, network, answers, map[sidecar.Id]string{desk.Identity().SidecarId: "desk", binding.SidecarId: "laptop"},
-			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(secret) by desk", "sidecar_admit by desk",
-			// the laptop's own admin row of the vault, for its erasures (RECORD.md 8)
-			"repo_admin by laptop")
+			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(secret) by desk", "sidecar_admit by desk")
 		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
 
-// Each line of the vault's export that belongs to the run and was masked says so and carries no opening, whose salt and
-// signed body would still prove the original.
-func checkUserScrub15Lines(t testing.TB, data []byte, runId sidecar.Id, token string) {
+// The vault's export holds a line for each entry the redaction replaced, by the header its writer signed, which signed has.
+// The line says it was redacted, shows marker in the token's place, and carries no opening, whose salt and signed body
+// would still prove the original.
+func checkUserScrub15Lines(t testing.TB, data []byte, signed map[sidecar.Id][]byte, marker string) {
 	t.Helper()
-	masked := 0
+	left := map[string][]byte{}
+	for entryId, header := range signed {
+		left[hex.EncodeToString(entryId[:])] = header
+	}
 	for index, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		fields := map[string]any{}
 		if err := json.Unmarshal([]byte(line), &fields); err != nil {
 			t.Fatalf("line %d of the vault's export: %v", index+1, err)
 		}
-		if _, found := fields["redacted"]; !found {
+		entryId, _ := fields["entry"].(string)
+		header, replaced := left[entryId]
+		if !replaced {
+			if fields["state"] == string(sidecar.RecordEntryRedacted) {
+				t.Errorf("line %d of the vault's export says that entry %s was redacted, which never held the token", index+1, entryId)
+			}
 			continue
 		}
-		masked++
+		delete(left, entryId)
+		if fields["state"] != string(sidecar.RecordEntryRedacted) || fields["header"] != base64.StdEncoding.EncodeToString(header) {
+			t.Errorf("the rewritten entry %s is exported as %v under the header %v", entryId, fields["state"], fields["header"])
+		}
 		for _, name := range []string{"body", "salt", "entry_version"} {
 			if _, found := fields[name]; found {
-				t.Errorf("line %d is masked and still carries %s", index+1, name)
+				t.Errorf("the rewritten entry %s still carries %s", entryId, name)
 			}
 		}
-		if text := openedUserScrub15Lines(t, []byte(line)); !strings.Contains(text, "[REDACTED:") || strings.Contains(text, token) {
-			t.Errorf("line %d says it is masked and is not", index+1)
+		if !strings.Contains(openedUserScrub15Lines(t, []byte(line)), marker) {
+			t.Errorf("the rewritten entry %s does not show %s", entryId, marker)
 		}
 	}
-	if masked == 0 {
-		t.Errorf("no line of the vault's export for run %s says it was masked", runId)
+	for entryId := range left {
+		t.Errorf("the vault's export has no line of the rewritten entry %s", entryId)
 	}
 }
