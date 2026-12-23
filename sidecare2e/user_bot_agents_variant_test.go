@@ -117,6 +117,9 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		journey := &userBot3VariantJourney{world: world, run: run}
+		memberId := world.Network.MemberId()
+		// before another app of hers opens, which would make one of its own beside it
+		vaultId := awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), memberId)
 		desk := world.AddPhone(ctx, t).app.Core()
 		phone := world.Phone.app.Core()
 		phoneAgents := world.Phone.app.Agents()
@@ -133,13 +136,6 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 				}
 			}
 		}
-		memberId := world.Network.MemberId()
-		vault, err := desk.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-		})
-		if err != nil {
-			t.Fatalf("make Dana's vault: %v", err)
-		}
 		client, err := desk.AgentsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -148,7 +144,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		if err != nil {
 			t.Fatalf("make Dana's agents repo: %v", err)
 		}
-		keys(vault.RepoId(), me.AgentsRepoId, me.InboxRepoId)
+		keys(vaultId, me.AgentsRepoId, me.InboxRepoId)
 		parser := openUserBot3AgentIn(ctx, t, desk, client, "builder", "", keys)
 		if err := client.WriteStatus(ctx, &sidecar.AgentStatusWrite{Name: parser.card.Name, Status: &sidecar.AgentStatus{
 			State: sidecar.AgentStateWorking, Task: "Update the parser", Activity: "Checking its retry path", Updated: time.Now(),
@@ -264,7 +260,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		journey.checkpoint(ctx, t, userBot3ParserReply, opened.Thread)
 
 		userBot4PublishHistory(ctx, t, desk, userBot4Record(t, desk))
-		checkUserBot3VariantReview(ctx, t, session, laptop, phone, vault.RepoId(), parser)
+		checkUserBot3VariantReview(ctx, t, session, laptop, phone, vaultId, parser)
 
 		// the laptop is off as Dana tells them all, and hears it once when it is back
 		closeSession()
@@ -326,7 +322,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		showUserBotOutput(closing, "phone", "Dana's thread with the parser", userBot4Json(t, thread), request, next)
 		plantUserBotWords(closing, map[string][]string{"a message": {request, next, notice}, "an agent's summary": {summary}})
 		statements := []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by desk", "repo_create(agent) by laptop"}
+			"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by desk", "repo_create(agent) by laptop"}
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phone.ConfigFollower().Client(), community: true, statements: statements,
 			deviceNames: map[sidecar.Id]string{
