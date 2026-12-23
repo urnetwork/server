@@ -446,6 +446,15 @@ func (self *bwApp) holdMailPass(ctx context.Context, t testing.TB) (release func
 // Opens the app again on the same disk, and waits until it follows Dana's network, and takes her mail where it did.
 func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.openAgain(ctx, t)
+	if self.receives {
+		self.awaitServing(ctx, t)
+	}
+}
+
+// Opens the app again on the same disk, and waits until it follows Dana's network, whichever device takes her mail now.
+func (self *bwApp) openAgain(ctx context.Context, t testing.TB) {
+	t.Helper()
 	self.app = self.openCore(t, self.userSdkPhone)
 	s12SdkResult(ctx, t, "unlock the "+self.Name, func(callback sdk.SidecarResultCallback) { self.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.app, sidecar.SidecarStateOnline, "")
@@ -467,9 +476,6 @@ func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 	self.home.standApp(ctx, t, self.userSdkPhone)
 	self.takeActs(ctx, t)
 	self.Mail(ctx, t)
-	if self.receives {
-		self.awaitServing(ctx, t)
-	}
 }
 
 // Waits until the device's Inbox and Spam hold inbox and spam messages.

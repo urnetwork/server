@@ -173,28 +173,10 @@ func (self *home2Islands) mailPlace(ctx context.Context, t testing.TB) *sdk.Side
 	})
 }
 
-// The message with subject as the phone's inbox lists it now, nil for none.
-func (self *home2Islands) message(t testing.TB, subject string) (*sidecar.MailInboxMessage, error) {
-	t.Helper()
-	listed, err := self.world.Phone.app.GetMail().Inbox().List(`{"folder":"all","limit":50}`)
-	if err != nil {
-		return nil, err
-	}
-	page := &userDecInbox{}
-	if err := json.Unmarshal([]byte(listed), page); err != nil {
-		t.Fatalf("the phone's inbox was answered %q: %v", listed, err)
-	}
-	index := slices.IndexFunc(page.Messages, func(message *sidecar.MailInboxMessage) bool { return message.Subject == subject })
-	if index < 0 {
-		return nil, fmt.Errorf("the phone's inbox shows %s", listed)
-	}
-	return page.Messages[index], nil
-}
-
 // HOME-2, "Pair two devices and reach across". Sam opens "Pair a device" on her laptop and phone, compares the number
-// both show, and confirms on each. The phone reads the mail the laptop receives, neither gains the other's storage, api
-// learns nothing of the pairing, and one unpairing on the phone ends both directions. With chaos the laptop goes away
-// while they are paired.
+// both show, and confirms on each. Neither gains the other's storage, api learns nothing of the pairing, and one unpairing
+// on the phone ends both directions. With chaos the laptop goes away while they are paired. What the pairing opens is in
+// TestE2eUserHome2PairedService, TestE2eUserHome2PairedAgent and TestE2eUserHome2ReadsLaptopMail.
 func TestE2eUserHome2(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-2", userVariantIsland)
 	git, err := exec.LookPath("git")
@@ -205,15 +187,13 @@ func TestE2eUserHome2(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantIsland)
-		// the laptop receives the network's mail, on its own island's policy; the phone comes after it
 		settings.Phone, settings.Laptop = false, true
 		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 		settings.Configure = append(settings.Configure, closing.join)
-		world := newUserVariantMailWorld(t, settings)
+		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		laptop := world.Laptop
-		records := turnOnHomeMail(ctx, t, world, laptop)
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: laptop}
 		journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
 		clone, body := journey.clone(ctx, t, laptop), privacy.Capture.CanaryText("the laptop's file")+"\n"
@@ -235,12 +215,6 @@ func TestE2eUserHome2(t *testing.T) {
 		})
 		islands := newHome2Islands(t, world)
 		islands.apart(ctx, t, "before they pair")
-		first, letter := privacy.Capture.CanaryText("a message's subject"), privacy.Capture.CanaryText("a message's text")
-		deliverHomeMail(ctx, t, world, records, laptop, first, letter)
-		if found, _ := islands.message(t, first); found != nil {
-			t.Fatal("a phone paired with nothing shows the laptop's mail")
-		}
-
 		// one number on both, a yes on each, and what each screen says then
 		opened := time.Now()
 		closes := islands.open(ctx, t)
@@ -278,42 +252,17 @@ func TestE2eUserHome2(t *testing.T) {
 		islands.storageStaysApart(ctx, t, laptopRepoId, phoneRepoId)
 
 		if run.Chaos {
-			// the laptop goes away and comes back: the phone says so, and shows its mail again
+			// the laptop goes away and comes back, still paired
 			laptop.Stop()
-			awaitPassiveVaultWithinT3(t, ctx, home2Notice, "the phone to say the laptop is away", func(ctx context.Context) (bool, error) {
-				place := islands.mailPlace(ctx, t)
-				return place.Mode == sdk.SidecarMailPlacePaired && !place.ReceiverOnline, nil
-			})
 			laptop.Start(ctx, t)
 			laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+			if listed, err := laptop.run(ctx, "pair", "ls"); err != nil || !strings.Contains(listed, "\n    paired") {
+				t.Errorf("the laptop's pairings after it started again: %q, %v", listed, err)
+			}
+			if row := islands.row(ctx, t); row == nil || row.State != sidecar.IslandPairingPaired {
+				t.Errorf("the phone's pairing after the laptop started again: %+v", row)
+			}
 			run.AddFaults(1)
-		}
-
-		// the phone reads the laptop's mail, what came before the pairing and what comes now
-		second := privacy.Capture.CanaryText("a later message's subject")
-		deliverHomeMail(ctx, t, world, records, laptop, second, letter)
-		for _, subject := range []string{first, second} {
-			awaitPassiveVaultWithinT3(t, ctx, home2Notice, "the laptop's message on the phone", func(ctx context.Context) (bool, error) {
-				message, err := islands.message(t, subject)
-				if message == nil {
-					t.Logf("the phone waits for the laptop's mail: %v", err)
-					return false, nil
-				}
-				opened, err := phone.app.GetMail().Inbox().Read(message.Id)
-				if err != nil || !strings.Contains(opened, letter) {
-					return false, nil
-				}
-				closing.Screens().Showed("phone", subject, opened)
-				closing.Screens().Says("phone", subject, letter)
-				return true, nil
-			})
-		}
-		place := islands.mailPlace(ctx, t)
-		if !place.Ok || place.Mode != sdk.SidecarMailPlacePaired || !place.ReceiverOnline || place.ReceiverId == nil || place.ReceiverId.String() != islands.laptopId.String() {
-			t.Errorf("the paired phone's mail place is %+v", place)
-		}
-		if row := islands.row(ctx, t); row == nil || !row.Receiver {
-			t.Errorf("the phone's pairing does not name the laptop as the mail's receiver: %+v", row)
 		}
 
 		// one unpairing, on the phone, ends both directions at once
@@ -325,12 +274,6 @@ func TestE2eUserHome2(t *testing.T) {
 		if err != nil || !strings.Contains(listed, "unpaired by the other device, which is refused here") {
 			t.Errorf("the laptop's pairings after the phone unpaired: %q, %v", listed, err)
 		}
-		if place := islands.mailPlace(ctx, t); place.Mode == sdk.SidecarMailPlacePaired {
-			t.Errorf("the unpaired phone still reads mail through the laptop: %+v", place)
-		}
-		if found, _ := islands.message(t, first); found != nil {
-			t.Error("the unpaired phone still lists the laptop's mail")
-		}
 		if reach, err := core.IslandPairReach(ctx, laptop.Binding.SidecarId); err == nil {
 			t.Errorf("the unpaired phone still reaches the laptop: %+v", reach)
 		}
@@ -340,16 +283,11 @@ func TestE2eUserHome2(t *testing.T) {
 		if words := unpairing.Finish(); !strings.Contains(words, "unpaired from ") {
 			t.Errorf("the laptop's own unpairing says %q", words)
 		}
-		if messages := listHomeMail(ctx, t, laptop); len(messages) != 2 {
-			t.Errorf("the laptop holds %d messages after the unpairing", len(messages))
-		}
-
 		// no server learned of it
 		islands.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 
 		capture := world.World.T3().Net().Capture()
-		closing.Plant(capture, "message", letter)
 		closing.Plant(capture, "phone's note", note)
 		closing.Plant(capture, "laptop's file", body)
 		closing.Screens().Reads("phone", "note", func(ctx context.Context) (string, error) {
@@ -360,28 +298,12 @@ func TestE2eUserHome2(t *testing.T) {
 		closing.Screens().Says("phone", "note", note)
 		closing.Screens().Reads(laptop.Name, "notes", func(ctx context.Context) (string, error) { return clone.try(ctx, "show", "HEAD:notes.txt") })
 		closing.Screens().Says(laptop.Name, "notes", body)
-		effects := closing.Effects()
-		for _, subject := range []string{first, second} {
-			effects.Did("message", subject)
-		}
-		effects.Read("message", func(ctx context.Context) ([]string, error) {
-			subjects := []string{}
-			for _, message := range listHomeMail(ctx, t, laptop) {
-				index := slices.IndexFunc([]string{first, second}, func(subject string) bool { return strings.Contains(message.Subject, subject) })
-				if index < 0 {
-					return nil, fmt.Errorf("a message nobody sent: %q", message.Subject)
-				}
-				subjects = append(subjects, []string{first, second}[index])
-			}
-			return subjects, nil
-		})
 		closing.keepsItsOwnStore(world.Network, []sidecar.Id{laptop.Binding.SidecarId}, laptopRepoId)
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone", laptop.Binding.SidecarId: laptop.Name},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt",
 				versions: []*caseFileWrite{{"phone", len(note)}}}},
-			draws:      map[string]int64{sidecar.QuotaMeterMx: int64(2 * len(letter))},
 			statements: []string{"repo_create by phone", "sidecar_admit by phone", "sidecar_revoke by phone"},
 		})
 		closing.finish(ctx, t)
@@ -572,17 +494,4 @@ func openUserHome2App(ctx context.Context, t testing.TB, world *userVariantWorld
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 	world.StandPhone(ctx, t)
 	return phone.app
-}
-
-// HOME-2's "opens a service on the laptop" from the phone.
-func TestE2eUserHome2PhoneOpensService(t *testing.T) {
-	t.Skip("a paired phone reaches no port or socket of the laptop yet: the sidecar role hands its VPN component an empty set of paired answers " +
-		"(sidecar/bridge_setup_community.go, the paired row), and no config writer creates socket/key, so no blinded name resolves on any network " +
-		"(sidecar/socket_key_ring.go, NewSocketKeyFile has no caller)")
-}
-
-// HOME-2's "talks to the laptop's agent (once remote harnesses land)".
-func TestE2eUserHome2PhoneTalksToAgent(t *testing.T) {
-	t.Skip("a phone finds no harness of a paired laptop yet: a remote harness is listed from the device's own store (sidecar/harness_remote_roster.go), and " +
-		"no harness file reads a paired island's peers or admits one, while sdk/sidecar_remote_harnesses_paired.go reads a roster over a desktop's own daemon")
 }

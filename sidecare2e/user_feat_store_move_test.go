@@ -53,7 +53,7 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 }
 
 // moveFeatApp, with named answered at a clash of two repos of one name, empty for none expected. Where it is merge, a
-// vault that meets the store's is merged too.
+// vault, a mailbox and the addresses that meet the store's are merged too.
 func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution) *sdk.SidecarMigration {
 	t.Helper()
 	migrations := home4Migrations(ctx, t, app)
@@ -102,7 +102,8 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 			choice := sidecar.SidecarMigrationSkip
 			if clash.Reason == sidecar.SidecarMigrationClashName && named != "" {
 				choice = named
-			} else if clash.Kind == protocol.RepoKind_REPO_KIND_VAULT.String() && named == sidecar.SidecarMigrationMerge {
+			} else if named == sidecar.SidecarMigrationMerge && (clash.Kind == protocol.RepoKind_REPO_KIND_VAULT.String() ||
+				clash.Kind == protocol.RepoKind_REPO_KIND_MAILCFG.String() || clash.Kind == protocol.RepoKind_REPO_KIND_MAILBOX.String()) {
 				choice = named
 			} else if !clash.Detected || clash.Reason != sidecar.SidecarMigrationClashSingleton {
 				t.Fatalf("the %s's move met %+v", device, clash)
@@ -221,12 +222,22 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 		store.save(ctx, t, "note.txt", first)
 		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
 		store.save(ctx, t, "note.txt", second)
+		if bar := home3Bar(ctx, t, app); bar.Kind != "none" {
+			t.Errorf("a phone with no store indexer shows the bar %+v", bar)
+		}
 
 		designateHome3Nas(ctx, t, world)
 		world.JoinNative(ctx, t, laptop)
 		joinHome3Phone(ctx, t, world)
 		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas"))
-		awaitHome3Waiting(ctx, t, app, "phone")
+		bar := awaitHome3Waiting(ctx, t, app, "phone")
+		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "migrations: 1, the newest pending") {
+			t.Errorf("the laptop's storage status for one repo reads %q, %v", words, err)
+		}
+		if migrations := home4Migrations(ctx, t, app); migrations.Len() != 1 || migrations.Get(0).State != "pending" || !home3Waits(migrations.Get(0), phoneRepoId) ||
+			bar.RepoCount != int64(migrations.Get(0).Repos.Len()) || bar.ByteCount != migrations.Get(0).ByteCount {
+			t.Errorf("the phone lists %d migrations under the bar %+v", migrations.Len(), bar)
+		}
 
 		// the phone's, in the app
 		if migration := moveFeatApp(ctx, t, app, "phone"); !featMoved(migration, phoneRepoId) {
