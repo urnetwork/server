@@ -329,3 +329,57 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 		qualification.finish(t)
 	})
 }
+
+// TMPL-15's step 1, on a model Dana pays for. Eight tasks cost more than one run's $20, so build1 asks her once, on her
+// phone, with the plan, the price and the smallest effect it could detect. Her no measures nothing and calls no model.
+// The next week she raises it, and the runs go on by themselves.
+func TestE2eUserTmpl15Raise(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-15 raise", 2)
+	files := tmpl15Files()
+	files[".ur/evals/plan"] = "rule " + tmpl15Tests + "\n"
+	withTmplPaidWorld(t, "dana-evals-raise", map[string]map[string]string{"web": files}, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+		world.mergeParts(ctx, t, 0, 8)
+		installed := world.installs(ctx, t, world.preview(t, "evals", tmpl15Repository))
+		qualification.checkpoint(t, world.World)
+
+		const plan = "Measure " + tmpl15Tests + ": 8 tasks, 3 arms and 3 runs of each, 72 runs in all, about $"
+		calls := len(world.model.Calls())
+		asked := func(decision string) {
+			t.Helper()
+			world.evalsMonday(ctx, t)
+			shown := world.parked(ctx, t, plan)
+			for _, says := range []string{"'s budget to $", " a run, from $20.00", "Smallest detectable effect: "} {
+				if !strings.Contains(shown.Text, says) {
+					t.Fatalf("the phone asks without %q:\n%s", says, shown.Text)
+				}
+			}
+			if len(world.model.Calls()) != calls {
+				t.Fatal("an agent ran before Dana's answer")
+			}
+			world.paid.follow()
+			world.answer(ctx, t, shown, decision)
+		}
+		asked(sdk.SidecarDecisionDeny)
+		refused := world.evalsResult(ctx, t, installed, 2)
+		if refused.Words != "Eval suite: you didn't raise its budget; nothing was measured" || len(refused.Reports) != 0 || refused.Changes != nil || len(world.model.Calls()) != calls {
+			t.Fatalf("her no came to %+v, with %d calls of a model", refused, len(world.model.Calls())-calls)
+		}
+
+		// one more of three runs passes in every other task, whatever the wording
+		alone, ruled := slices.Repeat([]int{1}, 8), slices.Repeat([]int{2, 1}, 4)
+		world.scriptRule(t, tmpl15Tests, tmpl15TestsRule, tmpl15TestsReworded, []tmpl15Arm{{passes: alone, input: tmpl15InputTokens},
+			{rule: tmpl15TestsRule, passes: ruled, input: tmpl15InputTokens}, {rule: tmpl15TestsReworded + "\n", passes: ruled, input: tmpl15InputTokens}})
+		asked(sdk.SidecarDecisionApprove)
+		result := world.evalsResult(ctx, t, installed, 3)
+		if result.Words != "Eval suite: "+tmpl15Tests+" no detectable difference: too few tasks to tell" || len(result.Reports) != 1 || result.Reports[0].Model != tmplPaidModelPick || world.model.Remaining() != 0 {
+			t.Fatalf("her yes came to %+v, with %d turns left", result, world.model.Remaining())
+		}
+		// she was asked once a week, and nothing more waits for her
+		if waiting := world.pending(t); slices.ContainsFunc(waiting, func(text string) bool { return strings.Contains(text, plan) }) {
+			t.Fatalf("the phone still asks %q", waiting)
+		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "plan": plan, "task": tmpl15PartOf(7).title(), "verdict": "too few tasks to tell"})
+		qualification.checkpoint(t, world.World)
+		qualification.finish(t)
+	})
+}

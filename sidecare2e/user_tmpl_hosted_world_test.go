@@ -29,26 +29,32 @@ type tmplHostedWorld struct {
 func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
 	runTmplChecksWorld(t, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		self := &tmplHostedWorld{tmplDeliveryWorld: &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}, own: newTmplOwnWorld(t, world, name)}
-		if artifact != nil {
-			self.own.artifact = artifact
-		}
-		// Dana's repositories are of every language
-		self.own.language = ""
-		self.connect(ctx, t)
-		self.addPhone(ctx, t)
-		var err error
-		if self.roomGate, err = world.InstallApprovalGate(ctx, world.room); err != nil {
-			t.Fatal(err)
-		}
-		if self.roomRecord, err = world.room.Sidecar().Record(); err != nil {
-			t.Fatal(err)
-		}
-		defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
-		body(ctx, t, self)
+		runTmplHosted(ctx, t, world, name, artifact, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
 	})
+}
+
+// Connects the git host in an open world, releases the tools and runs body.
+func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, name string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+	t.Helper()
+	self := &tmplHostedWorld{tmplDeliveryWorld: &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}, own: newTmplOwnWorld(t, world, name)}
+	if artifact != nil {
+		self.own.artifact = artifact
+	}
+	// Dana's repositories are of every language
+	self.own.language = ""
+	self.connect(ctx, t)
+	self.addPhone(ctx, t)
+	var err error
+	if self.roomGate, err = world.InstallApprovalGate(ctx, world.room); err != nil {
+		t.Fatal(err)
+	}
+	if self.roomRecord, err = world.room.Sidecar().Record(); err != nil {
+		t.Fatal(err)
+	}
+	defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
+	body(ctx, t, self)
 }
 
 // Gives the phone what a preview of its own needs: the services' policy, the connection's token and a model.
