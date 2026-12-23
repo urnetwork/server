@@ -1275,6 +1275,8 @@ type caseNetwork struct {
 	// why its log holds nothing but its genesis, in place of statements: another person's network, which a refused step
 	// must leave as it was
 	unwritten string
+	// why nothing of it is left to read: the case saw its hosted log and files deleted, so the close holds it to draws alone
+	gone string
 }
 
 // One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
@@ -1315,6 +1317,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		name := account
 		if each.store != "" {
 			name += " " + each.store
+		}
+		if each.gone != "" {
+			for meter, least := range each.draws {
+				ledger.DrawsAtLeast(meter+" "+account, account, least)
+			}
+			continue
 		}
 		admissions, versions := "admission to "+name, "file version in "+name
 		for _, deviceName := range each.deviceNames {
