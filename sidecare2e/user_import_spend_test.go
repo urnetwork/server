@@ -1,9 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // IMP-22, over the world of user_import_room_world_test.go: what an import costs Dana, where she reads it, and what
-// happens at its monthly budget. No deployment installs the enclave meter's job yet (work.InstallComputeEnclaveMeter),
-// so the test installs the product's meter over the broker's own store and ledger, and runs the job as its schedule
-// would.
+// happens at its monthly budget. The taskworker's meter reads each row's own charge terms, which this world's stand-in
+// authority keeps none of (compute_world_enclaves_test.go), so the test installs the product's meter over the broker's
+// store and ledger at the world's price, and runs the job as its schedule would.
 package sidecare2e
 
 import (
