@@ -541,6 +541,7 @@ func openAttach16Harbour(ctx context.Context, t testing.TB, world *computeLedger
 		AclLocal: follower.AclLocal}); err != nil {
 		t.Fatal(err)
 	}
+	world.T3().OnClose(self.filer.Register())
 	world.awaitApiProjection(ctx, devices[0])
 	return self, &WorldNetwork{T3Network: team.T3Network, Clients: devices}, strings.TrimPrefix(dana.Root, "Bearer ")
 }
