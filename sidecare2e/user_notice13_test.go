@@ -299,7 +299,7 @@ func (self *notice13World) settleDesk(ctx context.Context, t testing.TB) {
 
 // What an agent may see at one time.
 type notice13Sight struct {
-	// Her mcp_mail switch.
+	// Her mcp_mail switch, which the search tool follows.
 	Mail bool
 	// The desk keeps the entries of a list, which hold the start of each message.
 	Listed bool
@@ -310,7 +310,8 @@ type notice13Sight struct {
 // A new session of the desk's agent searches for the ordinary words, for each secret and for a plain number. Meanwhile
 // the desk reads no message from the store.
 //
-// The agent asks both ways it has: with the search tool, and by its shell's ur search. A hit is shaped alike in both.
+// It is asked both ways: with the search tool, and as ur search on the desk. A hit is shaped alike in both. Her mcp_mail
+// switch is the tool's alone, since ur search is a command of her own (DESIGN-COMPUTE 23.4).
 func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
 	t.Helper()
 	self.settleDesk(ctx, t)
@@ -318,24 +319,26 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 	defer agent.leave()
 	agent.linkShown = sight.SignInAllowed
 	before := self.reads.count.Load()
-	want := map[string]string{}
-	if sight.Mail {
-		for subject, words := range self.subjectWords {
-			want[subject] = ""
-			if sight.Listed {
-				want[subject] = words
-			}
-		}
-		switch {
-		case !sight.Listed:
-		case sight.SignInAllowed:
-			want[self.linkSubject] += " " + notice13Link
-		default:
-			want[self.codeSubject] = "a sign-in code from " + self.domain + " (withheld)"
-			want[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
+	wants := map[string]string{}
+	for subject, words := range self.subjectWords {
+		wants[subject] = ""
+		if sight.Listed {
+			wants[subject] = words
 		}
 	}
+	switch {
+	case !sight.Listed:
+	case sight.SignInAllowed:
+		wants[self.linkSubject] += " " + notice13Link
+	default:
+		wants[self.codeSubject] = "a sign-in code from " + self.domain + " (withheld)"
+		wants[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
+	}
 	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
+		want, mail := wants, true
+		if way == "the search tool" && !sight.Mail {
+			want, mail = map[string]string{}, false
+		}
 		found := agent.search(ctx, t, ask, notice13Ordinary)
 		if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
 			t.Errorf("%s, %s for %s shows %q and the files %q", when, way, notice13Ordinary, found.SubjectSnippets, found.Paths)
@@ -351,7 +354,7 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 			}
 		}
 		numbered := agent.search(ctx, t, ask, notice13Number)
-		if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != sight.Mail || (sight.Mail && len(numbered.SubjectSnippets) != 1) {
+		if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != mail || (mail && len(numbered.SubjectSnippets) != 1) {
 			t.Errorf("%s, %s for %s shows %q", when, way, notice13Number, numbered.SubjectSnippets)
 		}
 	}
@@ -590,7 +593,7 @@ func TestE2eUserNotice13(t *testing.T) {
 
 		// She keeps her mail from every agent. Files are still found, and her own codes are still hers to see.
 		dana.set(ctx, t, `{"mcp_mail":false}`, func(key *sidecar.HarnessModelsKey) bool { return !key.McpMailOn() })
-		dana.checkAgent(ctx, t, "with mail kept from agents", &notice13Sight{})
+		dana.checkAgent(ctx, t, "with mail kept from agents", &notice13Sight{Listed: true, SignInAllowed: true})
 		refused := openNotice13Agent(ctx, t, desk)
 		if reply, err := refused.session.CallTool(ctx, &mcpclient.CallToolParams{Name: "mail_list", Arguments: map[string]any{}}); err == nil && !reply.IsError {
 			t.Errorf("the agent still lists mail Dana keeps from it: %+v", reply)
