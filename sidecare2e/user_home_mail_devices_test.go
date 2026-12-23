@@ -716,10 +716,16 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, desktop, laptop)
-		home.finish(t, []*bwApp{desktop, laptop}, []string{
-			// the desktop's own log, which the laptop's repos came into, each made and handed over by the laptop
-			"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name,
-			"repo_create(mailcfg) by " + laptop.Name, "repo_create(mailbox) by " + laptop.Name, "repo_admin by " + laptop.Name,
-		})
+		// the desktop's own log, which the laptop's repos came into in the move's order, made and handed over by the laptop
+		statements := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}
+		for index := range migration.Repos.Len() {
+			if kind := migration.Repos.Get(index).Kind; kind == "mailcfg" || kind == "mailbox" {
+				statements = append(statements, "repo_create("+kind+") by "+laptop.Name)
+			}
+		}
+		if len(statements) != 5 {
+			t.Errorf("the move lists other repos than the mail's two: %q", statements)
+		}
+		home.finish(t, []*bwApp{desktop, laptop}, append(statements, "repo_admin by "+laptop.Name))
 	})
 }
