@@ -408,6 +408,7 @@ func testHimp7(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || !maps.Equal(world.files(ctx, t, himp7Repository), before) {
 			t.Fatal("the program pushed or changed the repository before Dana's tap")
 		}
+		qualification.checkpoint(t, world.World)
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		result := world.evalsResult(ctx, t, installed, 2)
 		t.Logf("486 runs of agents took %s", time.Duration(result.Millis)*time.Millisecond)
