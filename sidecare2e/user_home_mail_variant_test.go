@@ -14,6 +14,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -297,6 +298,7 @@ func (self *userHome9) join(t testing.TB, device *bwApp) {
 		t.Fatalf("the %s follows Sam's policy: %v", device.Name, err)
 	}
 	self.AllowPhoneApprovals(self.ctx, t)
+	device.asks = true
 	device.takeActs(self.ctx, t)
 	device.Mail(self.ctx, t)
 }
@@ -714,6 +716,27 @@ func (self *userHome9) press(t testing.TB, device *bwApp, draft *sdk.SidecarDraf
 	return sidecarMailResult(self.ctx, t, func(callback sdk.SidecarResultCallback) { device.app.GetMail().Send(draft, callback) })
 }
 
+// Sam presses Send, and the lid of the laptop that holds the store closes between the message's sent copy and its
+// delivery.
+func (self *userHome9) pressAsleep(t testing.TB, device *bwApp, draft *sdk.SidecarDraft, holder *bwApp) *sdk.SidecarResult {
+	t.Helper()
+	const copied = "mail.send.copy.after"
+	barriers := self.World.T3().Net().Barriers()
+	if err := barriers.Arm(copied, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	return sidecarMailResult(self.ctx, t, func(callback sdk.SidecarResultCallback) {
+		device.app.GetMail().Send(draft, callback)
+		if err := barriers.AwaitHeld(self.ctx, copied, ""); err != nil {
+			t.Fatalf("the %s's message has no sent copy: %v", device.Name, err)
+		}
+		self.sleep(t, holder)
+		if err := barriers.Release(copied); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // Sam presses Send, reads what the app asks him about the message, says yes there and presses Send again. Answers the
 // send's id. A message to somebody he has already said yes to goes at the first press.
 func (self *userHome9) sends(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) string {
@@ -905,33 +928,63 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	self.finds(t, phone, first, false)
 	self.answers(t, phone, self.draft("Sam's answer", self.World.dnssec.sender.Address("orders")))
 
-	made := userMailBook(t, func() (string, error) {
+	create := func() (string, error) {
 		return phone.app.GetMail().Book().CreateCategory(`{"site":"https://kettles.example"}`)
-	})
+	}
+	var made *userMailBookAnswer
+	if phone.asks {
+		made = approveUserMailBook(self.ctx, t, self.sam, phone.Name, phone.app, "kettles", create)
+	} else {
+		made = userMailBook(t, create)
+	}
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	// the sheet draws the login's password and keeps it with the address
+	// on a device of the store the sheet draws the login's password and keeps it with the address
 	drawn := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
 	})
-	if len(drawn.Password) != 24 {
+	password := drawn.Password
+	if self.settings.Variant == userVariantIsland {
+		// one Sam types, since the paired phone draws none for a mailbox that is not its own store's
+		requireUserHome9Refused(t, "a password drawn on the paired phone", "MAIL_UNAVAILABLE", drawn.Code, drawn.Message)
+		password = strings.ReplaceAll(sidecar.NewId().String(), "-", "")
+	} else if len(password) != 24 {
 		t.Fatalf("the phone's password sheet drew no password: %s %s", drawn.Code, drawn.Message)
 	}
-	self.privacy.Capture.AddSecret("the category's password", []byte(drawn.Password))
+	self.privacy.Capture.AddSecret("the category's password", []byte(password))
 	saved := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().PutEntry(userMailJson(t, map[string]any{
-			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
+			"entry_id": made.EntryId, "username": made.Address, "password": password,
 		}))
 	})
-	if !saved.Ok {
-		t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
-	}
 	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
-	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
-		t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+	if self.settings.Variant == userVariantIsland {
+		// a paired phone reaches Sam's devices and holds no key of theirs, so his logins stay on the laptop (D-ACL-29):
+		// the category's stands there with the address, and the phone shows the category without it
+		const notConsented = "MAIL_NOT_CONSENTED"
+		requireUserHome9Refused(t, "a login saved on the paired phone", notConsented, saved.Code, saved.Message)
+		requireUserHome9Refused(t, "a login read on the paired phone", notConsented, entry.Code, entry.Message)
+		self.await(self.ctx, t, "the category on the paired phone", func() error {
+			state, categories := userMailBook(t, phone.app.GetMail().Book().State), []*userMailCategory{}
+			if err := json.Unmarshal(state.Categories, &categories); err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(categories, func(category *userMailCategory) bool { return category.Label == made.Label }) {
+				return fmt.Errorf("it shows %d categories and not that one: %+v", len(categories), state.Unavailable)
+			}
+			return nil
+		})
+		awaitUserMailCategory(self.ctx, t, self.Receiver.app, made.Label, 1)
+	} else {
+		if !saved.Ok {
+			t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
+		}
+		if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != password {
+			t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+		}
+		awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	}
-	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	self.route(t, made.Address)
 	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)
 	self.shopDelivers(t, receipt)
@@ -1162,8 +1215,19 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		// his mail is open on the desktop too
 		home.requireInbox(t, desktop)
 
-		// the laptop sleeps, and with it the store
-		home.sleep(t, laptop)
+		// the laptop sleeps, and with it the store, as a note to himself from the desktop has its sent copy there and not
+		// yet its delivery: a deposit in his mailbox, which waits for the holder
+		note := home.letter("a note from the desktop", home.Address)
+		home.keep(note)
+		noteDraft := home.draft("", home.Address)
+		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
+		noted := home.pressAsleep(t, desktop, noteDraft, laptop)
+		if !noted.Ok {
+			t.Fatalf("the desktop's note as the store fell asleep: %+v", noted)
+		}
+		if waiting, err := desktop.app.Core().EvsClient().QueueWaiting(false); err != nil || len(waiting) != 1 {
+			t.Errorf("the desktop's note is not the one change waiting for the store: %d, %v", len(waiting), err)
+		}
 		late := home.shopWrites(t, "the late letter", home.Address)
 		lateNote, lateNoteId := home.rosa.writes(t, "Rosa's late note")
 		home.shopKeeps(t, late)
@@ -1172,17 +1236,6 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		draft := home.draft("Sam's draft", home.World.dnssec.sender.Address("returns"))
 		if result := home.press(t, phone, draft); result.Ok {
 			t.Errorf("Sam's draft to somebody new went with the laptop asleep: %+v", result)
-		}
-		// a note to himself from another of his devices is a deposit in his mailbox, which waits there for the holder
-		note := home.letter("a note from the desktop", home.Address)
-		home.keep(note)
-		noteDraft := home.draft("", home.Address)
-		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
-		if result := home.press(t, desktop, noteDraft); !result.Ok {
-			t.Fatalf("the desktop's note with the store asleep: %+v", result)
-		}
-		if waiting, err := desktop.app.Core().EvsClient().QueueWaiting(false); err != nil || len(waiting) != 1 {
-			t.Errorf("the desktop's note is not the one change waiting for the store: %d, %v", len(waiting), err)
 		}
 		restartBwEdge(t, run, home.World)
 		home.shopKeeps(t, late)

@@ -450,9 +450,12 @@ func tmpl18OtherConsole(ctx context.Context, t testing.TB, dana *tmplWorld) {
 		terminal.awaits(t, "Guardrails", tmpl18Marked(rows[index+1].Name))
 	}
 	terminal.keys(t, userParKeyEnter)
-	if shown := terminal.awaits(t, "the refusal", "The selection changed. No approval filed."); strings.Contains(shown, tmpl18Question) {
+	const refusal = "The selection changed. No approval filed."
+	shown := terminal.awaits(t, "the refusal", refusal)
+	if strings.Contains(shown, tmpl18Question) {
 		t.Fatalf("the console asked about another release's template:\n%s", shown)
 	}
+	dana.shows("console", "the gallery's refusal", shown, refusal)
 	terminal.keys(t, userParKeyEscape)
 	terminal.awaitShown(t, "the prompt again", func(shown string) bool {
 		return !strings.Contains(shown, "Templates · Esc back") && strings.Contains(shown, agent.Name())

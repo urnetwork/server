@@ -633,7 +633,10 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 	}
 	for _, row := range rows {
 		if enforced && row.storageOver {
-			overLimit.StorageNetworkIdRefusals[connect.Id(row.networkId)] = networkStorageRefusal(ctx, row.networkId, row.storedByteCount)
+			// a plan bought since the count was taken may admit it: the flag follows at the next count, the list at once
+			if refusal := networkStorageRefusal(ctx, row.networkId, row.storedByteCount); networkStorageOver(row.storedByteCount, refusal.Limit) {
+				overLimit.StorageNetworkIdRefusals[connect.Id(row.networkId)] = refusal
+			}
 		}
 		if row.spent {
 			overLimit.SpentNetworkIdRefusals[connect.Id(row.networkId)] = networkSpentRefusal()

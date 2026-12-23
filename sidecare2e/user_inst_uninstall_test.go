@@ -247,7 +247,7 @@ func requireUserOffOwn(t testing.TB, on *userOffComputer, files ...string) {
 func requireUserOffGone(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	for _, name := range []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur", "/usr/bin/ur",
-		"/usr/bin/git-remote-ur", "/usr/bin/git-credential-ur", "/usr/lib/ur/" + on.World.release.Version, on.Home() + "/.config/systemd/user/ur@default.service",
+		"/usr/bin/git-remote-ur", "/usr/bin/git-credential-ur", "/usr/lib/ur", on.Home() + "/.config/systemd/user/ur@default.service",
 		on.Home() + "/.config/systemd/user/ur@default.socket", on.Home() + "/.config/systemd/user/default.target.wants/ur@default.service",
 		on.Home() + "/.local/state/ur/update.json", on.Home() + "/.local/state/ur/update.lock", on.Home() + "/.cache/ur/update"} {
 		if on.Exists(name) {

@@ -10,6 +10,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -37,6 +38,7 @@ const (
 	siteDialogAskAgain   = "Keep the code of the garden gate too."
 	siteDialogLeft       = "I left the gate's code out."
 	siteDialogTyped      = "synthetic-alarm-5830-Straße"
+	siteDialogDismissed  = "synthetic-alarm-1964-Brücke"
 )
 
 // The release a case signs for the page's test build, which reads it as testPageRelease: the policy with its signature
@@ -51,16 +53,22 @@ type sitePageRelease struct {
 }
 
 // The window of the page's model in a release of its own. An agent gets the profile's whole set of tools only where a
-// quarter of its model's window holds them (DESIGN-COMPUTE 7.4), and service_call is not in the small set that a bot on
-// the script's usual 32k-token model gets.
+// quarter of its model's window holds them (DESIGN-COMPUTE 7.4), and neither service_call nor the calendar's tools are in
+// the small set that a bot on the script's usual 32k-token model gets.
 const sitePageWideWindow = 256 * 1024
+
+// The page's model as a release lists it, with that window.
+func newSitePageWideManifest(model *computetest.ScriptedModel) *sidecar.InferManifest {
+	manifest := model.Manifest()
+	for _, listed := range manifest.Models {
+		listed.ContextWindow = sitePageWideWindow
+	}
+	return manifest
+}
 
 func newSitePageRelease(model *computetest.ScriptedModel, policies *computetest.FakeComputePolicy, signed *computetest.FakeSignedPolicy, featured *computetest.FakeFeaturedRelease) *sitePageRelease {
 	release := &sitePageRelease{Key: policies.Keys().Release.PublicKey().Marshal(), Policy: signed.Document, Signature: signed.Signature,
-		Manifest: model.Manifest()}
-	for _, listed := range release.Manifest.Models {
-		listed.ContextWindow = sitePageWideWindow
-	}
+		Manifest: newSitePageWideManifest(model)}
 	if featured != nil {
 		release.Featured, release.Identities = featured.Json, featured.Identities
 	}
@@ -173,6 +181,7 @@ func (self *userSite3) finishDialogs(ctx context.Context, t testing.TB, statemen
 // dialog's accepts nothing, and what Sam accepts there his phone reads as accepted. The note takes a code only Sam knows.
 // The key origin's frame asks him for it: his page and his other tab hear that a dialog is open and no word of it, the
 // code leaves once his passkey confirms it, reaches the one note and nothing else, and a dialog he cancels sends nothing.
+// A passkey prompt he dismisses neither: the same dialog asks him again.
 func TestE2eUserHuman10Page(t *testing.T) {
 	run := newUserVariantRun(t, "HUMAN-10", "default")
 	requireUserSdkFixture(t)
@@ -234,6 +243,23 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		}
 	}
 
+	// Sam dismisses his passkey's prompt, which sends nothing and declines nothing.
+	page.PrivateInput(ctx, t, "chat", map[string]any{"type": []string{siteDialogDismissed}, "press": "Submit"})
+	dismissed := struct {
+		SessionId string `json:"session_id"`
+	}{}
+	if err := json.Unmarshal(page.AwaitPrivateInput(ctx, t, "chat", "confirm").Told.Step, &dismissed); err != nil {
+		t.Fatal(err)
+	}
+	if reply := page.Call(ctx, t, "chat", "cancelPresence", dismissed.SessionId); !reply.Ok {
+		t.Fatalf("Sam dismisses his passkey: %s", reply.raw)
+	}
+	again := page.AwaitPrivateInput(ctx, t, "chat", "asking")
+	if fields := again.Shown.Fields; !strings.Contains(again.Shown.Words, "Not confirmed. Nothing was sent. Try again.") ||
+		len(fields) != 3 || fields[0].Filled || fields[0].Disabled || len(notes.taken()) != 0 {
+		t.Fatalf("after a passkey he dismissed, the service took %d calls and the dialog stands at %+v", len(notes.taken()), again.Shown)
+	}
+
 	page.PrivateInput(ctx, t, "chat", map[string]any{"type": []string{siteDialogTyped}, "press": "Submit"})
 	confirming := page.AwaitPrivateInput(ctx, t, "chat", "confirm")
 	if len(notes.taken()) != 0 || confirming.Shown.Fields[0].Filled || !confirming.Shown.Fields[0].Disabled {
@@ -285,6 +311,7 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	screens.Says("browser", "the chat", siteDialogKept, siteDialogLeft)
 	closing.Plant(capture, "what Sam asked", siteDialogAsk)
 	capture.Forbid("what Sam typed into the dialog", []byte(siteDialogTyped))
+	capture.Forbid("what Sam typed before he dismissed his passkey", []byte(siteDialogDismissed))
 	page.Do(ctx, t, "chat", sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
 	if view := safetyRouteView(t, app, siteDialogDisclosure); view.Acknowledged != 2 || !view.Covered || core.Identity().SidecarId == self.pageId {
 		t.Errorf("the phone ends with %+v", view)
@@ -466,6 +493,13 @@ func (self *userSite3) readAtUrIo(ctx context.Context, t testing.TB, bot *sitePa
 	self.closing.Screens().Says("browser", "the text to read", words)
 }
 
+// Whether text holds anything Sam typed into the dialog, as he typed it or as a frame encodes it.
+func siteDialogHolds(text string) bool {
+	return slices.ContainsFunc([]string{siteDialogTyped, siteDialogDismissed}, func(typed string) bool {
+		return strings.Contains(text, typed) || strings.Contains(text, base64.StdEncoding.EncodeToString([]byte(typed)))
+	})
+}
+
 // What Sam typed is in no message to ur.io's page, no line of the browser's console and no call of the bot's model,
 // which read the stand-in, and the page's word of a dialog is its state alone.
 func (self *userSite3) requireCodeUnseen(t testing.TB, calls []*computetest.ScriptedCall) {
@@ -476,7 +510,7 @@ func (self *userSite3) requireCodeUnseen(t testing.TB, calls []*computetest.Scri
 	page.stateLock.Unlock()
 	told := map[string]bool{}
 	for _, message := range shown {
-		if strings.Contains(string(message), siteDialogTyped) {
+		if siteDialogHolds(string(message)) {
 			t.Errorf("ur.io's page was sent what Sam typed")
 		}
 		word := struct {
@@ -492,7 +526,7 @@ func (self *userSite3) requireCodeUnseen(t testing.TB, calls []*computetest.Scri
 	if !maps.Equal(told, map[string]bool{"state": true, "waiting": true, "step": true}) {
 		t.Errorf("ur.io's page was told %v of the dialogs", slices.Sorted(maps.Keys(told)))
 	}
-	if strings.Contains(console, siteDialogTyped) {
+	if siteDialogHolds(console) {
 		t.Errorf("the browser's console shows what Sam typed")
 	}
 	stoodIn := false
@@ -501,7 +535,7 @@ func (self *userSite3) requireCodeUnseen(t testing.TB, calls []*computetest.Scri
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(request), siteDialogTyped) {
+		if siteDialogHolds(string(request)) {
 			t.Errorf("the bot's model read what Sam typed in call %d", index)
 		}
 		stoodIn = stoodIn || strings.Contains(string(request), siteDialogField)

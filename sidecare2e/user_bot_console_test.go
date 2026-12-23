@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -505,6 +506,13 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	}
 	agent := &userParAgent{HarnessAgent: agents[0], machine: desk.laptop, id: agents[0].Id().String(), model: self.agent.model}
 	defer agent.Close()
+	// Sends what the laptop signed, as its daemon's record loop does, which the desk doesn't run.
+	send := func() {
+		t.Helper()
+		if err := desk.laptop.writer.Flush(ctx); err != nil {
+			t.Fatalf("send the laptop's record: %v", err)
+		}
+	}
 
 	// Has the agent write text over the rules and answers its parked call, with the console on the approval.
 	ask := func(callId, prompt, text, done string, shown func(screen *userPar12Screen) bool) *sidecar.HarnessParkedCall {
@@ -515,7 +523,13 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 		// an approval counts in the pill and leaves the keys to the prompt
 		waiting := func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Needs you 1]") }
 		console.await(ctx, t, "the approval under Needs you", waiting)
+		// Sam is quicker than the request: the run's event is here before the log the daemon lists from holds it. The
+		// approval he opened reads it again and shows his answers.
 		console.open(ctx, t, "Needs you")
+		console.await(ctx, t, "the approval ahead of its request", func(screen *userPar12Screen) bool {
+			return strings.HasPrefix(screen.rows[1], "Approval · ") && screen.holds("Decide it on another of your devices")
+		})
+		send()
 		console.await(ctx, t, "the action and where Sam may answer it", shown)
 		console.press(t, userPar12Escape)
 		console.await(ctx, t, "the approval still under Needs you", waiting)
@@ -561,11 +575,22 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	console.press(t, userPar12Down)
 	console.await(ctx, t, "Approve in focus", func(screen *userPar12Screen) bool { return screen.holds("› Approve") })
 	console.press(t, userPar12Enter)
+	var signed *sidecar.StoredApprovalDecision
+	awaitPassiveVaultT3(t, ctx, "the answer Sam gave in the console", func(ctx context.Context) (bool, error) {
+		send()
+		var err error
+		if signed, err = desk.laptop.writer.Approvals().Decision(ctx, parked.ApprovalId); errors.Is(err, sidecar.ErrRecordApprovalPending) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err := desk.team.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatalf("have the laptop read Sam's answer: %v", err)
+	}
 	written(rule, done)
-	signed, err := desk.laptop.writer.Approvals().Decision(ctx, parked.ApprovalId)
-	if err != nil || signed == nil || protocol.ApprovalChannel(signed.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE ||
+	if protocol.ApprovalChannel(signed.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE ||
 		!bytes.Equal(signed.Signed.GetSignerId(), desk.laptop.core.Identity().SidecarId.Bytes()) {
-		t.Fatalf("the console's approval was not signed with Sam's touch on the laptop: %+v, %v", signed, err)
+		t.Fatalf("the console's approval was not signed with Sam's touch on the laptop: %+v", signed)
 	}
 	console.leave(ctx, t)
 }

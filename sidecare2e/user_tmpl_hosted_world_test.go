@@ -161,6 +161,25 @@ func (self *tmplHostedWorld) explains(ctx context.Context, t testing.TB) {
 	defer cancel()
 	words, _ := self.reports.words()
 	t.Logf("%s reported:\n%s\n%s\nit asked the tools' host %d times and pushed %d times", tmplChecksRunner, words, self.room.Sidecar().DescribeEnclaveProgramsForTest(ctx), len(self.own.web.Requests()), len(self.git.Pushes()))
+	if self.model == nil {
+		return
+	}
+	calls, refused := self.model.Calls(), 0
+	for number, call := range calls {
+		if call.Err == nil || 3 <= refused {
+			continue
+		}
+		refused++
+		last := []string{}
+		if call.Request != nil {
+			for _, message := range call.Request.Messages[max(len(call.Request.Messages)-3, 0):] {
+				text := message.Text()
+				last = append(last, fmt.Sprintf("%s %s: %s", message.Role, message.ToolCallId, text[max(len(text)-600, 0):]))
+			}
+		}
+		t.Logf("the model did not answer call %d, to %s: %v\n%s", number+1, call.Name, call.Err, strings.Join(last, "\n"))
+	}
+	t.Logf("the model took %d calls, with %d turns left", len(calls), self.model.Remaining())
 }
 
 // Installs a template from Dana's preview on: her approval, build1's first run, and its pull request, which Dana merges

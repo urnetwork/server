@@ -228,10 +228,11 @@ func TestE2eUserTee11(t *testing.T) {
 	runUserTeeCase(t, 11, &userTeeWorldArgs{
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence,
 		// A laptop that is awake renews its claim on a run every half minute. The runs' clock steps over each short wait and
-		// over a day at once, which leaves no time for that. Renewed after a third of the term, as shipped.
+		// over a day at once, which leaves no time for that. No renewal falls due inside the day's step either: the step also
+		// ends the requests the store is answering, and a run whose renewal a hosted store fails is over (QD-2094).
 		Harness: func(settings *sidecar.HarnessSettings) {
 			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
-			settings.SessionClaimRenewAfter = 16 * time.Hour
+			settings.SessionClaimRenewAfter = 40 * time.Hour
 		},
 		Close: func(closing *caseClose) {
 			leaveUserTeeChecks(closing, userTeeRecorded)

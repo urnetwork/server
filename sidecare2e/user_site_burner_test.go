@@ -705,7 +705,14 @@ func (self *site6Sam) state(ctx context.Context, t testing.TB) *sidecar.ConfigSt
 	} else {
 		config = self.world.Phone.app.Core().ConfigFollower().Client()
 	}
-	if err := config.CatchUp(ctx); err != nil {
+	// a holder that has just started again is offline to the phone until the phone's next dial
+	if err := s5Wait(ctx, func() error {
+		err := config.CatchUp(ctx)
+		if _, away := sidecar.EvsHolderOfflineOf(err); err != nil && !away {
+			t.Fatal(err)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return config.State()

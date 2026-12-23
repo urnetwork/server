@@ -631,8 +631,7 @@ func TestE2eReleaseKitFindsAHomesHarnesses(t *testing.T) {
 func TestE2eReleaseKitUninstallsWhatItInstalled(t *testing.T) {
 	kit := newReleaseKit(t, 46)
 	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
-	// the package owns its version's folder and not /usr/lib/ur above it, which rpm therefore leaves, empty
-	packaged := []string{"/usr/bin/ur", "/usr/bin/git-remote-ur", "/usr/bin/git-credential-ur", "/usr/lib/ur/" + releaseKitFirst, "/usr/share/doc/ur"}
+	packaged := []string{"/usr/bin/ur", "/usr/bin/git-remote-ur", "/usr/bin/git-credential-ur", "/usr/lib/ur", "/usr/share/doc/ur"}
 	for _, test := range []struct {
 		method computetest.FakeInstallMethod
 		family computer.Family

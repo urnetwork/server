@@ -322,8 +322,8 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
-				// the phone tells two uses of a file apart by the hour, which the case cannot wait for
-				settings.Evs.CacheAccessGranularity = time.Millisecond
+				// the phone tells two uses of a file apart by the hour, which the case cannot wait for; a second is the least
+				settings.Evs.CacheAccessGranularity = time.Second
 			})
 			if err != nil {
 				t.Fatalf("open the phone's app: %v", err)
@@ -425,10 +425,22 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 			{repoId: travel, name: "map.bin"}, {repoId: travel, name: "itinerary.txt"}, {repoId: photos, name: "old.bin"},
 			{repoId: photos, name: "last.bin"}, {repoId: photos, name: "kept.bin"},
 		} {
+			// uses of one second are of one age to the cache, which may let either go first
+			now := time.Now()
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(now.Truncate(time.Second).Add(time.Second).Sub(now)):
+			}
 			file := userFindRead(ctx, t, app.GetEvs(), used.repoId, used.name, 0)
 			if used.name == "itinerary.txt" {
 				closing.Screens().Showed("phone", used.name, string(file.Data))
 			}
+		}
+		// the three saves the full store refused as Sam made them are kept as refused: nothing joins them from here on
+		settled, err := app.Core().EvsClient().QueueStatus()
+		if err != nil || settled.Count != 0 || settled.Refused != 3 || settled.Conflicts != 0 {
+			t.Fatalf("before the NAS goes off the phone's queue is %+v, %v", settled, err)
 		}
 		store := &par15Store{world: world, run: run, repoId: photos}
 		store.away(ctx, t)
@@ -476,8 +488,8 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 			}
 			return nil
 		})
-		if queue, err := app.Core().EvsClient().QueueStatus(); err != nil || queue.Count != 1 || queue.Refused != 0 || queue.Conflicts != 0 {
-			t.Fatalf("the photo that waits for room is %+v, %v", queue, err)
+		if queue, err := app.Core().EvsClient().QueueStatus(); err != nil || queue.Count != 1 || queue.Refused != settled.Refused || queue.Conflicts != 0 {
+			t.Fatalf("the photo that waits for room is %+v, %v, and the queue was %+v", queue, err, settled)
 		}
 		if run.Chaos {
 			// the NAS goes off once more while the photo waits

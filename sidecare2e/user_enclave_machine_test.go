@@ -297,7 +297,8 @@ func TestE2eUserEnc1(t *testing.T) {
 			parDeskCalls(&computetest.ScriptedMatch{UserText: ask}, parDeskCall(t, "root", "ssh_exec", map[string]any{"host": name, "command": "id", "user": "root"})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "root"}, parDeskCall(t, "create", "enclave_create",
 				map[string]any{"name": second, "shape": enclaveWorldShape, "provider": sidecar.EnclaveProviderCathedral})),
-			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "create"}, parDeskCall(t, "list", "enclave_list", map[string]any{})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "create"}, "It waits for you."),
+			parDeskCalls(&computetest.ScriptedMatch{UserText: "Your call create"}, parDeskCall(t, "list", "enclave_list", map[string]any{})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "list"}, done),
 		)...)
 		asked := desk.prompt(ctx, scout, ask)
@@ -309,20 +310,22 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		world.makeOwn(func() {
 			asked = world.decide(ctx, scout, asked.parked[0], sdk.SidecarDecisionApprove, func(item *sdk.SidecarApprovalItem, request *userToolAsked) {
-				if request.action.GetKind() != uint32(sidecar.SidecarActionEnclaveCreate) || request.action.GetEnclave().GetName() != second || !strings.Contains(item.Text, second) {
+				if request.action.GetKind() != uint32(sidecar.SidecarActionEnclaveCreate) || request.action.GetEnclave().GetName() != "" || !strings.Contains(item.Text, second) {
 					t.Errorf("the agent's create asked for %+v:\n%s", request.action, item.Text)
 				}
 				userEncShowed(closing, "phone", "the agent's request", item.Text, map[string]string{"second enclave's name": second})
 			})
 		})
-		if created := asked.call(t, "create"); created.failed || asked.answer != done || !strings.Contains(asked.call(t, "list").text, second) {
-			t.Fatalf("the agent's machine: %s, and then %q\n%s", created.text, asked.answer, rooms.describe())
+		if told := userEncPromptOf(desk.model.ScriptedModel, "Your call create"); !strings.Contains(told, "it was approved and ran") || asked.answer != done ||
+			!strings.Contains(asked.call(t, "list").text, second) {
+			t.Fatalf("the agent's machine: it was told %q, and then said %q\n%s", told, asked.answer, rooms.describe())
 		}
 		night := world.ownRoom(ctx, t, second, world.running(ctx, t, second))
 		world.expectRoomEnds(closing, night)
 		desk.script(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: clear}, parDeskCall(t, "delete", "enclave_delete", map[string]any{"name": second})),
-			parDeskText(&computetest.ScriptedMatch{ToolCallId: "delete"}, cleared),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "delete"}, "That waits for you too."),
+			parDeskText(&computetest.ScriptedMatch{UserText: "Your call delete"}, cleared),
 		)...)
 		asked = desk.prompt(ctx, scout, clear)
 		if len(asked.parked) != 1 || night.room.state() != "running" {
@@ -333,8 +336,8 @@ func TestE2eUserEnc1(t *testing.T) {
 				t.Errorf("the agent's removal asked for %+v:\n%s", request.action, item.Text)
 			}
 		})
-		if removed := asked.call(t, "delete"); removed.failed || asked.answer != cleared {
-			t.Fatalf("the agent's removal: %s, and then %q", removed.text, asked.answer)
+		if told := userEncPromptOf(desk.model.ScriptedModel, "Your call delete"); !strings.Contains(told, "it was approved and ran") || asked.answer != cleared {
+			t.Fatalf("the agent's removal: it was told %q, and then said %q", told, asked.answer)
 		}
 		world.requireGone(ctx, t, night)
 

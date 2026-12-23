@@ -424,7 +424,10 @@ func TestE2eUserImp5(t *testing.T) {
 		}
 		const asked = "Say what the notes hold."
 		sends("approved", asked, sdk.SidecarDecisionApprove, "It is on its way.")
-		awaitUserImport(ctx, t, skills.Name+" to be ready for the run's message", 4*time.Minute, func() bool { return world.installed(t, skills.Name).Phase == "ready" })
+		awaitUserImport(ctx, t, skills.Name+" to be ready for the run's message", 4*time.Minute, func() bool {
+			page := world.installed(t, skills.Name)
+			return page.Phase == "ready" && page.Live != nil && page.Live.Talk
+		})
 		third := world.newestRoom(t, installed.Reference.Enclave)
 		if count := len(world.enclaves.rooms.all()); count != rooms+1 || third == second {
 			t.Fatalf("one approval made %d rooms", count-rooms)
@@ -518,6 +521,7 @@ func TestE2eUserImp5(t *testing.T) {
 		requireUserImportSkills(t, anew, docsPlaced)
 		world.talks(ctx, t, closing, anew)
 
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, onStack, anew)
 		world.finishClose(ctx, t, closing, first, second, third, onDocs, onStack, fourth, refused, anew)
 		qualification.hold()
 	})
