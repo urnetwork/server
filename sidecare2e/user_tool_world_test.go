@@ -229,7 +229,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		}
 		self.desk = openUserToolDesk(ctx, t, base, computer, executable, methods...)
 		if closing != nil {
-			closing.begin(self, settings.Mail)
+			closing.begin(t, self, settings.Mail)
 		}
 		run(ctx, t, self)
 		self.desk.model.check(t)
