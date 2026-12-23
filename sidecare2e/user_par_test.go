@@ -1053,5 +1053,8 @@ func TestE2eUserPar14EveryRow(t *testing.T) {
 		return
 	}
 	slices.SortFunc(missing, userParCompareRows)
-	t.Skipf("%d of Appendix K's rows wait their own way and not through Harness.Wait yet: %s", len(missing), strings.Join(missing, ", "))
+	for i, id := range missing {
+		missing[i] = id + " (" + harnesswaits.RowsAwaitingCode[id] + ")"
+	}
+	t.Skipf("%d of Appendix K's rows are named by no code yet: %s", len(missing), strings.Join(missing, ", "))
 }

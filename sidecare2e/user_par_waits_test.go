@@ -414,6 +414,15 @@ func (self *userParStack) meetPerson(ctx context.Context, t testing.TB, oneWaits
 		}
 		return true, nil
 	})
+	// Dana's answer and the helper's second end each reach the lead after the wait they end, and wake it if it idles
+	awaitPassiveVaultT3(t, ctx, "the lead's request with Dana's answer and both of its helper's", func(context.Context) (bool, error) {
+		requests := self.model.requestsOf(leadId)
+		if len(requests) == 0 {
+			return false, nil
+		}
+		last := requests[len(requests)-1]
+		return userPar12Says(last, answered) != 0 && 2 <= userPar12Says(last, "Child answer\n"), nil
+	})
 	userProgramIdle(ctx, t, wait.helper)
 	userProgramIdle(ctx, t, lead)
 	return wait
