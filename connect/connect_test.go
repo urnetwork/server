@@ -1456,23 +1456,27 @@ func testConnect(
 				// 	}
 				// }
 
+				// every live sequence, whatever its companion and stream class
+				// and encryption session
 				readQueues := func() testConnectQueuesSnapshot {
-					var snapshot testConnectQueuesSnapshot
-					snapshot.resendA.itemCount, snapshot.resendA.byteCount, snapshot.sequenceIdA, snapshot.resendA.messageTypes = clientA.ResendQueueSizeAndMessageTypes(connect.Id(clientIdB), connect.MultiHopId{}, false, false)
-					snapshot.resendB.itemCount, snapshot.resendB.byteCount, snapshot.sequenceIdB, snapshot.resendB.messageTypes = clientB.ResendQueueSizeAndMessageTypes(connect.Id(clientIdA), connect.MultiHopId{}, false, false)
-					snapshot.receiveA.itemCount, snapshot.receiveA.byteCount, snapshot.receiveA.messageTypes = clientA.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(connect.Id(clientIdB)), snapshot.sequenceIdB)
-					snapshot.receiveB.itemCount, snapshot.receiveB.byteCount, snapshot.receiveB.messageTypes = clientB.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(connect.Id(clientIdA)), snapshot.sequenceIdA)
-					return snapshot
+					return testConnectQueuesSnapshot{
+						resendA:  newTestConnectQueueSnapshot(clientA.ResendQueues(connect.Id(clientIdB))),
+						resendB:  newTestConnectQueueSnapshot(clientB.ResendQueues(connect.Id(clientIdA))),
+						receiveA: newTestConnectQueueSnapshot(clientA.ReceiveQueues(connect.Id(clientIdB))),
+						receiveB: newTestConnectQueueSnapshot(clientB.ReceiveQueues(connect.Id(clientIdA))),
+					}
 				}
-				var queues testConnectQueuesSnapshot
+				queues := readQueues()
+				// B's last message was acknowledged just now, so its sequence is
+				// live on both sides. A lookup that finds none would pass as empty.
+				connect.AssertNotEqual(t, queues.resendB.sequenceCount, 0)
+				connect.AssertNotEqual(t, queues.receiveA.sequenceCount, 0)
 				if config.enableEncryption || config.forceStream {
 					var err error
-					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, readQueues)
+					queues, err = waitForTestConnectControlDrain(ctx, progressTimeout, config.forceStream, readQueues)
 					if err != nil {
 						t.Fatalf("control messages did not settle: %v", err)
 					}
-				} else {
-					queues = readQueues()
 				}
 
 				connect.AssertEqual(t, queues.resendA.messageTypes, nil)
