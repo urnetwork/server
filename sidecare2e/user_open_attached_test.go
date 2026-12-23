@@ -309,6 +309,8 @@ func TestE2eUserOpen7Attached(t *testing.T) {
 	openUserFlHarnessPaths(t)
 	place.run(t, "dana-open-7-attached", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		claude := stack.openClaude(ctx, t, open8Text)
+		// the session is an agent of Dana's, with a repo of its own
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		claude.session.prompt(t, "Read the notes.")
 		claude.file(t, open8Read, open6Path, "")
@@ -363,6 +365,8 @@ func TestE2eUserOpen8Attached(t *testing.T) {
 	openUserFlHarnessPaths(t)
 	place.run(t, "dana-open-8-attached", nil, nil, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		claude := stack.openClaude(ctx, t, open8Text)
+		// the session is an agent of Dana's, with a repo of its own
+		place.started(open6Laptop)
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		text := strings.Replace(open8Text, "Two rooms", "Three rooms", 1)
 		if told := claude.session.prompt(t, "Read the notes and write the plan.").Context; strings.Contains(told, open8Line) {
