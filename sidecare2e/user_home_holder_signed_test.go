@@ -77,6 +77,7 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
+		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		settings.KeyResyncInterval = time.Second
@@ -91,7 +92,7 @@ func TestE2eUserHome3SignedDiskHolder(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 
-		network, err := world.AddNetwork(ctx, "sam-home-signed-holder", 3, nil)
+		network, err := world.AddNetworkBeforeMove(ctx, "sam-home-signed-holder", 3, nil)
 		if err != nil {
 			world.FailProgress(t, "admit Sam's laptop, phone and NAS", err, nil)
 		}
