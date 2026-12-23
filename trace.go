@@ -138,8 +138,62 @@ var lockTimeoutRecoveredCounter = prometheus.NewCounter(prometheus.CounterOpts{
 	Help:      "Lock waits ended by their bound (55P03) and recovered by HandleError without an unexpected-error report",
 })
 
+// The raise of a request's work after the request's own deadline ended
+// (HandleRequestError1).
+type requestDeadlineRaise struct {
+	cause error
+}
+
+func (self *requestDeadlineRaise) Error() string {
+	return self.cause.Error()
+}
+
+func (self *requestDeadlineRaise) Unwrap() error {
+	return self.cause
+}
+
+// Whether r is only the end of the deadline that ctx has reached: every
+// concrete leaf is a timeout or a shutdown, and at least one is a timeout. A
+// timeout before ctx's deadline is a limit of the work itself, and any other
+// failure beside the timeout stays a failure. Incomplete or malformed cause
+// graphs do not classify.
+func isRequestDeadline(ctx context.Context, r any) bool {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return false
+	}
+	err, ok := r.(error)
+	if !ok || err == nil {
+		return false
+	}
+	causes := InspectErrorCauseBatch(err)
+	if !causes.Complete || causes.NilBranches != 0 {
+		return false
+	}
+	found := false
+	for _, cause := range causes.Nodes {
+		if !cause.Leaf {
+			continue
+		}
+		if timeout, ok := cause.Err.(interface{ Timeout() bool }); ok && timeout.Timeout() {
+			found = true
+		} else if !IsDoneError(cause.Err) {
+			return false
+		}
+	}
+	return found
+}
+
+// Request deadlines are counted rather than reported: the request's caller
+// answers them, and under load every waiting request ends so at once.
+var requestDeadlineRecoveredCounter = prometheus.NewCounter(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Name:      "request_deadlines_recovered_total",
+	Help:      "Raises that were only the end of a request's own deadline, recovered by HandleRequestError1 without an unexpected-error report",
+})
+
 // Registers the refusal counters with the default registry.
 func init() {
+	prometheus.MustRegister(requestDeadlineRecoveredCounter)
 	prometheus.MustRegister(contentionRecoveredCounter)
 	prometheus.MustRegister(lockTimeoutRecoveredCounter)
 }
@@ -154,8 +208,9 @@ func unsupportedRescueHandlerError(handler any, supported string) error {
 	return fmt.Errorf("rescue handler of type %v was not run: rescue handlers here are %s", reflect.TypeOf(handler), supported)
 }
 
-// Recovers a raise, reports it unless it is a shutdown, a contention refusal
-// or a lock timeout, and runs each rescue handler in order. A handler is a func(), a
+// Recovers a raise, reports it unless it is a shutdown, a contention refusal,
+// a lock timeout or the end of a request's deadline (HandleRequestError1), and
+// runs each rescue handler in order. A handler is a func(), a
 // func(error) given the raise as an error, a context.CancelFunc, or a
 // context.CancelCauseFunc given the raise as its cause. A value keeps its
 // named type in an any, so the two context cancels have cases of their own;
@@ -184,6 +239,8 @@ func HandleError(do func(), handlers ...any) (r any) {
 				if glog.V(1) {
 					glog.Infof("[trace]lock wait bound ended: %s\n", ErrorJsonNoStack(r))
 				}
+			} else if _, ok := r.(*requestDeadlineRaise); ok {
+				requestDeadlineRecoveredCounter.Inc()
 			} else {
 				unexpectedErrorLogf("Unexpected error: %s\n", ErrorJson(r, debug.Stack()))
 			}
@@ -244,6 +301,28 @@ func HandleError1[R any](do func() R, handlers ...any) (result R) {
 		}
 	})
 	return
+}
+
+// HandleError1 for work that one request waits for, given the request's
+// context. When the context's deadline has ended and the raise is only that
+// end, nothing failed but the request's time: the raise is counted, not
+// reported with a stack, and the handlers run as for any other. Every other
+// raise, a timeout before the request's deadline included, is reported as
+// HandleError1 reports it.
+func HandleRequestError1[R any](ctx context.Context, do func() R, handlers ...any) R {
+	return HandleError1(func() R {
+		defer func() {
+			if r := recover(); r != nil {
+				if isRequestDeadline(ctx, r) {
+					r = &requestDeadlineRaise{cause: r.(error)}
+				}
+				// raised again on top of the first raise's frames, which the
+				// report's stack still shows
+				panic(r)
+			}
+		}()
+		return do()
+	}, handlers...)
 }
 
 // HandleError1 for a pair of results: handlers are func() (R1, R2) and
