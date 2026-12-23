@@ -227,6 +227,16 @@ func TestE2eUserOpen2(t *testing.T) {
 		if !slices.Equal(all, names) || listed.Cards.More != 0 {
 			t.Errorf("3 more listed %v and %d more", all, listed.Cards.More)
 		}
+		// the list has names alone, and a tap on one shows its card
+		for _, row := range listed.Cards.Cards {
+			if slices.ContainsFunc(found.Cards, func(card *sidecar.FileCard) bool { return card.Path == row.Path }) {
+				continue
+			}
+			if cards := screen.show(ctx, t, row.Path, agent.id, true).Cards; len(cards) != 1 || cards[0].Path != row.Path ||
+				cards[0].Preview != strings.TrimSuffix(pathTexts["money/"+row.Name], "\n") {
+				t.Errorf("a tap on %s in the list showed %s", row.Name, userOpenCards(cards))
+			}
+		}
 
 		// 2. The agent's own files, one on a line of its own and one in a sentence. The app reads which words are files,
 		// and asks the core for the card of each.
@@ -342,11 +352,13 @@ func TestE2eUserOpen2FetchedPage(t *testing.T) {
 		awaitWorldRepoKeys(t, ctx, world.World, world.network, repoId)
 		const text = "Water the fennel canary at dusk.\n"
 		writeUserOpen(ctx, t, desk.core, repoId, path, text, 0)
+		world.closing.plant(map[string]string{"her note": strings.TrimSpace(text), "her question": ask})
 		address := userOpenAddress(t, desk.core, repoId, path)
 		screen := newUserOpenScreen(t, open6Laptop, defaultUserParDeskSettings(), world.phone.device, desk.app)
 		defer screen.close(t)
 
 		agent := desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "garden-reader", Model: userParDeskModelName("desk")})
+		world.closing.registered(userToolLaptop)
 		first := desk.events.count()
 		desk.script(
 			userTool2Fetch(t, &computetest.ScriptedMatch{UserText: ask}, "page", "https://"+host+"/plan"),
@@ -896,6 +908,9 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 			}
 		}
 		holds(report)
+		for _, line := range userOpenLines(report)[:2] {
+			closing.Plant(closing.currentCapture(), "the enclave's report", strings.TrimSpace(line))
+		}
 
 		attached, err := desk.core.AttachRemoteHarness(ctx, host, built.Id())
 		if err != nil {
