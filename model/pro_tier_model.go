@@ -191,11 +191,15 @@ func ReadNetworkTier(ctx context.Context, networkId server.Id, query server.PgCa
 }
 
 // Billing facts for a network credential without a membership. Only a personal
-// Community network names a payer. A lapsed Team is both Community and a Team.
+// network whose log is its own devices' names a payer. A lapsed Team is both
+// Community and a Team.
 type ComputeNetworkBilling struct {
 	Community bool
 	Team      bool
-	OwnerId   *server.Id
+	// The network's log is its own devices', on Community and on Pro with no
+	// hosted plan alike (networkLogLocalOf), so no projection names a payer.
+	LogLocal bool
+	OwnerId  *server.Id
 }
 
 // The broker and the API resolve the payer from the same snapshot. An in-place
@@ -206,11 +210,13 @@ func ReadComputeNetworkBilling(ctx context.Context, networkId server.Id) (billin
 		return ComputeNetworkBilling{Team: NetworkIsTeam(ctx, networkId)}
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
+		tier := ReadNetworkTier(ctx, networkId, tx)
 		billing = ComputeNetworkBilling{
-			Community: ReadNetworkTier(ctx, networkId, tx) == NetworkTierFree,
+			Community: tier == NetworkTierFree,
 			Team:      GetNetworkTeamInTx(ctx, tx, networkId) != nil,
+			LogLocal:  networkLogLocalOf(tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId)),
 		}
-		if billing.Community && !billing.Team {
+		if billing.LogLocal && !billing.Team {
 			if ownerId, ok := GetNetworkAdminUserIdInTx(tx, ctx, networkId); ok {
 				billing.OwnerId = &ownerId
 			}
