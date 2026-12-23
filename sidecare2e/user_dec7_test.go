@@ -275,7 +275,7 @@ func TestE2eUserDec7(t *testing.T) {
 			t.Fatal(err)
 		}
 		ana := team.Owner.Devices()[0]
-		teamRecord, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+		teamRecord, err := team.RecordRepo(ana)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -551,7 +551,7 @@ func TestE2eUserDec7(t *testing.T) {
 			// Cleo's first device admits her second. Her laptop made the vault, so her phone becomes an admin of it with the
 			// first erasure she confirms there (RECORD.md section 8); Ana made the Team's record and is one already.
 			statements: []string{
-				"repo_create(directory) by Ana's laptop", "repo_create(team_record) by Ana's laptop", "repo_grant by Ana's laptop",
+				"repo_create(directory) by Ana's laptop", "repo_grant by Ana's laptop",
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "sidecar_admit by Cleo's laptop", "repo_create(vault) by Cleo's laptop",
 				"repo_admin by Cleo's phone",
 			},

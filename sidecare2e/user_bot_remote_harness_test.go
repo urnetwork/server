@@ -1093,7 +1093,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 
 		// a request to another member waits in the Team's record: Dana's devices take it in and answer there, and Ben
 		// reads the answer
-		teamRecordId := createUserDayTeamRepo(ctx, t, team, desktop, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+		teamRecordId := team.RecordId()
 		for _, grant := range []struct {
 			memberId sidecar.Id
 			role     protocol.RepoGrantRole

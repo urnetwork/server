@@ -100,15 +100,32 @@ func runRec5(t *testing.T, run func(ctx context.Context, t testing.TB, world *re
 	qualification.Complete()
 }
 
-// The network's team record, administered by Ben's laptop, its verifiable log turned on there. The auditor gets the log's
-// published key.
+// The network's team record, which its first device files with the directory once the network is on the team tier (§7.5),
+// administered by Ben's laptop too, its verifiable log turned on there. The auditor gets the log's published key.
 func (self *rec5World) openTeamRecord(ctx context.Context, t testing.TB) {
 	t.Helper()
-	repo, err := self.Network.CreateRepo(ctx, self.Owner, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
-	if err != nil {
-		t.Fatalf("make the team record: %v", err)
+	team := DefaultWorldTeamSettings()
+	t.Cleanup(worldInstallTeamData(team.GrantDataByteCount))
+	if err := worldGrantTeamTier(ctx, self.Network.NetworkId, team.GrantPeriod); err != nil {
+		t.Fatalf("put the network on the team tier: %v", err)
 	}
-	self.TeamLogId = repo.RepoId()
+	wait, cancel := context.WithTimeout(ctx, team.RepoFilingTimeout)
+	defer cancel()
+	// a device asks for its network's plan when it starts, and then each 15 minutes
+	if err := self.Owner.Restart(wait); err != nil {
+		t.Fatalf("restart the first device: %v", err)
+	}
+	if _, err := self.Owner.EvsClient(); err != nil {
+		t.Fatal(err)
+	}
+	config := self.Owner.Follower().Client()
+	for _, kind := range []protocol.RepoKind{protocol.RepoKind_REPO_KIND_DIRECTORY, protocol.RepoKind_REPO_KIND_TEAM_RECORD} {
+		repoId, err := worldAwaitTeamRepo(wait, self.World, config, kind, team.RepoPollInterval)
+		if err != nil {
+			t.Fatalf("the first device files the network's %s: %v", kind, err)
+		}
+		self.TeamLogId = repoId
+	}
 	if _, err := worldKeysAwaitGeneration(ctx, self.Owner, self.TeamLogId, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatalf("the team record's key: %v", err)
 	}
@@ -118,7 +135,8 @@ func (self *rec5World) openTeamRecord(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatalf("make the laptop an admin of the team record: %v", err)
 	}
-	self.statements = append(self.statements, [2]string{"repo_create(team_record)", "by first device"}, [2]string{"repo_admin", "by first device"})
+	self.statements = append(self.statements, [2]string{"repo_create(directory)", "by first device"},
+		[2]string{"repo_create(team_record)", "by first device"}, [2]string{"repo_admin", "by first device"})
 	self.Laptop.AwaitConfig(ctx, t, pin.GetVersion())
 
 	if said := self.confirm(ctx, t, "Turn on the verifiable log of team, with this device as its checkpointer?", "record", "log", "on", "--log=team"); said != "the verifiable log of team is on" {

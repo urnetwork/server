@@ -77,3 +77,15 @@ func (self *userToolQualification) hold() {
 		self.verified = true
 	}
 }
+
+// The case ran in a process of its own, which passed: its own report fails unless it held, with an outage under chaos
+// and none without.
+func (self *userToolQualification) ranInChild() {
+	if self == nil {
+		return
+	}
+	self.hold()
+	if self.chaos {
+		self.faults = 1
+	}
+}

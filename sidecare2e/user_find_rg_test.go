@@ -67,6 +67,7 @@ func runUserFind3Tools(t *testing.T, run *userVariantRun) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, journey := newUserFind3Journey(t, run)
+		journey.searchRegexUnread(ctx, t)
 		journey.searchGrep(ctx, t)
 		journey.searchRegex(ctx, t)
 		journey.refuseFlags(ctx, t)
@@ -535,9 +536,42 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 	self.checkUnread(t, mark)
 }
 
-// Step 3's `search` with a regex. The laptop, whose app holds the text, confirms each document that matches. The phone
-// says the ones it has not read are possible. Neither leaves one out, nor confirms one that does not match.
+// Step 3's `search` with a regex on a phone that has read none of the repository: it leaves no matching document out, and
+// calls each possible.
+func (self *userFind3Journey) searchRegexUnread(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.checkRegex(t, "the search of a phone that read nothing", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, "possible")
+}
+
+// The same search once both devices have read the files that match: each confirms every one, in an agent's hands and in
+// the terminal.
 func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
+	t.Helper()
+	// no grep read the file that .ignore leaves out
+	for _, agent := range []*userFindAgent{self.desk, self.phone} {
+		self.compare(ctx, t, agent, sidecar.HarnessToolRg, [][]string{{"-n", "--no-ignore", "parse_third"}}, func(args []string) string { return self.ripgrep(ctx, t, args...) })
+	}
+	self.checkRegex(t, "the laptop's search", self.core.searched(t, self.desk.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
+	self.checkRegex(t, "the phone's search", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
+	output, err := self.Laptop.command(ctx, "search", "--regex", userFindFnPattern, "--repo="+self.core.id.String(), "--limit=100", "--format=json").Output()
+	if err != nil {
+		t.Fatalf("ur search --regex: %v (%s)", err, output)
+	}
+	printed := &sidecar.SearchToolResult{}
+	if err := json.Unmarshal(output, printed); err != nil {
+		t.Fatalf("ur search printed %q: %v", output, err)
+	}
+	self.checkRegex(t, "ur search --regex", printed, "confirmed")
+}
+
+func (self *userFind3Journey) regexCall() *userFindCall {
+	call := self.core.searchCall(userFindFnPattern)
+	call.args.(map[string]any)["regex"], call.args.(map[string]any)["limit"] = true, 100
+	return call
+}
+
+// The result holds every document the pattern matches, each as match says, and confirms no other.
+func (self *userFind3Journey) checkRegex(t testing.TB, what string, result *sidecar.SearchToolResult, match string) {
 	t.Helper()
 	pattern := regexp.MustCompile(userFindFnPattern)
 	matching := []string{}
@@ -549,44 +583,26 @@ func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
 	}
 	matching = append(matching, "docs/wide.txt")
 	slices.Sort(matching)
-	check := func(what string, result *sidecar.SearchToolResult, confirmsAll bool) {
-		t.Helper()
-		listed := []string{}
-		for _, hit := range result.Hits {
-			path, _ := hit.Open.Arguments["path"].(string)
-			listed = append(listed, path)
-			if hit.Match == "confirmed" && !slices.Contains(matching, path) {
-				t.Errorf("%s confirms %s, which the pattern does not match", what, path)
-			}
-			if confirmsAll && hit.Match != "confirmed" {
-				t.Errorf("%s shows %s as %s", what, path, hit.Match)
-			}
+	listed := []string{}
+	for _, hit := range result.Hits {
+		path, _ := hit.Open.Arguments["path"].(string)
+		listed = append(listed, path)
+		matches := slices.Contains(matching, path)
+		if hit.Match == "confirmed" && !matches {
+			t.Errorf("%s confirms %s, which the pattern does not match", what, path)
 		}
-		for _, path := range matching {
-			if !slices.Contains(listed, path) {
-				t.Errorf("%s left out %s", what, path)
-			}
-		}
-		if t.Failed() {
-			t.FailNow()
+		if matches && hit.Match != match {
+			t.Errorf("%s shows %s as %s, want %s", what, path, hit.Match, match)
 		}
 	}
-	call := func() *userFindCall {
-		call := self.core.searchCall(userFindFnPattern)
-		call.args.(map[string]any)["regex"], call.args.(map[string]any)["limit"] = true, 100
-		return call
+	for _, path := range matching {
+		if !slices.Contains(listed, path) {
+			t.Errorf("%s left out %s", what, path)
+		}
 	}
-	check("the laptop's search", self.core.searched(t, self.desk.ask(ctx, t, call())[0]).result, true)
-	check("the phone's search", self.core.searched(t, self.phone.ask(ctx, t, call())[0]).result, false)
-	output, err := self.Laptop.command(ctx, "search", "--regex", userFindFnPattern, "--repo="+self.core.id.String(), "--limit=100", "--format=json").Output()
-	if err != nil {
-		t.Fatalf("ur search --regex: %v (%s)", err, output)
+	if t.Failed() {
+		t.FailNow()
 	}
-	printed := &sidecar.SearchToolResult{}
-	if err := json.Unmarshal(output, printed); err != nil {
-		t.Fatalf("ur search printed %q: %v", output, err)
-	}
-	check("ur search --regex", printed, false)
 }
 
 // A flag ur rg has no form of is refused by name with the ones it has, and the next call works.

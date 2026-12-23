@@ -483,7 +483,12 @@ func (self *userFind2Journey) loseIndexers(ctx context.Context, t testing.TB) {
 		t.Fatalf("with no indexer the phone's own download shows %s", alone)
 	}
 	for name, hit := range alone.hits {
-		if hit.By != "" || hit.State != sdk.SidecarSearchHitConfirmed {
+		// the phone holds the text of the file Dana opened, and a mail's subject alone
+		state := sdk.SidecarSearchHitConfirmed
+		if name == userFindWinterPath {
+			state = sdk.SidecarSearchHitVerified
+		}
+		if hit.By != "" || hit.State != state {
 			t.Fatalf("the phone's own search shows %q as %+v", name, hit)
 		}
 	}
@@ -534,7 +539,8 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 			desktop.Sidecar().Identity().SidecarId: "acme's desktop", phone.app.Core().Identity().SidecarId: userFindSamDevice,
 		},
 		statements: []string{
-			"member_admit by acme's desktop", "sidecar_admit by acme's desktop", "repo_create by acme's desktop",
+			"member_admit by acme's desktop", "sidecar_admit by acme's desktop", "repo_create(directory) by acme's desktop",
+			"repo_create by acme's desktop",
 			"repo_grant by acme's desktop", "repo_grant by acme's desktop", "indexer_set by acme's desktop",
 		},
 	}
@@ -555,6 +561,10 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 
+	// Sam's note is in his vault by now, so the Owner's desktop may file the Team's directory and record
+	if err := team.awaitTeamRepos(ctx, desktop); err != nil {
+		t.Fatal(err)
+	}
 	repo, err := team.CreateRepo(ctx, desktop, protocol.RepoKind_REPO_KIND_GENERAL)
 	if err != nil {
 		t.Fatalf("make acme's repo: %v", err)
@@ -583,12 +593,13 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	core := phone.app.Core()
 	vaultRepoId := openUserFindVault(ctx, t, core, core.EvsClient(), core.ConfigFollower().Client(), sam.MemberId)
 	record := prepareUserBotFileRecord(ctx, t, core)
+	settleUserFindRecord(ctx, t, record)
 	refs, err := record.Writer().Append(&sidecar.RecordDraft{
 		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
 		Body: &protocol.CoordinationBody{Text: "Ask about the orchard lease"},
 	})
 	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultRepoId || refs[0].Spooled {
-		t.Fatalf("file Sam's note in his vault: %v", err)
+		t.Fatalf("file Sam's note in his vault: %+v, %v", refs, err)
 	}
 	if err := record.Land(ctx, refs); err != nil {
 		t.Fatal(err)
@@ -767,7 +778,7 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		// a lie: the match is left out of an answer that says every file was checked
 		indexer.lie(userFindLieHide)
 		kept := look(sdk.SidecarSearchScopeAll, userFindWord)
-		if hit := kept.hits[userFindGatePath]; hit == nil || hit.State != sdk.SidecarSearchHitConfirmed || hit.By != "" {
+		if hit := kept.hits[userFindGatePath]; hit == nil || hit.State != sdk.SidecarSearchHitVerified || hit.By != "" {
 			t.Fatalf("the hit the indexer hid is %+v of %s", hit, kept)
 		}
 		named(sidecar.SidecarSearchAlarmOmission)

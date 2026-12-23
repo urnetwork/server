@@ -1,5 +1,7 @@
-"""Checks of the container driver and its go stand-in that need neither Docker nor a build."""
+"""Checks of the container driver, its go stand-in and make-inputs.py that need neither Docker nor a build."""
 
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
@@ -22,6 +24,25 @@ from suite_source import SuiteSource  # noqa: E402  worker puts the suite's fold
 MODEL_WORDS = "userSite3DeskBinaryEnv"
 
 
+def program(name):
+    """One of this folder's programs whose file has no module's name."""
+    loader = importlib.machinery.SourceFileLoader(re.sub(r"\W", "_", name), str(worker.CONTAINER / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+make_inputs = program("make-inputs.py")
+REVISION = worker.revision
+
+
+def scheduled_tests():
+    users = worker.runner.user_inventory(worker.runner.USER_TESTS)
+    selection, qualified = worker.runner.test_selection("full", users)
+    return {name for name, _ in qualified} | {name for (package, _), tests in selection.items() if package == "sidecare2e"
+                                              for name in tests}
+
+
 def phase(name, minutes=5, **fields):
     return {"package": "example.test/sidecare2e", "required": [name], "minutes": minutes, "command": ["go"], **fields}
 
@@ -32,6 +53,19 @@ class DriverTest(unittest.TestCase):
         self.assertEqual(3, worker.shard_count(plan, "nightly"))
         self.assertEqual(4, worker.shard_count(plan, "smoke"))
         self.assertEqual(1, worker.shard_count(plan, "full"))
+
+    def test_a_kernel_setting_has_a_shard_of_its_own(self):
+        strict = phase("TestStrict", sysctl="net.ipv4.conf.all.rp_filter=1")
+        plan = [phase("TestA"), strict, phase("TestB"), phase("TestC")]
+        self.assertEqual(2, worker.shard_count(plan, "nightly"))
+        for count in (2, 3):
+            shards = [worker.runner.shard_plan(plan, (index, count)) for index in range(1, count + 1)]
+            self.assertEqual([strict], shards[-1])
+            self.assertEqual(["TestA", "TestB", "TestC"], sorted(row["required"][0] for shard in shards[:-1] for row in shard))
+            self.assertEqual(["--sysctl", "net.ipv4.conf.all.rp_filter=1"], worker.sysctls(shards[-1]))
+            self.assertEqual([], worker.sysctls(shards[0]))
+        self.assertEqual([strict], worker.runner.shard_plan([strict], (1, 1)))
+        self.assertEqual([], worker.sysctls(plan))
 
     def test_a_phase_its_shard_never_reached_is_a_failure(self):
         plan = [phase("TestE2eUserStart2", case="START-2", leg="stack", variant="hosted", seed="7", chaos=False),
@@ -65,19 +99,29 @@ class DriverTest(unittest.TestCase):
 
     def test_every_scheduled_test_declares_what_its_source_asks_the_worker_for(self):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
-        users = worker.runner.user_inventory(worker.runner.USER_TESTS)
-        selection, qualified = worker.runner.test_selection("full", users)
-        names = {name for name, _ in qualified} | {name for (package, _), tests in selection.items() if package == "sidecare2e"
-                                                   for name in tests}
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
         asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b",
                 "site": rf'"{worker.SITE_ENVIRONMENT}"', "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
-        for name in sorted(names):
+        for name in sorted(scheduled_tests()):
             source = suite.reach(name)
             declared = {need for need, _, _ in needs.get(name, [])}
             undeclared += [f"{name} {need}" for need, words in asks.items() if need not in declared and re.search(words, source)]
         self.assertEqual([], undeclared)
+
+    def test_make_inputs_gives_every_input_that_a_scheduled_test_asks_for(self):
+        """The list of inputs was written by hand once. A day later it missed fourteen tests, and each was not run."""
+        suite, needs = SuiteSource(), worker.read_needs()
+        for name in make_inputs.GIVEN:
+            self.assertIn(name, suite.variables(), "no test asks for it, or the suite sets it itself")
+        everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN}
+        built = {"release-ur": "UR_E2E_RELEASE_UR", "model-ur": worker.MODEL_ENVIRONMENT, "site": worker.SITE_ENVIRONMENT,
+                 "lan-address": "UR_E2E_LAN_ADDRESS"}
+        missing = []
+        for name in sorted(scheduled_tests()):
+            given = {built.get(need) or value.partition("=")[0] for need, value, _ in needs.get(name, [])}
+            missing += [f"{name} {variable}" for variable in sorted(suite.asks(name) - everywhere - given)]
+        self.assertEqual([], missing, "make-inputs.py has no part for these, and needs.tsv no row")
 
     def test_a_test_that_asks_for_a_host_table_gets_the_store_worlds_without_a_row(self):
         """New store tests landed almost every hour without their row, and each then skipped in the next campaign."""
@@ -168,6 +212,88 @@ class DriverTest(unittest.TestCase):
                 for name in ("pg.yml", "pg_maintenance.yml"):
                     self.assertIn('authority: "127.0.0.1:55432"', text(f"work/portable/vault/local/{name}"))
                 self.assertIn('authority: "127.0.0.1:56379"', text("work/portable/vault/local/redis.yml"))
+
+
+class MakeInputsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        (self.root / "server").mkdir()
+        self.output, self.built = self.root / "made", []
+        self.lack = None  # what the second part says it lacks
+
+        def one(host, part):
+            self.built.append(part)
+            (host.output / part).mkdir()
+            return {"UR_ONE": host.output / part, "UR_DIGEST": f"abc{len(self.built)}"}
+
+        def other(host, part):
+            if self.lack:
+                raise make_inputs.LeftOut(self.lack)
+            (host.output / part).mkdir()
+            return {"UR_OTHER": f"{host.output / part}/./."}
+
+        asks = {"TestE2eA": {"UR_ONE", "UR_DIGEST"}, "TestE2eB": {"UR_OTHER", "UR_ELSEWHERE"}, "testHelper": {"UR_ONE"}}
+        suite = SimpleNamespace(declarations=asks, asks=asks.get)
+        for target, name, value in ((make_inputs, "SuiteSource", lambda: suite), (worker, "SERVER", self.root / "server"),
+                                    (worker, "revision", lambda path: ("c0ffee", "clean")), (make_inputs, "say", lambda words: None),
+                                    (make_inputs, "PARTS", {"one": (one, "go", ("UR_ONE", "UR_DIGEST")), "other": (other, "node", ("UR_OTHER",))})):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def make(self, *parts):
+        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None))
+
+    def test_each_test_gets_a_row_for_what_its_source_asks_for(self):
+        (self.root / "server/.git").mkdir()
+        self.assertEqual(0, self.make())
+        self.assertEqual({"TestE2eA": {"UR_ONE": f"{self.output}/one", "UR_DIGEST": "abc1"}, "TestE2eB": {"UR_OTHER": f"{self.output}/other/./."}},
+                         worker.read_inputs(self.output / "inputs.tsv"))
+        self.assertIn("# server\tc0ffee clean\n", (self.output / "inputs.tsv").read_text(encoding="utf-8"))
+
+    def test_a_part_this_host_cannot_build_is_left_out_and_can_be_built_later(self):
+        (self.root / "server/.git").mkdir()
+        self.lack = "no node_modules"
+        self.assertEqual(1, self.make())
+        self.assertEqual({"TestE2eA"}, set(worker.read_inputs(self.output / "inputs.tsv")))
+        self.lack = None
+        self.assertEqual(0, self.make("other"))
+        rows = worker.read_inputs(self.output / "inputs.tsv")
+        self.assertEqual({"TestE2eA", "TestE2eB"}, set(rows))
+        self.assertEqual((["one"], "abc1"), (self.built, rows["TestE2eA"]["UR_DIGEST"]))
+
+    def test_a_folder_that_holds_something_else_is_not_touched(self):
+        self.output.mkdir()
+        (self.output / "one").write_text("mine", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "neither empty"):
+            self.make()
+        self.assertEqual("mine", (self.output / "one").read_text(encoding="utf-8"))
+
+    def test_a_pinned_tree_holds_the_pinned_commits_and_leaves_its_checkout_alone(self):
+        def git(*words):
+            return worker.output(["git", "-C", str(self.root / "server"), "-c", "user.name=Dana", "-c", "user.email=dana@example.com", *words]).strip()
+
+        git("init", "-q")
+        commits = []
+        for text in ("before", "after"):
+            (self.root / "server/file").write_text(text, encoding="utf-8")
+            git("add", "file")
+            git("commit", "-q", "-m", text)
+            commits.append(git("rev-parse", "HEAD"))
+        pins = self.root / "pins.tsv"
+        pins.write_text(f"older\tserver\t{commits[0]}\nnewer\tserver\t{'0' * 40}\n", encoding="utf-8")
+        (self.output / "logs").mkdir(parents=True)
+        before = {str(path.relative_to(self.root)) for path in (self.root / "server").rglob("*")}
+        host = make_inputs.Host("go", self.output)
+        with mock.patch.object(make_inputs, "PINS", pins):
+            tree = make_inputs.pinned_tree(host, "life6-older", "older")
+            with self.assertRaisesRegex(make_inputs.LeftOut, "does not hold commit 0{40}"):
+                make_inputs.pinned_tree(host, "life6-newer", "newer")
+        self.assertEqual("before", (tree / "server/file").read_text(encoding="utf-8"))
+        self.assertEqual((commits[0], "clean"), REVISION(tree / "server"))
+        self.assertEqual(before, {str(path.relative_to(self.root)) for path in (self.root / "server").rglob("*")})
 
 
 class BuildTest(unittest.TestCase):
@@ -368,6 +494,20 @@ class BuildTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker.read_needs(table)
 
+    def test_a_case_that_bounds_a_program_by_a_cgroup_has_its_shard_run_in_a_delegated_unit(self):
+        self.build.needs["TestE2eUserIrev12"] = [("cgroup", "ur.service", "")]
+        plain, unit = self.phases("TestE2eUserStart2", "TestE2eUserIrev12")
+        served = set(self.build.shard_files([unit])) - set(self.build.shard_files([plain]))
+        self.assertEqual({"cgroup/unit"}, served)
+        self.assertEqual(["--security-opt", "writable-cgroups=true"], worker.cgroup_rights(self.build.shard_files([unit])))
+        self.assertEqual([], worker.cgroup_rights(self.build.shard_files([plain])))
+        self.assertEqual([], worker.network_rights(self.build.shard_files([unit])))
+        table = self.folder / "needs.tsv"
+        for value in ("../ur.service", "ur", "/ur.service", "ur.service x"):
+            table.write_text(f"TestE2eUserIrev12\tcgroup\t{value}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.read_needs(table)
+
     def test_a_case_gets_the_sources_values_and_artifacts_it_needs_alone(self):
         given = self.folder / "given"
         (given / "site").mkdir(parents=True)
@@ -381,18 +521,21 @@ class BuildTest(unittest.TestCase):
         plain, life, _ = self.phases("TestE2eUserStart2", "TestE2eUserLife6", "TestE2eUserIrev12")
         self.assertEqual({"sidecar/picker.go"}, self.build.sources)
         self.assertEqual({"UR_STORE": {"value": "postgres://a=b"}}, self.build.manifest["inputs"]["TestE2eUserIrev12"])
-        served = {f"inputs/TestE2eUserLife6/{name}" for name in ("UR_OLDER/older", "UR_SITE/site")}
-        self.assertEqual(served, set(self.build.shard_files([life])) - set(self.build.shard_files([plain])))
         inputs = self.build.manifest["inputs"]["TestE2eUserLife6"]
+        served = {inputs["UR_OLDER"]["file"]: given / "older", inputs["UR_SITE"]["folder"]: given / "site"}
+        own = set(self.build.shard_files([life])) - set(self.build.shard_files([plain]))
+        self.assertEqual(served, {name: self.build.files[name] for name in own})
         self.assertEqual({"value": "abc"}, inputs["UR_DIGEST"])
-        self.assertEqual({"folder": "inputs/TestE2eUserLife6/UR_SITE/site"}, inputs["UR_SITE"])
         self.assertEqual(worker.sha256(given / "older"), inputs["UR_OLDER"]["sha256"])
         # A case that reads what lies beside its site gets the folder that holds both.
-        table.write_text(f"TestE2eUserTee14\tUR_SITE\t{given}/./site\n", encoding="utf-8")
+        # Another case that is given the same shares the one copy.
+        table.write_text("".join(f"{name}\tUR_SITE\t{given}/./site\n" for name in ("TestE2eUserTee14", "TestE2eUserHstr2")), encoding="utf-8")
         self.build.given = worker.read_inputs(table)
-        beside, = self.phases("TestE2eUserTee14")
-        self.assertEqual(given, self.build.shard_files([beside])["inputs/TestE2eUserTee14/UR_SITE/given"])
-        self.assertEqual({"folder": "inputs/TestE2eUserTee14/UR_SITE/given/site"}, self.build.manifest["inputs"]["TestE2eUserTee14"]["UR_SITE"])
+        beside, other = self.phases("TestE2eUserTee14", "TestE2eUserHstr2")
+        copy = self.build.manifest["inputs"]["TestE2eUserTee14"]["UR_SITE"]
+        self.assertEqual(copy, self.build.manifest["inputs"]["TestE2eUserHstr2"]["UR_SITE"])
+        self.assertEqual(given, self.build.shard_files([beside])[copy["folder"].removesuffix("/site")])
+        self.assertEqual(self.build.shard_files([beside]), self.build.shard_files([other]))
         table.write_text(f"TestE2eUserTee14\tUR_SITE\t{given}/./gone\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "no input"):
             worker.read_inputs(table)

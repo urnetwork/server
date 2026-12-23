@@ -204,7 +204,7 @@ type userScrub18Audit struct {
 func newUserScrub18Audit(ctx context.Context, t testing.TB, desk *userParDesk) *userScrub18Audit {
 	t.Helper()
 	ben, team := desk.team.admin, desk.team.team
-	log, err := team.CreateRepo(ctx, ben, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+	log, err := team.RecordRepo(ben)
 	if err != nil {
 		t.Fatalf("Ben makes the Team's record: %v", err)
 	}

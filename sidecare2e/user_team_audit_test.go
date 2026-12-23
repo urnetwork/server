@@ -427,7 +427,7 @@ func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, an
 		}
 		vaultId = vault.RepoId()
 	}
-	teamLog, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+	teamLog, err := team.RecordRepo(ana)
 	if err != nil {
 		t.Fatal(err)
 	}
