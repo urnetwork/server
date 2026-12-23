@@ -983,7 +983,7 @@ func (self *userHome9Friend) network9() *caseNetwork {
 		network: self.network.T3Network, client: laptop.Follower().Client(),
 		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Rosa's laptop"},
 		statements: []string{
-			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop", "repo_create(vault) by Rosa's laptop",
+			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop",
 			"repo_create(mailbox) by Rosa's laptop",
 		},
 		// her notes, and her own copies of them
@@ -994,7 +994,7 @@ func (self *userHome9Friend) network9() *caseNetwork {
 // The statements of the device that turned the mail on.
 func (self *userHome9) mailOn(receiver *bwApp) []string {
 	statements := []string{}
-	for _, kind := range []string{"repo_create(vault)", "key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
+	for _, kind := range []string{"key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
 		statements = append(statements, kind+" by "+receiver.Name)
 	}
 	return statements
@@ -1055,6 +1055,11 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		home := newUserHome9(t, run, closing, settings)
 		ctx := home.ctx
 		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
+		// a mailbox is searched through its index, whose files are of the store's second format: Sam turned it on in the
+		// laptop's storage settings
+		home.standIsland(t, laptop)
+		turnOnUserIslandFormat2(ctx, t, laptop.app, false, false)
+		awaitUserFormat2(ctx, t, laptop.Name, laptop.app.Core())
 		home.receiveOn(t, laptop)
 		home.ageMail(t)
 		home.openRosa(t)
