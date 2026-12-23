@@ -172,6 +172,22 @@ func (self *userBot5Typed) messages(ctx context.Context, t testing.TB, record *s
 	t.Fatalf("the session of %s reads %q (%s), want %q", runId, texts, refusal, want)
 }
 
+// The node of the session's tree that holds the last thing said in it.
+func (self *userBot5Typed) said(t testing.TB) sidecar.Id {
+	t.Helper()
+	answer := struct {
+		Tree []*sidecar.SessionTreeNode `json:"tree"`
+	}{}
+	self.told(t, &answer, sidecar.HarnessRpcGetTree, nil)
+	for _, node := range slices.Backward(answer.Tree) {
+		if node.Type == sidecar.SessionNodeMessage && node.NodeId != nil {
+			return *node.NodeId
+		}
+	}
+	t.Fatalf("the session's tree of %d nodes holds no message", len(answer.Tree))
+	return sidecar.Id{}
+}
+
 // The terminal's end of input ends ur and nothing else.
 func (self *userBot5Typed) end(t testing.TB) {
 	t.Helper()
@@ -235,6 +251,7 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		first.told(t, nil, sidecar.HarnessRpcSubscribe, nil)
 		first.prompt(t, state.Id, bot5TypedPrompt)
 		first.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer)
+		answered := first.said(t)
 		first.end(t)
 
 		// the same one, reached by its id, which kept what was said in it
@@ -244,24 +261,14 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		again.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer, bot5TypedNext, bot5TypedReply)
 
 		// a fork at her first answer takes another way, and the session it came from stays as it was
-		tree := struct {
-			Tree []*sidecar.SessionTreeNode `json:"tree"`
-		}{}
-		again.told(t, &tree, sidecar.HarnessRpcGetTree, nil)
-		said := []string{}
-		for _, node := range tree.Tree {
-			if node.Type == sidecar.SessionNodeMessage && node.NodeId != nil {
-				said = append(said, node.NodeId.String())
-			}
-		}
-		if len(said) != 4 {
-			t.Fatalf("the session's tree has the messages %v, want two prompts and two answers", said)
+		if later := again.said(t); later == answered {
+			t.Fatalf("the session's tree still ends at %s", answered)
 		}
 		moved := struct {
 			Session sidecar.Id `json:"session"`
 			Agent   sidecar.Id `json:"agent"`
 		}{}
-		again.told(t, &moved, sidecar.HarnessRpcFork, map[string]any{"entryId": said[1]})
+		again.told(t, &moved, sidecar.HarnessRpcFork, map[string]any{"entryId": answered.String()})
 		if moved.Session == state.Run || moved.Agent == state.Id {
 			t.Fatalf("the fork is the session itself: %+v", moved)
 		}

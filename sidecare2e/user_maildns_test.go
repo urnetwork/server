@@ -236,7 +236,7 @@ func TestE2eUserMaildns2(t *testing.T) {
 		}
 
 		// Also: Eve's network never paid. Its zone names no policy, by design, for which the app offers to verify.
-		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true})
+		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true, Unverified: true})
 		eve.openApps(ctx, t)
 		eveOn := eve.enable(ctx, t)
 		policy := "_mta-sts." + eve.apex + " TXT"
@@ -434,14 +434,18 @@ func TestE2eUserMaildns3(t *testing.T) {
 			t.Errorf("the check and the zone still hold a burned burner: %v", tables)
 		}
 
-		// The first burner is still in no row, and no resolver was asked for either.
+		// The first burner is still in no row, and no resolver was asked for it. For the second only URnetwork's check
+		// asked, at the two resolvers where it reads every record.
 		if tables := set.rowsNaming(ctx, t, receiving.Label); len(tables) != 0 {
 			t.Errorf("the server's rows name a burner that only receives, at the end: %v", tables)
 		}
-		for _, label := range []string{receiving.Label, replying.Label} {
-			if asked := set.askedFor(label); len(asked) != 0 {
-				t.Errorf("a resolver learned of a burner: %q", asked)
-			}
+		if asked := set.askedFor(receiving.Label); len(asked) != 0 {
+			t.Errorf("a resolver learned of a burner that only receives: %q", asked)
+		}
+		if asked := slices.DeleteFunc(set.askedFor(replying.Label), func(ask string) bool {
+			return strings.HasPrefix(ask, "urnetwork asks the "+worldDnsSiteResolver+" ") || strings.HasPrefix(ask, "urnetwork asks the "+worldDnsOutsideResolver+" ")
+		}); len(asked) != 0 {
+			t.Errorf("another than the check asked a resolver for a burner that replies: %q", asked)
 		}
 		set.outage(ctx, t, on)
 	})

@@ -82,8 +82,8 @@ func TestMailDnsMxWorld(t *testing.T) {
 
 // The mail records check reads one network's TLSA and policy rows while its
 // receivers are in each of these states. Only the key decides a TLSA, only
-// MTA-STS asks for a trusted certificate, and a handshake the router closes
-// with no receiver online is coverage.
+// MTA-STS asks for a trusted certificate, a handshake the router closes with no
+// receiver online is coverage, and one that nothing answers in time says nothing.
 func TestMailDnsMailHostRows(t *testing.T) {
 	const domain, mailHost, policyHost = "label.zone.example", "mx.label.zone.example", "mta-sts.label.zone.example"
 	now := time.Date(2026, 12, 17, 14, 30, 0, 0, time.UTC)
@@ -92,6 +92,7 @@ func TestMailDnsMailHostRows(t *testing.T) {
 		mailTrusted, otherKey     bool
 		policyTrusted             bool
 		alert                     tlsedgeservice.TlsAlertCode
+		silent                    bool
 		tlsaState, tlsaReason     string
 		policyState, policyReason string
 	}{
@@ -105,6 +106,8 @@ func TestMailDnsMailHostRows(t *testing.T) {
 			policyState: "by_design", policyReason: "no_receiver"},
 		{receivers: "of no known name", alert: tlsedgeservice.TlsAlertUnrecognizedName, tlsaState: "wrong", tlsaReason: "mx_starttls",
 			policyState: "wrong", policyReason: "policy_tls"},
+		{receivers: "just gone", alert: tlsedgeservice.TlsAlertInternalError, silent: true, tlsaState: "unreachable", tlsaReason: "mx_timeout",
+			policyState: "unreachable", policyReason: "mx_timeout"},
 	} {
 		receiver, err := sidecartest.NewScriptedMx(mailHost, nil, nil)
 		if err != nil {
@@ -136,6 +139,10 @@ func TestMailDnsMailHostRows(t *testing.T) {
 			policyHost + ".A":    policyHost + ". 300 IN A 198.51.100.44",
 		}
 		reader := &mailDnsReader{authorities: []string{"ns1", "ns2"}, validators: [2]string{"inside", "outside"}, roots: roots}
+		if sample.silent {
+			reader.limits = DefaultMailDnsSettings()
+			reader.limits.CheckTimeout = 200 * time.Millisecond
+		}
 		reader.exchange = func(_ context.Context, query *dns.Msg, endpoint, _ string) (*dns.Msg, error) {
 			reply := new(dns.Msg).SetReply(query)
 			recursive := slices.Contains(reader.validators[:], endpoint)
@@ -154,6 +161,11 @@ func TestMailDnsMailHostRows(t *testing.T) {
 				t.Errorf("%s: hello: %v", sample.receivers, err)
 				return
 			}
+			if sample.silent {
+				// until the check gives up
+				io.Copy(io.Discard, conn)
+				return
+			}
 			if err := tlsedgeservice.WriteTlsAlert(conn, sample.alert); err != nil {
 				t.Errorf("%s: alert: %v", sample.receivers, err)
 			}
@@ -162,6 +174,10 @@ func TestMailDnsMailHostRows(t *testing.T) {
 		reader.dial = func(_ context.Context, _, address string) (net.Conn, error) {
 			client, server := sidecartest.NewMxPipe(
 				&net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 40000}, &net.TCPAddr{IP: net.IPv4(198, 51, 100, 25), Port: 25})
+			if sample.silent {
+				// a connection whose deadline ends a read
+				client, server = net.Pipe()
+			}
 			serving.Add(1)
 			go func() {
 				defer serving.Done()

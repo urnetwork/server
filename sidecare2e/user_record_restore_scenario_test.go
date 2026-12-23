@@ -48,9 +48,17 @@ const (
 	rec3LinkAfter         = "target-b.txt"
 )
 
+// REC-3: Dana has a harness put back what it did to her files, with the `ur`
+// she installed (user_record_undo_test.go).
+func TestE2eUserRec3(t *testing.T) {
+	runUserRec3(t, newUserVariantRun(t, "REC-3", userVariantHosted))
+}
+
 // Dana previews ordinary edits, saves her own changes during apply, and later
 // decides a shell restore and a tainted run's separate restore on her phone.
-func TestE2eUserRec3(t *testing.T) {
+// The apply is held before its first move and both storage services are
+// stopped, which only a daemon inside the test allows.
+func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 	stock := readUserRec3Schedule(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
@@ -222,7 +230,12 @@ func TestE2eUserRec3(t *testing.T) {
 		// history, then inspect the redacted bytes that device actually receives.
 		digest := sha256.Sum256([]byte(agentWorking))
 		awaitPassiveVaultT3(t, ctx, "the phone's independently verified redacted file record", func(step context.Context) (bool, error) {
-			if err := reader.Sync(step, vaultId); err != nil {
+			err := reader.Sync(step, vaultId)
+			if err == nil {
+				// a device reads headers as it follows, and a body once it opens it
+				_, err = reader.FetchBodies(step, vaultId, func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindBlob })
+			}
+			if err != nil {
 				if churnLoadTransient(err) != "" || errors.Is(err, sidecar.ErrGkmKeyMissing) {
 					return false, nil
 				}

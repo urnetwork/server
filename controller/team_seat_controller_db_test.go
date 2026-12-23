@@ -210,6 +210,13 @@ func TestTeamSeatIsBoughtOnceAndLetsTheWaitingPersonIn(t *testing.T) {
 		forms, _ = self.env.seats.applied()
 		connect.AssertEqual(t, forms[1].Get("items[0][id]"), "si_seats_"+self.subscriptionId)
 		connect.AssertEqual(t, forms[1].Get("items[0][quantity]"), "2")
+
+		// bought in the same second as the first, it is revenue of its own
+		self.env.seats.invoiceAdded(t, self.subscriptionId, "in_synthetic_seat_again", 1, quote.AmountCents, time.Unix(prorationTime, 0), self.periods.secondEnd)
+		self.env.deliverInvoiceEvent(t, self.owner, "invoice.paid", "in_synthetic_seat_again")
+		renewals = testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeTeamSeat)
+		connect.AssertEqual(t, len(renewals), 2)
+		connect.AssertEqual(t, renewals[0].netRevenue+renewals[1].netRevenue, 2*model.UsdToNanoCents(0.7*float64(quote.AmountCents)/100))
 	})
 }
 
@@ -401,7 +408,7 @@ func TestTeamSeatsNotSold(t *testing.T) {
 
 		server.Tx(ctx, func(tx server.PgTx) {
 			model.EndTeamSubscriptionInTx(ctx, tx, self.networkId, self.subscriptionId, server.NowUtc())
-		})
+		}, server.TxReadCommitted, server.OptNoRetry())
 		requireTeamSeatError(t, refusal(1), TeamSeatErrorCodeNotSold)
 		connect.AssertEqual(t, self.seats(t, self.owner).Sold, false)
 

@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -46,6 +47,10 @@ func newTestStoreTeam(t testing.TB, ctx context.Context) *testStoreTeam {
 	teamStoreProcess = func() *TeamStore { return self.store }
 	appleVerifyNowFunc = func() time.Time { return self.now }
 	t.Cleanup(func() { teamStoreProcess, appleVerifyNowFunc = previousStore, previousAppleNow })
+	previousPackage, previousRate := playPackageNameFunc, playVerifyRateLimitFunc
+	playPackageNameFunc = func() string { return testComputePlayPackage }
+	playVerifyRateLimitFunc = func(clientSession *session.ClientSession) error { return nil }
+	t.Cleanup(func() { playPackageNameFunc, playVerifyRateLimitFunc = previousPackage, previousRate })
 	testSetTeamSeatNow(t, func() time.Time { return self.now })
 	return self
 }
@@ -132,6 +137,11 @@ func TestTeamStoreAppleMonth(t *testing.T) {
 			connect.AssertEqual(t, self.verifyApple(t, ctx, other, self.networkId), VerifyPurchaseStatusInvalid)
 			connect.AssertEqual(t, self.notifyApple(t, ctx, "DID_RENEW", "", other), false)
 		}
+		// nor does a family member's access going away end the buyer's Team
+		family := self.apple("team-1", start)
+		family["inAppOwnershipType"] = "FAMILY_SHARED"
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REVOKE", "", family), false)
+		connect.AssertEqual(t, self.paid(ctx), []int64{5, 0})
 
 		// the renewal fails and the store retries it for a while: the Team stays, with no more data
 		self.now = start.AddDate(0, 1, 0).Add(25 * time.Hour)
@@ -215,6 +225,47 @@ func TestTeamStorePlay(t *testing.T) {
 		connect.AssertEqual(t, voided("order-pro"), false)
 		connect.AssertEqual(t, voided("order-year"), true)
 		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+	})
+}
+
+// A refunded year ends every month's data at once, and the reversed refund gives each month back to the end it had.
+func TestTeamStoreAppleYearRefundReversed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestStoreTeam(t, ctx)
+		self.convert(t, ctx)
+		start := self.now.Add(-time.Hour)
+		claims := self.apple("team-year", start)
+		claims["productId"] = testTeamStoreYear
+		claims["expiresDate"] = float64(start.AddDate(1, 0, 0).UnixMilli())
+		claims["price"] = float64(80000)
+		months := func() (endTimes []time.Time, liveCount int) {
+			for _, balance := range testTeamBalances(t, ctx, self.networkId) {
+				if balance.grantKind == string(model.GrantKindTeam) {
+					endTimes = append(endTimes, balance.endTime)
+					if self.now.Before(balance.endTime) {
+						liveCount += 1
+					}
+				}
+			}
+			slices.SortFunc(endTimes, time.Time.Compare)
+			return
+		}
+
+		connect.AssertEqual(t, self.verifyApple(t, ctx, claims, self.networkId), VerifyPurchaseStatusCredited)
+		endTimes, liveCount := months()
+		connect.AssertEqual(t, []int{len(endTimes), liveCount}, []int{12, 12})
+
+		self.now = self.now.Add(time.Hour)
+		self.notifyApple(t, ctx, "REFUND", "", claims)
+		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+		_, liveCount = months()
+		connect.AssertEqual(t, liveCount, 0)
+
+		connect.AssertEqual(t, self.notifyApple(t, ctx, "REFUND_REVERSED", "", claims), true)
+		connect.AssertEqual(t, self.paid(ctx), []int64{5, 0})
+		restoredEndTimes, _ := months()
+		connect.AssertEqual(t, restoredEndTimes, endTimes)
 	})
 }
 

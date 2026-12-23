@@ -365,7 +365,7 @@ func stripeCreditTeamInvoicePaidInTx(
 			if err := model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
 				NetworkId:          networkId,
 				SubscriptionType:   model.SubscriptionTypeTeamSeat,
-				StartTime:          teamInvoice.seatPeriodStart,
+				StartTime:          model.TeamSeatRenewalStartInTx(ctx, tx, networkId, model.SubscriptionMarketStripe, teamInvoice.seatPeriodStart),
 				EndTime:            teamInvoice.seatPeriodEnd,
 				NetRevenue:         stripeTeamInvoiceNetRevenue(invoice, teamInvoice),
 				SubscriptionMarket: model.SubscriptionMarketStripe,
