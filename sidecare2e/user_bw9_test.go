@@ -32,10 +32,8 @@ import (
 const (
 	// How often a device looks at a waiting reply, a minute in the product.
 	bw9RetryInterval = time.Second
-	// How long a reply waits for one of Dana's computers in the part where her laptop stays off, 7 days in the product,
-	// and how long one device keeps the work to itself there, ten minutes otherwise.
-	bw9ReplyTimeout = 90 * time.Second
-	bw9ClaimTimeout = 15 * time.Second
+	// How long a reply waits for one of Dana's computers (D-BW-8).
+	bw9ReplyTimeout = 7 * 24 * time.Hour
 )
 
 // The stand-in for the laptop's prover hardware, which a case takes away and gives back: a host with no key set ready
@@ -53,9 +51,8 @@ func (self *bw9Prover) KeySet() []byte {
 	return self.FakeSmtpProver.KeySet()
 }
 
-// Gives Dana's laptop what sends mail, taken away until the case says so, and her world the edge it sends through. Her
-// devices keep a reply as long as the product does until short says otherwise, which each reads as its app opens.
-func bw9Sends(settings *bwHomeSettings, short *atomic.Bool) *bw9Prover {
+// Gives Dana's laptop what sends mail, taken away until the case says so, and her world the edge it sends through.
+func bw9Sends(settings *bwHomeSettings) *bw9Prover {
 	smoke := defaultWorldSmokeMailSettings()
 	measure := smoke.Prover
 	script := sidecartest.SmtpSendWorldProver(measure.DataProofByteCount)
@@ -83,11 +80,7 @@ func bw9Sends(settings *bwHomeSettings, short *atomic.Bool) *bw9Prover {
 		sender.RetryFirstTimeout, sender.RetryMaxTimeout = time.Second, 5*time.Second
 	}
 	settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
-		block := mail.Vault.Block
-		block.RetryInterval = bw9RetryInterval
-		if short.Load() {
-			block.ReplyTimeout, block.ClaimTimeout = bw9ReplyTimeout, bw9ClaimTimeout
-		}
+		mail.Vault.Block.RetryInterval = bw9RetryInterval
 	}
 	return prover
 }
@@ -350,12 +343,15 @@ func (self *bwApp) awaitBw9Notices(ctx context.Context, t testing.TB, count int)
 // Dana leaves three lists by mail. The first takes her message and returns it later; the second is left on both of her
 // devices at once and asks for HTML; the third is never told, because her laptop goes off before it can send.
 func TestE2eUserBw9(t *testing.T) {
-	if product := sidecar.DefaultMailBlockSettings(); product.ReplyTimeout != 7*24*time.Hour {
+	if product := sidecar.DefaultMailBlockSettings(); product.ReplyTimeout != bw9ReplyTimeout {
 		t.Fatalf("a reply waits %s for one of her computers, not 7 days", product.ReplyTimeout)
 	}
-	short := &atomic.Bool{}
 	var prover *bw9Prover
-	runBwCase(t, "BW-9", func(settings *bwHomeSettings) { prover = bw9Sends(settings, short) }, func(ctx context.Context, t testing.TB, bw *bwCase) {
+	var clock *sidecartest.CaseClock
+	runBwCase(t, "BW-9", func(settings *bwHomeSettings) {
+		prover = bw9Sends(settings)
+		clock = moveBw13Mail(settings, 2*bw9ReplyTimeout)
+	}, func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop, to, screens := bw.Handset, bw.Receiver, bw.Address, bw.closing.Screens()
 		devices := []*bwApp{phone, laptop}
 		if err := worldAgeMailEnable(ctx, bw.Network.NetworkId, defaultWorldSmokeMailSettings().SenderMailAge); err != nil {
@@ -483,14 +479,9 @@ func TestE2eUserBw9(t *testing.T) {
 			t.Errorf("two unsubscribes used %d connections of the day's quota", count)
 		}
 
-		// The laptop goes off right after Dana's Done and stays off past the reply's time, which is short from here on.
+		// The laptop goes off right after Dana's Done and stays off for the seven days the reply has.
 		prover.ready.Store(false)
-		short.Store(true)
 		bw.restartsBw9(t)
-		phone.Stop(ctx, t)
-		laptop.Stop(ctx, t)
-		laptop.Start(ctx, t)
-		phone.Start(ctx, t)
 		meadowDomain := bw.Domains.Get(t, "meadow.example")
 		meadow := newBwList(meadowDomain, "Meadow digest", "digest")
 		meadow.Unsubscribe = "<mailto:" + meadowDomain.Address("leave") + ">"
@@ -498,14 +489,9 @@ func TestE2eUserBw9(t *testing.T) {
 		phone.awaitBw9Messages(ctx, t, "inbox", meadow.Name, 3)
 		meadowKey, _ := bw.chooseBw9Unsubscribe(ctx, t, meadow)
 		phone.Done(ctx, t)
-		lapsed := time.After(bw9ReplyTimeout + bw9RetryInterval)
 		phone.awaitBw9State(ctx, t, meadowKey, "queued")
 		laptop.Stop(ctx, t)
-		select {
-		case <-lapsed:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
+		stepBw13Mail(ctx, t, clock, clock.Now().Add(bw9ReplyTimeout))
 		if bw.settings.Variant == userVariantHosted {
 			// on Community the laptop is also the store, so there is nothing for the phone to read or write until it is back
 			if entry := phone.awaitBw9State(ctx, t, meadowKey, "unsubscribe_failed"); entry.Failure != "timeout" {
