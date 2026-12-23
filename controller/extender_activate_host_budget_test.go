@@ -28,6 +28,9 @@ import (
 // wait (BudgetRetryAfterJitter), in seconds.
 var testBudgetRetryAfterJitterSeconds = int(DefaultExtenderActivateSettings().BudgetRetryAfterJitter / time.Second)
 
+// The same for a refusal by the address's budget (AddressRetryAfterJitter).
+var testAddressRetryAfterJitterSeconds = int(DefaultExtenderActivateSettings().AddressRetryAfterJitter / time.Second)
+
 // The address of host i of a fleet on one family: the ipv4 hosts spread over
 // the three documentation /24s in turn, and each ipv6 host in a /48 of its
 // own.
@@ -452,8 +455,8 @@ func TestExtenderActivateBudgetsEachAddress(t *testing.T) {
 			if refused.Activated || !strings.Contains(refused.Error, "activating an extender from this address over "+family) {
 				t.Fatalf("%s from %s was not refused by the address's budget: activated %t, %q", name, ip, refused.Activated, refused.Error)
 			}
-			if refused.RetryAfterSeconds <= 50*60 || 60*60+testBudgetRetryAfterJitterSeconds < refused.RetryAfterSeconds {
-				t.Errorf("%s: the refusal asks for %d seconds, want the rest of the hour", name, refused.RetryAfterSeconds)
+			if refused.RetryAfterSeconds <= 50*60 || 60*60+testAddressRetryAfterJitterSeconds < refused.RetryAfterSeconds {
+				t.Errorf("%s: the refusal asks for %d seconds, want the rest of the hour and up to half an hour", name, refused.RetryAfterSeconds)
 			}
 			connect.AssertEqual(t, testTotalAccountActionAttemptCount(t, ctx), attemptCount)
 		}
