@@ -218,10 +218,3 @@ func (self *userRevokeCli) converse(ctx context.Context, t testing.TB, question 
 	terminal.answer("yes")
 	return terminal.wait()
 }
-
-// api keeps the removal from a writer of a shared repo, which alarms at 24 h with no witness and stops at 72 h (owner
-// decision 129).
-func TestE2eUserStart4WithheldRemoval(t *testing.T) {
-	t.Skip("not built: a native device whose store is hosted runs no HeadCheck, so nothing raises the 24 h alarm or stops its writes " +
-		"at witness_bound_hours: attachConfigFollower (sidecar_config_follower_connect.go) attaches the witness with localOnly set")
-}
