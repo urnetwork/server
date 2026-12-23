@@ -318,9 +318,9 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		if _, err := team.RevokeDevice(ctx, ana, tablet, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
 			t.Fatalf("remove Ana's tablet: %v", err)
 		}
-		key, err := worldKeysAwaitGeneration(ctx, ana, repoId, oldKey.Generation()+1, defaultWorldKeysSettings())
-		if err != nil {
-			t.Fatal(err)
+		key, err := ana.Gkm.RotateRepo(ctx, repoId)
+		if err != nil || key.Generation() != oldKey.Generation()+1 || key.Cause() != sidecar.GkmCauseRemove {
+			t.Fatalf("Ana's laptop makes no key that leaves the tablet out: %+v, %v", key, err)
 		}
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatalf("Ben's phone asks api for the rest of the log: %v", err)
