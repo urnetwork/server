@@ -112,7 +112,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 
 		// She releases it with her touch at the computer that wrote it. Her phone cannot read the version its card names.
 		releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: question, reply: "y"}}, "enclave", "release", name, ref)
-		asked := world.askedAtDesk(ctx, t)
+		asked := world.askedAtDesk(ctx, t, releasing)
 		if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), first) || !strings.Contains(asked.Render.Text(), path) ||
 			asked.Channel != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE {
 			t.Fatalf("the desk shows the release as %+v", asked)
@@ -211,8 +211,9 @@ func (self *userEncWorld) approveAtDesk(ctx context.Context, t testing.TB) *side
 	return touch
 }
 
-// The request that waits at Dana's computer.
-func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB) *sidecar.SidecarRequestItem {
+// The request that waits at Dana's computer, asked by the release she started there. A release that ends before it has
+// asked anything fails with what its terminal says.
+func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB, releasing <-chan *userFlTerminal) *sidecar.SidecarRequestItem {
 	t.Helper()
 	approver, err := self.desk.core.ApprovalApprover()
 	if err != nil {
@@ -220,6 +221,11 @@ func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB) *sideca
 	}
 	var asked *sidecar.SidecarRequestItem
 	awaitPassiveVaultWithinT3(t, ctx, 30*time.Second, "the release's request at the desk", func(step context.Context) (bool, error) {
+		select {
+		case ended := <-releasing:
+			return false, fmt.Errorf("the release ended before Dana was asked: %v\n%s", ended.err, ended.output)
+		default:
+		}
 		waiting, err := approver.Pending(step)
 		if 0 < len(waiting) {
 			asked = waiting[0]
