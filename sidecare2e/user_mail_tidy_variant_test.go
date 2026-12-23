@@ -9,7 +9,7 @@
 // The assistant is an agent on the laptop, over a scripted local model. The network's policy decides for a newsletter
 // request and a calendar write that a person is asked, so both wait on the phone.
 //
-// Not here, and TestE2eUserMail6ModelAndReport says why: a model the person picks for spam, and a spam report.
+// Not here, and TestE2eUserMail6Model says why: a model the person picks for spam.
 
 package sidecare2e
 
@@ -129,9 +129,10 @@ func runUserMail6(t *testing.T) {
 		home.leaveCategoryAlone(ctx, t)
 		home.addEvent(ctx, t, invitation)
 		home.takeBack(ctx, t)
+		home.reportSpam(ctx, t)
 
 		if taken := reports.all(); len(taken) != 0 {
-			t.Errorf("the spam was reported with no one asked: %v", taken)
+			t.Errorf("URnetwork was told of spam it did not carry: %v", taken)
 		}
 		if after := userDecAbuseCaseCount(ctx); after != cases {
 			t.Errorf("the spam opened %d cases", after-cases)
@@ -465,8 +466,11 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 	if refused := self.tapUnsubscribe(t, message); refused.Ok || refused.Code != "MAIL_UNSUBSCRIBE_SCOPE" {
 		t.Errorf("Unsubscribe on a category's mail answered %+v (%s %s)", refused.Unsubscribe, refused.Code, refused.Message)
 	}
+	if refused := self.tapReport(t, self.Receiver, self.message(ctx, t, self.Receiver, "all", newest), true); refused.Ok || refused.Code != "MAIL_REPORT_SCOPE" {
+		t.Errorf("Report spam on a category's mail was answered %+v", refused)
+	}
 	if after := asked(); !slices.Equal(after, waiting) {
-		t.Errorf("the refused tap left the phone asking Sam %v, not %v", after, waiting)
+		t.Errorf("the refused taps left the phone asking Sam %v, not %v", after, waiting)
 	}
 	if after := len(self.Leaving.taken()); after != before {
 		t.Errorf("the refused tap sent %d requests", after-before)
@@ -493,6 +497,8 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	}
 	guest := self.Domains.Get(t, userMail6Friends).Address("linus")
 	agent := station.openAgent("secretary", userTool3Tools...)
+	// the repos an agent's registration makes
+	self.statements = append(self.statements, "repo_create(agents) by laptop", "repo_create(agent) by laptop")
 	read := func(name string, message *sidecar.MailInboxMessage) *computetest.ScriptedToolCall {
 		return userToolScriptedCall(t, "read-"+name, sidecar.HarnessToolMailRead, map[string]any{"id": message.Id})
 	}
@@ -601,6 +607,103 @@ func (self *userMail6Home) takeBack(ctx context.Context, t testing.TB) {
 	}
 	if after := len(self.World.dnssec.sender.Mx().Transactions()); after != received {
 		t.Errorf("Sam's verdict mailed the sender's provider %d times", after-received)
+	}
+}
+
+// What one of Burner's spam report calls answers.
+type userMail6Report struct {
+	Ok     bool                          `json:"ok"`
+	Code   string                        `json:"code"`
+	Report *sidecar.MailSpamReportResult `json:"report"`
+}
+
+// Taps Report spam on the device that takes Sam's mail.
+func (self *userMail6Home) tapReport(t testing.TB, device *bwApp, message *sidecar.MailInboxMessage, noticeSeen bool) *userMail6Report {
+	t.Helper()
+	answer, err := device.app.GetMail().Inbox().ReportSpam(message.Id, noticeSeen)
+	report := &userMail6Report{}
+	if err != nil || json.Unmarshal([]byte(answer), report) != nil || report.Ok != (report.Report != nil) {
+		t.Fatalf("Report spam on %q on the %s was answered %q: %v", message.Subject, device.Name, answer, err)
+	}
+	return report
+}
+
+// Sam reports spam, on the device that takes his mail. The first tap shows him the notice. URnetwork carried none of it
+// and is told of none of it, and the sender's provider hears of it only with his switch for that on, and then only once
+// he said yes to that one report. What each destination takes is DEC-4's: TestE2eUserDec4SpamReport and
+// TestE2eUserDec4ProviderReport.
+func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const reminder = "A last reminder about your prize"
+	inbox := self.Receiver.app.GetMail().Inbox()
+	requireSettings := func(what string, want *sidecar.MailSpamReportPreference) {
+		t.Helper()
+		answer, err := inbox.SpamReportSettings()
+		shown := &struct {
+			Settings *sidecar.MailSpamReportPreference `json:"settings"`
+		}{}
+		if err != nil || json.Unmarshal([]byte(answer), shown) != nil || shown.Settings == nil || *shown.Settings != *want {
+			t.Fatalf("%s the report switches read %s, not %+v: %v", what, answer, want, err)
+		}
+	}
+	requireReport := func(what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
+		t.Helper()
+		answered := self.tapReport(t, self.Receiver, message, noticeSeen)
+		if answered.Report == nil || answered.Report.Network != network || answered.Report.Provider != provider {
+			t.Fatalf("%s was answered %s %+v, not %s and %s", what, answered.Code, answered.Report, network, provider)
+		}
+		return answered.Report
+	}
+	prizes, service := self.Domains.Get(t, userMail6Prizes), self.Domains.Get(t, userMail6Lists)
+	taken := len(self.World.dnssec.sender.Mx().Transactions())
+
+	// the shop's reminder goes out through a mail service, which signs it as its own
+	if err := deliverBwMail(ctx, self.World, self.Dns, self.settings.Sender, &bwDelivery{
+		From: prizes.Address("winner"), To: []string{self.Address}, Message: &bwMessage{
+			From: prizes.Address("winner"), To: self.Address, Subject: reminder, Body: "Your prize waits until Sunday.", Signer: service,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	message := self.message(ctx, t, self.Receiver, "all", reminder)
+	settings := &sidecar.MailSpamReportPreference{ToNetwork: true, Notice: sidecar.MailSpamReportNotice}
+	requireSettings("before the first report", settings)
+	told := requireReport("the first report", message, false, sidecar.MailSpamReportStateNotice, sidecar.MailSpamReportStateOff)
+	if told.Notice != sidecar.MailSpamReportNotice {
+		t.Errorf("the first report shows the notice %q", told.Notice)
+	}
+	requireReport("the report after the notice", message, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStateOff)
+	settings.NoticeSeen = true
+	requireSettings("after the notice", settings)
+
+	// a phone that reads its mail through the laptop leaves the report to it
+	if self.run.Variant != userVariantHosted {
+		if refused := self.tapReport(t, self.Handset, message, true); refused.Ok || refused.Code != "MAIL_REPORT_PAIRED" {
+			t.Errorf("a report on a paired phone was answered %+v", refused)
+		}
+	}
+
+	if answer, err := inbox.SetSpamReportSettings(`{"to_provider":true}`); err != nil || !strings.Contains(answer, `"ok":true`) {
+		t.Fatalf("turn reports to providers on: %s, %v", answer, err)
+	}
+	settings.ToProvider = true
+	requireSettings("with reports to providers on", settings)
+	// nobody signed the forged one, so nothing says whose servers sent it
+	forged := self.message(ctx, t, self.Receiver, "spam", userMail6Prize)
+	requireReport("the forged message's report", forged, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStateNoProvider)
+	asked := requireReport("the report to the provider", message, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStatePending)
+	declined := self.Sam.decline(ctx, t, "phone", self.Handset.app, &casePersonCard{
+		Kind: sdk.SidecarApprovalKindRequest, Action: "mail_send", Reads: []string{service.Address("abuse")},
+	})
+	if asked.ApprovalId == nil || declined.ApprovalId.String() != asked.ApprovalId.String() {
+		t.Errorf("Sam declined %s, not the request %v of his report", declined.ApprovalId, asked.ApprovalId)
+	}
+	userRecoveryWait(ctx, t, "the laptop to read Sam's no to the report", func() (bool, error) {
+		answered := self.tapReport(t, self.Receiver, message, true).Report
+		return answered != nil && answered.Provider == sidecar.MailSpamReportStateRefused, fmt.Errorf("the report is %+v", answered)
+	})
+	if after := len(self.World.dnssec.sender.Mx().Transactions()); after != taken {
+		t.Errorf("the reports Sam did not approve mailed a provider %d times", after-taken)
 	}
 }
 

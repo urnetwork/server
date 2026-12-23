@@ -287,7 +287,11 @@ func (self *userMail7Home) unreadOnPhone() (int, error) {
 			return each.Unread, nil
 		}
 	}
-	return 0, fmt.Errorf("the phone counts no unread mail of %s: %s", self.Address, answer)
+	// an address with no unread mail is not listed
+	if !state.Complete {
+		return 0, fmt.Errorf("the phone counted a part of the inbox alone: %s", answer)
+	}
+	return 0, nil
 }
 
 // One connection of a stock mail app to the laptop's IMAP. It writes the commands its app writes, with its app's tags,
@@ -947,9 +951,39 @@ func finishUserMail7(ctx context.Context, t testing.TB, run *userVariantRun, hom
 		// the least a mailbox of a few short messages draws; what they weigh sealed is the store's own
 		expected.draws = map[string]int64{sidecar.QuotaMeterEvs: 1}
 	}
+	if home.laptopIsMailboxAdmin(ctx, t, expected.client) {
+		expected.statements = append(expected.statements, "repo_admin by laptop")
+	}
 	home.Closing.expect(expected)
 	home.Closing.finish(ctx, t)
 	run.Complete()
+}
+
+// Whether `ur mail enable` made the laptop an admin of the mailbox the phone made, so that no erasure waits for the
+// phone (DESIGN 15.7): it does where the mailbox's key has reached the laptop by then.
+func (self *userMail7Home) laptopIsMailboxAdmin(ctx context.Context, t testing.TB, client *sidecar.ConfigClient) bool {
+	t.Helper()
+	mail, err := self.Phone.app.Core().Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliases, err := mail.Aliases(ctx)
+	if err != nil {
+		t.Fatalf("the phone lists Dana's addresses: %v", err)
+	}
+	for _, alias := range aliases {
+		if alias.Address != self.Address {
+			continue
+		}
+		for _, admin := range client.State().Repo(alias.MailboxRepoId).GetAdmins() {
+			if bytes.Equal(admin.GetSidecarId(), self.Laptop.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin) {
+				return true
+			}
+		}
+		return false
+	}
+	t.Fatalf("the phone lists no address of Dana's among %d", len(aliases))
+	return false
 }
 
 // The guesses of MAIL-7's Also case, by what each may cost: a mail server that answers a guess at once would take a

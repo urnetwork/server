@@ -171,9 +171,9 @@ func runUserMail5(t *testing.T) {
 		self.removeBen(ctx, t, ben, nia, cleo)
 		self.makePrivate(ctx, t, cleo)
 		self.makeCustom(ctx, t, nia, cleo)
-		self.checkAdmin(ctx, t)
+		letters := self.checkAdmin(ctx, t, nia, cleo)
 
-		self.loseCreator(ctx, t, cleo)
+		self.loseCreator(ctx, t, cleo, letters)
 		self.finish(ctx, t, cleo)
 	})
 }
@@ -905,20 +905,93 @@ func (self *userMail5Team) makeCustom(ctx context.Context, t testing.TB, nia *us
 	self.awaitReply(ctx, t, self.Address, true)
 }
 
-// admin@ is nobody's to take: the app says so before Ana asks, and so does the laptop.
-func (self *userMail5Team) checkAdmin(ctx context.Context, t testing.TB) {
+// One letter to an address behind the studio's admin inbox.
+type userMail5AdminLetter struct {
+	subject string
+	body    string
+	repoId  sidecar.Id
+}
+
+// admin@ is nobody's to take as an address of their own: the app says so before Ana asks, and so does the laptop. She
+// makes the inbox behind it, and from then on every Owner and Admin of the studio reads what comes to admin@,
+// postmaster@ and abuse@, and nobody else does (DESIGN 15.8, "The admin inbox").
+func (self *userMail5Team) checkAdmin(ctx context.Context, t testing.TB, others ...*userMail5Person) []*userMail5AdminLetter {
 	t.Helper()
 	requireUserMail5AdminReserved(t, self.Ana)
-	before := len(self.Ana.book(t).Groups)
+	groupCount := len(self.Ana.book(t).Groups)
 	for _, args := range [][]string{{"id", "create", "admin"}, {"id", "create", "postmaster"}} {
 		words, err := self.Laptop.run(ctx, args...)
 		if err == nil || !strings.Contains(words, "reserved") {
 			t.Errorf("ur %s: %v\n%s", strings.Join(args, " "), err, words)
 		}
 	}
-	if after := len(self.Ana.book(t).Groups); after != before {
-		t.Errorf("asking for admin@ left %d groups more", after-before)
+	_, domain, _ := strings.Cut(self.Ana.Address, "@")
+	addresses := []string{"admin@" + domain, "postmaster@" + domain, "abuse@" + domain}
+	self.Ana.requireAdminInbox(ctx, t, addresses[0], sidecar.MailAdminInboxAbsent, false)
+	for _, address := range addresses {
+		self.awaitReply(ctx, t, address, false)
 	}
+
+	words := self.askLaptop(ctx, t, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"admin"}}, true, "id", "admin-create")
+	if !strings.Contains(words, addresses[0]+" takes mail, and postmaster@ and abuse@ with it") {
+		t.Errorf("ur id admin-create ends with %q", words)
+	}
+	// the inbox, what its receivers deposit in it, and what its Owners and Admins read of it
+	self.signed("Ana's laptop", "repo_create", "repo_grant", "repo_grant")
+	repoId := self.Ana.requireAdminInbox(ctx, t, addresses[0], sidecar.MailAdminInboxStanding, true)
+	if after := len(self.Ana.book(t).Groups); after != groupCount {
+		t.Errorf("making the admin inbox left %d groups more", after-groupCount)
+	}
+	letters := []*userMail5AdminLetter{}
+	for _, address := range addresses {
+		local, _, _ := strings.Cut(address, "@")
+		letter := &userMail5AdminLetter{subject: "To the studio's " + local, body: self.Privacy.Canary("a letter to " + local), repoId: repoId}
+		self.write(ctx, t, address, letter.subject, letter.body)
+		self.allRead(ctx, t, repoId, letter.subject, "sam@"+userMail5Customers, letter.body, self.Ana)
+		letters = append(letters, letter)
+	}
+	for _, person := range others {
+		self.follow(ctx, t, person)
+		if stranger := person.requireAdminInbox(ctx, t, addresses[0], sidecar.MailAdminInboxStanding, false); stranger != repoId {
+			t.Errorf("%s's phone sees admin@ deliver to %s, not %s", person.Name, stranger, repoId)
+		}
+		for _, letter := range letters {
+			person.requireNone(t, letter.subject)
+		}
+		if worldEvsAccess(person.Computer, repoId).Rights.Has(sidecar.AclEvsRead) {
+			t.Errorf("%s, a member, may read the studio's admin inbox", person.Name)
+		}
+	}
+	return letters
+}
+
+// Waits until the person's phone shows the network's admin inbox as far as state, holds what its Burner says of it to
+// whether they read it, and answers the repo its mail goes to.
+func (self *userMail5Person) requireAdminInbox(ctx context.Context, t testing.TB, address string, state sidecar.MailAdminInboxState, reads bool) sidecar.Id {
+	t.Helper()
+	var inbox *sidecar.MailAdminInbox
+	userRecoveryWait(ctx, t, self.Name+"'s phone to show admin@ as "+string(state), func() (bool, error) {
+		var err error
+		if inbox, err = self.Phone.Mail(ctx, t).AdminInbox(ctx); err != nil {
+			return false, err
+		}
+		return inbox.State == state && inbox.Reads == reads, fmt.Errorf("it is %s, read here %t", inbox.State, inbox.Reads)
+	})
+	answer, err := self.Phone.app.GetMail().Book().State()
+	shown := &struct {
+		AdminInbox *struct {
+			Address string `json:"address"`
+			State   string `json:"state"`
+			Reads   bool   `json:"reads"`
+		} `json:"admin_inbox"`
+	}{}
+	if err != nil || json.Unmarshal([]byte(answer), shown) != nil || shown.AdminInbox == nil {
+		t.Fatalf("%s's Burner shows no admin inbox: %v", self.Name, err)
+	}
+	if shown.AdminInbox.Address != address || shown.AdminInbox.State != string(state) || shown.AdminInbox.Reads != reads {
+		t.Errorf("%s's Burner shows admin@ as %+v, not %s and read here %t", self.Name, *shown.AdminInbox, state, reads)
+	}
+	return inbox.RepoId
 }
 
 // The words the Burner answers a person who checks admin@ with.
@@ -935,14 +1008,18 @@ func requireUserMail5AdminReserved(t testing.TB, person *userMail5Person) {
 }
 
 // Ana, whose laptop made the group, hands the studio to Cleo and leaves it. The group's address was hers to keep, so it
-// takes no more mail, and what it held stays with the people who read it.
-func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *userMail5Person) {
+// takes no more mail, and what it held stays with the people who read it. The admin inbox was the studio's, so Cleo, who
+// owns it now, reads what came to it before her.
+func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *userMail5Person, letters []*userMail5AdminLetter) {
 	t.Helper()
 	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address)
 	self.signed("Ana's computer", "admin_set")
 	self.signed("Cleo's computer", "admin_set", "member_revoke")
 	self.awaitReply(ctx, t, self.Address, false)
 	self.allRead(ctx, t, self.GroupId, userMail5Question, "sam@"+userMail5Customers, self.openedText(ctx, t, cleo, userMail5Question), cleo)
+	for _, letter := range letters {
+		self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
+	}
 }
 
 func (self *userMail5Team) finish(ctx context.Context, t testing.TB, cleo *userMail5Person) {
@@ -1048,6 +1125,30 @@ func runUserMail5Community(t *testing.T, bw *bwCase) {
 		})
 		awaitUserMail5Reply(ctx, t, bw.World, bw.Dns, bw.settings, custom.Address, false)
 		requireUserMail5AdminReserved(t, phone)
+
+		// admin@ comes to Dana's own mailbox once she makes it on the laptop, which takes the network's mail
+		adminAddress := "admin@" + domain
+		makeAdmin := func(person *userMail5Person) *userMail5Answer {
+			t.Helper()
+			return person.act(t, "making admin@", func(string) (string, error) {
+				return person.Phone.app.GetMail().Book().CreateAdminInbox()
+			}, map[string]any{})
+		}
+		laptop.requireAdminInbox(ctx, t, adminAddress, sidecar.MailAdminInboxAbsent, false)
+		if refused := makeAdmin(phone); refused.Ok || refused.Code != "MAIL_REFUSED" {
+			t.Errorf("a device that holds no store made admin@: %+v", refused)
+		}
+		awaitUserMail5Reply(ctx, t, bw.World, bw.Dns, bw.settings, adminAddress, false)
+		if taken := makeAdmin(laptop); !taken.Ok || taken.Address != adminAddress {
+			t.Fatalf("the laptop made admin@ as %+v", taken)
+		}
+		mailboxId := laptop.requireAdminInbox(ctx, t, adminAddress, sidecar.MailAdminInboxStanding, true)
+		for _, local := range []string{"admin", "postmaster", "abuse"} {
+			awaitUserMail5Reply(ctx, t, bw.World, bw.Dns, bw.settings, local+"@"+domain, true)
+			subject, body := "To the household's "+local, privacy.Canary("a letter to "+local)
+			write(local+"@"+domain, subject, body)
+			awaitUserMail5AllRead(ctx, t, bw.closing, bw.settings.Mail.Timeout, mailboxId, subject, customers.Address("sam"), body, laptop, phone)
+		}
 
 		// anybody else is a Team's to invite
 		status, answer, err := bw.World.T3().Api().Call(ctx, http.MethodPost, "/network/member-invite", "Bearer "+bw.Credential,

@@ -163,10 +163,15 @@ func runUserMail7LargeMailbox(t *testing.T) {
 		defer cancel()
 		const newest, news = "First of the new year", "While it downloads"
 		home.send(ctx, t, newest, "The newest message there is.")
-		messages, err := home.onPhone("INBOX")
-		if err != nil || len(messages) != 1 {
-			t.Fatalf("the phone's inbox holds %d messages: %v", len(messages), err)
-		}
+		var messages []*sidecar.MailInboxMessage
+		userRecoveryWait(ctx, t, "the phone's inbox to show the newest message", func() (bool, error) {
+			var err error
+			messages, err = home.onPhone("INBOX")
+			if err != nil || len(messages) != 1 {
+				return false, fmt.Errorf("the phone's inbox holds %d messages: %v", len(messages), err)
+			}
+			return true, nil
+		})
 		extra := privacy.Canary("message Dana's mail app reads")
 		start := time.Now()
 		home.fillMailbox(ctx, t, messages[0].RepoId, extra)
