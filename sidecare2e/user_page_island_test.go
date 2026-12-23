@@ -201,9 +201,16 @@ func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, ru
 	view := struct {
 		Harness *sitePageAgent `json:"harness"`
 	}{}
-	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpContinue, map[string]any{"run": run, "act": string(sidecar.SessionContinueActContinue)}, &view)
-	if view.Harness == nil || view.Harness.Agent == "" {
-		t.Fatalf("%s goes on with no chat: %+v", tab, view.Harness)
+	// a tab lost at the chat's end leaves its last words in the browser's spool, which the next one files first
+	var reply *sitePageReply
+	if err := self.page.await(ctx, func() bool {
+		reply = self.page.Request(ctx, t, tab, sidecar.HarnessPageOpContinue, map[string]any{"run": run, "act": string(sidecar.SessionContinueActContinue)})
+		return reply.Ok
+	}); err != nil {
+		t.Fatalf("%s does not go on with the chat: %v %s\n%s", tab, err, reply.raw, self.page.diagnosis())
+	}
+	if reply.into(t, &view); view.Harness == nil || view.Harness.Agent == "" {
+		t.Fatalf("%s goes on with no chat: %s", tab, reply.raw)
 	}
 	self.page.Prompt(ctx, t, tab, view.Harness, next)
 	self.page.AwaitSaid(ctx, t, tab, view.Harness, answer)
