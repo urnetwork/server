@@ -193,7 +193,7 @@ func (self *userFileReach) watchFolder(ctx context.Context, t testing.TB, name s
 	for path, text := range files {
 		writeUserFile(t, filepath.Join(folder, path), text)
 	}
-	if err := self.desk.core.WatchFileFolder(folder, self.desk.cli.home, nil); err != nil {
+	if err := self.desk.core.WatchFilePaths(folder, self.desk.cli.home, watchUserFileFolder); err != nil {
 		t.Fatalf("watch %s: %v", name, err)
 	}
 	t.Cleanup(func() { self.desk.core.UnwatchFileFolder(folder) })
