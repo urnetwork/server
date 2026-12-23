@@ -154,6 +154,10 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		// the phone holds the signed policy too, without which it shows none of its approval settings
 		search.install(ctx, world.phone.app.Core())
+		if world.closing != nil {
+			world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
+				`compute_search_float's pass failed`, 1, 1)
+		}
 		run(ctx, t, world, search)
 	})
 }
@@ -697,10 +701,11 @@ func (self *userToolSearchDisks) open(name string) (sidecar.SidecarStoreBackend,
 	return self.backends[name], nil
 }
 
-// Holds that no file of the computers, of the desk's app and of the phone holds any of a search's results, where the desk's
-// own file of the run that read them reads as it was written.
+// Holds that no file of the desk, of its app and of the phone holds any of a search's results, each sealed one read through
+// the device that sealed it, where a file of the run that read them reads as the device wrote it.
 func (self *userToolSearchDisks) requireNoResult(t testing.TB, world *userToolWorld, runId sidecar.Id, results ...string) {
 	t.Helper()
+	const phoneName = "the phone"
 	files := map[string][]byte{}
 	func() {
 		self.stateLock.Lock()
@@ -727,10 +732,7 @@ func (self *userToolSearchDisks) requireNoResult(t testing.TB, world *userToolWo
 			}
 		}
 	}()
-	if !slices.ContainsFunc(slices.Collect(maps.Values(files)), func(content []byte) bool { return bytes.Contains(content, []byte(runId.String())) }) {
-		t.Fatalf("none of the computers' %d files reads as the run's", len(files))
-	}
-	for name, root := range map[string]string{"the desk's folder": filepath.Dir(world.desk.cli.home), "the phone": world.phone.settings.StateDir} {
+	for name, root := range map[string]string{"the desk's folder": filepath.Dir(world.desk.cli.home), phoneName: world.phone.settings.StateDir} {
 		count := len(files)
 		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -752,6 +754,25 @@ func (self *userToolSearchDisks) requireNoResult(t testing.TB, world *userToolWo
 		}
 		t.Logf("%s keeps %d files", name, len(files)-count)
 	}
+	opened := 0
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		owner, _, _ := strings.Cut(name, ": ")
+		core := map[string]*sidecar.Sidecar{world.desk.device.Name: world.desk.core, phoneName: world.phone.app.Core()}[owner]
+		content, sealed, err := openUserToolSearchFile(core, name, files[name])
+		if err != nil {
+			t.Errorf("read what %s keeps: %v", name, err)
+		}
+		if sealed {
+			files[name] = content
+			opened += 1
+		}
+	}
+	t.Logf("read %d files, %d of them sealed", len(files), opened)
+	if !slices.ContainsFunc(slices.Collect(maps.Values(files)), func(content []byte) bool {
+		return bytes.Contains(content, []byte(runId.String())) || bytes.Contains(content, runId.Bytes())
+	}) {
+		t.Fatalf("none of the devices' %d files reads as the run's", len(files))
+	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		for _, result := range results {
 			if bytes.Contains(files[name], []byte(result)) {
@@ -759,6 +780,62 @@ func (self *userToolSearchDisks) requireNoResult(t testing.TB, world *userToolWo
 			}
 		}
 	}
+}
+
+// What a sealed file or log of core's network holds, whose class stands clear in its header. sealed is false for every other
+// file.
+func openUserToolSearchFile(core *sidecar.Sidecar, name string, raw []byte) (content []byte, sealed bool, err error) {
+	// a magic of four bytes, the version, the generation of eight, and the class behind its length
+	const classAt = 14
+	magic := string(raw[:min(4, len(raw))])
+	if magic != "URSF" && magic != "URSL" {
+		return nil, false, nil
+	}
+	if len(raw) < classAt || len(raw) < classAt+int(raw[classAt-1]) {
+		return nil, true, io.ErrUnexpectedEOF
+	}
+	if core == nil {
+		return nil, true, errors.New("sealed by no device of the case")
+	}
+	_, path, found := strings.Cut(name, "net/"+core.NetworkId().String()+"/")
+	if !found {
+		return nil, true, errors.New("sealed for another network")
+	}
+	if path == "keychain.ur" {
+		// the network's keys alone, which no store opens
+		return nil, false, nil
+	}
+	local := core.LocalStore()
+	if scratch, found := strings.CutPrefix(path, ".scratch/"); found {
+		local, path = sidecar.ScratchStoreForTest(local), scratch
+	}
+	store, err := local.Directory("", string(raw[classAt:classAt+int(raw[classAt-1])]))
+	if err != nil {
+		return nil, true, err
+	}
+	if magic == "URSL" {
+		log, err := sidecar.OpenSidecarStoreLog(store, path)
+		if err == nil {
+			err = log.Read(func(_ uint64, record []byte) error {
+				content = append(append(content, record...), '\n')
+				return nil
+			})
+		}
+		if errors.Is(err, sidecar.ErrSidecarStoreAbsent) {
+			err = nil
+		}
+		return content, true, err
+	}
+	reader, err := store.Open(path)
+	if errors.Is(err, sidecar.ErrSidecarStoreAbsent) {
+		// the device took it away since the list
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	content, err = io.ReadAll(reader)
+	return content, true, errors.Join(err, reader.Close())
 }
 
 // The searches the broker gave an authorization, each once however often it was asked for or paid again.

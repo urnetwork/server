@@ -69,8 +69,8 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		journey.withholdTainted(ctx, t)
 		journey.searchUnindexed(ctx, t)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
 		closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")

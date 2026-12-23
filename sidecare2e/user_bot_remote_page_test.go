@@ -423,6 +423,11 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		if err := json.Unmarshal(userBot5PageValue(t, raw), same); err != nil {
 			t.Fatal(err)
 		}
+		// a relayed event names the device it came from, which the laptop's own leave out
+		if same.Enclave != self.target {
+			t.Fatalf("the page has event %d as %q's, not the laptop's", same.Seq, same.Enclave)
+		}
+		same.Enclave = ""
 		heard = append(heard, same)
 	}
 	assertUserBot5Replay(t, said, heard)

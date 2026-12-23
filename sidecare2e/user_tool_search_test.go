@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/searchsigner"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -405,6 +406,9 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		})
 		world.closing.registered(userToolLaptop, userToolLaptop)
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the last payee stands on the published list")
+		// the signer and the broker each say so once
+		world.closing.causes(sidecartest.CaseSurpriseError, "the last payee stands on the published list",
+			`search_sanctions_record: the screen refused a payee its lists name|a web search sanctions record \(payee_refused\) was kept for review`, 2, 2)
 		world.closing.terminalSays(userTool1Excerpt, sidecar.WebSearchCodeRateLimited, sidecar.WebSearchCodeSearchOff)
 		qualification.hold()
 	})

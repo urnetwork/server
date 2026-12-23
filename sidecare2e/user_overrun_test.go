@@ -683,6 +683,11 @@ func TestE2eUserOvr2Holds(t *testing.T) {
 		desk.checkBalance(ctx, "after the record past the model's bounds", funding-hold-userPay7SearchPrice, hold)
 		corrected := world.correctRecord(ctx, 1_000, 250)
 		desk.checkBalance(ctx, "after the record was put right", funding-hold-userPay7SearchPrice-corrected, 0)
+		if err := world.closing.Surprises().Expect("the provider recorded far more tokens for the first call than Dana's laptop counted in the answer it opened, "+
+			"told once by the laptop and once by its app (DESIGN-COMPUTE 6.7)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventChargeMismatch)+`\b`, 2, 2); err != nil {
+			t.Fatal(err)
+		}
 		dana.came(ctx, []string{ask, answer, task, found}, &userOvrCame{saygm: "in use", engy: "in use", statements: userOvrDanaLog(2), costs: []userOvrCost{
 			{model: userOvrTeeCharged, amount: hold, count: 1}, {model: userOvrTeeCharged, amount: corrected, count: 1},
 			{kind: computemodel.ComputeChargeKindWebSearch, amount: userPay7SearchPrice, count: 1},

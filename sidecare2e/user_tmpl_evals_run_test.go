@@ -276,8 +276,9 @@ func TestE2eUserTmpl15(t *testing.T) {
 			"a rule": "Write clean code.", "a rewording": "Keep the code clean.", "a task": tmpl15PartOf(7).title()})
 		qualification.finish(t)
 	}, func(t testing.TB, world *tmplChecksWorld) {
-		// 648 agents take most of the ten minutes such a case has
-		world.life, world.runWait = 9*time.Minute, 8*time.Minute
+		// 648 agents have most of the ten minutes such a case may take. They wait on the vault, not for a processor, so
+		// three times the usual number work at once
+		world.life, world.runWait, world.parallel = 9*time.Minute, 8*time.Minute, 24
 	})
 }
 

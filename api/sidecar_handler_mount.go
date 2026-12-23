@@ -41,6 +41,8 @@ package api
 //     - on Pro with its log on the network's own devices (§48.11, D-TIER-11; model.NetworkLogLocal), no state ever loads:
 //     a bound client JWT is again the network's client with no member, role or consent, and reads the balance, the
 //     plans and the pay as you go state alone (ComputeApiCaller.LocalLog);
+//     - an admin token of one view's command, which `ur compute` presents for a Community network's owner: the owner's
+//     sign-in, for that read alone (compute_view_command.go);
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
 //     right reaches (§9.10).
 //  4. The body, read to the frame's bound and one byte more, so a longer one is refused whole.
@@ -305,6 +307,10 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			} else {
 				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusUnauthorized, code: computeApiRefusalUnauthenticated})
 			}
+			return
+		}
+		if clientSession.AdminCommand != nil && session.AdminCommandRouteRegistered(method, path) {
+			self.serveViewCommand(w, r, clientSession, route)
 			return
 		}
 		caller, refusal := self.callerOf(clientSession)

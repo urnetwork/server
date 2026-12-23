@@ -1501,8 +1501,6 @@ func TestE2eUserFile5Search(t *testing.T) {
 		}
 		search.book(ctx, world.network.NetworkId, 1)
 		world.closing.registered(userToolLaptop)
-		world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
-			`compute_search_float's pass failed`, 1, 1)
 		installUserFilePolicy(ctx, t, search, world.phone.app.Core())
 		search.closes(ctx, world, map[string]string{"what she asked": prompt, "the query": userTool1Query})
 	})

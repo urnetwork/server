@@ -97,8 +97,11 @@ func (self *userImportRoomWorld) bindRemoteBilling(binding sidecar.ProgramImport
 	return errors.New("the binding names no room")
 }
 
-// The agent whose budget the import's machine and model spend.
+// The agent whose budget the import's machine and model spend. One of the product's rooms says it itself, while it runs.
 func (self *userImportRoom) billingAgentId() sidecar.Id {
+	if self.product != nil {
+		return sidecar.ProgramImportBillingForTest(self.world.t, self.room.guest.Sidecar())
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.claim.AgentId

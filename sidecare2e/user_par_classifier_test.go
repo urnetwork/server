@@ -17,13 +17,16 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Why the classifier's close leaves the privacy scan out: TestE2eUserPar1 plants Cleo's files, and scans for them.
+const userParPagesPublic = "the test reads three public pages and two copies of them; TestE2eUserPar1 scans the traffic, the stores and the logs of Cleo's own files"
+
 // A run that read the web asks for two pages it composed the addresses of, and two reads, in one response. The check
 // answers no score until it has one asked for each fetch and both reads ended, so a check that took the fetches one at
 // a time, or the reads after them, would never answer. Nobody is asked.
 func TestE2eUserPar1Classifier(t *testing.T) {
 	stock := readUserParStock(t, "PAR-1")
 	t.Cleanup(func() { stock.report(t) })
-	withSafeDesk(t, &safeDeskArgs{Name: "cleo-pages"}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
+	withSafeDesk(t, &safeDeskArgs{Case: "PAR-1", Privacy: userParPagesPublic, Name: "cleo-pages"}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		site := &userParDesk{settings: defaultUserParDeskSettings(), stock: stock, world: desk.world, network: desk.network, witness: desk.spare}
 		repoId, err := desk.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {

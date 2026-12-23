@@ -521,8 +521,8 @@ func TestE2eUserTier8(t *testing.T) {
 			markets []string
 		}{
 			{instant: miaEnd.Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier, model.SubscriptionMarketMonero}},
-			// past her Monero term
-			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier}},
+			// past her year, in the 30 days a term paid by hand can still be renewed in
+			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier, model.SubscriptionMarketMonero}},
 		} {
 			held := look(mia, expected.instant)
 			if held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) {
@@ -566,7 +566,10 @@ func TestE2eUserTier8(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.showed("Sam's phone", "the plan sheet", word, `"network_plan":"community"`)
-		world.closing.expect(tierDeskBuyer(dana), tierDeskPhoneBuyer(sam, phone), tierDeskBuyer(mia), tierSoloNetwork(team.WorldNetwork, note))
+		// a team has its directory from the start
+		acme := tierSoloNetwork(team.WorldNetwork, note)
+		acme.statements = append([]string{"repo_create(directory) by laptop"}, acme.statements...)
+		world.closing.expect(tierDeskBuyer(dana), tierDeskPhoneBuyer(sam, phone), tierDeskBuyer(mia), acme)
 	})
 }
 
