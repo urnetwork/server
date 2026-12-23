@@ -37,6 +37,7 @@ func TestAppleRestoreMovesDeletedAccountSubscriptionDb(t *testing.T) {
 		ctx := context.Background()
 		products := []string{"supporter_monthly_26"}
 		now := server.NowUtc().Truncate(time.Millisecond)
+		appleMoveDbLedgerStart(ctx, now.Add(-90*24*time.Hour))
 
 		// the account the subscription was bought for, credited, then deleted
 		// inside its paid period
@@ -194,6 +195,7 @@ func TestAppleRestoreMovesUnreachableGuestSubscriptionDb(t *testing.T) {
 		ctx := context.Background()
 		products := []string{"supporter_monthly_26"}
 		now := server.NowUtc().Truncate(time.Millisecond)
+		appleMoveDbLedgerStart(ctx, now.Add(-90*24*time.Hour))
 
 		guestNetworkId, guestUserId := appleMoveDbGuest(ctx, now)
 		originalTransactionId := "apple-guest-orig-" + server.NewId().String()
@@ -388,6 +390,7 @@ func TestAppleEndedWindowFromBeforeTheLedgerIsNotCreditedAgainDb(t *testing.T) {
 		products := []string{"supporter_monthly_26"}
 		now := server.NowUtc().Truncate(time.Millisecond)
 		purchaseTime := now.Add(-20 * 24 * time.Hour)
+		appleMoveDbLedgerStart(ctx, now.Add(-10*24*time.Hour))
 		endTime := now.Add(10 * 24 * time.Hour).Truncate(time.Second).Add(SubscriptionGracePeriod)
 
 		guestNetworkId, _ := appleMoveDbGuest(ctx, now)
