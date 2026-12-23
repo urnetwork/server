@@ -561,7 +561,8 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 }
 
 // Dana turns a repo's index off at her terminal. A search leaves the repo out and says so; one that names it scans what
-// the device holds of the ref's newest version, which the push that turned the index off moved.
+// the device holds of the ref's newest version, which the push that turned the index off moved: the names of the files
+// it read there, as a device keeps no text to scan (DESIGN §11.14), and the answer says that the index is off.
 func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.code.id.String(), "off").Finish()
@@ -587,9 +588,9 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
 	}
 	var named sidecar.SearchToolResult
-	readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "harbormaster", "repos": []string{self.code.id.String()}}, &named)
-	if scanned := hits(&named); len(scanned) != 1 || scanned[0].Source != "content" || scanned[0].Open == nil || scanned[0].Open.Arguments["path"] != "src/master.go" {
-		t.Fatalf("a search that names the repo shows %+v", scanned)
+	readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "master", "repos": []string{self.code.id.String()}}, &named)
+	if scanned := hits(&named); !excluded(named.Coverage) || len(scanned) != 1 || scanned[0].Source != "content" || scanned[0].Open == nil || scanned[0].Open.Arguments["path"] != "src/master.go" {
+		t.Fatalf("a search that names the repo shows %+v over %+v", scanned, named.Coverage)
 	}
 	var status sidecar.SearchStatusToolResult
 	readUserRecordMcp(ctx, t, session, "search_status", map[string]any{"repos": []string{self.code.id.String()}}, &status)
@@ -599,7 +600,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 		t.Fatalf("search_status does not say the index is off: %+v", status)
 	}
 	// the terminal's search of the named repo shows the same file, and ends as grep does
-	output, err := self.Laptop.command(ctx, "search", "harbormaster", "--repo="+self.code.id.String(), "--format=json").Output()
+	output, err := self.Laptop.command(ctx, "search", "master", "--repo="+self.code.id.String(), "--format=json").Output()
 	if err != nil {
 		t.Fatalf("ur search on the laptop: %v (%s)", err, output)
 	}
