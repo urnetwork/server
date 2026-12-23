@@ -148,7 +148,7 @@ func readSettlementRowsInTx(ctx context.Context, tx server.PgTx, contractId serv
 		}
 		return result.Err()
 	})
-	batch.Queue(settlementEscrowReadSql, contractId).Query(func(result pgx.Rows) error {
+	batch.Queue(renderContractIdDays(settlementEscrowReadSql, contractId), contractId).Query(func(result pgx.Rows) error {
 		for result.Next() {
 			var escrow contractSettlementEscrow
 			if err := result.Scan(&escrow.balanceId, &escrow.amount, &escrow.start, &escrow.revenue); err != nil {
@@ -170,7 +170,7 @@ func readSettlementRowsInTx(ctx context.Context, tx server.PgTx, contractId serv
 // their rows to retained.
 func queueContractParticipantRows(batch *pgx.Batch, contractId server.Id, owner contractParticipantOwner, retained *[]ContractParticipant) {
 	read := func(query string) {
-		batch.Queue(query, contractId).Query(func(rows pgx.Rows) error {
+		batch.Queue(renderContractIdDays(query, contractId), contractId).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var participant ContractParticipant
 				if err := rows.Scan(&participant.ClientId, &participant.NetworkId); err != nil {

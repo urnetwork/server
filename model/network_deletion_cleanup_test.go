@@ -731,6 +731,10 @@ var deletedNetworkKeptTables = map[string]string{
 	"contract_origin_linger": deletedNetworkKeepRetention,
 	// the OAuth applications: its client_id names an application, not ours
 	"oauth_client": deletedNetworkKeepRetention,
+	// the daily free grant's progress, one row a day for all networks: its
+	// network id is the walk's cursor, cleared when the day's walk ends
+	// (transfer_balance_grant_progress_schema.go)
+	"transfer_balance_grant_progress": deletedNetworkKeepRetention,
 	// 30 days with its transition (VerifyOriginalRetention), deleted by the
 	// retention alone
 	"verify_original_request_lookup": deletedNetworkKeepRetention,
@@ -750,10 +754,6 @@ var deletedNetworkKeptTables = map[string]string{
 	// a census's objects, kept until well past publication and a finalized
 	// root's coverage (ctf_model.go RemoveCtfCensusObjectsBefore)
 	"ctf_census_object": deletedNetworkKeepRetention,
-	// one row a day: how far the daily free grant is. Its cursor is a network's
-	// id while the day is walked, and zero once a pass is over
-	// (free_grant_day_model.go)
-	"transfer_balance_grant_progress": deletedNetworkKeepRetention,
 
 	"network_extender":                  deletedNetworkKeepExtenderStub,
 	"network_extender_measurement":      deletedNetworkKeepWithdrawnMeasurement,

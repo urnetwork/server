@@ -246,7 +246,6 @@ func testConnect(
 	nackDroppedByteCount := ByteCount(0)
 	pauseTimeout := 200 * time.Millisecond
 	sequenceIdleTimeout := 5 * time.Second
-	clientSequenceIdleTimeout := sequenceIdleTimeout
 	minResendInterval := 10 * time.Millisecond
 
 	// switch config.transportMode {
@@ -578,6 +577,16 @@ func testConnect(
 
 	clientSettingsA := connect.DefaultClientSettings()
 	hermeticWebRtc(clientSettingsA)
+	// Under Required a client sends its identity proof again, at widening
+	// gaps, until its establishment window (TlsTimeout) ends. A send sequence
+	// that idles out inside a gap makes the next proof open a new sequence,
+	// which starts a handshake and a proof window of its own, so the control
+	// messages of a slow run never settle. Production's idle timeouts are
+	// longer than the window, so Required idles past it here too.
+	sendSequenceIdleTimeout := sequenceIdleTimeout
+	if config.enableEncryption && !config.allowFallback {
+		sendSequenceIdleTimeout = max(sequenceIdleTimeout, clientSettingsA.EncryptionSettings.TlsTimeout)
+	}
 	clientSettingsA.SendBufferSettings.SequenceBufferSize = 0
 	clientSettingsA.SendBufferSettings.AckBufferSize = 0
 	clientSettingsA.SendBufferSettings.AckTimeout = sequenceStateTimeout
@@ -597,6 +606,7 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsA.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsA.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
+	clientSettingsA.SendBufferSettings.IdleTimeout = sendSequenceIdleTimeout
 	clientSettingsA.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsA.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsA.ControlPingTimeout = 30 * time.Second
@@ -622,15 +632,7 @@ func testConnect(
 	encryptionSessionIdleTimeout := 0 * time.Second
 	if config.enableEncryption && !config.allowFallback {
 		encryptionSessionIdleTimeout = sequenceStateTimeout
-		// Nor does Required take the short send idle time. An established
-		// session resends its identity proof after 2, 6, 14 and 30 s, and a
-		// resend past the idle time opens a new send sequence, which starts a
-		// new handshake with resends of its own: on a slow carrier there is
-		// always a control in flight, and the drain wait below never ends. A
-		// real client's sequences outlive the resends.
-		clientSequenceIdleTimeout = connect.DefaultSendBufferSettings().IdleTimeout
 	}
-	clientSettingsA.SendBufferSettings.IdleTimeout = clientSequenceIdleTimeout
 	if config.enableEncryption {
 		clientSettingsA.EncryptionSettings.Mode = connect.EncryptionModeRequired
 		if config.allowFallback {
@@ -665,7 +667,7 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsB.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsB.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
-	clientSettingsB.SendBufferSettings.IdleTimeout = clientSequenceIdleTimeout
+	clientSettingsB.SendBufferSettings.IdleTimeout = sendSequenceIdleTimeout
 	clientSettingsB.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsB.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsB.ControlPingTimeout = 30 * time.Second

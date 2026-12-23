@@ -1942,7 +1942,16 @@ func SetContractStream(
 //
 // The join of the contract is bound to its day (contract_id_day_bound.go);
 // callers render it with the contract's id.
-var contractExtenderInsertSql = boundContractIdEqualities(`
+//
+// Nearly every contract has no such endpoint and gets no row, so a creation
+// first asks for the endpoints alone and sends the insert only for those it
+// was given (contract_extender_endpoints.go). A prober shard's creation sends
+// this statement, whose reply carries its completion clock.
+var contractExtenderInsertSql = contractExtenderInsertFromSql(contractExtenderEndpointsSql("$2", "$3", "$4", "$5"), "$4")
+
+// The insert for the endpoints (extender_id, party, client_id) a query names.
+func contractExtenderInsertFromSql(endpointsSql string, sourceParty string) string {
+	return boundContractIdEqualities(`
 	INSERT INTO contract_extender (
 		contract_id,
 		extender_id,
@@ -1958,23 +1967,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 		network_extender.client_id,
 		network_extender.network_id,
 		transfer_contract.create_time
-	FROM (
-		SELECT DISTINCT extender_id, $4::varchar AS party, client_id
-		FROM network_client_connection
-		WHERE
-			client_id = $2 AND
-			connected AND
-			extender_id IS NOT NULL
-
-		UNION ALL
-
-		SELECT DISTINCT extender_id, $5::varchar AS party, client_id
-		FROM network_client_connection
-		WHERE
-			client_id = $3 AND
-			connected AND
-			extender_id IS NOT NULL
-	) AS endpoint
+	FROM (`+endpointsSql+`) AS endpoint
 	INNER JOIN network_extender ON
 		network_extender.extender_id = endpoint.extender_id AND
 		network_extender.active
@@ -1984,7 +1977,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 		-- the extender's own network relays nothing to itself: its own
 		-- provider client, and the clients of its network behind its address
 		network_extender.network_id <> CASE
-			WHEN endpoint.party = $4::varchar THEN transfer_contract.source_network_id
+			WHEN endpoint.party = `+sourceParty+`::varchar THEN transfer_contract.source_network_id
 			ELSE transfer_contract.destination_network_id
 		END AND
 		-- a public provider dials the platform directly (J4)
@@ -2033,6 +2026,7 @@ var contractExtenderInsertSql = boundContractIdEqualities(`
 			)
 		)
 `, "transfer_contract.contract_id = $1", 1)
+}
 
 // The ProvideModePublic key that marks a public provider in
 // contractExtenderInsertSql, as the literal the statement compares
@@ -2260,6 +2254,7 @@ func createTransferEscrowInTx(
 	streamId := bindContractStreamAtInsert(ctx, contractId)
 	var expirationTime time.Time
 	var completedAt *time.Time
+	var extenders *contractExtenderEndpoints
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		for _, balanceId := range balanceIds {
 			escrow := balanceEscrows[balanceId]
@@ -2323,16 +2318,22 @@ func createTransferEscrowInTx(
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 
 		if 0 < contractTransferByteCount {
-			batch.Queue(renderContractIdDays(contractExtenderInsertSql, contractId), contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+			if shardDeadline == nil {
+				extenders = queueContractExtenderEndpoints(batch, sourceId, destinationId)
+			} else {
+				// before the statement below, whose reply is the completion clock
+				batch.Queue(renderContractIdDays(contractExtenderInsertSql, contractId), contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
+			}
 			// The same commit publishes only the exact expected revision. A
 			// legacy or concurrent writer leaves a miss rather than stale credit.
 			completedAt = queueContractPublicationClock(batch, netEscrowPublishAdmissionCacheSQL, netEscrowPublishAdmissionCacheCompletionClockSql,
 				shardDeadline, netEscrowAdmissionCacheArgs(pending, balanceIds)...)
 		} else {
-			completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
+			extenders, completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
 		}
 	})
 	requireContractPublicationDeadline(shardDeadline, completedAt)
+	extenders.insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, contractId)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "create", expirationTime)
@@ -3329,15 +3330,7 @@ func createContractNoEscrowInTx(
 		DefaultContractExpiration.Milliseconds(),
 		streamId,
 	).Scan(&expirationTime))
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		renderContractIdDays(contractExtenderInsertSql, contractId),
-		contractId,
-		sourceId,
-		destinationId,
-		ContractPartySource,
-		ContractPartyDestination,
-	))
+	readContractExtenderEndpointsInTx(ctx, tx, sourceId, destinationId).insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, contractId)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "create", expirationTime)
@@ -3530,7 +3523,8 @@ var lockContractForCloseReportOrderSql = `
 		source_id,
 		destination_id,
 		outcome,
-		dispute
+		dispute,
+		close_time
 	FROM transfer_contract
 	WHERE
 		contract_id = $1 AND
@@ -3575,6 +3569,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	var destinationId server.Id
 	var outcome *ContractOutcome
 	var dispute bool
+	var closeTime *time.Time
 	var party ContractParty
 
 	result, err := tx.Query(
@@ -3585,7 +3580,7 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			found = true
-			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute))
+			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute, &closeTime))
 			switch {
 			case requestedParty == ContractPartySource && clientId == sourceId:
 				party = ContractPartySource
@@ -3632,11 +3627,8 @@ func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
 		}
 	}
 	if outcome != nil {
-		if *outcome == ContractOutcomeSettled {
-			returnErr = fmt.Errorf("%w: %s %s %s->%s", errContractAlreadySettled, contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
-		} else {
-			returnErr = fmt.Errorf("Contract already closed with outcome %s: %s %s %s->%s", *outcome, contractId.String(), clientId.String(), sourceId.String(), destinationId.String())
-		}
+		returnErr = newContractResolvedCloseError(party, *outcome, closeTime,
+			fmt.Sprintf("%s %s %s->%s", contractId.String(), clientId.String(), sourceId.String(), destinationId.String()))
 		return
 	}
 	if dispute && expiry == nil {
@@ -4309,18 +4301,7 @@ func contractParticipantsWithUsageOriginInTx(
 
 	result, err := tx.Query(
 		ctx,
-		`
-			SELECT
-				source_network_id,
-				source_id,
-				destination_network_id,
-				destination_id,
-				payer_network_id,
-				companion_contract_id,
-				stream_id
-			FROM transfer_contract
-			WHERE contract_id = $1
-		`,
+		renderContractIdDays(contractParticipantOwnerSql, contractId),
 		contractId,
 	)
 	server.WithPgResult(result, err, func() {
@@ -4348,14 +4329,30 @@ func contractParticipantsWithUsageOriginInTx(
 	}, usageOriginIsSource)
 }
 
+// A contract's parties, payer and stream, bound to its day
+// (contract_id_day_bound.go).
+var contractParticipantOwnerSql = boundContractIdEqualities(`
+			SELECT
+				source_network_id,
+				source_id,
+				destination_network_id,
+				destination_id,
+				payer_network_id,
+				companion_contract_id,
+				stream_id
+			FROM transfer_contract
+			WHERE contract_id = $1
+		`, "contract_id = $1", 1)
+
 // The retained participants of a contract: its stream's members, read only
-// when the contract has a stream, then its extenders.
-const (
-	contractParticipantStreamSql = `SELECT contract_participant.client_id,contract_participant.network_id
+// when the contract has a stream, then its extenders. Both are bound to the
+// contract's day.
+var (
+	contractParticipantStreamSql = boundContractIdEqualities(`SELECT contract_participant.client_id,contract_participant.network_id
             FROM transfer_contract INNER JOIN contract_participant ON
                 contract_participant.stream_id=transfer_contract.stream_id
-            WHERE transfer_contract.contract_id=$1`
-	contractParticipantExtenderSql = `SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`
+            WHERE transfer_contract.contract_id=$1`, "transfer_contract.contract_id=$1", 1)
+	contractParticipantExtenderSql = boundContractIdEqualities(`SELECT client_id,network_id FROM contract_extender WHERE contract_id=$1`, "contract_id=$1", 1)
 )
 
 // Reuse only the locked contract's header. Shared stream membership is not
@@ -4363,7 +4360,7 @@ const (
 func contractParticipantsFromOwnerInTx(ctx context.Context, tx server.PgTx, contractId server.Id, owner contractParticipantOwner, usageOriginIsSource *bool) ([]ContractParticipant, server.Id, error) {
 	retained := []ContractParticipant{}
 	read := func(query string) {
-		rows, err := tx.Query(ctx, query, contractId)
+		rows, err := tx.Query(ctx, renderContractIdDays(query, contractId), contractId)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				var participant ContractParticipant
@@ -4490,7 +4487,10 @@ func allocateContractParticipantPayouts(
 // The escrows are charged in the funding order (transfer_balance_funding_order.go):
 // a contract that a paid Pro grant and a later grant funded together charges the
 // paid Pro grant first, as admission reserved it first.
-const settlementEscrowReadSql = `
+// The escrow read is bound to the contract's day (contract_id_day_bound.go), as
+// settlementReservationRowsSQL's: its contract id is the outer row's, so
+// without the bound even a custom plan keeps every escrow partition.
+var settlementEscrowReadSql = `
     SELECT
         selected_escrow.balance_id,
         selected_escrow.balance_byte_count,
@@ -4500,7 +4500,7 @@ const settlementEscrowReadSql = `
     CROSS JOIN LATERAL (
         SELECT balance_id, balance_byte_count
         FROM transfer_escrow
-        WHERE contract_id = requested_contract.contract_id
+        WHERE contract_id = requested_contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
         OFFSET 0
     ) AS selected_escrow
     CROSS JOIN LATERAL (
@@ -6461,11 +6461,12 @@ func HasSubscriptionRenewalInTx(
 }
 
 // HasSupporterRenewalStartedSinceInConn reports whether the network has a
-// supporter renewal, of any market, paid or not, that started at or after
-// since: a term the network got after a payment sent at since (it paid again,
-// or was granted the term), which the reconcile does not credit a second time
-// on its own (controller/solana_unfulfilled_amount_match.go). Reuse the
-// caller's PostgreSQL session; nil selects the outer acquisition boundary.
+// supporter renewal, of any market, paid or not, that started and was credited
+// at or after since: a term the network got after a payment sent at since (it
+// paid again, or was granted the term), which the reconcile does not credit a
+// second time on its own (controller/solana_unfulfilled_amount_match.go). A term
+// it got before since that waits for paid days and starts later is none. Reuse
+// the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func HasSupporterRenewalStartedSinceInConn(
 	connOwner server.PgConn,
 	ctx context.Context,
@@ -6478,11 +6479,12 @@ func HasSupporterRenewalStartedSinceInConn(
 			`
 				SELECT EXISTS (
 					SELECT 1
-					FROM subscription_renewal
+					FROM subscription_renewal renewal
 					WHERE
-						network_id = $1 AND
-						subscription_type = $2 AND
-						$3 <= start_time
+						renewal.network_id = $1 AND
+						renewal.subscription_type = $2 AND
+						$3 <= renewal.start_time AND
+						$3 <= `+renewalCreditTimeSql("renewal")+`
 				)
 			`,
 			networkId,

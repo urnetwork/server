@@ -1291,6 +1291,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{clientReliabilityLatencyShareMigrationContract()},
 		// the daily free grant's progress, versioned by its position
 		[]snMainnetMigrationContract{transferBalanceGrantProgressMigrationContract()},
+		// what a Gamma purchase waits for, versioned by its position
+		[]snMainnetMigrationContract{gammaSecondPurchaseMigrationContract()},
 	))
 })
 

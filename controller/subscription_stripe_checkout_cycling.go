@@ -16,9 +16,12 @@ package controller
 // setup_intent.setup_failed: subscription_stripe_card_failures.go) is matched
 // to the open Checkout session it was tried in: by its payment intent (a
 // payment-mode session's), else by its Stripe customer (a subscription-mode
-// session's). The session's declined cards are counted in Redis by card
-// (its fingerprint, else its payment method), so the same card tried again
-// counts once. The session is expired through Stripe's api (POST
+// session's). The session's declined cards are counted by card (its
+// fingerprint, else its payment method), so the same card tried again counts
+// once. Nothing of a card is kept on our servers (owner, 2026-12-22): Redis
+// holds the id of one Stripe event for each card, and the cards are read from
+// those events at Stripe and compared in memory (declinedCards). The session
+// is expired through Stripe's api (POST
 // /v1/checkout/sessions/{id}/expire), so it takes no more cards, when
 //
 //   - Radar blocked the card (the failure's reason class is blocked);
@@ -113,6 +116,11 @@ type stripeCheckoutCyclingSettings struct {
 	// How long a session's declined cards are counted. 24 hours, the most a
 	// Checkout session lives.
 	SessionRetention time.Duration
+	// How often one event is asked of Stripe before its card stays unknown.
+	CardReadAttempts int
+	// Bounds the reads of a failure's earlier cards together, so the rest of
+	// WatchTimeout is left to close the session.
+	CardReadTimeout time.Duration
 	// How long a closed session's customer, email and network wait, and the
 	// report answers the wait. 24 hours, as a burst's hold (owner,
 	// 2026-11-28): card testers came back day after day. Non-positive holds
@@ -131,6 +139,8 @@ func defaultStripeCheckoutCyclingSettings() *stripeCheckoutCyclingSettings {
 	return &stripeCheckoutCyclingSettings{
 		DeclineLimit:         3,
 		SessionRetention:     24 * time.Hour,
+		CardReadAttempts:     2,
+		CardReadTimeout:      4 * time.Second,
 		CoolDown:             24 * time.Hour,
 		CustomerSessionLimit: 10,
 		WatchTimeout:         10 * time.Second,
@@ -231,9 +241,13 @@ type stripeCheckoutCyclingWatch struct {
 	settings func() *stripeCheckoutCyclingSettings
 	// the open sessions a failure's payment intent or customer was tried in
 	openSessions func(ctx context.Context, failure *stripeCardFailure, customerSessionLimit int) ([]*stripeCheckoutCyclingSession, error)
-	// adds the card to the session's declined cards and returns how many
-	// cards the session has had declined
-	addDecline func(ctx context.Context, checkoutSessionId string, cardKey string, now time.Time, retention time.Duration) (int64, error)
+	// adds a failure's event to the session's declined cards and returns the
+	// events kept there, the earliest first
+	addDecline func(ctx context.Context, checkoutSessionId string, eventId string, now time.Time, retention time.Duration) ([]string, error)
+	// takes an event out again: an earlier one names its card
+	dropDecline func(ctx context.Context, checkoutSessionId string, eventId string) error
+	// the card a failure's event names, read from Stripe, "" for none
+	declinedCard func(ctx context.Context, eventId string) (string, error)
 	// expires the session at Stripe
 	expire func(ctx context.Context, checkoutSessionId string) error
 	// where the holds are kept, and the sessions' origins read
@@ -246,6 +260,8 @@ var stripeCheckoutCycling = &stripeCheckoutCyclingWatch{
 	settings:     func() *stripeCheckoutCyclingSettings { return stripeCheckoutCyclingSettingsFunc() },
 	openSessions: stripeCheckoutCyclingOpenSessions,
 	addDecline:   stripeCheckoutCyclingRedisAddDecline,
+	dropDecline:  stripeCheckoutCyclingRedisDropDecline,
+	declinedCard: stripeDeclinedCardOfEvent,
 	expire:       stripeCheckoutCyclingExpire,
 	holds:        func() *stripeCardHolder { return stripeCardHolds },
 	now:          server.NowUtc,
@@ -300,20 +316,23 @@ func (self *stripeCheckoutCyclingWatch) watchSession(
 		})
 	}
 
-	cardKey := failure.CardKey
-	if cardKey == "" {
-		cardKey = "event:" + failure.EventId
-	}
-	count, err := self.addDecline(ctx, checkoutSession.Id, cardKey, self.now(), settings.SessionRetention)
+	eventIds, err := self.addDecline(ctx, checkoutSession.Id, failure.EventId, self.now(), settings.SessionRetention)
 	if err != nil {
 		glog.Warningf("[stripe]checkout cycling: the declined card of failure %s in session %s could not be counted: %s\n", failure.EventId, checkoutSession.Id, err)
+	}
+	// each event kept is a card, until this one is compared to the others
+	count := len(eventIds)
+	blocked := failure.ReasonClass == stripeCardFailureReasonBlocked
+	if !blocked && 0 < settings.DeclineLimit {
+		// a block closes the session whatever the count, so it waits for no read
+		count = self.declinedCards(ctx, failure, checkoutSession.Id, eventIds, settings)
 	}
 
 	reason := ""
 	switch {
-	case failure.ReasonClass == stripeCardFailureReasonBlocked:
+	case blocked:
 		reason = stripeCheckoutClosedRadarBlock
-	case 0 < settings.DeclineLimit && int64(settings.DeclineLimit) <= count:
+	case 0 < settings.DeclineLimit && settings.DeclineLimit <= count:
 		reason = stripeCheckoutClosedDeclines
 	case 0 < len(identitySubjects):
 		if subject, _, err := holds.store.longestHold(ctx, identitySubjects); err != nil {
@@ -358,6 +377,105 @@ func (self *stripeCheckoutCyclingWatch) watchSession(
 		"[stripe]checkout cycling: session %s expired (%s, %d declined cards); %s held for %s\n",
 		checkoutSession.Id, reason, count, strings.Join(subjects, ", "), model.AccountActionRetryText(settings.CoolDown),
 	)
+}
+
+// declinedCards is how many cards the session has had declined, the failure's
+// own included, up to DeclineLimit. eventIds are the events kept for the
+// session, the earliest first; the card of each is read from Stripe and lives
+// only here.
+//
+// A failure whose card an earlier event names is taken out again, so the events
+// kept stay one for each card, and a failure needs at most DeclineLimit - 1
+// reads. Of two failures of one card at the same moment both see both, and the
+// later one is taken out. An event Stripe does not answer counts as no card
+// this time and stays: a customer's checkout is not closed on a guess, and the
+// next failure counts it.
+func (self *stripeCheckoutCyclingWatch) declinedCards(
+	ctx context.Context,
+	failure *stripeCardFailure,
+	checkoutSessionId string,
+	eventIds []string,
+	settings *stripeCheckoutCyclingSettings,
+) int {
+	// a failure that names no card is a card of its own
+	cardOf := func(eventId string, cardKey string) string {
+		if cardKey == "" {
+			return "event:" + eventId
+		}
+		return cardKey
+	}
+	readCtx, cancel := context.WithTimeout(ctx, settings.CardReadTimeout)
+	defer cancel()
+	readCard := func(eventId string) (cardKey string, err error) {
+		for range max(1, settings.CardReadAttempts) {
+			if cardKey, err = self.declinedCard(readCtx, eventId); err == nil || readCtx.Err() != nil {
+				return
+			}
+		}
+		return
+	}
+
+	card := cardOf(failure.EventId, failure.CardKey)
+	cards := map[string]bool{card: true}
+	earlier, repeated := true, false
+	for _, eventId := range eventIds {
+		if eventId == failure.EventId {
+			earlier = false
+			continue
+		}
+		if settings.DeclineLimit <= len(cards) {
+			break
+		}
+		cardKey, err := readCard(eventId)
+		if err != nil {
+			glog.Warningf("[stripe]checkout cycling: the declined card of event %s in session %s could not be read, so it is not counted now: %s\n", eventId, checkoutSessionId, err)
+			continue
+		}
+		eventCard := cardOf(eventId, cardKey)
+		repeated = repeated || earlier && eventCard == card
+		cards[eventCard] = true
+	}
+	if repeated {
+		if err := self.dropDecline(ctx, checkoutSessionId, failure.EventId); err != nil {
+			glog.Warningf("[stripe]checkout cycling: the repeated card of failure %s in session %s stays listed: %s\n", failure.EventId, checkoutSessionId, err)
+		}
+	}
+	return len(cards)
+}
+
+// stripeDeclinedCardOfEvent is the card a charge.failed or
+// setup_intent.setup_failed event names (see stripeCardFailure.CardKey), read
+// from Stripe, which keeps its events 30 days. "" for an event that names none.
+func stripeDeclinedCardOfEvent(ctx context.Context, eventId string) (string, error) {
+	event, err := server.HttpGetRequireStatusOk[*StripeWebhookArgs](
+		ctx,
+		fmt.Sprintf("%s/v1/events/%s", stripeApiBaseUrl, url.PathEscape(eventId)),
+		func(header http.Header) {
+			header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
+		},
+		server.ResponseJsonObject[*StripeWebhookArgs],
+	)
+	if err != nil {
+		return "", err
+	}
+	if event == nil || event.Data == nil {
+		return "", fmt.Errorf("event %s has no object", eventId)
+	}
+	switch event.Type {
+	case "charge.failed":
+		var charge stripeCardFailureChargeObject
+		if err := json.Unmarshal(event.Data.Object, &charge); err != nil {
+			return "", err
+		}
+		return charge.cardKey(), nil
+	case "setup_intent.setup_failed":
+		var setupIntent stripeCardFailureSetupIntentObject
+		if err := json.Unmarshal(event.Data.Object, &setupIntent); err != nil {
+			return "", err
+		}
+		return setupIntent.cardKey(), nil
+	}
+	return "", nil
 }
 
 // The open Checkout sessions the failure was tried in: the session of its
@@ -425,37 +543,49 @@ func stripeCheckoutCyclingExpire(ctx context.Context, checkoutSessionId string) 
 	return nil
 }
 
-// The Redis key of a session's declined cards.
+// The Redis key of a session's declined cards, each by the id of a Stripe event.
 func stripeCheckoutDeclinesRedisKey(checkoutSessionId string) string {
-	return fmt.Sprintf("stripe-checkout-declines:{%s}", checkoutSessionId)
+	return fmt.Sprintf("stripe-checkout-decline-events:{%s}", checkoutSessionId)
 }
 
-// Adds the card to the session's declined cards in Redis, a set of the cards
-// by when each was first declined, kept for retention after the last, and
-// returns how many it holds. One key, so one slot; the commands are
-// idempotent, so the client's retry of a lost reply cannot count twice.
+// Adds the event to the session's declined cards in Redis, a set of Stripe
+// event ids by when each came, kept for retention after the last, and returns
+// them, the earliest first. One key, so one slot; the commands are idempotent,
+// so the client's retry of a lost reply cannot add twice.
 func stripeCheckoutCyclingRedisAddDecline(
 	ctx context.Context,
 	checkoutSessionId string,
-	cardKey string,
+	eventId string,
 	now time.Time,
 	retention time.Duration,
-) (count int64, returnErr error) {
+) (eventIds []string, returnErr error) {
 	key := stripeCheckoutDeclinesRedisKey(checkoutSessionId)
 	server.HandleError(func() {
 		server.Redis(ctx, func(r server.RedisClient) {
-			var countCmd *redis.IntCmd
+			var eventIdsCmd *redis.StringSliceCmd
 			_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-				pipe.ZAddNX(ctx, key, redis.Z{Score: float64(now.UnixMilli()), Member: cardKey})
-				countCmd = pipe.ZCard(ctx, key)
+				pipe.ZAddNX(ctx, key, redis.Z{Score: float64(now.UnixMilli()), Member: eventId})
+				eventIdsCmd = pipe.ZRange(ctx, key, 0, -1)
 				pipe.PExpire(ctx, key, retention)
 				return nil
 			})
 			server.Raise(err)
-			count = countCmd.Val()
+			eventIds = eventIdsCmd.Val()
 		})
 	}, func(err error) {
-		count, returnErr = 0, err
+		eventIds, returnErr = nil, err
+	})
+	return
+}
+
+// Takes the event out of the session's declined cards in Redis. Idempotent.
+func stripeCheckoutCyclingRedisDropDecline(ctx context.Context, checkoutSessionId string, eventId string) (returnErr error) {
+	server.HandleError(func() {
+		server.Redis(ctx, func(r server.RedisClient) {
+			server.Raise(r.ZRem(ctx, stripeCheckoutDeclinesRedisKey(checkoutSessionId), eventId).Err())
+		})
+	}, func(err error) {
+		returnErr = err
 	})
 	return
 }

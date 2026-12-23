@@ -433,7 +433,11 @@ func NetworkCreate(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
 ) (*NetworkCreateResult, error) {
-	return networkCreateWithSeedphraseSettings(networkCreate, clientSession, networkCreateSeedphraseSettingsOrDefault())
+	result, err := networkCreateWithSeedphraseSettings(networkCreate, clientSession, networkCreateSeedphraseSettingsOrDefault())
+	if err == nil && result != nil && result.Error == nil && result.Network != nil {
+		noteExtenderSignupOf(clientSession, extenderSignupCreated)
+	}
+	return result, err
 }
 
 // The seedphrase networks' settings NetworkCreate and CreateX402AgentNetwork

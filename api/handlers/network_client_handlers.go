@@ -13,16 +13,18 @@ import (
 // limits. For an agent that asks for terms it carries the full x402 round trip:
 //
 //	POST /network/auth-client  X-UR-X402: 1                              -> 402 + payment terms
-//	POST /network/auth-client  X-UR-X402: 1, PAYMENT-SIGNATURE: <signed> -> 200, Pro active, client returned
+//	POST /network/auth-client  X-UR-X402: 1, PAYMENT-SIGNATURE: <signed> -> 200, Team month active, client returned
 //
 // The 402 carries the x402 v2 terms in its PAYMENT-REQUIRED header and the v1
 // terms as its body; a v1 client retries with X-PAYMENT instead. The retry
 // carries the signed payment on the SAME request, which is settled before
 // the auth runs -- so by the time AuthNetworkClient checks the limit, the network is
-// already Pro and simply succeeds. Every caller that does not ask (the apps, the
-// browser extensions, ur.io), and every caller while x402 is off, gets the normal
-// JSON body with `upgrade_required` to prompt on instead
-// (controller.X402QuotesClient).
+// upgraded already and simply succeeds. The terms are a Team month's, never UR Pro's
+// (owner 2026-12-18: "agents don't buy UR pro. They buy teams with x402"). Every
+// caller that does not ask (the apps, the browser extensions, ur.io), and every
+// caller while x402 is off or sells no Team month, gets the normal JSON body with
+// `upgrade_required` to prompt on instead (controller.X402QuotesClient), whose
+// message is an agent's where the caller is one (controller.AnswerAgentRefusal).
 func AuthNetworkClient(w http.ResponseWriter, r *http.Request) {
 	// the answer holds a credential and may hold a WireGuard config
 	w.Header().Set("Cache-Control", "no-store")
@@ -35,8 +37,12 @@ func AuthNetworkClient(w http.ResponseWriter, r *http.Request) {
 		controller.AuthNetworkClient,
 		w,
 		r,
-		func(_ *session.ClientSession, result *model.AuthNetworkClientResult) bool {
-			return controller.WriteX402UpgradeRequired(w, r, result)
+		func(clientSession *session.ClientSession, result *model.AuthNetworkClientResult) bool {
+			if controller.WriteX402UpgradeRequired(w, r, result) {
+				return true
+			}
+			controller.AnswerAgentRefusal(r.Header, clientSession, result)
+			return false
 		},
 	)
 }

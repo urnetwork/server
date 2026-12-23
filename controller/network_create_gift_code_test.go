@@ -147,16 +147,9 @@ func TestRedeemBalanceCodeGrantsAGiftYear(t *testing.T) {
 			t.Fatalf("the friend's referrer is %v, want the giver %s", referrer, giverNetworkId)
 		}
 
-		// a gift year never renews, so it blocks neither a card checkout nor a
-		// Gamma plan (the owner, 2026-11-13)
 		markets := model.GetActiveSubscriptionRenewalMarkets(ctx, networkId, model.SubscriptionTypeSupporter)
 		if len(markets) != 1 || markets[0] != model.SubscriptionMarketGift {
 			t.Fatalf("the friend's active markets are %v", markets)
-		}
-		for _, gammaRenews := range []bool{false, true} {
-			if subscriptionMarketsBlockNewPurchase(markets, gammaRenews) {
-				t.Fatalf("a gift year blocks a new purchase (gamma renews %t)", gammaRenews)
-			}
 		}
 	})
 }

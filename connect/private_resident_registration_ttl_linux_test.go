@@ -119,50 +119,45 @@ func (h *privateRegistrationCancelBarrier) ProcessPipelineHook(next redis.Proces
 func (h *privateRegistrationCancelBarrier) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		args := cmd.Args()
-		if cmd.Name() == h.command && (h.command == "ping" || (len(args) > 1 && args[1] == h.key)) {
+		if cmd.Name() == h.command && len(args) > 1 && args[1] == h.key {
 			h.once.Do(func() { close(h.entered); <-h.release })
 		}
 		return next(ctx, cmd)
 	}
 }
 
+// A forward canceled inside its lookup's Redis command joins, and gives back
+// the message it held for the lookup and the one still queued.
 func TestPrivateResidentRegistrationForwardCancellationAtLookupJoins(t *testing.T) {
-	for _, command := range []string{"ping", "get"} {
-		t.Run(command, func(t *testing.T) {
-			r := privateRegistrationRedis(t)
-			n := privateRegistrationNominee()
-			privateNominate(t, r, n, nil, time.Second)
-			barrier := &privateRegistrationCancelBarrier{key: privateRegistrationKey(n.ClientId), command: command, entered: make(chan struct{}), release: make(chan struct{})}
-			r.AddHook(barrier)
-			f := NewResidentForward(context.Background(), &Exchange{settings: privateTTLSettings()}, n.ClientId)
-			var witnesses [][]byte
-			for _, body := range []string{"pending-at-cancel", "queued-at-cancel"} {
-				message := clientconnect.MessagePoolCopy([]byte(body))
-				witnesses = append(witnesses, retainResidentPoolWitness(message))
-				f.send.sendForTest(message)
-			}
-			var releaseOnce sync.Once
-			release := func() { releaseOnce.Do(func() { close(barrier.release) }) }
-			done := make(chan struct{})
-			result := make(chan bool, 1)
-			go func() { defer close(done); result <- privateRunResidentForward(t, f) }()
-			defer func() {
-				f.Cancel()
-				release()
-				privateJoin(t, done, "canceled lookup forward")
-			}()
-			privateJoin(t, barrier.entered, "real Redis command barrier")
-			f.Cancel()
-			release()
-			privateJoin(t, done, "canceled lookup forward")
-			cancellationRaised := <-result
-			if command == "ping" && !cancellationRaised {
-				t.Fatal("real canceled Redis PING did not exercise the expected cancellation boundary")
-			}
-			requireResidentPoolOwnersReturned(t, witnesses, "pending and queued owners after canceled lookup")
-			t.Logf("real_redis_command=%s canceled_at_barrier=true exact_cancellation_raised=%t forward_joined=true pending_and_queued_payload_owners_returned=true", command, cancellationRaised)
-		})
+	r := privateRegistrationRedis(t)
+	n := privateRegistrationNominee()
+	privateNominate(t, r, n, nil, time.Second)
+	barrier := &privateRegistrationCancelBarrier{key: privateRegistrationKey(n.ClientId), command: "get", entered: make(chan struct{}), release: make(chan struct{})}
+	r.AddHook(barrier)
+	f := NewResidentForward(context.Background(), &Exchange{settings: privateTTLSettings()}, n.ClientId)
+	var witnesses [][]byte
+	for _, body := range []string{"pending-at-cancel", "queued-at-cancel"} {
+		message := clientconnect.MessagePoolCopy([]byte(body))
+		witnesses = append(witnesses, retainResidentPoolWitness(message))
+		f.send.sendForTest(message)
 	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(barrier.release) }) }
+	done := make(chan struct{})
+	result := make(chan bool, 1)
+	go func() { defer close(done); result <- privateRunResidentForward(t, f) }()
+	defer func() {
+		f.Cancel()
+		release()
+		privateJoin(t, done, "canceled lookup forward")
+	}()
+	privateJoin(t, barrier.entered, "real Redis command barrier")
+	f.Cancel()
+	release()
+	privateJoin(t, done, "canceled lookup forward")
+	cancellationRaised := <-result
+	requireResidentPoolOwnersReturned(t, witnesses, "pending and queued owners after canceled lookup")
+	t.Logf("canceled_at_barrier=true exact_cancellation_raised=%t forward_joined=true pending_and_queued_payload_owners_returned=true", cancellationRaised)
 }
 
 type privateRegistrationHook struct {

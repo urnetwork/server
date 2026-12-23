@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -132,6 +133,13 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		connect.AssertEqual(t, plan.Seats, 3)
 		connect.AssertEqual(t, plan.Market, model.SubscriptionMarketX402)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+		// the Team month has Pro's hosted proxies, long after they became a part of
+		// Pro: what an agent is told to buy for one (AnswerAgentRefusal)
+		func() {
+			now := server.NowUtc()
+			defer model.Testing_SetCommunityHostedProxiesLaunchTime(now.Add(-90 * 24 * time.Hour))()
+			connect.AssertEqual(t, model.NetworkHostedProxies(ctx, networkId, now).State, model.HostedProxiesIncluded)
+		}()
 		connect.AssertEqual(t, x402AgentTestPurchaseCount(t, ctx, teamTransaction), 1)
 
 		// a further seat's month

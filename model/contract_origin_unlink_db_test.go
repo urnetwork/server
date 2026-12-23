@@ -314,5 +314,10 @@ func TestCloseReportOnAnUnlinkedContractIsAlreadySettled(t *testing.T) {
 		if !errors.Is(err, errContractAlreadySettled) {
 			t.Fatalf("late report from the origin = %v, want already settled", err)
 		}
+		// which party sent it is gone with the origin; when it settled is not
+		var resolved *ContractResolvedCloseError
+		if !errors.As(err, &resolved) || resolved.Party != "" || resolved.ResolvedAt == nil {
+			t.Fatalf("late report from the origin = %+v, want no party and the close time", resolved)
+		}
 	})
 }

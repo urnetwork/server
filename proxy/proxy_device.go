@@ -283,6 +283,9 @@ type ProxyDeviceManager struct {
 	// manager context because its result is shared by independent callers.
 	proxyDeviceConfigReader func(context.Context, server.Id) *model.ProxyDeviceConfig
 	proxyFeatureReader      func(context.Context, server.Id, string) bool
+	// Whether the proxy's network may use hosted proxies at all
+	// (hosted_proxy_plan.go)
+	proxyHostedReader func(context.Context, server.Id) bool
 	// Whether the provider liveness lease knows a pinned proxy's provider
 	// offline (proxy_device_pinned_exit.go): model.ProviderLivenessOffline in
 	// production.
@@ -419,6 +422,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 	manager.buildLogf = glog.Infof
 	manager.proxyDeviceConfigReader = model.GetProxyDeviceConfigForAdmission
 	manager.proxyFeatureReader = model.ProxyFeatureAllowedForAdmission
+	manager.proxyHostedReader = model.ProxyHostedAllowedForAdmission
 	manager.pinnedExitOfflineReader = model.ProviderLivenessOffline
 	if settings.FeatureUses != nil {
 		manager.featureUseNoter = settings.FeatureUses.Note
@@ -1021,6 +1025,8 @@ func (self *ProxyDeviceManager) checkCallerWithContext(ctx context.Context, prox
 
 // Checks one connection's plan under its own deadline. Model reads may raise;
 // cancellation and lookup failures must remain distinct from a denied feature.
+// A denial for want of hosted proxies in the plan says so
+// (errHostedProxyProRequired).
 func (self *ProxyDeviceManager) checkFeature(ctx context.Context, proxyId server.Id, feature string) error {
 	return server.HandleError1(func() error {
 		if err := ctx.Err(); err != nil {
@@ -1031,6 +1037,9 @@ func (self *ProxyDeviceManager) checkFeature(ctx context.Context, proxyId server
 			return err
 		}
 		if !allowed {
+			if !self.hostedProxyAllowed(ctx, proxyId) {
+				return errHostedProxyProRequired
+			}
 			return errCallerNotAuthorized
 		}
 		return nil

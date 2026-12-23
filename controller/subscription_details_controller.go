@@ -96,6 +96,10 @@ type SubscriptionDetail struct {
 	// the store charges then (subscription_trial_status.go); nil otherwise, and
 	// when the store did not say
 	Trial *SubscriptionTrial `json:"trial,omitempty"`
+	// a card plan bought beside other paid Pro, until the end of the days it
+	// bought: they start after that Pro (subscription_stripe_paid_ahead.go). A
+	// change to yearly takes nothing off its price and starts after them
+	PaidAhead bool `json:"paid_ahead,omitempty"`
 }
 
 type SubscriptionDetailsResult struct {
@@ -126,6 +130,8 @@ type subscriptionStoreState struct {
 	BillingRetry bool
 	// the store's free trial, while the subscription is in it
 	Trial *SubscriptionTrial
+	// SubscriptionDetail.PaidAhead
+	PaidAhead bool
 	// the store's product for the subscription, while it has not expired:
 	// Google Play's management page for exactly it names the product
 	// (playSubscriptionManageUrl)
@@ -308,7 +314,9 @@ func applyStripePaymentFailure(result *SubscriptionDetailsResult, failure *model
 // window, nil if it never had one) is the handle to ask Stripe with, and the
 // subscription is listed, with its cancel, only when Stripe says it still
 // bills it. A failed lookup lists nothing: an ended subscription is the
-// common case behind an old window, and unknown is not billing.
+// common case behind an old window, and unknown is not billing. A card plan
+// that waits for the end of an active one is asked about the same way, and is
+// listed for it: the one before it was turned off (crypto_other_plan.go).
 func buildSubscriptionDetails(
 	ctx context.Context,
 	renewals []*model.ActiveSubscriptionRenewal,
@@ -325,10 +333,10 @@ func buildSubscriptionDetails(
 	}
 	// the store answers already in hand, by store
 	storeStates := map[string]*subscriptionStoreState{}
-	if _, ok := byStore[model.SubscriptionMarketStripe]; !ok && lastStripeRenewal != nil {
+	if active, ok := byStore[model.SubscriptionMarketStripe]; lastStripeRenewal != nil && (!ok || active.EndTime.Before(lastStripeRenewal.EndTime)) {
 		state, err := lookupSubscriptionStoreState(ctx, model.SubscriptionMarketStripe, lastStripeRenewal, stripeCustomerId, lookups)
 		if err != nil {
-			glog.Infof("[sub]details: stripe lookup for ended window %s failed: %v\n", lastStripeRenewal.TransactionId, err)
+			glog.Infof("[sub]details: stripe lookup for window %s failed: %v\n", lastStripeRenewal.TransactionId, err)
 		} else if state != nil && state.Active {
 			byStore[model.SubscriptionMarketStripe] = lastStripeRenewal
 			storeStates[model.SubscriptionMarketStripe] = state
@@ -453,6 +461,7 @@ func applySubscriptionStoreState(detail *SubscriptionDetail, state *subscription
 		detail.CancelAtPeriodEnd = state.CancelAtPeriodEnd
 		detail.PastDue = state.PastDue
 		detail.Trial = state.Trial
+		detail.PaidAhead = state.PaidAhead
 		if state.EndTime != nil && !state.EndTime.IsZero() {
 			detail.EndTime = *state.EndTime
 		}
@@ -524,7 +533,8 @@ type stripeCustomerSubscription struct {
 
 // An item of a subscription: its price, and its period on newer API versions.
 type stripeCustomerSubscriptionItem struct {
-	CurrentPeriodEnd int64 `json:"current_period_end"`
+	Id               string `json:"id"`
+	CurrentPeriodEnd int64  `json:"current_period_end"`
 	Price            struct {
 		Id string `json:"id"`
 		// an id, or the object when expanded
@@ -608,6 +618,7 @@ func stripeSubscriptionState(sub *stripeCustomerSubscription) *subscriptionStore
 		Active:              active,
 		PastDue:             stripeSubscriptionRetrying(sub.Status),
 		Trial:               stripeSubscriptionTrial(sub, server.NowUtc()),
+		PaidAhead:           sub.Status == "trialing" && stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "",
 	}
 }
 
@@ -726,6 +737,14 @@ func stripeSubscriptionFromInvoice(ctx context.Context, invoiceId string) (*stri
 	return invoice.Subscription, nil
 }
 
+func stripeSubscriptionEndsBefore(a *stripeCustomerSubscription, b *stripeCustomerSubscription) bool {
+	aEnd, bEnd := a.periodEnd(), b.periodEnd()
+	return aEnd != nil && bEnd != nil && aEnd.Before(*bEnd)
+}
+
+// stripeFindSubscription's error when nothing leads to a subscription.
+var errStripeNoSubscription = errors.New("no stripe subscription to look up")
+
 // stripeFindSubscription finds the subscription that bills the network, from
 // the two handles the server recorded for it: customerId, the customer it made
 // for the network (stripe_customer, "" for none), and invoiceId, the invoice
@@ -739,7 +758,9 @@ func stripeSubscriptionFromInvoice(ctx context.Context, invoiceId string) (*stri
 // out has a stripe_customer holding only the abandoned, canceled subscription,
 // and its trial bills another customer. Taking the recorded customer's first
 // subscription whatever its status showed that network "Auto-renew off" and
-// refused its cancel, though its trial renewed.
+// refused its cancel, though its trial renewed. For the same reason a billing one
+// of the recorded customer that no longer renews gives way to the renewal's when
+// that ends later: a card plan bought since, for which it was turned off.
 func stripeFindSubscription(ctx context.Context, customerId string, invoiceId string) (*stripeCustomerSubscription, error) {
 	var customerSubs []*stripeCustomerSubscription
 	if customerId != "" {
@@ -749,6 +770,12 @@ func stripeFindSubscription(ctx context.Context, customerId string, invoiceId st
 		}
 		// the billing ones are listed first
 		if 0 < len(subs) && stripeSubscriptionBilling(subs[0].Status) {
+			if !stripeSubscriptionRenews(subs[0]) && invoiceId != "" {
+				sub, err := stripeSubscriptionFromInvoice(ctx, invoiceId)
+				if err == nil && stripeSubscriptionBilling(sub.Status) && stripeSubscriptionEndsBefore(subs[0], sub) {
+					return sub, nil
+				}
+			}
 			return subs[0], nil
 		}
 		customerSubs = subs
@@ -759,7 +786,7 @@ func stripeFindSubscription(ctx context.Context, customerId string, invoiceId st
 	if 0 < len(customerSubs) {
 		return customerSubs[0], nil
 	}
-	return nil, errors.New("no stripe subscription to look up")
+	return nil, errStripeNoSubscription
 }
 
 func stripeLookupSubscriptionState(ctx context.Context, customerId string, invoiceId string) (*subscriptionStoreState, error) {
@@ -1165,6 +1192,24 @@ func subscriptionCancelRefusal(store string) *SubscriptionCancelResult {
 	}
 }
 
+// stripeSubscriptionHandles is what leads to the network's card plan at Stripe,
+// for stripeFindSubscription: the customer the server made for it and the invoice
+// of its Stripe window, "" each for none.
+func stripeSubscriptionHandles(clientSession *session.ClientSession) (customerId string, invoiceId string) {
+	ctx := clientSession.Ctx
+	networkId := clientSession.ByJwt.NetworkId
+	if id, err := model.GetStripeCustomer(clientSession); err == nil && id != nil {
+		customerId = *id
+	}
+	// the window that ends last, whether it runs now, waits for its start (of two
+	// card plans it is the one that goes on) or is over: a failing renewal is
+	// retried after that (see buildSubscriptionDetails)
+	if renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe); renewal != nil {
+		invoiceId = renewal.TransactionId
+	}
+	return customerId, invoiceId
+}
+
 func stripeSetSubscriptionCancelAtPeriodEnd(
 	args *SubscriptionCancelArgs,
 	clientSession *session.ClientSession,
@@ -1181,25 +1226,7 @@ func stripeSetSubscriptionCancelAtPeriodEnd(
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 
-	customerId := ""
-	if id, err := model.GetStripeCustomer(clientSession); err == nil && id != nil {
-		customerId = *id
-	}
-	invoiceId := ""
-	for _, renewal := range model.GetActiveSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter) {
-		if strings.EqualFold(renewal.Market, model.SubscriptionMarketStripe) && renewal.TransactionId != "" {
-			invoiceId = renewal.TransactionId
-			break
-		}
-	}
-	if invoiceId == "" {
-		// no Stripe window covers now, but a failing renewal is retried after
-		// the last one ends (see buildSubscriptionDetails): that window's
-		// invoice still names the subscription, and its status below decides
-		if renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe); renewal != nil {
-			invoiceId = renewal.TransactionId
-		}
-	}
+	customerId, invoiceId := stripeSubscriptionHandles(clientSession)
 	if customerId == "" && invoiceId == "" {
 		return subscriptionCancelError(SubscriptionErrorCodeNoSubscription, "No Stripe subscription is billing this network.", ""), nil
 	}
@@ -1234,7 +1261,7 @@ func stripeSetSubscriptionCancelAtPeriodEnd(
 			SubjectId: canceled.Id,
 		})
 		clearSubscriptionDetailsCached(ctx, networkId)
-		cryptoOtherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, false)
+		otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, canceled.Id, false)
 		now := server.NowUtc()
 		glog.Infof("[sub]stripe subscription %s for %s: past due, cancelled now (%s)\n", canceled.Id, networkId, canceled.Status)
 		return &SubscriptionCancelResult{
@@ -1264,7 +1291,7 @@ func stripeSetSubscriptionCancelAtPeriodEnd(
 		})
 	}
 	clearSubscriptionDetailsCached(ctx, networkId)
-	cryptoOtherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, !sub.CancelAtPeriodEnd)
+	otherPlanRenewalChanged(ctx, networkId, model.SubscriptionMarketStripe, sub.Id, !sub.CancelAtPeriodEnd)
 
 	state := stripeSubscriptionState(sub)
 	glog.Infof("[sub]stripe subscription %s for %s: cancel_at_period_end=%t\n", sub.Id, networkId, sub.CancelAtPeriodEnd)

@@ -49,8 +49,8 @@ import (
 )
 
 // Error codes of the claim endpoints, beside the shared ones
-// (invalid_request, asset_unavailable, rate_limited, plan_unavailable,
-// already_subscribed) and insufficient_gamma.
+// (invalid_request, asset_unavailable, rate_limited, plan_unavailable) and
+// insufficient_gamma.
 const (
 	// the hotkey is one of the deposit hotkeys we assigned: what it spent at
 	// our service were our own charges, credited already
@@ -396,12 +396,6 @@ func GammaClaim(args *GammaClaimArgs, clientSession *session.ClientSession) (*Ga
 	switch plan {
 	case "":
 	case model.SolanaPlanMonthly, model.SolanaPlanYearly:
-		if gammaOtherProRenews(clientSession) {
-			return refuse(gammaClaimError(PurchaseErrorCodeAlreadySubscribed, "You already have a Pro subscription that renews, so this claim would pay for the same days twice. Claim it as data, or cancel that subscription first."))
-		}
-		if charging, _ := model.GetGammaPlanChargeState(ctx, networkId, gammaKnownPlans, nil, nil); charging {
-			return refuse(gammaClaimError(PurchaseErrorCodeAlreadySubscribed, gammaPlanChargingPurchaseMessage))
-		}
 		tier := ResolvePriceTier(clientSession, "")
 		priceUsd, ok := solanaPlanPriceUsdForTier(plan, tier.Tier)
 		if !ok {
