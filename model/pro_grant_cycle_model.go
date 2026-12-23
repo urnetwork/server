@@ -258,12 +258,22 @@ const PlayShortestPaidPeriod = 27 * 24 * time.Hour
 // hold are none. A store's trial carries revenue all the same: the App Store's a
 // cent, and Google Play's the plan's price. Play's is told by its length, since
 // Play's rows start at the purchase's start.
+//
+// The rest of an App Store period that moved to another account, or was given back
+// after its window was cut (OpenAppleTransactionRestInTx), carries no revenue: the
+// credit that opened the window recorded it. Its paid end tells it from a hold. A test
+// purchase, which only an internal tester is credited for, reads the same.
+//
+// Everything that asks whether days are paid for asks here, a gift year's start and the
+// hourly re-base too.
 func (self proRenewalRow) paidFor() bool {
 	switch {
 	case self.market == SubscriptionMarketGift, strings.HasPrefix(self.transactionId, makeGoodTransactionPrefix):
 		return true
-	case self.netRevenue <= 0 || self.storeFree:
+	case self.storeFree:
 		return false
+	case self.netRevenue <= 0:
+		return self.market == SubscriptionMarketApple && self.paidEndTime != nil
 	case self.market == SubscriptionMarketGoogle:
 		paidEndTime, paid := self.paidEnd()
 		return !paid || PlayShortestPaidPeriod <= paidEndTime.Sub(self.startTime)

@@ -3,14 +3,15 @@ package model
 // Redeeming a Pro gift code (mmm/GIFTOFPRIVACY.md §5, §6, §10.3, §10.6).
 //
 // A gift code grants Pro for its pro_duration from max(now, the latest end of
-// the network's paid cover in every market, gifts included: giftPaidCoverSql),
+// the network's paid cover in every market, gifts included: paidProCoverRow),
 // so a recipient who already pays for Pro (card, App Store, Google Play,
 // crypto) gets the gift year queued after the paid period, and a second gift
 // queues after the first. A trial or a hold, which nobody paid for, queues
 // nothing. When the cover a year waits behind ends early, the hourly
-// RebaseQueuedGiftYears moves the network's queued years up to start then. The grant takes the path every paid Pro period takes: a
-// supporter renewal (market gift, its paid end), a Pro marker of 0 bytes for
-// the same window, and the cycle grant (GrantProCycleInTx), whose sweep grants
+// RebaseQueuedGiftYears moves the network's queued years up to start then. The
+// grant takes the path every paid Pro period takes: a supporter renewal (market
+// gift, its paid end), a Pro marker of 0 bytes for the same window, and the
+// cycle grant (GrantProCycleInTx), whose sweep grants
 // the year's later months. Nothing bills anyone: a store subscription that
 // renews later overlaps the gift.
 //
@@ -219,49 +220,21 @@ func redeemGiftCodeInTx(
 	}, nil
 }
 
-// giftPaidCoverSql is whether the renewal `alias` is paid Pro cover, the Pro a
-// gift year queues behind: a window with revenue, or another gift year (a code
-// with no revenue still holds its year), that has not been ended. A trial or a
-// billing hold carries no revenue: a gift starts now beside it rather than
-// wait behind days nobody paid for. An end path (refund, revocation, reconcile
-// cut, clawback) ends a renewal by setting its end_time to the moment it ended,
-// so a window ended early covers nothing after that moment, and one ended
-// before it started is inverted. $2 is SubscriptionTypeSupporter and $3
-// SubscriptionMarketGift.
-func giftPaidCoverSql(alias string) string {
-	return fmt.Sprintf(
-		`%[1]s.subscription_type = $2 AND %[1]s.start_time < %[1]s.end_time AND (0 < %[1]s.net_revenue_nano_cents OR %[1]s.market = $3)`,
-		alias,
-	)
-}
-
 // giftProCoverEndInTx is when the Pro the network already has ends: the latest
-// end of its paid cover (giftPaidCoverSql) that ends after `after`, in every
-// market, gifts included; zero when none does. A renewal's end carries its
+// end of its paid cover (paidProCoverRow) that ends after `after`, in every
+// market, gifts and days given back included; zero when none does. A trial, a free
+// grant and a billing hold are no cover: a gift starts now beside one rather than
+// wait behind days nobody paid for. A renewal's end carries its
 // market's grace (a card's or crypto year's 30 days, a store's day), so a
 // subscription still retrying a payment covers, and a queued renewal that has
 // not started covers too (as GetGammaProCoverEnd reads it). A paid period that
 // ends early after a gift queued behind it leaves the gift waiting; the hourly
 // RebaseQueuedGiftYears moves it up.
 func giftProCoverEndInTx(tx server.PgTx, ctx context.Context, networkId server.Id, after time.Time) (end time.Time) {
-	var latest *time.Time
-	server.Raise(tx.QueryRow(
-		ctx,
-		`
-			SELECT MAX(renewal.end_time)
-			FROM subscription_renewal renewal
-			WHERE
-				renewal.network_id = $1 AND
-				`+giftPaidCoverSql("renewal")+` AND
-				$4 < renewal.end_time
-		`,
-		networkId,
-		SubscriptionTypeSupporter,
-		SubscriptionMarketGift,
-		after,
-	).Scan(&latest))
-	if latest != nil {
-		end = *latest
+	for _, row := range readProRenewalRowsInTx(tx, ctx, networkId, after) {
+		if paidProCoverRow(row) && end.Before(row.endTime) {
+			end = row.endTime
+		}
 	}
 	return
 }
@@ -555,7 +528,7 @@ const rebaseQueuedGiftYearsBatchSize = 1000
 // cover then ends early (a store refund or revocation, a card period cut, a
 // refunded gift year ahead of it), the queued terms would leave the network
 // without Pro until their start. So for every network with a term queued after
-// `now` and no paid cover at `now` (giftPaidCoverSql), its queued terms are
+// `now` and no paid cover at `now` (paidProCoverRuns), its queued terms are
 // re-based to start at `now`, back to back in their order, each keeping its
 // length: the renewal, its Pro marker and a gift code's window move together,
 // and the cycle the first one starts is granted. A coin term's grace moves with
@@ -586,44 +559,41 @@ func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[serv
 }
 
 // The networks with a term of queuedProMarkets queued after now and no paid cover
-// at now.
+// at now, rebaseQueuedGiftYearsBatchSize at most.
 func rebaseQueuedGiftYearCandidates(ctx context.Context, now time.Time) (networkIds []server.Id) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
+	server.Tx(ctx, func(tx server.PgTx) {
+		networkIds = []server.Id{}
+		queuedNetworkIds := []server.Id{}
+		result, err := tx.Query(
 			ctx,
 			`
-				SELECT DISTINCT queued.network_id
-				FROM subscription_renewal queued
+				SELECT DISTINCT network_id
+				FROM subscription_renewal
 				WHERE
-					queued.subscription_type = 'supporter' AND
-					$1 < queued.end_time AND
-					$1 < queued.start_time AND
-					queued.start_time < queued.end_time AND
-					queued.market = ANY($5) AND
-					NOT EXISTS (
-						SELECT 1
-						FROM subscription_renewal cover
-						WHERE
-							cover.network_id = queued.network_id AND
-							`+giftPaidCoverSql("cover")+` AND
-							cover.start_time <= $1 AND
-							$1 < cover.end_time
-					)
-				LIMIT $4
+					subscription_type = 'supporter' AND
+					$1 < end_time AND
+					$1 < start_time AND
+					start_time < end_time AND
+					market = ANY($2)
 			`,
 			now,
-			SubscriptionTypeSupporter,
-			SubscriptionMarketGift,
-			rebaseQueuedGiftYearsBatchSize,
 			queuedProMarkets,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var networkId server.Id
 				server.Raise(result.Scan(&networkId))
-				networkIds = append(networkIds, networkId)
+				queuedNetworkIds = append(queuedNetworkIds, networkId)
 			}
 		})
+		for _, networkId := range queuedNetworkIds {
+			if rebaseQueuedGiftYearsBatchSize <= len(networkIds) {
+				return
+			}
+			if !paidProCoverRuns(readProRenewalRowsInTx(tx, ctx, networkId, now), now) {
+				networkIds = append(networkIds, networkId)
+			}
+		}
 	})
 	return
 }
@@ -656,26 +626,7 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 		}
 		lockProGrantCycleInTx(tx, ctx, networkId)
 
-		var covered bool
-		server.Raise(tx.QueryRow(
-			ctx,
-			`
-				SELECT EXISTS (
-					SELECT 1
-					FROM subscription_renewal cover
-					WHERE
-						cover.network_id = $1 AND
-						`+giftPaidCoverSql("cover")+` AND
-						cover.start_time <= $4 AND
-						$4 < cover.end_time
-				)
-			`,
-			networkId,
-			SubscriptionTypeSupporter,
-			SubscriptionMarketGift,
-			now,
-		).Scan(&covered))
-		if covered {
+		if paidProCoverRuns(readProRenewalRowsInTx(tx, ctx, networkId, now), now) {
 			return
 		}
 

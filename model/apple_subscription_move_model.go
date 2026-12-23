@@ -259,7 +259,9 @@ type AppleTransactionPurchase struct {
 	ProductId       string
 	PriceMilliunits int64
 	Currency        string
-	PaidEndTime     time.Time
+	// somebody paid for it: neither a free trial nor a test purchase
+	Paid        bool
+	PaidEndTime time.Time
 	// PaidEndTime and its grace
 	EndTime time.Time
 }
@@ -337,9 +339,28 @@ func RehomeAppleTransactionEntitlementInTx(
 			server.Raise(errAppleWindowNotReleased)
 		}
 	}
+	OpenAppleTransactionRestInTx(tx, ctx, purchase, toNetworkId, now)
+	return releasedNetworkIds
+}
+
+// Opens the rest of a paid App Store window on the network: the transaction's
+// renewal from now to the window's end, a zero-byte Pro marker over the same window
+// and the Pro grant of its cycle. Neither records revenue: the credit that opened the
+// window first did. The days of the rest that the network had paid for in another way
+// are added after everything it has paid for, as a credit adds them
+// (GiveBackStoreOverlapInTx). The caller has written the transaction's ledger row and
+// refreshes the Pro cache after the commit. The tx must be ReadCommitted (the cycle
+// grant).
+func OpenAppleTransactionRestInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	purchase *AppleTransactionPurchase,
+	networkId server.Id,
+	now time.Time,
+) {
 	paidEnd := purchase.PaidEndTime.UTC()
 	server.Raise(AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
-		NetworkId:          toNetworkId,
+		NetworkId:          networkId,
 		SubscriptionType:   SubscriptionTypeSupporter,
 		StartTime:          now.UTC(),
 		EndTime:            purchase.EndTime.UTC(),
@@ -348,8 +369,11 @@ func RehomeAppleTransactionEntitlementInTx(
 		TransactionId:      purchase.TransactionId,
 		PaidEndTime:        &paidEnd,
 	}))
+	if purchase.Paid {
+		GiveBackStoreOverlapInTx(tx, ctx, networkId, SubscriptionMarketApple, now, paidEnd, now)
+	}
 	AddTransferBalanceInTx(ctx, tx, &TransferBalance{
-		NetworkId:             toNetworkId,
+		NetworkId:             networkId,
 		StartTime:             now.UTC(),
 		EndTime:               purchase.EndTime.UTC(),
 		StartBalanceByteCount: 0,
@@ -358,6 +382,5 @@ func RehomeAppleTransactionEntitlementInTx(
 		BalanceByteCount:      0,
 		Pro:                   true,
 	})
-	GrantProCycleInTx(tx, ctx, toNetworkId)
-	return releasedNetworkIds
+	GrantProCycleInTx(tx, ctx, networkId)
 }

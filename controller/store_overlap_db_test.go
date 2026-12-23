@@ -102,3 +102,133 @@ func TestGooglePlayPlanBesidePaidDaysAddsThem(t *testing.T) {
 		}
 	})
 }
+
+// requirePaidRestAfter checks that the days of a period that end at paidEnd were added
+// after `after`: from a moment between `from` and now on, when the network got them.
+func requirePaidRestAfter(t testing.TB, ctx context.Context, name string, networkId server.Id, after time.Time, paidEnd time.Time, from time.Time) {
+	t.Helper()
+	earliest, latest := after.Add(paidEnd.Sub(server.NowUtc())), after.Add(paidEnd.Sub(from))
+	if end := model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()); end == nil || end.Before(earliest) || latest.Before(*end) {
+		t.Fatalf("%s: the network's paid time ends %v, want between %s and %s", name, end, earliest, latest)
+	}
+}
+
+// An App Store plan that moves to an account with a coin year: the rest of its charged
+// period is added after the coin year, once, and a refund takes it back.
+func TestAppleMovedPlanBesidePaidDaysAddsThemDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		products := []string{"supporter_monthly_26"}
+		now := server.NowUtc().Truncate(time.Second)
+		coinEnd := now.Add(200 * runningPlanTestDay)
+
+		deletedNetworkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, deletedNetworkId, "synthetic-moved-overlap-gone", server.NewId())
+		claims := appleMoveDbClaims(deletedNetworkId, "synthetic-moved-overlap-orig", "synthetic-moved-overlap", now.Add(-10*runningPlanTestDay))
+		_, err := ProcessAppleNotification(ctx, AppleNotificationDecodedPayload{
+			NotificationType: "SUBSCRIBED",
+			NotificationUUID: server.NewId().String(),
+			SignedDate:       now.UnixMilli(),
+			TransactionInfo:  claims,
+		}, products)
+		connect.AssertEqual(t, err, nil)
+		outcome, _ := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
+			AppleTransactionIds: []string{claims["transactionId"].(string)},
+		})
+		connect.AssertEqual(t, outcome, model.RemoveNetworkRemoved)
+
+		clientSession, networkId := verifyTestSession(ctx, t, "synthetic-moved-overlap")
+		runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketMonero, now.Add(-10*runningPlanTestDay), coinEnd, manualPaymentGracePeriod, model.UsdToNanoCents(40))
+		from := server.NowUtc()
+		for _, status := range []string{VerifyPurchaseStatusCredited, VerifyPurchaseStatusAlreadyCredited} {
+			result, err := VerifyAppleTransactionClaims(claims, products, clientSession)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.Status, status)
+			requirePaidRestAfter(t, ctx, "the moved plan", networkId, coinEnd, now.Add(20*runningPlanTestDay), from)
+		}
+		appleMoveDbRefund(t, ctx, claims, products, now)
+		requirePaidUntil(t, ctx, "the moved plan refunded", networkId, coinEnd)
+	})
+}
+
+// A moved plan is paid for to its paid end, so a card, coin or gamma plan bought later
+// starts after it. A free trial that moves delays nothing, and adds nothing after a coin
+// year.
+func TestAppleMovedPlanIsPaidForDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		products := []string{"supporter_monthly_26"}
+		now := server.NowUtc().Truncate(time.Second)
+		coinEnd := now.Add(200 * runningPlanTestDay)
+
+		for _, test := range []struct {
+			name     string
+			price    float64
+			coinYear bool
+		}{
+			{"paid", 4990, false},
+			{"trial", 0, false},
+			{"trial-beside-coins", 0, true},
+		} {
+			name, price := test.name, test.price
+			deletedNetworkId := server.NewId()
+			model.Testing_CreateNetwork(ctx, deletedNetworkId, "synthetic-moved-gone-"+name, server.NewId())
+			claims := appleMoveDbClaims(deletedNetworkId, "synthetic-moved-orig-"+name, "synthetic-moved-"+name, now.Add(-10*runningPlanTestDay))
+			claims["price"] = price
+			if price == 0 {
+				claims["offerDiscountType"] = "FREE_TRIAL"
+			}
+			_, err := ProcessAppleNotification(ctx, AppleNotificationDecodedPayload{
+				NotificationType: "SUBSCRIBED",
+				NotificationUUID: server.NewId().String(),
+				SignedDate:       now.UnixMilli(),
+				TransactionInfo:  claims,
+			}, products)
+			connect.AssertEqual(t, err, nil)
+			outcome, _ := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
+				AppleTransactionIds: []string{claims["transactionId"].(string)},
+			})
+			connect.AssertEqual(t, outcome, model.RemoveNetworkRemoved)
+
+			clientSession, networkId := verifyTestSession(ctx, t, "synthetic-moved-to-"+name)
+			if test.coinYear {
+				runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketMonero, now.Add(-10*runningPlanTestDay), coinEnd, manualPaymentGracePeriod, model.UsdToNanoCents(40))
+			}
+			result, err := VerifyAppleTransactionClaims(claims, products, clientSession)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.Status, VerifyPurchaseStatusCredited)
+			connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+			if price != 0 {
+				requirePaidUntil(t, ctx, name, networkId, now.Add(20*runningPlanTestDay))
+			} else if test.coinYear {
+				requirePaidUntil(t, ctx, name, networkId, coinEnd)
+			} else if end := model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()); end != nil {
+				t.Fatalf("%s: the network's paid time ends %s, want none", name, end)
+			}
+		}
+	})
+}
+
+// The rest of a window that ended early is added after a coin year too.
+func TestAppleCutWindowRestBesidePaidDaysAddsThemDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		products := []string{"supporter_monthly_26"}
+		now := appleCutWindowNow()
+		coinEnd := now.Truncate(time.Second).Add(200 * runningPlanTestDay)
+
+		networkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "synthetic-cut-overlap", server.NewId())
+		claims := appleMoveDbClaims(networkId, "synthetic-cut-overlap-orig", "synthetic-cut-overlap", now.Add(-20*runningPlanTestDay))
+		appleMoveDbEndedCreditBeforeLedger(t, ctx, networkId, "synthetic-cut-overlap-app", now.Add(-20*runningPlanTestDay+time.Minute), appleCutWindowOldEnd(claims), now)
+		runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketMonero, now.Add(-10*runningPlanTestDay), coinEnd, manualPaymentGracePeriod, model.UsdToNanoCents(40))
+
+		from := server.NowUtc()
+		for _, want := range []bool{true, false} {
+			credited, _, err := appleReconcileCreditTransaction(ctx, claims, products, false)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, credited, want)
+			requirePaidRestAfter(t, ctx, "the rest", networkId, coinEnd, now.Add(10*runningPlanTestDay), from)
+		}
+	})
+}

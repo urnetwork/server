@@ -424,14 +424,7 @@ func (self *appleSubscriptionMoveDbTx) Rehome(
 	return model.RehomeAppleTransactionEntitlementInTx(
 		self.tx,
 		self.ctx,
-		&model.AppleTransactionPurchase{
-			TransactionId:   transaction.transactionId,
-			ProductId:       transaction.productId,
-			PriceMilliunits: transaction.priceMilliunits,
-			Currency:        transaction.currency,
-			PaidEndTime:     transaction.expiresTime,
-			EndTime:         transaction.expiresTime.Add(SubscriptionGracePeriod),
-		},
+		appleTransactionPurchase(transaction),
 		fromNetworkIds,
 		toNetworkId,
 		now,

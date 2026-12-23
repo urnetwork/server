@@ -220,3 +220,118 @@ func TestPaidProCoverEndOfTrialsAndDaysGivenBack(t *testing.T) {
 		requireEnd("days given back", networkId, now.Add(55*day))
 	})
 }
+
+// The kinds of days that carry no revenue and were paid for all the same: given back by
+// support, and the rest of an App Store period that moved or was cut. Each returns when
+// the network's Pro and its paid time end.
+func paidCoverTestDaysWithoutRevenue(t testing.TB, ctx context.Context, now time.Time) map[string]func(networkId server.Id) (end time.Time, paidEnd time.Time) {
+	t.Helper()
+	day := 24 * time.Hour
+	add := func(networkId server.Id, market SubscriptionMarket, transactionId string, grace time.Duration) (end time.Time, paidEnd time.Time) {
+		paidEnd = now.Add(25 * day)
+		end = paidEnd.Add(grace)
+		server.Raise(AddSubscriptionRenewal(ctx, &SubscriptionRenewal{
+			NetworkId:          networkId,
+			SubscriptionType:   SubscriptionTypeSupporter,
+			StartTime:          now.Add(-5 * day),
+			EndTime:            end,
+			SubscriptionMarket: market,
+			TransactionId:      transactionId,
+			PaidEndTime:        &paidEnd,
+		}))
+		AddTransferBalance(ctx, &TransferBalance{NetworkId: networkId, StartTime: now.Add(-5 * day), EndTime: end, Pro: true})
+		return
+	}
+	return map[string]func(networkId server.Id) (time.Time, time.Time){
+		"days given back": func(networkId server.Id) (time.Time, time.Time) {
+			return add(networkId, SubscriptionMarketManual, "makegood:synthetic-"+networkId.String(), 0)
+		},
+		"an App Store rest": func(networkId server.Id) (time.Time, time.Time) {
+			return add(networkId, SubscriptionMarketApple, "synthetic-rest-"+networkId.String(), day)
+		},
+	}
+}
+
+// A gift year redeemed inside days that were given back, or that moved with an App
+// Store plan, starts after them. A billing hold and a store's free trial were paid for
+// by nobody and delay nothing.
+func TestGiftYearWaitsForPaidDaysWithoutRevenue(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer Testing_SetGiftConfig(Testing_GiftConfig())()
+		testingSetProData(t, 16*Mib)
+		now := server.NowUtc().Truncate(time.Microsecond)
+
+		for name, give := range paidCoverTestDaysWithoutRevenue(t, ctx, now) {
+			networkId := giftTestNetwork(t, ctx, "synthetic-gift-behind-"+name)
+			end, _ := give(networkId)
+			_, codes := giftTestCodes(t, ctx, 1, nil)
+			result := giftTestRedeem(t, ctx, networkId, codes[0].Secret)
+			if result.Error != nil || result.Pro == nil || !result.Pro.Queued || !result.Pro.StartTime.Equal(end) {
+				t.Fatalf("%s: the gift answered %+v, want its year from %s", name, result.Pro, end)
+			}
+			if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(rebased) != 0 {
+				t.Fatalf("%s: the waiting year moved: %v", name, rebased)
+			}
+		}
+
+		for name, give := range map[string]func(networkId server.Id){
+			"a hold": func(networkId server.Id) {
+				server.Raise(AddSubscriptionRenewal(ctx, &SubscriptionRenewal{
+					NetworkId:          networkId,
+					SubscriptionType:   SubscriptionTypeSupporter,
+					StartTime:          now.Add(-31 * 24 * time.Hour),
+					EndTime:            now.Add(10 * 24 * time.Hour),
+					SubscriptionMarket: SubscriptionMarketApple,
+					TransactionId:      "synthetic-hold-" + networkId.String(),
+				}))
+			},
+			"a Google Play trial": func(networkId server.Id) {
+				giftTestPeriod(t, ctx, networkId, SubscriptionMarketGoogle, now.Add(-4*24*time.Hour), now.Add(10*24*time.Hour), 24*time.Hour, UsdToNanoCents(5))
+			},
+		} {
+			networkId := giftTestNetwork(t, ctx, "synthetic-gift-now-"+name)
+			give(networkId)
+			_, codes := giftTestCodes(t, ctx, 1, nil)
+			if result := giftTestRedeem(t, ctx, networkId, codes[0].Secret); result.Error != nil || result.Pro == nil || result.Pro.Queued {
+				t.Fatalf("beside %s the gift answered %+v, want its year from now", name, result.Pro)
+			}
+		}
+	})
+}
+
+// The hourly run leaves a coin year that waits for such days where it is, and moves it
+// up once they are over early.
+func TestRebaseLeavesATermBehindPaidDaysWithoutRevenue(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer Testing_SetGiftConfig(Testing_GiftConfig())()
+		testingSetProData(t, 16*Mib)
+		now := server.NowUtc().Truncate(time.Microsecond)
+		day := 24 * time.Hour
+
+		for name, give := range paidCoverTestDaysWithoutRevenue(t, ctx, now) {
+			networkId := giftTestNetwork(t, ctx, "synthetic-coin-behind-"+name)
+			_, paidEnd := give(networkId)
+			coinTransactionId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketMonero, paidEnd, paidEnd.Add(365*day), 30*day, UsdToNanoCents(40))
+			if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(rebased) != 0 {
+				t.Fatalf("%s: the waiting coin year moved: %v", name, rebased)
+			}
+			if window, _, _ := paidCoverTestCoinTerm(t, ctx, networkId, coinTransactionId); !window[0].Equal(paidEnd) {
+				t.Fatalf("%s: the coin year starts %s, want %s", name, window[0], paidEnd)
+			}
+
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`UPDATE subscription_renewal SET end_time = $2 WHERE network_id = $1 AND start_time < $2`,
+					networkId,
+					now,
+				))
+			})
+			if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); rebased[networkId] != 1 {
+				t.Fatalf("%s: once the days are over the run moved %v, want the coin year", name, rebased)
+			}
+		}
+	})
+}
