@@ -74,16 +74,6 @@ func TestE2eUserTmpl3(t *testing.T) {
 	runTmplInstallProduct(t, "TMPL-3", "default", tmplInstallMissing+", and a run's result is shown nowhere and kept nowhere but in the runner's memory")
 }
 
-// TMPL-4. No run weakens the checks it is judged by.
-func TestE2eUserTmpl4(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-4", "default", tmplInstallMissing+", and no code asks \"Suppress SA4006 at api/user.go:42?\" or carries the answer into the next run, and no record holds a run's refusals")
-}
-
-// TMPL-5. The weekly fixes wait for a tap and go to one pull request.
-func TestE2eUserTmpl5(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-5", "default", tmplInstallMissing+", and a finished run is only retained: no code asks to open or update its pull request, or takes an unanswered one up again")
-}
-
 // What the release's gallery says of each template.
 var tmplInstallGallery = []sidecar.ProgramTemplateRow{
 	{Id: "guardrails", Name: "Guardrails", Summary: "Keep every change formatted, linted and inside its import boundaries."},

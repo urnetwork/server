@@ -56,6 +56,8 @@ type tmplChecksWorld struct {
 	suites map[string]bool
 	// What build1's schedules came to, or why one was refused, which no view says.
 	reports tmplChecksReports
+	// Dana's own connection to the git host (user_tmpl_delivery_world_test.go). Nil is none.
+	link *tmplDeliveryLink
 }
 
 type tmplChecksReports struct {
@@ -114,7 +116,7 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 }
 
 // The same people. own leaves the deployment's half to the product's own provider (user_tmpl_own_world_test.go).
-func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld)) {
+func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld), options ...func(testing.TB, *tmplChecksWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
@@ -132,6 +134,9 @@ func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[s
 		defer cancel()
 		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{},
 			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
+		for _, option := range options {
+			option(t, self)
+		}
 		self.addRepositories(ctx, t, repositories)
 		self.host.own = own
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
@@ -171,13 +176,14 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
+	self.link.configure(settings)
 }
 
 // Makes acme's repositories, with Dana its owner and Cleo a colleague who may push branches, and a CI runner that has
 // the release's tools.
 func (self *tmplChecksWorld) addRepositories(ctx context.Context, t testing.TB, repositories map[string]map[string]string) {
 	t.Helper()
-	self.git = newWorldGitHost(t, nil, tmplChecksDana, tmplChecksCleo)
+	self.git = newWorldGitHost(t, self.link.args(), tmplChecksDana, tmplChecksCleo)
 	if err := self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: "acme", Organization: true, Owners: []string{tmplChecksDana}}); err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +203,7 @@ func (self *tmplChecksWorld) addRepositories(ctx context.Context, t testing.TB, 
 	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
 		t.Fatal(err)
 	}
+	self.host.link = self.link.serve(t, self.git)
 	self.git.ScriptCi("", "", computetest.FakeGitCiShell(&computetest.FakeGitCiShellArgs{Env: append(self.host.reach(), "PATH="+tools+":/usr/local/bin:/usr/bin:/bin")}))
 	self.host.ci = tools
 }
@@ -273,7 +280,9 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := release.Sign(release.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	unsigned := release.NewPolicy(1)
+	self.link.define(release, unsigned)
+	signed, err := release.Sign(unsigned, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,6 +303,7 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
 		t.Fatal(err)
 	}
+	self.link.reach(t, core, self.git)
 	if self.own {
 		return
 	}

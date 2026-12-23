@@ -29,11 +29,6 @@ import (
 // is the test's own (user_tmpl_checks_host_test.go).
 const tmplChecksNoProvider = "nothing implements sidecar.ProgramTemplateProvider, the reader of a repository, the fetching of tools and the checkout in the agents' enclave, so no shipped build installs or runs a template"
 
-// TMPL-6: a colleague's pull request, the required gate and the program's own red one.
-func TestE2eUserTmpl6(t *testing.T) {
-	t.Skip("TMPL-6 waits on a provider: " + tmplChecksNoProvider + "; and on a scheduled run's delivery for step 3: its branch and draft pull request, and the reading of that request's CI, the row's \"CI failing: 1\". TestE2eUserTmpl6Notes holds steps 1 and 2")
-}
-
 // TMPL-7: tools held to the lockfile, and no telemetry.
 func TestE2eUserTmpl7(t *testing.T) {
 	t.Skip("TMPL-7 waits on a provider: " + tmplChecksNoProvider + "; it is what would run cargo install --locked --version and check a signature. TestE2eUserTmpl7Pins holds the rest")

@@ -88,6 +88,8 @@ type tmplChecksHost struct {
 	ci string
 	// The product's own provider serves the devices, and nothing here does.
 	own bool
+	// The connection a run's branch leaves by. Nil is none, and its work stays here.
+	link *tmplDeliveryLink
 
 	stateLock sync.Mutex
 	model     string
@@ -184,7 +186,7 @@ func (self *tmplChecksHost) offer(ctx context.Context, owner sidecar.ProgramTemp
 	defer self.stateLock.Unlock()
 	offer := &sidecar.ProgramTemplateOffer{Owner: owner, Repository: repository, Task: task, RunnerId: self.runner, Runner: tmplChecksRunner,
 		Base: head, Files: files, Model: self.model, Cell: self.cell, Zone: "UTC", CreatePriceNanoUsd: 24_000_000, Hosted: true, Actions: true,
-		ToolPins: maps.Clone(self.pins)}
+		ToolPins: maps.Clone(self.pins), Connection: self.link.id()}
 	raw, err := json.Marshal(offer)
 	if err != nil {
 		return nil, err
@@ -327,7 +329,7 @@ func (self *tmplChecksProvider) OpenTemplateRun(ctx context.Context, checkout si
 	if err != nil {
 		return nil, err
 	}
-	return &tmplChecksChecker{tmplChecksGuest: guest, limit: 1_000_000_000, turns: 40, findings: map[string][]tmplChecksPlace{}}, nil
+	return self.host.link.checker(&tmplChecksChecker{tmplChecksGuest: guest, limit: 1_000_000_000, turns: 40, findings: map[string][]tmplChecksPlace{}}), nil
 }
 
 // The private checks of the program's last run, for the member who holds its current version.
