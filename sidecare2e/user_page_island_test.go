@@ -187,6 +187,13 @@ func (self *pageIsland) chat(ctx context.Context, t testing.TB, tab string, name
 	return bot.Run
 }
 
+// What the browser's Worker wrote to its console so far.
+func (self *pageIsland) consoleLines() []string {
+	self.page.stateLock.Lock()
+	defer self.page.stateLock.Unlock()
+	return slices.Clone(self.page.console)
+}
+
 // Sam opens the kept chat run in tab and goes on with it: its words come out of the browser's island, and the bot's
 // model is given them. Answers the run that goes on with the chat's.
 func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, run string) string {
@@ -353,6 +360,13 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		self.damage(t, "export", folder)
 		if checked := self.check(ctx, t, "again", "export", false); checked.Ok || checked.Code != sidecar.StorageRefusalExportInvalid {
 			t.Errorf("a changed export is taken: %s", checked.raw)
+		}
+
+		// the island's own jobs ran in the browser, as on any device's island
+		for _, line := range self.consoleLines() {
+			if strings.Contains(line, "[storage]job ") && strings.Contains(line, " failed: ") {
+				t.Errorf("a job of the browser's island failed: %s", line)
+			}
 		}
 
 		if self.world.Phone.app.Core().ConfigFollower().Client().VerifiedState().SidecarRow(self.id) != nil {
