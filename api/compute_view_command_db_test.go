@@ -13,8 +13,11 @@ import (
 	"testing"
 	"time"
 
+	operator "github.com/urnetwork/operator-core"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
@@ -39,6 +42,14 @@ func TestComputeViewsReadByTheCommunityOwnersAdminToken(t *testing.T) {
 		if !server.SidecarMg1Linked() || !server.SidecarMgC1Linked() {
 			t.Fatal("the compute ledger's or the admin tokens' tables are not linked")
 		}
+		// the api's start gives its routes the operator Env the handlers read the ledger with
+		operatorEnv, err := core.NewEnv(&sidecar.ServiceHost{}, &core.Grants{Db: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		previousEnv := operator.GlobalEnv()
+		operator.SetGlobalEnv(operatorEnv)
+		defer operator.SetGlobalEnv(previousEnv)
 		networkId, ownerId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "compute-view-"+networkId.String(), ownerId)
 		paidId, paidOwnerId := server.NewId(), server.NewId()
