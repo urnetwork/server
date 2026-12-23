@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,6 +188,64 @@ func (self *userImportRoom) drive(ctx context.Context, t testing.TB, name string
 	return driven
 }
 
+// The product's own driver in each of the product's rooms, over the stand-in Claude Code (userImportRoomWorldSettings.ProductDriver).
+type userImportDrivenDrivers struct {
+	stateLock sync.Mutex
+	started   map[*userImportRoom]sidecar.ProgramImportDriven
+}
+
+func (self *userImportDrivenDrivers) of(room *userImportRoom) sidecar.ProgramImportDriver {
+	return &userImportDrivenDriver{drivers: self, room: room}
+}
+
+// What the room's driver started.
+func (self *userImportDrivenDrivers) driven(t testing.TB, room *userImportRoom) sidecar.ProgramImportDriven {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	driven := self.started[room]
+	if driven == nil {
+		t.Fatal("the import's room started no harness")
+	}
+	return driven
+}
+
+// The driver of one room.
+type userImportDrivenDriver struct {
+	drivers *userImportDrivenDrivers
+	room    *userImportRoom
+}
+
+var _ sidecar.ProgramImportDriver = (*userImportDrivenDriver)(nil)
+
+// Puts the stand-in where the image has Claude Code's session, and has the product drive it as it was asked.
+func (self *userImportDrivenDriver) StartImport(ctx context.Context, start *sidecar.ProgramImportDriverStart) (sidecar.ProgramImportDriven, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Symlink(binary, self.room.path("bin/"+userImportDrivenName)); err != nil {
+		return nil, err
+	}
+	program := strings.Replace(userImportHarnessProgram, `session/${0##*/}`, userImportDrivenName, 1)
+	if err := os.WriteFile(self.room.path("bin/claude"), []byte(program), 0o755); err != nil {
+		return nil, err
+	}
+	guest := self.room.room.guest
+	guest.Settings.Harness.Driven.PromptTimeout = userImportDrivenLimit
+	driven, err := guest.Sidecar().ProgramImportDriver().StartImport(ctx, start)
+	if err != nil {
+		return nil, err
+	}
+	self.drivers.stateLock.Lock()
+	defer self.drivers.stateLock.Unlock()
+	if self.drivers.started == nil {
+		self.drivers.started = map[*userImportRoom]sidecar.ProgramImportDriven{}
+	}
+	self.drivers.started[self.room] = driven
+	return driven, nil
+}
+
 // Has the broker name who runs the import's enclave as Dana's settings do, once it moved to a measured machine: before
 // each message its owner compares the two.
 func (self *userImportRoomWorld) moveAtBroker(ctx context.Context, t testing.TB, room *userImportRoom) {
@@ -270,11 +329,25 @@ func (self *userImportRoom) drivenKept(t testing.TB) *userImportDrivenKept {
 // permission prompts reach her, a permission is for that one act alone, and a prompt she leaves is denied at its limit.
 // Her terminal and the import's page on her laptop then open the same conversation, which goes on on her phone.
 func TestE2eUserImp7Driven(t *testing.T) {
+	runUserImp7(t, "dana-imp7d", false)
+}
+
+// The same over the product's own rooms, which start the import's harness by the product's own driver.
+func TestE2eUserImp7Rooms(t *testing.T) {
+	runUserImp7(t, "dana-imp7r", true)
+}
+
+func runUserImp7(t *testing.T, name string, product bool) {
 	qualification := readUserToolQualification(t, "IMP-7")
-	settings := newUserEncSettings("dana-imp7d")
+	settings := newUserEncSettings(name)
+	drivers := &userImportDrivenDrivers{}
+	if product {
+		settings.Product, settings.ProductDriver = true, drivers.of
+	}
 	closing := newCaseClose(t, "IMP-7", nil)
 	// her network allows automatic approvals and she has turned them on
 	settings.Auto = true
+	settings.RemoteModel = true
 	settings.ConfigureWorld = closing.join
 	// the container's own user is not its root, as in a deployment
 	settings.Measured, settings.Private, settings.Timeout = newUserTeeEnclaves(t), true, 8*time.Minute
@@ -290,13 +363,20 @@ func TestE2eUserImp7Driven(t *testing.T) {
 		classifier.installCheck(ctx, t)
 		classifier.acknowledge(ctx, t, safeDeskAutoNotice)
 		world.readsNotice(t, par15RoomDisclosure)
-		world.applyEgress(ctx, t, room)
+		if !product {
+			world.applyEgress(ctx, t, room)
+		}
 		core, app := room.room.guest.Sidecar(), world.phone.app
 		relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: app.Core().Identity().SidecarId, enclave: core.Identity().SidecarId}
 		app.Core().UseEnclaveSshDialForTest(t, relay.dial)
 
 		// 1. the import is an agent of its own name in the enclave Dana's phone lists by that name
-		driven := room.drive(ctx, t, stack)
+		var driven sidecar.ProgramImportDriven
+		if product {
+			driven = drivers.driven(t, room)
+		} else {
+			driven = room.drive(ctx, t, stack)
+		}
 		agent := driven.Agent()
 		if about := driven.Commands()["/office-hours"]; about != "Asks about what you're building." {
 			t.Errorf("the import lists /office-hours as %q", about)
