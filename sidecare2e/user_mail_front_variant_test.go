@@ -638,13 +638,15 @@ func (self *userMail8Team) start(ctx context.Context, t testing.TB, receiver *us
 	}
 }
 
-// Also: the first server is back, on a line that shares its address now. It answers nowhere on the internet, so it stays
-// failing and the second takes the mail. Ana cannot name it where it is; she names the second alone.
+// Also: the first server is back and verified again. Then its line comes to share its address with others: nothing
+// reaches it from the internet, while the server itself runs on. api finds it failing, and the second takes the mail.
+// Ana cannot name it where it is; she names the second alone.
 func (self *userMail8Team) loseAddress(ctx context.Context, t testing.TB) {
 	t.Helper()
 	first, second := self.front.Addresses[0], self.front.Addresses[1]
-	self.internet.take(first)
 	self.start(ctx, t, self.Receivers[0])
+	self.awaitServers(ctx, t, map[netip.Addr]model.MailDirectMxState{first: model.MailDirectMxStateVerified, second: model.MailDirectMxStateVerified})
+	self.internet.take(first)
 	states := map[netip.Addr]model.MailDirectMxState{first: model.MailDirectMxStateFailing, second: model.MailDirectMxStateVerified}
 	self.awaitServers(ctx, t, states)
 	delivery := self.letter(t, self.address(userMail8Direct), "The keys are with the neighbour", self.Privacy.Canary("a letter past a lost address"))
