@@ -99,6 +99,14 @@ func (self *due11Child) launch(t testing.TB, id string, due time.Time) *computet
 	return dueCall(t, id, "agent_launch", launch)
 }
 
+// Fails unless the child's first request holds the note its launch wrote, with a first pass of the child's own.
+func (self *due11Child) wantNote(t testing.TB, request *sidecar.InferRequest) {
+	t.Helper()
+	if note := `"first_pass":["` + self.path + `"]`; !strings.Contains(dueText(request), note) {
+		t.Fatalf("%s was launched without %s in its note:\n%s", self.name, note, dueText(request))
+	}
+}
+
 // The child's delivery: its file, then its finished plan.
 func (self *due11Child) deliver(t testing.TB) []*computetest.ScriptedToolCall {
 	t.Helper()
@@ -173,7 +181,7 @@ func TestE2eUserDue11(t *testing.T) {
 			if child == tests {
 				turn = testsPlanned
 			}
-			child.role.request(ctx, t, turn)
+			child.wantNote(t, child.role.request(ctx, t, turn))
 			dueWantDue(t, child.name, child.open(ctx, t, desk), at(45), sidecar.HarnessDeadlineParent)
 		}
 
@@ -182,7 +190,7 @@ func TestE2eUserDue11(t *testing.T) {
 		fixturesPlanned := fixtures.role.turn(t, "", dueCall(t, "fixtures-plan", "work_plan", fixtures.plan("doing")))
 		testsWaited := tests.role.turn(t, "", dueCall(t, "tests-wait", "agent_wait", map[string]any{"agent": fixtures.name}))
 		testsPlanned.stall.Release()
-		fixtures.role.request(ctx, t, fixturesPlanned)
+		fixtures.wantNote(t, fixtures.role.request(ctx, t, fixturesPlanned))
 		dueWantDue(t, fixtures.name, fixtures.open(ctx, t, desk), testsClock.WrapAt, sidecar.HarnessDeadlineParent)
 		if meter := dueMeter(t, tests.role.request(ctx, t, testsWaited)); !strings.Contains(meter, "0 of 35 min") {
 			t.Fatalf("%s starts on %q", tests.name, meter)
@@ -198,7 +206,7 @@ func TestE2eUserDue11(t *testing.T) {
 		waited := role.turn(t, "", dueCall(t, "wait", "agent_wait", map[string]any{"agents": []string{docs.name, tests.name, examples.name}, "mode": "all",
 			"timeout_ms": (25 * time.Minute).Milliseconds()}))
 		again.stall.Release()
-		examples.role.request(ctx, t, examplesPlanned)
+		examples.wantNote(t, examples.role.request(ctx, t, examplesPlanned))
 		dueWantDue(t, examples.name, examples.open(ctx, t, desk), at(35), sidecar.HarnessDeadlineSpec)
 		if refused := dueText(role.request(ctx, t, waited)); !strings.Contains(refused, "a child must finish before its parent wraps up") {
 			t.Fatalf("a child past the lead's window was launched:\n%s", refused)

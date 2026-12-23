@@ -365,17 +365,16 @@ func TestE2eUserDue15(t *testing.T) {
 			desk.clock.advanceTo(t, at([]int{370, 530, 600}[i]))
 			before = turn
 		}
-		reviewed := mentor.turn(t, "It answers a request end to end.")
+		// the mentor's one consult on the delivery grades it by criteria, each with its evidence (§42.13)
+		dueGrade(t, desk.model, mentorName, "14. Mobile page", "14. Mobile page")
 		ended := role.turn(t, "The service runs end to end.")
 		before.stall.Release()
-		mentor.request(ctx, t, reviewed)
-		reviewed.stall.Release()
 		role.request(ctx, t, ended)
 		ended.stall.Release()
 		desk.idle(ctx, t, lead)
 		card = desk.card(t, leadId)
 		if len(card.Results) != 1 || card.Results[0].Stage != "delivered" || card.Results[0].Checks != "passed" || card.Results[0].Checkpoint == "" ||
-			!strings.Contains(card.Results[0].Review, "It answers a request end to end.") {
+			!strings.Contains(card.Results[0].Review, "verified 6 criteria against the cited evidence") {
 			t.Fatalf("the day delivers %+v", card.Results)
 		}
 		if delivered := card.Clock.FirstReady; delivered.Local().Format("3:04 pm") != "7:00 pm" || !delivered.Before(card.Clock.Due) || card.Clock.FirstChecked != 7 {
