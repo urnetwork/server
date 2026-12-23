@@ -34,7 +34,7 @@ func testingPeerAdmissionExchange(t testing.TB, ctx context.Context) *Exchange {
 		map[string]string{"host0": "127.0.0.1"},
 		exchangeSettings,
 	)
-	t.Cleanup(exchange.Close)
+	endExchangeBeforeTeardown(t, exchange)
 	return exchange
 }
 

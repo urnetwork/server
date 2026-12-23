@@ -451,7 +451,31 @@ type providerIntentTestServer struct {
 	networkName string
 }
 
-// Serves until the test ends.
+// Runs end once the test's callback is over and before its environment goes, the last registered first.
+func endBeforeTeardown(t testing.TB, end func()) {
+	if environment, ok := t.(interface{ BeforeTeardown(end func()) }); ok {
+		environment.BeforeTeardown(end)
+		return
+	}
+	t.Cleanup(end)
+}
+
+// Closes the exchange and joins its residents before the environment goes. A resident takes its records back as it
+// ends: one that outlives its test does so in the next test's Redis.
+func endExchangeBeforeTeardown(t testing.TB, exchange *Exchange) {
+	endBeforeTeardown(t, func() {
+		exchange.Close()
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer waitCancel()
+		if !exchange.WaitForIdle(waitCtx) {
+			t.Error("the exchange's residents did not end")
+		}
+	})
+}
+
+// Serves until the test ends, and has ended its connections before what the test
+// registered with Cleanup ahead of it: a plan setting they read goes back after
+// them.
 func newProviderIntentTestServer(t testing.TB, ctx context.Context) *providerIntentTestServer {
 	return newProviderIntentTestServerWithSettings(t, ctx, func(*ConnectHandlerSettings) {})
 }
@@ -469,7 +493,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 		map[string]string{"host0": "127.0.0.1"},
 		exchangeSettings,
 	)
-	t.Cleanup(exchange.Close)
+	endExchangeBeforeTeardown(t, exchange)
 
 	h3PacketConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -493,7 +517,14 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 	handler := NewConnectHandlerWithPacketConns(ctx, handlerId, exchange, settings, ConnectHandlerPacketConns{
 		H3: h3PacketConn,
 	})
-	t.Cleanup(handler.Close)
+	endBeforeTeardown(t, func() {
+		handler.Close()
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer waitCancel()
+		if !handler.WaitForIdle(waitCtx) {
+			t.Error("the handler's connections did not end")
+		}
+	})
 
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -503,7 +534,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 		Handler: http.HandlerFunc(handler.Connect),
 	}
 	go httpServer.Serve(listener)
-	t.Cleanup(func() {
+	endBeforeTeardown(t, func() {
 		httpServer.Close()
 	})
 
@@ -618,8 +649,8 @@ func TestConnectProvideIntentOverLimitKicksH1(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(1, 1))
 		testServer := newProviderIntentTestServer(t, ctx)
 
 		testServer.connectOrdinaryClient()
@@ -646,8 +677,8 @@ func TestConnectProvideIntentOverLimitKicksH3(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(1, 1))
 		testServer := newProviderIntentTestServer(t, ctx)
 
 		testServer.connectOrdinaryClient()
@@ -673,9 +704,9 @@ func TestConnectProvideIntentShadowServesOverLimitH1(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(false)()
-		defer model.Testing_SetProviderIntentShadowSampling(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(false))
+		t.Cleanup(model.Testing_SetProviderIntentShadowSampling(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(1, 1))
 		testServer := newProviderIntentTestServer(t, ctx)
 
 		testServer.connectOrdinaryClient()
@@ -710,7 +741,7 @@ func TestConnectProvideIntentShadowServesOverLimitH1(t *testing.T) {
 // nothing is recorded for the client.
 func TestConnectProvideIntentHeaderStartsQualification(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer model.Testing_SetProviderIntentShadowSampling(true)()
+		t.Cleanup(model.Testing_SetProviderIntentShadowSampling(true))
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		testServer := newProviderIntentTestServer(t, ctx)
@@ -754,8 +785,8 @@ func TestConnectConcurrentLimitRefusalKicksH1(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(1, 1))
 		testServer := newProviderIntentTestServer(t, ctx)
 
 		testServer.connectOrdinaryClient()
