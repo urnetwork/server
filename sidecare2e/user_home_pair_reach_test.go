@@ -190,6 +190,8 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		closing.Plant(capture, "what Sam asked", home2Ask)
 		closing.Plant(capture, "what Sam asked", home2Steer)
 		model := home2LaptopModel(ctx, t, laptop)
+		// a run is claimed in its member's vault, which on an island whose devices all run ur only an install's yes makes
+		installHome1Harness(ctx, t, laptop)
 
 		// Sam registers the phone's key first: the VPN component's setup files a delegation, and a key is reviewed on a
 		// configuration that stands still
