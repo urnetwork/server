@@ -47,7 +47,7 @@ type thr10Work struct {
 
 func TestE2eUserThr10(t *testing.T) {
 	openThrSessionPath(t)
-	runThrDesk(t, "THR-10", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-10", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr10Work(ctx, t, desk)
 		work.withoutSession(ctx, t)
 		work.answer(ctx, t)
@@ -60,9 +60,8 @@ func TestE2eUserThr10(t *testing.T) {
 		work.failChecks(ctx, t)
 		desk.host.checkOnlyReads("dana")
 		work.onEvs(ctx, t)
-		private := desk.host.secrets()
-		private["a question"], private["a branch"], private["a repository's folder"] = thr10Question, thr10Hours, work.app
-		desk.requirePrivate(t, private)
+		// the sessions' agents registered as they were set up
+		desk.closes(ctx, t, 0, map[string]string{"a question": thr10Question, "a branch": thr10Hours, "a repository's folder": work.app})
 	})
 }
 

@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
 )
 
 const (
@@ -106,6 +107,10 @@ type userImportRoomWorldSettings struct {
 	SignsAgents bool
 	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
 	Models []*sidecar.InferManifestModel
+	// Whether the rooms' containers run the image's own workers, which read and write the files in there for the daemon: a
+	// run's end check, the person's Finish, Drop and Restore, and the agents' ur git (user_thr16_enclave_test.go). Off,
+	// a room has no worker, and its Harness reads none of its agents' repositories.
+	Workers bool
 	// Lets the rooms' containers take a command with a person's private values (user_import_room_private_test.go).
 	Private bool
 	// What signs for the person's presence on their phone; nil for a phone with no such check.
@@ -121,6 +126,9 @@ type userImportRoomWorldSettings struct {
 	// The rooms run the approved model itself, a direct one of the compute fixture that Dana's settings name, on her
 	// credits (user_import_room_remote_test.go), and not their host's local one.
 	RemoteModel bool
+	// Puts a repository of the person's on the git host, whose signed definition lets a connection push there
+	// (user_import_repository_test.go).
+	HostsRepository bool
 }
 
 type userImportRoomWorld struct {
@@ -135,6 +143,8 @@ type userImportRoomWorld struct {
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
+	// Signs people in at the git host; nil without HostsRepository.
+	hostIssuer *computetest.FakeOauthIssuer
 	// The release's ur, which each room's container has too.
 	executable  string
 	markers     string
@@ -204,12 +214,22 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	if 0 < settings.ComputerCount {
 		tool.ComputerCount = settings.ComputerCount
 	}
+	if settings.HostsRepository {
+		tool.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
+	}
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
 		for index, host := range []string{"github.com", "api.github.com", "codeload.github.com"} {
 			world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(120 + index)}), func(ctx context.Context) (net.Conn, error) {
 				return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 			})
+		}
+		if self.hostIssuer != nil {
+			for index, host := range self.hostIssuer.Hosts() {
+				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(140 + index)}), func(ctx context.Context) (net.Conn, error) {
+					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
+				})
+			}
 		}
 		self.openImports(ctx, t)
 		run(ctx, t, self)
@@ -377,6 +397,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 				policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: id, Version: version, GraceDays: 14,
 					SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
 						Summary: "Synthetic text of " + id + ".", Exposed: []string{"What " + id + " could expose."}, Private: []string{"What " + id + " keeps private."}}}})
+			}
+			if self.hostIssuer != nil {
+				self.listHost(t, policy)
 			}
 			for _, published := range self.settings.Disclosures {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == published.Id })
@@ -559,13 +582,21 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 
 func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 	t.Helper()
-	var err error
-	if self.git, err = computetest.NewFakeGitHost(&computetest.FakeGitHostArgs{Clock: sidecar.RealClock{}, Seed: userPublicNetSeed, Sites: []*computetest.FakeGitSite{
+	args := &computetest.FakeGitHostArgs{Clock: sidecar.RealClock{}, Seed: userPublicNetSeed, Sites: []*computetest.FakeGitSite{
 		{Dialect: computetest.FakeGitGithub, WebHost: "github.com", ApiHost: "api.github.com", ArchiveHost: "codeload.github.com"},
-	}}); err != nil {
+	}}
+	if self.settings.HostsRepository {
+		self.startHostIssuer(t)
+		args.TokenCheck = self.hostIssuer.CheckAccessToken
+	}
+	var err error
+	if self.git, err = computetest.NewFakeGitHost(args); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.git.Close)
+	if self.settings.HostsRepository {
+		self.addHostRepository(t)
+	}
 	owners := map[string]bool{}
 	for _, name := range self.settings.Packs {
 		pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
