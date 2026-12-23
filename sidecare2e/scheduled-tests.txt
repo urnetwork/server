@@ -696,6 +696,8 @@ user stack default sidecare2e TestE2eUserCache18
 user stack default sidecare2e TestE2eUserCache19
 user stack default sidecare2e TestE2eUserCache20
 user stack default sidecare2e TestE2eUserImp2
+user stack default sidecare2e TestE2eUserImp7Driven
+user stack default sidecare2e TestE2eUserImp9Repository
 user stack default sidecare2e TestE2eUserImp15
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
@@ -892,6 +894,7 @@ user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst9Invite tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserPick1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick2 tags=sidecar_testhooks
@@ -933,6 +936,10 @@ user stack default sidecare2e TestE2eUserHuman4Service
 user stack default sidecare2e TestE2eUserHuman1UndeclaredField
 user stack default sidecare2e TestE2eUserHuman4SecretsAdd
 user stack default sidecare2e TestE2eUserHuman5NoEnclave tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserHuman1
+user stack default sidecare2e TestE2eUserHuman2
+user stack default sidecare2e TestE2eUserHuman3
+user stack default sidecare2e TestE2eUserHuman4
 user stack default sidecare2e TestE2eUserHuman5
 user stack default sidecare2e TestE2eUserHuman5EnclaveExec
 user stack default sidecare2e TestE2eUserHuman6OwnShell
@@ -943,6 +950,7 @@ user stack default sidecare2e TestE2eUserHuman8
 user stack default sidecare2e TestE2eUserHuman9Unattended
 user stack default sidecare2e TestE2eUserHuman9Schedule
 user stack default sidecare2e TestE2eUserHuman10Service
+user stack default sidecare2e TestE2eUserHuman10Enclave
 user stack default sidecare2e TestE2eUserHuman10Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserImp1Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserSafe2Page tags=sidecar_native_s5
@@ -1069,6 +1077,7 @@ user stack store sidecare2e TestE2eUserMail2 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail2Offline tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail2Paired tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2StoreSetup tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserThr12
 user stack default sidecare2e TestE2eUserThr13
 user stack default sidecare2e TestE2eUserHstr6 TestE2eUserHstr6LongRun
@@ -1088,6 +1097,7 @@ user stack default sidecare2e TestE2eUserThr9
 user stack default sidecare2e TestE2eUserThr14
 user stack default sidecare2e TestE2eUserThr15
 user stack default sidecare2e TestE2eUserThr16
+user stack default sidecare2e TestE2eUserThr16EnclaveScan
 user stack default sidecare2e TestE2eUserThr17
 user stack default sidecare2e TestE2eUserThr17Attached
 user stack default sidecare2e TestE2eUserAttach7

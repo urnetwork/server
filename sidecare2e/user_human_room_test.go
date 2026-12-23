@@ -67,7 +67,8 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		app, computer := world.phone.app.Core(), world.network.Owner()
 		self := &userHumanRoom{userEncWorld: world, values: map[string]string{}, dana: &userHumanWorld{
-			phone: world.phone, owner: computer, vaultId: world.vaultId, person: person, record: world.phoneRecord}}
+			world: world.World, phone: world.phone, owner: computer, vaultId: world.vaultId, person: person, record: world.phoneRecord,
+			privacy: world.T3().Net().Capture()}}
 		self.dana.registerPresence(ctx, t)
 		self.dana.enrolledAsks = person.askedCount()
 		self.dialog = self.dana.openDialog(t)
@@ -91,6 +92,9 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 		// her app follows what her desk wrote of the enclave and of its provider's notice
 		if _, err := app.ConfigFollower().Client().WaitFor(ctx, world.desk.core.ConfigFollower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
+		}
+		if listed, err := world.phone.app.Disclosures(); err != nil || !strings.Contains(listed, strconv.Quote(par15RoomDisclosure)) {
+			t.Fatalf("her app shows no notice of her enclave's provider: %v, %s", err, listed)
 		}
 		if err := world.phone.app.AckDisclosure(par15RoomDisclosure); err != nil {
 			t.Fatalf("Continue on her app: %v", err)
