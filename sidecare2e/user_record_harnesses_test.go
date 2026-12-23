@@ -339,6 +339,10 @@ func (self *rec6World) AwaitWindow(ctx context.Context, t testing.TB, window *re
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
 	gaps := slices.Clone(window.harness.gaps)
+	if len(window.calls) == 0 {
+		// a session with no call has none without an id
+		gaps = slices.DeleteFunc(gaps, func(gap string) bool { return gap == sidecar.RecordCoverageGapNoToolId })
+	}
 	if changed {
 		gaps = append(gaps, inst1GapConfigChanged)
 	}
