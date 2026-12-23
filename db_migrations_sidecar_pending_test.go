@@ -178,6 +178,20 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarTeamSeatMigrationVersion(); got != head+offset {
 		t.Fatalf("team seat marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarMemberInviteMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the member invite follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := CodeMigrationVersion(sidecarMemberInviteMigrationId); got != head+offset {
+		t.Fatalf("member invite marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -233,6 +247,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("team seat", sidecarTeamSeatMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("member invite", sidecarMemberInviteMigrations()) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("MG-F1", sidecarMgF1Migrations()) {

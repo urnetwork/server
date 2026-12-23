@@ -175,6 +175,28 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 			t.Fatalf("a member's device that joined by no invite is named to the Owner: %+v", core.MemberDevices)
 		}
 		join := &SidecarInviteJoinWire{InviteId: server.NewId(), Mac: bytes.Repeat([]byte{7}, sha256.Size)}
+		// one person's invite joins no other's device, and an ephemeral client joins by none
+		device, deviceSession := mintAdminRefusedClaimClient(t, ctx, inviteeSession, &model.AuthNetworkClientArgs{Description: "early", DeviceSpec: "synthetic"})
+		early, earlySession := mintAdminRefusedClaimClient(t, ctx, deviceSession, &model.AuthNetworkClientArgs{
+			SourceClientId: device.ClientId, Description: "early sidecar", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true,
+		})
+		earlyKeys := newSidecarBindTestKeys(t)
+		refuseEarly := func(name string) {
+			t.Helper()
+			_, err := SidecarBind(&SidecarBindArgs{Binding: earlyKeys.bind(t, earlySession, 1), InviteJoin: join}, earlySession)
+			if status, code := sidecarRefusalCode(err); status != 400 || code != "binding_invalid" {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		refuseEarly("an invite its member did not accept")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET invite_id = $2 WHERE member_id = $1`, member.MemberId, join.InviteId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_owner SET ephemeral = true WHERE client_id = $1`, *early.ClientId))
+		})
+		refuseEarly("an ephemeral client's join")
+		if core, _ := readSidecarCoreForTest(t, phoneSession); 0 < len(core.MemberDevices) {
+			t.Fatalf("a refused join is named to the Owner: %+v", core.MemberDevices)
+		}
 		before := uint64(server.NowUtc().UnixMicro())
 		laptopKeys, _ := newJoinedAppSidecarForTest(t, ctx, inviteeSession, "laptop", join)
 		core, version := readSidecarCoreForTest(t, phoneSession)

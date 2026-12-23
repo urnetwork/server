@@ -119,6 +119,9 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 		if clientSession.ByJwt.MemberId == nil || binding.Generation != 1 || bind.InviteJoin.InviteId == (server.Id{}) || len(bind.InviteJoin.Mac) != sha256.Size {
 			return invalid("The invite's join is invalid.")
 		}
+		if !model.SidecarInviteJoinAdmitted(clientSession.Ctx, networkId, clientId, *clientSession.ByJwt.MemberId, bind.InviteJoin.InviteId) {
+			return invalid("The invite is not one this member accepted, or the device is an ephemeral one.")
+		}
 		join = &model.SidecarInviteJoin{InviteId: bind.InviteJoin.InviteId, Mac: bind.InviteJoin.Mac}
 	}
 	outcome, generation := model.BindSidecarIdentity(

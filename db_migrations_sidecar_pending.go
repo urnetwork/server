@@ -58,6 +58,7 @@ func sidecarPendingMigrations() []any {
 		sidecarMailObservationMigrations(),
 		sidecarInviteJoinMigrations(),
 		sidecarTeamSeatMigrations(),
+		sidecarMemberInviteMigrations(),
 	)
 }
 
@@ -2669,5 +2670,18 @@ func sidecarTeamSeatMigrations() []any {
 			ALTER TABLE network_invite ADD COLUMN inviter_user_id uuid NULL
 		`),
 		newCodeMigration(sidecarTeamSeatMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The invite a member accepted, or showed again as one already in the team (§7.5's invite block; INST-9): the accept is
+// answered again to the person whose first answer was lost, and api takes the join of a device by its member's own invite
+// alone. Null for a member who came by none, and for every row written before the column.
+func sidecarMemberInviteMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_member ADD COLUMN invite_id uuid NULL
+		`),
+		newCodeMigration(sidecarMemberInviteMigrationId, func(ctx context.Context) {}),
 	}
 }
