@@ -451,7 +451,11 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		requireUserHome5Cached(ctx, t, journey, travel, "map.bin", true)
 		requireUserHome5Cached(ctx, t, journey, photos, "kept.bin", false)
 		if status := journey.status(ctx, t); status.QueuedCount != 1 || status.HolderReachable || !status.Full {
-			t.Fatalf("with the NAS off the phone shows %+v", status)
+			entries, err := app.Core().EvsClient().QueueWaiting(false)
+			for _, entry := range entries {
+				t.Logf("%s waits: %s of %v in repo %s", entry.State, entry.Kind, entry.Paths, entry.RepoId)
+			}
+			t.Fatalf("with the NAS off the phone shows %+v, and %d changes wait in its queue: %v", status, len(entries), err)
 		}
 
 		// the NAS comes back as full as it was: the photo made meanwhile waits on the phone until there is room, and what Sam
