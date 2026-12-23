@@ -754,7 +754,12 @@ type syntheticFastNativePolicy struct {
 }
 
 // Either packet direction can name the owned origin; all other packets defer.
+// An echo is dropped here: the provider's dialer owns its tcp and udp, and an
+// echo would leave through a socket of the host.
 func (self *syntheticFastNativePolicy) InspectIngress(mode protocol.ProvideMode, path *clientconnect.IpPath, packet []byte) (clientconnect.SecurityPolicyResult, error) {
+	if path != nil && path.Protocol == clientconnect.IpProtocolIcmp {
+		return clientconnect.SecurityPolicyResultDrop, nil
+	}
 	if path != nil && (self.fixture.matches(path.SourceIp, path.SourcePort, path.Protocol) || self.fixture.matches(path.DestinationIp, path.DestinationPort, path.Protocol)) {
 		return clientconnect.SecurityPolicyResultAllow, nil
 	}

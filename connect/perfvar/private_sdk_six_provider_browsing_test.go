@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"math/big"
@@ -83,6 +84,7 @@ type privateSdkBrowsingFixture struct {
 	clientTls             *tls.Config
 	path                  *fullTunPath
 	origins               privateSdkBrowsingOrigins
+	ownedDoh              *syntheticFastOwnedDoh
 	bridgeWaitGroup       sync.WaitGroup
 	bridgeDone            chan struct{}
 	bridgeRunning         bool
@@ -199,9 +201,10 @@ func (self *privateSdkBrowsingConn) Close() error {
 	return self.closeErr
 }
 
-// Only the fixture documentation tuples translate to owned loopback listeners.
-// Ordinary public probe destinations still use the production socket dialer;
-// no answer, TLS result, qualification state or site content is synthesized.
+// Only the fixture documentation tuples and the default DoH endpoints translate
+// to owned loopback listeners. Every other destination, such as a public one
+// the device probes, is refused: no answer, TLS result, qualification state or
+// site content is synthesized for it.
 func (self *privateSdkBrowsingFixture) dialProvider(index int, ctx context.Context, network, address string) (net.Conn, error) {
 	if self.origins.midSession != nil && ctx.Err() == nil && self.origins.midSession.rejectDial(index, address) {
 		return nil, errors.New("synthetic scoped mid-session origin refusal")
@@ -216,7 +219,10 @@ func (self *privateSdkBrowsingFixture) dialProvider(index int, ctx context.Conte
 	}
 	prefix := netip.MustParsePrefix("203.0.113.0/24")
 	if !prefix.Contains(ip) {
-		return (&net.Dialer{}).DialContext(ctx, network, address)
+		if self.ownedDoh.serves(network, address) {
+			return self.ownedDoh.dial(ctx, network, address)
+		}
+		return nil, loopbackexittest.Refuse(network, address)
 	}
 	self.origins.stateLock.Lock()
 	destination := ""
@@ -670,6 +676,7 @@ func (self *privateSdkBrowsingFixture) buildProvider(index int, plan *nativeBrow
 		return errors.New("local provider H1 platform never became connected")
 	}
 	localSettings := clientconnect.DefaultLocalUserNatSettings()
+	loopbackexittest.Restrict(localSettings)
 	localSettings.TcpBufferSettings.DialContextSettings = &clientconnect.DialContextSettings{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		return self.dialProvider(index, ctx, network, address)
 	}}
@@ -1135,6 +1142,9 @@ func (self *privateSdkBrowsingFixture) close() error {
 		if self.bridgeInvalid.Load() || self.bridgeStarted.Load() != self.bridgeCompleted.Load() || self.bridgeCompleted.Load() != self.bridgeAccepted.Load()+self.bridgeRefused.Load() {
 			self.closeErr = errors.Join(self.closeErr, errors.New("SDK native aggregate admission did not close every input ownership"))
 		}
+		if self.ownedDoh != nil {
+			self.closeErr = errors.Join(self.closeErr, self.ownedDoh.close(joinCtx))
+		}
 		if self.environment != nil {
 			self.environment.close()
 		}
@@ -1202,6 +1212,9 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 		return nil, err
 	}
 	fixture.serverTls, fixture.clientTls = serverTls, clientTls
+	if fixture.ownedDoh, err = newSyntheticFastOwnedDoh(t); err != nil {
+		return nil, err
+	}
 	for index := range fixture.providers {
 		if err := fixture.buildProvider(index, plan); err != nil {
 			return nil, fmt.Errorf("construct local provider %d: %w", index, err)
@@ -1246,6 +1259,7 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	})
 	device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	device.SetRouteLocal(false)
+	device.SetUpgradeMuxSettings(fixture.ownedDoh.settings())
 	specs := sdk.NewProviderSpecList()
 	specs.Add(&sdk.ProviderSpec{BestAvailable: true})
 	if err := readiness.captureStart(fixture); err != nil {
@@ -1314,7 +1328,7 @@ func testPrivateSdkProductionReadinessBrowsing(t *testing.T, mode *privateSdkDef
 		}()
 		innerHttp := newNativeBrowsingInnerHttpTrace(false)
 		pressure := &nativeBrowsingPressureObservation{Profile: plan.profile, ProviderProfile: plan.provider.Name, MaximumLivePages: plan.maxLivePages, HttpConnectionsPerOrigin: nativeBrowsingConnectionsPerOrigin, slowNavigation: sdk.DefaultDeviceLocalSettings().SendTimeout, PhaseNames: [8]string{"get_conn", "got_conn", "connect_start", "connect_done", "tls_start", "tls_done", "wrote_request", "first_byte"}, captureBoundaryForTest: fixture.captureBoundary}
-		pressure.Scope = "production-readiness-default-opening-v1; public SDK MinSatisfied plus owned identity projection, no all-six Proven or owned-probe prerequisite; no qualification setter or forced provider; original six synthetic provider candidates remain available and ordinary probes/ranking continue; original 100 HTML/400 assets/99 overlaps, bytes/TLS1.3/inner H1/outer H1, default opening credit and 180s setup/300s application/600s fixture bounds; connect-start warmup and first actual HTML byte measured inclusively without resetting elapsed; host mechanism observation, not mobile memory or production Internet qualification"
+		pressure.Scope = "production-readiness-default-opening-v1; public SDK MinSatisfied plus owned identity projection, no all-six Proven or owned-probe prerequisite; no qualification setter or forced provider; original six synthetic provider candidates remain available and ordinary probes/ranking continue, the probes refused at the exits but for the owned DoH endpoints; original 100 HTML/400 assets/99 overlaps, bytes/TLS1.3/inner H1/outer H1, default opening credit and 180s setup/300s application/600s fixture bounds; connect-start warmup and first actual HTML byte measured inclusively without resetting elapsed; host mechanism observation, not mobile memory or production Internet qualification"
 		for index := range pressure.Navigations {
 			pressure.Navigations[index].ConnectionAcquireNs, pressure.Navigations[index].WrittenToFirstByteNs = -1, -1
 			for phase := range pressure.Navigations[index].Phases {
