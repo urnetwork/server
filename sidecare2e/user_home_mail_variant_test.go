@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -717,6 +718,37 @@ func (self *userHome9) draft(what string, to ...string) *sdk.SidecarDraft {
 	return &sdk.SidecarDraft{From: self.Address, To: recipients, Subject: self.privacy.Capture.CanaryText(what + "'s subject"), Body: self.privacy.Canary(what)}
 }
 
+// A letter Sam is about to write to one address.
+func (self *userHome9) draftOf(letter *userHome9Letter) *sdk.SidecarDraft {
+	recipients := sdk.NewStringList()
+	recipients.Add(letter.To)
+	return &sdk.SidecarDraft{From: self.Address, To: recipients, Subject: letter.Subject, Body: letter.Body}
+}
+
+// States the endings a laptop that falls asleep leaves at the transport, there and at the devices it was in touch with:
+// what either was sending the other gets no contract, and a session one of them had begun ends within a minute.
+func (self *userHome9) expectSleep(t testing.TB, asleep *bwApp, others ...*bwApp) {
+	t.Helper()
+	clientId := func(device *bwApp) string { return regexp.QuoteMeta(device.app.Core().Identity().ClientId.String()) }
+	ids := []string{}
+	for _, other := range others {
+		ids = append(ids, clientId(other))
+	}
+	sleeper, rest := clientId(asleep), "("+strings.Join(ids, "|")+")"
+	for _, way := range [][2]string{{sleeper, rest}, {rest, sleeper}} {
+		for _, end := range [][2]string{
+			{"a device had something to send across a laptop's sleep",
+				`\] \[s\]` + way[0] + `->\[\]\.\.\.` + way[1] + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+			{"a device had begun a session as the laptop fell asleep",
+				`\] \[tls\]` + way[0] + ` client c=false ` + way[1] + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+		} {
+			if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(others)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // One press of Send, whatever the app answers.
 func (self *userHome9) press(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) *sdk.SidecarResult {
 	t.Helper()
@@ -1049,8 +1081,7 @@ func (self *userHome9Friend) network9() *caseNetwork {
 		network: self.network.T3Network, client: laptop.Follower().Client(),
 		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Rosa's laptop"},
 		statements: []string{
-			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop",
-			"repo_create(mailbox) by Rosa's laptop",
+			"repo_create(mailcfg) by Rosa's laptop", "repo_create(mailbox) by Rosa's laptop",
 		},
 		// her notes, and her own copies of them
 		draws: map[string]int64{sidecar.QuotaMeterSmtp: 1, sidecar.QuotaMeterEvs: 1},
@@ -1151,6 +1182,7 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		kept := home.letters[0]
 
 		// the laptop sleeps
+		home.expectSleep(t, laptop, phone)
 		home.sleep(t, laptop)
 		if place := home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, false, userHome9Laptop+" is offline"); place.OfflineSinceMillis == 0 {
 			t.Error("the phone does not say since when the laptop is away")
@@ -1226,9 +1258,8 @@ func runUserHome9Store(t *testing.T, run *userVariantRun) {
 		// yet its delivery: a deposit in his mailbox, which waits for the holder
 		note := home.letter("a note from the desktop", home.Address)
 		home.keep(note)
-		noteDraft := home.draft("", home.Address)
-		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
-		noted := home.pressAsleep(t, desktop, noteDraft, laptop)
+		home.expectSleep(t, laptop, phone, desktop)
+		noted := home.pressAsleep(t, desktop, home.draftOf(note), laptop)
 		if !noted.Ok {
 			t.Fatalf("the desktop's note as the store fell asleep: %+v", noted)
 		}
