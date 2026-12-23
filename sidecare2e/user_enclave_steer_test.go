@@ -144,7 +144,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		world.public.expectImportWindows(closing)
 		desk, client := world.desk, world.registerAgents(ctx, t)
 		// the broker sells it as a deployment does: from its configuration, under the product's own authority
-		world.enclaves.installDeployment()
+		world.installDeployment(ctx)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		if refusals := world.enclaves.authority.refusals; len(refusals) != 0 {
 			t.Fatalf("the stand-in authority was asked: %v", refusals)
