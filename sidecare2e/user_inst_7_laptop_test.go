@@ -57,7 +57,7 @@ type inst7World struct {
 	privacy *userVariantPrivacy
 	closing *caseClose
 	vaultId sidecar.Id
-	// her laptop, once the case has it
+	// her laptop, nil in a case without one
 	laptop *inst7Laptop
 	// what she told her harnesses, in files of her own that no server may hold
 	notes string
@@ -133,9 +133,16 @@ func expectInst7KeptAuthKeys(ctx context.Context, t testing.TB, signInCount int)
 // vault as her phone reads it, and what evs drew for them.
 func (self *inst7World) finish(ctx context.Context, t testing.TB) {
 	t.Helper()
-	runs, err := self.runs(ctx, t, self.laptop)
-	if err != nil {
-		t.Fatalf("read Dana's vault on her phone: %v", err)
+	deviceNames := map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone"}
+	statements := []string{"sidecar_admit by first device", "repo_create(vault) by first device"}
+	runs := map[string]*inst7Run{}
+	if self.laptop != nil {
+		deviceNames[self.laptop.Binding.SidecarId] = "laptop"
+		statements = append(statements, "sidecar_admit by phone")
+		var err error
+		if runs, err = self.runs(ctx, t, self.laptop); err != nil {
+			t.Fatalf("read Dana's vault on her phone: %v", err)
+		}
 	}
 	var shown strings.Builder
 	for _, sessionId := range slices.Sorted(maps.Keys(runs)) {
@@ -146,10 +153,8 @@ func (self *inst7World) finish(ctx context.Context, t testing.TB) {
 		self.closing.Screens().Showed("phone", inst7RunView, shown.String())
 	}
 	dana := &caseNetwork{
-		network: self.Network, client: self.Owner.Follower().Client(),
-		deviceNames: map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone",
-			self.laptop.Binding.SidecarId: "laptop"},
-		statements: []string{"sidecar_admit by first device", "repo_create(vault) by first device", "sidecar_admit by phone"},
+		network: self.Network, client: self.Owner.Follower().Client(), deviceNames: deviceNames,
+		statements: statements,
 		// a network's own repos draw a little where the case records nothing
 		draws: map[string]int64{sidecar.QuotaMeterEvs: max(1, self.recordedByteCount)},
 	}
@@ -321,6 +326,12 @@ func (self *inst7Laptop) scriptAside(ctx context.Context, t testing.TB, argument
 // computer. Answers the code the page shows, which has to be her terminal's.
 func (self *inst7Laptop) answerConsent(ctx context.Context, t testing.TB, credential string, approve bool) string {
 	t.Helper()
+	return answerInst7Consent(ctx, t, self.world, self.Name, self.openedAddress(ctx, t), credential, approve)
+}
+
+// The address ur opened the browser on, once.
+func (self *inst7Laptop) openedAddress(ctx context.Context, t testing.TB) string {
+	t.Helper()
 	address := ""
 	if err := s5Wait(ctx, func() error {
 		data, err := os.ReadFile(self.address)
@@ -332,7 +343,7 @@ func (self *inst7Laptop) answerConsent(ctx context.Context, t testing.TB, creden
 	if err := os.Remove(self.address); err != nil {
 		t.Fatal(err)
 	}
-	return answerInst7Consent(ctx, t, self.world, self.Name, address, credential, approve)
+	return address
 }
 
 // Answers the consent page a sign-in opened at address on the computer called name, signed in there as credential's
@@ -342,21 +353,27 @@ func answerInst7Consent(ctx context.Context, t testing.TB, world *userVariantWor
 	return answerUserCommandConsent(ctx, t, world, name, address, credential, "/network/auth-keys", approve)
 }
 
-// Answers the consent page `ur` opened at address on the computer called name for its one command at path, signed in
-// there as credential's person, and follows its redirect back. Answers the code the page shows.
-func answerUserCommandConsent(ctx context.Context, t testing.TB, world *userVariantWorld, name string, address string, credential string, path string, approve bool) string {
+// What the consent page opened at address asks api about.
+func userCommandConsentRequest(t testing.TB, address string) *oauth.ConsentRequest {
 	t.Helper()
 	page, err := url.Parse(address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	query := page.Query()
-	request := &oauth.ConsentRequest{
+	return &oauth.ConsentRequest{
 		ClientId: query.Get("client_id"), RedirectUri: query.Get("redirect_uri"), ResponseType: query.Get("response_type"),
 		Scope: query.Get("scope"), State: query.Get("state"), Resource: query.Get("resource"),
 		CodeChallenge: query.Get("code_challenge"), CodeChallengeMethod: query.Get("code_challenge_method"),
 		DpopJkt: query.Get("dpop_jkt"), AuthorizationDetails: query.Get("authorization_details"),
 	}
+}
+
+// Answers the consent page `ur` opened at address on the computer called name for its one command at path, signed in
+// there as credential's person, and follows its redirect back. Answers the code the page shows.
+func answerUserCommandConsent(ctx context.Context, t testing.TB, world *userVariantWorld, name string, address string, credential string, path string, approve bool) string {
+	t.Helper()
+	request := userCommandConsentRequest(t, address)
 	api := world.World.T3().Api()
 	var consent oauth.ConsentResult
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/consent", "Bearer "+credential, request, &consent)
@@ -408,9 +425,15 @@ func inst7Label(ctx context.Context, t testing.TB, world *userVariantWorld) stri
 // last words are that the computer waits, and the safety number under them.
 func (self *inst7Laptop) signInWaiting(ctx context.Context, t testing.TB, terminal *userVariantTerminal) (string, string) {
 	t.Helper()
+	return self.signInWaitingWith(ctx, t, terminal, func() string { return self.answerConsent(ctx, t, self.world.Credential, true) })
+}
+
+// signInWaiting with what the person does in the browser, which answers the code the page shows.
+func (self *inst7Laptop) signInWaitingWith(ctx context.Context, t testing.TB, terminal *userVariantTerminal, approve func() string) (string, string) {
+	t.Helper()
 	terminal.Await(inst7ConsentPrompt)
 	code := strings.TrimSpace(terminal.Await("\r\n\r\n"))
-	if page := self.answerConsent(ctx, t, self.world.Credential, true); page != code {
+	if page := approve(); page != code {
 		t.Fatalf("the page shows the code %q and the %s's terminal %q", page, self.Name, code)
 	}
 	said := terminal.Await("Signed in to network " + inst7Label(ctx, t, self.world) + " on ")

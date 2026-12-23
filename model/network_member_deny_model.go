@@ -224,6 +224,8 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 		denial.NetworkId,
 	))
 	keepNetworkOfLeftUserInTx(ctx, tx, member.UserId, denial.Time)
+	// the seat the member held is free for the join that waits longest
+	SettleTeamSeatsInTx(ctx, tx, denial.NetworkId, denial.Time)
 	AddAdminEventInTx(ctx, tx, denial.Event)
 	return denied, nil
 }
