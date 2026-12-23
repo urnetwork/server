@@ -166,6 +166,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			}
 		}
 		phone := world.manage(ctx, t, room, name)
+		world.hear(t, room)
 		builder, linter := phone.launch(ctx, t, "builder"), phone.launch(ctx, t, "linter")
 		world.awaitEnclaveAgent(ctx, t, client, room, "builder")
 		// one of Dana's devices forms the group of its inbox, whose keys her desk then has

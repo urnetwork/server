@@ -644,6 +644,16 @@ func (self *userEncWorld) reach(ctx context.Context, t testing.TB, room *userImp
 	return relay
 }
 
+// Has the enclave hear what other devices write to the repos it follows, as the image's daemon does
+// (sidecar/cli/daemon_clients.go).
+func (self *userEncWorld) hear(t testing.TB, room *userImportRoom) {
+	t.Helper()
+	guest := room.room.guest.Sidecar()
+	if _, err := guest.AddComponent(sidecar.NewEvsComponent(guest.EvsClient())); err != nil {
+		t.Fatalf("have the enclave hear its person's repos: %v", err)
+	}
+}
+
 // Moves the room to a measured machine and has the person read who runs it.
 func (self *userEncWorld) measure(ctx context.Context, t testing.TB, room *userImportRoom) {
 	t.Helper()
@@ -834,10 +844,16 @@ func userEncPromptOf(model *computetest.ScriptedModel, text string) string {
 // Has an agent take the person's words, and answers the turn they started.
 func (self *userEncPhone) ask(ctx context.Context, t testing.TB, agentId string, text string) *userToolTurn {
 	t.Helper()
+	self.tell(t, agentId, text)
+	return self.awaitTurn(ctx, t, agentId)
+}
+
+// Has an agent take the person's words, whose turn may wait for the person's answer to a call.
+func (self *userEncPhone) tell(t testing.TB, agentId string, text string) {
+	t.Helper()
 	if err := self.view.Prompt(agentId, text); err != nil {
 		t.Fatalf("prompt the enclave's agent from the phone: %v", err)
 	}
-	return self.awaitTurn(ctx, t, agentId)
 }
 
 // Reads an agent's events from the last its turns read until it settles.
