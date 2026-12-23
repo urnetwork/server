@@ -21,7 +21,7 @@ import (
 func TestE2eUserTmpl5Agent(t *testing.T) {
 	const repository = tmplInstallApi
 	qualification := qualifyUserReview(t, "TMPL-5 agent", 2)
-	withTmplAgentWorld(t, "dana-agent-push", map[string]map[string]string{"api": tmplInstallGo(1)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedWorld(t, "dana-agent-push", map[string]map[string]string{"api": tmplInstallGo(1)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		installed := world.installs(ctx, t, world.preview(t, "guardrails", repository))
 		if err := world.git.Protect(repository, "main", tmplChecksDana, &computetest.FakeGitProtection{RequiredChecks: []string{"ur-guardrails"}, RequirePullRequest: true}); err != nil {
 			t.Fatal(err)
