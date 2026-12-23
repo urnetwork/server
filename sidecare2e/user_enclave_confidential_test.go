@@ -9,6 +9,12 @@
 //	TestE2eUserEnc6Refused  another measurement, a rewritten boot disk, another machine's report and old collateral, each
 //	                        refused by name in the app and its machine deleted, on both clouds
 //	TestE2eUserEnc6Store    the holder of the network's store, deleted only after the move or with the store given up
+//	TestE2eUserEnc6ImageUpdate
+//	                        Google Cloud's enclaves moved to a newer image, a second machine beside the first until it is
+//	                        checked and admitted, and each refusal, which leaves the first running
+//	TestE2eUserEnc6DiskElsewhere
+//	                        a data disk that a machine of Sam's own has: the cloud gives it to no second one, and the move
+//	                        goes on once it is free
 //	TestE2eUserEnc6Launch   what the real adapters hand a machine on each cloud, read by the real guest, which refuses a
 //	                        missing, repeated or unknown value
 //	TestE2eUserEnc6Rules    the admission, tag, indexer and ssh key rules, the same at api and in every service's gate
@@ -163,6 +169,21 @@ func (self *userEnc6App) Resume(ctx context.Context, stackId sidecar.Id) (<-chan
 	return steps.told, nil
 }
 
+// See fault.Fs145App: the app follows an update as it does a stack it opens again.
+func (self *userEnc6App) Update(ctx context.Context, stackId sidecar.Id) (<-chan *fault.Fs145AppResource, error) {
+	resourceId, err := userEnc6Id(stackId)
+	if err != nil {
+		return nil, err
+	}
+	result, err := userEnc6Answer(ctx, "an update", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+		self.app.CloudSetup().Update(resourceId, callback)
+	})
+	if err := userEnc6Done("an update", result, err); err != nil {
+		return nil, err
+	}
+	return self.Resume(ctx, stackId)
+}
+
 // See fault.Fs145App.
 func (self *userEnc6App) Resource(ctx context.Context, stackId sidecar.Id) (*fault.Fs145AppResource, error) {
 	resourceId, err := userEnc6Id(stackId)
@@ -190,11 +211,16 @@ func (self *userEnc6App) Delete(ctx context.Context, stackId sidecar.Id, deleteS
 	result, err := userEnc6Answer(ctx, "a delete", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
 		self.app.CloudSetup().Delete(resourceId, deleteStore, callback)
 	})
+	return userEnc6Done("a delete", result, err)
+}
+
+// The app's answer to an act of Sam's as an error, nil where it was taken.
+func userEnc6Done(what string, result *sdk.SidecarResult, err error) error {
 	switch {
 	case err != nil:
 		return userEnc6Refusal(err)
 	case result == nil:
-		return errors.New("the app answered a delete with nothing")
+		return errors.New("the app answered " + what + " with nothing")
 	case !result.Ok:
 		return &fault.Fs145AppError{Code: result.Code, Message: result.Message}
 	}
@@ -205,6 +231,7 @@ func (self *userEnc6App) Delete(ctx context.Context, stackId sidecar.Id, deleteS
 func userEnc6Card(resource *sdk.SidecarCloudResource) *fault.Fs145AppResource {
 	card := &fault.Fs145AppResource{
 		State: resource.State, Step: resource.Step, Label: resource.Label, Holder: resource.Holder, Code: resource.Code, Message: resource.Message,
+		UpdateOffered: resource.UpdateOffered,
 	}
 	if resource.ResourceId != nil {
 		if stackId, err := sidecar.ParseId(resource.ResourceId.String()); err == nil {
@@ -276,6 +303,14 @@ func TestE2eUserEnc6Refused(t *testing.T) {
 // other only with "delete the store too".
 func TestE2eUserEnc6Store(t *testing.T) {
 	runUserEnc6(t, "TestE2eUserEnc6Store", fault.Fs145AppStore)
+}
+
+// Sam moves his enclaves on Google Cloud to a newer image. A second machine boots it beside the first, which runs on with
+// the disk until his device checked and his network admitted the next; then the disk moves and the first is gone. A no
+// on his phone, another measurement and an enclave that holds the store each leave the first as it ran, and AWS's says
+// that it is not offered.
+func TestE2eUserEnc6ImageUpdate(t *testing.T) {
+	runUserEnc6(t, "TestE2eUserEnc6ImageUpdate", fault.Fs145AppUpdate)
 }
 
 // The metadata service of a cloud's machine: what the machine's record at the fake cloud holds, by method and url.
@@ -533,7 +568,18 @@ func (self *userEnc6Maker) create(ctx context.Context, t testing.TB, cloud strin
 	if args.Plan, err = self.gcp.Plan(ctx, planArgs); err != nil {
 		t.Fatal(err)
 	}
-	start, err := self.gcp.BeginSignIn(ctx, &sidecar.CloudSignInBeginArgs{Cloud: cloud})
+	self.signInGcp(ctx, t, sidecar.Id{})
+	resources, err := self.gcp.CreateStack(ctx, args)
+	if err != nil {
+		t.Fatalf("Google Cloud's %s: %v", kind, err)
+	}
+	return &userEnc6Metadata{cloud: cloud, attributes: self.sam.gcp.InstanceMetadata(resources.Names["instance"]), flavors: 1}, resources
+}
+
+// Sam signs in to Google Cloud at the browser, for a new stack or for the one named.
+func (self *userEnc6Maker) signInGcp(ctx context.Context, t testing.TB, stackId sidecar.Id) {
+	t.Helper()
+	start, err := self.gcp.BeginSignIn(ctx, &sidecar.CloudSignInBeginArgs{Cloud: sidecar.CloudGcp, StackId: stackId})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,11 +595,6 @@ func (self *userEnc6Maker) create(ctx context.Context, t testing.TB, cloud strin
 	if _, err := self.gcp.EndSignIn(ctx, start, string(answer)); err != nil {
 		t.Fatalf("Sam's sign-in to Google Cloud: %v", err)
 	}
-	resources, err := self.gcp.CreateStack(ctx, args)
-	if err != nil {
-		t.Fatalf("Google Cloud's %s: %v", kind, err)
-	}
-	return &userEnc6Metadata{cloud: cloud, attributes: self.sam.gcp.InstanceMetadata(resources.Names["instance"]), flavors: 1}, resources
 }
 
 // Fails unless the guest refuses to boot on metadata.
@@ -686,6 +727,97 @@ func userEnc6AwsRefusals(ctx context.Context, t testing.TB, sound *userEnc6Metad
 	userEnc6BootRefused(ctx, t, "a line of no name", of(append(slices.Clone(lines), "1\n")...))
 	userEnc6BootRefused(ctx, t, "no end to its last line", of(strings.TrimSuffix(sound.userData, "\n")))
 	userEnc6BootRefused(ctx, t, "no user data", of())
+}
+
+// The enclave's data disk and a second machine, by the real adapter on Google Cloud. The cloud gives the disk to one
+// machine at a time, so Sam's own cannot have it beside the enclave's. Once he took it off by hand and gave it to his
+// own, an image update makes nothing and stops nothing, and says what to do; and it goes on once the disk is free.
+func TestE2eUserEnc6DiskElsewhere(t *testing.T) {
+	stock := readUserParStockOn(t, "TestE2eUserEnc6DiskElsewhere", "fake-clouds")
+	defer stock.report(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	maker := newUserEnc6Maker(t)
+	google := maker.sam.gcp
+	const own = "sams-own-machine"
+	_, resources := maker.create(ctx, t, sidecar.CloudGcp, sidecar.CloudKindAgentsEnclave, maker.launch(t, sidecar.CloudGcp, sidecar.CloudKindAgentsEnclave))
+	first, disk, zone := resources.Names["instance"], resources.Names["disk"], resources.Names["zone"]
+	stands := func(what string, diskUser string, machines ...string) {
+		t.Helper()
+		if user := google.DiskUser(disk); user != diskUser {
+			t.Fatalf("%s: %q has the disk, not %q", what, user, diskUser)
+		}
+		for _, machine := range machines {
+			if _, state := google.Instance(machine); state != "RUNNING" {
+				t.Fatalf("%s: %s is %q", what, machine, state)
+			}
+		}
+	}
+	refused := func(what string, err error, says string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), says) {
+			t.Fatalf("%s: %v, want %s", what, err, says)
+		}
+	}
+	refused("Sam's own machine beside the enclave's", google.AttachByHand(ctx, zone, own, disk), "RESOURCE_IN_USE_BY_ANOTHER_RESOURCE")
+	stands("after the cloud's refusal", first, first)
+
+	next, err := maker.gcp.NextVm(resources, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := maker.launch(t, sidecar.CloudGcp, sidecar.CloudKindAgentsEnclave)
+	plan, err := maker.gcp.Plan(ctx, &sidecar.CloudPlanArgs{Cloud: sidecar.CloudGcp, Kind: sidecar.CloudKindAgentsEnclave, Shape: "cpu-2", Region: userEnc5GcpRegion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := &sidecar.CloudNextVmArgs{
+		Next: next, Kind: sidecar.CloudKindAgentsEnclave, MachineType: plan.MachineType,
+		Boot: &sidecar.CloudVmBoot{Bootstrap: launch.bootstrap, Nonce: launch.nonce, Invite: launch.invite},
+	}
+	hand := func(attach bool) {
+		t.Helper()
+		if err := google.DetachByHand(ctx, zone, disk); err != nil {
+			t.Fatal(err)
+		}
+		if !attach {
+			return
+		}
+		if err := google.AttachByHand(ctx, zone, own, disk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	maker.signInGcp(ctx, t, resources.StackId)
+	hand(true)
+	refused("a next machine while Sam's own has the disk", maker.gcp.MakeNextVm(ctx, update), sidecar.CloudCodeConflict)
+	stands("after the refused update", own, first, own)
+	if _, state := google.Instance(next.Names["instance"]); state != "" {
+		t.Fatalf("the refused update left a machine: %s", state)
+	}
+
+	hand(false)
+	if err := maker.gcp.MakeNextVm(ctx, update); err != nil {
+		t.Fatal(err)
+	}
+	if err := google.AttachByHand(ctx, zone, own, disk); err != nil {
+		t.Fatal(err)
+	}
+	refused("the move while Sam's own has the disk", maker.gcp.MoveDataDisk(ctx, resources, next), sidecar.CloudCodeConflict)
+	stands("after the refused move", own, first, own, next.Names["instance"])
+	if stock.chaos {
+		// his device's daemon starts again: its sign-in was in memory alone, and he signs in once more
+		maker.open(t)
+		refused("a move with no sign-in", maker.gcp.MoveReady(resources), sidecar.CloudCodeSignIn)
+		maker.signInGcp(ctx, t, resources.StackId)
+		stock.cuts++
+	}
+	hand(false)
+	if err := maker.gcp.MoveDataDisk(ctx, resources, next); err != nil {
+		t.Fatal(err)
+	}
+	stands("after the move", next.Names["instance"], next.Names["instance"], own)
+	refused("Sam's own machine beside the next", google.AttachByHand(ctx, zone, own, disk), "RESOURCE_IN_USE_BY_ANOTHER_RESOURCE")
+	stock.completed = !t.Failed()
 }
 
 // The gate caches each service of the platform keeps of the network's log, each its own as each runs in its own process.
@@ -1119,13 +1251,6 @@ func (self *userEnc6Rules) sshKeys(ctx context.Context, samId sidecar.Id, sam *s
 	}
 }
 
-// The image's update as a planned move.
-func TestE2eUserEnc6ImageUpdate(t *testing.T) {
-	t.Skip("not run: no route updates an own-cloud enclave's image. The wizard and cloud.* have no update act (sidecar/cloud_wizard.go, " +
-		"sidecar/daemon_cloud.go), FS-142's own-cloud planned move is not built, and on AWS a next incarnation after DeleteVm needs a stack " +
-		"update that only the person's console makes")
-}
-
 // The store served from the enclave's own disk through a move, no push lost.
 func TestE2eUserEnc6StoreDisk(t *testing.T) {
 	t.Skip("not run: the store on an own-cloud enclave's disk opens only in the measured guest. EnclaveCloudStore mounts a dm-crypt block " +
@@ -1133,10 +1258,10 @@ func TestE2eUserEnc6StoreDisk(t *testing.T) {
 		"holds the designation, the move's order and the delete, the designation signed as the Owner's app signs it")
 }
 
-// The data disk attached to a second machine.
-func TestE2eUserEnc6DiskElsewhere(t *testing.T) {
-	t.Skip("not run: the product has no check of its own for a second attachment; the cloud refuses a second read-write attachment, which " +
-		"neither fake cloud models, and the disk's key opens only in an admitted incarnation of the enclave, which needs the measured guest")
+// What a machine of Sam's own reads from the disk once it has it.
+func TestE2eUserEnc6DiskRead(t *testing.T) {
+	t.Skip("not run: the store's key opens only in an admitted incarnation of the enclave, and what the disk shows to any other machine is " +
+		"dm-crypt's, which needs a block device, root and the ur_enclave build (sidecar/enclave_cloud_store.go); this container has none")
 }
 
 // A real machine on each cloud.
