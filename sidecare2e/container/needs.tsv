@@ -299,3 +299,5 @@ TestE2eUserTeam5AppAndTerminal	host-table	store5
 TestE2eUserTeam8GilReadsEveryAct	host-table	store5
 TestE2eUserDec5Review	host-table	store5
 TestE2eUserPar11	host-table	store5
+TestE2eUserHome2PairedService	host-table	store5
+TestE2eUserHome2PairedAgent	host-table	store5
