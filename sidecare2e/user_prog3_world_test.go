@@ -136,6 +136,8 @@ func withProg3World(t *testing.T, run *userVariantRun, play func(testing.TB, con
 		// the network's wakes are on, as they are for every network that has phones
 		variant.Configure = append(variant.Configure, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			// Dana names her devices one after another here, and a network saves one settings snapshot a minute
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		})
 		names := []string{prog3PhoneName, prog3LaptopName, prog3BuildName, prog3TabletName}
 		variant.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {

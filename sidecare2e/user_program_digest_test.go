@@ -205,12 +205,19 @@ func (self *prog2Sam) received(ctx context.Context, t testing.TB) string {
 func (self *prog2Sam) listen(ctx context.Context, t testing.TB) func() {
 	t.Helper()
 	evs := self.app.Core().EvsClient()
-	remove := evs.AddRepoChangeListener(&self.vault, func(change *sidecar.EvsRepoChange) {
+	hear := func() {
 		select {
 		case self.changed <- struct{}{}:
 		default:
 		}
-	})
+	}
+	forget := evs.AddRepoChangeListener(&self.vault, func(change *sidecar.EvsRepoChange) { hear() })
+	// an entry signed at a policy the phone has yet to take waits for that policy, as the app's own approvals follow it
+	unfollow := self.app.Core().ConfigFollower().Client().AddEntryCallback(func(*sidecar.SidecarAuthorityEntry) { hear() })
+	remove := func() {
+		unfollow()
+		forget()
+	}
 	lease, err := evs.Repo(self.vault).Subscribe(ctx, &sidecar.EvsSubscribeArgs{})
 	if err != nil {
 		remove()
@@ -360,6 +367,22 @@ func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sideca
 	}
 }
 
+// Waits until the run of program that waited at its start for Sam's approval ended at its pause limit. Its schedule goes on
+// waiting for him.
+func (self *prog2Sam) givesUp(ctx context.Context, t testing.TB, program *sidecar.Program) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		if row := self.schedule(t, program); row.LastOutcome != sidecar.ProgramSchedulePausedTimeout || row.State != "paused" || row.WaitsOn != "approval" {
+			return fmt.Errorf("%s is %s, waits on %q and came to %q", program.Name, row.State, row.WaitsOn, row.LastOutcome)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%v; %s", err, self.standing())
+	}
+}
+
 // One morning's digest: the plan, the list of the mail, the message, the summary in the vault and the plan done.
 func (self *prog2Sam) scriptDigest(t testing.TB, day, summary string) {
 	t.Helper()
@@ -450,6 +473,17 @@ func (self *prog2Sam) digest(ctx context.Context, record *sidecar.SidecarRecord,
 	return found, nil
 }
 
+// What record holds of the vault's notes, for a failure: each one's state and policy, never its words.
+func (self *prog2Sam) notes(record *sidecar.SidecarRecord) string {
+	entries, count := record.Reader().EntriesOfKinds(self.vault, 0, sidecar.RecordKindNote)
+	held := []string{fmt.Sprintf("%d entries and %d notes", count, len(entries))}
+	for _, entry := range entries {
+		held = append(held, fmt.Sprintf("%s %s invalid=%t flagged=%t body=%d policy=%d", entry.EntryId, entry.State, entry.BodyInvalid, entry.Flagged,
+			len(entry.Body), entry.Header.Header.GetPolicyVersion()))
+	}
+	return strings.Join(held, "\n  ")
+}
+
 // Waits until Sam's phone, told that his vault changed, opens the digest his desktop saved, which is the desktop's own copy.
 func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 	t.Helper()
@@ -478,7 +512,8 @@ func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 		select {
 		case <-self.changed:
 		case <-ctx.Done():
-			t.Fatalf("no change of the vault brought Sam's phone the digest: %v\n%s", ctx.Err(), dueModelTrail(self.engine))
+			t.Fatalf("no change of the vault brought Sam's phone the digest: %v\nthe phone holds %s\nthe desktop holds %s\n%s", ctx.Err(),
+				self.notes(self.answers), self.notes(self.writer), dueModelTrail(self.engine))
 		}
 	}
 }
@@ -504,7 +539,9 @@ func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.
 			t.Fatalf("%d finishes are left to tell: %v", len(left), err)
 		}
 	case <-ctx.Done():
-		t.Fatalf("the desktop never told Sam that %s finished: %v", program.Name, ctx.Err())
+		page := self.page(t, program.Id)
+		t.Fatalf("the desktop never told Sam that %s finished: %v\nits plan stands at %+v and it at %+v\n%s", program.Name, ctx.Err(), page.Work,
+			page.Status, dueModelTrail(self.engine))
 	}
 }
 

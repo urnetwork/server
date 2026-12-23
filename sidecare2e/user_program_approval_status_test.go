@@ -165,17 +165,20 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				prompt := "Update the shared migration checklist for the " + decision + " attempt."
 				stall := computetest.NewScriptedStall(0)
 				defer stall.Release()
-				wantText := "written"
+				// the call answers at once that it waits, and what came of it reaches the agent as a message
+				wantText := "it was approved and ran"
 				wantVerdict := protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE
 				if decision == sdk.SidecarDecisionDeny {
-					wantText = sidecar.ErrHarnessApprovalRefused.Error()
+					wantText = "the person " + string(sidecar.ApprovalStatusDenied) + " it, so it did not run"
 					wantVerdict = protocol.ApprovalVerdict_APPROVAL_VERDICT_DENY
 				}
 				if err := model.Script(&computetest.ScriptedTurn{
 					Match: &computetest.ScriptedMatch{UserText: prompt}, Stall: stall,
 					ToolCalls: []*computetest.ScriptedToolCall{{Id: agentName, Name: sidecar.HarnessToolEvsWrite, Arguments: string(payload)}},
 				}, &computetest.ScriptedTurn{
-					Match: &computetest.ScriptedMatch{ToolCallId: agentName, ToolResultText: wantText}, Text: []string{"The attempt is complete."},
+					Match: &computetest.ScriptedMatch{ToolCallId: agentName, ToolResultText: "hasn't happened yet"}, Text: []string{"The attempt waits for its answer."},
+				}, &computetest.ScriptedTurn{
+					Match: &computetest.ScriptedMatch{AfterUserText: wantText}, Text: []string{"The attempt is complete."},
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -262,7 +265,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				}
 			}()
 		}
-		if model.Remaining() != 0 || len(model.Calls()) != 4 {
+		if model.Remaining() != 0 || len(model.Calls()) != 6 {
 			t.Fatal("the native Harness did not consume both gated tool outcomes")
 		}
 	})
