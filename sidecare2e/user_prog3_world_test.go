@@ -7,7 +7,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -589,14 +588,9 @@ func (self *prog3World) sleepTablet(ctx context.Context, t testing.TB) *userLife
 func (self *prog3World) checkWake(ctx context.Context, t testing.TB, tablet *userLifeWakePhone, approvalId sidecar.Id) {
 	t.Helper()
 	notice := readUserRecordApprovalNotice(ctx, t, self.laptopCore().EvsClient().Repo(self.vault), approvalId)
-	// a repo's hints a tenth of a second apart go out as one, the newest commit's, so what the laptop records right after
-	// the notice may stand for it: any news of the vault from after the notice has the tablet read it
-	hintId, version := tablet.awaitTimedHint(ctx, t, self.vault, "the hint of the migration's approval for the tablet", func(entered time.Time, changed *protocol.EvsHeadChanged) bool {
-		if bytes.Equal(changed.GetRefId(), notice.RefId.Bytes()) {
-			return notice.CommitVersion <= changed.GetVersion()
-		}
-		return entered.After(notice.Time)
-	})
+	// what the laptop records right after the notice may stand for it
+	hintId, version := tablet.awaitTimedHint(ctx, t, self.vault, "the hint of the migration's approval for the tablet",
+		userWakeHintTells(notice.RefId, notice.CommitVersion, notice.Time))
 	// a wake sent moments before stands for this one too
 	settled := tablet.awaitSettlement(ctx, t, hintId, version)
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent && settled.Result != pushservice.WakeSettledCoalesced {

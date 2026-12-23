@@ -290,10 +290,7 @@ type userLifeQueuedWake struct {
 
 func userLifeRetirementQueued(ctx context.Context, t testing.TB, phone *userLifeWakePhone, repoId sidecar.Id, file *sidecar.EvsFileInfo) *userLifeQueuedWake {
 	t.Helper()
-	id, version := phone.awaitHint(ctx, t, repoId, "the actual report hint", func(changed *protocol.EvsHeadChanged) bool {
-		return bytes.Equal(changed.GetPushId(), file.PushId.Bytes()) && bytes.Equal(changed.GetRefId(), file.RefId.Bytes()) &&
-			changed.GetVersion() == file.CommitVersion
-	})
+	id, version := phone.awaitTimedHint(ctx, t, repoId, "the actual report hint", userWakeHintTells(file.RefId, file.CommitVersion, file.Time))
 	return userLifeRetirementQueueRow(ctx, t, phone, id, "evs", version)
 }
 
