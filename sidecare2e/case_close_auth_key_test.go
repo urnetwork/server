@@ -130,6 +130,12 @@ func caseAnsweredAuthKey(answer *model.CreateAuthKeyResult, keys map[server.Id]*
 	return key, keyId, ""
 }
 
+// Whether the key an answer names is the one its bearer spells, so that only its row can be missing.
+func caseAnswerHoldsItsOwnKey(answer *model.CreateAuthKeyResult) bool {
+	bearerId, _, err := model.ParseAuthKeyBearer(answer.AuthKey)
+	return err == nil && answer.AuthKeyId != nil && bearerId == *answer.AuthKeyId
+}
+
 // Lets capture's scan pass the keys that stand where api keeps its answers, which readCaseAuthKeys then judges.
 func expectCaseAuthKeys(capture *sidecartest.PrivacyCapture) error {
 	return errors.Join(
@@ -187,7 +193,7 @@ func readCaseAuthKeys(ctx context.Context, capture *sidecartest.PrivacyCapture, 
 		if err := json.Unmarshal(body, answer); err == nil && answer.AuthKey != "" {
 			keptCount += 1
 			key, keyId, whyNone := caseAnsweredAuthKey(answer, keys)
-			if _, known := keys[keyId]; whyNone != "" && answer.AuthKeyId != nil && !known {
+			if _, known := keys[keyId]; !known && caseAnswerHoldsItsOwnKey(answer) {
 				gone = append(gone, whyNone)
 			} else if whyNone != "" {
 				reading.Findf("%s", whyNone)
@@ -318,10 +324,27 @@ func TestE2eCaseAuthKeysAreHeldWithNoSharedClose(t *testing.T) {
 		if findings := capture.Scan(); len(findings) != 0 {
 			t.Errorf("keys that admit nobody, where api keeps its answers: %v", findings)
 		}
-		says := plantCaseAuthKeys(ctx, t, capture, server.NewId())
+		// a key that went with the member who made it is named, unless the case says that it removes one
+		removed, _ := plantCaseAuthKey(ctx, t, capture, server.NewId(), 1, time.Hour, nil)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_auth_key WHERE auth_key_id = $1`, removed))
+		})
+		removes := []*caseUnspentAuthKeys{{most: 1, reason: "the case removes a member", removed: true}}
+		if reading, err := readCaseAuthKeys(ctx, capture, removes); err != nil || len(reading.Findings()) != 0 {
+			t.Errorf("the key of a member the case removes: %v, %v", reading, err)
+		}
+		says := append(plantCaseAuthKeys(ctx, t, capture, server.NewId()), fmt.Sprintf("an answer holds auth key %s, which is none of api's", removed))
 		reading, err := readCaseAuthKeys(ctx, capture, nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// what a case removes excuses no answer that names another key than the one it holds
+		excused, err := readCaseAuthKeys(ctx, capture, removes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(excused.Findings()) != len(reading.Findings())-1 {
+			t.Errorf("one removed key excuses more than itself: %q of %q", excused.Findings(), reading.Findings())
 		}
 		found := reading.Findings()
 		for _, finding := range capture.Scan() {
