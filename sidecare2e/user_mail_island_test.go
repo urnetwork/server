@@ -119,6 +119,11 @@ func TestE2eUserMail2Offline(t *testing.T) {
 		if tip := variant.HostedTip(ctx, t); tip != 0 {
 			t.Errorf("api holds a log to %d of a phone that keeps its own", tip)
 		}
+		mail, err := core.Mail()
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Effects().Read(userMail1ListEffect, userMailHeld(mail))
 		closing.keepsItsOwnStore(variant.Network, []sidecar.Id{identity.SidecarId})
 		leaveOutUserMailReads(closing)
 		closing.finish(ctx, t)
@@ -380,6 +385,7 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		if got := labels(); !slices.Equal(got, want) {
 			t.Errorf("after the pairing the NAS holds the categories %q, want %q", got, want)
 		}
+		closing.Effects().Read(userMail1ListEffect, userMailHeld(home.mail))
 		leaveOutUserMailReads(closing)
 		home.finish(ctx, t, closing)
 	})
