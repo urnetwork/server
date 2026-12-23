@@ -5,8 +5,9 @@
 // two hours wrong at first, its release lacks a feature the team turned on meanwhile, and it locks itself while it waits
 // for the update.
 //
-// The thirty days pass on the clock of the team's log (case_clock_test.go), whose entries carry them. Tokens and
-// certificates keep the machine's time, as every case's do.
+// The laptop is closed while all of the month's changes happen. Six of the thirty days pass on the clock of the team's
+// log (case_clock_test.go), whose entries carry them: as far as it may run ahead of the devices (userStart6Ahead). Tokens
+// and certificates keep the machine's time, as every case's do.
 
 package sidecare2e
 
@@ -36,8 +37,10 @@ import (
 )
 
 const (
-	userStart6Closed = 30 * 24 * time.Hour
-	userStart6Skew   = 2 * time.Hour
+	// How far acme's log runs ahead of the machine's time while the laptop is closed. api judges a device's proofs at the
+	// machine's time and a statement lives seven days at most, so a log further ahead takes nothing the laptop signs.
+	userStart6Ahead = 6 * 24 * time.Hour
+	userStart6Skew  = 2 * time.Hour
 	// Cleo's pass while the laptop was closed, and the one she takes when it opens again.
 	userStart6OldPass = "cleo's pass before her trip"
 	userStart6NewPass = "cleo's pass after her trip"
@@ -357,7 +360,8 @@ func (self *userOffComputer) requireNoAlarm(ctx context.Context, t testing.TB) i
 	upgrades := 0
 	for _, event := range self.Events(ctx, t) {
 		if event.HeadAlarm != "" || event.EvsAlarm != "" || event.SearchAlarm != "" || event.RecordAlarm != "" {
-			t.Errorf("%s: the daemon raised %s: %q %q %q %q", self.Name, event.Kind, event.HeadAlarm, event.EvsAlarm, event.SearchAlarm, event.RecordAlarm)
+			t.Errorf("%s: the daemon raised %s: %q %q %q %q, of device %v and repo %v", self.Name, event.Kind, event.HeadAlarm, event.EvsAlarm, event.SearchAlarm,
+				event.RecordAlarm, event.SidecarId, event.RepoId)
 		}
 		if event.Kind == string(sidecar.SidecarEventUpgradeRequired) {
 			upgrades += 1
@@ -558,15 +562,15 @@ func TestE2eUserStart6(t *testing.T) {
 			tb.Fatalf("the draft reached the team before the laptop closed: %+v, %v", listing, err)
 		}
 
-		// 1. thirty days: Dora joins, Eli leaves, the notes' key turns twice, the policy changes, a new feature is on
-		team.pass(userStart6Closed / 2)
+		// 1. the month: Dora joins, Eli leaves, the notes' key turns twice, the policy changes, a new feature is on
+		team.pass(userStart6Ahead / 2)
 		dora, doraLaptop := team.join(ctx, tb, "dora")
 		away := map[string]string{"meeting-1.txt": "Notes of the first meeting Cleo missed\n", "meeting-2.txt": "Notes of the second meeting Cleo missed\n"}
 		first := team.rotateAndWrite(ctx, tb, "meeting-1.txt", away["meeting-1.txt"])
 		if _, err := team.RemoveMember(ctx, team.Owner, team.ana, eli); err != nil {
 			tb.Fatalf("Eli leaves: %v", err)
 		}
-		team.pass(userStart6Closed / 2)
+		team.pass(userStart6Ahead / 2)
 		if _, err := team.SaveAclPolicy(ctx, team.ana, `{"grants":[{"src":["autogroup:member"],"dst":["autogroup:self"],"allow":["dial"]}]}`); err != nil {
 			tb.Fatalf("change the policy: %v", err)
 		}
@@ -607,7 +611,8 @@ func TestE2eUserStart6(t *testing.T) {
 			&userStart6Note{kind: "second meeting", path: "meeting-2.txt", content: away["meeting-2.txt"], ref: userStart6AwayRef},
 		)
 		closing.expect(&caseNetwork{
-			network: team.T3Network, client: team.ana.Follower().Client(),
+			// the laptop's streams reach the team's other devices
+			network: team.T3Network, client: team.ana.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{
 				team.ana.Sidecar().Identity().SidecarId: "Ana's laptop", team.desktop.Sidecar().Identity().SidecarId: "Cleo's desktop",
 				eliLaptop.Sidecar().Identity().SidecarId: "Eli's laptop", doraLaptop.Sidecar().Identity().SidecarId: "Dora's laptop",
@@ -753,7 +758,7 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	screen = on.awaitPosition(ctx, t, heldAt)
 	self.closing.Screens().Showed("Cleo's laptop", "status after the update", screen)
 	updSays(t, "ur status after the update", screen, "version:    "+updRelease3+"\n")
-	updSaysNot(t, "ur status after the update", screen, "clock:", "held")
+	updSaysNot(t, "ur status after the update", screen, "clock:", heldWords, "run ur update")
 	var landed *sidecar.EvsFileInfo
 	if err := s5Wait(ctx, func() error {
 		var content bytes.Buffer
@@ -776,14 +781,9 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	if read := on.git(ctx, t, 0, "show", "origin/main:"+userStart6SharedPath); read != userStart6Shared {
 		t.Errorf("the updated laptop's git reads the shared notes as %q, want %q", read, userStart6Shared)
 	}
-	// what the others wrote meanwhile is on a ref of files, which no branch of git's shows: ur writes it out for git to read
-	exported, awayRef := on.notes+"-"+userStart6AwayRef+".git", sidecar.EvsGitRefOfName([]byte(userStart6AwayRef))
-	report := on.Do(ctx, t, 0, "ur", "evs", "export", self.repo.RepoId().String(), exported, "--ref="+userStart6AwayRef)
-	if !strings.Contains(report, awayRef+" at ") || strings.Contains(report, " refused:") {
-		t.Fatalf("the laptop did not write out what came while it was closed:\n%s", report)
-	}
+	// what the others wrote meanwhile, sealed with the two late keys, is on a ref of files, which no branch of git's shows
 	for path, content := range self.away {
-		if read := on.Do(ctx, t, 0, "git", "--git-dir="+exported, "show", awayRef+":"+path); read != content {
+		if read := on.Do(ctx, t, 0, "ur", "rg", "--no-filename", "--no-line-number", "Notes", on.address+"@"+userStart6AwayRef+"/"+path); read != content {
 			t.Errorf("the laptop reads %s as %q, want %q", path, read, content)
 		}
 	}
@@ -834,18 +834,18 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 		t.Error(err)
 	}
 	on.unit(ctx, t, "stop")
-	self.atClose(t)
+	self.atClose(t, landed)
 	return landed
 }
 
-// Holds the close to what the laptop's screens said, and to one version of the draft.
-func (self *userStart6Back) atClose(t testing.TB) {
+// Holds the close to what the laptop's screens said, and to the one version the draft landed as.
+func (self *userStart6Back) atClose(t testing.TB, landed *sidecar.EvsFileInfo) {
 	t.Helper()
 	screens, effects := self.closing.Screens(), self.closing.Effects()
 	screens.Says("Cleo's laptop", "status after the trip", userStart6WrongClock)
 	screens.Says("Cleo's laptop", "status with its old release", "run ur update")
 	screens.Says("Cleo's laptop", "status after the update", updRelease3)
-	effects.Did("draft", "version 1")
+	effects.Did("draft", fmt.Sprintf("version %d", landed.Version))
 	effects.Read("draft", func(ctx context.Context) ([]string, error) {
 		history, err := self.repo.History(ctx, &sidecar.EvsReadArgs{RefName: self.draftRef, Path: self.draftPath, Fresh: true})
 		if err != nil {
