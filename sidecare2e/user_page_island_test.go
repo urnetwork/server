@@ -386,10 +386,7 @@ func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
 			t.Errorf("the phone lists %v to pair with", candidates)
 		}
 		// asked for by its id all the same, it is no device to pair with
-		adding := world.Laptop.Terminal(ctx, t, "pair", "add", self.id.String())
-		adding.Await("[y/N] ")
-		adding.Answer("yes")
-		if said, err := adding.End(); err == nil || strings.Contains(said, home2Question) {
+		if said, err := world.Laptop.run(ctx, "pair", "add", self.id.String()); err == nil || !strings.Contains(said, "no device listed by that name or id") {
 			t.Errorf("the laptop offers to pair the browser: %q %v", said, err)
 		}
 		for _, operation := range []string{"app_storage_pair", "app_storage_pairings"} {
