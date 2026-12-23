@@ -183,12 +183,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (gamma_second_purchase_schema.go): two nullable columns that the api and the
 // taskworker that ship with them write and read on every Gamma purchase; a head
 // without them fails those statements, so it takes no allowance.
-// Binaries require the full head 1081. Pinned to this list: whoever appends
-// migration 1082 updates this test, and decides there whether binaries with it
+// Then the Google Play purchases a restore moved, 1082
+// (play_purchase_move_schema.go): a new table that the api and the taskworker
+// that ship with it read on every Google Play purchase; a head without it fails
+// those reads, so it takes no allowance.
+// Binaries require the full head 1082. Pinned to this list: whoever appends
+// migration 1083 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1081 || required != 1081 {
-		t.Fatalf("%d migrations require head %d, want 1081 requiring 1081", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1082 || required != 1082 {
+		t.Fatalf("%d migrations require head %d, want 1082 requiring 1082", count, required)
 	}
 }
 
