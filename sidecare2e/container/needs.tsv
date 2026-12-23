@@ -76,6 +76,7 @@ TestE2eUserStore2	host-table	store5
 TestE2eUserStore2Folder	host-table	store5
 TestE2eUserStore4Laptops	host-table	store5
 TestE2eUserStore4Erasure	host-table	store5
+TestE2eFileEraseAtATerminal	host-table	store5
 TestE2eUserSafe3	host-table	store5
 TestE2eUserMaildns18	host-table	store5
 TestE2eUserFl4	host-table	store5
@@ -211,6 +212,9 @@ TestE2eUserBw8	host-table	store5
 TestE2eUserBw8BadServers	host-table	store5
 TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
+TestE2eUserRec2	host-table	store5
+TestE2eUserRec3	host-table	store5
+TestE2eUserRec4	host-table	store5
 TestE2eUserNet6	host-table	store5
 TestE2eUserNet7	host-table	store5
 TestE2eUserNet7Tun	host-table	store5

@@ -90,6 +90,10 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	self.world = newUserVariantWorld(t, settings)
 	ctx, cancel := self.world.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)
+	// no exit is dialed, so the page needs no authority but the one its browser trusts
+	if pageSettings.Roots, err = os.ReadFile(self.world.Ingress.RootPath); err != nil {
+		t.Fatal(err)
+	}
 	self.page = newSitePage(ctx, t, self.world, pageSettings)
 	if hello := self.page.Open(ctx, t, "first"); !hello.MemberDevice || !hello.Persisted {
 		t.Fatalf("ur.io opens as %+v", hello)
@@ -103,7 +107,14 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 func (self *pageIsland) enroll(ctx context.Context, t testing.TB, tab string, state string) *sitePageAdmission {
 	t.Helper()
 	self.page.Enroll(ctx, t, tab)
-	admission := self.page.AwaitAdmission(ctx, t, tab, state)
+	// the page waits from the first tap, and names its device once the device has its keys
+	var admission *sitePageAdmission
+	if err := self.page.await(ctx, func() bool {
+		admission = self.page.AwaitAdmission(ctx, t, tab, state)
+		return admission.SidecarId != ""
+	}); err != nil {
+		t.Fatalf("the page names no device: %v %+v\n%s", err, admission, self.page.diagnosis())
+	}
 	id, err := sidecar.ParseId(admission.SidecarId)
 	if err != nil {
 		t.Fatalf("the page names itself %+v: %v", admission, err)
@@ -382,10 +393,7 @@ func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
 			t.Errorf("the phone lists %v to pair with", candidates)
 		}
 		// asked for by its id all the same, it is no device to pair with
-		adding := world.Laptop.Terminal(ctx, t, "pair", "add", self.id.String())
-		adding.Await("[y/N] ")
-		adding.Answer("yes")
-		if said, err := adding.End(); err == nil || strings.Contains(said, home2Question) {
+		if said, err := world.Laptop.run(ctx, "pair", "add", self.id.String()); err == nil || !strings.Contains(said, "no device listed by that name or id") {
 			t.Errorf("the laptop offers to pair the browser: %q %v", said, err)
 		}
 		for _, operation := range []string{"app_storage_pair", "app_storage_pairings"} {

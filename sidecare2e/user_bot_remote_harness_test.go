@@ -1270,6 +1270,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			return names, nil
 		})
 		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName}})
+		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name()}, userBot5AgentName)
 		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
 	})

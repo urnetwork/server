@@ -5,12 +5,15 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,9 +34,9 @@ import (
 func runUserRec1(t *testing.T, run *userVariantRun) {
 	runUserRecDesk(t, run, DefaultUserRecDeskSettings(), func(ctx context.Context, t testing.TB, desk *userRecDesk) {
 		laptop := desk.laptop
-		clean := laptop.harnessFiles(t)
+		clean := userRecInstallFiles(t, laptop)
 		requireUserRec1Install(ctx, t, laptop)
-		installed := laptop.harnessFiles(t)
+		installed := userRecInstallFiles(t, laptop)
 
 		// 1. A session runs a command, edits a file, reads a page and prints a secret.
 		const before = "Rehearsal at noon\n"
@@ -42,11 +45,19 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		page := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) { io.WriteString(writer, pageText) }))
 		defer page.Close()
 		folder := laptop.project(t, "rehearsal")
-		for name, content := range map[string]string{"notes.txt": before, "keys.env": "HALL_KEY=" + userRecSecret + "\n"} {
+		for name, content := range map[string]string{"notes.txt": before, "keys.env": "HALL_KEY=" + userRecSecret + "\n", ".gitignore": "keys.env\n"} {
 			if err := os.WriteFile(filepath.Join(folder, name), []byte(content), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
+		// what a shell changed is seen in a repository alone, since Git is what names it
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		runUserDayTeamGit(ctx, t, git, folder, "init", "--quiet", "--initial-branch=main")
+		runUserDayTeamGit(ctx, t, git, folder, "add", "--all")
+		runUserDayTeamGit(ctx, t, git, folder, "commit", "--quiet", "-m", "Before any session")
 		const sessionId = "dana-rehearsal"
 		opening, offline := "Move the rehearsal. "+desk.canary("prompt"), "Say it on the poster too. "+desk.canary("offline prompt")
 		session := laptop.open(ctx, t, userFlClaude, sessionId, folder)
@@ -89,6 +100,7 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		requireUserRecHooks(ctx, t, laptop, session)
 		session.close(t)
 		first := desk.awaitRun(ctx, t, laptop, sessionId, userRecClosed)
+		desk.open(ctx, t, first.lines)
 		requireUserRec1Evidence(t, first, run.Chaos, []string{opening, offline}, edited, pageText)
 
 		// Another session answers from the record what the first one did.
@@ -126,17 +138,17 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		requireUserRecUnvouched(t, desk.awaitRun(ctx, t, laptop, forkId, userRecClosed), first.id, sidecar.RecordCoverageGapMissedEvent, forked)
 
 		// ur uninstall takes out what the install wrote and nothing else.
-		if changed := inst7Changed(installed, laptop.harnessFiles(t)); len(changed) != 0 {
+		if changed := inst7Changed(installed, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 			t.Errorf("the sessions changed %v of what ur install wrote", changed)
 		}
 		removing := laptop.Terminal(ctx, t, "uninstall", userFlClaude)
 		removing.Await(inst7YesOrNo)
-		if changed := inst7Changed(installed, laptop.harnessFiles(t)); len(changed) != 0 {
+		if changed := inst7Changed(installed, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 			t.Errorf("ur uninstall changed %v before Dana's yes", changed)
 		}
 		removing.Answer("y")
 		removing.Finish()
-		if changed := inst7Changed(clean, laptop.harnessFiles(t)); len(changed) != 0 {
+		if changed := inst7Changed(clean, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 			t.Errorf("after ur uninstall %v is not as Dana had it", changed)
 		}
 
@@ -153,16 +165,19 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		missed.finish(t)
 		requireUserRecHooks(ctx, t, laptop, missed)
 		missed.close(t)
-		let()
-		if running := laptop.daemons(); len(running) != 0 {
-			t.Errorf("daemons %v ran through the session none was to see", running)
+		// a daemon a hook starts ends again without the instance's lock, and none ever answers
+		if client, err := laptop.dial(ctx); err == nil {
+			client.Close()
+			t.Error("a daemon answers through the session none was to see")
 		}
+		let()
 		missed = laptop.open(ctx, t, userFlClaude, missedId, folder, userRecHarnessSourceEnv+"="+userRecSourceResume)
 		missed.prompt(t, heard)
 		missed.finish(t)
 		missed.close(t)
 		lapsed := desk.awaitRun(ctx, t, laptop, missedId, userRecClosed)
 		requireUserRecUnvouched(t, lapsed, first.id, sidecar.RecordCoverageGapMissedEvent, heard)
+		desk.open(ctx, t, lapsed.lines)
 		if !strings.Contains(lapsed.transcript(t), unheard) {
 			t.Error("the resumed session's transcript does not hold what was asked with no daemon")
 		}
@@ -189,12 +204,14 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 		requireUserRecHooks(ctx, t, laptop, codex)
 		codex.close(t)
 		counted := desk.awaitRun(ctx, t, laptop, codexId, userRecClosed)
+		desk.open(ctx, t, counted.lines)
 		if calls := counted.of(sidecar.RecordKindToolCall); !slices.Equal(counted.prompts(), []string{other}) || len(calls) != 1 ||
 			calls[0].Source != sidecar.RecordSourceHook || !bytes.Contains(calls[0].bytes(t, "output"), []byte("[REDACTED:")) {
 			t.Errorf("the record has %d calls and the prompts %q of the Codex session", len(calls), counted.prompts())
 		}
 
 		lines := desk.export(ctx, t, laptop)
+		desk.open(ctx, t, lines)
 		requireUserRecWithout(t, lines, "the planted secret", userRecSecret)
 		requireUserRec1Chain(t, desk, lines)
 		if !slices.ContainsFunc(lines, func(line *userRecLine) bool {
@@ -209,13 +226,25 @@ func runUserRec1(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// Every file of the laptop's that a harness or ur keeps, by its path: her home but for the projects she works on.
+func userRecInstallFiles(t testing.TB, laptop *inst7Laptop) map[string]string {
+	t.Helper()
+	projects, err := filepath.Rel(laptop.profile.dir, filepath.Join(laptop.home.Home, "src"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := laptop.harnessFiles(t)
+	maps.DeleteFunc(files, func(path, content string) bool { return strings.HasPrefix(path, projects+string(filepath.Separator)) })
+	return files
+}
+
 // `ur install claude`: the preview names each file it will write, and only Dana's yes writes them.
 func requireUserRec1Install(ctx context.Context, t testing.TB, laptop *inst7Laptop) {
 	t.Helper()
-	before := laptop.harnessFiles(t)
+	before := userRecInstallFiles(t, laptop)
 	installing := laptop.Terminal(ctx, t, "install", userFlClaude)
 	preview := installing.Await(inst7YesOrNo)
-	if changed := inst7Changed(before, laptop.harnessFiles(t)); len(changed) != 0 {
+	if changed := inst7Changed(before, userRecInstallFiles(t, laptop)); len(changed) != 0 {
 		t.Errorf("ur install wrote %v before Dana's yes", changed)
 	}
 	installing.Answer("y")
@@ -224,7 +253,7 @@ func requireUserRec1Install(ctx context.Context, t testing.TB, laptop *inst7Lapt
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := inst7Changed(before, laptop.harnessFiles(t))
+	changed := inst7Changed(before, userRecInstallFiles(t, laptop))
 	for _, file := range []string{".claude.json", filepath.Join(".claude", "settings.json")} {
 		if !slices.Contains(changed, filepath.Join(home, file)) {
 			t.Errorf("ur install did not write %s, only %v", file, changed)
@@ -340,26 +369,42 @@ func requireUserRec1Recall(t testing.TB, session *userFlSession, first *userRecR
 	if err != nil {
 		t.Fatal(err)
 	}
+	type recalled struct {
+		EntryId string         `json:"entry_id"`
+		RunId   string         `json:"run_id"`
+		Source  string         `json:"source"`
+		Body    map[string]any `json:"body"`
+	}
 	var found struct {
-		Rows []struct {
-			EntryId string         `json:"entry_id"`
-			RunId   string         `json:"run_id"`
-			Source  string         `json:"source"`
-			Body    map[string]any `json:"body"`
-		} `json:"rows"`
+		Rows []*recalled `json:"rows"`
 	}
 	readUserRecTool(t, session.tool(t, "record_query", map[string]any{"log": "vault", "run": sidecar.EvsKeyId(runId),
 		"kind": sidecar.RecordKindToolCall.String(), "untrusted": "include"}), &found)
-	names := map[string]int{}
+	names := []string{}
 	for _, row := range found.Rows {
-		name, _ := row.Body["tool_name"].(string)
-		names[name]++
-		if row.RunId != sidecar.EvsKeyId(runId) || row.Source != "hook" {
-			t.Errorf("the other session reads a %s of run %s by %s", name, row.RunId, row.Source)
+		if row.RunId != sidecar.EvsKeyId(runId) || row.Source != "hook" || row.Body != nil {
+			t.Errorf("the other session reads a call of run %s by %s, with a body %t before it asks for one", row.RunId, row.Source, row.Body != nil)
+		}
+		// a list withholds what a call printed, and the entry asked for by its id gives it
+		var asked struct {
+			Rows []*recalled `json:"rows"`
+		}
+		readUserRecTool(t, session.tool(t, "record_query", map[string]any{"log": "vault", "entry": row.EntryId, "untrusted": "include"}), &asked)
+		if len(asked.Rows) != 1 || asked.Rows[0].EntryId != row.EntryId {
+			t.Fatalf("the other session asks for the call %s and reads %d entries", row.EntryId, len(asked.Rows))
+		}
+		text := func(name string) string {
+			value, _ := asked.Rows[0].Body[name].(string)
+			return userRecUnfenced(value)
+		}
+		name := text("tool_name")
+		names = append(names, name)
+		if name == "WebFetch" && !strings.Contains(text("output"), hex.EncodeToString([]byte(pageText))) {
+			t.Error("the other session does not read what the page said")
 		}
 	}
-	if len(found.Rows) != 5 || names["Bash"] != 3 || names["Write"] != 1 || names["WebFetch"] != 1 {
-		t.Fatalf("the other session reads the calls %v", names)
+	if want := []string{"Bash", "Write", "WebFetch", "Bash", "Bash"}; !slices.Equal(names, want) {
+		t.Fatalf("the other session reads the calls %q, not %q", names, want)
 	}
 	var coverage struct {
 		Rows []struct {
@@ -475,7 +520,9 @@ func closeUserRec1(t testing.TB, desk *userRecDesk, sessions, texts []string) {
 	screens.Reads(device, "Dana's record", func(ctx context.Context) (string, error) {
 		var shown strings.Builder
 		if desk.Phone == nil {
-			for _, line := range desk.export(ctx, t, desk.laptop) {
+			lines := desk.export(ctx, t, desk.laptop)
+			desk.open(ctx, t, lines)
+			for _, line := range lines {
 				shown.WriteString(strings.Join(line.texts("prompts"), "\n") + "\n")
 				for _, name := range []string{"input", "output", "lines"} {
 					shown.Write(line.bytes(t, name))
