@@ -4,16 +4,15 @@
 // user_enclave_world_test.go with a hosted team and its mail. The enclave's guest runs the release's own indexer
 // (Sidecar.StartEnclaveIndexer), and the internet's letters reach it through mxedge.
 //
-// The case fills three seams itself, so it is no evidence of them. The indexer's quote (EnclaveIndexerQuoteHost) and its
-// key come from a stand-in here; TestComputeEnclaveShippedIndexer runs the release's own. A member device's check of the
-// running indexer (InstallEnclaveIndexerVerification) has no caller in a release. The rules an enclave receives under
-// name its device, since no policy document resolves tag:enclave to the tag an enclave is admitted with.
+// Each member's device checks the running indexer and tells of it by itself, as a release does. The case fills two seams
+// itself, so it is no evidence of them. The indexer's quote (EnclaveIndexerQuoteHost) and its key come from a stand-in
+// here; TestComputeEnclaveShippedIndexer runs the release's own. The rules an enclave receives under name its device,
+// since no policy document resolves tag:enclave to the tag an enclave is admitted with.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,8 +22,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
@@ -234,21 +231,15 @@ func (self *userEnc4Studio) closeLaptops(t testing.TB) {
 // Cleo's phone, which checks the running indexer itself before it lets it read.
 type userEnc4Phone struct {
 	*userSdkPhone
-	core  *sidecar.Sidecar
-	rooms *enclaveRooms
-	link  *sidecar.Subprotocol
+	core *sidecar.Sidecar
 	// Undoes what opening it added, before its app closes.
 	remove []func()
-
-	stateLock sync.Mutex
-	// Another provider the phone reads the indexer to be at; empty for the one that runs it.
-	elsewhere string
 }
 
 func openUserEnc4Phone(ctx context.Context, t testing.TB, world *userEncWorld, studio *userEnc4Studio) *userEnc4Phone {
 	t.Helper()
 	cleo := studio.cleo
-	phone := &userEnc4Phone{rooms: world.enclaves.rooms, userSdkPhone: openUserSdkPhoneWithRoot(ctx, t, world.space, strings.TrimPrefix(cleo.member.Root, "Bearer "),
+	phone := &userEnc4Phone{userSdkPhone: openUserSdkPhoneWithRoot(ctx, t, world.space, strings.TrimPrefix(cleo.member.Root, "Bearer "),
 		sdk.SidecarComponentEvs, sdk.SidecarComponentMail)}
 	phone.core = phone.app.Core()
 	userFindAdmitPhone(ctx, t, cleo.laptop, phone.app)
@@ -272,26 +263,6 @@ func openUserEnc4Phone(ctx context.Context, t testing.TB, world *userEncWorld, s
 		t.Fatal(err)
 	}
 	awaitUserMailShopSdkMail(t, ctx, phone.core)
-	rpc := &net6Rpc{dispatcher: make(chan *sidecar.Subprotocol, 1)}
-	remove, err := phone.core.AddComponent(rpc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	phone.remove = append(phone.remove, remove)
-	select {
-	case phone.link = <-rpc.dispatcher:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	uninstall, err := phone.core.InstallEnclaveIndexerVerification(sidecar.EnclaveIndexerVerification{
-		Services: sidecar.ConfigIndexerServicesOpener(phone.configKeys(ctx)),
-		Receives: func(sidecar.Id) bool { return true },
-		Verify:   phone.verify,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	phone.remove = append(phone.remove, uninstall)
 	return phone
 }
 
@@ -303,62 +274,41 @@ func (self *userEnc4Phone) leave(t testing.TB) {
 	self.close(t)
 }
 
-// The keys the phone holds of the studio's config.
-func (self *userEnc4Phone) configKeys(ctx context.Context) func(uint64) *sidecar.EvsRepoKey {
-	return func(generation uint64) *sidecar.EvsRepoKey {
-		repoId, err := sidecar.IdFromBytes(self.core.ConfigFollower().Client().State().Genesis().GetConfigRepoId())
-		if err != nil {
-			return nil
-		}
-		return self.core.GkmHeldKey(repoId, generation)
+// While stop has not run, the phone finds the indexer at another provider. None but Cathedral runs one here, so the
+// phone's own check, which is what every other step of this case uses, is replaced by one that says so.
+func (self *userEnc4Phone) moves(t testing.TB, provider string) (stop func()) {
+	t.Helper()
+	stop, err := self.core.InstallEnclaveIndexerVerification(sidecar.EnclaveIndexerVerification{
+		Services: sidecar.ConfigIndexerServicesOpener(func(generation uint64) *sidecar.EvsRepoKey {
+			repoId, err := sidecar.IdFromBytes(self.core.ConfigFollower().Client().State().Genesis().GetConfigRepoId())
+			if err != nil {
+				return nil
+			}
+			return self.core.GkmHeldKey(repoId, generation)
+		}),
+		Receives: func(sidecar.Id) bool { return true },
+		Verify: func(_ context.Context, enclaveId sidecar.Id, _ sidecar.Id) (sidecar.EnclaveIndexerConsent, error) {
+			return sidecar.EnclaveIndexerConsent{EnclaveId: enclaveId, Provider: provider, Label: "synthetic"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return stop
 }
 
-// Asks the running indexer itself, over the phone's own link, and holds its answer to the device the log admitted.
-func (self *userEnc4Phone) verify(ctx context.Context, enclaveId sidecar.Id, sidecarId sidecar.Id) (sidecar.EnclaveIndexerConsent, error) {
-	refused := func(err error) (sidecar.EnclaveIndexerConsent, error) { return sidecar.EnclaveIndexerConsent{}, err }
-	room := self.rooms.of(sidecarId)
-	if room == nil {
-		return refused(fmt.Errorf("no room runs %s", sidecarId))
+// What a member's device told of the indexer, or fails: which enclave, who set it up, and that it reads from a day after
+// its designation. named is whether the device can say who runs it.
+func requireUserEnc4Notice(t testing.TB, whose string, notice *sidecar.MailIndexerNotice, target sidecar.EnclaveLifecycleTarget, signer sidecar.Id, named bool) {
+	t.Helper()
+	if notice == nil || notice.EnclaveId != target.EnclaveId || notice.SetUpBy != signer || !strings.Contains(notice.MailAccess, "every member's new mail") ||
+		time.Duration(notice.ReadsFromMillis-notice.DesignatedMillis)*time.Millisecond != 24*time.Hour {
+		t.Errorf("%s device tells of the indexer %+v", whose, notice)
+		return
 	}
-	nonce := make([]byte, 32)
-	if _, err := rand.Read(nonce); err != nil {
-		return refused(err)
+	if named && (notice.Provider != sidecar.EnclaveProviderCathedral || notice.Disclosure == "") {
+		t.Errorf("%s device does not say who runs the indexer: %+v", whose, notice)
 	}
-	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveEvidenceRequest{Nonce: nonce})
-	if err != nil {
-		return refused(err)
-	}
-	answered, err := self.link.Call(ctx, room.guest.Sidecar().Identity().ClientId, protocol.MessageType_EVIDENCE, body, nil)
-	if err != nil {
-		return refused(fmt.Errorf("ask the indexer for its evidence: %w", err))
-	}
-	result, bootstrap := &protocol.EnclaveEvidenceResult{}, &protocol.EnclaveBootstrap{}
-	if err := errors.Join(proto.Unmarshal(answered, result), proto.Unmarshal(result.GetBootstrap(), bootstrap)); err != nil {
-		return refused(err)
-	}
-	// an enclave's evidence names its identity key by the hash its admission holds
-	row, identity := self.core.ConfigFollower().Client().State().SidecarRow(sidecarId), result.GetAnswer().GetKeys().GetIdentityPublicKey()
-	if row == nil || len(identity) == 0 || !bytes.Equal(row.GetIdentityKeySha256(), identity) {
-		return refused(fmt.Errorf("%s answers with another identity than the log admitted", sidecarId))
-	}
-	if !bytes.Equal(bootstrap.GetEnclaveId(), enclaveId.Bytes()) || bootstrap.GetRole() != protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER ||
-		!result.GetMailReceiverUp() || !result.GetSearchUp() {
-		return refused(fmt.Errorf("%s is no running indexer of enclave %s: it answers for %x as %s, mail %t, search %t", sidecarId, enclaveId,
-			bootstrap.GetEnclaveId(), bootstrap.GetRole(), result.GetMailReceiverUp(), result.GetSearchUp()))
-	}
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.elsewhere != "" {
-		return sidecar.EnclaveIndexerConsent{EnclaveId: enclaveId, Provider: self.elsewhere, Label: "synthetic"}, nil
-	}
-	return sidecar.EnclaveIndexerConsent{EnclaveId: enclaveId, Provider: sidecar.EnclaveProviderCathedral}, nil
-}
-
-func (self *userEnc4Phone) moves(provider string) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.elsewhere = provider
 }
 
 // Cleo turns her mail on in the app as well, which makes the phone an admin of her mailbox. Only an admin ends a grant
@@ -636,13 +586,19 @@ func searchUserEnc4(ctx context.Context, client *sidecar.MailClient, word string
 	}
 }
 
+// The planned case, which waits for what no release has. TestE2eUserEnc4Indexer runs all else of it.
+func TestE2eUserEnc4(t *testing.T) {
+	t.Skip("not run: no release seats a verified replacement by itself, a policy cannot name an enclave by its tag, and no second provider, " +
+		"persistent volume or balance countdown exists to move, roll back or run out. TestE2eUserEnc4Indexer runs all else of the case")
+}
+
 // Ana gives the studio an indexer that receives with every computer off. Cleo lets it read her mailbox and finds an old
 // letter from her phone, and Ben does not. It starts again as another machine that reads nothing until Cleo's phone
 // checked it, and once she withdraws it reads nothing new.
-func TestE2eUserEnc4(t *testing.T) {
+func TestE2eUserEnc4Indexer(t *testing.T) {
 	qualification := readUserToolQualification(t, "ENC-4")
 	settings := newUserEncSettings("studio")
-	closing, reporter := newUserImportPartClose(t, "ENC-4", settings)
+	closing := newCaseClose(t, "ENC-4", nil)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
 	settings.Timeout, settings.Shape = 9*time.Minute, "cpu-1"
 	settings.ConfigureWorld = func(world *WorldSettings) {
@@ -755,22 +711,41 @@ func TestE2eUserEnc4(t *testing.T) {
 			}
 		}
 		studio.admitReceiver(ctx, t, target.SidecarId)
-		disclosed := func(id sidecar.Id) (string, string, error) {
-			if id != target.EnclaveId {
-				return "", "", sidecar.ErrEnclaveIndexerUnavailable
+		signer := desk.core.Identity().SidecarId
+		for whose, device := range map[string]*sidecart3.T3Device{"the owner's": studio.owner, "Cleo's": cleo.laptop, "Ben's": ben.laptop} {
+			mail, err := device.Sidecar().Mail()
+			if err != nil {
+				t.Fatal(err)
 			}
-			return sidecar.EnclaveProviderCathedral, "Synthetic text of " + userEnc4Notice + ".", nil
-		}
-		for whose, device := range map[string]*sidecart3.T3Device{"the owner's": studio.owner, "Ana's": studio.ana, "Cleo's": cleo.laptop, "Ben's": ben.laptop} {
-			state := device.Follower().VerifiedState()
-			notice, err := state.IndexerNotice(time.Now(), sidecar.DefaultEnclaveSettings(), sidecar.ConfigIndexerServicesOpener(userEnc4ConfigKeys(ctx, device)), disclosed)
-			if err != nil || notice == nil || notice.EnclaveId != target.EnclaveId || notice.SignerId != desk.core.Identity().SidecarId ||
-				notice.ReadAt.Sub(notice.Designated) != 24*time.Hour || !strings.Contains(notice.MailAccess, "every member's new mail") {
-				t.Errorf("%s device tells of the indexer %+v, %v", whose, notice, err)
+			status, err := mail.Status(ctx)
+			if err != nil {
+				t.Fatalf("%s mail status: %v", whose, err)
 			}
-			if devices := state.Indexers(); len(devices) != 0 {
+			requireUserEnc4Notice(t, whose, status.IndexerNotice, target, signer, false)
+			if devices := device.Follower().VerifiedState().Indexers(); len(devices) != 0 {
 				t.Errorf("%s device counts %d devices as indexers beside the enclave", whose, len(devices))
 			}
+		}
+		// Cleo's app shows it, and Ana's terminal
+		var told struct {
+			Status struct {
+				IndexerNotice *struct {
+					sidecar.MailIndexerNotice
+					Text string `json:"text"`
+				} `json:"indexer_notice"`
+			} `json:"status"`
+		}
+		shown, err := phone.app.GetMail().Inbox().Status()
+		if err != nil || json.Unmarshal([]byte(shown), &told) != nil || told.Status.IndexerNotice == nil {
+			t.Fatalf("Cleo's app tells of no indexer: %s, %v", shown, err)
+		}
+		requireUserEnc4Notice(t, "Cleo's app's", &told.Status.IndexerNotice.MailIndexerNotice, target, signer, true)
+		if text := told.Status.IndexerNotice.Text; !strings.Contains(text, told.Status.IndexerNotice.Disclosure) || !strings.Contains(text, "every member's new mail") {
+			t.Errorf("Cleo's app says of the indexer %q", text)
+		}
+		if printed := desk.mustRun(ctx, "mail", "status"); !strings.Contains(printed, "every member's new mail") || !strings.Contains(printed, "at "+sidecar.EnclaveProviderCathedral) ||
+			!strings.Contains(printed, signer.String()) {
+			t.Errorf("ur mail status tells Ana\n%s", printed)
 		}
 
 		// Every computer of the members' is off. After the wait the enclave alone takes the studio's mail.
@@ -838,7 +813,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 
 		// At another provider her agreement no longer stands, and she is asked again after reading of that one.
-		phone.moves("reference")
+		back := phone.moves(t, "reference")
 		moved, err := phone.core.EnclaveIndexerGrant()
 		if err != nil {
 			t.Fatal(err)
@@ -849,7 +824,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		if plan := phone.plan(t, true); !plan.NeedsDisclosure || plan.Consent.Provider != "reference" {
 			t.Errorf("after the move Cleo is asked %+v", plan)
 		}
-		phone.moves("")
+		back()
 
 		// Cleo withdraws. The indexer still receives, and reads none of what comes.
 		before := userEncGeneration(phone.core, cleosMail)
@@ -883,10 +858,6 @@ func TestE2eUserEnc4(t *testing.T) {
 		// Ben's laptop, which read his letter as it came, is off
 		closing.currentCapture().Forbid("Ben's letters", []byte("lovage canary"))
 		world.finishClose(ctx, t, closing, made...)
-		reporter.checked = true
 		qualification.hold()
 	})
-	endUserImportPart(t, "ENC-4", "no release verifies the indexer on a member's device (InstallEnclaveIndexerVerification has no caller), shows members its notice "+
-		"(ConfigState.IndexerNotice has none either) or seats a verified replacement by itself, a policy cannot name an enclave by its tag, so its "+
-		"rules name each incarnation's device, and no second provider, persistent volume or balance countdown exists to move, roll back or run out")
 }

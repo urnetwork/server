@@ -325,8 +325,10 @@ user stack default sidecare2e TestE2eUserEnc3
 user stack default sidecare2e TestE2eUserEnc3HouseholdMail
 user stack default sidecare2e TestE2eUserEnc3HostedCrossingConsent
 user stack default sidecare2e TestE2eUserEnc3Held
-user stack default sidecare2e TestE2eUserEnc3Mailbox
-user stack default sidecare2e TestE2eUserEnc4
+# Not scheduled: TestE2eUserEnc3Mailbox, for no release starts a run in the enclave of a network with a policy document (QD-2083). The test below holds the rest.
+user stack default sidecare2e TestE2eUserEnc3MailboxKeys
+# Not scheduled: TestE2eUserEnc4, for no release seats a replacement by itself or has a second provider, a persistent volume or a balance countdown. The test below holds the rest.
+user stack default sidecare2e TestE2eUserEnc4Indexer
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
