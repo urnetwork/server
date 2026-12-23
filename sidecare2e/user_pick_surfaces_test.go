@@ -386,12 +386,13 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 		allowed = "local-gemma-4-26b-*"
 	)
 	qualification := readUserToolQualification(t, "PICK-17", "hosted")
+	// before the enclaves' provider, whose connections are the case's to end
+	closing := newCaseClose(t, "PICK-17", nil)
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Measured = "dana-pick17", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
 	// build1 holds the signed policy, so it lists the policy's own models beside its local ones, each with its tag
 	settings.RemoteModel = true
-	closing := newCaseClose(t, "PICK-17", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		// the enclave's build ships the PICK world's models and projections, beside the one local model of Dana's desk
