@@ -810,7 +810,6 @@ user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9
 user stack default sidecare2e TestE2eUserImp9Undecided
 user stack default sidecare2e TestE2eUserImp8
-user stack default sidecare2e TestE2eUserImp9Repository
 user stack default sidecare2e TestE2eUserImp10
 user stack default sidecare2e TestE2eUserImp11
 user stack default sidecare2e TestE2eUserImp12
