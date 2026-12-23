@@ -675,6 +675,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/config/projection", handlers.NetworkConfigProjection),
 		// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 		router.NewRoute("POST", "/network/config/adopt", handlers.NetworkConfigAdopt),
+		router.NewRoute("POST", "/network/config/release", handlers.NetworkConfigRelease),
 		router.NewRoute("POST", "/account/payout-wallet", handlers.SetPayoutWallet),
 		router.NewRoute("GET", "/account/payout-wallet", handlers.GetPayoutWallet),
 		router.NewRoute("POST", "/account/circle-wallet", handlers.CircleWebhook),

@@ -488,6 +488,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)
 	"POST /network/config/reseed":                   routeAccessClient,   // a member device's upload of the log it keeps after a site loss (§7.9)
 	"POST /network/config/adopt":                    routeAccessClient,   // a local store's log handed over at an upgrade or a renewal (§7.9)
+	"POST /network/config/release":                  routeAccessClient,   // the hosted log stopped for the store that takes it over (§7.9)
 	"POST /account/payout-wallet":                   routeAccessAppAdmin, // redirects payouts
 	"GET /account/payout-wallet":                    routeAccessAppAdmin, // payout wallet read
 	"POST /account/circle-wallet":                   routeAccessPublic,
@@ -736,6 +737,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /network/config/reseed": true,
 	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 	"POST /network/config/adopt": true,
+	// §7.9's downgrade: the hosted log stopped for the store that takes it over
+	"POST /network/config/release": true,
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04), each a sidecar's: §9.10's rights refuse what a device
 	// may not do (the frame), and a client bound to no admitted sidecar is refused by the mount
 	"GET /compute/balance":         true,

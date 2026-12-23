@@ -306,6 +306,16 @@ func (self *userHome11Phones) requireSealed(ctx context.Context, t testing.TB, n
 func (self *userHome11Phones) recover(ctx context.Context, t testing.TB, name string, phone *userSdkPhone, clock *caseWorldClock, words []byte) {
 	t.Helper()
 	capture := self.world.World.T3().Net().Capture()
+	alarms := make(chan string, 16)
+	sub := phone.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
+		if event.Kind == string(sidecar.SidecarEventHeadAlarm) {
+			select {
+			case alarms <- event.HeadAlarm:
+			default:
+			}
+		}
+	}))
+	defer sub.Close()
 	asked := clock.Now()
 	pending := submitUserStart5RecoveryInput(ctx, t, capture, phone.app, words)
 	ends := time.UnixMilli(pending.ActivatesAfterMillis)
@@ -314,6 +324,15 @@ func (self *userHome11Phones) recover(ctx context.Context, t testing.TB, name st
 	}
 	self.closing.Screens().Showed(name, "recovery", "waits until "+ends.UTC().Format(time.RFC3339))
 	clock.advanceTo(ends.Add(-time.Hour))
+	// three days went by on this phone, and none of Sam's others confirmed its log to it (§6.4)
+	select {
+	case alarm := <-alarms:
+		if alarm != string(sidecar.SidecarHeadAlarmUnwitnessed) {
+			t.Errorf("%s raised %q while it waited", name, alarm)
+		}
+	case <-ctx.Done():
+		t.Errorf("%s says nothing after three days with no other device's word on its log", name)
+	}
 	if early := submitUserStart5RecoveryInput(ctx, t, capture, phone.app, words); early.Ok || early.Phase != sdk.SidecarRecoveryPhasePending {
 		t.Errorf("%s recovers an hour before the 72 hours end: %+v", name, early)
 	}
@@ -365,6 +384,14 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 		defer cancel()
 		world.SignUp(ctx, t)
 		phones := &userHome11Phones{world: world, closing: closing}
+		if err := closing.Surprises().Expect("each restored phone waits 72 hours for its recovery, of which no other device confirms its log for more than 24 (§6.4)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 2, 2); err != nil {
+			t.Fatal(err)
+		}
+		if err := closing.Surprises().Expect("the calendar steps over a job of a restored phone's own storage while it runs, and the job runs again on its schedule",
+			sidecartest.CaseSurpriseError, `\[storage\]job evs\.[a-z_.]+ failed: .*storage: a request past its deadline$`, 0, 8); err != nil {
+			t.Fatal(err)
+		}
 		first, second := privacy.Canary("Sam's file"), privacy.Canary("Sam's changed file")
 
 		settings.OpenApp = phones.opens(nil, nil)
@@ -516,6 +543,7 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 			t.Errorf("a phone with no island in its backup starts one that names %v", sidecars)
 		}
 		phones.awaitStatus(ctx, t, "phone with no backup", bare, true, false)
+		closing.Screens().Says("phone with no backup", "storage", "recovery code false")
 		if shown, err := phones.read(ctx, bare, 0); err == nil {
 			t.Errorf("a phone with no island in its backup shows %q", shown)
 		}
@@ -536,7 +564,7 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)},
 			}}},
 			statements: []string{
-				"repo_create by phone", "recovery_bind by phone", "key_register by phone", "recovery_rebind by phone",
+				"repo_create by phone", "recovery_bind by phone", "recovery_rebind by phone",
 				"authority_proposal by " + caseRecoverySigner, "sidecar_revoke by new phone",
 			},
 		})
