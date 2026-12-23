@@ -811,9 +811,9 @@ func (self *caseClose) leaveOut(reason string, checks ...sidecartest.CaseCheck) 
 	}
 }
 
-// From how much memory on the collector runs early while a case closes: about half of a test container's 9 GB, whose
+// From how much memory on the collector runs early while a case closes: under half of a test container's 9 GB, whose
 // stores and commands need the rest.
-const caseCloseMemoryByteCount = 5 << 30
+const caseCloseMemoryByteCount = 4 << 30
 
 // The case's last step: turns on every check it has not left out, and reads its world. What it said of its effects,
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.

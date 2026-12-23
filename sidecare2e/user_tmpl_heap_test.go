@@ -1,17 +1,20 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // Says what holds a template case's memory before the machine ends it, which leaves no word of why, and where a long
-// case's agents spend their time.
+// case's agents and its close spend their time.
 package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
+	"os"
 	"regexp"
 	"runtime"
 	"runtime/pprof"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,8 +27,47 @@ const (
 	// The largest holders' stacks, and the goroutines that stand at one place.
 	tmplHeapLineCount = 160
 	// How many of the steps the goroutines stood at are named, and how many functions name one.
-	tmplStepCount, tmplStepDepth = 30, 4
+	tmplStepCount, tmplStepDepth = 40, 4
+	// How much more the container has to hold for another line of who holds it.
+	tmplMemoryStepByteCount = 512 << 20
 )
+
+// What the test's container holds, and the processes that hold the most of it, in text.
+func tmplContainerMemory() (int64, string) {
+	read := func(path string) string {
+		text, _ := os.ReadFile(path)
+		return string(text)
+	}
+	held, _ := strconv.ParseInt(strings.TrimSpace(read("/sys/fs/cgroup/memory.current")), 10, 64)
+	parts := []string{fmt.Sprintf("the container holds %d MB", held>>20)}
+	for line := range strings.Lines(read("/sys/fs/cgroup/memory.stat")) {
+		if name, value, ok := strings.Cut(strings.TrimSpace(line), " "); ok && slices.Contains([]string{"anon", "file", "shmem", "kernel"}, name) {
+			byteCount, _ := strconv.ParseInt(value, 10, 64)
+			parts = append(parts, fmt.Sprintf("%s %d", name, byteCount>>20))
+		}
+	}
+	// by the program's name, since a database has a process for each connection
+	programs := map[string]int64{}
+	folders, _ := os.ReadDir("/proc")
+	for _, folder := range folders {
+		status := read("/proc/" + folder.Name() + "/status")
+		name, anonymous := "", int64(0)
+		for line := range strings.Lines(status) {
+			if value, ok := strings.CutPrefix(line, "Name:"); ok {
+				name = strings.TrimSpace(value)
+			}
+			if value, ok := strings.CutPrefix(line, "RssAnon:"); ok {
+				fmt.Sscanf(value, "%d", &anonymous)
+			}
+		}
+		programs[name] += anonymous
+	}
+	names := slices.SortedFunc(maps.Keys(programs), func(a, b string) int { return cmp.Compare(programs[b], programs[a]) })
+	for _, name := range names[:min(len(names), 5)] {
+		parts = append(parts, fmt.Sprintf("%s %d", name, programs[name]>>10))
+	}
+	return held, strings.Join(parts, ", ")
+}
 
 // A profile's blocks, the largest first, in text. The heap's are written the smallest first, below its head.
 func tmplProfileBlocks(name string) []string {
@@ -53,10 +95,11 @@ func tmplProfileBlocks(name string) []string {
 // many processors the test took.
 func watchTmplHeap(t testing.TB, in ...string) func() {
 	ended, done := make(chan struct{}), make(chan struct{})
-	step := regexp.MustCompile(`sidecar\.(\(\*[a-zA-Z]+\)\.[a-zA-Z0-9.]+|[a-z][a-zA-Z0-9.]+)\+0x`)
+	step := regexp.MustCompile(`sidecar(?:test)?\.(\(\*[a-zA-Z]+\)\.[a-zA-Z0-9.]+|[a-z][a-zA-Z0-9.]+)\+0x`)
 	go func() {
 		defer close(done)
 		steps, looks, most, began := map[string]int{}, 0, uint64(0), time.Now()
+		containerMost := int64(0)
 		look := func() {
 			looks++
 			for _, block := range tmplProfileBlocks("goroutine") {
@@ -94,6 +137,10 @@ func watchTmplHeap(t testing.TB, in ...string) func() {
 			runtime.ReadMemStats(stats)
 			most = max(most, stats.HeapInuse)
 			look()
+			if held, text := tmplContainerMemory(); containerMost+tmplMemoryStepByteCount < held {
+				containerMost = held
+				t.Logf("after %s %s, and the heap %d", time.Since(began).Round(time.Second), text, stats.HeapInuse>>20)
+			}
 			if stats.HeapInuse < tmplHeapMaxByteCount {
 				continue
 			}
