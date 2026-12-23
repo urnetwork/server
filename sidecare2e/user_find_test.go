@@ -128,6 +128,11 @@ func TestE2eUserFind3(t *testing.T) {
 	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
 }
 
+// What FIND-3 holds for every flag of DESIGN-COMPUTE §32.4's table, on the laptop and on the phone.
+func TestE2eUserFind3Flags(t *testing.T) {
+	runUserFind3Flags(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
 // Also in FIND-3: rg over a worktree cloned sparse searches the paths the clone left unfetched too, and fetches the
 // candidates among them alone.
 func TestE2eUserFind3SparseWorktree(t *testing.T) {

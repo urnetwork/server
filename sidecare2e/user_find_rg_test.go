@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
@@ -49,15 +50,9 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 	closing := newCaseClose(t, "FIND-3", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultUserFindSettings()
-		settings.Variant = userVariantHosted
-		// some four hundred searches, each held to ripgrep's or GNU grep's own
-		settings.Timeout = 15 * time.Minute
-		ctx, world := newUserFindWorld(t, run, settings)
-		journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
-		journey.seed(ctx, t)
+		ctx, journey := newUserFind3Journey(t, run)
+		world := journey.userFindWorld
 		journey.searchRg(ctx, t)
-		journey.searchTable(ctx, t)
 		away := []string{"-n", "parse_quiet"}
 		world.loseStore(ctx, t, journey.core, func() { journey.core.searchAway(ctx, t, journey.ripgrep(ctx, t, away...), away...) })
 		journey.stopAtLimit(ctx, t)
@@ -68,15 +63,63 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		journey.searchWorkspace(ctx, t)
 		journey.withholdTainted(ctx, t)
 		journey.searchUnindexed(ctx, t)
-
-		world.desk.checkModel(t)
-		world.phone.checkModel(t)
-		world.privacy.Check(ctx, t)
-		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
-		closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.core}, statements: world.statements("core")})
+		journey.finishSearches(ctx, t, closing)
 		run.Complete()
 	})
+}
+
+func runUserFind3Flags(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, journey := newUserFind3Journey(t, run)
+		journey.searchTable(ctx, t)
+		journey.finishSearches(ctx, t, closing)
+		run.Complete()
+	})
+}
+
+// Opens Sam's devices over his repository of 5,000 files, whose index both hold.
+func newUserFind3Journey(t testing.TB, run *userVariantRun) (context.Context, *userFind3Journey) {
+	t.Helper()
+	settings := DefaultUserFindSettings()
+	settings.Variant = userVariantHosted
+	// hundreds of searches, each held to ripgrep's or GNU grep's own
+	settings.Timeout = 9 * time.Minute
+	settings.OpenApp = openUserFindBusyApp
+	ctx, world := newUserFindWorld(t, run, settings)
+	journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
+	journey.seed(ctx, t)
+	return ctx, journey
+}
+
+// An app whose agent keeps its session while ten searches of a prompt share a loaded machine with both devices and every
+// service: a renewal of the session's claim may take nearly as long as the time to the next one.
+func openUserFindBusyApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+		if settings.Harness == nil {
+			settings.Harness = sidecar.DefaultHarnessSettings()
+		}
+		settings.Harness.SessionClaimTimeout = settings.Harness.SessionClaimRenewAfter - 5*time.Second
+	})
+	if err != nil {
+		t.Fatalf("open the SDK app: %v", err)
+	}
+	hearCaseApp(t, app)
+	return app
+}
+
+// The end of both of FIND-3's tests over the repository: each agent did all that was asked, and the close holds.
+func (self *userFind3Journey) finishSearches(ctx context.Context, t testing.TB, closing *caseClose) {
+	t.Helper()
+	self.desk.checkModel(t)
+	self.phone.checkModel(t)
+	self.privacy.Check(ctx, t)
+	closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
+	closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
+	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.core}, statements: self.statements("core")})
 }
 
 type userFind3Journey struct {
