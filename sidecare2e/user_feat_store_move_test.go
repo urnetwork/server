@@ -438,10 +438,10 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		move("its store's move up", sidecar.StorageModeHosted)
 		holds("in the hosted store", sidecar.StorageModeHosted)
 
-		// the plan ends: the store stays readable where it is until she moves it home
+		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
 		endFeatPlan(ctx, t, networkId)
 		stopped := world.HostedTip(ctx, t)
-		restart(sidecar.StorageModeHosted)
+		restart(sidecar.StorageModeNetwork)
 		if have, want := journey.clone(ctx, t, laptop).head(ctx, t), clone.head(ctx, t); have != want {
 			t.Errorf("the hosted store the plan left behind reads at %s, not %s", have, want)
 		}
