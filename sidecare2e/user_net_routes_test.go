@@ -122,6 +122,7 @@ func TestE2eUserNet2Offices(t *testing.T) {
 		if run.at(net2StockApproved) {
 			run.checkLan(t, ctx, world, cleo, office1, draining)
 		}
+		checkNet2Unseen(t, excluded, sharedPrefix)
 		denied("excluded device", excluded, sharedLan)
 		denied("ungranted LAN address", cleo, netip.AddrPortFrom(netip.MustParseAddr("192.0.2.20"), sharedLan.Port()))
 
@@ -367,6 +368,20 @@ func net2SignedRouteMatches(encoded []byte, ruleId []byte) bool {
 	route := &bridge.BridgeRoute{}
 	return proto.Unmarshal(encoded, signed) == nil && bridge.SignedType(signed.GetType()) == bridge.SignedType_SIGNED_BRIDGE_ROUTE &&
 		proto.Unmarshal(signed.GetBody(), route) == nil && bytes.Equal(route.GetRouteId(), ruleId)
+}
+
+// A device the policy excludes sees nothing of the route: the rules its own bridge compiled name no part of it.
+func checkNet2Unseen(t testing.TB, excluded *itBridgeDevice, prefix netip.Prefix) {
+	t.Helper()
+	rules, err := compiledBridgeRules(excluded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range rules.GetEntries() {
+		if seen := bridgeWirePrefix(entry.GetPrefix()); seen.IsValid() && seen.Overlaps(prefix) {
+			t.Errorf("%s, which the policy excludes, sees %s of the office's %s", excluded.name, seen, prefix)
+		}
+	}
 }
 
 // Waits until the route has links for the expected advertisers. The role can
