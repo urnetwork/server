@@ -179,8 +179,10 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 		world.expectRoomEnds(closing, room)
 		userEncShowed(closing, "laptop", "ur enclave ls", desk.mustRun(ctx, "enclave", "ls"), map[string]string{"enclave's name": name})
-		// harness_list quotes each Harness's identifiers by its label, which taints no run (DESIGN-COMPUTE 7.9)
-		desk.model.own = append(desk.model.own, "Harness "+room.room.guest.Sidecar().Identity().SidecarId.String())
+		// harness_list quotes the identifiers of each of Dana's Harnesses by its writer, which taints no run (DESIGN-COMPUTE 7.9)
+		for _, core := range []*sidecar.Sidecar{desk.core, world.phone.app.Core(), room.room.guest.Sidecar()} {
+			desk.model.own = append(desk.model.own, "Harness "+core.Identity().SidecarId.String())
+		}
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
