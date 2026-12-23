@@ -585,7 +585,7 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 		}
 		dropCallback, dropReply := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 		evs.DropHistory(repoId, preview.PreviewId, secretPath, true, dropCallback)
-		if refused := userStoreAwait(ctx, t, "drop on a NAS with format 2 off", dropReply); refused == nil || refused.Ok || refused.Code == "" {
+		if refused := userStoreAwait(ctx, t, "drop on a NAS with format 2 off", dropReply); refused == nil || refused.Ok || refused.Code != "EVS_VERSIONING" {
 			t.Errorf("a NAS took a drop with its format 2 off: %+v", refused)
 		} else {
 			t.Logf("what the app says of a drop on a NAS with format 2 off: %s %s", refused.Code, refused.Message)
@@ -659,7 +659,7 @@ func TestE2eUserStore4Erasure(t *testing.T) {
 			files:       []*caseRepoFile{{repo: repo, path: keptPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(kept.body)}}}},
 			statements: []string{
 				"indexer_set by " + nas.Name, "sidecar_admit by " + nas.Name, "sidecar_admit by " + nas.Name, "repo_create by phone", "repo_grant by phone",
-				"repo_create by phone", "repo_grant by phone",
+				"repo_create by phone", "repo_grant by phone", "repo_admin by phone",
 			},
 		})
 		closing.finish(ctx, t)
@@ -680,6 +680,10 @@ func dropUserStore4OnNas(ctx context.Context, t testing.TB, world *userVariantWo
 		t.Fatal(err)
 	}
 	world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	// her laptop administers the repo too, so it signs a drop
+	laptop.AwaitConfig(ctx, t, world.FileStatement(ctx, t, bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
+		RepoId: repoId.Bytes(), SidecarId: laptop.Binding.SidecarId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
+	}))
 	repo := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes()))
 	plans, terms := []userStoreRetentionVersion{}, []userStoreRetentionVersion{}
 	for seed := range byte(3) {

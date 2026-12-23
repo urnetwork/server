@@ -421,10 +421,31 @@ const (
 	userTierTransferSettleInterval = 500 * time.Millisecond
 )
 
-// Waits until §20.6's usage batches have debited the network for every byte the meter counted, flushed as taskworker
-// flushes them, and checks the transfer balance fell by exactly the debits. The devices go on asking evs for news
-// meanwhile, so the two meet at whatever the meter reads then, never past it. Returns the bytes both hold.
+// A network's transfer once the usage batches caught up with the meter.
+type userTierTransferPaid struct {
+	// what crossed evs, all of it debited
+	count userTierTransferCount
+	// what every meter debited, evs's among them
+	debited int64
+	// what the network's live balances are down by
+	fell int64
+}
+
+// Waits as settledTransfer does, and checks the transfer balance fell by exactly the debits. Returns the bytes that
+// crossed evs and were paid.
 func (self *userTierStorageWorld) settleTransfer(ctx context.Context, meter *userTierTransferMeter, networkId server.Id) int64 {
+	self.t.Helper()
+	paid := self.settledTransfer(ctx, meter, networkId)
+	if paid.fell != paid.debited {
+		self.t.Fatalf("the transfer balance fell by %d bytes for debits of %d", paid.fell, paid.debited)
+	}
+	return paid.count.total()
+}
+
+// Waits until §20.6's usage batches have debited the network for every byte the meter counted, flushed as taskworker
+// flushes them. The devices go on asking evs for news meanwhile, so the two meet at whatever the meter reads then,
+// never past it.
+func (self *userTierStorageWorld) settledTransfer(ctx context.Context, meter *userTierTransferMeter, networkId server.Id) *userTierTransferPaid {
 	self.t.Helper()
 	settleCtx, cancel := context.WithTimeout(ctx, userTierTransferSettleTimeout)
 	defer cancel()
@@ -460,10 +481,7 @@ func (self *userTierStorageWorld) settleTransfer(ctx context.Context, meter *use
 			for _, byteCount := range debited {
 				total += byteCount
 			}
-			if fell := after.DebitedByteCount(); fell != total {
-				self.t.Fatalf("the transfer balance fell by %d bytes for debits of %v", fell, debited)
-			}
-			return evs
+			return &userTierTransferPaid{count: count, debited: total, fell: after.DebitedByteCount()}
 		}
 		select {
 		case <-tick.C:
@@ -538,6 +556,18 @@ func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *
 	shown := sidecar.ComputeMoneyText(amount) + " in all"
 	if err != nil || !strings.Contains(string(text), "all        "+shown) || !strings.Contains(string(text), "storage (storage)  "+shown) {
 		self.t.Fatalf("ur compute spend: %v, %s", err, text)
+	}
+}
+
+// Her account's own spend, for a person whose network keeps its log at home: api knows none of its devices, and its
+// spend answers its owner's sign-in alone (DESIGN-COMPUTE 14). It shows amount of storage and no other charge.
+func (self *userTierStorageWorld) checkSignedInStorageSpend(ctx context.Context, signIn string, amount int64) {
+	self.t.Helper()
+	status, body, err := self.T3().Api().Call(ctx, http.MethodGet, "/compute/spend", signIn, nil)
+	spend := &sidecar.ComputeSpend{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, spend) != nil || len(spend.Lines) != 1 ||
+		spend.Lines[0].Kind != sidecar.ComputeChargeKindStorage || spend.Lines[0].Total == nil || spend.Lines[0].Total.AmountNanoUsd != amount || spend.HeldNanoUsd != 0 {
+		self.t.Fatalf("the account's spend is not %d nano-USD of storage: HTTP %d, %v, %s", amount, status, err, body)
 	}
 }
 

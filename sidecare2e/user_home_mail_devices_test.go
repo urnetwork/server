@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -228,7 +229,6 @@ func userHome9Pushes(push *userLifeWakePhone, vendor *sidecartest.FakeWakeVendor
 
 // What the app's push handler answers: the state it composes its notice from, or why it composes none.
 type userHome9Woken struct {
-	Fresh   *bool
 	Inboxes int
 	Newest  string `json:"newest_id"`
 }
@@ -291,7 +291,24 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		home.reads(t, phone, live)
 		home.reads(t, tablet, live)
 
-		// both are closed, and the next letter wakes each. Nothing had woken them before
+		// both are closed, and the next letter wakes each. Nothing had woken them before. What the laptop was still sending
+		// a closed app ends within a minute, and so does what an app opened again finds the laptop in the middle of
+		clientId := func(device *bwApp) string {
+			return regexp.QuoteMeta(device.app.Core().Identity().ClientId.String())
+		}
+		apps := "(" + clientId(phone) + "|" + clientId(tablet) + ")"
+		for _, end := range [][2]string{
+			{"the laptop had something to send an app Sam had closed",
+				`\] \[s\]` + clientId(laptop) + `->\[\]\.\.\.` + apps + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+			{"the laptop began a session with an app as Sam closed it",
+				`\] \[tls\]` + clientId(laptop) + ` client c=false ` + apps + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+			{"an app Sam opened again came into the middle of what the laptop was sending",
+				`\] \[r\]` + apps + `<-` + clientId(laptop) + ` s\([0-9a-f-]+\) exit gap timeout expected=0 `},
+		} {
+			if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
+				t.Fatal(err)
+			}
+		}
 		phone.Stop(ctx, t)
 		tablet.Stop(ctx, t)
 		first := home.shopWrites(t, "the first letter", home.Address)
@@ -316,7 +333,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		// the push opens the phone's app, which asks the laptop once and says what is new
 		phone.Start(ctx, t)
 		state, result := home.woken(t, phone)
-		if state == nil || state.Fresh == nil || !*state.Fresh || state.Inboxes < 1+len(more) || state.Newest == "" {
+		if state == nil || state.Inboxes < 1+len(more) || state.Newest == "" {
 			t.Fatalf("the woken phone says %+v, %+v", state, result)
 		}
 		before := state.Inboxes
@@ -336,7 +353,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		home.shopDelivers(t, after)
 		home.await(ctx, t, "the next wake's notice", func() error {
 			state, result := home.woken(t, phone)
-			if state == nil || state.Fresh == nil || !*state.Fresh || state.Inboxes != before+1 {
+			if state == nil || state.Inboxes != before+1 {
 				return fmt.Errorf("the phone says %+v, %+v", state, result)
 			}
 			return nil
@@ -359,14 +376,18 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			t.Errorf("the unpaired tablet was pushed %d times after", made-tabletsBefore)
 		}
 		phone.Start(ctx, t)
+		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
 		home.requireInbox(t, phone)
+		for _, letter := range append(append([]*userHome9Letter{first}, more...), after, last) {
+			home.reads(t, phone, letter)
+		}
 		tablet.Start(ctx, t)
 		home.awaitPlace(t, tablet, sdk.SidecarMailPlaceElsewhere, true, "Mail is on "+userHome9Laptop)
 		if state, result := home.woken(t, tablet); state != nil || result.Code != "MAIL_ON_RECEIVER" {
 			t.Errorf("a wake of the unpaired tablet says %+v, %+v", state, result)
 		}
 		home.closes(t, laptop, phone)
-		home.finish(t, []*bwApp{laptop}, append(home.mailOn(laptop), "sidecar_admit by "+laptop.Name, "sidecar_admit by "+laptop.Name, "sidecar_revoke by "+laptop.Name))
+		home.finish(t, []*bwApp{laptop, phone, tablet}, append(home.mailOn(laptop), "sidecar_admit by "+laptop.Name, "sidecar_admit by "+laptop.Name, "sidecar_revoke by "+laptop.Name))
 	})
 }
 
@@ -481,7 +502,9 @@ func TestE2eUserHome9PhoneReceives(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, phone, desktop)
-		home.finish(t, []*bwApp{phone}, append(home.mailOn(phone), "sidecar_admit by "+phone.Name, "repo_create(mailbox) by "+phone.Name))
+		// the phone made the group's repo, whose readers are who is in the group
+		home.finish(t, []*bwApp{phone, desktop}, append(home.mailOn(phone), "sidecar_admit by "+phone.Name,
+			"repo_create by "+phone.Name, "repo_grant by "+phone.Name, "repo_grant by "+phone.Name))
 	})
 }
 
@@ -526,6 +549,15 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		first := home.draft("Sam's first answer", shop)
 		home.answers(t, desktop, first)
 		home.requireCopies(t, desktop, first, 1)
+		// he approved the shop with that one, so the next goes at the press (owner decision 280)
+		second := home.draft("Sam's second answer", shop)
+		again := home.press(t, desktop, second)
+		if !again.Ok {
+			t.Fatalf("a second message to the shop asks again: %+v", again)
+		}
+		home.sent(t, desktop, again.Value, sdk.SidecarSendOutcomeSent)
+		home.requireTaken(t, second)
+		home.answered = append(home.answered, second.Subject)
 
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }
@@ -705,7 +737,23 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, desktop, laptop)
-		home.finish(t, []*bwApp{desktop, laptop}, append(home.mailOn(laptop),
-			"indexer_set by "+desktop.Name, "sidecar_admit by "+desktop.Name, "key_register by "+desktop.Name))
+		// the desktop's own log, which the laptop's repos came into in the move's order: the mail's two, made there by the
+		// laptop, and Sam's vault, merged into the desktop's own, for which the laptop makes itself an admin of it
+		statements, moved := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}, 0
+		for index := range migration.Repos.Len() {
+			repo := migration.Repos.Get(index)
+			kind := strings.ToLower(strings.TrimPrefix(repo.Kind, "REPO_KIND_"))
+			switch {
+			case kind == "mailcfg" || kind == "mailbox":
+				statements, moved = append(statements, "repo_create("+kind+") by "+laptop.Name), moved+1
+			case repo.Vault && repo.ClashId != nil:
+				statements = append(statements, "repo_admin by "+laptop.Name)
+			}
+			t.Logf("the move's repo %d is a %s, a vault %t, clashing %t", index, kind, repo.Vault, repo.ClashId != nil)
+		}
+		if moved != 2 {
+			t.Errorf("the move lists %d of the mail's two repos", moved)
+		}
+		home.finish(t, []*bwApp{desktop, laptop}, statements)
 	})
 }

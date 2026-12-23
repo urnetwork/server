@@ -209,8 +209,8 @@ func (self *userVariantNative) callConfirmed(ctx context.Context, method string,
 // Sam makes a burner for the form the browser shows, in the desktop app, and says yes to it on the phone.
 func makeSiteBurner(ctx context.Context, t testing.TB, desktop *sdk.Sidecar, phone *sdk.Sidecar, site string) *sdk.SidecarBurner {
 	t.Helper()
-	approved := ""
-	for {
+	// the burner, or the approval it waits for
+	ask := func() (*sdk.SidecarBurner, string) {
 		answers := make(chan *sdk.SidecarBurner, 1)
 		desktop.GetMail().CreateBurner(site, siteBurnerCallback(func(burner *sdk.SidecarBurner, err error) {
 			if err != nil {
@@ -218,32 +218,46 @@ func makeSiteBurner(ctx context.Context, t testing.TB, desktop *sdk.Sidecar, pho
 			}
 			answers <- burner
 		}))
-		var burner *sdk.SidecarBurner
 		select {
-		case burner = <-answers:
+		case burner := <-answers:
+			if burner != nil && burner.Ok {
+				return burner, ""
+			}
+			if burner != nil {
+				if approvalId, waits := strings.CutPrefix(burner.Value, "approval_pending:"); waits {
+					return nil, approvalId
+				}
+			}
+			t.Fatalf("make a burner for %s: %+v", site, burner)
 		case <-ctx.Done():
 			t.Fatalf("make a burner for %s: %v", site, ctx.Err())
 		}
-		if burner != nil && burner.Ok {
-			return burner
-		}
-		approvalId, waits := "", false
-		if burner != nil {
-			approvalId, waits = strings.CutPrefix(burner.Value, "approval_pending:")
-		}
-		if !waits || approvalId == approved {
-			t.Fatalf("make a burner for %s: %+v", site, burner)
-		}
-		approved = approvalId
-		id, err := sdk.ParseId(approvalId)
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitUserStart1Approval(ctx, t, phone, approvalId)
-		userVariantResult(ctx, t, "approve the burner", func(callback sdk.SidecarResultCallback) {
-			phone.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
-		})
+		return nil, ""
 	}
+	burner, waiting := ask()
+	if burner != nil {
+		return burner
+	}
+	id, err := sdk.ParseId(waiting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitUserStart1Approval(ctx, t, phone, waiting)
+	userVariantResult(ctx, t, "approve the burner", func(callback sdk.SidecarResultCallback) {
+		phone.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+	})
+	// the laptop reads the phone's yes from the network's record in its own time
+	userRecoveryWait(ctx, t, "the burner Sam said yes to", func() (bool, error) {
+		again := ""
+		if burner, again = ask(); burner != nil {
+			return true, nil
+		}
+		if again != waiting {
+			t.Fatalf("the burner Sam said yes to asks for another approval, %s", again)
+		}
+		return false, errSiteNotShown
+	})
+	return burner
 }
 
 type siteBurnerCallback func(burner *sdk.SidecarBurner, err error)

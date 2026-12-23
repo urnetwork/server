@@ -45,6 +45,7 @@ const (
 
 func runUserFind3(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
@@ -68,6 +69,9 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		world.desk.model.check(t)
 		world.phone.model.check(t)
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
+		closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.core}, statements: userFindStatements(run, "core")})
 		run.Complete()
 	})
 }
@@ -168,6 +172,10 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 		pushed = pushed.Add(time.Minute)
 		for index, path := range paths {
 			self.core.files[path], self.core.versions[path] = files[path], written.PathVersions[index]
+			// the close reads back the few files that the searches are about
+			if strings.HasPrefix(path, "docs/") {
+				self.core.took(userFindDeskName, path, files[path], written.PathVersions[index])
+			}
 			writeUserFindFile(t, self.dir, path, files[path])
 			if err := os.Chtimes(filepath.Join(self.dir, filepath.FromSlash(path)), pushed, pushed); err != nil {
 				t.Fatal(err)

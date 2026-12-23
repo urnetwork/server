@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -142,6 +144,51 @@ func (self *userBot5Page) hear(ctx context.Context, t testing.TB, what string, f
 	}
 }
 
+// Dana's agent on her laptop, in her terminal there. Its tools are named: the scripted model's 32k window holds less
+// than the laptop's whole set, so an agent that names none is given the small one, which has no evs_write (§7.4).
+func (self *userBot5Page) openTerminal(ctx context.Context, t testing.TB) *userVariantTerminal {
+	t.Helper()
+	client, err := self.Laptop.dial(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	opened := &sidecar.HarnessAgentReply{}
+	if err := client.Call(ctx, sidecar.HarnessDaemonMethodAgent, &sidecar.HarnessAgentParams{
+		Network: self.NetworkId().String(), Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName,
+		Tools: []string{"read", sidecar.HarnessToolEvsWrite},
+	}, true, opened); err != nil || !opened.Created {
+		t.Fatalf("open the agent on the laptop: %+v %v\n%s", opened, err, self.Laptop.recentLogs())
+	}
+	terminal := self.Laptop.Terminal(ctx, t, "harness", "--agent="+userBot5AgentName)
+	if shown := terminal.Await("Type to prompt"); !strings.Contains(shown, opened.Run) {
+		t.Fatalf("the terminal opened another run than %s: %s", opened.Run, shown)
+	}
+	return terminal
+}
+
+// Waits for the laptop's model to reach a turn, and says what the laptop did instead.
+func (self *userBot5Page) awaitStall(ctx context.Context, t testing.TB, terminal *userVariantTerminal, desk *computetest.ScriptedModel, stall *computetest.ScriptedStall, label string) {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case <-stall.Reached():
+		return
+	case <-waitCtx.Done():
+	}
+	lines := []string{}
+	for _, call := range desk.Calls() {
+		last := userBot4LastModelMessage(call)
+		lines = append(lines, fmt.Sprintf("the model read %s: %.300q", last.Role, last.Text()))
+	}
+	for _, event := range self.desktopEvents(ctx, t).Events {
+		lines = append(lines, fmt.Sprintf("the laptop's event: %.500s", event))
+	}
+	t.Fatalf("%s did not reach its fixture pause, %d turns left: %v\n%s\nthe terminal:\n%s\n%s",
+		label, desk.Remaining(), waitCtx.Err(), strings.Join(lines, "\n"), terminal.screen(), self.Laptop.recentLogs())
+}
+
 // The desktop's own events of its agent, from its daemon.
 func (self *userBot5Page) desktopEvents(ctx context.Context, t testing.TB) *sidecar.HarnessEventsReply {
 	t.Helper()
@@ -193,7 +240,10 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	world, ctx, pageSettings := openUserSite3(t, run, closing)
+	// the page reaches the laptop over its own socket to the platform, which takes it once an environment names its origin
+	world, ctx, pageSettings := openUserSite3(t, run, closing, func(settings *userVariantSettings) {
+		settings.Configure = append(settings.Configure, admitSitePageOrigin)
+	})
 	laptop := world.Laptop
 	self := &userBot5Page{userSite3: world, target: "device:" + laptop.Binding.SidecarId.String()}
 
@@ -249,8 +299,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	terminal := laptop.Terminal(ctx, t, "harness", "--agent="+userBot5AgentName, "--model="+computetest.ScriptedModelDefaultName)
-	terminal.Await("Type to prompt")
+	terminal := self.openTerminal(ctx, t)
 
 	// The page finds the laptop and its agent, and attaches to the agent's run.
 	if err := self.page.await(ctx, func() bool { return self.lists(ctx, t) }); err != nil {
@@ -287,7 +336,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		droppedAt = self.heard[len(self.heard)-1].Seq
 	}
 	first.Release()
-	waitUserBot5Stall(ctx, t, follow, "the follow-up, past the change that waits")
+	self.awaitStall(ctx, t, terminal, desk, follow, "the follow-up, past the change that waits")
 	resumeAt := userBot5LastShown(t, self.desktopEvents(ctx, t))
 	if resumeAt <= droppedAt {
 		t.Fatalf("the laptop's agent did nothing while the page was away: its events end at %d", resumeAt)
@@ -297,8 +346,13 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 
 	// The change is on the page's own card. Over the link nobody can answer it.
 	card := self.page.AwaitApproval(ctx, t, "chat", "agent_config_write")
-	if card.Channel != "device" || !strings.Contains(card.Text, userBot5Path) || !strings.Contains(card.Text, repoId.String()) {
-		t.Fatalf("the page shows Dana another change: %+v", card)
+	for _, line := range []string{
+		fmt.Sprintf("repo_id: %x\n", repoId.Bytes()), "path: " + userBot5Path + "\n",
+		fmt.Sprintf("content_sha256: %x\n", sha256.Sum256([]byte(userBot5After))), fmt.Sprintf("base_version: %d\n", seed.info.Version),
+	} {
+		if card.Channel != "device" || !strings.Contains(card.Text, line) {
+			t.Fatalf("the page shows Dana another change, without %q: %+v", line, card)
+		}
 	}
 	closing.Screens().Showed("browser", "the change to decide", card.Text)
 	closing.Screens().Says("browser", "the change to decide", userBot5Path)
@@ -340,6 +394,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		}
 	}
 	self.hear(ctx, t, "the end of the agent's work", settled(false))
+	terminal.Await(userBot5PageSaved)
 
 	// She stops it from the page.
 	self.command(ctx, t, sidecar.HarnessRpcPrompt, userBot5PageLong)
@@ -359,7 +414,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the laptop's model took %d turns and left %d", len(calls), desk.Remaining())
 	}
 	tools := userBot5ToolNames(calls[0])
-	if !slices.Contains(tools, sidecar.HarnessToolEvsWrite) {
+	if !slices.Equal(tools, []string{sidecar.HarnessToolEvsWrite, "read"}) {
 		t.Fatalf("the laptop's agent has the tools %q", tools)
 	}
 	for index, call := range calls {

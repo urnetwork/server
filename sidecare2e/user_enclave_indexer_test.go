@@ -4,10 +4,10 @@
 // user_enclave_world_test.go with a hosted team and its mail. The enclave's guest runs the release's own indexer
 // (Sidecar.StartEnclaveIndexer), and the internet's letters reach it through mxedge.
 //
-// Three seams have an interface and no implementation in a release, and this case fills them: the indexer's quote
-// (EnclaveIndexerQuoteHost), a member device's own check of the running indexer (InstallEnclaveIndexerVerification) and
-// the rules an enclave receives under, which name its device since a policy's tag:enclave is not the tag an enclave is
-// admitted with. So the case is no evidence of them.
+// The case fills three seams itself, so it is no evidence of them. The indexer's quote (EnclaveIndexerQuoteHost) and its
+// key come from a stand-in here; TestComputeEnclaveShippedIndexer runs the release's own. A member device's check of the
+// running indexer (InstallEnclaveIndexerVerification) has no caller in a release. The rules an enclave receives under
+// name its device, since no policy document resolves tag:enclave to the tag an enclave is admitted with.
 package sidecare2e
 
 import (
@@ -425,13 +425,75 @@ func (self *userEnc4Phone) readers(repoId sidecar.Id) []sidecar.Id {
 	return readers
 }
 
-// Searches Cleo's older mail from the phone while the indexer catches up, until it answers with the letter.
-func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
+// Turns search on the studio's indexers on, on Cleo's phone. The room is no device of hers, so her search first names it
+// and asks it nothing; she allows it, as the notice's button does, which answers for every room Ana sponsors.
+func (self *userEnc4Phone) allowsSearch(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
 	t.Helper()
 	search := self.app.GetSearch()
 	search.SetForeground(true)
 	search.SetConditions(true, false, false)
-	s12SdkResult(ctx, t, "let Cleo's phone ask her indexer", func(callback sdk.SidecarResultCallback) { search.SetRemote(sdk.SidecarSearchRemoteOwn, callback) })
+	s12SdkResult(ctx, t, "let Cleo's phone ask the studio's indexers", func(callback sdk.SidecarResultCallback) { search.SetRemote(sdk.SidecarSearchRemoteOn, callback) })
+	self.searches(ctx, t, guest, word, "name the indexer it would ask", func(hits []sidecar.SearchHit, progress sidecar.SearchProgress) bool {
+		return progress.Remote == sidecar.SearchRemoteStateNotice && !userEnc4Found(hits, mailbox, letter)
+	})
+	sponsorId, known := self.core.ConfigFollower().Client().State().Sponsor(guest.Identity().SidecarId)
+	if !known {
+		t.Fatal("Cleo's phone names nobody who answers for the indexer")
+	}
+	memberId, err := sdk.IdFromBytes(sponsorId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitUserEnc4Index(ctx, t, guest, mailbox)
+	s12SdkResult(ctx, t, "allow the studio's indexer", func(callback sdk.SidecarResultCallback) { search.AcknowledgeIndexer(memberId, true, callback) })
+}
+
+// Waits until the indexer holds the index of a mailbox it was let into: one asked before that refuses the mailbox, and
+// the phone then asks it for that one no more for ten minutes (RemoteRefusedTimeout). The indexer searches a member's
+// mailbox for her devices alone, so its own searches name none.
+func awaitUserEnc4Index(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
+	t.Helper()
+	cache, err := guest.SearchCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest.SetSearchConditions(true, true, false)
+	guest.SetSearchForeground(true)
+	rounds, last := 0, ""
+	defer func() { t.Logf("the indexer's index: %s", last) }()
+	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the indexer to hold the index of the mailbox", func(step context.Context) (bool, error) {
+		window, cancel := context.WithTimeout(step, 20*time.Second)
+		defer cancel()
+		synced := guest.RunSearchBackgroundSync(window)
+		held, err := cache.HeldRepoIds()
+		last = fmt.Sprintf("it holds %d repos, %v, after a sync that ended with %v", len(held), err, synced)
+		if synced != nil || err != nil || !slices.Contains(held, mailbox) {
+			return false, nil
+		}
+		// the round that first held it may have been cut before it took the index in, so one more ends after
+		rounds += 1
+		return 1 < rounds, nil
+	})
+}
+
+// Searches Cleo's older mail from the phone while the indexer catches up, until it answers with the letter.
+func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id, word string, letter *userEnc4Letter) {
+	t.Helper()
+	self.searches(ctx, t, guest, word, "answer from the indexer", func(hits []sidecar.SearchHit, progress sidecar.SearchProgress) bool {
+		return progress.Remote == sidecar.SearchRemoteStateAnswered && userEnc4Found(hits, mailbox, letter)
+	})
+}
+
+// Whether an indexer answered with the letter of the mailbox.
+func userEnc4Found(hits []sidecar.SearchHit, mailbox sidecar.Id, letter *userEnc4Letter) bool {
+	return slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
+		return hit.Repo == mailbox && hit.By != "" && tierSearchSubject(hit) == letter.subject
+	})
+}
+
+// Searches from the phone, the indexer syncing beside it, until the search names the indexer and is as wanted.
+func (self *userEnc4Phone) searches(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, word string, does string, wanted func(hits []sidecar.SearchHit, progress sidecar.SearchProgress) bool) {
+	t.Helper()
 	client, err := self.core.Mail()
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +501,7 @@ func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidec
 	guest.SetSearchConditions(true, true, false)
 	guest.SetSearchForeground(true)
 	last := ""
-	step, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	step, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	for {
 		window, done := context.WithTimeout(step, 10*time.Second)
@@ -447,15 +509,12 @@ func (self *userEnc4Phone) finds(ctx context.Context, t testing.TB, guest *sidec
 		hits, progress, err := searchUserEnc4(window, client, word)
 		done()
 		last = fmt.Sprintf("%d hits, %+v, %v, the indexer's sync %v", len(hits), progress, err, synced)
-		if err == nil && progress.Remote == sidecar.SearchRemoteStateAnswered && progress.RemoteBy != nil && *progress.RemoteBy == guest.Identity().SidecarId &&
-			slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
-				return hit.Repo == mailbox && hit.By != "" && tierSearchSubject(hit) == letter.subject
-			}) {
+		if err == nil && progress.RemoteBy != nil && *progress.RemoteBy == guest.Identity().SidecarId && wanted(hits, progress) {
 			return
 		}
 		select {
 		case <-step.Done():
-			t.Errorf("the indexer never answered Cleo's search for %q: %s", word, last)
+			t.Errorf("Cleo's search for %q did not %s: %s", word, does, last)
 			return
 		case <-time.After(time.Second):
 		}
@@ -637,6 +696,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		if readers := phone.readers(bensMail); len(readers) != 0 {
 			t.Errorf("Ben's mailbox is shared with %v", readers)
 		}
+		phone.allowsSearch(ctx, t, guest, cleosMail, "marjoram", archived)
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 		refuseUserEnc4Mail(ctx, t, guest.EvsClient(), bensMail, private.stored, false)
 
@@ -676,6 +736,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		later := &userEnc4Letter{subject: "The second rehearsal", body: "The savory canary: bring the green folder."}
 		studio.send(ctx, t, guest, cleo, later)
 		cleoReads(later, "savory canary")
+		awaitUserEnc4Index(ctx, t, guest, cleosMail)
 		phone.finds(ctx, t, guest, cleosMail, "marjoram", archived)
 
 		// At another provider her agreement no longer stands, and she is asked again after reading of that one.
@@ -727,7 +788,7 @@ func TestE2eUserEnc4(t *testing.T) {
 		reporter.checked = true
 		qualification.hold()
 	})
-	endUserImportPart(t, "ENC-4", "no build quotes an indexer, verifies one on a member's device, shows members its notice or seats a verified replacement by itself, "+
-		"a policy cannot name an enclave by its tag, so its rules name each incarnation's device, and no second provider, persistent volume or balance countdown "+
-		"exists to move, roll back or run out")
+	endUserImportPart(t, "ENC-4", "no release verifies the indexer on a member's device (InstallEnclaveIndexerVerification has no caller), shows members its notice "+
+		"(ConfigState.IndexerNotice has none either) or seats a verified replacement by itself, a policy cannot name an enclave by its tag, so its "+
+		"rules name each incarnation's device, and no second provider, persistent volume or balance countdown exists to move, roll back or run out")
 }

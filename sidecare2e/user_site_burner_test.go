@@ -269,6 +269,10 @@ func TestE2eUserSite6Community(t *testing.T) {
 		sam.before = before
 
 		// with the NAS away the page finds no store, and so no mail
+		if err := closing.Surprises().Expect("the NAS, started again, may hear a service a moment before it provides its modes; it refuses that contract, says so, and takes it once it does",
+			sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 12); err != nil {
+			t.Fatal(err)
+		}
 		nas.stopKeeper(ctx, t)
 		if run.Chaos {
 			run.AddFaults(1)
@@ -701,7 +705,14 @@ func (self *site6Sam) state(ctx context.Context, t testing.TB) *sidecar.ConfigSt
 	} else {
 		config = self.world.Phone.app.Core().ConfigFollower().Client()
 	}
-	if err := config.CatchUp(ctx); err != nil {
+	// a holder that has just started again is offline to the phone until the phone's next dial
+	if err := s5Wait(ctx, func() error {
+		err := config.CatchUp(ctx)
+		if _, away := sidecar.EvsHolderOfflineOf(err); err != nil && !away {
+			t.Fatal(err)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return config.State()
@@ -760,10 +771,18 @@ func (self *site6Sam) requireGrant(ctx context.Context, t testing.TB, shown stri
 	if err != nil || shares != 1 {
 		t.Fatalf("%d shares open the mailbox to the page: %v", shares, err)
 	}
+	// an ephemeral device's ceiling (D-ACL-19): the config, which every admitted device reads, and what its member's own
+	// repos let any device of theirs drop there. The share adds the mailbox's read, and nothing adds a write
 	for _, repoId := range acl.RepoIds() {
 		want := sidecar.AclEvsRights(0)
-		if repoId == self.mailbox {
+		switch acl.Repo(repoId).GetKind() {
+		case protocol.RepoKind_REPO_KIND_CONFIG:
 			want = sidecar.AclEvsRead
+		case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
+			want = sidecar.AclEvsDeposit
+		}
+		if repoId == self.mailbox {
+			want |= sidecar.AclEvsRead
 		}
 		if access := acl.EvsAccess(sidecar.AclSidecarSubject(burner), repoId, sidecar.AclTokenAudienceEvs, time.Now()); access.Rights != want {
 			t.Errorf("the page holds %b on %s of kind %s, want %b", access.Rights, repoId, acl.Repo(repoId).GetKind(), want)

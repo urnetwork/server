@@ -156,6 +156,26 @@ func isNetworkLogLocalWithQuery(ctx context.Context, query server.PgCanQuery, ne
 		networkLogLocalOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, query, networkId))
 }
 
+// NetworkLogLocal for a process that runs no log store, the compute block, from api's own rows at the source of truth.
+func ReadNetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, returnErr error) {
+	settings := GetNetworkLogLocalSettings()
+	if !settings.CommunityLocal && !settings.Unknown {
+		return false, nil
+	}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			_, tierEntitlement := loadNetworkTierWithConn(ctx, conn, networkId)
+			local = networkLogLocalOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, conn, networkId))
+		})
+	}); r != nil {
+		return false, fmt.Errorf("the network's plan did not read: %v", r)
+	}
+	if local && settings.Unknown {
+		return false, ErrNetworkLogLocalUnknown
+	}
+	return local, nil
+}
+
 // Whether api's store holds the network's entry 0. A test replaces it.
 var networkLogHasGenesis = func(ctx context.Context, networkId server.Id) (bool, error) {
 	tip, err := ConfigTip(ctx, networkId)

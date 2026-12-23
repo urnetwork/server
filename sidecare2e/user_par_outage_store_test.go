@@ -186,15 +186,11 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		userVariantResult(ctx, t, "write the plan", func(callback sdk.SidecarResultCallback) {
 			world.Phone.app.GetEvs().Write(store.repoId, par15StorePath, []byte(monday), "", callback)
 		})
-		memberId := world.Network.MemberId()
-		vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-		if err != nil {
-			t.Fatalf("make Dana's vault on her network's store: %v", err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, core.ConfigFollower(), world.Network.MemberId())
 		store.landed(ctx, t, 1, monday)
 		store.cut(ctx, t, 0)
 
-		desk := &userParDesk{settings: defaultUserParDeskSettings(), model: model, vaultId: vault.RepoId()}
+		desk := &userParDesk{settings: defaultUserParDeskSettings(), model: model, vaultId: vaultId}
 		phone := &userParMachine{desk: desk, core: core, app: world.Phone.app, writer: prepareUserBotFileRecord(ctx, t, core)}
 		desk.reader = prepareUserBotFileRecord(ctx, t, store.tablet)
 		if err := core.SetInferLocalEngine(model); err != nil {
@@ -219,6 +215,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		store.cut(ctx, t, 1)
 
 		// with the NAS off it reads the plan, moves it twice, the second on the first, and ends
+		off := time.Now()
 		store.away(ctx, t)
 		second, answer := privacy.Canary("Move the rehearsal to Tuesday."), privacy.Canary("It waits for the NAS.")
 		desk.planned(t, agent.prompted(second, userParEvsRead("cached", repoId, par15StorePath)),
@@ -240,6 +237,11 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		if status.Queued == 0 || status.HolderReachable || status.Migrations != 0 || status.HolderId == nil || *status.HolderId != *world.Holder() {
 			t.Fatalf("with the NAS off the storage shows %+v", status)
 		}
+		// the run goes on past the term of the claim on it, which the NAS can't renew (QD-2094)
+		term := sidecar.DefaultHarnessSettings().SessionClaimDuration
+		awaitPassiveVaultWithinT3(t, ctx, 2*term, "the NAS to have been off for longer than a claim on a run lasts", func(context.Context) (bool, error) {
+			return term < time.Since(off), nil
+		})
 		third := privacy.Canary("No, to Wednesday.")
 		desk.planned(t, agent.prompted(third, userParEvsCall("again", sidecar.HarnessToolEvsWrite, repoId, par15StorePath,
 			fmt.Sprintf(`,"content":%q,"base_version":0,"base_queue_id":%q`, wednesday, queued.QueueId))),
@@ -254,6 +256,11 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		store.delivered(ctx, t)
 		store.landed(ctx, t, 3, wednesday)
 		store.cut(ctx, t, 2)
+		// no other device took the session meanwhile, so it is the same run that answers now
+		fourth, landed := privacy.Canary("Did it land?"), privacy.Canary("It did, on Wednesday.")
+		desk.script(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: modelName, UserText: fourth}, Text: []string{landed}})
+		from = agent.prompt(t, fourth)
+		agent.settled(t, from)
 		runId := agent.Run().Id()
 		// a phone that first asked the NAS for its store's size while it was off keeps the run's texts until it asks again
 		userBot4PublishHistory(ctx, t, core, phone.writer)
@@ -266,9 +273,9 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Fatalf("a Community network's content reached the hosted store: %+v", calls)
 		}
-		closing.parRunShown(t, "the phone", "the agent's run", agent.feed.shown(), first, second, third, answer, strings.TrimSpace(wednesday))
+		closing.parRunShown(t, "the phone", "the agent's run", agent.feed.shown(), first, second, third, fourth, answer, landed, strings.TrimSpace(wednesday))
 		closing.keepsItsOwnStore(world.Network, []sidecar.Id{world.Nas.Binding.SidecarId, core.Identity().SidecarId, store.tablet.Identity().SidecarId},
-			repoId, vault.RepoId())
+			repoId, vaultId)
 		privacy.Check(ctx, t)
 		closing.finish(ctx, t)
 		run.Complete()

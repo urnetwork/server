@@ -409,6 +409,81 @@ func TestTeamSeatsOfOtherMarkets(t *testing.T) {
 	})
 }
 
+// A Team that stopped paying is not one ops granted: it keeps its people and holds no paid seat, so whoever waits still
+// waits and the next person joins them, until a base is paid again or ops grants one by hand.
+func TestTeamSeatsAfterEverySubscriptionLapsed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTeamSeatFixture(t)
+		renew := func(market SubscriptionMarket, end time.Time) {
+			server.Raise(AddSubscriptionRenewal(self.ctx, &SubscriptionRenewal{
+				NetworkId: self.teamNetworkId, SubscriptionType: SubscriptionTypeTeam, StartTime: self.now.Add(-time.Hour), EndTime: end,
+				SubscriptionMarket: market, TransactionId: server.NewId().String(),
+			}))
+		}
+		self.join(t, "second", NetworkMemberRoleMember)
+		self.join(t, "third", NetworkMemberRoleMember)
+		waiting := []server.Id{*self.join(t, "fourth", NetworkMemberRoleMember).MemberId}
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			ended, _ := EndTeamSubscriptionInTx(self.ctx, tx, self.teamNetworkId, self.subscriptionId, self.now)
+			connect.AssertEqual(t, ended, true)
+		})
+		connect.AssertEqual(t, *self.seats(), TeamSeats{Bounded: true, UsedCount: 3})
+		connect.AssertEqual(t, len(SettleTeamSeats(self.ctx, self.teamNetworkId, self.now)), 0)
+		self.now = self.now.Add(time.Minute)
+		// the tier's grace is still running, so the invitation is taken, and its seat is not there
+		fifth := self.join(t, "fifth", NetworkMemberRoleMember)
+		connect.AssertEqual(t, fifth.WaitingForSeat, true)
+		connect.AssertEqual(t, self.join(t, "auditor", NetworkMemberRoleAuditor).WaitingForSeat, false)
+
+		// paid again: the included seats are the three held ones
+		renew(SubscriptionMarketApple, self.now.Add(time.Hour))
+		connect.AssertEqual(t, len(SettleTeamSeats(self.ctx, self.teamNetworkId, self.now)), 0)
+		connect.AssertEqual(t, *self.seats(), TeamSeats{Bounded: true, IncludedCount: 3, UsedCount: 3})
+		self.now = self.now.Add(time.Hour)
+		connect.AssertEqual(t, *self.seats(), TeamSeats{Bounded: true, UsedCount: 3})
+
+		// ops invoices the Team from now on
+		renew(SubscriptionMarketManual, self.now.Add(24*time.Hour))
+		connect.AssertEqual(t, SettleTeamSeats(self.ctx, self.teamNetworkId, self.now), append(waiting, *fifth.MemberId))
+		connect.AssertEqual(t, *self.seats(), TeamSeats{UsedCount: 5})
+		self.now = self.now.Add(24 * time.Hour)
+		connect.AssertEqual(t, self.seats().Open(), false)
+
+		// an environment that includes no seats sells none, and holds a Team to no number
+		defer Testing_SetTeamPrices(Testing_TeamPrices{BaseUsd: 10, SeatUsd: 10})()
+		connect.AssertEqual(t, self.seats().Open(), true)
+	})
+}
+
+// A person who waits and is then invited in a role that takes no seat, or once a seat is free, is let in and waits no
+// more: the page would else ask for a seat nobody needs.
+func TestTeamSeatWaitEndsWithALaterInvitation(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTeamSeatFixture(t)
+		self.join(t, "second", NetworkMemberRoleMember)
+		self.join(t, "third", NetworkMemberRoleMember)
+		_, _, email, person := testTeamPersonalNetwork(t, self.ctx, "fourth")
+		accept := func(role NetworkMemberRole) *AcceptNetworkMemberInviteResult {
+			t.Helper()
+			accepted, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: self.invite(t, email, role).InviteBearer}, person)
+			if err != nil || accepted.Error != nil {
+				t.Fatalf("the accept as %s: %v %+v", role, err, accepted)
+			}
+			return accepted
+		}
+		waitingCount := func() int64 {
+			return GetTeamSeatsState(self.ctx, &TeamSeatCaller{NetworkId: self.teamNetworkId}, DefaultTeamSeatSettings(), self.now).WaitingCount
+		}
+		connect.AssertEqual(t, accept(NetworkMemberRoleMember).WaitingForSeat, true)
+		connect.AssertEqual(t, waitingCount(), int64(1))
+		accepted := accept(NetworkMemberRoleAuditor)
+		connect.AssertEqual(t, accepted.WaitingForSeat, false)
+		connect.AssertEqual(t, self.pending(t, *accepted.MemberId), false)
+		connect.AssertEqual(t, waitingCount(), int64(0))
+		connect.AssertEqual(t, self.seats().UsedCount, int64(3))
+	})
+}
+
 // A subscription that sells further seats alone stands beside the base's: a seat is bought on the base's while that is
 // live and removed where that many renew. Each paid period of it keeps the Team once, with data only where no base is
 // paid, and a period begun keeps it a day at a time until its invoice is paid, never one Stripe holds unpaid.
@@ -491,6 +566,13 @@ func TestTeamSeatsSoldAlone(t *testing.T) {
 		connect.AssertEqual(t, grants()[1:], []grant{{false, self.now.Add(ProGrantGrace)}})
 		connect.AssertEqual(t, keep(end, next), true)
 		connect.AssertEqual(t, grants()[2:], []grant{{true, next.Add(ProGrantGrace)}})
+
+		// every seat removed: the subscription stands at $0, and once its paid period ends it keeps no Team
+		self.now = next.Add(ProGrantGrace - time.Hour)
+		reconcile(alone(0, next.AddDate(0, 1, 0), true))
+		connect.AssertEqual(t, len(grants()), 3)
+		reconcile(alone(1, next.AddDate(0, 1, 0), true))
+		connect.AssertEqual(t, len(grants()), 4)
 
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			EndTeamSubscriptionInTx(self.ctx, tx, self.teamNetworkId, aloneId, self.now)

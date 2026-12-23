@@ -84,6 +84,12 @@ func scrubPrivacyScreen(ctx context.Context, t testing.TB, app *sdk.Sidecar, run
 		view = app.OpenRunPrivacyViewController(runId.String())
 	}
 	defer view.Close()
+	return startScrubPrivacy(ctx, t, view)
+}
+
+// Opens a Privacy screen and answers what it shows once it has read the list.
+func startScrubPrivacy(ctx context.Context, t testing.TB, view *sdk.SidecarPrivacyViewController) *sdk.SidecarPrivacySnapshot {
+	t.Helper()
 	changed := make(scrubPrivacyListener, 1)
 	subscription := view.AddListener(changed)
 	defer subscription.Close()
@@ -114,7 +120,7 @@ func checkScrubRow(t testing.TB, name string, rows *sdk.SidecarPrivacyRowList, s
 	expected := []sdk.SidecarPrivacyCaveat{}
 	for _, caveat := range want {
 		sent := caveat.Sent
-		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Rotate: true})
+		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Possible: caveat.Possible, Rotate: true})
 	}
 	if row.Kind != scrubTokenRule || row.State != string(state) || !slices.Equal(shown, expected) {
 		t.Errorf("%s shows a %s, %s, that went to %+v, not to %+v", name, row.Kind, row.State, shown, expected)
@@ -167,7 +173,7 @@ func (self *scrubGit) pushFromClaude(ctx context.Context, t testing.TB, desk *sc
 // settings all name the four places it left to and never her laptop's model; a string that model alone read never left.
 func TestE2eUserScrub7(t *testing.T) {
 	run := newSafeQualification(t, "SCRUB-7", "default", 3)
-	withScrubSellerDesk(t, "dana-caveat", true, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+	withScrubSellerDesk(t, "SCRUB-7", "dana-caveat", true, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
 		started := time.Now()
 		git := desk.addGit(ctx, t, false)
 		privacy := watchSafePrivacy(t, desk.world, git.token, scrubLocalPhrase, scrubSoldPhrase)
@@ -281,7 +287,7 @@ func TestE2eUserScrub7(t *testing.T) {
 		run.pass(t, desk.world, 2)
 		// 3. what only the laptop's own model read
 		terminal := &scrubTerminal{desk: desk, audit: audit}
-		if shown := terminal.redact(ctx, t, scrubLocalPhrase, ""); !strings.Contains(shown, "It never left your devices in the clear.") ||
+		if shown := terminal.redact(ctx, t, scrubLocalPhrase, "", "Found in 1 place: 1 run."); !strings.Contains(shown, "It never left your devices in the clear.") ||
 			strings.Contains(shown, "Sent to") || strings.Contains(shown, "Rotate") {
 			t.Errorf("the string only the laptop's model read:\n%s", shown)
 		}

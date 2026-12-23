@@ -38,6 +38,7 @@ func (self *userParDesk) openPhoneTo(ctx context.Context, t testing.TB, host *us
 	t.Helper()
 	phone := &userParPhone{ctx: ctx, desk: self, host: host, laptop: "device:" + host.core.Identity().SidecarId.String()}
 	phone.userSdkPhone = openUserSdkPhone(ctx, t, self.space, self.network.NetworkId, self.network.OwnerUserId, sdk.SidecarComponentEvs)
+	hearCaseApp(t, phone.app)
 	userFindAdmitPhone(ctx, t, self.laptop.device, phone.app)
 	view, err := phone.app.NewHarness(`{}`)
 	if err != nil {

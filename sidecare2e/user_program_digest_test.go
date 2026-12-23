@@ -17,6 +17,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -131,6 +132,14 @@ func withProg2Sam(t *testing.T, run func(testing.TB, context.Context, *prog2Sam)
 		sam.programPerson = person
 		sam.terminal.serve(t, sidecar.ProgramFinishDaemonMethods(sam.terminal.daemon))
 		sam.message = sam.received(ctx, t)
+		// his app carries what the desktop records to the vault, as its record component does
+		recordCtx, stopRecord := context.WithCancel(ctx)
+		var recording sync.WaitGroup
+		recording.Go(func() { sam.writer.Run(recordCtx) })
+		defer func() {
+			stopRecord()
+			recording.Wait()
+		}()
 		defer sam.listen(ctx, t)()
 		sam.wake(t)
 		defer func() {
@@ -246,7 +255,7 @@ func (self *prog2Sam) listen(ctx context.Context, t testing.TB) func() {
 // Wakes the desktop, which takes up its schedules as the daemon does at its start.
 func (self *prog2Sam) wake(t testing.TB) {
 	t.Helper()
-	remove, err := self.terminal.daemon.HostLocalProgramSchedules(self.core.Identity().NetworkId)
+	remove, err := self.terminal.daemon.HostReportedProgramSchedulesForTest(self.core.Identity().NetworkId, self.ended)
 	if err != nil {
 		t.Fatal(err)
 	}

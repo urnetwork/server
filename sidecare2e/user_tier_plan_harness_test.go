@@ -7,7 +7,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -78,21 +80,37 @@ func newUserTierPlanHarness(ctx context.Context, t testing.TB, closing *caseClos
 	laptop, phone := network.AddPhone(ctx, t).app.Core(), network.Phone.app.Core()
 
 	memberId := network.Network.MemberId()
-	repo, err := laptop.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Sam's record vault on his NAS: %v", err)
-	}
-	vaultId := repo.RepoId()
+	// Sam's app makes his record vault as it opens, and his records go to that one, a member's earliest
+	var vaultId sidecar.Id
 	var key *sidecar.EvsRepoKey
-	awaitPassiveVaultT3(t, ctx, "the vault's key on the laptop", func(context.Context) (bool, error) {
-		key = laptop.GkmHeldKey(vaultId, 1)
-		return key != nil, nil
-	})
-	// the laptop made the vault after the phone was admitted
-	if err := phone.ConfigFollower().Client().CatchUp(ctx); err != nil {
-		t.Fatalf("the phone did not learn of Sam's vault: %v", err)
+	for _, device := range []*sidecar.Sidecar{phone, laptop} {
+		name, config := "phone", device.ConfigFollower().Client()
+		if device == laptop {
+			name = "laptop"
+		}
+		awaitPassiveVaultT3(t, ctx, "Sam's record vault on the "+name, func(ctx context.Context) (bool, error) {
+			if err := config.CatchUp(ctx); err != nil {
+				return false, err
+			}
+			var ok bool
+			vaultId, ok = sidecar.NewRecordAuthView(config.State()).Vault(memberId)
+			return ok, nil
+		})
+		var held *sidecar.EvsRepoKey
+		awaitPassiveVaultT3(t, ctx, "the vault's key on the "+name, func(ctx context.Context) (bool, error) {
+			// a device asks for a key it does not hold when it names its own stream there
+			_, err := device.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(device.Identity().SidecarId))
+			if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+				return false, err
+			}
+			held = device.GkmHeldKey(vaultId, 1)
+			return err == nil && held != nil, nil
+		})
+		if key != nil && (held.GroupId() != key.GroupId() || !bytes.Equal(held.Commitment(), key.Commitment())) {
+			t.Fatal("Sam's laptop and phone hold different keys of his vault")
+		}
+		key = held
 	}
-	userBot4AwaitVaultGeneration(ctx, t, phone, phone.Identity().SidecarId, vaultId, key)
 	writer, err := laptop.Record()
 	if err != nil {
 		t.Fatal(err)

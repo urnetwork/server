@@ -704,6 +704,7 @@ func TestE2eUserNotice14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		awaitNoticeRepoKey(ctx, t, "phone", core, folderId)
 		if file := userFindRead(ctx, t, phone.app.GetEvs(), sdkFolderId, folderPath, 0); string(file.Data) != folderText {
 			t.Fatalf("the phone opens the folder's file as %q", file.Data)
 		}
@@ -826,6 +827,7 @@ func TestE2eUserNotice14(t *testing.T) {
 
 		closing.Screens().Says("phone", "search", titles[0], titles[1])
 		closing.Screens().Says("tablet", "search", titles[0], titles[1], "Marshland instruments")
+		closing.Screens().Says("laptop", "search", "Marshland instruments")
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "run", titles[0])
 		closing.Plant(capture, "erased run", titles[2])
@@ -840,7 +842,7 @@ func TestE2eUserNotice14(t *testing.T) {
 				repo: folder, path: folderPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(folderText)}},
 			}},
 			statements: []string{
-				"repo_create(directory) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(vault) by laptop",
+				"repo_create(directory) by laptop", "sidecar_admit by laptop", "repo_create(vault) by laptop", "sidecar_admit by laptop",
 				"repo_create by laptop", "repo_grant by laptop", "repo_revoke by laptop", "indexer_set by laptop",
 			},
 		})

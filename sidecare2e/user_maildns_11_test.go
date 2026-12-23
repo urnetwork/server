@@ -143,7 +143,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 		quiet := func(when string) {
 			t.Helper()
 			if err := maildnsFixAllSet(fix.screen(ctx, t, "phone", phone.app)); err != nil {
-				t.Errorf("Sam's records %s: %v", when, err)
+				t.Errorf("Sam's records %s: %v; the checks' connections:\n%s", when, err, dials.last())
 			}
 		}
 
@@ -285,7 +285,13 @@ func TestE2eUserMaildns11(t *testing.T) {
 		if calls.count() != 0 {
 			t.Fatalf("a message that was taken had the laptop ask for %d checks", calls.count())
 		}
-		for index, refusal := range maildns11Refusals() {
+		refusals := maildns11Refusals()
+		if run.Variant == "store" {
+			// a network with its own store is on Community, which sends five messages a day (smtp_connections_per_day):
+			// the two that are taken, one refusal for good and one for now, which goes a second time
+			refusals = refusals[:2]
+		}
+		for index, refusal := range refusals {
 			looked, asked := sam.looks(selector.Owner), calls.count()
 			sendId := letter(refusal.mailbox())
 			userRecoveryWait(ctx, t, "the laptop's look at its key after "+refusal.code, func() (bool, error) {
@@ -305,7 +311,7 @@ func TestE2eUserMaildns11(t *testing.T) {
 				t.Errorf("the refusals had Sam's records checked at %v, more than once a minute", checks.times[3:])
 			}
 		}
-		quiet("after four refusals")
+		quiet("after the refusals")
 
 		// 4. The canary.
 		canary := openMaildns11Canary(ctx, t, fix)
@@ -369,21 +375,61 @@ type maildns11Dials struct {
 
 	stateLock sync.Mutex
 	counts    map[string]int
+	// what each connection met, oldest first
+	trail []string
 }
 
 func (self *maildns11Dials) open(ctx context.Context, network string, address string) (net.Conn, error) {
 	conn, err := self.dial(ctx, network, address)
+	_, port, _ := net.SplitHostPort(address)
+	// to a mail host or its policy host; what asks DNS tells a datagram socket by its type, so it keeps its own
+	noted := port == "25" || port == "443"
 	if err != nil {
+		if noted {
+			self.note(port, "was not opened: %v", err)
+		}
 		return nil, err
 	}
-	_, port, _ := net.SplitHostPort(address)
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if self.counts == nil {
+			self.counts = map[string]int{}
+		}
+		self.counts[port]++
+	}()
+	if !noted {
+		return conn, nil
+	}
+	self.note(port, "opened")
+	return &maildns11Conn{Conn: conn, dials: self, port: port}, nil
+}
+
+func (self *maildns11Dials) note(port string, format string, args ...any) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.counts == nil {
-		self.counts = map[string]int{}
-	}
-	self.counts[port]++
-	return conn, nil
+	self.trail = append(self.trail, time.Now().UTC().Format("15:04:05.000")+" "+port+" "+fmt.Sprintf(format, args...))
+}
+
+// The last of what the check's connections met. The check itself keeps one word for every way a policy's fetch can end.
+func (self *maildns11Dials) last() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.trail[max(0, len(self.trail)-24):], "\n")
+}
+
+// A connection of the check, which notes how each read of it went.
+type maildns11Conn struct {
+	net.Conn
+	dials *maildns11Dials
+	port  string
+}
+
+func (self *maildns11Conn) Read(b []byte) (int, error) {
+	n, err := self.Conn.Read(b)
+	// a TLS record's type and an alert's own two bytes are its first
+	self.dials.note(self.port, "read %d bytes, first % x: %v", n, b[:min(n, 7)], err)
+	return n, err
 }
 
 func (self *maildns11Dials) count(port string) int {

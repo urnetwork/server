@@ -7,10 +7,14 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -133,8 +137,29 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 		select {
 		case <-terminal.changed:
 		case <-terminal.done:
+			if _, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
+				logFeatMoveStacks(t, native)
+			}
 			terminal.Finish()
 			return terminal.screen()
+		}
+	}
+}
+
+// Ends a daemon whose move did not end in time, and logs what the move's own goroutines waited for.
+func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
+	t.Helper()
+	if err := native.s5NativeUr.process.Signal(syscall.SIGQUIT); err != nil {
+		t.Logf("the %s's daemon has ended: %v", native.Name, err)
+	}
+	select {
+	case <-native.s5NativeUr.done:
+	case <-time.After(10 * time.Second):
+	}
+	kept, _ := os.ReadFile(native.profile.log)
+	for _, stack := range strings.Split(string(kept), "\n\n") {
+		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
+			t.Logf("%s", stack)
 		}
 	}
 }
@@ -309,6 +334,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 
 		// the laptop follows by itself
 		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 		own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
 		own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo name"))
 		first := own.clone(ctx, t, laptop)
@@ -317,8 +343,77 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		if tip := world.HostedTip(ctx, t); tip <= moved {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
 		}
+
+		// each goes on after a restart, and the laptop also with nothing kept of the log it had read at home
+		for _, native := range []*userVariantNative{nas, laptop} {
+			native.Stop()
+			if native == laptop {
+				forgetFeatLog(t, native)
+			}
+			native.Start(ctx, t)
+			startCtx, cancel := context.WithTimeout(ctx, home3Redial)
+			native.AwaitStorage(startCtx, t, sidecar.StorageModeHosted)
+			cancel()
+			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
+		}
 		privacy.Check(ctx, t)
 		run.Complete()
+	})
+}
+
+// Removes what a stopped native keeps of the network's log for whichever store, so its next start reads the whole log
+// again from the store it uses, held to its anchor alone.
+func forgetFeatLog(t testing.TB, native *userVariantNative) {
+	t.Helper()
+	kept := []string{}
+	if err := filepath.WalkDir(native.dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		if name := entry.Name(); name == "authlog" || strings.HasPrefix(name, "authlog-") {
+			kept = append(kept, path)
+			return fs.SkipDir
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) == 0 {
+		t.Fatalf("the %s keeps no log of its network under its own folder", native.Name)
+	}
+	for _, path := range kept {
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Waits until native reads journey's repo from the store it moved to: a clone there has head, pushed since the move.
+func awaitFeatFollowed(ctx context.Context, t testing.TB, journey *userStore1Journey, native *userVariantNative, head string) {
+	t.Helper()
+	url, last := "ur://"+journey.world.NetworkId().String()+"/id:"+journey.repoId.String(), ""
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		status, _ := native.run(context.WithoutCancel(ctx), "storage", "status")
+		kept, _ := os.ReadFile(native.profile.log)
+		lines := slices.DeleteFunc(strings.Split(string(kept), "\n"), func(line string) bool {
+			// one a clone, which would leave room for nothing else
+			return strings.Contains(line, "git is served nothing") || strings.Contains(line, "[family]") || strings.Contains(line, "contract set")
+		})
+		t.Logf("the %s's last clone: %s\n%s\n%s\n%s", native.Name, last, status,
+			strings.Join(lines[max(0, len(lines)-80):], "\n"), native.world.recentCalls(native.Name))
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+native.Name+" to use the store the network's went to", func(ctx context.Context) (bool, error) {
+		parent := t.TempDir()
+		if output, err := (&userStore1Clone{userStartReturnGit: journey.gitIn(native, parent)}).try(ctx, "clone", "--quiet", url, "notes"); err != nil {
+			last = output
+			return false, nil
+		}
+		tip, err := (&userStore1Clone{userStartReturnGit: journey.gitIn(native, filepath.Join(parent, "notes"))}).try(ctx, "rev-parse", "HEAD")
+		last = tip
+		return strings.TrimSpace(tip) == head, err
 	})
 }
 
@@ -397,7 +492,9 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			for _, native := range []*userVariantNative{nas, laptop} {
 				native.Stop()
 				native.Start(ctx, t)
-				native.AwaitStorage(ctx, t, mode)
+				startCtx, cancel := context.WithTimeout(ctx, home3Redial)
+				native.AwaitStorage(startCtx, t, mode)
+				cancel()
 			}
 		}
 		move := func(what string, to sidecar.StorageMode) {
@@ -429,6 +526,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 				t.Errorf("a new clone %s holds %s commits, not %s", where, have, want)
 			}
 			laptop.AwaitStorage(ctx, t, mode)
+			awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 			own := &userStore1Journey{world: world, run: run, git: git, tools: journey.tools, author: "Sam", holder: nas}
 			own.repoId = own.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("the laptop's repo "+where))
 			first := own.clone(ctx, t, laptop)

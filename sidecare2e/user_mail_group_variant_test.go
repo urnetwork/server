@@ -222,7 +222,8 @@ func (self *userMail5Team) openTeam(ctx context.Context, t testing.TB, receiverC
 	self.named(self.Laptop.Binding.SidecarId, "Ana's laptop")
 	self.signed("Ana's computer", "sidecar_admit")
 	enableUserMailOnLaptop(ctx, t, self.Laptop)
-	self.signed("Ana's laptop", "repo_create(mailcfg)", "repo_create(vault)", "repo_create(mailbox)")
+	// the shared close knows the vault a member's app makes by itself, wherever it lands
+	self.signed("Ana's laptop", "repo_create(mailcfg)", "repo_create(mailbox)")
 
 	// her phone comes once her vault stands, where the laptop's requests to her are kept
 	self.openPhone(ctx, t, self.Ana)
@@ -341,7 +342,7 @@ func (self *userMail5Team) join(ctx context.Context, t testing.TB, name string) 
 	person.Phone.takeActs(ctx, t)
 	person.Phone.Mail(ctx, t)
 	person.Address = makeUserStart1Address(ctx, t, person.Phone.app, name)
-	self.signed(person.Name+"'s phone", "repo_create(vault)", "repo_create(mailbox)")
+	self.signed(person.Name+"'s phone", "repo_create(mailbox)")
 	return person
 }
 
@@ -349,9 +350,7 @@ func (self *userMail5Team) join(ctx context.Context, t testing.TB, name string) 
 func (self *userMail5Team) follow(ctx context.Context, t testing.TB, people ...*userMail5Person) {
 	t.Helper()
 	config := self.Ana.Computer.Follower().Client()
-	if err := config.CatchUp(ctx); err != nil {
-		t.Fatalf("read the studio's log: %v", err)
-	}
+	self.hear(ctx, t, self.Ana)
 	version := config.Pin().GetVersion()
 	for _, person := range people {
 		for name, client := range map[string]*sidecar.ConfigClient{
@@ -360,6 +359,28 @@ func (self *userMail5Team) follow(ctx context.Context, t testing.TB, people ...*
 			if _, err := client.WaitFor(ctx, version); err != nil {
 				t.Fatalf("%s's %s follows the studio to %d: %v", person.Name, name, version, err)
 			}
+		}
+		self.hear(ctx, t, person)
+	}
+}
+
+// Keeps what the person's computer holds of the Team's log for the close, before a new base lets go of it.
+func (self *userMail5Team) hear(ctx context.Context, t testing.TB, person *userMail5Person) {
+	t.Helper()
+	if err := self.closing.hearLog(ctx, person.Computer.Follower().Client()); err != nil {
+		t.Fatalf("read the studio's log on %s's computer: %v", person.Name, err)
+	}
+}
+
+// Gives the close, which reads the log on Cleo's computer, the entries from before it held any as Ana's laptop held
+// them. The close holds each entry to the chain through to Cleo's own.
+func (self *userMail5Team) shareHeard(cleo *userMail5Person) {
+	self.closing.stateLock.Lock()
+	defer self.closing.stateLock.Unlock()
+	heard := self.closing.heardLogs[cleo.Computer.Follower().Client()]
+	for n, entry := range self.closing.heardLogs[self.Ana.Computer.Follower().Client()] {
+		if heard[n] == nil {
+			heard[n] = entry
 		}
 	}
 }
@@ -390,6 +411,7 @@ func (self *userMail5Team) askLaptop(ctx context.Context, t testing.TB, card *ca
 		t.Fatalf("%s did not wait for Ana's phone: %v\n%s", command, err, words)
 	}
 	self.closing.Screens().Showed("Ana's laptop", command, words)
+	self.closing.Screens().Says("Ana's laptop", command, strings.TrimSpace(waits))
 	self.Hand.approve(ctx, t, "Ana's phone", self.Ana.Phone.app, card)
 	userRecoveryWait(ctx, t, command+" after Ana's yes", func() (bool, error) {
 		if words, err = run(); err != nil && !strings.Contains(words, waits) {
@@ -1012,19 +1034,31 @@ func requireUserMail5AdminReserved(t testing.TB, person *userMail5Person) {
 // owns it now, reads what came to it before her.
 func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *userMail5Person, letters []*userMail5AdminLetter) {
 	t.Helper()
-	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address)
+	adminMail := func() {
+		t.Helper()
+		self.hear(ctx, t, cleo)
+		for _, letter := range letters {
+			self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
+		}
+	}
+	// Ana goes once Cleo reads the studio's admin mail: until then Ana's devices alone hold its keys, and nobody could
+	// give them to Cleo after
+	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address, func() {
+		t.Helper()
+		self.follow(ctx, t, cleo)
+		adminMail()
+	})
 	self.signed("Ana's computer", "admin_set")
 	self.signed("Cleo's computer", "admin_set", "member_revoke")
 	self.awaitReply(ctx, t, self.Address, false)
 	self.allRead(ctx, t, self.GroupId, userMail5Question, "sam@"+userMail5Customers, self.openedText(ctx, t, cleo, userMail5Question), cleo)
-	for _, letter := range letters {
-		self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
-	}
+	adminMail()
 }
 
 func (self *userMail5Team) finish(ctx context.Context, t testing.TB, cleo *userMail5Person) {
 	t.Helper()
 	self.Privacy.Check(ctx, t)
+	self.shareHeard(cleo)
 	self.closing.expect(&caseNetwork{
 		network: self.team.T3Network, client: cleo.Computer.Follower().Client(), deviceNames: self.deviceNames,
 		draws:      map[string]int64{sidecar.QuotaMeterMx: self.mailByteCount, sidecar.QuotaMeterEvs: self.mailByteCount},
@@ -1053,12 +1087,13 @@ func runUserMail5Community(t *testing.T, bw *bwCase) {
 			prepareUserBotFileRecord(ctx, t, device.app.Core())
 		}
 		request := map[string]any{"local_part": household, "display_name": "Household", "member_ids": []string{member.MemberId.String()}}
-		if refused := phone.act(t, "making a group", bw.Handset.app.GetMail().Book().CreateGroup, request); refused.Ok || refused.Code != "MAIL_REFUSED" {
-			t.Errorf("a device that holds no store made a group: %+v", refused)
-		}
 		made := laptop.act(t, "making a group", bw.Receiver.app.GetMail().Book().CreateGroup, request)
 		if !made.Ok || made.RepoId == (sidecar.Id{}) || !slices.Equal(made.Added, []sidecar.Id{member.MemberId}) {
 			t.Fatalf("the laptop made the group as %+v", made)
+		}
+		// both devices are on Dana's store, where a name is given once
+		if taken := phone.act(t, "making the group again", bw.Handset.app.GetMail().Book().CreateGroup, request); taken.Ok || taken.Code != "MAIL_TAKEN" {
+			t.Errorf("the phone made the laptop's group again: %+v", taken)
 		}
 		bw.statements = append(bw.statements, "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop")
 		_, domain, _ := strings.Cut(bw.Address, "@")
@@ -1126,7 +1161,7 @@ func runUserMail5Community(t *testing.T, bw *bwCase) {
 		awaitUserMail5Reply(ctx, t, bw.World, bw.Dns, bw.settings, custom.Address, false)
 		requireUserMail5AdminReserved(t, phone)
 
-		// admin@ comes to Dana's own mailbox once she makes it on the laptop, which takes the network's mail
+		// admin@ comes to Dana's own mailbox once she makes it
 		adminAddress := "admin@" + domain
 		makeAdmin := func(person *userMail5Person) *userMail5Answer {
 			t.Helper()
@@ -1135,9 +1170,6 @@ func runUserMail5Community(t *testing.T, bw *bwCase) {
 			}, map[string]any{})
 		}
 		laptop.requireAdminInbox(ctx, t, adminAddress, sidecar.MailAdminInboxAbsent, false)
-		if refused := makeAdmin(phone); refused.Ok || refused.Code != "MAIL_REFUSED" {
-			t.Errorf("a device that holds no store made admin@: %+v", refused)
-		}
 		awaitUserMail5Reply(ctx, t, bw.World, bw.Dns, bw.settings, adminAddress, false)
 		if taken := makeAdmin(laptop); !taken.Ok || taken.Address != adminAddress {
 			t.Fatalf("the laptop made admin@ as %+v", taken)

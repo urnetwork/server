@@ -121,6 +121,7 @@ func (self *userDay3Month) awaitShown(ctx context.Context, t testing.TB, device 
 		t.Fatalf("the %s does not read %q at %s: %v", device.Name, delivery.Message.Subject, delivery.To[0], err)
 	}
 	self.closing.Screens().Showed(device.Name, folder, message.Subject+"\n"+read.Text)
+	self.closing.Screens().Says(device.Name, folder, delivery.Message.Subject)
 	return message
 }
 
@@ -422,16 +423,18 @@ func (self *userDay3Month) recoverPhone(ctx context.Context, t testing.TB, words
 	self.clock.advanceTo(deadline)
 	self.Receiver.Stop(ctx, t)
 	self.Receiver.Start(ctx, t)
-	joined, cancel := context.WithTimeout(ctx, userDay3RecoverStep)
+	joining, cancel := context.WithTimeout(ctx, userDay3RecoverStep)
 	defer cancel()
-	if err := s5Wait(joined, func() error {
+	// the admission moves the phone to the NAS's store, and only the words, typed again, open that store's keys to it
+	// (sidecar/storage_join_recover.go's anchor row): the phone stands in the store after that and not before
+	if err := s5Wait(joining, func() error {
 		core.RefreshStoreJoin()
-		listCtx, cancel := context.WithTimeout(joined, 10*time.Second)
-		defer cancel()
-		_, err := core.WaitStoreJoin(listCtx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil })
-		return err
+		if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
+			return fmt.Errorf("the new phone uses the store of mode %q", mode)
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("the new phone did not join the store its words opened: %v (%+v)", err, core.StoreJoinStatus())
+		t.Fatalf("the new phone did not move to the store its words opened: %v (%+v)", err, core.StoreJoinStatus())
 	}
 	var anchored *sdk.SidecarRecoveryResult
 	self.await(ctx, t, "the new phone's recovery to end", func() error {
@@ -440,6 +443,13 @@ func (self *userDay3Month) recoverPhone(ctx context.Context, t testing.TB, words
 			return fmt.Errorf("it stands at %q (%s)", anchored.Phase, anchored.Code)
 		}
 		return nil
+	})
+	self.await(ctx, t, "the new phone to stand in the store its words opened", func() error {
+		core.RefreshStoreJoin()
+		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, err := core.WaitStoreJoin(listCtx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil })
+		return err
 	})
 	self.closing.Screens().Showed("new phone", "recovery", anchored.Phase)
 	self.closing.Screens().Says("new phone", "recovery", sdk.SidecarRecoveryPhaseAnchored)
@@ -573,9 +583,18 @@ func TestE2eUserDay3(t *testing.T) {
 		removeUserDay3Phone(ctx, t, fresh.app, phone.sidecarId)
 		late := newBw9Letter(month.Domains.Get(t, userDay3KeptSite), "accounts", kept.Address, "Only the new phone opens this "+month.private("late subject"),
 			"A new seed shelf receipt. "+month.private("late message"))
-		if err := deliverBwMail(ctx, world.World, kept.Dns, settings.Sender, late); err != nil {
-			t.Fatal(err)
-		}
+		// it comes the moment the phone is out: while the mailbox's keys move on, its write gate is closed and the NAS
+		// answers 451 4.3.0, on which the site's server keeps the message and sends it again (§15.5)
+		month.await(ctx, t, "the site's server to hand over its message", func() error {
+			answer := sendBw5Mail(ctx, t, world.World, kept.Dns, settings.Sender, late)
+			if !answer.taken() && (answer.AtEnvelope || !strings.HasPrefix(answer.Reply, "451 4.3.0")) {
+				t.Fatalf("the NAS answered a message to a standing burner %s (at the envelope %t)", answer.Reply, answer.AtEnvelope)
+			}
+			if !answer.taken() {
+				return fmt.Errorf("the NAS answered %s", answer.Reply)
+			}
+			return nil
+		})
 		lateShown := month.awaitShown(ctx, t, fresh, "inbox", late)
 		closing.Effects().Did("message", userDay3Read(t, lateShown).Id.String())
 		if read, err := oldMail.Read(ctx, userDay3Read(t, lateShown)); err == nil || read != nil {

@@ -506,6 +506,8 @@ func (self *hstr14Bench) calibrate(ctx context.Context, plan func(size string, i
 func TestE2eUserHstr14(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "HSTR-14", 1, "default")
+	closing := openParClose(t, "HSTR-14", "the case reads what each of Sam's budgets has left, and the close holds the compute accounts to their own lots and charges",
+		"its one run is the Harness's ordinary one, whose signed record HSTR-16 reads back")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -513,7 +515,7 @@ func TestE2eUserHstr14(t *testing.T) {
 		runHstr14Local(t, ctx)
 	})
 	if !t.Failed() {
-		runHstr14Person(t, qualification)
+		runHstr14Person(t, qualification, closing)
 	}
 }
 
@@ -727,7 +729,7 @@ func runHstr14Local(t *testing.T, ctx context.Context) {
 
 // Holds: what the bench allows a run says nothing of what a person's agent may spend. Sam's agent on the measured model
 // keeps the broker's $5 a day and $50 a month.
-func runHstr14Person(t *testing.T, qualification *userPlanQualification) {
+func runHstr14Person(t *testing.T, qualification *userPlanQualification, closing *caseClose) {
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -752,9 +754,24 @@ func runHstr14Person(t *testing.T, qualification *userPlanQualification) {
 		acknowledgeUserModel9(t, ctx, terminal)
 		world.provider.Script(directFixtureTurn())
 		const name = "budget-chat"
-		if err := newUserPlanChat(t, ctx, app, laptop, name, canonical).exchange(ctx, "Count the jars.", directFixtureAnswer); err != nil {
+		hearCaseApp(t, app)
+		prompt := "Count the jars. " + closing.currentCapture().CanaryText("HSTR-14 private prompt")
+		chat := newUserPlanChat(t, ctx, app, laptop, name, canonical)
+		lines, stop := watchUserBotFileEvents(ctx, chat.view)
+		defer stop()
+		if err := chat.exchange(ctx, prompt, directFixtureAnswer); err != nil {
 			t.Fatal(err)
 		}
+		// the same events again, for what the laptop's app showed of the run
+		watched, seen := &userPlanChat{name: name, id: chat.id, events: lines}, []*sidecar.HarnessEvent{}
+		for settled := false; !settled; {
+			event, err := watched.next(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, settled = append(seen, event), event.Type == sidecar.HarnessEventAgentSettled
+		}
+		closing.parRunShown(t, "laptop", "the agent's run", seen, prompt, directFixtureAnswer)
 		qualification.at(t, ctx, plans, 0, laptop)
 
 		raw, rows := terminal.planRun(t, ctx, "compute", "budget", "--json"), []*sidecar.ComputeBudgetRow{}
@@ -779,6 +796,9 @@ func runHstr14Person(t *testing.T, qualification *userPlanQualification) {
 				t.Errorf("ur compute budget does not show Sam's agent at %s:\n%s", line, shown)
 			}
 		}
+		closing.Screens().Showed("laptop", "ur compute budget", shown)
+		closing.Screens().Says("laptop", "ur compute budget", "$5.00 a day", "$50.00 a month")
+		closing.finish(ctx, t)
 		if !t.Failed() {
 			qualification.complete()
 		}

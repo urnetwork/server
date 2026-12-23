@@ -143,6 +143,26 @@ func (self *tmplChecksReports) forget() {
 	self.notices = nil
 }
 
+// Waits until build1 reports that it refused schedule before any run of it began.
+func (self *tmplChecksReports) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
+	t.Helper()
+	refused := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
+			return notice.ScheduleId == schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+		})
+	}
+	for !refused() {
+		select {
+		case <-self.noticed:
+		case <-ctx.Done():
+			words, _ := self.words()
+			t.Fatalf("build1 never refused %s: %v\n%s", schedule, ctx.Err(), words)
+		}
+	}
+}
+
 // Waits until build1 reports a run that stopped for a reason in these words, which is where a run's reason ends today:
 // an agents' enclave may write no thread into its sponsor's vault, and the schedule's own record says only "stopped".
 func (self *tmplChecksReports) awaitStopped(ctx context.Context, t testing.TB, reason string) {

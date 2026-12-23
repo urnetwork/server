@@ -5,8 +5,8 @@
 // through an outage of most of a day, and Ana and Ben are each mailed once about every new way in.
 //
 // The rules and the service settings are signed heads of the network's own log (DESIGN.md 7.9), which the server cannot
-// read and so logs no admin event for: Gil's device reads who signed those there. A person's yes to an agent is an entry
-// of the member's own record, which the server cannot read either.
+// read and so logs no admin event for: Gil's device reads who signed those there. A person's yes to an agent is no admin
+// event either: it is an entry of the member's own record, whose copy in the team's record Gil's agent reads.
 package sidecare2e
 
 import (
@@ -18,12 +18,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
@@ -684,15 +686,17 @@ func (self *userTeam8People) checkNotices(ctx context.Context, t testing.TB) {
 
 // One row of the team's record as Gil's agent is given it.
 type userTeam8RecordRow struct {
-	Kind   string         `json:"kind"`
-	Writer string         `json:"writer"`
-	Body   map[string]any `json:"body"`
+	Kind     string         `json:"kind"`
+	Writer   string         `json:"writer"`
+	ActionId string         `json:"action_id"`
+	Body     map[string]any `json:"body"`
 }
 
 // Ben's next run goes to the team's record under what Ana set. Gil's agent reads it there and finds nothing of what Ben
 // said in it; checkTeamAuditRecord holds that Gil's laptop is refused Ben's own record.
 func (self *userTeam8People) checkBensNextRun(ctx context.Context, t testing.TB) {
 	t.Helper()
+	awaitWorldMemberVault(ctx, t, self.benLaptop.Follower(), self.ben.MemberId)
 	privateTitle, _ := checkTeamAuditRecord(ctx, t, self.team, self.ana, self.ben, self.gilLaptop, false)
 	const kind = "a session's title"
 	self.closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Ben's own vault, and the case reads what Gil is shown, which must not hold it"
@@ -716,4 +720,113 @@ func (self *userTeam8People) checkBensNextRun(ctx context.Context, t testing.TB)
 	if strings.Contains(string(shown), privateTitle) {
 		t.Errorf("the team's record shows what Ben's session said: %s", shown)
 	}
+	self.approveBensAgent(ctx, t, mcp)
+}
+
+// Ben's agent asks to put back a file its shell changed, and Ben approves that on his phone. Gil's agent finds the ask,
+// Ben's one yes and its one use in the team's record, each once and under the device that wrote it, and Gil's laptop
+// verifies the key that signed the yes.
+func (self *userTeam8People) approveBensAgent(ctx context.Context, t testing.TB, gilAgent *mcpclient.ClientSession) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("the agent works in a git worktree: %v", err)
+	}
+	records := []*sidecar.SidecarRecord{}
+	for _, device := range []*sidecar.Sidecar{self.benLaptop.Sidecar(), self.benPhone.Core(), self.ana.Sidecar(), self.gilLaptop.Sidecar()} {
+		record, err := device.Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+	benRecord, phoneRecord, anaRecord, gilRecord := records[0], records[1], records[2], records[3]
+	restores := newUserRestoreMcp(t, self.benLaptop, git)
+	defer restores.ingest.Close(ctx)
+	_, _, approvalId := userRestoreApproveShell(ctx, t, self.world, self.benLaptop, self.benPhone, restores, benRecord, phoneRecord, git)
+
+	logs := sidecar.NewRecordAuthView(self.ana.Follower().VerifiedState()).Logs()
+	if logs == nil || logs.TeamRecordId == nil {
+		t.Fatal("the team keeps no record")
+	}
+	teamLogId := *logs.TeamRecordId
+	laptopId, phoneId := self.benLaptop.Sidecar().Identity().SidecarId, self.benPhone.Core().Identity().SidecarId
+	writers := map[sidecar.RecordKind]sidecar.Id{
+		sidecar.RecordKindApproval: laptopId, sidecar.RecordKindApprovalDecision: phoneId, sidecar.RecordKindApprovalUse: laptopId,
+	}
+	// what Ben's devices send to the team's record, which his role does not let them write, Ana's laptop lands there
+	var decision *sidecar.StoredApprovalDecision
+	var decided *sidecar.RecordReadEntry
+	awaitPassiveVaultT3(t, ctx, "Ben's yes in the team's record", func(wait context.Context) (bool, error) {
+		for _, record := range []*sidecar.SidecarRecord{benRecord, phoneRecord} {
+			if err := record.Flush(wait); err != nil {
+				return false, err
+			}
+		}
+		if err := anaRecord.Ingester().Ingest(wait, teamLogId); err != nil {
+			return false, err
+		}
+		if err := anaRecord.Flush(wait); err != nil {
+			return false, err
+		}
+		if err := gilRecord.Reader().Sync(wait, teamLogId); err != nil {
+			return false, err
+		}
+		if _, err := gilRecord.Reader().FetchBodies(wait, teamLogId, nil); err != nil {
+			return false, err
+		}
+		used := false
+		entries, _ := gilRecord.Reader().EntriesOfKinds(teamLogId, 0, sidecar.RecordKindApprovalDecision, sidecar.RecordKindApprovalUse)
+		for _, entry := range entries {
+			switch entry.Kind() {
+			case sidecar.RecordKindApprovalDecision:
+				read, err := sidecar.ParseStoredApprovalDecision(entry.Body)
+				if err != nil {
+					return false, err
+				}
+				if bytes.Equal(read.Decision.GetApprovalId(), approvalId.Bytes()) {
+					decision, decided = read, entry
+				}
+			case sidecar.RecordKindApprovalUse:
+				used = used || decided != nil && bytes.Equal(entry.Header.Header.GetActionId(), decided.Header.Header.GetActionId())
+			}
+		}
+		return decided != nil && used, nil
+	})
+	at, err := self.gilLaptop.Follower().Client().State().StateAt(decision.Decision.GetAuthPin())
+	if err != nil {
+		t.Fatalf("Gil's laptop follows the network's log to where Ben decided: %v", err)
+	}
+	if err := decision.Verify(bridge.SignedKeyAlgDouble, at.IdentityKey(phoneId)); err != nil {
+		t.Errorf("the yes in the team's record is not signed by Ben's phone: %v", err)
+	}
+	if !bytes.Equal(decision.Decision.GetApproverMemberId(), self.ben.MemberId.Bytes()) || decision.Decision.GetUses() != 1 {
+		t.Errorf("the team's record holds another yes than Ben's to one use: %+v", decision.Decision)
+	}
+
+	var page struct {
+		Rows []*userTeam8RecordRow `json:"rows"`
+	}
+	readUserRecordMcp(ctx, t, gilAgent, "record_query", map[string]any{
+		"log": "team", "action": fmt.Sprintf("%x", decided.Header.Header.GetActionId()),
+	}, &page)
+	shown := map[string]string{}
+	for _, row := range page.Rows {
+		if !strings.HasPrefix(row.Kind, "approval") {
+			continue
+		}
+		if writer, ok := shown[row.Kind]; ok {
+			t.Errorf("Gil's agent finds %s twice, by %s and by %s", row.Kind, writer, row.Writer)
+		}
+		shown[row.Kind] = row.Writer
+	}
+	if len(shown) != len(writers) {
+		t.Errorf("Gil's agent finds %v of the approval, want the ask, the yes and its use", shown)
+	}
+	for kind, writerId := range writers {
+		if want := fmt.Sprintf("%x", writerId.Bytes()); shown[kind.String()] != want {
+			t.Errorf("Gil's agent reads %s as written by %q, want %s", kind, shown[kind.String()], want)
+		}
+	}
+	t.Log("Gil read the agent's ask, Ben's signed yes and its one use in the team's record")
 }

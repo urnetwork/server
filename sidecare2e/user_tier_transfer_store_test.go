@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // TIER-21's store indexer (INTEGRATION.md section 7.10): what Sam's own devices send each other to keep his files in
-// step is network transfer between them (§20.6's first row), and the hosted store counts none of it.
+// step is network transfer between them (§20.6's first row), and the hosted store counts none of it. And its move, whose
+// copy out of the hosted store counts there once.
 
 package sidecare2e
 
@@ -10,13 +11,18 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -108,6 +114,87 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 		closing.finish(ctx, t)
 	})
 	run.report(t)
+}
+
+// TIER-21's move: the wizard takes a hosted store home once its plan has ended (§11.13.1), so Dana's Compute Mini ends and
+// she runs `ur storage migrate` on her laptop. Every segment of her repo crosses evs once on its way there. Her transfer
+// balance pays for those bytes on the hosted store's meter and on no other, and the next hour's storage charge falls by
+// the bytes that left.
+func TestE2eUserTier21Migration(t *testing.T) {
+	requireUserSdkFixture(t)
+	requireUserTierStorageCli(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	closing := newTierClose(t, "TIER-21", false)
+	run := newUserVariantRun(t, "TIER-21", "default")
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		// a network without a plan keeps its log at home, a switch that is off by default
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		meter := newUserTierTransferMeter()
+		base := newUserVariantBase(t, featTierSettings(meter.EvsUsageRecorder))
+		ctx, cancel := base.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		front := newUserTierTransferFront(t, base.World)
+		world := newFeatTierWorld(ctx, t, base, meter.EvsUsageRecorder, run, git, privacy, 20*computemodel.ComputeCreditNanoUsd)
+		tier, networkId := world.tier, world.Network.NetworkId
+		tier.setPlan(ctx, networkId, computemodel.ComputeTierLevelMini)
+		segments := front.segmentByteCount()
+		if segments == 0 {
+			t.Fatal("Dana's push kept no segment in the hosted store")
+		}
+
+		// The plan ends. Its copies stay on her credits, and her transfers on the free data every network has.
+		now := server.NowUtc()
+		if err := model.AddBasicTransferBalance(ctx, networkId, world.Settings.FreeDataByteCount, now, now.Add(world.Settings.PlanDuration)); err != nil {
+			t.Fatal(err)
+		}
+		world.endPlan(ctx, t)
+		stored, amount := world.hour(ctx, t)
+		if want := tier.hourPrice(stored); stored < segments || amount != want || amount == 0 {
+			t.Fatalf("an hour of %d stored bytes, %d of them segments, cost %d nano-USD, not %d", stored, segments, amount, want)
+		}
+		if run.Chaos {
+			if err := base.World.Restart(WorldBlockEvs); err != nil {
+				t.Fatalf("restart the hosted store: %v", err)
+			}
+			run.AddFaults(1)
+		}
+
+		// Dana moves the store home. The bytes that crossed on the way are its segments, each once, as they were stored.
+		front.settled(ctx, meter, networkId)
+		before := tier.settledTransfer(ctx, meter, networkId)
+		world.moveHome(ctx, t, stored)
+		front.settled(ctx, meter, networkId)
+		after := tier.settledTransfer(ctx, meter, networkId)
+		moved := after.count.minus(before.count)
+		if moved.responseBody < segments || segments*11/10 < moved.responseBody || segments/10 < moved.requestBody {
+			t.Errorf("the move of %d bytes of segments crossed as %+v, not once out of the hosted store", segments, moved)
+		}
+		if debited, fell := after.debited-before.debited, after.fell-before.fell; debited != moved.total() || fell != moved.total() {
+			t.Errorf("the move crossed as %d bytes, every meter debited %d and the transfer balance fell by %d", moved.total(), debited, fell)
+		}
+
+		// The hour after it charged what is left (moveHome), and what left the count is all that moved.
+		if left := tier.count(ctx, networkId); stored-left < segments {
+			t.Errorf("the hosted store counts %d bytes of %d after %d of segments moved home", left, stored, segments)
+		}
+		// Her credits paid for the hours of storage and nothing for the move.
+		charged, _, _ := tier.charged(ctx, networkId)
+		tier.checkSignedInStorageSpend(ctx, "Bearer "+world.Credential, charged)
+
+		notes, err := os.ReadFile(filepath.Join(world.journey.clone(ctx, t, world.Laptop).dir, "notes.txt"))
+		if err != nil || string(notes) != world.text {
+			t.Fatalf("Dana's notes at home read %d bytes of %d: %v", len(notes), len(world.text), err)
+		}
+		closing.Screens().Showed("laptop", "the notes after the move", string(notes))
+		t.Logf("the move of %d bytes of segments crossed as %+v, and the store fell from %d bytes", segments, moved, stored)
+		privacy.Check(ctx, t)
+		closing.finish(ctx, t)
+		run.Complete()
+	})
 }
 
 func userTierTransferStorePath(index int) string {

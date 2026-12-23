@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -1043,9 +1045,13 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	since := desk.clock.Now()
 	reads := desk.script(t, run.model, &due6Turn{text: "The build passed. The new hours can go out."})
 	reads.stall.Release()
-	files := desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
-		{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
-			"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))})
+	// a filing is this prompt's first write, so what the agent understood comes before it, as before any other
+	files := desk.script(t, run.model, &due6Turn{calls: due6Calls(
+		due6Evs(t, "plan-file", sidecar.AgentToolWorkPlan, map[string]any{"goal": "Leave the new hours to Dana", "done": "Their thread says what is left", "first_pass": []string{"file"},
+			"deadline": "in an hour", "steps": []map[string]any{{"id": "file", "title": "File the new hours", "state": "doing"}}}),
+		due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
+			{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
+				"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))})
 	files.stall.Release()
 	desk.script(t, run.model, &due6Turn{text: "The new hours wait for you in the README."}).stall.Release()
 	finish := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
@@ -1120,16 +1126,19 @@ func thr5Close(ctx context.Context, t testing.TB, desk *due6Desk, runIds []sidec
 			return standing, nil
 		})
 	}
-	kind, laptop := "version of the notes in "+notes.String(), map[sidecar.Id]string{desk.core.Identity().SidecarId: thrCloseLaptop}
-	for version := range versionCount {
-		effects.Did(kind, caseFileVersion(due9NotesPath, version+1, thrCloseLaptop))
+	// Dana wrote the notes on her phone, and what an agent of the laptop pushed came after
+	kind := "version of the notes in " + notes.String()
+	devices := map[sidecar.Id]string{desk.core.Identity().SidecarId: thrCloseLaptop, desk.phone.core.Identity().SidecarId: thrClosePhone}
+	effects.Did(kind, caseFileVersion(due9NotesPath, 1, thrClosePhone))
+	for version := uint64(2); version <= versionCount; version += 1 {
+		effects.Did(kind, caseFileVersion(due9NotesPath, version, thrCloseLaptop))
 	}
 	effects.Read(kind, func(ctx context.Context) ([]string, error) {
-		return caseFileVersions(ctx, desk.core.EvsClient().Repo(notes), laptop, due9NotesPath)
+		return caseFileVersions(ctx, desk.core.EvsClient().Repo(notes), devices, due9NotesPath)
 	})
 }
 
-// Drop of a parked push is its withdrawal: a yes that comes later runs nothing.
+// Drop of a parked push is its withdrawal: it cancels the push's request, and a yes that comes later runs nothing.
 func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	t.Helper()
 	phone := desk.phone.reviewer()
@@ -1148,13 +1157,47 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	parked := run.await(ctx, t, sidecar.HarnessEventCallParked, 1)[0].ParkedCall()
 	thr5One(t, run.leftOpen(ctx, t, 1), "parked call")
 	row := thr5Row(phone.await(ctx, t, desk, "the push that waits", func(review *sidecar.ThreadReview) bool { return thr5Row(review, thr5Parked) != nil }), thr5Parked)
+	defer func() {
+		// which requests each device holds is what tells why a card did not come
+		if t.Failed() {
+			t.Log(thr5Requests(desk, parked.ApprovalId))
+		}
+	}()
+	// the request's own card is on her phone beside its thread
+	card := desk.phone.approval(ctx, t, parked.ApprovalId)
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: row.Id}
 	phone.confirm(t, choice, phone.preview(t, choice))
 	gone := run.await(ctx, t, sidecar.HarnessEventCallResumed, 1)[0].ParkedCall()
 	if gone == nil || gone.Id != parked.Id || gone.Outcome != sidecar.HarnessParkedWithdrawn {
 		t.Fatalf("the dropped push came to %+v", gone)
 	}
-	desk.phone.approve(ctx, t, parked.ApprovalId)
+	// the laptop, whose call it was, cancels the request once the call is withdrawn, so a yes on the card she still has
+	// open is refused
+	awaitPassiveVaultT3(t, ctx, "the dropped push's request cancelled on the phone", func(ctx context.Context) (bool, error) {
+		if err := desk.record.Flush(ctx); err != nil {
+			return false, err
+		}
+		_, err := desk.phone.record.Approvals().Decision(ctx, parked.ApprovalId)
+		if errors.Is(err, sidecar.ErrRecordApprovalCancelled) {
+			return true, nil
+		}
+		if err == nil || errors.Is(err, sidecar.ErrRecordApprovalPending) {
+			return false, nil
+		}
+		return false, err
+	})
+	refused := make(chan bool, 1)
+	desk.phone.phone.app.GetApprovals().Decide(card.ApprovalId, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		refused <- err != nil || result == nil || !result.Ok
+	}))
+	select {
+	case refusal := <-refused:
+		if !refusal {
+			t.Error("the phone took a yes to the request that the drop cancelled")
+		}
+	case <-ctx.Done():
+		t.Fatalf("the late yes got no answer: %v", ctx.Err())
+	}
 	if err := run.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1163,6 +1206,31 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	}
 	thr5Close(ctx, t, desk, nil, nil, notes, 1)
 	run.closeThr(t)
+}
+
+// The requests each of Dana's devices lists, and what it holds as the answer to the one of id.
+func thr5Requests(desk *due6Desk, id sidecar.Id) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	text := &strings.Builder{}
+	fmt.Fprintf(text, "the request %s at %s", id, desk.clock.Now().UTC().Format(time.RFC3339))
+	for _, device := range []struct {
+		name      string
+		approvals *sidecar.RecordApprovals
+	}{{"the laptop", desk.record.Approvals()}, {"the phone", desk.phone.record.Approvals()}} {
+		answer, err := device.approvals.Decision(ctx, id)
+		fmt.Fprintf(text, "\n%s holds an answer: %t, %v", device.name, answer != nil, err)
+		waiting, err := device.approvals.Pending(ctx)
+		fmt.Fprintf(text, "\n%s lists %d requests, %v", device.name, len(waiting), err)
+		for _, item := range waiting {
+			if item.Request == nil {
+				fmt.Fprintf(text, "\n  refused: %v", item.Refused)
+				continue
+			}
+			fmt.Fprintf(text, "\n  %s until %s", item.Request.ApprovalId(), time.UnixMilli(item.Request.Request.GetNotAfterMillis()).UTC().Format(time.RFC3339))
+		}
+	}
+	return text.String()
 }
 
 // The Also: a run that leaves nothing files nothing, and its terminal says nothing of it.
@@ -1174,13 +1242,16 @@ func thr5Nothing(ctx context.Context, t testing.TB, desk *due6Desk) {
 	}
 	run := desk.agent(t, "tidy", due6ModelName("thr-strong"))
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
-	desk.script(t, run.model, &due6Turn{text: "The shop opens at ten."}).stall.Release()
+	const answer = "The shop opens at ten."
+	desk.script(t, run.model, &due6Turn{text: answer}).stall.Release()
+	// THR-5's runs ask nothing, so its close finds no question filed, not of this answer either
+	desk.settings.Close.Effects().Refused(thrCloseQuestion, thrCloseKey(answer, run.agent.Run().Id()))
 	console.paste(ctx, t, "When does the shop open?")
 	if left := run.leftOpen(ctx, t, 1); len(left) != 0 {
 		t.Errorf("the run that left nothing lists %+v", left[0])
 	}
 	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
-	screen := console.await(ctx, t, "the answer", func(screen *userPar12Screen) bool { return screen.holds("The shop opens at ten.") })
+	screen := console.await(ctx, t, "the answer", func(screen *userPar12Screen) bool { return screen.holds(answer) })
 	if screen.holds("Left open") {
 		t.Errorf("the terminal says something was left:\n%s", screen)
 	}

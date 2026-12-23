@@ -33,9 +33,9 @@ const (
 	// the pushes the import is cut into, and the plain file each one brings beside its commits
 	userStore3PushCount      = 5
 	userStore3PhotoByteCount = 1 << 20
-	// How much a daemon's memory may grow while large files pass through it: half of one, so a daemon that held one, or
-	// its sealed segments, is past it.
-	userStore3GrowthByteCount = userStore3LargeByteCount / 2
+	// How much more a daemon may keep in memory while large files pass through it: a quarter of one file, so a daemon
+	// that held one, or its sealed segments, is past it.
+	userStore3GrowthByteCount = userStore3LargeByteCount / 4
 	userStore3Large           = "large-%d.raw"
 	userStore3Notes           = "notes.txt"
 )
@@ -55,6 +55,7 @@ func TestE2eUserStore3Drops(t *testing.T) {
 	closing := newCaseClose(t, "STORE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(run.Variant)
+		settings.CollectorTraced = []string{userVariantLaptop, userStore1Desktop}
 		settings.Phone, settings.Laptop = true, true
 		settings.TerminalTimeout = 5 * time.Minute
 		settings.Configure = append(settings.Configure, closing.join)
@@ -265,7 +266,7 @@ func (self *userStore3Drops) stopWhileUploading(ctx context.Context, t testing.T
 	cut := ingress.CutAfter(laptop.Name, userStore3LargeByteCount+userStore3LargeByteCount*3/8)
 	importing := self.startImport(ctx, t)
 	self.awaitCut(ctx, t, importing, cut, "the second large file")
-	before.check(t, "it sent a large file and a part of another")
+	before.check(t, "it sent a large file and a part of another", userStore3GrowthByteCount)
 	if _, err := importing.file.WriteString("\x03"); err != nil {
 		t.Fatalf("press Ctrl-C: %v", err)
 	}
@@ -429,7 +430,9 @@ func (self *userStore3Drops) readOnDesktop(ctx context.Context, t testing.TB) *u
 	if head, tip := clone.run(ctx, t, "rev-parse", "HEAD"), self.commits[len(self.commits)-1]; head != tip {
 		t.Fatalf("the desktop cloned %s, want %s", head, tip)
 	}
+	before.check(t, "it cloned the history", userStore3HistoryGrowthByteCount())
 	clone.run(ctx, t, "lfs", "install", "--local")
+	before = startUserStore3Memory(t, desktop)
 	fetched, left := fmt.Sprintf(userStore3Large, 0), fmt.Sprintf(userStore3Large, 1)
 	lost = ingress.AddFault(userVariantFault{Device: desktop.Name, Service: "evs", PathPrefix: self.repoPath(), Count: 2})
 	clone.run(ctx, t, "lfs", "fetch", "--include="+fetched, "origin", "main")
@@ -443,7 +446,7 @@ func (self *userStore3Drops) readOnDesktop(ctx context.Context, t testing.TB) *u
 	if pointer, err := os.ReadFile(filepath.Join(clone.dir, left)); err != nil || !strings.Contains(string(pointer), "oid sha256:"+self.large[1]) {
 		t.Errorf("the file nobody fetched is not Git LFS's pointer: %d bytes, %v", len(pointer), err)
 	}
-	before.check(t, "it fetched a large file")
+	before.check(t, "it fetched a large file", userStore3GrowthByteCount)
 	return clone
 }
 
@@ -459,7 +462,7 @@ func (self *userStore3Drops) exportOnDesktop(ctx context.Context, t testing.TB, 
 	if strings.Contains(words, "refused:") || !strings.Contains(words, self.commits[len(self.commits)-1]) {
 		t.Errorf("ur evs export does not say it wrote the source's tip: %q", words)
 	}
-	before.check(t, "it exported the history")
+	before.check(t, "it exported the history", userStore3HistoryGrowthByteCount())
 	objects := func(git *userStartReturnGit) []string {
 		oids := strings.Fields(git.run(ctx, t, "rev-list", "--objects", "--no-object-names", "refs/heads/main"))
 		slices.Sort(oids)
@@ -548,12 +551,20 @@ func (self *userStore3Drops) arrangeImportClose(ctx context.Context, t testing.T
 	})
 }
 
-// A daemon's memory from a moment on.
+// What a daemon keeps in memory from a moment on, as its collector's log says (userVariantSettings.CollectorTraced): what
+// lived past each collection, the measure of DESIGN 11.15's working set. The most the process had from the kernel is
+// logged beside it and judged by nobody, for the garbage between two collections is as large as what lives.
 type userStore3Memory struct {
 	native *userVariantNative
 	pid    int
-	before int64
+	// where the daemon's log stood, and what lived past the last collection before
+	logByteCount int
+	live         int64
+	resident     int64
 }
+
+// One collection in Go's trace: the heap as it began, as it ended and what lived past it, in MiB.
+var userStore3Collection = regexp.MustCompile(`(?m)^gc \d+ @.* (\d+)->(\d+)->(\d+) MB, `)
 
 // Forgets the daemon's highest use so far, so that check sees only what comes after.
 func startUserStore3Memory(t testing.TB, native *userVariantNative) *userStore3Memory {
@@ -562,12 +573,35 @@ func startUserStore3Memory(t testing.TB, native *userVariantNative) *userStore3M
 	if err := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", memory.pid), []byte("5"), 0o200); err != nil {
 		t.Fatalf("forget the highest memory use of the %s's daemon: %v", native.Name, err)
 	}
-	memory.before = memory.peak(t)
+	memory.resident = memory.residentPeak(t)
+	lived, logByteCount := memory.lived(t)
+	if len(lived) == 0 {
+		t.Fatalf("the %s's daemon logs no collection of its memory", native.Name)
+	}
+	memory.live, memory.logByteCount = lived[len(lived)-1], logByteCount
 	return memory
 }
 
-// The most the daemon has had in memory since startUserStore3Memory, in bytes.
-func (self *userStore3Memory) peak(t testing.TB) int64 {
+// What lived past each collection since startUserStore3Memory, in bytes, and how long the daemon's log is.
+func (self *userStore3Memory) lived(t testing.TB) ([]int64, int) {
+	t.Helper()
+	kept, err := os.ReadFile(self.native.profile.log)
+	if err != nil {
+		t.Fatalf("read the %s's daemon's log: %v", self.native.Name, err)
+	}
+	lived := []int64{}
+	for _, collection := range userStore3Collection.FindAllSubmatch(kept[self.logByteCount:], -1) {
+		mib, err := strconv.ParseInt(string(collection[3]), 10, 64)
+		if err != nil {
+			t.Fatalf("a collection of the %s's daemon: %q", self.native.Name, collection[0])
+		}
+		lived = append(lived, mib<<20)
+	}
+	return lived, len(kept)
+}
+
+// The most the daemon has had from the kernel since startUserStore3Memory, in bytes.
+func (self *userStore3Memory) residentPeak(t testing.TB) int64 {
 	t.Helper()
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", self.pid))
 	if err != nil {
@@ -586,11 +620,23 @@ func (self *userStore3Memory) peak(t testing.TB) int64 {
 	return 0
 }
 
-func (self *userStore3Memory) check(t testing.TB, what string) {
+// The same while the whole history is rebuilt, for which the daemon may also keep trees up to its setting.
+func userStore3HistoryGrowthByteCount() int64 {
+	return sidecar.DefaultEvsSettings().TreeCacheByteCount + userStore3GrowthByteCount
+}
+
+func (self *userStore3Memory) check(t testing.TB, what string, mostByteCount int64) {
 	t.Helper()
-	grown := self.peak(t) - self.before
-	if userStore3GrowthByteCount < grown {
-		t.Errorf("the %s's daemon grew by %d MiB of memory while %s, past the %d MiB it may", self.native.Name, grown>>20, what, userStore3GrowthByteCount>>20)
+	lived, _ := self.lived(t)
+	resident := self.residentPeak(t)
+	if len(lived) == 0 {
+		t.Errorf("the %s's daemon collected no memory while %s, so nothing says what it kept", self.native.Name, what)
+		return
 	}
-	t.Logf("STORE-3 the %s's daemon grew from %d MiB by %d MiB while %s", self.native.Name, self.before>>20, grown>>20, what)
+	grown := slices.Max(lived) - self.live
+	if mostByteCount < grown {
+		t.Errorf("the %s's daemon kept %d MiB more in memory while %s, past the %d MiB it may", self.native.Name, grown>>20, what, mostByteCount>>20)
+	}
+	t.Logf("STORE-3 the %s's daemon kept %d MiB, and at most %d MiB more in %d collections, while %s; it had %d MiB from the kernel, and then %d MiB more",
+		self.native.Name, self.live>>20, grown>>20, len(lived), what, self.resident>>20, (resident-self.resident)>>20)
 }

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -190,7 +191,7 @@ func (self *userBot13Sam) awaitListed(ctx context.Context, t testing.TB, title s
 		}
 		want = append(want, marker+row)
 	}
-	self.console.await(ctx, t, fmt.Sprintf("%q", want), func(screen *userPar12Screen) bool {
+	listed := self.console.await(ctx, t, fmt.Sprintf("%q", want), func(screen *userPar12Screen) bool {
 		above := []string{}
 		for _, row := range slices.Sorted(maps.Keys(screen.rows)) {
 			if row < screen.cursor {
@@ -199,6 +200,7 @@ func (self *userBot13Sam) awaitListed(ctx context.Context, t testing.TB, title s
 		}
 		return slices.Equal(above, want)
 	})
+	self.desk.closing.Screens().Showed("laptop", title, listed.String())
 }
 
 // Where the last row that holds text is, or 0.
@@ -473,11 +475,13 @@ func userBot13Asks(path string, rows ...string) func(screen *userPar12Screen) bo
 		}
 		below := []string{}
 		for _, row := range shown[from:] {
-			if row < screen.cursor {
-				below = append(below, strings.TrimPrefix(screen.rows[row], "  "))
+			// the takeover ends above the prompt; the cursor stands on the pill below it
+			if screen.rows[row] == "> " {
+				return slices.Equal(below, rows)
 			}
+			below = append(below, strings.TrimPrefix(screen.rows[row], "  "))
 		}
-		return slices.Equal(below, rows)
+		return false
 	}
 }
 
@@ -502,6 +506,13 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	}
 	agent := &userParAgent{HarnessAgent: agents[0], machine: desk.laptop, id: agents[0].Id().String(), model: self.agent.model}
 	defer agent.Close()
+	// Sends what the laptop signed, as its daemon's record loop does, which the desk doesn't run.
+	send := func() {
+		t.Helper()
+		if err := desk.laptop.writer.Flush(ctx); err != nil {
+			t.Fatalf("send the laptop's record: %v", err)
+		}
+	}
 
 	// Has the agent write text over the rules and answers its parked call, with the console on the approval.
 	ask := func(callId, prompt, text, done string, shown func(screen *userPar12Screen) bool) *sidecar.HarnessParkedCall {
@@ -512,7 +523,13 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 		// an approval counts in the pill and leaves the keys to the prompt
 		waiting := func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Needs you 1]") }
 		console.await(ctx, t, "the approval under Needs you", waiting)
+		// Sam is quicker than the request: the run's event is here before the log the daemon lists from holds it. The
+		// approval he opened reads it again and shows his answers.
 		console.open(ctx, t, "Needs you")
+		console.await(ctx, t, "the approval ahead of its request", func(screen *userPar12Screen) bool {
+			return strings.HasPrefix(screen.rows[1], "Approval · ") && screen.holds("Decide it on another of your devices")
+		})
+		send()
 		console.await(ctx, t, "the action and where Sam may answer it", shown)
 		console.press(t, userPar12Escape)
 		console.await(ctx, t, "the approval still under Needs you", waiting)
@@ -536,6 +553,7 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 		if file := desk.read(ctx, t, repoId, path); file.body != text {
 			t.Fatalf("the approved write left %q", file.body)
 		}
+		desk.closing.Screens().Showed("second device", path, text)
 	}
 
 	rule, done := "Keep the pages short.\n"+desk.canary("Have Ben review each page")+"\n", "The rule is in."
@@ -557,11 +575,22 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 	console.press(t, userPar12Down)
 	console.await(ctx, t, "Approve in focus", func(screen *userPar12Screen) bool { return screen.holds("› Approve") })
 	console.press(t, userPar12Enter)
+	var signed *sidecar.StoredApprovalDecision
+	awaitPassiveVaultT3(t, ctx, "the answer Sam gave in the console", func(ctx context.Context) (bool, error) {
+		send()
+		var err error
+		if signed, err = desk.laptop.writer.Approvals().Decision(ctx, parked.ApprovalId); errors.Is(err, sidecar.ErrRecordApprovalPending) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err := desk.team.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatalf("have the laptop read Sam's answer: %v", err)
+	}
 	written(rule, done)
-	signed, err := desk.laptop.writer.Approvals().Decision(ctx, parked.ApprovalId)
-	if err != nil || signed == nil || protocol.ApprovalChannel(signed.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE ||
+	if protocol.ApprovalChannel(signed.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE ||
 		!bytes.Equal(signed.Signed.GetSignerId(), desk.laptop.core.Identity().SidecarId.Bytes()) {
-		t.Fatalf("the console's approval was not signed with Sam's touch on the laptop: %+v, %v", signed, err)
+		t.Fatalf("the console's approval was not signed with Sam's touch on the laptop: %+v", signed)
 	}
 	console.leave(ctx, t)
 }
@@ -628,6 +657,7 @@ func (self *userBot13Sam) checkKept(ctx context.Context, t testing.TB) {
 		t.Fatalf("open Sam's session on his other device: %v", err)
 	}
 	told := desk.recorded(ctx, t, self.agent.Run().Id(), view).told
+	desk.closing.Screens().Showed("second device", "Sam's session", strings.Join(told, "\n"))
 	for _, prompt := range self.sent {
 		if count := len(slices.DeleteFunc(slices.Clone(told), func(text string) bool { return text != prompt })); count != 1 {
 			t.Errorf("the record holds %q %d times", prompt, count)
@@ -665,7 +695,14 @@ func (self *userBot13Sam) checkKept(ctx context.Context, t testing.TB) {
 
 // BOT-13's three steps with its Holds and Also lines.
 func TestE2eUserBot13(t *testing.T) {
-	args := &userParDeskArgs{Who: "sam", Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(userBot13Model, sidecar.HarnessStrengthStrong)}}
+	closing := newUserParDeskClose(t, "BOT-13", "default", &userParDeskReads{
+		Once: "the model's script holds each turn to one request, and a turn left over fails the desk (withUserParDesk); the signed record " +
+			"holds each prompt Sam sent once (userBot13Sam.checkKept)",
+		Money:  "the model runs on Sam's own devices and the world has no broker, so nothing can be charged",
+		Record: "Sam's other device opens his signed session (userBot13Sam.checkKept), and the console's approval is read back with its channel and signer",
+		Screen: "each step waits for the console's own rows and names those that must show (userBot13Sam.awaitListed, userBot13Asks)",
+	})
+	args := &userParDeskArgs{Who: "sam", Close: closing, Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(userBot13Model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "BOT-13", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		sam := &userBot13Sam{desk: desk, events: newUserPar12Events(), earlier: []string{
 			"Which stalls still owe rent?", desk.canary("Price the blue van for"), "Ask Mo which van is free on Friday.",

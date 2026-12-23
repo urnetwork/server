@@ -579,6 +579,8 @@ type enclaveRooms struct {
 	created []*enclaveRoom
 	// The next rooms to be made whose guests answer with another room's identity, and then those whose guests never boot.
 	impostors, silent int
+	// The calls that were none of those the product makes of a room, its exec channel's among them.
+	others []string
 }
 
 type enclaveRoom struct {
@@ -646,8 +648,20 @@ func (self *enclaveRooms) serve(writer http.ResponseWriter, request *http.Reques
 		self.room(id).delete(request.Context())
 		writer.WriteHeader(http.StatusNoContent)
 	default:
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.others = append(self.others, request.Method+" "+request.URL.Path)
+		}()
 		http.Error(writer, `{"error":"not_found"}`, http.StatusNotFound)
 	}
+}
+
+// The calls the provider got that are none of its rooms' making, reading, listing and removal.
+func (self *enclaveRooms) otherCalls() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.others)
 }
 
 func (self *enclaveRooms) room(id string) *enclaveRoom {

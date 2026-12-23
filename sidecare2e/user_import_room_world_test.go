@@ -830,6 +830,37 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 	}
 }
 
+// Accounts for the rooms that still run when the case ends: the world closes her devices before them, and a room that
+// hears nothing for the dispatcher's PingTimeout pings the device whose streams it holds, over a session of its own. That
+// session is still opening when the room closes, once for each room and with a device of hers alone.
+func (self *userImportRoomWorld) expectRoomsOutlive(t testing.TB, closing *caseClose, devices []*sidecar.Sidecar, rooms ...*userImportRoom) {
+	t.Helper()
+	ids := func(clientIds []sidecar.Id) string {
+		texts := []string{}
+		for _, clientId := range clientIds {
+			if clientId == (sidecar.Id{}) {
+				t.Fatal("a room or a device has no client to know its sessions by")
+			}
+			texts = append(texts, clientId.String())
+		}
+		return "(" + strings.Join(texts, "|") + ")"
+	}
+	owners, running := []sidecar.Id{}, []sidecar.Id{}
+	for _, device := range devices {
+		owners = append(owners, device.Identity().ClientId)
+	}
+	for _, room := range rooms {
+		if room.room.state() != "running" {
+			t.Fatalf("the room %s is %s as the case ends", room.room.id, room.room.state())
+		}
+		running = append(running, room.noteClient())
+	}
+	if err := closing.Surprises().Expect("a room that outlived her devices pinged the one it served", sidecartest.CaseSurpriseError,
+		`^\[tls\]`+ids(running)+` client c=false `+ids(owners)+` completeHandshake failed: context canceled$`, 0, len(rooms)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Accounts for a device that asked an enclave for a session once the enclave had ended, which nobody answers. Only a room
 // that was deleted counts: one that still runs must answer. The test's log has when each was deleted.
 func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClose, rooms ...*userImportRoom) {

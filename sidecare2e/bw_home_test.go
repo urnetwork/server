@@ -99,6 +99,8 @@ type bwApp struct {
 	sidecarId sidecar.Id
 	// the disk a Community receiver keeps the network's store on, nil for a device that holds none
 	disk *bwStoreDisk
+	// every act on the device waits for its person's answer, making an address among them, as in an app of its own
+	asks bool
 	// the device's approval gate, and what takes it down again
 	stock  *sidecar.ApprovalGate
 	ungate func()
@@ -319,7 +321,7 @@ func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 }
 
 // Puts the approval gate on the device, as ur daemon does on a computer, with Dana's tap standing for her decision on
-// bwOwnActs alone. Every other act that needs her waits for her answer in an app.
+// bwOwnActs alone, and for none where the device asks. Every other act that needs her waits for her answer in an app.
 func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.app.Core()
@@ -340,7 +342,10 @@ func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	var running sync.WaitGroup
 	running.Go(func() { stock.Inbox().Run(runCtx) })
 	self.stock = stock
-	removeOwn := core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+	removeOwn := func() {}
+	if !self.asks {
+		removeOwn = core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+	}
 	self.ungate = sync.OnceFunc(func() {
 		removeOwn()
 		cancel()
@@ -780,14 +785,15 @@ type bwRepoCreate struct {
 // The repos the network's log makes, in its order.
 func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
-	return bwRepoCreates(t, self.app.Core().ConfigFollower().Client())
+	client := self.app.Core().ConfigFollower().Client()
+	return bwRepoCreates(t, client.BridgeEntries(1, client.Pin().GetVersion()))
 }
 
-// The repos the log client follows makes, in its order.
-func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
+// The repos that the entries of a network's log make, in their order.
+func bwRepoCreates(t testing.TB, entries []*sidecar.BridgeConfigEntry) []*bwRepoCreate {
 	t.Helper()
 	creates := []*bwRepoCreate{}
-	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
+	for _, read := range entries {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the network's log: %v", read.N, err)

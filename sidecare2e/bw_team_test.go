@@ -148,7 +148,6 @@ func runBwOffice(t *testing.T, caseId string, settings *bwOfficeSettings, steps 
 		office.Domains = serveBwDomains(t, office.World, settings.Sender, settings.Domains...)
 		office.openTeam(ctx, t, settings)
 		steps(ctx, t, office)
-		office.orderMailRepos(ctx, t)
 		// a hosted mailbox keeps what the MX took on evs
 		office.draws[sidecar.QuotaMeterEvs] = max(1, office.draws[sidecar.QuotaMeterEvs])
 		bw.closing.expect(&caseNetwork{
@@ -181,6 +180,14 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 	owner := team.Owner.Devices()[0]
 	self.named(owner, "Ana's laptop")
 	self.statements = append(self.statements, "repo_create(directory) by Ana's laptop")
+	// a client lets go of what stands before its last base but one, and each step below may save one
+	hear := func() {
+		t.Helper()
+		if err := self.closing.hearLog(ctx, self.client()); err != nil {
+			t.Fatalf("read the studio's log so far: %v", err)
+		}
+	}
+	hear()
 	if err := worldAgeNetwork(ctx, team.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +202,9 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		if person.Member == team.Owner {
 			self.statements = append(self.statements, "repo_create(mailcfg)"+signer)
 		}
-		self.statements = append(self.statements, "repo_create(vault)"+signer, "repo_create(mailbox)"+signer)
+		// the close takes each member's vault, which their laptop makes beside the mailbox
+		self.statements = append(self.statements, "repo_create(mailbox)"+signer)
+		hear()
 	}
 	// Ana turns the studio's mail on, and then sets who receives it
 	people := []*bwInbox{{Name: "Ana", Member: team.Owner, Laptop: owner}}
@@ -206,6 +215,7 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		title := strings.ToUpper(name[:1]) + name[1:]
 		self.named(laptop, title+"'s laptop")
 		self.statements = append(self.statements, "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop")
+		hear()
 		return &bwInbox{Name: title, Member: member, Laptop: laptop}
 	}
 	self.Dana = enroll("dana")
@@ -225,6 +235,7 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 	}); err != nil {
 		t.Fatalf("have the studio's mail taken by its indexers alone: %v", err)
 	}
+	hear()
 	self.indexers = indexers
 	for index, indexer := range indexers {
 		name := []string{"first indexer", "second indexer"}[index]
@@ -235,6 +246,7 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 	for _, indexer := range indexers {
 		designateUserMailIndexer(ctx, t, world, team, owner, indexer.Sidecar().Identity().SidecarId)
 		self.statements = append(self.statements, "indexer_set by Ana's laptop")
+		hear()
 	}
 
 	// each of the others turns their own mail on afterward, their mailbox made since the config's newest base: the
@@ -250,6 +262,7 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		self.Group = self.openGroup(ctx, t, people[0], "bookings", memberIds...)
 		// Dana reads it on her own laptop
 		self.Group.Mail, self.Group.Evs = self.Dana.Mail, self.Dana.Evs
+		hear()
 	}
 
 	spkiSha256s := [][]byte{}
@@ -257,6 +270,9 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		if _, err := world.InstallApprovalGate(ctx, indexer); err != nil {
 			t.Fatal(err)
 		}
+		// a person's block set is hers: an indexer reads it with a receipt in its own record, which a daemon binds as it
+		// starts to follow the network
+		userDay4Record(ctx, t, indexer, false)
 		mail, err := world.StartMail(ctx, indexer, true, self.mail)
 		if err != nil {
 			t.Fatal(err)
@@ -298,28 +314,6 @@ func (self *bwOffice) openCommunity(ctx context.Context, t testing.TB, bw *bwCas
 		self.Group = self.openGroup(ctx, t, self.Dana, "household", bw.Network.MemberId())
 	}
 	self.awaitKnown(ctx, t)
-}
-
-// A laptop makes its person's vault and mailbox side by side, so either may come first in the log: the statements say
-// which did.
-func (self *bwOffice) orderMailRepos(ctx context.Context, t testing.TB) {
-	t.Helper()
-	client := self.client()
-	if err := client.CatchUp(ctx); err != nil {
-		t.Fatal(err)
-	}
-	seen := map[sidecar.Id]bool{}
-	for _, create := range bwRepoCreates(t, client) {
-		if create.Kind != protocol.RepoKind_REPO_KIND_MAILBOX && create.Kind != protocol.RepoKind_REPO_KIND_VAULT || seen[create.Signer] {
-			continue
-		}
-		seen[create.Signer] = true
-		name := self.deviceNames[create.Signer]
-		vault := slices.Index(self.statements, "repo_create(vault) by "+name)
-		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX && 0 <= vault && vault+1 < len(self.statements) {
-			slices.Reverse(self.statements[vault : vault+2])
-		}
-	}
 }
 
 func (self *bwOffice) named(device *sidecart3.T3Device, name string) {
@@ -703,12 +697,18 @@ func (self *bwOffice) RequireBlockSets(t testing.TB, people ...*bwInbox) {
 
 // The network's log as Dana's laptop verifies it.
 func (self *bwOffice) state() *sidecar.ConfigState {
+	if self.team != nil {
+		return self.Dana.Laptop.Follower().Client().State()
+	}
 	return self.client().State()
 }
 
+// Who read the network's log from its first entry on, as the close does.
+
 func (self *bwOffice) client() *sidecar.ConfigClient {
-	if self.Dana.Laptop != nil {
-		return self.Dana.Laptop.Follower().Client()
+	if self.team != nil {
+		// the owner's laptop signed the log's first entry, and the others joined after it
+		return self.team.Owner.Devices()[0].Follower().Client()
 	}
 	return self.home.Receiver.app.Core().ConfigFollower().Client()
 }

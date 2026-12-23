@@ -55,11 +55,15 @@ type prog3Settings struct {
 	LiveTravel time.Duration
 	// How long a device's claim on a run lasts, past every move of the clock.
 	SessionClaim time.Duration
+	// How often a wait asks an app again, and how often one that outlasts StatusRefresh does. In hosted storage each
+	// answer reads the program's entries from the servers, and the privacy check keeps every byte of that in memory.
+	Poll, LongPoll time.Duration
 }
 
 func defaultProg3Settings() *prog3Settings {
 	return &prog3Settings{CaseTimeout: 8 * time.Minute, StatusRefresh: time.Minute, OfflineAfter: 2 * time.Minute,
-		StatusTravel: 15 * time.Second, LiveTravel: 5 * time.Second, SessionClaim: 24 * time.Hour}
+		StatusTravel: 15 * time.Second, LiveTravel: 5 * time.Second, SessionClaim: 24 * time.Hour,
+		Poll: 250 * time.Millisecond, LongPoll: 2 * time.Second}
 }
 
 // The longest a change may take to the phone through the status file.
@@ -263,11 +267,7 @@ func (self *prog3World) openDevices(ctx context.Context, t testing.TB, directory
 	if self.repoId, err = sidecar.IdFromBytes(notesId.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	vault, err := laptop.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	self.vault = vault.RepoId()
+	self.vault = awaitWorldMemberVault(ctx, t, laptop.ConfigFollower(), memberId)
 	agents, err := laptop.AgentsClient()
 	if err != nil {
 		t.Fatal(err)
@@ -441,8 +441,12 @@ func (self *prog3World) await(ctx context.Context, t testing.TB, app *sdk.Sideca
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	poll := self.settings.Poll
+	if self.settings.StatusRefresh < limit {
+		poll = self.settings.LongPoll
+	}
 	status, last := &sidecar.ProgramStatus{}, ""
-	if err := s5Wait(ctx, func() error {
+	if err := s5WaitEvery(ctx, poll, func() error {
 		raw, err := app.Programs().Status(program.String())
 		if err != nil {
 			// the program's definition or its agents' cards have not reached the device
@@ -581,10 +585,6 @@ func (self *prog3World) sleepTablet(ctx context.Context, t testing.TB) *userLife
 // on a lock screen, and nothing else was ever sent to it.
 func (self *prog3World) checkWake(ctx context.Context, t testing.TB, tablet *userLifeWakePhone, approvalId sidecar.Id) {
 	t.Helper()
-	// the laptop's record writes what it owes on its next pass, which nothing here has to wait for
-	if _, err := self.writer.ApprovalNotices().Pass(ctx); err != nil {
-		t.Fatalf("tell Dana's devices of the approval: %v", err)
-	}
 	notice := readUserRecordApprovalNotice(ctx, t, self.laptopCore().EvsClient().Repo(self.vault), approvalId)
 	hintId, version := tablet.awaitHint(ctx, t, self.vault, "the hint of the migration's approval for the tablet", func(changed *protocol.EvsHeadChanged) bool {
 		return bytes.Equal(changed.GetPushId(), notice.PushId.Bytes()) && changed.GetVersion() == notice.CommitVersion

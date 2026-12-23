@@ -67,6 +67,10 @@ func TestE2eUserStart4(t *testing.T) {
 		world.openStolen(ctx, t)
 		stolen := world.stolen.app
 		allowUserSdkPresence(ctx, t, world.stolen, memberId)
+		if community {
+			expectUserStartGone(t, closing, "the phone that was removed", world.identity.ClientId.String())
+			expectUserStartGone(t, closing, "the tablet, which is offline for a while in the same place", tablet.Core().Identity().ClientId.String())
+		}
 
 		// what the phone holds before it is taken: her notes, her address, her laptop, a wake token and her say on new devices
 		before, after := capture.CanaryText("Dana's note"), capture.CanaryText("Dana's note after the theft")
@@ -250,7 +254,7 @@ func TestE2eUserStart4(t *testing.T) {
 		closing.Plant(capture, "new note", after)
 		closing.Screens().Says("laptop", "note", after)
 		closing.expect(world.expected(repoId, []int{len(before), len(after)}, []string{
-			"repo_create(mailcfg) by tablet", "repo_create(mailbox) by tablet", "repo_create(vault) by tablet",
+			"repo_create(mailcfg) by tablet", "repo_create(mailbox) by tablet",
 		}, "key_register by phone"))
 		closing.finish(ctx, t)
 		run.Complete()
@@ -377,10 +381,7 @@ func newUserStart4World(t testing.TB, closing *caseClose, variant string, compon
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 	}, closing.join)
-	if err := closing.Surprises().Expect("removing the phone ends its sessions, and one that was still opening logs so",
-		sidecartest.CaseSurpriseError, `^\[tls\].* completeHandshake failed: context canceled$`, 0, 4); err != nil {
-		t.Fatal(err)
-	}
+	expectUserStartCutSessions(t, closing, "removing the phone ends its sessions, and one that was still opening logs so")
 	if slices.Contains(components, sdk.SidecarComponentMail) {
 		return &userStart4World{userVariantWorld: newUserVariantMailWorld(t, settings), closing: closing}
 	}

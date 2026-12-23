@@ -386,6 +386,8 @@ func (self *himp6Bench) checkReport(t testing.TB, report *search.Report) {
 func testHimp6(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "HIMP-6", 1, "default")
+	closing := openParClose(t, "HIMP-6", "the case holds each charge of the ledger and what is left of the cap to the search's report, to the nano-dollar",
+		"the bench's search signs nothing, and its report is held to the ledger")
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newComputeLedgerWorld(t)
@@ -405,7 +407,12 @@ func testHimp6(t *testing.T) {
 		})
 		bench := &himp6Bench{plans: plans, device: device, app: device.app(t, ctx), stage: stage}
 		acknowledgeUserModel9(t, ctx, device.terminal(t, ctx, executable))
+		hearCaseApp(t, bench.app)
 		listed := bench.catalog(t)
+		closing.Screens().Showed("laptop", "the app's catalog", listed)
+		closing.Screens().Says("laptop", "the app's catalog", himp6Name(himp6Family[0]), himp6Name(himp6Family[1]))
+		closing.Plant(closing.currentCapture(), "a trajectory of the bench", himp6Canary)
+		closing.settings.Privacy.UnshownKindReasons["a trajectory of the bench"] = "the search's report names tasks, sessions and spend, and no app shows a trajectory"
 
 		// the pack's own sessions spent $300 of the cap before the search
 		for range himp6PackCost / himp6Session {
@@ -465,6 +472,9 @@ func testHimp6(t *testing.T) {
 		if findings := plans.serviceLog.Scan(); len(findings) != 0 {
 			t.Errorf("the broker's log shows the bench's text: %v", findings)
 		}
-		qualification.complete()
+		closing.finish(ctx, t)
+		if !t.Failed() {
+			qualification.complete()
+		}
 	})
 }
