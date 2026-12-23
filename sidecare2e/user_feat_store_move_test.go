@@ -492,7 +492,9 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			for _, native := range []*userVariantNative{nas, laptop} {
 				native.Stop()
 				native.Start(ctx, t)
-				native.AwaitStorage(ctx, t, mode)
+				startCtx, cancel := context.WithTimeout(ctx, home3Redial)
+				native.AwaitStorage(startCtx, t, mode)
+				cancel()
 			}
 		}
 		move := func(what string, to sidecar.StorageMode) {

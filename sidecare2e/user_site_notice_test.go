@@ -62,7 +62,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 
 	self.askForNotes(ctx, t, bot, "first", siteNoticeLater, siteWaitingTurns("first", siteNoticeLeft)...)
 	asked := self.awaitTextAsked(ctx, t, bot, 2)
-	if item := self.sameText(ctx, t); item.Covered || item.Acknowledged != 1 || item.Summary != siteDialogRevised {
+	if item := self.sameText(ctx, t); item.Covered || !item.Changed || item.Acknowledged != 1 || item.Summary != siteDialogRevised {
 		t.Fatalf("before Sam answers, the page shows %+v", item.ComputeDisclosureView)
 	}
 	notNow := map[string]any{"agent": bot.Agent, "response": map[string]any{"id": asked.Id, "cancelled": true}}
@@ -100,7 +100,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	bots := []*sitePageAgent{bot}
 	bot = self.reopenOn(ctx, t, newSitePageRelease(self.browser, services.policies, services.signed, nil), bot, "sam-reads-again")
 	bots = append(bots, bot)
-	if item := self.sameText(ctx, t); !item.Covered || item.Version != 2 || item.Revision != 1 || item.Summary != siteNoticeReworded {
+	if item := self.sameText(ctx, t); !item.Covered || item.Changed || item.Version != 2 || item.Revision != 1 || item.Summary != siteNoticeReworded {
 		t.Fatalf("the page shows other words as %+v", item.ComputeDisclosureView)
 	}
 	questions := self.textsAsked()
@@ -119,7 +119,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	newest := newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	bot = self.reopenOn(ctx, t, newest, bot, "sam-reads-changed")
 	bots = append(bots, bot)
-	if item := self.sameText(ctx, t); item.Covered || !slices.Contains(item.Exposed, siteNoticeFact) {
+	if item := self.sameText(ctx, t); item.Covered || !item.Changed || !slices.Contains(item.Exposed, siteNoticeFact) {
 		t.Fatalf("the page shows the changed fact as %+v", item.ComputeDisclosureView)
 	}
 	self.askForNotes(ctx, t, bot, "fourth", siteNoticeChanged, siteWaitingTurns("fourth", siteNoticeSure)...)

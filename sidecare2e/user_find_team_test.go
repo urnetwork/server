@@ -309,7 +309,7 @@ func (self *userFind1TeamJourney) readShared(ctx context.Context, t testing.TB, 
 		entry, found := record.Reader().Entry(vaultId, self.benNote.entryId)
 		return found && len(entry.Body) != 0
 	})
-	agent := openUserFindAgent(ctx, t, "phone", self.phone.app, true)
+	agent := openUserFindAgent(ctx, t, "phone", userVariantPhone, self.phone.app, true)
 	read := func() *userFindRecordRows {
 		t.Helper()
 		call := agent.ask(ctx, t, &userFindCall{name: sidecar.HarnessToolRecordQuery, args: map[string]any{"log": sidecar.EvsKeyId(vaultId), "kind": "note"}})[0]

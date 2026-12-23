@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -181,10 +182,15 @@ func (self *userDocWorld) Ran(script *inst1Script) {
 	self.closing.Screens().Says(userDocPhone, inst7RunView, script.SessionId, script.Prompt)
 }
 
-// A run's name in the close: its session, or for one no hook named, its calls.
+// Keeps for the close that the person opened a session of ur's own and asked nothing in it: it is one run of Dana's record.
+func (self *userDocWorld) Opened() {
+	self.closing.Effects().Did(inst7RunEffect, sidecar.HarnessRunHarnessName)
+}
+
+// A run's name in the close: its session, or for one no hook named, its calls, or its harness where it made none.
 func userDocRun(run *inst1Run) string {
 	if len(run.SessionIds) == 0 {
-		return strings.Join(slices.Concat(run.Tools, run.Observed), " ")
+		return cmp.Or(strings.Join(slices.Concat(run.Tools, run.Observed), " "), strings.Join(run.Harness, " "))
 	}
 	return run.key()
 }
@@ -269,6 +275,9 @@ func (self *userDocWorld) expectHosted(ctx context.Context, t testing.TB) {
 	names[core.Identity().SidecarId] = userDocPhone
 	self.closing.expect(append([]*caseNetwork{{
 		network: self.Network, client: self.Owner.Follower().Client(), deviceNames: names, files: files,
+		// a computer's daemon compares log heads with Dana's phone whenever it starts or its keychain opens, over a relay
+		// (DESIGN §6.4, owner decision 129)
+		reached:    0 < len(self.names),
 		statements: append([]string{"sidecar_admit by " + userDocFirst}, self.statements...),
 	}}, self.others...)...)
 }

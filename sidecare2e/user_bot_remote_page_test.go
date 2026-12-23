@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,6 +144,29 @@ func (self *userBot5Page) hear(ctx context.Context, t testing.TB, what string, f
 	}
 }
 
+// Dana's agent on her laptop, in her terminal there. Its tools are named: the scripted model's 32k window holds less
+// than the laptop's whole set, so an agent that names none is given the small one, which has no evs_write (§7.4).
+func (self *userBot5Page) openTerminal(ctx context.Context, t testing.TB) *userVariantTerminal {
+	t.Helper()
+	client, err := self.Laptop.dial(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	opened := &sidecar.HarnessAgentReply{}
+	if err := client.Call(ctx, sidecar.HarnessDaemonMethodAgent, &sidecar.HarnessAgentParams{
+		Network: self.NetworkId().String(), Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName,
+		Tools: []string{"read", sidecar.HarnessToolEvsWrite},
+	}, true, opened); err != nil || !opened.Created {
+		t.Fatalf("open the agent on the laptop: %+v %v\n%s", opened, err, self.Laptop.recentLogs())
+	}
+	terminal := self.Laptop.Terminal(ctx, t, "harness", "--agent="+userBot5AgentName)
+	if shown := terminal.Await("Type to prompt"); !strings.Contains(shown, opened.Run) {
+		t.Fatalf("the terminal opened another run than %s: %s", opened.Run, shown)
+	}
+	return terminal
+}
+
 // Waits for the laptop's model to reach a turn, and says what the laptop did instead.
 func (self *userBot5Page) awaitStall(ctx context.Context, t testing.TB, terminal *userVariantTerminal, desk *computetest.ScriptedModel, stall *computetest.ScriptedStall, label string) {
 	t.Helper()
@@ -275,8 +299,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	terminal := laptop.Terminal(ctx, t, "harness", "--agent="+userBot5AgentName, "--model="+computetest.ScriptedModelDefaultName)
-	terminal.Await("Type to prompt")
+	terminal := self.openTerminal(ctx, t)
 
 	// The page finds the laptop and its agent, and attaches to the agent's run.
 	if err := self.page.await(ctx, func() bool { return self.lists(ctx, t) }); err != nil {
@@ -323,8 +346,13 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 
 	// The change is on the page's own card. Over the link nobody can answer it.
 	card := self.page.AwaitApproval(ctx, t, "chat", "agent_config_write")
-	if card.Channel != "device" || !strings.Contains(card.Text, userBot5Path) || !strings.Contains(card.Text, repoId.String()) {
-		t.Fatalf("the page shows Dana another change: %+v", card)
+	for _, line := range []string{
+		fmt.Sprintf("repo_id: %x\n", repoId.Bytes()), "path: " + userBot5Path + "\n",
+		fmt.Sprintf("content_sha256: %x\n", sha256.Sum256([]byte(userBot5After))), fmt.Sprintf("base_version: %d\n", seed.info.Version),
+	} {
+		if card.Channel != "device" || !strings.Contains(card.Text, line) {
+			t.Fatalf("the page shows Dana another change, without %q: %+v", line, card)
+		}
 	}
 	closing.Screens().Showed("browser", "the change to decide", card.Text)
 	closing.Screens().Says("browser", "the change to decide", userBot5Path)
@@ -366,6 +394,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		}
 	}
 	self.hear(ctx, t, "the end of the agent's work", settled(false))
+	terminal.Await(userBot5PageSaved)
 
 	// She stops it from the page.
 	self.command(ctx, t, sidecar.HarnessRpcPrompt, userBot5PageLong)
@@ -385,7 +414,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the laptop's model took %d turns and left %d", len(calls), desk.Remaining())
 	}
 	tools := userBot5ToolNames(calls[0])
-	if !slices.Contains(tools, sidecar.HarnessToolEvsWrite) {
+	if !slices.Equal(tools, []string{sidecar.HarnessToolEvsWrite, "read"}) {
 		t.Fatalf("the laptop's agent has the tools %q", tools)
 	}
 	for index, call := range calls {

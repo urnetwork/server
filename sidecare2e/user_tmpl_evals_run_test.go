@@ -156,6 +156,7 @@ func (self *tmplHostedWorld) evalsMonday(ctx context.Context, t testing.TB) {
 // What the schedule's run number run came to, as build1 keeps it and Dana's laptop shows it.
 func (self *tmplHostedWorld) evalsResult(ctx context.Context, t testing.TB, installed *sidecar.ProgramTemplateResult, run int) *sidecar.ProgramTemplateRunResult {
 	t.Helper()
+	defer self.explains(ctx, t)
 	if outcome, words := self.installEnd(ctx, t, installed.Schedule, run); outcome != sidecar.ProgramScheduleCompleted || words != "" {
 		t.Fatalf("run %d ended %s: %s", run, outcome, words)
 	}
@@ -368,7 +369,7 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 			if len(world.model.Calls()) != calls {
 				t.Fatal("an agent ran before Dana's answer")
 			}
-			world.paid.follow()
+			world.paid.follow(ctx, world.room)
 			world.answer(ctx, t, shown, decision)
 		}
 		asked(sdk.SidecarDecisionDeny)

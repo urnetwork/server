@@ -14,6 +14,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -297,6 +298,7 @@ func (self *userHome9) join(t testing.TB, device *bwApp) {
 		t.Fatalf("the %s follows Sam's policy: %v", device.Name, err)
 	}
 	self.AllowPhoneApprovals(self.ctx, t)
+	device.asks = true
 	device.takeActs(self.ctx, t)
 	device.Mail(self.ctx, t)
 }
@@ -926,33 +928,63 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	self.finds(t, phone, first, false)
 	self.answers(t, phone, self.draft("Sam's answer", self.World.dnssec.sender.Address("orders")))
 
-	made := userMailBook(t, func() (string, error) {
+	create := func() (string, error) {
 		return phone.app.GetMail().Book().CreateCategory(`{"site":"https://kettles.example"}`)
-	})
+	}
+	var made *userMailBookAnswer
+	if phone.asks {
+		made = approveUserMailBook(self.ctx, t, self.sam, phone.Name, phone.app, "kettles", create)
+	} else {
+		made = userMailBook(t, create)
+	}
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	// the sheet draws the login's password and keeps it with the address
+	// on a device of the store the sheet draws the login's password and keeps it with the address
 	drawn := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
 	})
-	if len(drawn.Password) != 24 {
+	password := drawn.Password
+	if self.settings.Variant == userVariantIsland {
+		// one Sam types, since the paired phone draws none for a mailbox that is not its own store's
+		requireUserHome9Refused(t, "a password drawn on the paired phone", "MAIL_UNAVAILABLE", drawn.Code, drawn.Message)
+		password = strings.ReplaceAll(sidecar.NewId().String(), "-", "")
+	} else if len(password) != 24 {
 		t.Fatalf("the phone's password sheet drew no password: %s %s", drawn.Code, drawn.Message)
 	}
-	self.privacy.Capture.AddSecret("the category's password", []byte(drawn.Password))
+	self.privacy.Capture.AddSecret("the category's password", []byte(password))
 	saved := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().PutEntry(userMailJson(t, map[string]any{
-			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
+			"entry_id": made.EntryId, "username": made.Address, "password": password,
 		}))
 	})
-	if !saved.Ok {
-		t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
-	}
 	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
-	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
-		t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+	if self.settings.Variant == userVariantIsland {
+		// a paired phone reaches Sam's devices and holds no key of theirs, so his logins stay on the laptop (D-ACL-29):
+		// the category's stands there with the address, and the phone shows the category without it
+		const notConsented = "MAIL_NOT_CONSENTED"
+		requireUserHome9Refused(t, "a login saved on the paired phone", notConsented, saved.Code, saved.Message)
+		requireUserHome9Refused(t, "a login read on the paired phone", notConsented, entry.Code, entry.Message)
+		self.await(self.ctx, t, "the category on the paired phone", func() error {
+			state, categories := userMailBook(t, phone.app.GetMail().Book().State), []*userMailCategory{}
+			if err := json.Unmarshal(state.Categories, &categories); err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(categories, func(category *userMailCategory) bool { return category.Label == made.Label }) {
+				return fmt.Errorf("it shows %d categories and not that one: %+v", len(categories), state.Unavailable)
+			}
+			return nil
+		})
+		awaitUserMailCategory(self.ctx, t, self.Receiver.app, made.Label, 1)
+	} else {
+		if !saved.Ok {
+			t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
+		}
+		if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != password {
+			t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+		}
+		awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	}
-	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	self.route(t, made.Address)
 	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)
 	self.shopDelivers(t, receipt)

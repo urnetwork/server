@@ -583,9 +583,18 @@ func TestE2eUserDay3(t *testing.T) {
 		removeUserDay3Phone(ctx, t, fresh.app, phone.sidecarId)
 		late := newBw9Letter(month.Domains.Get(t, userDay3KeptSite), "accounts", kept.Address, "Only the new phone opens this "+month.private("late subject"),
 			"A new seed shelf receipt. "+month.private("late message"))
-		if err := deliverBwMail(ctx, world.World, kept.Dns, settings.Sender, late); err != nil {
-			t.Fatal(err)
-		}
+		// it comes the moment the phone is out: while the mailbox's keys move on, its write gate is closed and the NAS
+		// answers 451 4.3.0, on which the site's server keeps the message and sends it again (§15.5)
+		month.await(ctx, t, "the site's server to hand over its message", func() error {
+			answer := sendBw5Mail(ctx, t, world.World, kept.Dns, settings.Sender, late)
+			if !answer.taken() && (answer.AtEnvelope || !strings.HasPrefix(answer.Reply, "451 4.3.0")) {
+				t.Fatalf("the NAS answered a message to a standing burner %s (at the envelope %t)", answer.Reply, answer.AtEnvelope)
+			}
+			if !answer.taken() {
+				return fmt.Errorf("the NAS answered %s", answer.Reply)
+			}
+			return nil
+		})
 		lateShown := month.awaitShown(ctx, t, fresh, "inbox", late)
 		closing.Effects().Did("message", userDay3Read(t, lateShown).Id.String())
 		if read, err := oldMail.Read(ctx, userDay3Read(t, lateShown)); err == nil || read != nil {

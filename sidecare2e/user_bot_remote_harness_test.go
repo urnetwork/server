@@ -1143,16 +1143,17 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 
-		// the Team's document stands from its first device on, and under one no default lets a device in
+		// the Team's document stands from its first device on, and leaves Dana's own devices to one another (QD-2006)
 		acl, err := core.ConfigFollower().Client().State().Acl()
 		if err != nil || !acl.HasDocument() {
 			t.Fatalf("the Team has no document of its own: %v", err)
 		}
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "under the Team's first document")
-		if session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
-			session.Close()
-			t.Fatal("under a Team's document Dana's phone attached to her desktop by the default the document replaces")
+		session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId)
+		if err != nil {
+			t.Fatalf("a Team's document that says nothing of attaching took Dana's phone from her desktop: %v", err)
 		}
+		session.Close()
 
 		gate, err := world.InstallApprovalGate(ctx, laptop)
 		if err != nil {
@@ -1160,16 +1161,20 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		}
 		defer sidecar.NewAclGrantFiler(ben, laptop.Follower().AclEngine()).Register()()
 
-		// the Team lets a member ask the owner of a device
+		// the Team lets a member ask the owner of a device, and no longer lets Dana's own devices in unasked
 		policy := userBot4Json(t, map[string]any{"requests": []map[string]any{{
 			"src": []string{"autogroup:member"}, "dst": []string{"sidecar:" + link.desktopId.String()}, "allow": []string{"ssh"},
 			"approver": []string{"autogroup:dst-owner"}, "evidence": []string{"device"}, "maxExpiry": "1h",
-		}}})
+		}}, "compute": map[string]any{"harness": map[string]any{"own_devices": false}}})
 		if _, err := team.SaveAclPolicy(ctx, desktop, policy); err != nil {
 			t.Fatalf("save the Team's rule for managing a device's agents: %v", err)
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Ben asks")
+		if session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
+			session.Close()
+			t.Fatal("Dana's phone attached to her desktop under a policy that turns it off")
+		}
 		// Ben asks from his own terminal, and only there
 		ur := newUserModelPolicyCli(t, ctx, executable, ben, userCacheRunHarnessMethods(ben)...)
 		device := "--device=" + link.desktopId.String()

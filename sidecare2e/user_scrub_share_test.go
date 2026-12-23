@@ -18,12 +18,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -33,8 +35,49 @@ import (
 // How long a decision may take to reach every device, with each device's own rewrite or purge behind it.
 const userRedactShareWait = 90 * time.Second
 
+// A device's log, which also prints why its pass over the vault did not finish, each time the reason changes: the list
+// shows such a redaction as pending and names no reason.
+type userRedactLog struct {
+	sidecar.Logger
+	stateLock sync.Mutex
+	last      string
+}
+
+func (self *userRedactLog) Infof(format string, args ...any) {
+	self.Logger.Infof(format, args...)
+	if !strings.HasPrefix(format, "[redaction]") {
+		return
+	}
+	line := fmt.Sprintf(format, args...)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if line != self.last {
+		self.last = line
+		fmt.Fprintf(os.Stderr, "%p %s\n", self, line)
+	}
+}
+
+// The pass gives its reason at the first level alone.
+func (self *userRedactLog) V(level int32) sidecar.Verbose {
+	if level == 1 {
+		return userRedactVerbose{Verbose: self.Logger.V(level)}
+	}
+	return self.Logger.V(level)
+}
+
+type userRedactVerbose struct{ sidecar.Verbose }
+
+func (self userRedactVerbose) Enabled() bool { return true }
+
 // Has a device look at the vault again within seconds where no push woke it, in place of the product's minutes.
 func userRedactSharing(settings *sidecar.SidecarSettings) {
+	if _, ok := settings.Log.(*userRedactLog); !ok {
+		log := settings.Log
+		if log == nil {
+			log = sidecar.NewNoopLogger()
+		}
+		settings.Log = &userRedactLog{Logger: log}
+	}
 	ingest, scrub := *settings.Ingest, sidecar.DefaultScrubSettings()
 	scrub.ShareInterval, scrub.ShareRetryTimeout = 2*time.Second, time.Second
 	ingest.Scrub, settings.Ingest = scrub, &ingest
@@ -97,6 +140,15 @@ func awaitUserRedactList(ctx context.Context, t testing.TB, app *sdk.Sidecar, wh
 	return listed
 }
 
+// What every device says once a value is gone from placeCount entries on all deviceCount devices.
+func userRedactDone(placeCount, deviceCount int) string {
+	noun := "places"
+	if placeCount == 1 {
+		noun = "place"
+	}
+	return fmt.Sprintf("Redacted from %d %s on %d devices", placeCount, noun, deviceCount)
+}
+
 // Waits until an app says text of how far one value's redaction came, and answers what it says.
 func awaitUserRedactProgress(ctx context.Context, t testing.TB, app *sdk.Sidecar, where, entryId string, done func(progress *sidecar.RedactionProgress) bool) *sidecar.RedactionProgress {
 	t.Helper()
@@ -144,12 +196,14 @@ func userRedactEntries(ctx context.Context, t testing.TB, reader *sidecar.Record
 // The signed bytes of every entry of the vault that holds the value, by the entry's id, as record's device reads them.
 func (self *userRedactForms) held(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId sidecar.Id) map[sidecar.Id][]byte {
 	t.Helper()
-	signed := map[sidecar.Id][]byte{}
+	signed, kinds := map[sidecar.Id][]byte{}, []string{}
 	for _, entry := range userRedactEntries(ctx, t, record.Reader(), vaultId) {
 		if len(self.in(string(entry.Opened))) != 0 {
 			signed[entry.EntryId] = bytes.Clone(entry.SignedBytes)
+			kinds = append(kinds, entry.Kind().String())
 		}
 	}
+	t.Logf("%d entries of the vault hold the value: %s", len(kinds), strings.Join(kinds, ", "))
 	return signed
 }
 
@@ -199,6 +253,16 @@ func (self *userRedactForms) checkReplaced(ctx context.Context, t testing.TB, wh
 		if len(body) == 0 {
 			body = entry.Redacted.Body
 		}
+		if entry.Kind() == sidecar.RecordKindCopy {
+			// an opening proves its entry by the exact bytes, so one that held the value keeps its signed header alone
+			copied := &protocol.CopyBody{}
+			if err := proto.Unmarshal(body, copied); err != nil || !slices.ContainsFunc(copied.Entries, func(opening *protocol.Opening) bool {
+				return len(opening.Header) != 0 && len(opening.Salt)+len(opening.Body) == 0
+			}) {
+				t.Errorf("a rewritten copy on %s holds no header without its body: %v", where, err)
+			}
+			continue
+		}
 		if !bytes.Contains(body, []byte(marker)) {
 			t.Errorf("a rewritten %s on %s shows no marker", entry.Kind(), where)
 		}
@@ -246,6 +310,35 @@ func checkUserRedactRebuilt(ctx context.Context, t testing.TB, record *sidecar.S
 	if unverifiable == 0 {
 		t.Errorf("none of the %d calls of a rewritten run counts as unverifiable", len(view.Calls))
 	}
+}
+
+// The runs a search for query finds in the app of a phone of the device's member, once it reads the vault, and the runs it could not look into.
+func userRedactSearch(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, device *sidecart3.T3Device, query string) (runIds, unread []sidecar.Id) {
+	t.Helper()
+	networkId, memberId := device.Sidecar().Identity().NetworkId.String(), device.MemberId.String()
+	encoded, err := json.Marshal(map[string]string{"query": query})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *sidecar.SessionSearchResult
+	awaitPassiveVaultT3(t, ctx, "a search of the runs", func(context.Context) (bool, error) {
+		raw, err := view.SearchRunsForMember(networkId, memberId, string(encoded))
+		if err != nil {
+			return false, err
+		}
+		found = &sidecar.SessionSearchResult{}
+		if err := json.Unmarshal([]byte(raw), found); err != nil {
+			return false, err
+		}
+		return found.Incomplete == nil || !found.Incomplete.HistoryUnavailable && !found.Incomplete.StoppedEarly, nil
+	})
+	for _, run := range found.Runs {
+		runIds = append(runIds, run.RunId)
+	}
+	if found.Incomplete != nil {
+		unread = found.Incomplete.NotSearched
+	}
+	return runIds, unread
 }
 
 // Dana's phone, with her record on it.
@@ -398,6 +491,9 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 			t.Errorf("the token stands in %d runs and %d threads, want %d runs and a thread", len(recorded)-1, recorded[""], len(runs))
 		}
 		signed := forms.held(ctx, t, phone.record, desk.vaultId)
+		if found, unread := userRedactSearch(ctx, t, userBot4PhoneView(t, phone.app), laptop.device, token); !slices.Contains(found, weekly.id) {
+			t.Errorf("a search on the phone for the token Dana kept finds the runs %v and could not look into %v, want the weekly run %s", found, unread, weekly.id)
+		}
 		desk.outage(ctx, t, repoId, rules)
 		phone.leave(ctx, t)
 		callCount := len(desk.model.Calls())
@@ -469,7 +565,10 @@ func TestE2eUserScrub4Devices(t *testing.T) {
 			t.Errorf("the memory's version with the token in it still opens to %d bytes: %v", old.Len(), err)
 		}
 
-		// 2. each run is drawn from what replaced it, and rebuilds without an alarm
+		// 2. a search on the phone finds the token nowhere, and each run is drawn from what replaced it, and rebuilds without an alarm
+		if found, unread := userRedactSearch(ctx, t, userBot4PhoneView(t, phone.app), laptop.device, token); len(found) != 0 || len(unread) != 0 {
+			t.Errorf("a search on the phone for the redacted token finds the runs %v and could not look into %v", found, unread)
+		}
 		forms.checkMasked(t, "the weekly run at the terminal", userRedactTerminal(ctx, t, laptop.cli, "harness", "show", weekly.id.String()))
 		checkUserRedactRebuilt(ctx, t, laptop.writer, desk.vaultId, runs[0])
 		checkUserRedactRebuilt(ctx, t, phone.record, desk.vaultId, weekly.id)

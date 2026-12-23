@@ -188,8 +188,8 @@ func (self *pageIsland) chat(ctx context.Context, t testing.TB, tab string, name
 }
 
 // Sam opens the kept chat run in tab and goes on with it: its words come out of the browser's island, and the bot's
-// model is given them.
-func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, run string) {
+// model is given them. Answers the run that goes on with the chat's.
+func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, run string) string {
 	t.Helper()
 	next, answer := self.privacy.Capture.CanaryText("what Sam asked ur.io next"), self.privacy.Capture.CanaryText("what ur.io's bot answered next")
 	if err := self.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: next}, Text: []string{answer}}); err != nil {
@@ -209,7 +209,7 @@ func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, ru
 	}); err != nil {
 		t.Fatalf("%s does not go on with the chat: %v %s\n%s", tab, err, reply.raw, self.page.diagnosis())
 	}
-	if reply.into(t, &view); view.Harness == nil || view.Harness.Agent == "" {
+	if reply.into(t, &view); view.Harness == nil || view.Harness.Agent == "" || view.Harness.Run == "" || view.Harness.Run == run {
 		t.Fatalf("%s goes on with no chat: %s", tab, reply.raw)
 	}
 	self.page.Prompt(ctx, t, tab, view.Harness, next)
@@ -219,6 +219,7 @@ func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, ru
 		t.Fatal("the bot goes on without the words the browser kept")
 	}
 	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpClose, map[string]any{"agent": view.Harness.Agent}, nil)
+	return view.Harness.Run
 }
 
 // Waits until tab lists run as a chat that is over, or with query finds it by those words. A page just opened refuses
@@ -323,7 +324,7 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		if found := self.sessions(ctx, t, "again", self.said); len(found.Runs) != 0 || !found.Incomplete {
 			t.Errorf("a search before the chat is opened answers %s", self.listed)
 		}
-		self.takeUp(ctx, t, "again", chat)
+		next := self.takeUp(ctx, t, "again", chat)
 		self.awaitRun(ctx, t, "again", chat, self.said)
 		stored := self.sealedFiles(t, "files")
 		if len(stored) == 0 {
@@ -376,8 +377,10 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		closing.Screens().Showed("browser", "the chat found again", self.asked+"\n"+self.said)
 		closing.Screens().Says("browser", "the chat found again", self.said)
 		closing.Effects().Did("chat", chat)
+		closing.Effects().Did("chat", next)
 		// with a limit set the browser first counts what its island holds
 		self.awaitRun(ctx, t, "again", chat, "")
+		self.awaitRun(ctx, t, "again", next, "")
 		listed := []string{}
 		for _, entry := range self.sessions(ctx, t, "again", "").Runs {
 			listed = append(listed, entry.Run)

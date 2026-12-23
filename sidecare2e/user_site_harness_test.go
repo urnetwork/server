@@ -309,6 +309,7 @@ func TestE2eUserSite3(t *testing.T) {
 
 func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	pageSettings.Release = &sitePageRelease{Manifest: newSitePageWideManifest(self.browser)}
 	// Sam's calendar, whose link the phone saves.
 	self.calendar = self.openCalendar(ctx, t, self.public)
 	self.openPage(ctx, t, pageSettings)
@@ -611,8 +612,9 @@ func (self *userSite3) closeMidRun(ctx context.Context, t testing.TB) {
 		t.Fatalf("the page opened again as %+v", again)
 	}
 	page.AwaitAdmission(ctx, t, "again", "admitted")
+	// the closed page let go of nothing: its claim on the run lapses first (DESIGN-COMPUTE 7.10)
 	var reopened *sitePageAgent
-	if err := page.await(ctx, func() bool {
+	if err := page.awaitWithin(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+page.settings.StateTimeout, func() bool {
 		view := struct {
 			Harness []*sitePageAgent `json:"harness"`
 		}{}

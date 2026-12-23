@@ -231,6 +231,8 @@ func (self *userNetTeam) nameDevices(ctx context.Context, t testing.TB, natives 
 // Saves the Team's policy from the desk and waits until each of these devices follows it.
 func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy string, natives ...*userVariantNative) {
 	t.Helper()
+	// the policy is the Team's own: no service reads what its admin notes in it
+	policy = "// " + self.world.World.T3().Net().Capture().CanaryText("net policy note") + "\n" + policy
 	pin, err := self.team.SaveAclPolicy(ctx, self.desk(), policy)
 	if err != nil {
 		t.Fatalf("save the Team's policy: %v", err)

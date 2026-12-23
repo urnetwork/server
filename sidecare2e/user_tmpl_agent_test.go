@@ -145,11 +145,12 @@ func TestE2eUserTmpl8(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 
-		// build1 has no uv, so nothing of the Python repository's tests can run there
+		// build1 has no uv, so nothing of the Python repository's tests can run there: the gate's first run, which runs
+		// them as every later run of a template does, says so
 		const reason = "Tests can't run: uv isn't installed in " + tmplChecksRunner
 		pushes, asked := len(world.git.Pushes()), len(world.model.Calls())
-		world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: pipeline}, world.preview(t, "guardrails", pipeline))
-		broken := world.asked[[2]string{pipeline, "guardrails"}]
+		world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "ci-gate", Repository: pipeline}, world.preview(t, "ci-gate", pipeline))
+		broken := world.asked[[2]string{pipeline, "ci-gate"}]
 		if outcome, words := world.installEnd(ctx, t, broken.Schedule, 1); outcome != sidecar.ProgramScheduleStopped || !strings.Contains(words, reason) {
 			t.Fatalf("a run without uv ended %s: %s", outcome, words)
 		}
@@ -162,7 +163,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(world.model.Calls()) != asked {
 			t.Fatalf("a run without uv pushed %d branches and made %d calls", len(world.git.Pushes())-pushes, len(world.model.Calls())-asked)
 		}
-		closing.Effects().Refused(tmplDelivery, pipeline+": Install Guardrails 1.0")
+		closing.Effects().Refused(tmplDelivery, pipeline+": Install CI gate and fast test loop 1.0")
 		world.unshown("the source", "a finding", "the agent's words")
 		world.closes(ctx, t, before+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
 			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked", "the agent's words": "The error of os.Remove is handled."})

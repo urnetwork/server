@@ -80,6 +80,8 @@ type inst1World struct {
 	devices map[sidecar.Id]string
 	// Those of them whose runs in the vault the case reads beside the laptop's.
 	writers map[sidecar.Id]bool
+	// How many of them a pre-approved auth key admitted, and not the first device.
+	selfAdmitted int
 	// The entries Dana erased, which no longer say anything of their run.
 	erased map[sidecar.Id]bool
 }
@@ -341,8 +343,11 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	// the phone joins and makes the vault, and then the laptop and what follows it join
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("repo_create(vault)", "by phone")
-	for range len(names) - 2 {
+	for range len(names) - 2 - self.selfAdmitted {
 		record.Holds("sidecar_admit", "by first device")
+	}
+	for range self.selfAdmitted {
+		record.Holds("sidecar_admit", "by "+caseDelegationSigner)
 	}
 	for _, statement := range self.statements {
 		record.Holds(statement[0], statement[1])
@@ -673,7 +678,9 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			// another device's run, or one of the laptop's entries as Dana left it
 			continue
 		}
-		if err != nil || writerId != self.Laptop.Binding.SidecarId && !self.writers[writerId] || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
+		// a phone fetches the text of a session of ur's own once it opens the session, and has verified its header here
+		stands := entry.State == sidecar.RecordEntryLive || entry.State == sidecar.RecordEntryDeferred && entry.Kind() == sidecar.RecordKindSessionEntry
+		if err != nil || writerId != self.Laptop.Binding.SidecarId && !self.writers[writerId] || !stands || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
 			return nil, fmt.Errorf("a %s of run %s is not a live entry of the laptop's: writer %s, state %s, invalid %t, %v", entry.Kind(), runId, writerId, entry.State, entry.BodyInvalid, err)
 		}
 		at := slices.IndexFunc(runs, func(run *inst1Run) bool { return run.RunId == runId })
