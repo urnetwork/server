@@ -68,7 +68,11 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 	if self.roomRecord, err = world.room.Sidecar().Record(); err != nil {
 		t.Fatal(err)
 	}
+	shipped := len(sidecar.ProgramTemplates())
 	defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
+	if released := len(sidecar.ProgramTemplates()); released != shipped {
+		t.Fatalf("with its tools pinned, the release still reads %d of its %d templates", released, shipped)
+	}
 	body(ctx, t, self)
 }
 
