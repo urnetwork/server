@@ -23,7 +23,13 @@ const userImportWindowCount = 100
 // exits' own ends, and the world's, which may come in the minute an exit still waits for a device that ended a session.
 func (self *userPublicNet) expectImportWindows(closing *caseClose) {
 	self.t.Helper()
-	self.expectWindowEnds(closing, userImportWindowCount)
+	self.expectImportWindowsOf(closing, userImportWindowCount)
+}
+
+// The same for a case that may open windowCount of them.
+func (self *userPublicNet) expectImportWindowsOf(closing *caseClose, windowCount int) {
+	self.t.Helper()
+	self.expectWindowEnds(closing, windowCount)
 	ids := func() []string {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -34,7 +40,7 @@ func (self *userPublicNet) expectImportWindows(closing *caseClose) {
 		return ids
 	}()
 	if err := closing.Surprises().Expect("the world ends while an exit waits its minute for a device that ended the session", sidecartest.CaseSurpriseError,
-		`\] \[tls\](`+strings.Join(ids, "|")+`) server c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, userImportWindowCount*len(ids)); err != nil {
+		`\] \[tls\](`+strings.Join(ids, "|")+`) server c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, windowCount*len(ids)); err != nil {
 		self.t.Fatal(err)
 	}
 }
