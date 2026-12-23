@@ -22,6 +22,7 @@ func TestE2eUserTeam1FilesItsRepos(t *testing.T) {
 	closing := newCaseClose(t, "TEAM-1", nil)
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the case makes the team's two repos and deletes one"
 	closing.leaveOut("the case moves no file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case shows no person a screen: it reads the network's log as each device verified it", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.NetworkCount = 0
