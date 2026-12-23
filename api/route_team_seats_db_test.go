@@ -52,6 +52,7 @@ func TestTeamSeatRoutesAtTheRoleGate(t *testing.T) {
 				{http.MethodPost, "/network/team-seat-quote", pays},
 				{http.MethodPost, "/network/team-seat-approve", pays},
 				{http.MethodPost, "/network/team-seat-remove", pays},
+				{http.MethodPost, "/network/team-seat-checkout", pays},
 			} {
 				routeKey := route.method + " " + route.path
 				reached := false

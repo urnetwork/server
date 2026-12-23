@@ -210,6 +210,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-seat-quote":           model.RolePermissionBilling,
 	"POST /network/team-seat-approve":         model.RolePermissionBilling,
 	"POST /network/team-seat-remove":          model.RolePermissionBilling,
+	"POST /network/team-seat-checkout":        model.RolePermissionBilling,
 	"GET /subscription/details":               model.RolePermissionBilling,
 	"POST /subscription/cancel":               model.RolePermissionBilling,
 	"POST /subscription/resume":               model.RolePermissionBilling,

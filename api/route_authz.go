@@ -418,6 +418,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/team-seat-quote":                 routeAccessNetwork, // what a further seat costs, the Owner's or a Billing admin's by the role gate
 	"POST /network/team-seat-approve":               routeAccessNetwork, // buys that quote's seats, by the same roles
 	"POST /network/team-seat-remove":                routeAccessNetwork, // stops seats renewing, by the same roles
+	"POST /network/team-seat-checkout":              routeAccessNetwork, // a checkout of a store-billed team's first further seats, by the same roles
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate

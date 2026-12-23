@@ -377,6 +377,11 @@ func TeamCheckout(
 
 	stripeCtx, cancel := context.WithTimeout(clientSession.Ctx, settings.StripeTimeout)
 	defer cancel()
+	// a store that bills the included seats is no reason to bill them again
+	if model.TeamStoreLive(stripeCtx, networkId, teamCheckoutNow()) {
+		glog.Infof("[stripe][team]checkout: a store bills network %s's team\n", networkId)
+		return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, teamCheckoutAlreadySubscribedMessage)
+	}
 	// a network already paying for Pro keeps Pro's refusal, a renewing plan paid with Gamma
 	// included, but for the Stripe Pro subscription the Team credits (the file header), and one
 	// Stripe still bills for Team is never sold a second subscription
@@ -424,6 +429,10 @@ func TeamCheckout(
 			// the Pro subscription the Team credits
 			continue
 		}
+		if stripeTeamSeatsOnly(subs.Subscription().Metadata) {
+			// further seats, beside whatever bills the included ones
+			continue
+		}
 		if stripeSubscriptionBlocksNewPurchase(subs.Subscription()) {
 			return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, teamCheckoutAlreadySubscribedMessage)
 		}
@@ -466,7 +475,7 @@ func TeamCheckout(
 			return teamCheckoutRefusal(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 		}
 		for _, candidate := range legacy {
-			if !stripeTeamMarked(candidate.Metadata) || stripeSubscriptionTerminal(candidate.Status) {
+			if !stripeTeamMarked(candidate.Metadata) || stripeTeamSeatsOnly(candidate.Metadata) || stripeSubscriptionTerminal(candidate.Status) {
 				continue
 			}
 			sub, err := stripeDunningFetchSubscription(stripeCtx, candidate.Id, stripeDunningSettingsFunc())

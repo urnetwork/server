@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -115,6 +116,12 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			uiMode = StripeUiModeHosted
 		}
 		expiresAt, _ := strconv.ParseInt(form.Get("expires_at"), 10, 64)
+		metadata := map[string]string{stripeMetadataTeam: form.Get("metadata[team]")}
+		for name := range form {
+			if key, ok := strings.CutPrefix(name, "metadata["); ok {
+				metadata[strings.TrimSuffix(key, "]")] = form.Get(name)
+			}
+		}
 		s := map[string]any{
 			"id":                     sessionId,
 			"object":                 "checkout.session",
@@ -124,7 +131,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			"status":                 "open",
 			"client_reference_id":    form.Get("client_reference_id"),
 			"redirect_on_completion": form.Get("redirect_on_completion"),
-			"metadata":               map[string]string{stripeMetadataTeam: form.Get("metadata[team]")},
+			"metadata":               metadata,
 			"expires_at":             expiresAt,
 			"created":                teamCheckoutNow().Unix(),
 			"url":                    "https://checkout.stripe.example/c/" + sessionId,
@@ -162,6 +169,18 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 			after()
 		}
 		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
+	})
+	mux.HandleFunc("POST /v1/checkout/sessions/{sessionId}/expire", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		defer env.stateLock.Unlock()
+		for _, s := range env.checkouts {
+			if s["id"] == r.PathValue("sessionId") && s["status"] == "open" {
+				s["status"] = "expired"
+				writeJson(w, http.StatusOK, s)
+				return
+			}
+		}
+		notFound(w)
 	})
 	mux.HandleFunc("GET /v1/checkout/sessions/{sessionId}", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()

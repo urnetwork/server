@@ -263,6 +263,7 @@ func registry() []specEndpoint {
 		{"POST", "/network/team-seat-quote", rt(controller.QuoteTeamSeatsArgs{}), rt(controller.QuoteTeamSeatsResult{})},
 		{"POST", "/network/team-seat-approve", rt(controller.ApproveTeamSeatsArgs{}), rt(controller.ApproveTeamSeatsResult{})},
 		{"POST", "/network/team-seat-remove", rt(controller.RemoveTeamSeatsArgs{}), rt(controller.RemoveTeamSeatsResult{})},
+		{"POST", "/network/team-seat-checkout", rt(controller.CheckoutTeamSeatsArgs{}), rt(controller.TeamCheckoutResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},
 		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(model.NetworkBridgeShareResult{})},

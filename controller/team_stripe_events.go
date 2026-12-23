@@ -350,12 +350,18 @@ func stripeCreditTeamInvoicePaidInTx(
 	}
 
 	teamInvoice := credit.team
-	if seats != nil && !subscriptionEnded {
+	seatsOnly := seats != nil && seats.SeatsOnly
+	if seatsOnly && subscriptionEnded {
+		// what was paid stands to its period's end, and nothing renews
+		seats.Quantity = 0
+	}
+	if seats != nil && (seatsOnly || !subscriptionEnded) {
 		model.RecordTeamSeatReadingInTx(ctx, tx, seats, now)
 	}
 	if !teamInvoice.hasBase {
 		if 0 < teamInvoice.seatCount && 0 < invoice.Total {
-			// seats added within a period: their revenue, on file as x402's seats are
+			// seats added within a period, or a period of a subscription that sells seats alone: their
+			// revenue, on file as x402's seats are
 			if err := model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
 				NetworkId:          networkId,
 				SubscriptionType:   model.SubscriptionTypeTeamSeat,
@@ -366,6 +372,13 @@ func stripeCreditTeamInvoicePaidInTx(
 				TransactionId:      invoice.Id,
 			}); err != nil {
 				server.Raise(err)
+			}
+			if seatsOnly {
+				// no other invoice of this subscription keeps the Team
+				model.KeepTeamOnSeatsInTx(ctx, tx, networkId, credit.subscriptionId, teamInvoice.seatPeriodStart, teamInvoice.seatPeriodEnd, stripeTeamInvoiceNetRevenue(invoice, teamInvoice), now)
+				if subscriptionEnded {
+					model.EndTeamSubscriptionInTx(ctx, tx, networkId, credit.subscriptionId, now)
+				}
 			}
 			model.SettleTeamSeatsInTx(ctx, tx, networkId, now)
 			glog.Infof("[sub][team]invoice %s of network %s bills seats\n", invoice.Id, networkId)
@@ -567,7 +580,17 @@ var stripeTeamReconcileSettingsFunc = defaultStripeTeamReconcileSettings
 // customer.subscription.deleted would end it, so a lost event is repaired within one run. Stripe's
 // read of each spends the run's budget; complete is false when the budget ran out first. A dry run
 // records what it would end and ends nothing.
+//
+// A subscription that sells further seats alone has no such row: its seats are checked after, the same way
+// (team_seat_checkout.go).
 func reconcileStripeTeamSubscriptions(run *paymentReconcileRun) (complete bool, returnErr error) {
+	if complete, returnErr = reconcileStripeTeamBases(run); !complete || returnErr != nil {
+		return
+	}
+	return reconcileStripeTeamSeatsOnly(run, stripeTeamReconcileSettingsFunc().PageCount), nil
+}
+
+func reconcileStripeTeamBases(run *paymentReconcileRun) (complete bool, returnErr error) {
 	if !server.SidecarMg6Linked() {
 		return true, nil
 	}

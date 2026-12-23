@@ -12,8 +12,10 @@ package controller
 //	                                  An approval whose answer was lost is sent again, and charges once
 //	POST /network/team-seat-remove    {seats, renews}: lowers what renews at the period's end, with no refund. The
 //	                                  seats stay paid until then and go to no new join
+//	POST /network/team-seat-checkout  {seats}: the first further seats of a Team whose included ones a store bills, at
+//	                                  a Stripe checkout (team_seat_checkout.go)
 //
-// The last three ask the billing role (RolePermissionBilling: an Owner or a Billing admin) at the route's gate and
+// The last four ask the billing role (RolePermissionBilling: an Owner or a Billing admin) at the route's gate and
 // again here, of a person signed in: no API key and no client token buys a seat.
 //
 // Further seats are one licensed item of the Team's Stripe subscription, at team.price_usd.seat, whose quantity is the
@@ -22,8 +24,7 @@ package controller
 // order's Stripe idempotency key is its id, and one order of a network is at Stripe at a time, so two people who
 // approve at once buy what each read or are told that the seats changed.
 //
-// A Team no live Stripe subscription bills buys no seat here yet: one granted by hand has none to buy, x402's Teams
-// buy theirs by x402 (model/team_x402_model.go), and a store's three-seat Team needs its store's product first. The
+// A Team granted by hand has no seat to buy, and x402's Teams buy theirs by x402 (model/team_x402_model.go). The
 // yearly prices of §20.4 are read and not sold: a yearly base cannot share a subscription with the monthly overage
 // meter. Each refuses with its reason.
 
@@ -69,8 +70,10 @@ var teamSeatNow = server.NowUtc
 
 // Why a seat route refused, beside the PurchaseErrorCode* it shares with the checkouts.
 const (
-	// no Stripe subscription bills this Team
+	// this Team buys no seat here
 	TeamSeatErrorCodeNotSold = "seats_not_sold"
+	// no Stripe subscription has the Team's further seats yet: a checkout sells the first
+	TeamSeatErrorCodeCheckout = "seats_checkout"
 	// the seats, or the quote's amount, are not what the caller read: read them again
 	TeamSeatErrorCodeChanged = "seats_changed"
 	// another seat purchase of the Team is being charged
@@ -96,6 +99,7 @@ func teamSeatError(code string, message string) *TeamSeatError {
 }
 
 const teamSeatNotSoldMessage = "This team's plan has no seats to add here."
+const teamSeatCheckoutMessage = "A store bills this team's first seats. Buy its first further seat at ur.io's checkout."
 const teamSeatChangedMessage = "The team's seats changed. Read them again."
 const teamSeatStripeMessage = "The payment service did not answer. Try again."
 
@@ -106,7 +110,8 @@ func teamSeatReadingOf(networkId server.Id, sub *stripeDunningSubscription, seat
 	if sub == nil || sub.Items == nil || seatPriceId == "" {
 		return nil
 	}
-	reading := &model.TeamSeatReading{NetworkId: networkId, SubscriptionId: sub.Id}
+	reading := &model.TeamSeatReading{NetworkId: networkId, SubscriptionId: sub.Id, SeatsOnly: stripeTeamSeatsOnly(sub.Metadata),
+		Current: sub.Status == "active" || sub.Status == "trialing"}
 	periodEnd := sub.CurrentPeriodEnd
 	for _, item := range sub.Items.Data {
 		if item == nil || item.Price == nil {
@@ -140,7 +145,7 @@ func teamSeatReadingOfInvoice(credit *stripeInvoiceCredit, sub *stripeDunningSub
 
 // The same of stripe-go's subscription.
 func teamSeatReadingOfSubscription(networkId server.Id, sub *stripe.Subscription) *model.TeamSeatReading {
-	raw := &stripeDunningSubscription{Id: sub.ID, Items: &stripeSubscriptionItems{}}
+	raw := &stripeDunningSubscription{Id: sub.ID, Status: string(sub.Status), Metadata: sub.Metadata, Items: &stripeSubscriptionItems{}}
 	if sub.Items != nil {
 		for _, item := range sub.Items.Data {
 			if item == nil || item.Price == nil {
@@ -190,6 +195,9 @@ type GetNetworkTeamSeatsResult struct {
 	// What one further seat costs, in USD a month, and whether this Team can buy one here now.
 	SeatUsd float64 `json:"seat_usd,omitempty"`
 	Sold    bool    `json:"sold"`
+	// The next one is bought at a checkout (team-seat-checkout), not by a quote's approval: a store bills the Team's
+	// included seats, and no Stripe subscription has further ones yet.
+	Checkout bool `json:"checkout,omitempty"`
 	// The caller may approve a seat.
 	MayApprove bool `json:"may_approve"`
 	// The roles that may.
@@ -202,13 +210,20 @@ func GetNetworkTeamSeats(clientSession *session.ClientSession) (*GetNetworkTeamS
 		return nil, err
 	}
 	config := &model.Pro().Team
-	return &GetNetworkTeamSeatsResult{
+	result := &GetNetworkTeamSeatsResult{
 		Seats:         model.GetTeamSeatsState(clientSession.Ctx, caller, teamSeatSettingsFunc().Seats, teamSeatNow()),
 		SeatUsd:       config.PriceSeatUsd,
-		Sold:          0 < config.PriceSeatUsd && stripeTeamPrices().Seats != "" && model.GetLiveTeamSubscription(clientSession.Ctx, caller.NetworkId) != nil,
 		MayApprove:    caller.Billing,
 		ApproverRoles: model.TeamSeatApproverRoles(),
-	}, nil
+	}
+	if 0 < config.PriceSeatUsd && stripeTeamPrices().Seats != "" {
+		result.Sold = model.GetTeamSeatContract(clientSession.Ctx, caller.NetworkId, 0) != nil
+		if !result.Sold {
+			result.Checkout = model.TeamStoreLive(clientSession.Ctx, caller.NetworkId, teamSeatNow())
+			result.Sold = result.Checkout
+		}
+	}
+	return result, nil
 }
 
 // ----- POST /network/team-seat-quote -----
@@ -238,14 +253,17 @@ type QuoteTeamSeatsResult struct {
 	Error         *TeamSeatError `json:"error,omitempty"`
 }
 
-// The Team's Stripe subscription and its seats as Stripe holds them now, recorded here, or why a seat cannot be bought
-// or removed now.
-func teamSeatStripeState(ctx context.Context, networkId server.Id, settings *TeamSeatControllerSettings) (*stripe.Subscription, *model.TeamSeatReading, *TeamSeatError) {
-	live := model.GetLiveTeamSubscription(ctx, networkId)
-	if live == nil {
+// The Stripe subscription the Team's further seats are bought on, or, with removeSeatCount past zero, removed from, and
+// its seats as Stripe holds them now, recorded here; or why a seat cannot be bought or removed now.
+func teamSeatStripeState(ctx context.Context, networkId server.Id, removeSeatCount int64, settings *TeamSeatControllerSettings) (*stripe.Subscription, *model.TeamSeatReading, *TeamSeatError) {
+	contract := model.GetTeamSeatContract(ctx, networkId, removeSeatCount)
+	if contract == nil {
+		if model.TeamStoreLive(ctx, networkId, teamSeatNow()) {
+			return nil, nil, teamSeatError(TeamSeatErrorCodeCheckout, teamSeatCheckoutMessage)
+		}
 		return nil, nil, teamSeatError(TeamSeatErrorCodeNotSold, teamSeatNotSoldMessage)
 	}
-	sub, reading, refusal := teamSeatReadStripe(ctx, networkId, live.SubscriptionId)
+	sub, reading, refusal := teamSeatReadStripe(ctx, networkId, contract.SubscriptionId)
 	if refusal != nil {
 		return nil, nil, refusal
 	}
@@ -316,7 +334,7 @@ func QuoteTeamSeats(args *QuoteTeamSeatsArgs, clientSession *session.ClientSessi
 	}
 	ctx, cancel := context.WithTimeout(clientSession.Ctx, settings.StripeTimeout)
 	defer cancel()
-	sub, reading, refusal := teamSeatStripeState(ctx, caller.NetworkId, settings)
+	sub, reading, refusal := teamSeatStripeState(ctx, caller.NetworkId, 0, settings)
 	if refusal == nil {
 		refusal = teamSeatPriceRefusal(ctx)
 	}
@@ -544,7 +562,7 @@ func RemoveTeamSeats(args *RemoveTeamSeatsArgs, clientSession *session.ClientSes
 	settings := teamSeatSettingsFunc()
 	ctx, cancel := context.WithTimeout(clientSession.Ctx, settings.StripeTimeout)
 	defer cancel()
-	_, reading, refusal := teamSeatStripeState(ctx, caller.NetworkId, settings)
+	_, reading, refusal := teamSeatStripeState(ctx, caller.NetworkId, args.Seats, settings)
 	if refusal != nil {
 		return refuse(refusal)
 	}

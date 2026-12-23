@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
 )
 
 // A further seat a month, in cents: testTeamPrices' $20.
@@ -120,7 +122,13 @@ func (self *fakeStripeTeamSeats) change(subscriptionId string, form url.Values, 
 	}
 	start, end := base["current_period_start"].(int64), base["current_period_end"].(int64)
 	previous := int64(0)
-	if itemId := field("items", "[0][id]"); itemId != "" {
+	if base["price"].(map[string]any)["id"] == testTeamPriceSeats {
+		// a subscription that sells further seats alone
+		if len(data) != 1 || field("items", "[0][id]") != base["id"] {
+			return 0, nil, false
+		}
+		previous, data = base["quantity"].(int64), nil
+	} else if itemId := field("items", "[0][id]"); itemId != "" {
 		if len(data) != 2 || data[1].(map[string]any)["id"] != itemId {
 			return 0, nil, false
 		}
@@ -128,7 +136,7 @@ func (self *fakeStripeTeamSeats) change(subscriptionId string, form url.Values, 
 	} else if len(data) != 1 || field("items", "[0][price]") != testTeamPriceSeats {
 		return 0, nil, false
 	}
-	data = append(data[:1:1], testTeamSubscriptionItem("si_seats_"+subscriptionId, testTeamPriceSeats, quantity, start, end))
+	data = append(data[:min(len(data), 1):min(len(data), 1)], testTeamSubscriptionItem("si_seats_"+subscriptionId, testTeamPriceSeats, quantity, start, end))
 	if field("proration_behavior", "") == "always_invoice" {
 		at, err := strconv.ParseInt(field("proration_date", ""), 10, 64)
 		if err != nil || at < start || end <= at {
@@ -160,6 +168,18 @@ func (self *fakeStripeTeamSeats) setItems(subscriptionId string, start time.Time
 	self.env.stateLock.Lock()
 	defer self.env.stateLock.Unlock()
 	self.env.subscriptions[subscriptionId]["items"] = map[string]any{"object": "list", "data": data}
+}
+
+// Sets a subscription that sells further seats alone, over the period.
+func (self *fakeStripeTeamSeats) setSeatsOnly(subscriptionId string, networkId server.Id, status string, start time.Time, end time.Time, quantity int64) {
+	self.env.setSubscription(subscriptionId, networkId, true, status)
+	self.env.stateLock.Lock()
+	defer self.env.stateLock.Unlock()
+	sub := self.env.subscriptions[subscriptionId]
+	sub["metadata"].(map[string]any)[stripeMetadataTeamSeatsOnly] = stripeTeamMark
+	sub["items"] = map[string]any{"object": "list", "data": []any{
+		testTeamSubscriptionItem("si_seats_"+subscriptionId, testTeamPriceSeats, quantity, start.Unix(), end.Unix()),
+	}}
 }
 
 func (self *fakeStripeTeamSeats) setPlan(plan fakeStripeSeatPlan) {

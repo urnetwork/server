@@ -19,7 +19,7 @@ func GetNetworkTeamSeats(w http.ResponseWriter, r *http.Request) {
 
 // POST /network/team-seat-quote: what further seats cost now, by Stripe's own
 // preview, prorated to the period's end. It charges nothing. This route and the
-// two below are the Owner's or a Billing admin's by the role gate
+// three below are the Owner's or a Billing admin's by the role gate
 // (route_permission.go), and take a person's own sign-in alone.
 func QuoteTeamSeats(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.QuoteTeamSeats, w, r)
@@ -35,4 +35,11 @@ func ApproveTeamSeats(w http.ResponseWriter, r *http.Request) {
 // period's end, with no refund.
 func RemoveTeamSeats(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.RemoveTeamSeats, w, r)
+}
+
+// POST /network/team-seat-checkout: opens a Stripe checkout of the first further
+// seats of a team whose included ones a store bills. The page takes the payment,
+// so opening it charges nothing.
+func CheckoutTeamSeats(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.CheckoutTeamSeats, w, r)
 }
