@@ -235,6 +235,8 @@ func (self *userWeb2World) setRoutes(ctx context.Context, t testing.TB, host str
 // Asks for the switch, which waits for a yes, and answers the request it waits on.
 func (self *userWeb2World) asks(ctx context.Context, t testing.TB, host, audience, visitorsPay string) string {
 	t.Helper()
+	// she changes a name the app lists
+	self.shown(ctx, t, host, func(endpoint *sidecar.TlsSignInEndpoint) bool { return endpoint.Published })
 	answer := self.setSignIn(ctx, t, host, audience, visitorsPay)
 	if answer.Ok || answer.Code != "approval_pending" || answer.ApprovalId == "" {
 		t.Fatalf("a change of who enters %s waits for nobody's yes: %+v", host, answer)
