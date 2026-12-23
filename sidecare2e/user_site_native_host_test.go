@@ -26,7 +26,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -37,6 +36,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -386,7 +386,7 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	settings.Configure = append(settings.Configure, closing.join)
 	settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
 	world := newUserVariantMailWorld(t, settings)
-	ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
+	ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 	defer cancel()
 	laptop, phone := world.Laptop, world.Phone.app
 	address := makeUserStart1Address(ctx, t, phone, "sam")
@@ -499,10 +499,16 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	// Sam loses the laptop and takes it out on the phone. The extension shows it, and the laptop's vault is shut.
 	cursor = siteExtensionEvents(t, second, "", 0).Cursor
 	takeSiteDeviceOut(ctx, t, phone, laptop.Binding.SidecarId)
-	// a device taken out finds its sign-in refused, and says that it was revoked, or no more than that it is out
-	// (parent_lost), as its own reading of the network's log came first or not (§5.6)
+	// connect ends the transports of a device taken out when its lease next lapses, and the sign-in the device then tries
+	// is refused: it says that it was revoked, or no more than that it is out (parent_lost), as its own reading of the
+	// network's log came first or not (§5.6)
 	heard, out := []string{}, []string{string(sidecar.SidecarStateRevoked), string(sidecar.SidecarStateUnenrolled)}
-	userRevokeWait(ctx, t, "the extension to hear of the revocation", func() (bool, error) {
+	defer func() {
+		if t.Failed() {
+			t.Logf("the extension heard %q\n%s", heard, laptop.recentLogs())
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "the extension to hear of the revocation", func(context.Context) (bool, error) {
 		events := siteExtensionEvents(t, second, cursor, time.Second)
 		cursor = events.Cursor
 		for _, event := range events.Events {
@@ -510,10 +516,7 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 				heard = append(heard, event.State)
 			}
 		}
-		if len(heard) != 0 && slices.Contains(out, heard[len(heard)-1]) {
-			return true, nil
-		}
-		return false, fmt.Errorf("it heard %q and shows %+v\n%s", heard, second.status(), laptop.recentLogs())
+		return len(heard) != 0 && slices.Contains(out, heard[len(heard)-1]), nil
 	})
 	shown := second.status().State
 	if !slices.Contains(out, shown) {

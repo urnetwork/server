@@ -41,7 +41,7 @@ const (
 	userSite3Approved = "approve"
 
 	// Sam's account at Microsoft, whose calendar the apps and ur.io read through a connection
-	userSite3Account = "sam"
+	userSite3Account = "sam-work"
 	userSite3Outlook = "outlook"
 )
 
