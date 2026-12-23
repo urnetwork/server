@@ -146,10 +146,11 @@ func TestE2eUserTmpl8(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 
 		// build1 has no uv, so nothing of the Python repository's tests can run there: the gate's first run, which runs
-		// them as every later run of a template does, says so
-		const reason = "Tests can't run: uv isn't installed in " + tmplChecksRunner
+		// them as every later run of a template does, says so. The enclave has no label, so it is named by its id
+		gate := world.preview(t, "ci-gate", pipeline)
+		reason := "Tests can't run: uv isn't installed in " + gate.Runner
 		pushes, asked := len(world.git.Pushes()), len(world.model.Calls())
-		world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "ci-gate", Repository: pipeline}, world.preview(t, "ci-gate", pipeline))
+		world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "ci-gate", Repository: pipeline}, gate)
 		broken := world.asked[[2]string{pipeline, "ci-gate"}]
 		if outcome, words := world.installEnd(ctx, t, broken.Schedule, 1); outcome != sidecar.ProgramScheduleStopped || !strings.Contains(words, reason) {
 			t.Fatalf("a run without uv ended %s: %s", outcome, words)
