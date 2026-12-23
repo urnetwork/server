@@ -29,8 +29,9 @@ import (
 )
 
 const (
-	userDec10PageTab    = "plans"
-	userDec10PageAnswer = "The page may ask."
+	userDec10PageTab      = "plans"
+	userDec10PageQuestion = "Does the policy let the page ask?"
+	userDec10PageAnswer   = "The page may ask."
 )
 
 // Dana's world: her phone and laptop, the page, both companies beyond the exits, and the policy that names them.
@@ -145,6 +146,7 @@ func runUserDec10Browser(t testing.TB, closing *caseClose) {
 		}
 	}
 	self.requireNoToken(ctx, t, keep)
+	closing.plantSaid([]string{userDec10PageAnswer}, userDec10PageQuestion)
 	closing.expectPlans(t, self.plans, map[string]int{sidecar.PlanIdChatGpt: 1 + 1 + 2, sidecar.PlanIdGrok: 1}, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
 	closing.finish(ctx, t)
 }
@@ -342,8 +344,9 @@ func (self *userDec10Browser) ask(ctx context.Context, t testing.TB, when string
 	}
 	called, dialed := len(userPlanCalls(t, api)), self.dials("api."+planId+".plan.example")
 	bot := self.page.openAgent(ctx, t, userDec10PageTab, map[string]any{"name": when + "-" + planId, "model": model})
-	self.page.Prompt(ctx, t, userDec10PageTab, bot, "Does the policy let the page ask?")
+	self.page.Prompt(ctx, t, userDec10PageTab, bot, userDec10PageQuestion)
 	self.page.AwaitSaid(ctx, t, userDec10PageTab, bot, userDec10PageAnswer)
+	showedPlanAnswer("browser", userDec10PageAnswer, userDec10PageAnswer)
 	self.page.AwaitRest(ctx, t, userDec10PageTab, bot)
 	if calls := len(userPlanCalls(t, api)) - called; calls != count {
 		t.Errorf("the page asked %s %s in %d calls, not %d", planId, when, calls, count)

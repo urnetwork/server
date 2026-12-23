@@ -133,6 +133,17 @@ func (self *Tasks) Schedule(ctx context.Context, request *sidecar.TaskRequest) (
 	return nil
 }
 
+// Queues the request as Schedule does, in the caller's transaction: it commits with the rows it follows, or not at all.
+func ScheduleInTx(ctx context.Context, tx server.PgTx, request *sidecar.TaskRequest) error {
+	if err := validateSidecarTask(request); err != nil {
+		return err
+	}
+	clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+	defer clientSession.Cancel()
+	task.ScheduleTaskInTx(tx, RunSidecarTask, &SidecarTaskArgs{Name: request.Name, Args: request.Args}, clientSession, sidecarTaskOptions(request)...)
+	return nil
+}
+
 // The same checks apply to an independent request and a continuation.
 func validateSidecarTask(request *sidecar.TaskRequest) error {
 	if request == nil {

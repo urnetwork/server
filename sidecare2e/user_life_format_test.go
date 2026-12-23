@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -136,12 +137,19 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 	if older == "" {
 		t.Skip("requires an ur from before the format via " + life6BeforeFormatEnv)
 	}
+	closing := newCaseClose(t, "LIFE-6", nil)
+	closing.leaveOut("the case follows the network's log across the format's own statement, and reads each note back with the laptop that "+
+		"signed it", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// everything until update runs is of the release before the format
 		update := sidecar.RemoveAuthFeaturesImplementedForTest(sidecar.AuthFeatureEnclaves)
 		defer update()
 		settings := DefaultUserVariantSettings(userVariantHosted)
 		settings.OpenApp = openLife6App
+		// months of a network's changes in two minutes, each device's base of the log with them
+		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		}, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -342,7 +350,27 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		if _, err := tablet.app.Core().ConfigFollower().Client().WaitFor(ctx, onAt); err != nil {
 			t.Fatalf("the updated tablet did not go on past the format: %v", err)
 		}
-		checkLife6Notes(ctx, t, tablet, made, laptopId, slices.Concat(notes, raced, []*life6Note{after}))
+		notes = slices.Concat(notes, raced, []*life6Note{after})
+		checkLife6Notes(ctx, t, tablet, made, laptopId, notes)
+
+		capture, repo := closing.currentCapture(), phone.app.Core().EvsClient().Repo(sidecar.Id(made.Bytes()))
+		files := []*caseRepoFile{}
+		for _, note := range notes {
+			closing.Plant(capture, "a note", strings.TrimSpace(note.content))
+			if note.acknowledged() {
+				closing.Screens().Showed("tablet", note.path, note.content)
+				closing.Screens().Says("tablet", note.path, strings.TrimSpace(note.content))
+				files = append(files, &caseRepoFile{repo: repo, path: note.path, versions: []*caseFileWrite{{"laptop", len(note.content)}}})
+			}
+		}
+		closing.expect(&caseNetwork{
+			network: world.Network, client: config, files: files,
+			deviceNames: map[sidecar.Id]string{
+				world.Owner.Sidecar().Identity().SidecarId: "first computer", laptopId: "laptop",
+				phone.app.Core().Identity().SidecarId: "phone", tablet.app.Core().Identity().SidecarId: "tablet",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

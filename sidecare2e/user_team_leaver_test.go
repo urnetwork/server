@@ -468,15 +468,17 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *Wo
 		t.Error("Dee's laptop still counts Ed's laptop in the team")
 	}
 
-	// his open stream ends for Ana, whose laptop reads a peer's standing again each PingTimeout while streams run (§6.7)
+	// his open stream ends for Ana, whose laptop reads a peer's standing again each PingTimeout while streams run (§6.7).
+	// His client is gone already, so a frame her laptop still sends it may fail first, which ends the stream by that name
 	bound := sidecar.DefaultSidecarProtocolSettings().PingTimeout + 5*time.Second
 	if err := ed.flow.dialer.SetReadDeadline(signedAt.Add(bound)); err != nil {
 		t.Fatal(err)
 	}
 	var data [1]byte
 	var reset *sidecar.SocketCodeError
-	if count, err := ed.flow.dialer.Read(data[:]); count != 0 || !errors.As(err, &reset) || reset.ResetCode != protocol.StreamResetCode_RST_REVOKED {
-		t.Errorf("Ana's open stream to Ed's laptop did not end as revoked within %s of the signature: %d bytes, %v", bound, count, err)
+	if count, err := ed.flow.dialer.Read(data[:]); count != 0 || !errors.As(err, &reset) ||
+		reset.ResetCode != protocol.StreamResetCode_RST_REVOKED && reset.ResetCode != protocol.StreamResetCode_RST_TRANSFER_FAILED {
+		t.Errorf("Ana's open stream to Ed's laptop did not end as revoked or undeliverable within %s of the signature: %d bytes, %v", bound, count, err)
 	}
 	// nothing reaches his listener again, and he cannot open another
 	denyUserTeam4Socket(ctx, t, self.ana, userTeam2NotesSocket)

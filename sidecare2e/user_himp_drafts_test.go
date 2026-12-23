@@ -514,8 +514,9 @@ func testHimp7(t *testing.T) {
 		qualification.finish(t)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		// a busy host takes the 486 agents past the case's five minutes, which its close fails it for, and shows its other
-		// steps none the less
-		world.life, world.runWait = 18*time.Minute, 15*time.Minute
+		// steps none the less. The agents wait on the vault, not for a processor, and each batch for its last agent, so an
+		// arm's 108 work in two batches
+		world.life, world.runWait, world.parallel = 18*time.Minute, 15*time.Minute, 54
 	})
 }
 

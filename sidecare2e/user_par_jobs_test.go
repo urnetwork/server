@@ -380,7 +380,7 @@ func (self *userParBuilder) testNine(t testing.TB) {
 		} else if job.Status == "queued" && job.Why == "queued" && queued < 0 {
 			queued = index
 		} else {
-			t.Fatalf("%s started as %+v", id, job)
+			t.Fatalf("%s started as %+v:\n%s", id, job, userParShown(self.feed.shown()[from:]))
 		}
 	}
 	if len(running) != count-1 || queued < 0 || len(container.running()) != count-1 {

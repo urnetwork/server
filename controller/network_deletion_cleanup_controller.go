@@ -22,6 +22,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/task"
 )
 
@@ -68,6 +69,19 @@ func ScheduleRemoveDeletedNetworkDataInTx(
 func ScheduleDeletedNetworkCleanup(ctx context.Context) model.ScheduleNetworkRemovalsInTx {
 	return func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
 		ScheduleRemoveDeletedNetworkDataInTx(ctx, tx, deletedNetwork, server.NowUtc())
+		scheduleNetworkHostedDeleteInTx(ctx, tx, deletedNetwork)
+	}
+}
+
+// Queues what takes the deleted network's hosted store: its repos, its log and its devices' group objects
+// (sidecarrestore/network_hosted_delete.go). It reads the rows that name them, so it runs before the deletion takes
+// those. A user who leaves another's network takes no store along.
+func scheduleNetworkHostedDeleteInTx(ctx context.Context, tx server.PgTx, deletedNetwork *model.DeletedNetwork) {
+	if deletedNetwork.UserOnly {
+		return
+	}
+	for _, request := range model.NetworkHostedDeleteRequestsInTx(ctx, tx, deletedNetwork.NetworkId, server.NowUtc(), nil) {
+		server.Raise(sidecarhost.ScheduleInTx(ctx, tx, request))
 	}
 }
 

@@ -283,7 +283,7 @@ func testUserParKeysEnclave(ctx context.Context, t testing.TB, desk *userParDesk
 		return 0 <= userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, "read-main") && 0 <= userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, "read-mod")
 	})
 	if 0 <= userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, "status") {
-		t.Fatal("git status ended while it was held")
+		t.Fatalf("git status ended while it was held:\n%s", userParShown(events[from:]))
 	}
 	status.end(t, 0)
 	build.await(ctx, t)

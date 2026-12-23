@@ -170,7 +170,7 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 				continue
 			}
 			if row.LastOutcome != sidecar.ProgramScheduleCompleted {
-				return false, fmt.Errorf("the scheduled run ended as %q: %w", row.LastOutcome, self.whyUnfinished(ctx))
+				return false, fmt.Errorf("the scheduled run ended as %q: %w", row.LastOutcome, self.whyUnfinished(ctx, running))
 			}
 			return true, nil
 		}
@@ -178,20 +178,47 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 	})
 }
 
-// Why the last run did not complete, as its runner reports it just after the run's end is in the record.
-func (self *userCache9Program) whyUnfinished(ctx context.Context) error {
+// Why the last run did not complete, as its runner reports it just after the run's end is in the record, beside the laptop's
+// agents and what its catalog lists.
+func (self *userCache9Program) whyUnfinished(ctx context.Context, running *sidecar.Sidecar) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	agents := []string{}
 	for _, agent := range self.harness.Agents() {
 		agents = append(agents, agent.Name())
 	}
+	catalog := userCache9Catalog(ctx, running)
 	select {
 	case err := <-self.unfinished:
-		return fmt.Errorf("%w; the laptop's agents: %q", err, agents)
+		if refused := (*sidecar.ProgramRunRefusedError)(nil); errors.As(err, &refused) && refused.Err != nil {
+			// the person's sentence leaves out what the router said
+			err = fmt.Errorf("%w (%w)", err, refused.Err)
+		}
+		return fmt.Errorf("%w; the laptop's agents: %q; its catalog: %s", err, agents, catalog)
 	case <-ctx.Done():
-		return fmt.Errorf("its runner reported no reason; the laptop's agents: %q", agents)
+		return fmt.Errorf("its runner reported no reason; the laptop's agents: %q; its catalog: %s", agents, catalog)
 	}
+}
+
+// What a device's model catalog lists, why it lists no remote model where it does not, and whether its policy is current.
+func userCache9Catalog(ctx context.Context, running *sidecar.Sidecar) string {
+	router, err := running.InferRouter()
+	if err != nil {
+		return err.Error()
+	}
+	catalog, err := router.Catalog(ctx)
+	if err != nil {
+		return err.Error()
+	}
+	listed := []string{}
+	for _, entry := range catalog.Entries() {
+		listed = append(listed, fmt.Sprintf("%s-%s %s", entry.Provider, entry.Model, entry.Unavailable))
+	}
+	gate, err := running.ComputePolicyGate()
+	if err == nil {
+		_, err = gate.PolicyCurrent()
+	}
+	return fmt.Sprintf("%q, no remote model for %q, policy %v", listed, catalog.RemoteUnavailable(), err)
 }
 
 // The suite on the TEE model.

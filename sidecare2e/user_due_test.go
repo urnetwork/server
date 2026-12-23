@@ -23,7 +23,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -390,7 +389,8 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		stack.says(t, due26Laptop, dueCardView, "due 3:35 pm")
 		// the phone came to the run after the request, and shows each change of its clock
 		stack.says(t, due26Phone, dueCardView, "first pass in about 9 min · due 3:20 pm")
-		stack.says(t, due26Phone, due26RunView, string(sidecar.HarnessEventDeadline), name)
+		due := func(at time.Time) string { return `"due":"` + at.Local().Format("2006-01-02T15:04") }
+		stack.says(t, due26Phone, due26RunView, `"type":"`+string(sidecar.HarnessEventDeadline)+`"`, due(extended), due(later))
 	})
 }
 
@@ -3159,10 +3159,7 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 // drives of a small cluster.
 func (self *dueHostWorld) fundWrites(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const driveCount = 16
-	allotment := evsservice.DefaultBudgetLoopSettings()
-	allotment.Budget.DriveByteCount *= driveCount
-	(&dueStack{world: self.world}).fundWritesOf(ctx, t, allotment)
+	(&dueStack{world: self.world}).fundClusterWrites(ctx, t)
 }
 
 // DUE-18, steps 1 to 4. Dana gives an agent on build1, her 32-core enclave, 200

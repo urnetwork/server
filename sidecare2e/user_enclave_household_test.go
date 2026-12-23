@@ -80,6 +80,8 @@ func TestE2eUserEnc3(t *testing.T) {
 		link := calendar.awaitLink(ctx, guest, userTool3Label)
 		world.shareLink(ctx, t, guest, link.RepoId)
 		world.measure(ctx, t, room)
+		// the desk sends its run there over the overlay, as the phone manages the agents
+		world.reach(ctx, t, room, desk.core)
 		phone := world.manage(ctx, t, room, name)
 		think := func(turns ...*computetest.ScriptedTurn) {
 			t.Helper()
@@ -228,12 +230,34 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatalf("continue the run in the enclave: %v\n%s", moved.err, moved.output)
 		}
 		there := runs[1]
+		// the phone opens the enclave again, and so shows the run another device started there
+		if err := phone.view.Manage(phone.harness); err != nil {
+			t.Fatalf("open the enclave again on the phone: %v", err)
+		}
 		phone.read[there] = 0
 		phone.follow(ctx, t)
 		think(parDeskText(&computetest.ScriptedMatch{UserText: recall}, "By two fingers."))
 		if turn := phone.ask(ctx, t, there, recall); turn.answer != "By two fingers." || !strings.Contains(phone.promptOf("tansy canary"), "two fingers") {
 			t.Errorf("the run continued in the enclave answered %q", turn.answer)
 		}
+		// her desk takes the run back once it reads that the agent there is done, as the command would tell her
+		theirs, err := sidecar.ParseId(runs[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		continues, err := desk.core.SessionContinue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		unread := ""
+		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the desk to read that the enclave's agent is done", func(step context.Context) (bool, error) {
+			plan, err := continues.Plan(step, &sidecar.SessionContinueSpec{RunId: theirs})
+			if told := fmt.Sprint(err); err != nil && told != unread {
+				unread = told
+				t.Logf("the desk cannot read the enclave's run yet: %s", told)
+			}
+			return err == nil && !plan.Live && plan.LiveUnknown == "", nil
+		})
 		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2])
 		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
 		if back.err != nil || home == nil {

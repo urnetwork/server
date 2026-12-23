@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,34 +51,70 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.changeFiles(ctx, t)
 		journey.changeGit(ctx, t)
 		journey.changeWorktree(ctx, t)
+		journey.erase(ctx, t)
+		journey.finishChanges(ctx, t, closing, "docs", "code")
+		run.Complete()
+	})
+}
+
+func runUserFind4Away(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
+		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
+		journey.seed(ctx, t)
+		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
+		journey.changeGit(ctx, t)
 		journey.changeWhileAway(ctx, t)
 		search := []string{"-n", userFindLaunch}
 		journey.docs.searchOn(ctx, t, world.phone, nil, nil, search)
 		older := userFindRipgrep(ctx, t, journey.docs.checkout(ctx, t), journey.docs.url, search...)
 		world.loseStore(ctx, t, journey.docs, func() { journey.docs.searchAway(ctx, t, older, search...) })
-		journey.changeLargeAndBinary(ctx, t)
 		if run.Variant == userVariantStore {
 			journey.searchWithoutHolder(ctx, t)
 		}
-		journey.erase(ctx, t)
-		journey.searchUnindexed(ctx, t)
-
-		world.desk.checkModel(t)
-		world.phone.checkModel(t)
-		if run.Variant == userVariantStore {
-			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-				t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
-			}
-			if tip := world.HostedTip(ctx, t); tip != 0 {
-				t.Fatalf("api holds a log to %d", tip)
-			}
-		}
-		world.privacy.Check(ctx, t)
-		closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
-		closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs}, statements: world.statements("docs", "code")})
+		journey.finishChanges(ctx, t, closing, "docs", "code")
 		run.Complete()
 	})
+}
+
+func runUserFind4Unindexed(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
+		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
+		journey.seed(ctx, t)
+		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
+		journey.changeLargeAndBinary(ctx, t)
+		journey.searchGitIndexed(ctx, t)
+		journey.searchUnindexed(ctx, t)
+		journey.finishChanges(ctx, t, closing, "docs", "code")
+		run.Complete()
+	})
+}
+
+// The end of each of FIND-4's three tests, which share its steps so that each ends within a P0 case's five minutes: both
+// agents did all that was asked, a Community network's repos never reached the hosted services, and the close holds.
+func (self *userFind4Journey) finishChanges(ctx context.Context, t testing.TB, closing *caseClose, repos ...string) {
+	t.Helper()
+	self.desk.checkModel(t)
+	self.phone.checkModel(t)
+	if self.Nas != nil {
+		if calls := append(self.Ingress.Calls("", "evs", ""), self.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+			t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
+		}
+		if tip := self.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api holds a log to %d", tip)
+		}
+	}
+	self.privacy.Check(ctx, t)
+	closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
+	closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
+	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.docs}, statements: self.statements(repos...)})
 }
 
 type userFind4Journey struct {
@@ -283,6 +320,34 @@ func (self *userFind4Journey) changeWorktree(ctx context.Context, t testing.TB) 
 	check("after the push", shown[2:])
 }
 
+// Step 4's end: once the index of a git push has landed, the phone's search reads its candidates alone again. It opens the
+// pushed file that matches and never the one the index rules out.
+func (self *userFind4Journey) searchGitIndexed(ctx context.Context, t testing.TB) {
+	t.Helper()
+	matching, other := "Its "+userFindLaunch+" is an hour.\n", "Nobody opens this page on a Sunday.\n"
+	files := map[string]string{userFindCodePath: matching, "pages/closed.txt": other}
+	calls := []*userFindCall{userFindGit("init", self.code.remote)}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		calls = append(calls, &userFindCall{name: "write", writes: true, args: map[string]any{"path": userBot1CloneDir + "/" + path, "content": files[path]}},
+			userFindGit("add", "--", path))
+	}
+	calls = append(calls, userFindGit("commit", "-m", "Say when the gate opens"), userFindGit("push", "-u", "origin", "main"))
+	mark := self.opened.mark()
+	shown := self.desk.ask(ctx, t, calls...)
+	if text := shown[len(shown)-1].text; !strings.Contains(text, "main -> main") {
+		t.Fatalf("the agent's push printed %q", text)
+	}
+	maps.Copy(self.code.files, files)
+	self.awaitGitIndex(ctx, t, self.code, "Sunday")
+	if notices := self.code.searchOn(ctx, t, self.phone, nil, nil, []string{"-n", userFindLaunch}); len(notices) != 0 {
+		t.Fatalf("the phone's search of what git pushed held something back: %q", notices)
+	}
+	if !self.opened.has(self.phone.core, mark, matching) || self.opened.has(self.phone.core, mark, other) {
+		t.Fatalf("over an indexed git push the phone read the file that matches %t, and the one ruled out %t",
+			self.opened.has(self.phone.core, mark, matching), self.opened.has(self.phone.core, mark, other))
+	}
+}
+
 // Step 6: the laptop pushes to both repos while the phone is offline. The phone answers from the last heads it has and
 // says how old they are, and the first search back online shows both changes.
 func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB) {
@@ -448,7 +513,7 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 		var err error
 		self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
 		if err != nil || !preview.Removed || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
-			t.Fatalf("preview the erasure of %s: %+v, %v", path, preview, err)
+			t.Fatalf("preview the erasure of %s: %+v, %v\n%s", path, preview, err, self.Laptop.recentLogs())
 		}
 		var erased *sidecar.EvsFileErased
 		self.withDryRuns(ctx, t, func() {

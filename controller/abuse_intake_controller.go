@@ -225,6 +225,9 @@ func abuseIntakeActionKinds(
 	switch report.Category {
 	case model.AbuseCategoryPhishing, model.AbuseCategoryMalware, model.AbuseCategoryCommandAndControl,
 		model.AbuseCategoryExposedPanel, model.AbuseCategoryCompromise:
+		if left, climbed := model.AbuseTargetRungLeft(model.GetAbuseTargetCaseIds(ctx, history, join.Target), history, now); climbed {
+			return left
+		}
 		// the ladder's rung: a kill, a label kill and a halt for a network
 		// already struck, a suspension, or nothing for a host already killed
 		return step.ActionKinds

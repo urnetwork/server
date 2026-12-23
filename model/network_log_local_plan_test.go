@@ -86,11 +86,30 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 			}
 			hasGenesis[networkId] = true
 		}
+		released := func(networkId server.Id) {
+			held(networkId)
+			server.Tx(ctx, func(tx server.PgTx) {
+				recordConfigLogHandbackInTx(ctx, tx, networkId)
+			})
+		}
+		// a log that waits for its hand-back is the device's where the plan stores there, and api's, taking no entry, where
+		// the plan hosts it
+		inGraces, waits := map[string]bool{"Pro whose own store took its log over": true}, map[string]bool{"a compute plan whose log is still to come back": true}
 		for _, c := range []struct {
 			name  string
 			setUp func(networkId server.Id)
 			local bool
 		}{
+			{"Pro whose own store took its log over", func(networkId server.Id) {
+				testNetworkLogLocalPro(ctx, networkId, now.Add(-2*day), now.Add(30*day))
+				testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-day))
+				released(networkId)
+			}, true},
+			{"a compute plan whose log is still to come back", func(networkId server.Id) {
+				testNetworkLogLocalPlan(ctx, networkId, now.Add(-day))
+				testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-day))
+				released(networkId)
+			}, false},
 			{"Pro, its first device enrolled on Pro", func(networkId server.Id) {
 				testNetworkLogLocalPro(ctx, networkId, now.Add(-2*day), now.Add(30*day))
 				testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-day))
@@ -146,11 +165,11 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 			networkDowngradeGraceSnapshotLocal.forget(networkId)
 
 			local, inGrace, err := NetworkLogLocal(ctx, networkId)
-			if err != nil || local != c.local || inGrace {
+			if err != nil || local != c.local || inGrace != inGraces[c.name] {
 				t.Errorf("%s: its log is local %t, in a grace %t, %v, want local %t", c.name, local, inGrace, err, c.local)
 			}
 			refusal := ConfigLogAppendLocalCheck(ctx, networkId)
-			if refused := refusal != nil; refused != c.local {
+			if refused := refusal != nil; refused != (c.local || waits[c.name]) {
 				t.Errorf("%s: api's log takes an entry with %v", c.name, refusal)
 			}
 			// a gate that holds Postgres, and one that reads api's limits, confirm api's marker for the same networks

@@ -211,13 +211,19 @@ func (self *life1Publisher) notices(ctx context.Context, t testing.TB, caseId se
 	return taken, lifted
 }
 
-// Dana appeals caseId and the reviewer behind bearer lifts what it did.
-func (self *life1Publisher) appeal(ctx context.Context, t testing.TB, caseId server.Id, bearer string) {
+// One of the staff upholds each step the machine took on caseId, Dana appeals, and another of them lifts what it did.
+func (self *life1Publisher) appeal(ctx context.Context, t testing.TB, caseId server.Id, first string, second string) {
 	t.Helper()
+	for _, action := range model.GetAbuseCaseActions(ctx, caseId) {
+		lifeReportStaffCall(t, ctx, self.world, first, http.StatusOK, map[string]any{
+			"kind": "review", "case_id": caseId, "action_id": action.ActionId, "decision": "uphold",
+			"reason": "The fixture report needs a second review.",
+		}, nil)
+	}
 	var appeal model.AbuseAppealResult
 	lifeReportJson(t, ctx, self.world, http.MethodPost, "/abuse/appeal", self.credential, http.StatusOK,
 		&model.AbuseAppealArgs{CaseId: caseId, Reason: "The page is Dana's harmless fixture publication."}, &appeal)
-	lifeReportStaffCall(t, ctx, self.world, bearer, http.StatusOK, map[string]any{
+	lifeReportStaffCall(t, ctx, self.world, second, http.StatusOK, map[string]any{
 		"kind": "decide_appeal", "appeal_id": appeal.AppealId, "decision": "granted", "reason": "The publication is harmless.",
 	}, nil)
 }
@@ -259,7 +265,7 @@ func TestE2eUserLife1RepeatOffence(t *testing.T) {
 			"protected_names: {roots: [%q], platform: [platform.fixture.example]}\ntrusted_flaggers: [{id: %q}]\nappeal_url: https://appeals.fixture.example/case\n",
 			strings.TrimSuffix(world.HostsSettings().TlsEdgeRoot, "."), lifeReportFlagger,
 		))()
-		flagger, reviewer, _ := installLifeReportCredentials(t)
+		flagger, reviewer, second := installLifeReportCredentials(t)
 		defer controller.InstallAbuseEffects()()
 		defer controller.SetAbuseRecordMailer(&lifeReportMailbox{})()
 
@@ -319,13 +325,13 @@ func TestE2eUserLife1RepeatOffence(t *testing.T) {
 			{standing: sidecar.AbuseStandingRestricted, served: []string{"shop", "notes"}},
 			{served: []string{"page", "shop", "notes"}},
 		}
-		dana.appeal(ctx, t, caseIds[2], reviewer)
+		dana.appeal(ctx, t, caseIds[2], reviewer, second)
 		dana.requireServed(ctx, t)
 		if standing := dana.standing(ctx, t); standing != sidecar.AbuseStandingRestricted {
 			t.Errorf("with the suspension lifted Dana's standing is %s", standing)
 		}
 		for index, lift := range lifts {
-			dana.appeal(ctx, t, caseIds[1-index], reviewer)
+			dana.appeal(ctx, t, caseIds[1-index], reviewer, second)
 			dana.requireServed(ctx, t, lift.served...)
 			if standing := dana.standing(ctx, t); lift.standing != "" && standing != lift.standing {
 				t.Errorf("after lift %d Dana's standing is %s, want %s", index+2, standing, lift.standing)

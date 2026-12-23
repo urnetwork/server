@@ -161,13 +161,15 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 		t.Skip("requires ripgrep, the oracle of every rg call")
 	}
 	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), git: git}
-	sidecar.UseInferReleaseManifestForTest(t, newUserBotFileModel(t, nil).Manifest())
+	useUserFindModel(t)
 	name := settings.Variant
 	if name == "" {
 		name = run.Variant
 	}
 	variant := DefaultUserVariantSettings(name)
 	variant.OpenApp = settings.OpenApp
+	// the NAS answers dry runs, which a store whose clock the kernel calls unsynchronized runs none of
+	variant.ClockGuarded = []string{userVariantNas}
 	if settings.Mail {
 		variant.PhoneComponents = append(variant.PhoneComponents, sdk.SidecarComponentMail)
 		self.userVariantWorld = newUserVariantMailWorld(t, variant)
@@ -287,6 +289,16 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 		}
 		return
 	}
+	// a request on a connection that was open answers nothing until the store's silence ends it, which is longer than a
+	// tool call may take; from then on the app says the store is away, and each search answers at once
+	if err := waitUserFind(ctx, t, func() error {
+		if phone.core.StoreHolderAway() == nil {
+			return errors.New("the phone still takes its store for reachable")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	shown := phone.ask(ctx, t, call)[0]
 	text, notices := userFindRgText(shown)
 	if text != older {
@@ -297,15 +309,32 @@ func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older st
 	}
 }
 
+// The agents' model, whose window holds all that a case's searches show: an agent out of room asks its model to sum up
+// what it read, and no script answers that.
+func userFindModel() *sidecar.InferManifestModel {
+	model := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
+	model.ContextWindow = 1024 * 1024
+	return model
+}
+
+// Has every app of the test list the agents' model. Call it before the first one starts.
+func useUserFindModel(t testing.TB) {
+	t.Helper()
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{userFindModel()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+}
+
 // Opens an agent in app, on a phone where mobile is set. device is what the case's close calls the app.
 func openUserFindAgent(ctx context.Context, t testing.TB, name string, device string, app *sdk.Sidecar, mobile bool) *userFindAgent {
 	t.Helper()
 	prepareUserBotFileRecord(ctx, t, app.Core())
-	// a window that holds all a case's searches show: an agent out of room asks its model to sum up what it read, and
-	// no script answers that
-	model := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
-	model.ContextWindow = 1024 * 1024
-	self := &userFindAgent{userToolStation: newUserToolStation(t, app.Core(), model), name: name, device: device}
+	self := &userFindAgent{userToolStation: newUserToolStation(t, app.Core(), userFindModel()), name: name, device: device}
+	// an agent whose turns leave its plan's step behind is reminded of the step it wrote itself, and a turn that wrote a
+	// file leaves a memory, which a later prompt of like words begins with; a tainted run leaves neither
+	self.model.own = []string{"the plan", "memory"}
 	view, err := app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":%t}`, t.TempDir(), mobile))
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +495,7 @@ func (self *userFindAgent) ask(ctx context.Context, t testing.TB, calls ...*user
 	for index, call := range calls {
 		result := turn.call(t, ids[index])
 		if result.failed && !call.mayFail {
-			t.Fatalf("%s on the %s failed: %s", call.name, self.name, result.text)
+			t.Fatalf("%s %.300v on the %s failed: %s", call.name, call.args, self.name, result.text)
 		}
 		showUserFind(self.device, "its agent's work", result.text)
 		shown = append(shown, result)
@@ -907,6 +936,25 @@ func waitUserFind(ctx context.Context, t testing.TB, check func() error) error {
 func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent *userFindAgent) {
 	t.Helper()
 	self.awaitWord(ctx, t, agent, userFindGuideWord)
+}
+
+// Waits until `ur search` on the laptop finds word, which a file that git pushed holds, by the repo's index: that follows
+// each git push at once, in a push of its own.
+func (self *userFindWorld) awaitGitIndex(ctx context.Context, t testing.TB, repo *userFindRepo, word string) {
+	t.Helper()
+	if err := waitUserFind(ctx, t, func() error {
+		output, err := self.Laptop.command(ctx, "search", word, "--repo="+repo.id.String(), "--format=json").Output()
+		found := &sidecar.SearchToolResult{}
+		if err == nil {
+			err = json.Unmarshal(output, found)
+		}
+		if err != nil || !slices.ContainsFunc(found.Hits, func(hit *sidecar.SearchToolHit) bool { return hit.Source == "index" }) {
+			return fmt.Errorf("ur search printed %.2000s: %v", output, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("wait for the index of what git pushed: %v", err)
+	}
 }
 
 // Waits until the device's index covers the head and finds word, which files of the repo hold. An rg there first tells

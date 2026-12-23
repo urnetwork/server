@@ -38,6 +38,7 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 	closing := newCaseClose(t, "TEAM-3", nil)
 	closing.leaveOut("the case enrolls devices and moves no file", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads who signed each admission in the network's own log", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: the case makes keys, enrolls devices and answers them"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		variant := DefaultUserVariantSettings(userVariantHosted)
 		variant.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -124,9 +125,12 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 		numbers := map[string]string{}
 		for name, device := range waiting {
 			numbers[name] = awaitUserTeam3Device(ctx, t, phone.app, device.Sidecar().Identity().SidecarId)
-			if shown, err := device.Sidecar().SafetyNumber(); err != nil || shown != numbers[name] {
+			shown, err := device.Sidecar().SafetyNumber()
+			if err != nil || shown != numbers[name] {
 				t.Fatalf("%s shows the safety number %q, %v, and Ben's phone %q", name, shown, err, numbers[name])
 			}
+			closing.Screens().Showed("ben's phone", "the number of "+name, numbers[name])
+			closing.Screens().Says("ben's phone", "the number of "+name, shown)
 		}
 		numbers["the server"] = awaitUserTeam3Device(ctx, t, phone.app, rack.Binding.SidecarId)
 		observer := ana.Follower().Client()
@@ -418,6 +422,7 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		if err := errors.Join(
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+			closing.expectRemovedAuthKeys(1, "the enclave's spent key, which Ben's launch made, went with his membership"),
 		); err != nil {
 			t.Fatal(err)
 		}
