@@ -665,15 +665,15 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 
 		// the desktop is the store, and the mail is still on the laptop, which receives
 		desktop := home.open(t, userHome9Desktop, sdk.SidecarHostClassDesktop, true)
+		home.standIsland(t, desktop)
 		desktop.becomeStore(ctx, t)
-		home.standOwn(t, desktop)
 		home.awaitListener(t, laptop, laptop, desktop)
 		still := home.shopWrites(t, "the letter to the laptop", home.Address)
 		home.shopDelivers(t, still)
 		home.reads(t, laptop, still)
 
 		// he joins the laptop to the store and moves its island there
-		home.joinTo(t, desktop, laptop)
+		desktop.admit(ctx, t, laptop)
 		home.await(ctx, t, "the laptop's word that its storage waits to move", func() error {
 			if bar := home3Bar(ctx, t, laptop.app); bar.Kind != "waiting" {
 				return fmt.Errorf("its bar reads %+v", bar)

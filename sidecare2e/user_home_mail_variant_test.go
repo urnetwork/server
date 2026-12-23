@@ -278,16 +278,10 @@ func (self *userHome9) standOwn(t testing.TB, device *bwApp) {
 // Joins a device to the network's store, which the receiver holds.
 func (self *userHome9) join(t testing.TB, device *bwApp) {
 	t.Helper()
-	self.joinTo(t, self.Receiver, device)
-}
-
-// Joins a device to the network's store on holder.
-func (self *userHome9) joinTo(t testing.TB, holder *bwApp, device *bwApp) {
-	t.Helper()
-	holder.admit(self.ctx, t, device)
+	self.Receiver.admit(self.ctx, t, device)
 	self.standApp(self.ctx, t, device.userSdkPhone)
 	self.Phone = device.userSdkPhone
-	version := holder.app.Core().ConfigFollower().Client().Pin().GetVersion()
+	version := self.Receiver.app.Core().ConfigFollower().Client().Pin().GetVersion()
 	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(self.ctx, version); err != nil {
 		t.Fatalf("the %s follows Sam's policy: %v", device.Name, err)
 	}
