@@ -511,6 +511,16 @@ func liftAbuseSmtpHaltAction(ctx context.Context, action *model.AbuseAction) (li
 	return lifted, err
 }
 
+// When a mail halt §21 takes at now ends: SmtpHaltDuration later, as each of SMTP's own does. A halt with no end has no
+// row to write (abuseMailHaltOf), so it would never act. nil for every other kind, which holds until its review.
+func abuseMailHaltUntil(kind model.AbuseActionKind, now time.Time) *time.Time {
+	if kind != model.AbuseActionKindMailHalt && kind != model.AbuseActionKindMailLabelHalt {
+		return nil
+	}
+	untilTime := now.Add(smtpedgeservice.SmtpHaltDuration).UTC()
+	return &untilTime
+}
+
 // The SMTP halt a §21 mail action stands for, as its effect writes it back (model.EnsureAbuseSmtpHalt): its id the
 // action's, its network the action's, the burner label the first name of a mail_label_halt's target, and its start
 // one SmtpHaltDuration before the action's until, under §21's trigger, since the record carries none of SMTP's.

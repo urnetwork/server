@@ -264,6 +264,10 @@ func TestE2eUserLife1RepeatOffence(t *testing.T) {
 		defer controller.SetAbuseRecordMailer(&lifeReportMailbox{})()
 
 		dana := newLife1Publisher(ctx, t, world, "page", "shop", "notes")
+		// past its first days, whose probation stands before any restriction (QD-194)
+		if err := worldAgeNetwork(ctx, dana.network.NetworkId, model.DefaultAbuseSettings().ProbationAge+time.Hour); err != nil {
+			t.Fatal(err)
+		}
 		life1PlantPage(world)
 		dana.requireServed(ctx, t, "page", "shop", "notes")
 		steps := []struct {
@@ -458,7 +462,7 @@ func TestE2eUserLife1RoleMailbox(t *testing.T) {
 			`Content-Type: multipart/mixed; boundary="`+sidecartest.SmtpFixtureBoundary+`"`, "",
 			"--"+sidecartest.SmtpFixtureBoundary, "Content-Type: text/plain; charset=utf-8", "", "I never asked for this: "+words, "",
 			"--"+sidecartest.SmtpFixtureBoundary, "Content-Type: message/rfc822", "Content-Disposition: attachment", ""),
-			append(slices.Clone(sent.raw), "\r\n--"+sidecartest.SmtpFixtureBoundary+"--\r\n"...)...)
+			append(life2Received(world, sent, sent.raw, sent.row.EndTime), "\r\n--"+sidecartest.SmtpFixtureBoundary+"--\r\n"...)...)
 		if err := mail.deliver(forward); err != nil {
 			t.Fatalf("the forwarded message was not taken: %v", err)
 		}
@@ -528,6 +532,7 @@ func (self *life1Pager) opened() []pager.Page {
 func TestE2eUserLife1RegistrarNotice(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-1", userVariantHosted)
 	closing := newLife1Close(t)
+	lifeCloseNoDevice(closing, "no network of the case has a device to store by, and a notice leaves a case and a page")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mail := newLife1MailWorld(t, closing, 0)
 		world := mail.world

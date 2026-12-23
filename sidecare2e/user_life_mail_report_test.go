@@ -739,10 +739,15 @@ func life2Feedback(ctx context.Context, t testing.TB, world *World, sent *life2S
 // The report of the operator before it signs it, about raw as its MX would have taken it from sent's address at that
 // time.
 func life2FeedbackText(world *World, sent *life2SentMail, raw []byte, at time.Time, kind string, headersOnly bool) []byte {
-	mx := world.dnssec.sender
+	return sidecartest.BuildSmtpArfReport(world.dnssec.sender.Domain(), kind, life2Received(world, sent, raw, at), headersOnly)
+}
+
+// raw as it lies in the recipient's mailbox, under the line her own mail host wrote when it took it from sent's address
+// at that time.
+func life2Received(world *World, sent *life2SentMail, raw []byte, at time.Time) []byte {
 	received := fmt.Appendf(nil, "Received: from %s ([%s]) by %s; %s\r\n",
-		world.HostsSettings().SmtpHeloName, sent.row.SendingAddress, mx.settings.MxHost, at.UTC().Format(time.RFC1123Z))
-	return sidecartest.BuildSmtpArfReport(mx.Domain(), kind, append(received, raw...), headersOnly)
+		world.HostsSettings().SmtpHeloName, sent.row.SendingAddress, world.dnssec.sender.settings.MxHost, at.UTC().Format(time.RFC1123Z))
+	return append(received, raw...)
 }
 
 func life2ReportNetwork(ctx context.Context, t testing.TB, world *World, network *mailNetwork) *mailReportNetwork {

@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -392,6 +393,62 @@ func joinFeatHosted(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 }
 
+// joinFeatHosted for a phone: the app shows the store and its number, and the person says yes there.
+func joinFeatHostedApp(ctx context.Context, t testing.TB, world *userVariantWorld, app *sdk.Sidecar) {
+	t.Helper()
+	join, holder := &sidecar.StoreJoinReport{}, world.Nas.Binding.SidecarId
+	read := func(refresh bool) *sidecar.StoreJoinReportCandidate {
+		t.Helper()
+		value := userVariantResult(ctx, t, "read the phone's store join", func(callback sdk.SidecarResultCallback) {
+			app.Storage().GetStoreJoin(refresh, callback)
+		})
+		join = &sidecar.StoreJoinReport{}
+		if err := json.Unmarshal([]byte(value), join); err != nil {
+			t.Fatal(err)
+		}
+		at := slices.IndexFunc(join.Candidates, func(candidate *sidecar.StoreJoinReportCandidate) bool { return candidate.Holder == holder })
+		if at < 0 {
+			return nil
+		}
+		return join.Candidates[at]
+	}
+	defer func() {
+		if t.Failed() {
+			t.Logf("the phone's join reads %+v", join)
+		}
+	}()
+	// the open screen looks again every few seconds: the NAS's store may have reached api after the first look
+	candidate, looked := read(true), time.Now()
+	awaitPassiveVaultT3(t, ctx, "the hosted storage in the phone's join", func(context.Context) (bool, error) {
+		look := 5*time.Second < time.Since(looked)
+		if look {
+			looked = time.Now()
+		}
+		candidate = read(look)
+		return candidate != nil && candidate.SafetyNumber != "", nil
+	})
+	if !candidate.Hosted {
+		t.Fatalf("the phone's join names the NAS's old store: %+v", candidate)
+	}
+	approving, number := world.previewAdmission(ctx, t, join.SidecarId.String())
+	if candidate.SafetyNumber != number {
+		t.Fatalf("the phone shows %s and the NAS %s", candidate.SafetyNumber, number)
+	}
+	approving.Answer("yes")
+	approving.Finish()
+	holderId, err := sdk.ParseId(holder.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	userVariantResult(ctx, t, "join the hosted storage", func(callback sdk.SidecarResultCallback) {
+		app.Storage().ConfirmStoreJoin(holderId, number, callback)
+	})
+	awaitPassiveVaultT3(t, ctx, "the phone to use the hosted storage", func(context.Context) (bool, error) {
+		read(false)
+		return join.Joined != nil && join.Hosted, nil
+	})
+}
+
 // HOME-7's "Move the NAS store, then the phone's island". Sam's NAS holds the network's store, and her laptop and phone
 // each keep a repo of their own. On her compute plan the NAS's store moves up first and its log is the hosted one. The
 // laptop and the phone then join that log, each once she compared the number the NAS shows for it, and only then does
@@ -507,13 +564,7 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		}
 
 		// the phone does in its app
-		joinUserVariantApp(ctx, t, world.Phone, nas.Binding.SidecarId, func(sidecarId string) (string, func()) {
-			approving, number := world.previewAdmission(ctx, t, sidecarId)
-			return number, func() {
-				approving.Answer("yes")
-				approving.Finish()
-			}
-		})
+		joinFeatHostedApp(ctx, t, world, app)
 		if migration := moveFeatApp(ctx, t, app, "phone"); !featMoved(migration, phoneRepoId) {
 			t.Errorf("the phone's move ended as %+v", migration)
 		}

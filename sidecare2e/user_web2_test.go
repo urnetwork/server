@@ -658,6 +658,9 @@ func TestE2eUserWeb2LiveChange(t *testing.T) {
 		browser.enters(ctx, t, site, "/admin")
 		guest := browser.page(ctx, t, site)
 		guest.reads(ctx, t, "/admin", "required", "none", true)
+		guest.leaves(t)
+		// Vic paid for his one page while the site asked him to, and Dana for the rest
+		world.settle(ctx, t, vic)
 	})
 }
 

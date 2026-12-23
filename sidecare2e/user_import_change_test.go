@@ -621,6 +621,9 @@ func TestE2eUserImp13(t *testing.T) {
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
 		people := []*userImportRoomWorld{dana, sam}
+		for _, person := range people {
+			person.signInDesk(ctx, t)
+		}
 		pinned := dana.head(ctx, t, source)
 		dana.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: dana.pack(t, stack), Commit: pinned})
 		rooms := []*userImportRoom{dana.getWithFault(ctx, t, qualification, stack, stack), sam.get(ctx, t, stack, stack)}
@@ -782,19 +785,8 @@ func userImportRows(ctx context.Context, t testing.TB, device string, app *sdk.S
 		t.Fatalf("%s's programs don't list %s", device, name)
 	}
 	rows := []string{program.Name}
-	refused := 0
-	defer func() {
-		if refused != 0 {
-			t.Logf("%s's list of harnesses was refused %d times while its session with the daemon moved", device, refused)
-		}
-	}()
 	awaitPassiveVaultT3(t, ctx, device+" to list the import among its harnesses", func(context.Context) (bool, error) {
 		raw, err := app.RemoteHarnesses().List()
-		// a list belongs to the session it was asked in: where a status of the daemon's came in meanwhile, the app reads again
-		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
-			refused++
-			return false, nil
-		}
 		if err != nil {
 			return false, err
 		}
@@ -880,6 +872,7 @@ func TestE2eUserImp11(t *testing.T) {
 			"and asks before it writes or sends."
 		world.public.addSite(site, netip.MustParseAddr("203.0.113.141"), map[string]*computetest.FakeWebPage{"/guide": {Body: []byte(page)}})
 		world.saveMailPolicy(ctx, t)
+		world.signInDesk(ctx, t)
 		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
 		classifier.installCheck(ctx, t)
 		classifier.acknowledge(ctx, t, safeDeskAutoNotice)
