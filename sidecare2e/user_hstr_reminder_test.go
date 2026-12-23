@@ -238,12 +238,12 @@ func runHstr12Strong(t testing.TB, ctx context.Context, desk *hstr12Desk) {
 	if got := hstr12Heard(again, sidecar.AgentSummaryReminderText); got != 2 {
 		t.Errorf("a quarter of an hour after its summary the strong agent has heard %d reminders:\n%s", got, dueTail(again))
 	}
-	if early, now := hstr12Heard(planned, hstr12TimeReminder), hstr12Heard(again, hstr12TimeReminder); early != 0 || now != 1 {
-		t.Errorf("with seven of its 42 minutes left the strong agent has heard of the time %d times, and %d before:\n%s", now, early, dueTail(again))
-	}
 	last := agent.turn(ctx, t, 5*time.Minute)
 	if got := hstr12Heard(last, sidecar.AgentSummaryReminderText); got != 2 {
 		t.Errorf("having written its summary the strong agent has heard %d reminders", got)
+	}
+	if early, now := hstr12Heard(again, hstr12TimeReminder), hstr12Heard(last, hstr12TimeReminder); early != 0 || now != 1 {
+		t.Errorf("with 7 of its 42 minutes left the strong agent has heard of the time %d times, and with 12 left %d:\n%s", now, early, dueTail(last))
 	}
 	desk.idle(ctx, t, agent.live)
 	desk.workspaceHolds(t, hstr12Order, "Ten boxes.\n")
