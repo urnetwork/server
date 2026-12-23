@@ -347,6 +347,7 @@ func TestE2eUserDec1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		hearCaseApp(t, locked)
 		home.app = locked
 		awaitUserSdkState(ctx, t, home.app, sidecar.SidecarStateLocked, "")
 		home.refuseStartOver(ctx, t, false, sdk.SidecarCodeStartOverLocked)

@@ -513,10 +513,6 @@ func TestE2eUserMerge15(t *testing.T) {
 	withProgramWorldOf(t, setup, func(t testing.TB, ctx context.Context, world *programWorld) {
 		desk := &merge15Desk{programWorld: world, ben: setup.memberDevice}
 		approved, other := world.mailbox.Address, world.sender
-		// only a verified network may mail anyone outside it
-		if err := world.world.VerifyNetwork(ctx, world.mailbox.Network, false, nil); err != nil {
-			t.Fatal(err)
-		}
 		mismatches := []*merge15Mismatch{
 			{name: "recipient", recipients: []string{approved, other}, change: func(digest *merge15Digest) {
 				desk.narrow(ctx, t, digest, func(request *sidecar.ProgramPageScheduleRequest) {

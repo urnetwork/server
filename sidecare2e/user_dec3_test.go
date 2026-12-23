@@ -122,27 +122,57 @@ func openUserDecTeamPhone(ctx context.Context, t testing.TB, world *World, root 
 	}
 }
 
-// The seats as they are billed today: a live subscription pays for the base's included seats whoever uses them, every
-// member active in the seat window is used and metered, and without a subscription nothing is paid or metered. Owner
-// decision 929's seats, bought up front and kept until removed, change the read and the invoice together: when they
-// land, this one function and userDecSeatInvoice change with them.
+// The seats of a team whose people fit in the plan's own (DESIGN.md 20.9,
+// "Seats as built"): a live subscription pays for the included ones whoever
+// holds them, and every member at work or not holds one. Without a subscription
+// nothing is paid. A person past them waits for a seat bought up front.
 type userDecSeats struct {
-	paid    int64
-	used    int64
-	metered int64
+	paid int64
+	used int64
 }
 
-func userDecSeatsAsBilled(subscribed bool, active int64) *userDecSeats {
-	seats := &userDecSeats{used: active}
+func userDecSeatsAsBilled(subscribed bool, people int64) *userDecSeats {
+	seats := &userDecSeats{used: people}
 	if subscribed {
-		seats.paid, seats.metered = userPay6IncludedSeats, active
+		seats.paid = userPay6IncludedSeats
 	}
 	return seats
 }
 
-// What the fixture's processor bills for a period of those seats, in cents: the base, and each seat past it.
+// What the fixture's processor bills for a period of those seats, in cents: the base, and each seat bought past it.
 func userDecSeatInvoice(seats *userDecSeats) int64 {
-	return userPay6MonthlyCents * (1 + max(0, seats.metered-seats.paid))
+	return userPay6MonthlyCents * (1 + max(0, seats.paid-userPay6IncludedSeats))
+}
+
+// What the app's Team screen reads of its seats.
+type userDecSeatScreen struct {
+	userDecTeamAnswer
+	Seats *struct {
+		Paid         int64 `json:"paid"`
+		Used         int64 `json:"used"`
+		WaitingCount int64 `json:"waiting_count"`
+		Waiting      []struct {
+			MemberId string `json:"member_id"`
+			Email    string `json:"email"`
+			Mine     bool   `json:"mine"`
+		} `json:"waiting"`
+	} `json:"seats"`
+	SeatUsd    float64 `json:"seat_usd"`
+	Sold       bool    `json:"sold"`
+	MayApprove bool    `json:"may_approve"`
+	// a quote's, and an approval's
+	OrderId     string `json:"order_id"`
+	AmountCents int64  `json:"amount_cents"`
+	LetInCount  int    `json:"let_in_count"`
+}
+
+func readUserDecSeatScreen(t testing.TB, what string, answer string, err error) *userDecSeatScreen {
+	t.Helper()
+	screen := &userDecSeatScreen{}
+	if err != nil || json.Unmarshal([]byte(answer), screen) != nil {
+		t.Fatalf("%s: %s, %v", what, answer, err)
+	}
+	return screen
 }
 
 // Sees every request the API answers, and keeps the bodies of the auth key's own route.
@@ -333,13 +363,12 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the screens and the meter are read at one count of people, and the processor bills what the meter reported
-	requireBilled := func(day time.Time, active int64) {
+	// the screens and the invoice show the same paid seats, and the day's usage the ones held
+	requireBilled := func(day time.Time, seats *userDecSeats) {
 		t.Helper()
-		seats := userDecSeatsAsBilled(true, active)
 		requireUserDecSeats(ctx, t, admins, seats)
-		requireUserPay6SeatMeter(ctx, t, team.NetworkId, day, seats.metered)
-		if err := account.SetSeats(seats.metered); err != nil {
+		requireUserPay6SeatMeter(ctx, t, team.NetworkId, day, seats.used)
+		if err := account.SetSeats(seats.paid); err != nil {
 			t.Fatal(err)
 		}
 		storeClock.Advance(max(0, account.PeriodEnd().Sub(storeClock.Now())))
@@ -347,13 +376,13 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 			t.Fatal(err)
 		}
 		invoices := account.Invoices()
-		if invoice := invoices[len(invoices)-1]; invoice.Seats != seats.used || invoice.Amount != userDecSeatInvoice(seats) {
+		if invoice := invoices[len(invoices)-1]; invoice.Seats != seats.paid || invoice.Amount != userDecSeatInvoice(seats) {
 			t.Errorf("the invoice bills %d seats at %d cents where the screens show %d used of %d", invoice.Seats, invoice.Amount, seats.used, seats.paid)
 		}
 	}
-	requireBilled(day, 2)
+	requireBilled(day, userDecSeatsAsBilled(true, 2))
 
-	// 1 and 3. Ben invites Cleo from his phone, Dee follows, and the fourth person at work is one seat past the base.
+	// 1 and 3. Ben invites Cleo from his phone, who takes the last of the three seats.
 	cleoPerson, err := world.NewPerson(ctx, "cleo")
 	if err != nil {
 		t.Fatal(err)
@@ -378,8 +407,8 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	if _, err := team.AddMemberDevices(ctx, cleo, nil, 1); err != nil {
 		t.Fatal(err)
 	}
-	dee := addUserPay6Member(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-	requireBilled(day.AddDate(0, 0, 1), 4)
+	dee := addUserDec3SeatBuyer(ctx, world, closing, team, ana.app, benPhone.app)
+	requireBilled(day.AddDate(0, 0, 1), &userDecSeats{paid: userPay6IncludedSeats + 1, used: userPay6IncludedSeats + 1})
 	qualification.checkpoint(ctx, world.computeLedgerWorld, userDec3Checkpoints[1], world.client(desktop), nil)
 
 	// Ben ends the key Ana named, and its name leaves the config with it.
@@ -420,6 +449,66 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 		},
 	)
 	closing.finish(ctx, t)
+}
+
+// Dee is the fourth person. Her join waits, on both admins' screens and as
+// Ana's own on hers, until Ana reads the price on her phone and buys the seat,
+// which Ben's phone may not. It is charged once and Dee is let in.
+func addUserDec3SeatBuyer(ctx context.Context, world *computeLedgerStripeFixture, closing *caseClose, team *WorldTeam, anaApp *sdk.Sidecar, benApp *sdk.Sidecar) *WorldTeamMember {
+	t := world.t
+	t.Helper()
+	store, closeStore := openUserPay6SeatStore(ctx, t, team.NetworkId)
+	defer closeStore()
+	person, err := world.NewPerson(ctx, "dee")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := team.Invite(ctx, team.Owner, team.Owner.Devices()[0], person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	if err != nil || !invite.SeatsFull {
+		t.Fatalf("Dee's invitation does not say that every seat is taken: %v", err)
+	}
+	dee, err := team.Accept(ctx, person, invite)
+	if err != nil || !dee.WaitingForSeat {
+		t.Fatalf("Dee joined past the paid seats: %v", err)
+	}
+	requireUserPay6Waiting(ctx, t, world.World, team, dee)
+	for device, screen := range map[string]struct {
+		app  *sdk.Sidecar
+		mine bool
+	}{"Ana's phone": {anaApp, true}, "Ben's phone": {benApp, false}} {
+		answer, err := screen.app.Team().Seats()
+		shown := readUserDecSeatScreen(t, device+"'s seats", answer, err)
+		if !shown.Ok || shown.Seats == nil || shown.Seats.Paid != userPay6IncludedSeats || shown.Seats.WaitingCount != 1 || len(shown.Seats.Waiting) != 1 ||
+			shown.Seats.Waiting[0].Email != person.Email || shown.Seats.Waiting[0].Mine != screen.mine || shown.MayApprove != screen.mine ||
+			!shown.Sold || shown.SeatUsd != userPay6MonthlyCents/100 {
+			t.Fatalf("%s shows the seats as %s", device, answer)
+		}
+		closing.Screens().Showed(device, "waiting join", answer)
+		closing.Screens().Says(device, "waiting join", `"waiting_count":1`)
+	}
+	answer, err := benApp.Team().QuoteSeats(`{"seats":1}`)
+	if refused := readUserDecSeatScreen(t, "Ben's quote", answer, err); refused.Ok || refused.OrderId != "" {
+		t.Fatalf("an Admin was quoted a seat: %s", answer)
+	}
+	answer, err = anaApp.Team().QuoteSeats(`{"seats":1}`)
+	quote := readUserDecSeatScreen(t, "Ana's quote", answer, err)
+	if !quote.Ok || quote.OrderId == "" || quote.AmountCents <= 0 || userPay6MonthlyCents < quote.AmountCents || len(store.charged()) != 0 {
+		t.Fatalf("Ana's quote of a seat: %s, with %d charges", answer, len(store.charged()))
+	}
+	for attempt := range 2 {
+		answer, err = anaApp.Team().ApproveSeats(`{"order_id":"` + quote.OrderId + `"}`)
+		if bought := readUserDecSeatScreen(t, "Ana's approval", answer, err); !bought.Ok || bought.Seats == nil ||
+			bought.Seats.Paid != userPay6IncludedSeats+1 || bought.LetInCount != 1-attempt {
+			t.Fatalf("Ana's approval, try %d: %s", attempt+1, answer)
+		}
+	}
+	charges := store.charged()
+	if len(charges) != 1 || charges[0].cents != quote.AmountCents {
+		t.Fatalf("one seat was charged %d times", len(charges))
+	}
+	store.deliver(ctx, world, charges[0])
+	admitUserPay6Member(ctx, t, team, dee, invite, 1)
+	return dee
 }
 
 // Both admins' screens show the seats of one moment.
