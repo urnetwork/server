@@ -51,6 +51,22 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.changeGit(ctx, t)
 		journey.changeWorktree(ctx, t)
 		journey.changeWhileAway(ctx, t)
+		journey.erase(ctx, t)
+		journey.searchUnindexed(ctx, t)
+		journey.finishChanges(ctx, t, closing, "docs", "code")
+		run.Complete()
+	})
+}
+
+func runUserFind4StoreAway(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
+		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs")}
+		journey.seed(ctx, t)
+		journey.docs.write(ctx, t, userFindLaunchPath, "The "+userFindLaunch+journey.planTail)
 		search := []string{"-n", userFindLaunch}
 		journey.docs.searchOn(ctx, t, world.phone, nil, nil, search)
 		older := userFindRipgrep(ctx, t, journey.docs.checkout(ctx, t), journey.docs.url, search...)
@@ -59,25 +75,29 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		if run.Variant == userVariantStore {
 			journey.searchWithoutHolder(ctx, t)
 		}
-		journey.erase(ctx, t)
-		journey.searchUnindexed(ctx, t)
-
-		world.desk.checkModel(t)
-		world.phone.checkModel(t)
-		if run.Variant == userVariantStore {
-			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-				t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
-			}
-			if tip := world.HostedTip(ctx, t); tip != 0 {
-				t.Fatalf("api holds a log to %d", tip)
-			}
-		}
-		world.privacy.Check(ctx, t)
-		closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
-		closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs}, statements: world.statements("docs", "code")})
+		journey.finishChanges(ctx, t, closing, "docs")
 		run.Complete()
 	})
+}
+
+// The end of each of FIND-4's tests: both agents did all that was asked, a Community network's repos never reached the
+// hosted services, and the close holds.
+func (self *userFind4Journey) finishChanges(ctx context.Context, t testing.TB, closing *caseClose, repos ...string) {
+	t.Helper()
+	self.desk.checkModel(t)
+	self.phone.checkModel(t)
+	if self.Nas != nil {
+		if calls := append(self.Ingress.Calls("", "evs", ""), self.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+			t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
+		}
+		if tip := self.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api holds a log to %d", tip)
+		}
+	}
+	self.privacy.Check(ctx, t)
+	closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
+	closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
+	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.docs}, statements: self.statements(repos...)})
 }
 
 type userFind4Journey struct {
@@ -448,7 +468,7 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 		var err error
 		self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
 		if err != nil || !preview.Removed || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
-			t.Fatalf("preview the erasure of %s: %+v, %v", path, preview, err)
+			t.Fatalf("preview the erasure of %s: %+v, %v\n%s", path, preview, err, self.Laptop.recentLogs())
 		}
 		var erased *sidecar.EvsFileErased
 		self.withDryRuns(ctx, t, func() {
