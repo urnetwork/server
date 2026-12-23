@@ -323,16 +323,25 @@ func (self *userHome11Phones) recover(ctx context.Context, t testing.TB, name st
 		t.Fatalf("%s answers the recovery code: %+v, asked at %s", name, pending, asked)
 	}
 	self.closing.Screens().Showed(name, "recovery", "waits until "+ends.UTC().Format(time.RFC3339))
-	clock.advanceTo(ends.Add(-time.Hour))
-	// three days went by on this phone, and none of Sam's others confirmed its log to it (§6.4)
-	select {
-	case alarm := <-alarms:
-		if alarm != string(sidecar.SidecarHeadAlarmUnwitnessed) {
-			t.Errorf("%s raised %q while it waited", name, alarm)
+	// three days go by on this phone, and none of Sam's others confirms its log to it. Woken from them, the app gives the
+	// others one more hour to answer before it says so (§6.4)
+	clock.advanceTo(ends.Add(-3 * time.Hour))
+	userRecoveryWait(ctx, t, name+"'s word of three days with no other device's on its log", func() (bool, error) {
+		select {
+		case alarm := <-alarms:
+			if alarm != string(sidecar.SidecarHeadAlarmUnwitnessed) {
+				t.Errorf("%s raised %q while it waited", name, alarm)
+			}
+			return true, nil
+		default:
 		}
-	case <-ctx.Done():
-		t.Errorf("%s says nothing after three days with no other device's word on its log", name)
-	}
+		now := clock.Now()
+		if next := now.Add(5 * time.Minute); next.Before(ends.Add(-time.Hour)) {
+			clock.advanceTo(next)
+		}
+		return false, fmt.Errorf("it says nothing at %s", now.UTC().Format(time.RFC3339))
+	})
+	clock.advanceTo(ends.Add(-time.Hour))
 	if early := submitUserStart5RecoveryInput(ctx, t, capture, phone.app, words); early.Ok || early.Phase != sdk.SidecarRecoveryPhasePending {
 		t.Errorf("%s recovers an hour before the 72 hours end: %+v", name, early)
 	}
@@ -388,8 +397,8 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 2, 2); err != nil {
 			t.Fatal(err)
 		}
-		if err := closing.Surprises().Expect("the calendar steps over a job of a restored phone's own storage while it runs, and the job runs again on its schedule",
-			sidecartest.CaseSurpriseError, `\[storage\]job evs\.[a-z_.]+ failed: .*storage: a request past its deadline$`, 0, 8); err != nil {
+		if err := closing.Surprises().Expect("the calendar steps over the time a job of a restored phone's own storage has while it runs, and the job runs again on its schedule",
+			sidecartest.CaseSurpriseError, `\[storage\]job evs\.[a-z_.]+ failed: (.*storage: a request past its deadline|context canceled)$`, 0, 8); err != nil {
 			t.Fatal(err)
 		}
 		first, second := privacy.Canary("Sam's file"), privacy.Canary("Sam's changed file")
