@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,9 +343,49 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		if tip := world.HostedTip(ctx, t); tip <= moved {
 			t.Errorf("the laptop's repo left api's log at %d", tip)
 		}
+
+		// each goes on after a restart, and the laptop also with nothing kept of the log it had read at home
+		for _, native := range []*userVariantNative{nas, laptop} {
+			native.Stop()
+			if native == laptop {
+				forgetFeatLog(t, native)
+			}
+			native.Start(ctx, t)
+			startCtx, cancel := context.WithTimeout(ctx, home3Redial)
+			native.AwaitStorage(startCtx, t, sidecar.StorageModeHosted)
+			cancel()
+			awaitFeatFollowed(ctx, t, journey, native, clone.head(ctx, t))
+		}
 		privacy.Check(ctx, t)
 		run.Complete()
 	})
+}
+
+// Removes what a stopped native keeps of the network's log for whichever store, so its next start reads the whole log
+// again from the store it uses, held to its anchor alone.
+func forgetFeatLog(t testing.TB, native *userVariantNative) {
+	t.Helper()
+	kept := []string{}
+	if err := filepath.WalkDir(native.dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		if name := entry.Name(); name == "authlog" || strings.HasPrefix(name, "authlog-") {
+			kept = append(kept, path)
+			return fs.SkipDir
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(kept) == 0 {
+		t.Fatalf("the %s keeps no log of its network under its own folder", native.Name)
+	}
+	for _, path := range kept {
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Waits until native reads journey's repo from the store it moved to: a clone there has head, pushed since the move.
