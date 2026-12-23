@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -135,8 +136,29 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 		select {
 		case <-terminal.changed:
 		case <-terminal.done:
+			if _, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
+				logFeatMoveStacks(t, native)
+			}
 			terminal.Finish()
 			return terminal.screen()
+		}
+	}
+}
+
+// Ends a daemon whose move did not end in time, and logs what the move's own goroutines waited for.
+func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
+	t.Helper()
+	if err := native.s5NativeUr.process.Signal(syscall.SIGQUIT); err != nil {
+		t.Logf("the %s's daemon has ended: %v", native.Name, err)
+	}
+	select {
+	case <-native.s5NativeUr.done:
+	case <-time.After(10 * time.Second):
+	}
+	kept, _ := os.ReadFile(native.profile.log)
+	for _, stack := range strings.Split(string(kept), "\n\n") {
+		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
+			t.Logf("%s", stack)
 		}
 	}
 }
