@@ -149,14 +149,17 @@ func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network s
 		t.Fatal(err)
 	}
 	userDocShowed(self, "a clone of the network's store", string(data))
-	repoId := address[strings.LastIndex(address, ":")+1:]
+	repoId, err := sidecar.ParseId(address[strings.LastIndex(address, ":")+1:])
+	if err != nil {
+		t.Fatal(err)
+	}
 	others := slices.DeleteFunc(userDocData(self.DoctorIdle(ctx, t, 0)), func(line string) bool { return line == unmirrored })
 	alone := "unmirrored: network " + network + ": no indexer is designated for mirror"
 	self.awaitStatus(ctx, t, "no indexer mirrors its network", func(screen string) bool { return strings.Contains(screen, alone) })
 	named := strings.Fields(unmirrored[strings.Index(unmirrored, "ur indexer add"):])
 	self.At(ctx, t, 0, named, userOffAnswer{"[y/N] ", "yes"})
 	self.awaitStatus(ctx, t, "it mirrors all of its network", func(screen string) bool {
-		return strings.Contains(screen, "coverage:   repo "+repoId+" full") && !strings.Contains(screen, "unmirrored: ")
+		return strings.Contains(screen, "coverage:   repo "+repoId.String()+" full") && !strings.Contains(screen, "unmirrored: ")
 	})
 	if data := userDocData(self.DoctorIdle(ctx, t, 0)); !slices.Equal(data, others) {
 		t.Errorf("with its network mirrored, ur doctor names the data %q, want %q", data, others)
