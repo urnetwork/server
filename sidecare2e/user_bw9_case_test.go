@@ -188,6 +188,24 @@ func (self *bwApp) requireBw9Filter(ctx context.Context, t testing.TB, what stri
 	}
 }
 
+// Waits until the device reads from the store again, once the laptop that holds a Community network's store is back:
+// until it has found the laptop it says that the store's holder is offline, and nothing else.
+func (self *bwApp) awaitBw9Holder(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.home.await(ctx, t, "the "+self.Name+" to find the store's holder again", func() error {
+		history := bwAnswer(ctx, t, "open the "+self.Name+"'s history", func(callback connect.ApiCallback[*sdk.SidecarBlockHistory]) {
+			self.app.GetMail().GetBlockHistory(callback)
+		})
+		switch {
+		case history != nil && history.Ok:
+			return nil
+		case history == nil || history.Code != sidecar.EvsHolderOfflineCode:
+			t.Fatalf("the %s's history did not open: %+v", self.Name, history)
+		}
+		return errors.New(history.Message)
+	})
+}
+
 // Waits until the device's history says state of key, and answers its entry.
 func (self *bwApp) awaitBw9State(ctx context.Context, t testing.TB, key string, state string) *sdk.SidecarBlockEntry {
 	t.Helper()
