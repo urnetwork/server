@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -329,9 +330,17 @@ func awaitFeatFollowed(ctx context.Context, t testing.TB, journey *userStore1Jou
 	t.Helper()
 	url, last := "ur://"+journey.world.NetworkId().String()+"/id:"+journey.repoId.String(), ""
 	defer func() {
-		if t.Failed() {
-			t.Logf("the %s's last clone: %s\n%s", native.Name, last, native.recentLog())
+		if !t.Failed() {
+			return
 		}
+		status, _ := native.run(context.WithoutCancel(ctx), "storage", "status")
+		kept, _ := os.ReadFile(native.profile.log)
+		lines := slices.DeleteFunc(strings.Split(string(kept), "\n"), func(line string) bool {
+			// one a clone, which would leave room for nothing else
+			return strings.Contains(line, "git is served nothing") || strings.Contains(line, "[family]") || strings.Contains(line, "contract set")
+		})
+		t.Logf("the %s's last clone: %s\n%s\n%s\n%s", native.Name, last, status,
+			strings.Join(lines[max(0, len(lines)-80):], "\n"), native.world.recentCalls(native.Name))
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+native.Name+" to use the store the network's went to", func(ctx context.Context) (bool, error) {
 		parent := t.TempDir()
