@@ -148,7 +148,7 @@ func (self *userScope5Enclave) mapIt(ctx context.Context, t testing.TB, port uin
 		if err != nil {
 			return false, err
 		}
-		if err := record.Writer().Flush(step); err != nil {
+		if err := record.Flush(step); err != nil {
 			return false, err
 		}
 		return len(self.asks(port)) == 1, nil
