@@ -704,7 +704,7 @@ def run_shard(settings, campaign, index, count, stopping):
                     break
         subprocess.run(["docker", "cp", f"{name}:/receipts/.", str(folder)], stdout=subprocess.DEVNULL, check=False)
     finally:
-        subprocess.run(["docker", "rm", "--force", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        subprocess.run(["docker", "rm", "--force", "--volumes", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if slot:
             # The driver goes on to other shards, and its line would still name it as the holder.
             slot.truncate(0)
