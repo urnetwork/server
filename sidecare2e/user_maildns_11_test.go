@@ -100,9 +100,11 @@ func TestE2eUserMaildns11(t *testing.T) {
 		fix.mail = func(settings *sidecar.MailSettings) { settings.Receive.MtaSts.RetryInterval = 2 * time.Second }
 		fix.prepare = func(ctx context.Context, t testing.TB, opened *maildnsFixNetwork) {
 			if run.Variant == "store" {
-				if err := world.VerifyNetwork(ctx, opened.network, false, nil); err != nil {
+				// he pays for Pro and keeps his own store: a Community network sends five messages a day, fewer than the case
+				if err := world.VerifyNetwork(ctx, opened.network, true, nil); err != nil {
 					t.Fatal(err)
 				}
+				opened.tier = model.NetworkTierPro
 			}
 			certifyUserTeamDomainPublisher(t, ctx, stack, opened.network, opened.laptop)
 		}
