@@ -181,8 +181,10 @@ func TestComputeDirectOverrunAsksAndPauses(t *testing.T) {
 	})
 }
 
-// Agent, device and member caps each bind a burst of parallel calls on their own. No reservation takes room another
-// holds, a costlier receipt is charged past its cap in full, and the cap it passed refuses the next call (R2-10).
+// The agent, device and member budgets an owner writes in the network's policy each bind a burst of parallel calls on
+// their own, at the shipped ledger. No reservation takes room another holds, a costlier receipt is charged past its cap
+// in full, and the cap it passed refuses the next call (R2-10). A budget for the whole network written afterwards binds
+// what the day spent before it.
 func TestComputeBudgetsAsCapsUnderParallelCalls(t *testing.T) {
 	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -192,8 +194,8 @@ func TestComputeBudgetsAsCapsUnderParallelCalls(t *testing.T) {
 			agentNanoUsd: agentReserves * directFixtureReserve, deviceNanoUsd: deviceReserves * directFixtureReserve,
 			memberNanoUsd: memberReserves * directFixtureReserve,
 		}
-		world.ledger.setLines(caps.lines)
 		callers := world.addSettledCallers(ctx, "direct-caps", 2)
+		world.saveBudgets(ctx, callers[0], caps)
 		memberId, networkId := callers[0].device.MemberId, callers[0].networkId()
 		if callers[1].device.MemberId != memberId {
 			t.Fatal("the member's cap needs two of the member's own devices")
@@ -255,9 +257,9 @@ func TestComputeBudgetsAsCapsUnderParallelCalls(t *testing.T) {
 			if deviceReserves < deviceCalls[index] {
 				t.Fatalf("device %d holds %d calls, past its cap of %d", index, deviceCalls[index], deviceReserves)
 			}
-			requireCounts("held", caller.device.Sidecar().Identity().SidecarId, computemodel.ComputeBudgetCeiling, 0, deviceCalls[index]*directFixtureReserve)
+			requireCounts("held", caller.device.Sidecar().Identity().SidecarId, computemodel.ComputeBudgetSubject, 0, deviceCalls[index]*directFixtureReserve)
 		}
-		requireCounts("held", memberId, "member", 0, memberReserves*directFixtureReserve)
+		requireCounts("held", memberId, computemodel.ComputeBudgetMember, 0, memberReserves*directFixtureReserve)
 		world.heldDirect(ctx, callers[0].directComputeCaller, memberReserves*directFixtureHold)
 
 		for _, stall := range stalls {
@@ -270,9 +272,9 @@ func TestComputeBudgetsAsCapsUnderParallelCalls(t *testing.T) {
 			}
 		}
 		charged := int64(memberReserves * directFixtureCharge)
-		requireCounts("settled", memberId, "member", charged, 0)
+		requireCounts("settled", memberId, computemodel.ComputeBudgetMember, charged, 0)
 		for index, caller := range callers {
-			requireCounts("settled", caller.device.Sidecar().Identity().SidecarId, computemodel.ComputeBudgetCeiling, deviceCalls[index]*directFixtureCharge, 0)
+			requireCounts("settled", caller.device.Sidecar().Identity().SidecarId, computemodel.ComputeBudgetSubject, deviceCalls[index]*directFixtureCharge, 0)
 			for _, agent := range agents[index] {
 				requireCounts("settled", agent.agentId, computemodel.ComputeBudgetAgent, agentCalls[agent.agentId]*directFixtureCharge, 0)
 			}
@@ -289,7 +291,7 @@ func TestComputeBudgetsAsCapsUnderParallelCalls(t *testing.T) {
 				t.Fatalf("the caller was shown %+v, want its whole charge of %d", answer, int64(costlyCharge))
 			}
 			charged += costlyCharge
-			requireCounts("overrun", memberId, "member", charged, 0)
+			requireCounts("overrun", memberId, computemodel.ComputeBudgetMember, charged, 0)
 		}
 		refused := func(agent *directSettledAgent) {
 			t.Helper()
@@ -328,12 +330,26 @@ func TestComputeBudgetsAsCapsUnderParallelCalls(t *testing.T) {
 		// The member's cap, which stops the other device with its own cap far from spent.
 		costly(agents[1][1])
 		refused(agents[1][2])
-		deviceCharged, _ := world.budgetCount(ctx, networkId, callers[1].device.Sidecar().Identity().SidecarId, computemodel.ComputeBudgetCeiling)
+		deviceCharged, _ := world.budgetCount(ctx, networkId, callers[1].device.Sidecar().Identity().SidecarId, computemodel.ComputeBudgetSubject)
 		if caps.deviceNanoUsd-deviceCharged < directFixtureReserve || charged <= caps.memberNanoUsd-directFixtureHold {
 			t.Fatalf("the member's cap was not the one that refused: device %d of %d, member %d of %d", deviceCharged, caps.deviceNanoUsd, charged, caps.memberNanoUsd)
 		}
 
-		const settledCount = memberReserves + 5
+		// The owner lifts those three and gives the whole network what it has spent already, so the device and the
+		// agent that spent nothing are refused too, until the owner makes room for one more call.
+		world.saveBudgets(ctx, callers[0], &directBudgetCaps{
+			agentNanoUsd: directFixtureFunding, deviceNanoUsd: directFixtureFunding, networkNanoUsd: charged,
+		})
+		requireCounts("the network's", networkId, computemodel.ComputeBudgetNetwork, charged, 0)
+		refused(agents[0][2])
+		refused(agents[1][2])
+		world.saveBudgets(ctx, callers[0], &directBudgetCaps{
+			agentNanoUsd: directFixtureFunding, deviceNanoUsd: directFixtureFunding, networkNanoUsd: charged + directFixtureReserve,
+		})
+		admitted(agents[1][2])
+		requireCounts("the network's", networkId, computemodel.ComputeBudgetNetwork, charged, 0)
+
+		const settledCount = memberReserves + 6
 		world.book(ctx, networkId, settledCount)
 		charges := world.chargesByOperation(ctx, callers[0].device)
 		total := int64(0)

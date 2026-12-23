@@ -10,7 +10,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -306,57 +305,4 @@ func (self *tmplChecksWorld) installKept(ctx context.Context, t testing.TB, what
 		t.Fatalf("%s kept %d results", what, len(kept))
 	}
 	return &kept[0].Review
-}
-
-// What golangci-lint printed in each reading of a repository's scheduled runs, as findings by linter.
-func (self *tmplChecksWorld) installLints(t testing.TB, repository string) []map[string]int {
-	t.Helper()
-	readings := []map[string]int{}
-	for _, command := range self.host.ran(repository, "run") {
-		if command.Check.Tool != "golangci-lint" {
-			continue
-		}
-		report := struct{ Issues []struct{ FromLinter string } }{}
-		if err := json.Unmarshal([]byte(command.Output), &report); err != nil {
-			t.Fatalf("golangci-lint printed %q: %v", command.Output, err)
-		}
-		found := map[string]int{}
-		for _, issue := range report.Issues {
-			found[issue.FromLinter]++
-		}
-		readings = append(readings, found)
-	}
-	return readings
-}
-
-// The tests of the finished work that fail on the code the run started from: the repository's own Go suite, run on the
-// base with the work's test files.
-func tmplInstallWitness(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error) {
-	tree := maps.Clone(base)
-	for name, text := range candidate {
-		if strings.HasSuffix(name, "_test.go") {
-			tree[name] = text
-		}
-	}
-	failed := map[string]bool{}
-	for key := range run.tools {
-		tool, version, _ := strings.Cut(key, "@")
-		if tool != "Go" {
-			continue
-		}
-		output, _, err := run.run(ctx, tree, sidecar.ProgramTemplateCheck{Tool: tool, Version: version, Command: []string{"go", "test", "-json", "-shuffle=on", "-count=1", "./..."}}, run.host.pins[key], nil)
-		if err != nil {
-			return nil, err
-		}
-		for line := range strings.Lines(string(output)) {
-			var event struct{ Action, Package, Test string }
-			if err := json.Unmarshal([]byte(line), &event); err != nil {
-				return nil, fmt.Errorf("go test printed %q: %w", line, err)
-			}
-			if event.Action == "fail" {
-				failed[event.Package+"/"+event.Test] = true
-			}
-		}
-	}
-	return failed, nil
 }

@@ -18,16 +18,21 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -47,6 +52,8 @@ type site6Burner struct {
 	MailboxRepoId string `json:"mailbox_repo_id"`
 	SidecarId     string `json:"sidecar_id"`
 	SafetyNumber  string `json:"safety_number"`
+	// on Community, the stores a page that waits found on Sam's other devices
+	Stores []*sitePageStore `json:"stores"`
 }
 
 // A name in the mailbox, in base64 where it is no text.
@@ -94,7 +101,8 @@ type site6SearchStatus struct {
 type site6Sam struct {
 	world *userVariantWorld
 	page  *sitePage
-	// the mail of his computer at home, which receives for the network
+	// his computer at home, which receives for the network, and its mail: on Community the NAS that holds the store
+	home    *sidecart3.T3Device
 	mail    *sidecar.MailClient
 	mailbox sidecar.Id
 	address string
@@ -205,7 +213,7 @@ func TestE2eUserSite6(t *testing.T) {
 		if left := sam.usable(ctx, t); len(left) != 0 {
 			t.Errorf("api still takes %d credentials of pages that are gone", len(left))
 		}
-		sam.requireNothingShown(ctx, t)
+		sam.requireNothingShown(ctx, t, 1)
 
 		// the address is still Sam's: his phone shows the category with its mail, and the site's next letter arrives
 		sam.world.Laptop.Stop()
@@ -217,11 +225,241 @@ func TestE2eUserSite6(t *testing.T) {
 	run.Complete()
 }
 
-// On Community the mailbox is only in the store of the device that holds it.
+// On Community Sam's mailbox is in the store his NAS holds, and nowhere else. The page finds that store and shows its
+// number; with his yes on his laptop, which shows the same one, and his word on the page, the burner reads the site's
+// code there. With the NAS away a page finds no mail, and nothing of it is with URnetwork or in the browser.
 func TestE2eUserSite6Community(t *testing.T) {
-	t.Skip("not run: a page Worker cannot reach a Community store yet. D-SOCK-18's browser leg is not built: " +
-		"sidecar/storage_dial.go, which dials the holder's evs/store, leaves out sidecar_page and sidecar_http, a quick burner " +
-		"opens no client generation to dial with (sdk/js/cmd/sidecarwasm/leg_page_js.go), and the page has no island in its browser's storage")
+	run := newUserVariantRun(t, "SITE-6", "node")
+	closing := newCaseClose(t, "SITE-6", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		sam := &site6Sam{}
+		pageSettings := DefaultSitePageSettings()
+		settings := DefaultUserVariantSettings(userVariantStore)
+		settings.Blocks = userMailWorldBlocks()
+		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
+		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		}, closing.join)
+		keep := pageSettings.keepCredentials(settings)
+		sam.keepBeacons(settings, pageSettings.Name)
+		sam.world = newUserVariantBase(t, settings)
+		world := sam.world
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		subject, words := privacy.Canary("subject"), privacy.Canary("message")
+
+		// Sam's NAS holds the network's store and takes its mail; his phone and his laptop use that store
+		nas := sam.openCommunity(ctx, t)
+		// Sam makes the address on his phone and gives it to the site, which mails a code
+		sam.makeAddressOnPhone(ctx, t)
+		sam.deliver(ctx, t, subject, "Your verification code is "+site6Code+". "+words)
+		letter, err := world.World.AwaitMailMessage(ctx, sam.home, sam.mail, subject, nil, nil)
+		if err != nil {
+			t.Fatalf("the site's mail on Sam's NAS: %v", err)
+		}
+		if letter.Entry.Entry.GetOneTimeCode() != site6Code || letter.Entry.Entry.GetAddress() != sam.address {
+			t.Fatalf("Sam's mailbox holds the code %q for %s", letter.Entry.Entry.GetOneTimeCode(), letter.Entry.Entry.GetAddress())
+		}
+		before, err := worldNetworkActiveClientIds(ctx, server.Id(world.NetworkId()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sam.before = before
+
+		// with the NAS away the page finds no store, and so no mail
+		nas.stopKeeper(ctx, t)
+		if run.Chaos {
+			run.AddFaults(1)
+		}
+		sam.page = newSitePage(ctx, t, world, pageSettings)
+		sam.page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)
+		sam.start(ctx, t, "burner")
+		if view := sam.await(ctx, t, "burner", "itself", func(view *site6Burner) bool { return view.SidecarId != "" }); view.State != site6Waiting || len(view.Stores) != 0 {
+			t.Fatalf("with the NAS away the page shows itself %+v", view)
+		}
+		sam.requireShut(ctx, t, "burner")
+
+		// the NAS is back. The page shows its store by the number the laptop shows for the page, and a no there or a word on
+		// another number opens nothing
+		nas.startKeeper(ctx, t)
+		first := sam.awaitStore(ctx, t, "burner")
+		refusing := sam.approving(ctx, t, first)
+		refusing.Answer("no")
+		if said := refusing.Finish(); !strings.Contains(said, "nothing changed") {
+			t.Errorf("the laptop does not say that a no changed nothing: %q", said)
+		}
+		sam.requireNoGrant(ctx, t, first.SidecarId)
+		if reply := sam.page.Call(ctx, t, "burner", "answerBurnerStore", strings.Repeat("0", 60), "same"); reply.Ok {
+			t.Errorf("the page takes a store by a number it never showed: %s", reply.raw)
+		}
+		sam.requireShut(ctx, t, "burner")
+
+		// his yes on both opens his mailbox to the page, and nothing else
+		sam.join(ctx, t, "burner", first)
+		sam.requireGrant(ctx, t, first.SidecarId)
+		shown := sam.requireLetter(ctx, t, "burner", letter, words)
+		sam.requireSearch(ctx, t, "burner", subject)
+		sam.requireMailboxAlone(ctx, t, "burner")
+		for _, operation := range []string{"app_storage", "app_storage_join", "app_storage_cap"} {
+			if reply := sam.page.Request(ctx, t, "burner", operation, nil); reply.Ok {
+				t.Errorf("a burner answers %s: %s", operation, reply.raw)
+			}
+		}
+		keep(sam.page)
+		if len(sam.usable(ctx, t)) == 0 {
+			t.Fatal("api takes no credential the page showed it")
+		}
+
+		// he closes the page, whose last word ends its device. A later page is another device, which waits for its own yes
+		sam.page.Close(ctx, t, "burner", false)
+		sam.requireClosed(ctx, t)
+		sam.start(ctx, t, "again")
+		second := sam.awaitStore(ctx, t, "again")
+		if second.SidecarId == first.SidecarId || second.SafetyNumber == first.SafetyNumber {
+			t.Errorf("a new page is the device of the last one: %+v", second)
+		}
+		sam.requireShut(ctx, t, "again")
+		sam.page.Close(ctx, t, "again", false)
+		sam.requireClosed(ctx, t)
+		sam.requireNothingShown(ctx, t, 2)
+		if files, err := os.ReadDir(filepath.Join(sam.page.work, "files")); err == nil && len(files) != 0 {
+			t.Errorf("the browser keeps %d stores of burners", len(files))
+		}
+
+		// URnetwork saw none of it
+		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+			t.Errorf("a Community network's content went to the hosted services: %+v", calls)
+		}
+		if tip := world.HostedTip(ctx, t); tip != 0 {
+			t.Errorf("api holds a log to %d", tip)
+		}
+		privacy.Check(ctx, t)
+
+		capture := world.World.T3().Net().Capture()
+		closing.Plant(capture, "message subject", subject)
+		closing.Plant(capture, "message", words)
+		closing.Screens().Showed("browser", "the site's letter", shown)
+		closing.Screens().Says("browser", "the site's letter", site6Code, words)
+		closing.Effects().Did("message", subject)
+		closing.Effects().Read("message", func(ctx context.Context) ([]string, error) {
+			messages, err := listBwMessages(ctx, nas.home.mail, sidecar.MailFolderInbox)
+			if err != nil {
+				return nil, err
+			}
+			subjects := []string{}
+			for _, message := range messages {
+				subjects = append(subjects, message.Entry.GetSubject())
+			}
+			return subjects, nil
+		})
+		closing.leaveOut("the case reads the page's admission and share in the log of the NAS's store itself, as the phone verified it", sidecartest.CaseCheckRecord)
+		closing.keepsItsOwnStore(world.Network, append(nas.sidecarIds, sam.id(t, first.SidecarId), sam.id(t, second.SidecarId)), sam.mailbox)
+		ledger := closing.transferLedger(world.Network)
+		ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+world.Network.Name, world.Network.Name, closing.settings.RelayMostByteCount)
+		ledger.DrawsAtLeast(sidecar.QuotaMeterMx+" "+world.Network.Name, world.Network.Name, int64(len(words)))
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
+
+// Opens Sam's Community network: the NAS that holds its store and takes its mail, then his phone and his laptop on that
+// store. The NAS runs the desktop app (user_mail_store_test.go says why no stock one takes mail here), the laptop `ur`.
+func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMailStore {
+	t.Helper()
+	world := self.world
+	nas := &userMailStore{userVariantWorld: world, setting: &userMailStoreCase{
+		name: "SITE-6", variant: userVariantStore, home: &userMailHomeSettings{Receives: true},
+	}}
+	nas.openHome(ctx, t)
+	mailbox, ok := worldMemberMailboxId(nas.home.laptop)
+	if !ok {
+		t.Fatal("Sam has no mailbox")
+	}
+	self.home, self.mail, self.mailbox = nas.home.laptop, nas.home.mail, mailbox
+
+	world.Settings.OpenApp = nil
+	phone := world.NewPhone(ctx, t)
+	enrollUserSdkPhone(ctx, t, phone)
+	nas.joinPhone(ctx, t, phone)
+	world.AllowPhoneApprovals(ctx, t)
+
+	world.Laptop = world.openNative(ctx, t, userVariantLaptop)
+	self.joinLaptop(ctx, t, nas)
+	return nas
+}
+
+// Joins Sam's laptop to the store of a NAS that runs the app, as JoinNative does where it runs `ur`: `ur storage join`
+// and the NAS show one number, and he says yes on each.
+func (self *site6Sam) joinLaptop(ctx context.Context, t testing.TB, nas *userMailStore) {
+	t.Helper()
+	laptop, keeper := self.world.Laptop, nas.keeper.app.Core()
+	sidecarId := laptop.Binding.SidecarId
+	joining := laptop.Terminal(ctx, t, "storage", "join")
+	screen := joining.Await("[y/N] ")
+	named := userVariantApproveLine.FindStringSubmatch(screen)
+	if named == nil || named[1] != sidecarId.String() || !strings.Contains(screen, keeper.Identity().SidecarId.String()) {
+		t.Fatalf("the laptop's join does not name the store's device and the command to run there: %q", screen)
+	}
+	preview, err := keeper.PreviewDeviceAdmission(ctx, sidecarId)
+	if err != nil {
+		t.Fatalf("the NAS shows no number for the laptop: %v", err)
+	}
+	if shown := userVariantNumber(t, screen); shown != preview.SafetyNumber {
+		t.Fatalf("the laptop shows %s and the NAS %s", shown, preview.SafetyNumber)
+	}
+	if err := keeper.ConfirmDeviceAdmission(ctx, sidecarId, *preview, nil); err != nil {
+		t.Fatalf("admit the laptop on the NAS: %v", err)
+	}
+	joining.Answer("yes")
+	joining.Finish()
+	laptop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+	nas.sidecarIds = append(nas.sidecarIds, sidecarId)
+}
+
+// Sam makes the site's address on his phone, whose face is his yes, and the NAS takes mail at it.
+func (self *site6Sam) makeAddressOnPhone(ctx context.Context, t testing.TB) {
+	t.Helper()
+	made := bwAnswer(ctx, t, "make the site's address", func(callback connect.ApiCallback[*sdk.SidecarBurner]) {
+		self.world.Phone.app.GetMail().CreateBurner(site6Site, callback)
+	})
+	if !made.Ok {
+		t.Fatalf("the phone made no address: %+v", made)
+	}
+	self.address, self.label = made.Address, made.Label
+	self.awaitAddress(ctx, t)
+}
+
+// Waits until the page in tab found the store Sam's NAS holds, and answers what it shows, its number in the place of
+// the one a hosted page shows.
+func (self *site6Sam) awaitStore(ctx context.Context, t testing.TB, tab string) *site6Burner {
+	t.Helper()
+	view := self.await(ctx, t, tab, "the store of Sam's NAS", func(view *site6Burner) bool { return len(view.Stores) != 0 })
+	if view.State != site6Waiting || view.SidecarId == "" || len(view.Stores) != 1 || view.Stores[0].Confirmed {
+		t.Fatalf("a page that found the store shows itself %+v", view)
+	}
+	view.SafetyNumber = view.Stores[0].Number
+	return view
+}
+
+// Sam's yes on the laptop and his word on the page, after which the page shows his mailbox.
+func (self *site6Sam) join(ctx context.Context, t testing.TB, tab string, shown *site6Burner) {
+	t.Helper()
+	approving := self.approving(ctx, t, shown)
+	approving.Answer("yes")
+	if said := approving.Finish(); !strings.Contains(said, "approved") {
+		t.Fatalf("the laptop does not say that it approved the page: %q", said)
+	}
+	// admitted there, and still nothing until he says that the numbers match
+	self.requireShut(ctx, t, tab)
+	if reply := self.page.Call(ctx, t, tab, "answerBurnerStore", shown.SafetyNumber, "same"); !reply.Ok {
+		t.Fatalf("the page does not take Sam's word on the store: %s", reply.raw)
+	}
+	if view := self.await(ctx, t, tab, "Sam's mailbox", func(view *site6Burner) bool { return view.State == site6Admitted }); view.MailboxRepoId != self.mailbox.String() {
+		t.Fatalf("the page shows the mailbox %s, not %s", view.MailboxRepoId, self.mailbox)
+	}
 }
 
 // Has the front keep what device's close beacons carry, beside whatever it keeps already.
@@ -256,7 +494,7 @@ func (self *site6Sam) takeMail(ctx context.Context, t testing.TB) {
 	if !ok {
 		t.Fatal("Sam has no mailbox")
 	}
-	self.mail, self.mailbox = mail, mailbox
+	self.home, self.mail, self.mailbox = home, mail, mailbox
 }
 
 // Sam makes the site's address on his laptop, where `ur` asks for a yes that he gives on his phone.
@@ -300,8 +538,12 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 		t.Fatalf("ur burner create answers no address: %q", said)
 	}
 	self.label, _, _ = strings.Cut(domain, ".")
+	self.awaitAddress(ctx, t)
+}
 
-	// the home computer takes the address once it follows the laptop's change
+// Waits until the home computer takes the address, once it follows the device that made it, and the site can find it.
+func (self *site6Sam) awaitAddress(ctx context.Context, t testing.TB) {
+	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, DefaultWorldMailSettings().Timeout)
 	defer cancel()
 	if err := s5Wait(waitCtx, func() error {
@@ -316,10 +558,11 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 	}); err != nil {
 		t.Fatalf("the site's address at home: %v", err)
 	}
-	key, err := worldTlsKeySpkiSha256(self.world.Owner)
+	key, err := worldTlsKeySpkiSha256(self.home)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, domain, _ := strings.Cut(self.address, "@")
 	if self.route, err = self.world.World.AwaitMailDns(ctx, domain, [][]byte{key}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -357,6 +600,15 @@ func (self *site6Sam) deliver(ctx context.Context, t testing.TB, subject string,
 // the page shows while it waits: the device it is and the number to compare.
 func (self *site6Sam) open(ctx context.Context, t testing.TB, tab string) *site6Burner {
 	t.Helper()
+	self.start(ctx, t, tab)
+	return self.await(ctx, t, tab, "the number to compare", func(view *site6Burner) bool {
+		return view.State == site6Waiting && view.SidecarId != "" && view.SafetyNumber != ""
+	})
+}
+
+// Opens the quick burner in a tab, which may show nothing of itself yet.
+func (self *site6Sam) start(ctx context.Context, t testing.TB, tab string) {
+	t.Helper()
 	code := struct {
 		AuthCode string `json:"auth_code"`
 	}{}
@@ -369,9 +621,6 @@ func (self *site6Sam) open(ctx context.Context, t testing.TB, tab string) *site6
 	if !reply.Ok {
 		t.Fatalf("the quick burner did not open: %s\n%s", reply.raw, self.page.diagnosis())
 	}
-	return self.await(ctx, t, tab, "the number to compare", func(view *site6Burner) bool {
-		return view.State == site6Waiting && view.SidecarId != "" && view.SafetyNumber != ""
-	})
 }
 
 // Waits until the page in tab shows its burner as found wants it, always labeled ephemeral.
@@ -440,10 +689,15 @@ func (self *site6Sam) admit(ctx context.Context, t testing.TB, tab string, shown
 	}
 }
 
-// The network's log as Sam's computer at home verified it now.
+// The network's log as Sam's computer at home verified it now, or on Community his phone.
 func (self *site6Sam) state(ctx context.Context, t testing.TB) *sidecar.ConfigState {
 	t.Helper()
-	config := self.world.Owner.Follower().Client()
+	var config *sidecar.ConfigClient
+	if self.world.Owner != nil {
+		config = self.world.Owner.Follower().Client()
+	} else {
+		config = self.world.Phone.app.Core().ConfigFollower().Client()
+	}
 	if err := config.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -527,8 +781,9 @@ func site6Name(t testing.TB, name site6NameView) string {
 	return string(decoded)
 }
 
-// Sam opens the folders of his mailbox in the page down to the site's letter, and reads the code there.
-func (self *site6Sam) requireLetter(ctx context.Context, t testing.TB, tab string, letter *WorldMailMessage, words string) {
+// Sam opens the folders of his mailbox in the page down to the site's letter, and reads the code there. Answers the
+// letter as the page shows it.
+func (self *site6Sam) requireLetter(ctx context.Context, t testing.TB, tab string, letter *WorldMailMessage, words string) string {
 	t.Helper()
 	id, err := sidecar.IdFromBytes(letter.Entry.Entry.GetId())
 	if err != nil {
@@ -565,6 +820,7 @@ func (self *site6Sam) requireLetter(ctx context.Context, t testing.TB, tab strin
 	if err != nil || !bytes.Contains(content, []byte(site6Code)) || !bytes.Contains(content, []byte(words)) {
 		t.Errorf("the page shows the letter without its code or words: %q %v", content, err)
 	}
+	return string(content)
 }
 
 // The page finds the letter by its subject, in the mailbox alone and never by fetching all of it.
@@ -671,8 +927,8 @@ func (self *site6Sam) requireReaped(ctx context.Context, t testing.TB, closed st
 }
 
 // The key origin showed the page none of its burners' credentials, nor the word that ends one, and the browser kept to
-// the origins the page's policy names and kept nothing.
-func (self *site6Sam) requireNothingShown(ctx context.Context, t testing.TB) {
+// the origins the page's policy names and kept nothing. Sam closed so many pages himself.
+func (self *site6Sam) requireNothingShown(ctx context.Context, t testing.TB, closed int) {
 	t.Helper()
 	if storage := self.page.Storage(ctx, t); len(storage.Databases) != 0 {
 		t.Errorf("the browser keeps %+v", storage.Databases)
@@ -680,8 +936,8 @@ func (self *site6Sam) requireNothingShown(ctx context.Context, t testing.TB) {
 	self.stateLock.Lock()
 	secrets := slices.Clone(self.beacons)
 	self.stateLock.Unlock()
-	if len(secrets) != 1 || secrets[0] == "" {
-		t.Errorf("%d pages said their last word, not the one Sam closed", len(secrets))
+	if len(secrets) != closed || slices.Contains(secrets, "") {
+		t.Errorf("%d pages said their last word, not the %d Sam closed", len(secrets), closed)
 	}
 	page := self.page
 	page.stateLock.Lock()

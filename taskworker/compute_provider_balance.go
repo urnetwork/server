@@ -1,5 +1,5 @@
 // compute_provider_balance in taskworker (DESIGN-COMPUTE §10.4, §14.5; GAMMA-M12-10): the hourly read of each account
-// compute_gamma.yml lists, through that provider's own adapter, against its forecast.
+// compute_gamma.yml lists, through that provider's own adapter, against its forecast, the enclaves running at it included.
 //
 //	installed   where this binary links the charges and the providers' ledger, and the file lists an account this worker
 //	            reads whose adapter this release enables in this env; so a deployment that pays no provider, or enables
@@ -66,6 +66,9 @@ type ComputeProviderBalanceArgs struct {
 	Config func() (*computeservice.GammaTreasuryConfig, error)
 	// The adapters' credentials file. nil: compute-providers.yml from this worker's vault, and no other.
 	SecretFile func(name string) ([]byte, error)
+	// What the running enclaves cost at each provider, for its forecast. nil: the enclaves' rows, where this binary links
+	// them, else nothing.
+	Rates computeservice.ComputeTreasuryEnclaveRates
 	// The newest verified compute policy. nil: the one InstallComputePolicySource gives, else the one this process
 	// follows.
 	Policy func() *sidecar.ComputePolicy
@@ -208,13 +211,16 @@ func (self *ComputeProviderBalanceRun) Run(ctx context.Context) error {
 		return err
 	}
 	return computeservice.ComputeProviderBalanceJob{
-		Env: env, Config: config, Providers: providers, Elsewhere: computeservice.ComputeHostBalanceProviders(config),
+		Env: env, Config: config, Rates: self.args.Rates, Providers: providers, Elsewhere: computeservice.ComputeHostBalanceProviders(config),
 		Deliver: deliver, Treasury: self.args.Treasury, Settings: self.args.Settings, Clock: self.args.Clock,
 	}.Run(ctx)
 }
 
 // Only a worker whose binary links the charges and the providers' ledger, with an account to read, checks balances.
 func installComputeProviderBalanceRun(deps *work.ComputeJobDeps, linked func(string) bool, run *ComputeProviderBalanceRun) {
+	if run.args.Rates == nil && linked(work.ComputeJobGroupEnclaves) {
+		run.args.Rates = computeservice.EnclaveProviderRates{}
+	}
 	if linked(work.ComputeJobGroupLedger) && linked(work.ComputeJobGroupProviders) && run.Due() {
 		deps.ProviderBalanceRun = run.Run
 	}

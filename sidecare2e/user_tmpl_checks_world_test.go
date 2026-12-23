@@ -52,22 +52,39 @@ type tmplChecksWorld struct {
 	room            *sidecart3.T3Device
 	// Cleo's changes, for the names of their clones.
 	changes int
+	// The installs' pull requests that finish has taken, by repository and number.
+	merged map[string]bool
+	// The first answer to each install asked for, by its repository and template.
+	asked map[[2]string]*sidecar.ProgramTemplateResult
 	// The repositories whose suite's tools were released.
 	suites map[string]bool
 	// What build1's schedules came to, or why one was refused, which no view says.
 	reports tmplChecksReports
+	// Dana's own connection to the git host (user_tmpl_delivery_world_test.go). Nil is none.
+	link *tmplDeliveryLink
+	// The model Dana pays for (user_tmpl_paid_world_test.go). Nil is none, and her agents have the local one alone.
+	paid *tmplPaidModel
+	// The case's shared close, which its world joins. Nil for a case that checks its end by itself.
+	closing *caseClose
 }
 
 type tmplChecksReports struct {
 	stateLock sync.Mutex
 	notices   []sidecar.ProgramScheduleNotice
+	// What the installs of the test's own host came to, apart from the runs that came due.
+	installs  []sidecar.ProgramScheduleNotice
+	installed func(result *sidecar.ProgramScheduleResult, err error) bool
 	noticed   chan struct{}
 }
 
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.notices = append(self.notices, notice)
+	if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
+		self.installs = append(self.installs, notice)
+	} else {
+		self.notices = append(self.notices, notice)
+	}
 	select {
 	case self.noticed <- struct{}{}:
 	default:
@@ -79,11 +96,47 @@ func (self *tmplChecksReports) words() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
-	for _, notice := range self.notices {
-		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
+	for _, notice := range slices.Concat(self.installs, self.notices) {
+		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v%s", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err, tmplCauses(notice.Err)))
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
+}
+
+// What an error's own words leave out for its reader: every cause beneath it, for a case that failed.
+func tmplCauses(err error) string {
+	words, seen := "", ""
+	if err != nil {
+		seen = err.Error()
+	}
+	var walk func(err error)
+	walk = func(err error) {
+		var causes []error
+		switch err := err.(type) {
+		case interface{ Unwrap() []error }:
+			causes = err.Unwrap()
+		case interface{ Unwrap() error }:
+			causes = []error{err.Unwrap()}
+		}
+		for _, cause := range causes {
+			if cause == nil {
+				continue
+			}
+			if text := cause.Error(); !strings.Contains(seen, text) {
+				words, seen = words+"; because "+text, seen+text
+			}
+			walk(cause)
+		}
+	}
+	walk(err)
+	return words
+}
+
+// Forgets the ends a case has looked at.
+func (self *tmplChecksReports) forget() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.notices = nil
 }
 
 // Waits until build1 reports a run that stopped for a reason in these words, which is where a run's reason ends today:
@@ -110,6 +163,19 @@ func (self *tmplChecksReports) awaitStopped(ctx context.Context, t testing.TB, r
 // Runs body over acme's repositories, given by name with their files.
 func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplChecksWorld)) {
 	t.Helper()
+	runTmplChecksWorld(t, name, repositories, false, body)
+}
+
+// The same people. own leaves the deployment's half to the product's own provider (user_tmpl_own_world_test.go).
+func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld), options ...func(testing.TB, *tmplChecksWorld)) {
+	t.Helper()
+	runTmplChecksClosed(t, nil, name, repositories, own, body, options...)
+}
+
+// The same in a world that joins closing, which its caller made before anything else. Nil is none. The options are taken
+// before the world is made, which a connected git host changes.
+func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, own bool, body func(context.Context, testing.TB, *tmplChecksWorld), options ...func(testing.TB, *tmplChecksWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -120,13 +186,28 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
-		world := NewWorld(t, DefaultWorldSettings())
+		self := &tmplChecksWorld{closing: closing, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, asked: map[[2]string]*sidecar.ProgramTemplateResult{},
+			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
+		for _, option := range options {
+			option(t, self)
+		}
+		settings := DefaultWorldSettings()
+		if self.link != nil {
+			// a connection to a service is kept in versionless records, which the hosted store takes in format 2 alone
+			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		}
+		self.paid.prepare(settings)
+		if closing != nil {
+			closing.join(settings)
+		}
+		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{},
-			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
+		self.World = world
+		self.paid.attach(t, self)
 		self.addRepositories(ctx, t, repositories)
+		self.host.own, self.reports.installed = own, self.host.installed
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
 			t.Fatal(err)
 		}
@@ -142,8 +223,7 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 		if self.gate, err = world.InstallApprovalGate(ctx, laptop); err != nil {
 			t.Fatal(err)
 		}
-		userProgramHarness(t, laptop.Sidecar(), engine)
-		self.host.installOn(ctx, t, laptop.Sidecar())
+		self.equip(ctx, t, laptop.Sidecar())
 		self.laptop = newUserReviewTerminal(t, ctx, directory, "laptop", laptop.Sidecar())
 		self.phone = newUserReviewTerminal(t, ctx, directory, "phone", phone.Sidecar())
 		for _, method := range sidecar.DaemonApprovalsAppMethods() {
@@ -164,13 +244,28 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
+	self.link.configure(settings)
+	self.paid.configure(settings)
+}
+
+// Gives a device its Harness with the local model, and the host. A paid model's router comes first, since the Harness
+// keeps the one it finds.
+func (self *tmplChecksWorld) equip(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	if self.paid != nil {
+		self.host.installOn(ctx, t, core)
+		userProgramHarness(t, core, self.model)
+		return
+	}
+	userProgramHarness(t, core, self.model)
+	self.host.installOn(ctx, t, core)
 }
 
 // Makes acme's repositories, with Dana its owner and Cleo a colleague who may push branches, and a CI runner that has
 // the release's tools.
 func (self *tmplChecksWorld) addRepositories(ctx context.Context, t testing.TB, repositories map[string]map[string]string) {
 	t.Helper()
-	self.git = newWorldGitHost(t, nil, tmplChecksDana, tmplChecksCleo)
+	self.git = newWorldGitHost(t, self.link.args(), tmplChecksDana, tmplChecksCleo)
 	if err := self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: "acme", Organization: true, Owners: []string{tmplChecksDana}}); err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +285,7 @@ func (self *tmplChecksWorld) addRepositories(ctx context.Context, t testing.TB, 
 	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
 		t.Fatal(err)
 	}
+	self.host.link, self.host.paid = self.link.serve(t, self.git), self.paid
 	self.git.ScriptCi("", "", computetest.FakeGitCiShell(&computetest.FakeGitCiShellArgs{Env: append(self.host.reach(), "PATH="+tools+":/usr/local/bin:/usr/bin:/bin")}))
 	self.host.ci = tools
 }
@@ -202,9 +298,14 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var container sidecar.HarnessContainer = &userReviewContainer{directory: folder}
+	if self.host.own {
+		// the product's own provider names the directory each command runs in
+		container = sidecar.NewHarnessProcessContainerForTest(t, folder)
+	}
 	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: "dana-" + tmplChecksRunner, Count: 1, Settings: func(name string, settings *sidecar.SidecarSettings) {
 		self.configure(name, settings)
-		if err := settings.Harness.SetContainerForTest(&userReviewContainer{directory: folder}); err != nil {
+		if err := settings.Harness.SetContainerForTest(container); err != nil {
 			t.Errorf("give %s its container: %v", name, err)
 		}
 	}})
@@ -245,8 +346,7 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	if _, err := core.AddComponent(sidecar.NewRecordComponent(record)); err != nil {
 		t.Fatalf("run %s's record: %v", tmplChecksRunner, err)
 	}
-	userProgramHarness(t, core, self.model)
-	self.host.installOn(ctx, t, core)
+	self.equip(ctx, t, core)
 	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, enclaveId, self.reports.add)
 	if err != nil {
 		t.Fatalf("host the enclave's schedules: %v", err)
@@ -261,7 +361,10 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed, err := release.Sign(release.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	unsigned := release.NewPolicy(1)
+	self.link.define(release, unsigned)
+	self.paid.define(t, unsigned)
+	signed, err := release.Sign(unsigned, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,11 +385,16 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
 		t.Fatal(err)
 	}
+	self.link.reach(t, core, self.git)
+	self.paid.install(t, core, policy)
+	if self.own {
+		return
+	}
 	store, err := core.EnclaveSettingsStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	remove, err := core.InstallEnclaveProvisioner(&tmplChecksProvider{host: self}, &sidecar.EnclaveLifecycle{Sidecar: core, Store: store,
+	remove, err := core.InstallEnclaveProvisioner(&tmplChecksProvider{host: self, device: core.Identity().SidecarId}, &sidecar.EnclaveLifecycle{Sidecar: core, Store: store,
 		Keeper: &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: func(context.Context, sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
 			return nil, sidecar.ErrEnclaveSettingsUnavailable
 		}}})
@@ -306,7 +414,8 @@ func tmplChecksRequest(t testing.TB, request any) string {
 }
 
 // The app's preview of a template on a repository, once the release's checksums cover every tool it names. A scheduled
-// run ends on the repository's own suite, so the CI gate's tools are released with the first template's.
+// run ends on the repository's own suite, so the CI gate's tools are released with the first template's, and a sweep's
+// runs start the repository's formatters too, which are Guardrails' own.
 func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) *sidecar.ProgramTemplatePreview {
 	t.Helper()
 	read := func(template string) *sidecar.ProgramTemplatePreview {
@@ -317,6 +426,9 @@ func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) 
 	if !self.suites[repository] {
 		self.suites[repository] = true
 		missing = append(missing, read("ci-gate").MissingPins...)
+	}
+	if template == "dead-code" {
+		missing = append(missing, read("guardrails").MissingPins...)
 	}
 	preview := read(template)
 	if missing = append(missing, preview.MissingPins...); 0 < len(missing) {
@@ -346,6 +458,15 @@ func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *side
 	return request
 }
 
+// Installs again what stopped, once the laptop shows that it did: Dana's own word and her approval of that. The answer
+// is as approve's.
+func (self *tmplChecksWorld) again(ctx context.Context, t testing.TB, template, repository string) (string, *sidecar.ProgramTemplatePreview) {
+	t.Helper()
+	self.awaitOutcome(ctx, t, self.asked[[2]string{repository, template}].Program, sidecar.ProgramScheduleStopped)
+	preview := self.preview(t, template, repository)
+	return self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, Again: true}, preview), preview
+}
+
 // Files the previewed install or update, which then waits on the phone.
 func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) (string, *sdk.SidecarApprovalItem) {
 	t.Helper()
@@ -357,6 +478,7 @@ func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidec
 	if err != nil {
 		t.Fatalf("the install of %s did not wait for Dana: %+v", asked.Template, waiting)
 	}
+	self.asked[[2]string{asked.Repository, asked.Template}] = waiting
 	return request, self.card(ctx, t, approvalId, asked.Repository, preview.Name)
 }
 
@@ -370,7 +492,13 @@ func (self *tmplChecksWorld) card(ctx context.Context, t testing.TB, approvalId 
 	if shown.Action != "program_schedule" || !strings.Contains(shown.Text, repository) || !strings.Contains(shown.Text, name) {
 		t.Fatalf("the phone shows a %s:\n%s", shown.Action, shown.Text)
 	}
+	self.shows(tmplPhone, "the card of "+approvalId.String(), shown.Text, repository, name)
 	return shown
+}
+
+// Keeps what one of Dana's devices showed for the shared close, as tmplWorld.shows does.
+func (self *tmplChecksWorld) shows(device, surface, text string, parts ...string) {
+	(&tmplWorld{person: "Dana", closing: self.closing}).shows(device, surface, text, parts...)
 }
 
 // Dana's yes on the phone, once the laptop holds it.
@@ -434,14 +562,17 @@ func (self *tmplChecksWorld) install(ctx context.Context, t testing.TB, template
 func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request string, preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
 	t.Helper()
 	template, repository := preview.Template, preview.Repository
-	before := len(self.host.opened())
 	raw, err := self.laptop.app.Programs().Install(request)
 	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
-	pulls := self.host.opened()
-	if result.Pending != "" || result.Parked || !result.Draft || len(pulls) != before+1 {
-		t.Fatalf("the approved install of %s on %s opened %d pull requests: %+v", template, repository, len(pulls)-before, result)
+	// the enclave opened it once the approval stood, before or after this device asked
+	pulls := slices.DeleteFunc(self.host.opened(), func(pull *computetest.FakeGitPull) bool {
+		return pull.Repository != repository || self.merged[fmt.Sprintf("%s#%d", repository, pull.Number)]
+	})
+	if result.Pending != "" || result.Parked || !result.Draft || len(pulls) != 1 {
+		t.Fatalf("the approved install of %s on %s opened %d pull requests: %+v", template, repository, len(pulls), result)
 	}
-	pull := pulls[before]
+	pull := pulls[0]
+	self.merged[fmt.Sprintf("%s#%d", repository, pull.Number)] = true
 	if !pull.Draft || pull.Title != "Install "+preview.Name+" "+preview.Version || pull.Head != result.Branch || !strings.HasPrefix(pull.Head, preview.Prefix) {
 		t.Fatalf("the install of %s opened %+v", template, pull)
 	}

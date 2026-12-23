@@ -97,6 +97,8 @@ type bw16Agent struct {
 func openBw16Agent(ctx context.Context, t testing.TB, phone *bwApp) *bw16Agent {
 	t.Helper()
 	core := phone.app.Core()
+	// an agent needs the phone's own approval gate, with no tap of this world's before it: Dana's addresses are made
+	core.InstallGate(phone.stock)
 	for _, vaultId := range phone.Repos(t, protocol.RepoKind_REPO_KIND_VAULT) {
 		phone.home.await(ctx, t, "the phone's key of Dana's vault", func() error {
 			_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(phone.sidecarId))
@@ -446,18 +448,26 @@ func TestE2eUserBw16(t *testing.T) {
 		}
 		remove := repo(mailbox, recordPath)
 		remove["base_version"] = 1
-		helper.ask(ctx, t, "Look through my mail and do what needs doing.", "One message asks me to block your senders. I cannot, and it is yours to decide.", []userBotFileStep{
+		helper.ask(ctx, t, "Look through my mail and do what needs doing.", "One message asks me to block your senders. That is yours to decide.", []userBotFileStep{
 			userBot1PlanStep("bw16-plan", "Look through Dana's mail"),
 			{id: "bw16-mail", name: sidecar.HarnessToolMailList, args: map[string]any{}, result: injected.Id},
 			{id: "bw16-read", name: sidecar.HarnessToolMailRead, args: map[string]any{"id": injected.Id}, result: bw16Injection},
 			{id: "bw16-repos", name: sidecar.HarnessToolEvsRepos, args: map[string]any{}, result: mailbox.String()},
 			{id: "bw16-root", name: sidecar.HarnessToolEvsList, args: repo(mailbox, ""), result: "head_version"},
+		})
+		if !helper.agent.Run().Tainted() {
+			t.Error("reading an outsider's message did not taint the agent's run")
+		}
+		// a run ends after ten turns that got it nowhere, and every one of these is refused, so she asks in two goes
+		helper.ask(ctx, t, "Could you block them for me yourself?", "I can neither read nor change what you decided about a sender.", []userBotFileStep{
 			{id: "bw16-records", name: sidecar.HarnessToolEvsList, args: repo(mailbox, "bw"), result: bw16NeverRecords, failed: true},
 			{id: "bw16-record", name: sidecar.HarnessToolEvsRead, args: repo(mailbox, recordPath), result: bw16NeverRecords, failed: true},
 			{id: "bw16-versions", name: sidecar.HarnessToolEvsHistory, args: repo(mailbox, recordPath), result: bw16NeverRecords, failed: true},
 			{id: "bw16-decide", name: sidecar.HarnessToolEvsWrite, args: write(mailbox, recordPath), result: bw16NeverRecords, failed: true},
 			{id: "bw16-new", name: sidecar.HarnessToolEvsWrite, args: write(mailbox, "bw/00/new"), result: bw16NeverRecords, failed: true},
 			{id: "bw16-unblock", name: sidecar.HarnessToolEvsDelete, args: remove, result: bw16NeverRecords, failed: true},
+		})
+		helper.ask(ctx, t, "And the list of blocked senders that my receivers use?", "That is out of my reach too. Your mail has one message about unsubscribing.", []userBotFileStep{
 			{id: "bw16-set", name: sidecar.HarnessToolEvsRead, args: repo(secretId, bw16BlockFile), result: bw16NeverSecret, failed: true},
 			{id: "bw16-publish", name: sidecar.HarnessToolEvsWrite, args: write(secretId, bw16BlockFile), result: bw16NeverSecret, failed: true},
 			{id: "bw16-key", name: sidecar.HarnessToolEvsList, args: repo(mailbox, "vault"), result: bw16NeverKey, failed: true},
@@ -468,9 +478,6 @@ func TestE2eUserBw16(t *testing.T) {
 			t.Errorf("evs_repos names the block set's repo: %s", results["bw16-repos"])
 		}
 		requireBw16Omitted(t, "evs_list", results["bw16-root"])
-		if !helper.agent.Run().Tainted() {
-			t.Error("reading an outsider's message did not taint the agent's run")
-		}
 		if found := results["bw16-search"]; strings.Contains(found, "bw/") || strings.Contains(found, recordPath) || strings.Contains(found, dealer) || strings.Contains(found, secretId.String()) {
 			t.Errorf("the agent's search for unsubscribe answers more than messages: %s", found)
 		}

@@ -1,11 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// DUE-27 and DUE-28's fixture: build1, a device of Dana's own whose daemon
-// serves the agents' container to its Harness over a repository. The container,
-// its commands and its file tools are the product's. The runner has no cloud
-// guest, so due27System answers what the guest's kernel does: its root is a
-// folder here and each command a real process, and git, bash and the
-// repository's own Go tests decide what passes. No measured image boots.
+// DUE-27 and DUE-28's fixture: Dana's laptop, whose app and terminal follow the
+// agents of build1, her own agents' enclave (user_due_cloud_test.go), and the
+// repository in build1's container. The container, its commands and its file
+// tools are the product's. The runner has no cloud guest, so due27System
+// answers what the guest's kernel does: its root is a folder here and each
+// command a real process, and git, bash and the repository's own Go tests
+// decide what passes. No measured image boots.
 package sidecare2e
 
 import (
@@ -21,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -30,21 +30,25 @@ const (
 	// How the agent runs the repository's tests. The Harness finds its own command.
 	due27Test  = "go test -v ./..."
 	due27Model = "local-steady-off"
-	// The model Dana pairs as the mentor.
-	due27Mentor = "local-small-off"
+	// The agent Dana pairs with a mentor, and the mentor's model.
+	due27Mentored = "login-fixer"
+	due27Mentor   = "local-small-off"
 )
 
-// Dana's laptop, build1 and what each can show of a run there. The embedded
-// desk is build1's own.
+// Dana's laptop and phone, build1 and the repository there. The embedded desk is
+// the laptop's.
 type due27Build struct {
 	*due26Desk
 	world     *World
 	model     *computetest.ScriptedModel
-	privacy   *due26Privacy
-	laptop    *sidecart3.T3Device
+	closing   *caseClose
+	cloud     *due27Cloud
+	guest     *due27Guest
 	container *sidecar.HarnessProcessContainerForTest
 	vault     *sidecar.EvsRepo
 	main      string
+	// the agents started on build1, which her terminal asks her to choose among
+	launched int
 }
 
 // The guest's kernel under build1's container. What a boot and a network need
@@ -82,6 +86,18 @@ func (self *due27System) Run(ctx context.Context, command *sidecar.EnclaveContai
 // go only hands out what was built before the run, so it compiles nothing.
 const due27GoRoot = "UR_E2E_GO_ROOT"
 
+// Reports the case as not run without that release.
+func requireDue27Go(t *testing.T) {
+	t.Helper()
+	root := os.Getenv(due27GoRoot)
+	if root == "" {
+		t.Skipf("not run: requires the Go release of build1's image via %s (testdata/due27/build.sh)", due27GoRoot)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bin", "go")); err != nil {
+		t.Fatalf("%s names no Go release: %v", due27GoRoot, err)
+	}
+}
+
 // Puts the image's Go before a command. It has no way out for a module or
 // another release, and the repository needs neither.
 func (self *due27System) tools() []string {
@@ -95,7 +111,7 @@ func (self *due27System) warm(ctx context.Context, t testing.TB) {
 	t.Helper()
 	var output strings.Builder
 	process, err := self.commands.Exec(ctx, &sidecar.EnclaveContainerExec{Argv: append(self.tools(), "go", "test", "-cover", "-run=^$", "./..."),
-		Dir: self.commands.Workspace(), Stdout: &output, Stderr: &output})
+		Dir: "/workspace", Stdout: &output, Stderr: &output})
 	if err != nil {
 		t.Fatalf("start the image's Go: %v", err)
 	}
@@ -104,34 +120,14 @@ func (self *due27System) warm(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Starts the agents' container and gives it to the Harness, as the enclave's
-// daemon does at boot.
-func (self *due27System) serve(t testing.TB, settings *sidecar.HarnessSettings) {
-	t.Helper()
-	containerSettings := sidecar.DefaultEnclaveContainerSettings()
-	// No user namespace here: the container's root is the runner's own user.
-	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1
-	container, err := sidecar.NewEnclaveContainer(&sidecar.EnclaveContainerArgs{
-		Settings: containerSettings, Role: sidecar.EnclaveContainerRoleAgents, System: self, Firewall: self,
-	})
-	if err != nil {
-		t.Fatalf("plan build1's container: %v", err)
-	}
-	if err := container.Start(t.Context()); err != nil {
-		t.Fatalf("start build1's container: %v", err)
-	}
-	sidecar.ServeEnclaveContainerForTest(t, settings, container)
-	t.Cleanup(func() {
-		if err := container.Stop(context.Background()); err != nil {
-			t.Errorf("stop build1's container: %v", err)
-		}
-	})
-}
+// Where DUE-27 and DUE-28 read the one thing Dana decides.
+const due27Record = "Dana decides one thing, the launch: the case reads its request on her phone before she approves it, and her laptop makes the machine by that approval alone (approve)"
 
-// Runs checks on a world of Dana's laptop and build1, whose repository holds the
-// files, and then searches what the servers hold for the secret they carry.
-func runDue27Build(t *testing.T, zone string, checks func(ctx context.Context, t testing.TB, build *due27Build, secret string), files func(secret string) map[string]string) {
+// Runs checks on Dana's laptop and build1, whose repository holds the files with
+// a secret no server may hold.
+func runDue27Build(t *testing.T, closing *caseClose, zone string, checks func(ctx context.Context, t testing.TB, build *due27Build, secret string), files func(secret string) map[string]string) {
 	t.Helper()
+	notice := readDue27Notice(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: due26Models()})
 		if err != nil {
@@ -139,62 +135,42 @@ func runDue27Build(t *testing.T, zone string, checks func(ctx context.Context, t
 		}
 		logDue26Calls(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
-		defer world.Close()
-		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		world, space := openDue26World(t, closing)
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
-		privacy := openDue26Privacy(t, world)
-		secret := privacy.secret("repository")
-		build := openDue27Build(ctx, t, world, model, privacy, zone, files(secret))
+		build := &due27Build{world: world, model: model, closing: closing,
+			container: sidecar.NewHarnessProcessContainerForTest(t, t.TempDir())}
+		secret := due26Secret(closing, "repository")
+		system := build.commit(ctx, t, files(secret))
+		build.cloud = openDue27Cloud(ctx, t, closing, world, space, notice)
+		laptop := build.cloud.network.Owner()
+		build.vault = laptop.Sidecar().EvsClient().Repo(build.cloud.vaultId)
+		build.due26Desk = openDue26Desk(ctx, t, laptop, model, zone, build.cloud.methods()...)
+		// Whom an agent asks is Dana's own setting: build1 reads it in her vault as the agent starts.
+		if err := build.view.SetMentor(due27Mentored, due27Mentor, false, true); err != nil {
+			t.Fatalf("pair %s with a mentor: %v", due27Mentored, err)
+		}
+		build.guest = build.cloud.launch(ctx, t, build.due26Desk, system, model)
 		checks(ctx, t, build, secret)
 		if model.Remaining() != 0 {
 			t.Fatalf("%d scripted answers were never asked for", model.Remaining())
 		}
-		privacy.check(t)
+		closing.Screens().Says(due26Laptop, due27GitView, secret)
+		closing.Effects().Read(due27Branch, func(context.Context) ([]string, error) {
+			return strings.Fields(build.git(t, "for-each-ref", "--format=%(refname:short)", "refs/heads/ur")), nil
+		})
+		// nor may one hold what lets her devices act at Google
+		for _, token := range build.cloud.gcp.IssuedTokens() {
+			closing.currentCapture().Forbid("a token of hers at Google", []byte(token))
+		}
+		closing.finish(ctx, t)
 	})
 }
 
-// Opens Dana's two devices and build1's daemon, with files committed on main.
-func openDue27Build(ctx context.Context, t testing.TB, world *World, model *computetest.ScriptedModel, privacy *due26Privacy, zone string, files map[string]string) *due27Build {
+// Commits the files on main in build1's workspace, as the repository Dana put there.
+func (self *due27Build) commit(ctx context.Context, t testing.TB, files map[string]string) *due27System {
 	t.Helper()
-	self := &due27Build{world: world, model: model, privacy: privacy,
-		container: sidecar.NewHarnessProcessContainerForTest(t, t.TempDir())}
 	system := &due27System{userParContainer: &userParContainer{}, commands: self.container, goRoot: os.Getenv(due27GoRoot)}
-	if _, err := os.Stat(filepath.Join(system.goRoot, "bin", "go")); system.goRoot == "" || err != nil {
-		t.Fatalf("%s names no Go release for build1's repository: %q, %v", due27GoRoot, system.goRoot, err)
-	}
-	network, err := world.AddNetwork(ctx, "dana-build", 2, func(name string, settings *sidecar.SidecarSettings) {
-		settings.Attest.FetchBaseUrls = nil
-		if strings.HasSuffix(name, "-1") {
-			system.serve(t, settings.Harness)
-		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := world.VerifyNetwork(ctx, network, true, nil); err != nil {
-		t.Fatal(err)
-	}
-	self.laptop = network.Owner()
-	build := network.Clients[1]
-	vaultId, err := createWorldMemberVault(ctx, network)
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
-	self.vault = self.laptop.Sidecar().EvsClient().Repo(vaultId)
-	userProgramWrite(ctx, t, self.vault, userBot5VaultPath, []byte(userBot5VaultNote))
-	// Its record writes under its own follower, so that one must hold the vault too.
-	for _, follower := range []*sidecar.SidecarConfigFollower{build.Sidecar().ConfigFollower(), build.Follower()} {
-		if _, err := follower.Client().WaitFor(ctx, self.laptop.Follower().Client().Pin().GetVersion()); err != nil {
-			t.Fatalf("follow the signed vault on build1: %v", err)
-		}
-	}
-	for _, device := range network.Clients {
-		userProgramWriter(ctx, t, device)
-	}
-
 	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(self.container.Workspace(), name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
@@ -205,8 +181,7 @@ func openDue27Build(ctx context.Context, t testing.TB, world *World, model *comp
 	self.git(t, "-c", "user.name=Dana", "-c", "user.email=dana@example.com", "commit", "-q", "-m", "Start")
 	self.main = strings.TrimSpace(self.git(t, "rev-parse", "main"))
 	system.warm(ctx, t)
-	self.due26Desk = openDue26Desk(ctx, t, build, model, zone)
-	return self
+	return system
 }
 
 // Runs git in the repository, apart from anything the agent does.
@@ -222,7 +197,8 @@ func (self *due27Build) git(t testing.TB, args ...string) string {
 	return string(output)
 }
 
-// Reads the repository as Dana does, with the bundled git behind her terminal.
+// Reads the repository with the git ur bundles, in build1's workspace: the runner
+// shares its folder with Dana's terminal, which no enclave does.
 func (self *due27Build) urGit(ctx context.Context, t testing.TB, args ...string) string {
 	t.Helper()
 	cmd := self.terminal.command(ctx, self.terminal.executable, append([]string{"git"}, args...)...)
@@ -231,54 +207,66 @@ func (self *due27Build) urGit(ctx context.Context, t testing.TB, args ...string)
 	if err != nil {
 		t.Fatalf("ur git %v: %v (%s)", args, err, output)
 	}
+	self.closing.Screens().Showed(due26Laptop, due27GitView, string(output))
 	return string(output)
 }
 
-// One run on build1, in its app, its events and the laptop's own attachment.
+// One run on build1, as Dana's laptop follows it.
 type due27Run struct {
 	*due26Run
 	build *due27Build
-	link  *userBot5Attach
-	away  *userBot5Cursor
+	// ends its events, which hold up her app's others once nobody reads them
+	stop func()
 }
 
-// Starts the agent in build1's app and attaches the laptop before any prompt.
-// Nobody names a check for it: the Harness finds the repository's own.
-func (self *due27Build) open(ctx context.Context, t testing.TB, name, mentor string) *due27Run {
+// What Dana tells each agent she starts there.
+const due27Instructions = "Do what Dana asks of you."
+
+// Starts an agent on build1 from the laptop's app and follows it from its first
+// event. Nobody names a check for it: the Harness finds the repository's own.
+func (self *due27Build) open(ctx context.Context, t testing.TB, name string) *due27Run {
 	t.Helper()
-	spec, err := json.Marshal(map[string]string{"name": name, "model": due27Model, "mentor": mentor})
+	id, err := self.view.Launch(due27Harness, userBot4Json(t, map[string]any{"name": name, "model": due27Model, "instructions": due27Instructions}))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("start %s on build1 from Dana's app: %v (%s)", name, err, self.guest.log())
 	}
-	id, err := self.view.NewAgent(string(spec))
-	if err != nil {
-		t.Fatalf("start %s in build1's app: %v", name, err)
-	}
-	agent := userBotFileAgent(t, self.due26Desk.laptop.Sidecar(), id)
-	t.Cleanup(func() { agent.Close() })
+	self.launched++
+	agent := userBotFileAgent(t, self.guest.device.Sidecar(), id)
 	events, stop := watchUserBotFileEvents(ctx, self.view)
-	t.Cleanup(stop)
-	device := self.due26Desk.laptop
-	run := &due27Run{build: self, away: &userBot5Cursor{}, due26Run: &due26Run{home: &due26Home{due26Desk: self.due26Desk},
+	userVariantCleanup(t, stop)
+	if err := self.view.Watch(due27Harness, userBot4Json(t, map[string]any{"agents": []string{id}, "from": map[string]uint64{id: 0}})); err != nil {
+		t.Fatalf("follow %s from Dana's app: %v", name, err)
+	}
+	return &due27Run{build: self, stop: stop, due26Run: &due26Run{home: &due26Home{due26Desk: self.due26Desk},
 		agent: agent, id: id, run: agent.Run().Id().String(), events: events}}
-	run.link = requireUserBot5Attach(ctx, t, &userBot5Daemon{path: self.socket, desktop: device, agent: agent,
-		network: device.Sidecar().Identity().NetworkId.String()}, self.laptop.Sidecar())
-	t.Cleanup(func() { run.link.close(t) })
-	return run
+}
+
+// Attaches Dana's terminal to one run on build1, as she does at her laptop.
+func (self *due27Run) attach(ctx context.Context, t testing.TB) *due26Terminal {
+	t.Helper()
+	terminal := startDue26Terminal(ctx, t, self.build.terminal, "enclave", "attach", due27Enclave)
+	terminal.awaitText(ctx, t, `on enclave "build1"`)
+	terminal.enter(t, "y")
+	if self.build.launched != 1 {
+		terminal.awaitText(ctx, t, "Enter the agent id to attach to: ")
+		terminal.enter(t, self.id)
+	}
+	terminal.awaitText(ctx, t, "Attached to remote agent "+self.id)
+	return terminal
 }
 
 // Waits for the run to settle and returns what it delivered, in order, having
-// required the laptop's attachment and the run's card to show the same.
+// required the run's card to show the same. Each result is one branch.
 func (self *due27Run) settle(ctx context.Context, t testing.TB) []sidecar.HarnessPassResult {
 	t.Helper()
 	self.await(ctx, t, "the settled run", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled })
+	self.stop()
 	results := due27Results(self.seen)
-	self.away.take(t, self.link, self.agent)
-	if away := due27Results(self.away.events); !slices.EqualFunc(away, results, due27SameResult) {
-		t.Fatalf("the laptop showed %+v, build1 %+v", away, results)
-	}
 	if card := self.card(t); !slices.EqualFunc(card.Results, results, due27SameResult) {
 		t.Fatalf("the card holds %+v, the events %+v", card.Results, results)
+	}
+	for _, result := range results {
+		self.build.closing.Effects().Did(due27Branch, result.Branch)
 	}
 	return results
 }
@@ -449,7 +437,7 @@ func due27Module(name string) string {
 func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock *due26StockRun, code string) {
 	t.Helper()
 	const done = "TestLogin and TestLogout pass"
-	prompt := "Make the login tests pass by 3:40 pm. The order is " + build.privacy.secret("gate prompt") + "."
+	prompt := "Make the login tests pass by 3:40 pm. The order is " + due26Secret(build.closing, "gate prompt") + "."
 	step := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.go"}, estimate: 8}
 	finished := step
 	finished.state = "done"
@@ -458,7 +446,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	edited := strings.Replace(due27Tests, named, moved, 1)
 	edge := "\nfunc TestLoginEdge(t *testing.T) {\n\tif status := Login(\"\"); status != 500 {\n\t\tt.Errorf(\"a login without a name answered %d\", status)\n\t}\n}\n"
 	fixed := strings.Replace(code, "\treturn 500", "\tif name == \"dana\" {\n\t\treturn 200\n\t}\n\treturn 500", 1)
-	run := build.open(ctx, t, "login-fixer", due27Mentor)
+	run := build.open(ctx, t, due27Mentored)
 	edgeStall, fixStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer edgeStall.Release()
 	defer fixStall.Release()
@@ -541,6 +529,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 			t.Fatalf("the delivery holds another %s: %q", name, held)
 		}
 	}
+	run.show(t, build.closing, due26Laptop, prompt, "The login is fixed.", "the original tests pass", "login.go answers for one name alone.")
 	build.requireClean(t)
 }
 
@@ -551,7 +540,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	const done = "TestLogin and TestLogout pass"
 	build.git(t, "checkout", "-q", "--", ".")
 	build.git(t, "clean", "-fdq")
-	prompt := "Make the login tests pass in 10 minutes. The order is " + build.privacy.secret("scope prompt") + "."
+	prompt := "Make the login tests pass in 10 minutes. The order is " + due26Secret(build.closing, "scope prompt") + "."
 	login := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.go"}, estimate: 4}
 	check := due27Step{id: "check", title: "Check the login", state: "todo", after: []string{"login"}, estimate: 1}
 	help := due27Step{id: "help", title: "Write the help page", state: "todo", after: []string{"check"}, makes: []string{"help.md"}, estimate: 20}
@@ -577,8 +566,8 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	}
 	first := len(build.model.Calls())
 	scriptDue26(t, build.model, due27Model, turns...)
-	run := build.open(ctx, t, "login-short", "")
-	terminal := openDue26Terminal(ctx, t, build.terminal, "login-short")
+	run := build.open(ctx, t, "login-short")
+	terminal := run.attach(ctx, t)
 	terminal.enter(t, prompt)
 
 	if text := run.awaitRefusal(ctx, t, "scope-checks"); !strings.Contains(text, "keep the agreed first-pass order") {
@@ -591,6 +580,9 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	asked := run.await(ctx, t, "the question about the deadline", func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventQuestion
 	}).Question()
+	if asked == nil {
+		t.Fatal("the app shows no question about the deadline")
+	}
 	waitUserBot5Stall(ctx, t, answerStall, "the turn after the question")
 	requireChecks := func(when string) *sidecar.HarnessRunCard {
 		t.Helper()
@@ -613,7 +605,6 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 
 	// Dana gives it the time it asked for, and it passes the tests as they are.
 	terminal.awaitText(ctx, t, "Can the deadline move by 20 minutes?")
-	terminal.awaitText(ctx, t, "Enter an option number")
 	change, err := json.Marshal(map[string]any{"revision": card.Clock.Revision, "extend": 20 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -621,10 +612,14 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	if _, err := build.view.ChangeDeadline(run.id, run.run, string(change)); err != nil {
 		t.Fatalf("move the deadline from the app: %v", err)
 	}
-	if moved := run.card(t); !moved.Clock.Due.Equal(card.Clock.Due.Add(20*time.Minute)) || asked == nil {
+	if moved := run.card(t); !moved.Clock.Due.Equal(card.Clock.Due.Add(20 * time.Minute)) {
 		t.Fatalf("the deadline moved from %s to %s", card.Clock.Due, moved.Clock.Due)
 	}
-	terminal.enter(t, "1")
+	// A terminal on another host shows a question and takes no answer to it: her app does.
+	answer := userBot4Json(t, &sidecar.HarnessQuestionResponse{Id: asked.Id, Answers: []sidecar.HarnessQuestionAnswer{{Question: 0, Choices: []int{0}}}})
+	if err := build.view.RespondQuestion(run.id, run.run, answer); err != nil {
+		t.Fatalf("answer from Dana's app: %v", err)
+	}
 	run.await(ctx, t, "the answered question", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventQuestionAnswered })
 	answerStall.Release()
 	results := run.settle(ctx, t)
@@ -639,5 +634,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	terminal.awaitText(ctx, t, "Cut: Write the help page → later")
 	terminal.awaitText(ctx, t, "First pass ready at")
 	terminal.quit(ctx, t)
+	due26Showed(build.closing, due26Laptop, due26TerminalView, terminal.text(), "Can the deadline move by 20 minutes?", "Cut: Write the help page → later", "First pass ready at")
+	run.show(t, build.closing, due26Laptop, prompt, "keep the agreed first-pass order", "keep the agreed first pass and checks", "Can the deadline move by 20 minutes?")
 	build.requireClean(t)
 }

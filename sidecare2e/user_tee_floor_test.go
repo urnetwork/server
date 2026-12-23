@@ -200,10 +200,10 @@ func TestE2eUserTee10(t *testing.T) {
 	})
 }
 
-// See INTEGRATION.md, TEE-10: the SEV-SNP states, which a VM in her own cloud is in. Each time she confirms an enclave
-// there her device reads the VM's report itself, refuses it by name, deletes the VM and admits nothing.
-func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
-	const stateCount = 8
+// Runs schedule, which has stateCount states her device refuses, on the T3 fixture. Under chaos her daemon restarts
+// before one of them.
+func runUserTee10OwnCloud(t *testing.T, stateCount uint64, schedule func(net *fault.Net, restartAt int) *fault.Schedule) {
+	t.Helper()
 	qualification := readUserTeeQualification(t, "TEE-10")
 	restartAt := -1
 	if qualification != nil {
@@ -218,9 +218,15 @@ func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
 		qualification.completed = true
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return fault.Fs145SnpFloors(net, restartAt) }, nil)
+		sidecart3.Run(t, func(net *fault.Net) *fault.Schedule { return schedule(net, restartAt) }, nil)
 	})
 	qualification.report(t)
+}
+
+// See INTEGRATION.md, TEE-10: the SEV-SNP states, which a VM in her own cloud is in. Each time she confirms an enclave
+// there her device reads the VM's report itself, refuses it by name, deletes the VM and admits nothing.
+func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
+	runUserTee10OwnCloud(t, 8, fault.Fs145SnpFloors)
 }
 
 // The other half of the inference rows: SEV-SNP.
@@ -230,10 +236,10 @@ func TestE2eUserTee10InferenceSmt(t *testing.T) {
 		"microcode floor has no route to pass on")
 }
 
-// Milan at a verified custodian.
+// Milan at a verified custodian: her enclave on Google Cloud's AMD machine, in her own project, passes at the family's
+// lowest firmware with its mitigation, held to the signed release and to the vTPM's quote beside the report, and its
+// card names Google Cloud. Anything else about the machine is refused as ever, and the same chip on AWS, where nobody is
+// named for it, is too.
 func TestE2eUserTee10MilanCustodian(t *testing.T) {
-	t.Skip("not run: a Milan guest passes only at a verified custodian, and no device takes custody evidence. AttestVerifier's custody " +
-		"verifier is nil in every build, and VerifyCloudEnclaveEvidence, which reads a Shielded VM's quote beside the report on Google " +
-		"Cloud, has no caller outside its tests: Google's SEV-SNP guests are refused at format. The refusal of Milan with nobody named " +
-		"is in TestE2eUserTee10OwnCloudEnclave")
+	runUserTee10OwnCloud(t, 8, fault.Tee10MilanCustodian)
 }

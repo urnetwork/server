@@ -1,0 +1,140 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// A model Dana pays for in the templates' world (DESIGN-COMPUTE §41.19): a TEE seller's, which each device's signed
+// policy names and its catalog prices, beside the world's broker that takes her raise of a run's budget (§14.3). The
+// answers are the world's scripted model's own, and each call is charged by the catalog's price.
+package sidecare2e
+
+import (
+	"context"
+	"crypto/x509"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	tmplPaidModelName = "paid"
+	// As Dana picks it, from the seller at its one effort.
+	tmplPaidModelPick = userTeeProvider + "-" + tmplPaidModelName + "-off"
+	// $1 a million tokens, read or written.
+	tmplPaidNanoUsdPerToken = 1000
+)
+
+// The paid model of a world, whose methods do nothing on a nil one.
+type tmplPaidModel struct {
+	ledger  *computeLedgerWorld
+	seller  *parTeeModels
+	catalog *protocol.InferCatalogAnswer
+}
+
+// Runs body as withTmplHostedClose does, where Dana's agents work with the paid model she picked.
+func withTmplPaidWorld(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+	t.Helper()
+	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+		ledger := world.paid.ledger
+		if rebuilt, err := computeledger.ComputeRebuild(ledger.env, ctx, ledger.settings, sidecar.Id(world.network.NetworkId), ledger.inferenceBudgets); err != nil || !rebuilt {
+			t.Fatalf("create the network's budget projection: %t, %v", rebuilt, err)
+		}
+		pick := tmplPaidModelPick
+		if _, err := world.laptop.core.InferSetModels(ctx, &sidecar.InferModelsChange{Default: &pick}); err != nil {
+			t.Fatalf("pick the paid model: %v", err)
+		}
+		runTmplHosted(ctx, t, world, name, repositories, nil, body)
+	}, func(t testing.TB, world *tmplChecksWorld) {
+		world.link = newTmplDeliveryLink(t)
+		world.paid = &tmplPaidModel{seller: &parTeeModels{clock: sidecar.RealClock{}, model: world.model}}
+	})
+}
+
+// Adds the broker's block to a world that is about to be made.
+func (self *tmplPaidModel) prepare(settings *WorldSettings) {
+	if self != nil {
+		configureComputeLedgerWorld(settings, "")
+	}
+}
+
+// Starts the broker of the world just made.
+func (self *tmplPaidModel) attach(t testing.TB, world *tmplChecksWorld) {
+	t.Helper()
+	if self == nil {
+		return
+	}
+	self.ledger = attachComputeLedgerWorld(t, world.World)
+	if err := world.Start(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Points a device at the world's broker.
+func (self *tmplPaidModel) configure(settings *sidecar.SidecarSettings) {
+	if self != nil {
+		self.ledger.configureDevice("", settings)
+	}
+}
+
+// Lists the model in a policy before it is signed.
+func (self *tmplPaidModel) define(t testing.TB, policy *sidecar.ComputePolicy) {
+	t.Helper()
+	if self == nil {
+		return
+	}
+	provider := policy.Provider(userTeeProvider)
+	if provider == nil {
+		t.Fatal("the fixture policy lost its TEE seller")
+	}
+	if self.catalog == nil {
+		self.catalog = &protocol.InferCatalogAnswer{Version: 1, PublishedMs: time.Now().UnixMilli(), Models: []*protocol.InferCatalogModel{{
+			Provider: provider.Id, Model: tmplPaidModelName, ProviderModelId: sidecar.NewId().String(), Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE,
+			Label: string(provider.Label), ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp, Efforts: []string{"off"}, DefaultEffort: "off",
+			ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
+			InputNanoUsdPerMillion: tmplPaidNanoUsdPerToken * 1_000_000, OutputNanoUsdPerMillion: tmplPaidNanoUsdPerToken * 1_000_000,
+		}}}
+	}
+	provider.Models = []*sidecar.ComputePolicyModel{{Model: tmplPaidModelName, Family: "synthetic-paid", ProviderModelId: self.catalog.Models[0].ProviderModelId}}
+}
+
+// Moves the broker's clock on to the time her devices sign at.
+func (self *tmplPaidModel) follow() {
+	if behind := time.Since(self.ledger.clock.Now()); 0 < behind {
+		self.ledger.clock.Advance(behind)
+	}
+}
+
+// Gives a device the router that reaches the model, and the world's broker for what its people approve.
+func (self *tmplPaidModel) install(t testing.TB, core *sidecar.Sidecar, policy *computetest.FakePolicyDevice) {
+	t.Helper()
+	if self == nil {
+		return
+	}
+	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
+		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.ledger.apiClient(), ProviderRoots: x509.NewCertPool(), TeePath: self,
+		Catalog: func(context.Context) (*protocol.InferCatalogAnswer, error) { return self.catalog, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := infer.InstallOnDevice(); err != nil {
+		t.Fatal(err)
+	}
+	if err := infer.InstallBroker(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// See sidecar.InferRemotePath. The seller answers as parTeeModels does, and each call costs its tokens' price.
+func (self *tmplPaidModel) Infer(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	return self.seller.Infer(ctx, call, func(event *sidecar.InferEvent) {
+		if event.Usage != nil {
+			charged, usage := *event, *event.Usage
+			usage.ChargeNanoUsd = uint64(usage.InputTokens+usage.OutputTokens) * tmplPaidNanoUsdPerToken
+			charged.Usage = &usage
+			event = &charged
+		}
+		emit(event)
+	})
+}
