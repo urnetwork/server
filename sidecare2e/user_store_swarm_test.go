@@ -35,7 +35,7 @@ const (
 	// a file whose push is stopped half way: past what a commit carries inline
 	userStore5HalfFileByteCount = 1 << 20
 	// The most the relay may carry. The case writes some ten files of userStore5HalfFileByteCount, an agent's each on its
-	// branch and on main, and every device fetches both refs from the NAS: about 400 MiB, past a case's usual bound.
+	// branch and on main, and every device fetches both refs from the NAS: 420 to 600 MiB in two runs, past the usual bound.
 	userStore5RelayMostByteCount = 1 << 30
 	// what another program leaves of the NAS's disk, under the 1 GiB a store keeps free
 	userStore5DiskLeftByteCount = 512 << 20
