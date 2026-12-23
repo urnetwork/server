@@ -1,9 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // TMPL-1 to TMPL-5: a release template from its gallery to its weekly fixes. TMPL-1 and TMPL-2 run whole on the
-// product's own provider (user_tmpl_hosted_test.go), TMPL-4 and TMPL-5 in user_tmpl_delivery_test.go. TMPL-3's own test
-// drives its first step on the real product and is not run yet. The parts here hold what the product does on a
-// deployment's half that is the test's own (user_tmpl_checks_host_test.go), with changes no real check would leave.
+// product's own provider (user_tmpl_hosted_test.go), TMPL-4 and TMPL-5 in user_tmpl_delivery_test.go. TMPL-3 in
+// user_tmpl_verdict_test.go. The parts here hold what the product does on a deployment's half that is the test's own
+// (user_tmpl_checks_host_test.go), with changes no real check would leave.
 package sidecare2e
 
 import (
@@ -25,43 +25,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// Asks for Guardrails on the product as shipped, from the app, the phone and the terminal, and ends the case not run.
-// A product that answers fails here, so the case cannot stay unwritten once it can be driven.
-func runTmplInstallProduct(t *testing.T, name, variant, missing string) {
-	t.Helper()
-	newUserVariantRun(t, name, variant)
-	withUserReviewDevices(t, 1, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
-		mail.host(ctx, t, func(desk *userReviewDesk) {
-			counts := func() tmplInstallCounts {
-				return countTmplInstall(ctx, t, desk.terminal.core, desk.vault, desk.writer, desk.model, nil)
-			}
-			before := counts()
-			for _, programs := range []*sdk.SidecarPrograms{desk.terminal.app.Programs(), desk.app.Programs()} {
-				raw, err := programs.Preview(tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi}))
-				if err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramTemplateUnavailable.Error()) {
-					t.Fatalf("the product now previews a template, so %s can be driven: %v\n%s", name, err, raw)
-				}
-			}
-			terminal := desk.terminal.terminal
-			output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "program", "new", "--template=guardrails", "--repo="+tmplInstallApi, "--dry-run"))
-			if err == nil || !strings.Contains(string(output), sidecar.ErrProgramTemplateUnavailable.Error()) {
-				t.Fatalf("the product now previews a template, so %s can be driven: %v\n%s", name, err, output)
-			}
-			if after := counts(); after != before {
-				t.Fatalf("a refused preview changed programs, requests, model calls or writes from %+v to %+v", before, after)
-			}
-		})
-	})
-	t.Skipf("%s is not run: %s", name, missing)
-}
-
-const tmplInstallMissing = "no product code implements ProgramTemplateProvider, which offers a repository to a preview, opens its checkout in the agents' enclave and pushes from it"
-
-// TMPL-3. A verdict comes from each tool's own output over the base's configuration.
-func TestE2eUserTmpl3(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-3", "default", tmplInstallMissing+", and a run's result is shown nowhere and kept nowhere but in the runner's memory")
-}
 
 // What the release's gallery says of each template.
 var tmplInstallGallery = []sidecar.ProgramTemplateRow{

@@ -90,6 +90,8 @@ type tmplChecksHost struct {
 	own bool
 	// The connection a run's branch leaves by. Nil is none, and its work stays here.
 	link *tmplDeliveryLink
+	// The model Dana pays for, on each of her devices. Nil is none.
+	paid *tmplPaidModel
 
 	stateLock sync.Mutex
 	model     string

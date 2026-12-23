@@ -418,6 +418,35 @@ func userNetReach(ctx context.Context, t testing.TB, service *userNetService, ad
 	return conn
 }
 
+// userNetReach where the way was opened a moment ago: the host resets a connection until its own state holds the grant or
+// the map that allows it, and the person's program connects again.
+func awaitUserNetReach(ctx context.Context, t testing.TB, service *userNetService, address string, line string, timeout time.Duration) *userNetConn {
+	t.Helper()
+	var reached *userNetConn
+	if err := s5Wait(ctx, func() error {
+		conn, err := dialUserNet(ctx, address, timeout)
+		if err != nil {
+			return err
+		}
+		if err := conn.ask(service, line); err != nil {
+			conn.close()
+			return err
+		}
+		reached = conn
+		return nil
+	}); err != nil {
+		t.Fatalf("reach %s at %s: %v", service.name, address, err)
+	}
+	t.Cleanup(reached.close)
+	return reached
+}
+
+// Keeps what a device showed its person for the close, which holds it to every part.
+func showUserNet(closing *caseClose, device string, what string, screen string, parts ...string) {
+	closing.Screens().Showed(device, what, screen)
+	closing.Screens().Says(device, what, parts...)
+}
+
 // Nothing on this computer listens on port.
 func userNetClosed(ctx context.Context, port int, timeout time.Duration) error {
 	conn, err := dialUserNet(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), timeout)
@@ -636,6 +665,8 @@ func (self *userNetTeam) expected(statements ...string) *caseNetwork {
 	return &caseNetwork{
 		network: self.team.WorldNetwork.T3Network, client: self.desk().Follower().Client(), deviceNames: self.deviceNames,
 		statements: append(slices.Clone(self.statements), statements...),
+		// its devices reach each other through a relay, and its configuration is on evs
+		reached: true, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 	}
 }
 

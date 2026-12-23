@@ -111,6 +111,7 @@ func TestE2eUserAttach6(t *testing.T) {
 					"Project": userFlProject, "Agent": userFlClaude, "Model": offer.Name, "Effort": offer.Effort, "Mode": "1 request", "When busy": "queue", "Run": "new"})
 			}
 			closing.Screens().Showed("phone", "the review of a task", item.Text)
+			closing.Screens().Says("phone", "the review of a task", append(strings.Split(task, "\n"), userFlClaude, claude.sessionId, offer.Name)...)
 		})
 		approved := ""
 		awaitUserHelp(t, ctx, "the approved task leaves", func() bool {
@@ -152,6 +153,7 @@ func TestE2eUserAttach6(t *testing.T) {
 			t.Fatalf("the restricted run's notes are kept as %+v", notes.Provenance)
 		}
 		closing.Screens().Showed("phone", "this week's notes", held)
+		closing.Screens().Says("phone", "this week's notes", restricted)
 		qualification.at(t, ctx, &userPlanHostedStore{world: world.World}, userAttach6Restricted, phone.device, bob.vaultId, userAttach6Notes)
 
 		// The agent's request is its first act, so it goes to the session at once.

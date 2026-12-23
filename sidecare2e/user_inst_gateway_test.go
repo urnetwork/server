@@ -251,10 +251,16 @@ func (self *inst7Gateway) runs(t testing.TB, ctx context.Context) map[string]*si
 // Each call to the provider was charged once and none is still held.
 func (self *inst7Gateway) requireCharged(t testing.TB, ctx context.Context) {
 	t.Helper()
+	self.requireChargedAfter(t, ctx, 0)
+}
+
+// As requireCharged, where an earlier check booked the first booked calls.
+func (self *inst7Gateway) requireChargedAfter(t testing.TB, ctx context.Context, booked int) {
+	t.Helper()
 	if refusals := self.provider.Refusals(); len(refusals) != 0 {
 		t.Fatalf("the provider refused %d calls: %+v", len(refusals), refusals[0])
 	}
-	checkCache11Charges(t, ctx, self.cacheStackWorld, self.caller, len(self.provider.Calls()), self.callCount())
+	checkCache11Charges(t, ctx, self.cacheStackWorld, self.caller, len(self.provider.Calls()), self.callCount()-booked)
 }
 
 // The case's end: the broker's own log, then the checks of the shared close, which reads every other log, store and

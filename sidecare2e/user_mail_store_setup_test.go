@@ -99,6 +99,7 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 		islands.open(ctx, t)
 		terminal, pairing, number := islands.offer(ctx, t)
 		closing.Plant(world.World.T3().Net().Capture(), "the pairing's number", number)
+		closing.Screens().Showed("Sam's phone", "the pairing's number", number)
 		refuses("before Sam confirms the pairing")
 		if result := islands.confirm(ctx, t, pairing, true); !result.Ok {
 			t.Fatalf("the phone's confirmation: %+v", result)
