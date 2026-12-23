@@ -86,6 +86,8 @@ type userFind3Journey struct {
 	// The files as stock ripgrep and GNU grep read them. The folder is no git work tree, as a repo whose pushes git
 	// never made is none, so .gitignore hides nothing in either.
 	dir string
+	// A file of each push, oldest first.
+	pushed []string
 }
 
 // The repository's files. Code in four languages, where some of the Rust defines a parser; a 3 MiB log; records with
