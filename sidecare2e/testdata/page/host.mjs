@@ -5,21 +5,13 @@
 //
 //   node --liftoff-only host.mjs <the settings as JSON>
 //
-<<<<<<< HEAD
-// Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), indexed_db
-// (sdk/js's stand-in), work (a folder of the test's, whose files/ is the key origin's private file system).
-// NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the services. Each line of stdin is one request with an
-// id; each line of stdout answers one by its id, or tells an event, a refusal of the page's policy, a console line, a
-// message that crossed between the page and the key origin, or, where settings hold test, a call of the page's local
-// model, which a line of stdin with no id answers.
-=======
 // Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), files (ur.io's
-// fileEditor.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the
-// services. Each line of stdin is one request with an id; each line of stdout answers one by its id, or tells an event,
-// a refusal of the page's policy, a console line, a message that crossed between the page and the key origin, or, where
-// settings hold test, a call of the page's local model, which a line of stdin with no id answers.
+// fileEditor.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's, whose files/ is the key origin's
+// private file system). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the services. Each line of stdin
+// is one request with an id; each line of stdout answers one by its id, or tells an event, a refusal of the page's
+// policy, a console line, a message that crossed between the page and the key origin, or, where settings hold test, a
+// call of the page's local model, which a line of stdin with no id answers.
 import {resolveObjectURL} from "node:buffer";
->>>>>>> sc/e2e-base
 import {createHash, generateKeyPairSync, randomBytes, sign} from "node:crypto";
 import {mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
