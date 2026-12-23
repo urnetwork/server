@@ -835,8 +835,13 @@ func (self *userMail5Team) removeBen(ctx context.Context, t testing.TB, ben *use
 		t.Error("the removal did not end Ben's way in alone")
 	}
 	groupRead := controlPlaneRepoScope(self.GroupId, "r")
-	if granted, err := controlPlaneGrantedScopes(ctx, self.World, ben.Computer, WorldBlockEvs, []string{groupRead}); err == nil && granted[groupRead] {
-		t.Error("the service still gives Ben's computer the group's repo")
+	if granted, err := controlPlaneGrantedScopes(ctx, self.World, cleo.Computer, WorldBlockEvs, []string{groupRead}); err != nil || !granted[groupRead] {
+		t.Errorf("the service gives Cleo's computer %v of the group's repo: %v", granted, err)
+	}
+	if granted, err := controlPlaneGrantedScopes(ctx, self.World, ben.Computer, WorldBlockEvs, []string{groupRead}); err == nil {
+		t.Errorf("the service still gives Ben's computer %v of the group's repo", granted)
+	} else if _, code := controlPlaneApiRefusal(err); code != "invalid_scope" {
+		t.Errorf("Ben's computer was refused the group's repo as %v, not invalid_scope", err)
 	}
 }
 
@@ -1045,6 +1050,12 @@ func (self *userMail5Team) holdForLastReader(ctx context.Context, t testing.TB, 
 	self.makeGroup(ctx, t, userMail5Keepsake, false)
 	keepsakeId, _ := self.group(ctx, t, self.Ana, userMail5Keepsake, self.Ana)
 	self.follow(ctx, t, cleo)
+	// Cleo signs in to the app, which asks the server as her
+	space := newUserStart5EntryPhoneSpace(t, self.World)
+	defer space.Close()
+	space.GetApi().SetByJwt(strings.TrimPrefix(cleo.Member.Root, "Bearer "))
+	cleo.Phone.app.Team().SetApi(space.GetApi())
+	defer cleo.Phone.app.Team().SetApi(nil)
 	answer, err := cleo.Phone.app.Team().RemoveMember(`{"member_id":"` + self.team.Owner.MemberId.String() + `"}`)
 	var held struct {
 		Ok     bool   `json:"ok"`

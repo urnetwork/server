@@ -407,8 +407,10 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 	}, map[*sidecart3.T3Device]*sidecart3.T3Network{sam.Owner: sam.Network, danas.Owner(): danas.T3Network}, sam.Owner)
 }
 
-// The most a network's devices may draw of the store's meter while nobody keeps a file there.
-const siteQuietByteCount = 1 << 20
+// The most a network's devices may draw of the store's meter while nobody keeps a file there. The meter charges about 7 KB
+// a request, most of it for the request itself, so this is some 300 requests. SITE-1's devices make 110 to 180, about 25
+// of them for each entry of the config repo, which every device reads.
+const siteQuietByteCount = 2 << 20
 
 var errSiteNotShown = errors.New("it is not on the screen")
 
