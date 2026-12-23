@@ -333,7 +333,7 @@ func (self *userImportRoomWorld) roomRecord(t testing.TB, enclave string) map[st
 	}
 	defer file.Close()
 	raw, err := io.ReadAll(file)
-	return decodeUserImport[map[string]json.RawMessage](t, "the record of an import's enclave", string(raw), err)
+	return *decodeUserImport[map[string]json.RawMessage](t, "the record of an import's enclave", string(raw), err)
 }
 
 func (self *userImportRoomWorld) keepRoomRecord(t testing.TB, enclave string, record map[string]json.RawMessage) {
