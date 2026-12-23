@@ -543,6 +543,7 @@ func addUserAuthInTx(
 		args.Verified,
 	)
 	server.Raise(dbErr)
+	lockSignInUserInTx(ctx, tx, args.UserId)
 
 	return
 }
@@ -709,6 +710,8 @@ func addSsoAuthInTx(
 		returnErr = fmt.Errorf("SSO auth for user_id %s and auth_type %s already exists", args.UserId, parsedAuthJwt.AuthType)
 		return
 	}
+
+	lockSignInUserInTx(ctx, tx, args.UserId)
 
 	return nil
 

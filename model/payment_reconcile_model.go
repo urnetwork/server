@@ -125,10 +125,11 @@ const (
 	// session; written once per session, for support.
 	PaymentReconcileActionPaymentFailed = "payment_failed"
 	// A verified App Store restore moved a subscription whose account is
-	// deleted to the restoring account (apple_subscription_move_model.go).
-	// Evidence is the subscription's original transaction id; network_id is
-	// the account it moved to, and details name the deleted one, the restored
-	// transaction and whether a paid window credited to the deleted account
+	// deleted, or is a guest that nobody can reach, to the restoring account
+	// (apple_subscription_move_model.go). Evidence is the subscription's
+	// original transaction id; network_id is the account it moved to, and
+	// details name the account it moved from and which of the two it is, the
+	// restored transaction and whether a paid window credited to that account
 	// moved with it.
 	PaymentReconcileActionSubscriptionMoved = "subscription_moved"
 	// Apple reversed a refund (REFUND_REVERSED), the way a won dispute gives
@@ -1983,5 +1984,18 @@ func HasPreLedgerAppleRenewalInTx(
 			server.Raise(result.Scan(&exists))
 		}
 	})
+	return
+}
+
+// AppleLedgerKeptAtInTx reports whether the apple_subscription_transaction ledger
+// was kept at the time: it has a row that is at least as old. A transaction bought
+// then has a ledger row when it was credited, wherever that was. One bought before
+// may have been credited without one.
+func AppleLedgerKeptAtInTx(tx server.PgTx, ctx context.Context, at time.Time) (kept bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM apple_subscription_transaction WHERE process_time <= $1)`,
+		at.UTC(),
+	).Scan(&kept))
 	return
 }

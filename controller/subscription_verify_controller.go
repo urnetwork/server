@@ -371,10 +371,17 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           unless the move
 //	                                                           rules move the
 //	                                                           subscription of a
-//	                                                           deleted account
+//	                                                           deleted account,
+//	                                                           or of a guest
+//	                                                           nobody can reach,
 //	                                                           here (credited /
 //	                                                           already_credited;
 //	                                                           apple_subscription_move_controller.go)
+//	appAccountToken == session network, and the subscription
+//	moved from it to another account                        -> the same rules:
+//	                                                           wrong_network
+//	                                                           while that account
+//	                                                           can be reached
 //	refunded or revoked (a revocationDate)                  -> invalid
 //	upgraded (isUpgraded: it went on as another transaction) -> invalid
 //	ledger insert landed                                    -> credited
@@ -421,7 +428,7 @@ func VerifyAppleTransactionClaims(
 
 	if transaction.networkId != clientSession.ByJwt.NetworkId {
 		// another account's purchase stays its own (wrong_network), unless
-		// that account is deleted and the subscription moves here
+		// that account is gone and the subscription moves here
 		return verifyAppleTransactionForAnotherNetwork(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
 	}
 	if transaction.revoked {
@@ -436,6 +443,12 @@ func VerifyAppleTransactionClaims(
 		// to credit (the credit gate refuses this one as well)
 		glog.Infof("[sub]verify apple transaction %s: upgraded\n", transaction.transactionId)
 		return NewVerifyStorePurchaseInvalid(), nil
+	}
+	if appleSubscriptionMovedAway(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId) {
+		// a guest that is opened again after a restore moved its subscription:
+		// the token still names it, and the account that holds the
+		// subscription now keeps it while it can be reached
+		return verifyAppleTransactionForAnotherNetwork(clientSession.Ctx, transaction, clientSession.ByJwt.NetworkId)
 	}
 
 	credited := false
