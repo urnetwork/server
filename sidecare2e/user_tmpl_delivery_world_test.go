@@ -89,6 +89,8 @@ func (self *tmplDeliveryLink) serve(t testing.TB, git *computetest.FakeGitHost) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the account shows as its address, whose name owns a quarantined test
+	definition.Identity = &sidecar.ServiceIdentity{Scopes: []string{"openid", "email"}, Claim: "email"}
 	line, err := json.Marshal([]*sidecar.ServiceDefinition{definition})
 	if err != nil {
 		t.Fatal(err)

@@ -154,7 +154,7 @@ func TestE2eUserTmpl9(t *testing.T) {
 		world.monday(ctx, t, 5)
 		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Guardrails, 1 fix in acme/api"), sdk.SidecarDecisionApprove)
 		run = world.result(ctx, t, installed, 5)
-		if again := requireTmplDelivery(t, "the Monday after the resume", run, sidecar.ProgramTemplateDeliveryReady, ""); again.Findings[0].Rule != rule || run.Changes != nil {
+		if again := requireTmplDelivery(t, "the Monday after the resume", run, sidecar.ProgramTemplateDeliveryReady, ""); len(again.Findings) != 1 || again.Findings[0].Rule != "gocritic" || run.Changes != nil {
 			t.Fatalf("the resumed check delivered %+v and proposed %+v", again, run.Changes)
 		}
 		checkUserReviewPrivate(t, world.World, map[string]string{"finding": "boolExprSimplify", "rule": rule, "mark": "not_useful", "file": "gates.go", "proposal": proposal})
