@@ -734,7 +734,8 @@ func TestE2eUserEnc4(t *testing.T) {
 			}
 			own := world.madeRoom(room, target)
 			made = append(made, own)
-			world.expectRoomEnds(closing, own)
+			// the owner's, Cleo's and Ben's laptops, Ana's computer and her app, and Cleo's phone
+			world.expectRoomEndsOf(closing, 6, own)
 			return target, room
 		}
 		target, room := indexer(1)
