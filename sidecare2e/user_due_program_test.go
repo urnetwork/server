@@ -195,6 +195,29 @@ func (self *dueDesk) newRun(ctx context.Context, t testing.TB, known map[sidecar
 	return nil
 }
 
+// Dana opens a program's run on her phone, which shows it from its start. What
+// is returned waits until the phone has shown these words too, and closes it.
+func (self *dueDesk) opensOnPhone(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) func(last string) {
+	t.Helper()
+	id := agent.Id().String()
+	phone := (&due6Desk{core: self.laptop.Sidecar(), view: self.view}).reachFrom(ctx, t, self.device)
+	shown := &dueEvents{changed: make(chan struct{})}
+	subscription := phone.view.AddListener(shown)
+	t.Cleanup(subscription.Close)
+	self.keeps(due26Phone, due26RunView, shown.shown)
+	phone.open(ctx, t, &due6Run{name: agent.Name(), agentId: id, agent: agent})
+	if err := phone.view.Watch(phone.laptop, userBot4Json(t, map[string]any{"agents": []string{id}, "from": map[string]uint64{id: 0}})); err != nil {
+		t.Fatalf("follow %s from its start on the phone: %v", agent.Name(), err)
+	}
+	return func(last string) {
+		t.Helper()
+		awaitPassiveVaultT3(t, ctx, "the end of the run on the phone", func(context.Context) (bool, error) {
+			return strings.Contains(shown.shown(), last), nil
+		})
+		phone.view.Unmanage(phone.laptop)
+	}
+}
+
 // The clock of an agent's run, as its card reads it.
 func (self *dueDesk) clockOf(t testing.TB, agent sidecar.HarnessAgent) sidecar.HarnessDeadline {
 	t.Helper()
@@ -367,11 +390,12 @@ func TestE2eUserDue12(t *testing.T) {
 
 		// the 9:00 mail is due at 11:00
 		desk.clock.advanceTo(t, clockTime(0, 9, 0))
-		desk.arrives(ctx, t, mail, customer, support, "The gate code", "The gate code no longer works. It was "+desk.privacy.word("DUE-12 mail"))
+		gate := "The gate code " + desk.privacy.word("DUE-12 mail")
+		desk.arrives(ctx, t, mail, customer, support, gate, "It no longer works.")
 		noted := helper.turn(t, "I'll take the gate code.")
 		relisted := helper.turn(t, "", dueCall(t, "list-2", "mail_list", map[string]any{"unread": true}))
 		listed.stall.Release()
-		firstId := helper.listedMail(ctx, t, noted, "The gate code")
+		firstId := helper.listedMail(ctx, t, noted, gate)
 		noted.release(items("item-1", firstId, "doing"))
 		helper.request(ctx, t, relisted)
 
@@ -427,14 +451,17 @@ func TestE2eUserDue12(t *testing.T) {
 			t.Fatalf("a mail was worked on past its grace:\n%s", refused)
 		}
 		desk.workspaceHolds(t, due12Answers, answer)
-		closing := helper.turn(t, "Two mails are answered, and the bins are for tomorrow.")
+		const told = "Two mails are answered, and the bins are for tomorrow."
+		closing := helper.turn(t, told)
 		dropped.stall.Release()
 		helper.request(ctx, t, closing)
 		if clock := desk.clockOf(t, worker); !clock.Due.IsZero() {
 			t.Fatalf("an open-ended run came to be due %s", clock.Due)
 		}
+		closePhone := desk.opensOnPhone(ctx, t, worker)
 		closing.stall.Release()
 		desk.idle(ctx, t, worker)
+		closePhone(told)
 		desk.interruptStore(t)
 
 		// a changed window holds from the next run, and keeps the rest of what she approved
@@ -466,7 +493,7 @@ func TestE2eUserDue12(t *testing.T) {
 				t.Fatalf("the record keeps a first pass at %s, due %s", record.FirstReady, record.Due)
 			}
 		}
-		desk.says(t, due26Laptop, due26RunView, "Two mails are answered, and the bins are for tomorrow.")
+		desk.says(t, due26Phone, due26RunView, told)
 		desk.says(t, due26Laptop, due26TerminalView, "Started program "+supportId.String(), "Scheduled program "+digestId.String())
 		// what she approved on her phone, once with each window
 		desk.says(t, due26Phone, due26CardView, "due 07:30", "due 07:20", "read", "write", "work_plan")
