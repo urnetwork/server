@@ -56,6 +56,10 @@ package controller
 //	urnetwork_stats_derive_residual_km               the last derivation's RMS ping residual {at} (redis, written by the derivation)
 //	urnetwork_stats_derive_last_run_seconds          unix time of the last derivation (redis, written by the derivation)
 //	urnetwork_stats_derive_light_bound_falsified     providers the last derivation flagged as listed in a country light speed rules out {listed, closest} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_providers   pinged providers by what their pings say about the country they are listed in {verdict} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_disagreements  of those, the ones that disagree {listed, measured} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_extenders   extenders the check tried, by whether others prove their place {state} (redis, written by the derivation)
+//	urnetwork_stats_derive_country_check_held        1 while verdicts wait for days because too many came at once (redis, written by the derivation)
 //
 // the extender restart gauges are internal (connect/EXTENDER.md G3) and are
 // read only by grafana/dashboards/extenders.json:
@@ -655,6 +659,33 @@ var statsDeriveLightBoundFalsifiedGauge = newStatsGaugeVec(
 	"Providers the last derivation flagged as listed in a country that light speed rules out from at least two independent extenders, by listed country and the country of their closest extender (flagged only, never moved or excluded); past the run's bound on pairs, other/other",
 	"listed",
 	"closest",
+)
+
+// The country check of the last derivation (taskworker/work
+// derive_location_country_check.go). It is counted only: no provider is moved
+// or dropped by it. The verdicts moved and dropped include their confirmed
+// ones; unexplained are the providers whose pings fit no country at all, and
+// unmeasured those with a ping but too few proven extenders near the country
+// they are listed in.
+var statsDeriveCountryCheckProvidersGauge = newStatsGaugeVec(
+	"derive_country_check_providers",
+	"Providers with a ping by what the last derivation's country check says about the country they are listed in: agrees, moved (their pings place them in another country), dropped (their pings only rule the listed country out), moved_confirmed and dropped_confirmed (of those, the ones that lasted), unexplained (their pings fit no country), unmeasured (counted only, never moved or dropped)",
+	"verdict",
+)
+var statsDeriveCountryCheckDisagreementsGauge = newStatsGaugeVec(
+	"derive_country_check_disagreements",
+	"Providers whose pings disagree with the country they are listed in, by listed country and the country the pings place them in, none when they only rule the listed one out (counted only); past the run's bound on pairs, other/other",
+	"listed",
+	"measured",
+)
+var statsDeriveCountryCheckExtendersGauge = newStatsGaugeVec(
+	"derive_country_check_extenders",
+	"Extenders the last derivation's country check tried, by whether nodes of other networks prove their place: proven, unproven",
+	"state",
+)
+var statsDeriveCountryCheckHeldGauge = newStatsGauge(
+	"derive_country_check_held",
+	"1 while verdicts of the country check are held, because so many providers newly disagreed in one derivation that they are confirmed only after days, else 0",
 )
 
 // The derive job's capacity (GEOMAP §5.3, "Scale"; SIGNALS.md §2.19c,
@@ -1562,6 +1593,32 @@ func statsRefreshDerivedLocations(ctx context.Context) {
 		})
 		statsDeriveIngestSecondsGauge.set(run.IngestSeconds)
 		statsDeriveLightBoundFalsifiedGauge.replace(statsDeriveLightBoundValues(run.LightBoundFalsified))
+		statsDeriveCountryCheckProvidersGauge.replace([]statsLabeledValue{
+			{labelValues: []string{"agrees"}, value: float64(run.CountryCheckAgreed)},
+			{labelValues: []string{"moved"}, value: float64(run.CountryCheckMoved)},
+			{labelValues: []string{"dropped"}, value: float64(run.CountryCheckDropped)},
+			{labelValues: []string{"moved_confirmed"}, value: float64(run.CountryCheckMovedConfirmed)},
+			{labelValues: []string{"dropped_confirmed"}, value: float64(run.CountryCheckDroppedConfirmed)},
+			{labelValues: []string{"unexplained"}, value: float64(run.CountryCheckUnexplained)},
+			{labelValues: []string{"unmeasured"}, value: float64(run.CountryCheckTested - run.CountryCheckMeasured)},
+		})
+		disagreements := []statsLabeledValue{}
+		for _, count := range run.CountryCheckDisagreements {
+			disagreements = append(disagreements, statsLabeledValue{
+				labelValues: []string{count.Listed, count.Measured},
+				value:       float64(count.Count),
+			})
+		}
+		statsDeriveCountryCheckDisagreementsGauge.replace(disagreements)
+		statsDeriveCountryCheckExtendersGauge.replace([]statsLabeledValue{
+			{labelValues: []string{"proven"}, value: float64(run.CountryCheckProvenExtenders)},
+			{labelValues: []string{"unproven"}, value: float64(run.CountryCheckExtenders - run.CountryCheckProvenExtenders)},
+		})
+		held := 0.0
+		if run.CountryCheckHeld {
+			held = 1
+		}
+		statsDeriveCountryCheckHeldGauge.set(held)
 	}
 }
 

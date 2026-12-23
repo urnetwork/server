@@ -266,6 +266,7 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		extenderId := activated.Extender.ExtenderId
 		geneses := GetNetworkExtenderGeneses(ctx, []server.Id{extenderId, server.NewId()})
 		connect.AssertEqual(t, len(geneses), 1)
+		connect.AssertEqual(t, geneses[extenderId].NetworkId, activated.Extender.NetworkId)
 		connect.AssertEqual(t, *geneses[extenderId].LocationId, tokyo.LocationId)
 		connect.AssertEqual(t, *geneses[extenderId].AccuracyKm, secondAccuracyKm)
 		connect.AssertEqual(t, len(GetNetworkExtenderGeneses(ctx, nil)), 0)
@@ -296,7 +297,8 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		// a provider connected twice: the connection that is connected is its
 		// genesis, whichever is newer
 		clientId := server.NewId()
-		Testing_CreateDevice(ctx, server.NewId(), server.NewId(), clientId, "", "")
+		networkId := server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
 		handlerId := CreateNetworkClientHandler(ctx)
 		connectedId, _, _, _, err := ConnectNetworkClient(ctx, clientId, "192.0.2.81:0", handlerId)
 		connect.AssertEqual(t, err, nil)
@@ -313,10 +315,17 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		connections := GetConnectionGenesisLocations(ctx, []server.Id{clientId, server.NewId()})
 		connect.AssertEqual(t, len(connections), 1)
 		connection := connections[clientId]
+		connect.AssertEqual(t, *connection.NetworkId, networkId)
 		connect.AssertEqual(t, connection.CityLocationId, sydney.CityLocationId)
 		connect.AssertEqual(t, connection.CountryLocationId, sydney.CountryLocationId)
 		connect.AssertEqual(t, *connection.GenesisLocationId, sydney.LocationId)
 		connect.AssertEqual(t, *connection.AccuracyKm, accuracyKm)
+
+		// the lookup recorded with its pings, for after it has left, is the same
+		connect.AssertEqual(t, RecordPingerGenesis(ctx, clientId, now, time.Hour), true)
+		connect.AssertEqual(t, GetRecordedPingerGeneses(ctx, []server.Id{clientId, server.NewId()}), map[server.Id]*ConnectionGenesisLocation{
+			clientId: connection,
+		})
 
 		// the rows they name, with their hierarchy, in one read
 		locations := GetLocations(ctx, []server.Id{sydney.LocationId, tokyo.CountryLocationId, server.NewId()})
@@ -350,6 +359,7 @@ func TestDeriveGenesisFallbackReaders(t *testing.T) {
 		connect.AssertEqual(t, len(geneses), 1)
 		// the history keeps an activation's country, and that alone
 		connect.AssertEqual(t, geneses[extenderId].FromActivationHistory, true)
+		connect.AssertEqual(t, geneses[extenderId].NetworkId, activated.Extender.NetworkId)
 		connect.AssertEqual(t, geneses[extenderId].LocationId, (*server.Id)(nil))
 		connect.AssertEqual(t, geneses[extenderId].CityLocationId, (*server.Id)(nil))
 		connect.AssertEqual(t, *geneses[extenderId].CountryLocationId, sydney.CountryLocationId)
