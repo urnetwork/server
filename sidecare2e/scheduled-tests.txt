@@ -1046,6 +1046,7 @@ user stack store sidecare2e TestE2eUserMail2 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail2Offline tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail2Paired tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2StoreSetup tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserThr12
 user stack default sidecare2e TestE2eUserThr13
 user stack default sidecare2e TestE2eUserHstr6 TestE2eUserHstr6LongRun
