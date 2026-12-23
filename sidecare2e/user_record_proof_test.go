@@ -870,6 +870,14 @@ func (self *rec5World) erasePersonal(ctx context.Context, t testing.TB, fix *rec
 		}); err != nil {
 			t.Fatalf("the erasure %s did not end on the phone: %v", line[3], err)
 		}
+		// the phone names whose copy may remain, beside the words that none can name a copy made outside UR: the first device's,
+		// which has shown nothing of reading past the erasure, and neither the laptop's, which erased, nor its own
+		first := self.Owner.Sidecar().Identity().SidecarId.String()
+		if listed := fileEraseListed(ctx, t, self.Phone.app.GetEvs(), userTeam6SdkId(t, logId)); !listed.HoldersKnown || !slices.Equal(fileEraseHolders(listed.Holders), []string{first}) ||
+			listed.EraserSidecarId.String() != self.Laptop.Binding.SidecarId.String() {
+			t.Errorf("the phone shows the erasure of the %s's entries by %s, known %t, with copies on %v, not on the first device %s alone", name, listed.EraserSidecarId, listed.HoldersKnown,
+				fileEraseHolders(listed.Holders), first)
+		}
 		for _, entry := range self.await(ctx, t, logId, "the erased entries", len(taken), func(entry *sidecar.RecordReadEntry) bool { return entry.State == sidecar.RecordEntryErased }) {
 			at := slices.IndexFunc(taken, func(before *sidecar.RecordReadEntry) bool { return before.EntryId == entry.EntryId })
 			if at < 0 || len(entry.Body) != 0 || len(entry.Salt) != 0 || len(entry.Sealed) != 0 || entry.Leaf != taken[at].Leaf || !bytes.Equal(entry.SignedBytes, taken[at].SignedBytes) {
