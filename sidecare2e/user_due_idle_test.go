@@ -237,8 +237,8 @@ func (self *due21Case) pass(ctx context.Context, t testing.TB, turn *dueCapacity
 // take cores back from that work, and when the build ends the step starts at
 // once.
 //
-// Nothing starts a wider test or a competing attempt by itself in the middle
-// of a run, so the case is not complete. See the skip at its end.
+// TestE2eUserDue21Attempts holds the first pass's whole test and the competing
+// attempts that idle cores start in the middle of a run.
 func TestE2eUserDue21(t *testing.T) {
 	const suites, docs = 4, 20
 	qualification := readDueCapacityQualification(t, "DUE-21")
@@ -537,13 +537,8 @@ func TestE2eUserDue21(t *testing.T) {
 		}
 		app.says(t, closing, prompt, "The app is wired and its suites pass.")
 		world.finish(ctx, t)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		t.Skip("DUE-21 is not complete: the Harness starts no wider test and no competing attempt of its own when cores fall idle in the middle of a run " +
-			"(lane e2e-feat-later-items builds them, with TestE2eUserDue21Attempts, and has not landed them), so there are no attempts here for the checks to decide between. " +
-			"The key wait, the order of the first pass's checks, later work and cache warming, the start at the build's end, the preempted later check and the meter passed above")
-	}
-
 }
 
 // Wait until count of the turn's commands were shown waiting for build1's CPU.

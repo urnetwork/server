@@ -223,6 +223,7 @@ user stack hosted sidecare2e TestE2eUserBot4
 user stack hosted sidecare2e TestE2eUserBot4Shared
 user stack hosted sidecare2e TestE2eUserBot4Terminal
 user stack hosted sidecare2e TestE2eUserBot4Storage
+user stack hosted sidecare2e TestE2eUserBot4OtherWriter
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
@@ -328,6 +329,7 @@ user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5Terminal tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Thief tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb3
 user stack hosted sidecare2e TestE2eUserWeb3Machines tags=sidecar_native_s5
@@ -446,6 +448,15 @@ user stack hosted sidecare2e TestE2eUserMaildns10 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMaildns10LaptopOff tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
 user stack store sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns12
+user stack hosted sidecare2e TestE2eUserMaildns12RefusedNs
+user stack hosted sidecare2e TestE2eUserMaildns13
+user stack hosted sidecare2e TestE2eUserMaildns14
+user stack hosted sidecare2e TestE2eUserMaildns15
+user stack hosted sidecare2e TestE2eUserMaildns16
+user stack hosted sidecare2e TestE2eUserMaildns16Dropped
+user stack hosted sidecare2e TestE2eUserMaildns17
+user stack store sidecare2e TestE2eUserMaildns17
 user stack hosted sidecare2e TestE2eUserMaildns18
 user stack store sidecare2e TestE2eUserMaildns18 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMaildns19
@@ -478,6 +489,7 @@ user stack island sidecare2e TestE2eUserHome9TwoReceivers tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome9Wake tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome9PhoneReceives tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome9IndexerAway tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserHome9ReceiverMoves tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome11 tags=sidecar_native_s5
@@ -941,8 +953,11 @@ user stack default sidecare2e TestE2eUserUpd13 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPar15
 user stack default sidecare2e TestE2eUserPar15Enclave
 user stack default sidecare2e TestE2eUserPar15Image
+user stack default sidecare2e TestE2eUserPar15Remote
+user stack default sidecare2e TestE2eUserPar15Scheduled
 user stack default sidecare2e TestE2eUserPar16
 user stack default sidecare2e TestE2eUserPar17
+user stack default sidecare2e TestE2eUserPar17Charges
 user stack default sidecare2e TestE2eUserOpen6
 user stack default sidecare2e TestE2eUserOpen7
 user stack default sidecare2e TestE2eUserOpen7Parked
@@ -995,6 +1010,10 @@ user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
 user stack default sidecare2e TestE2eUserScrub8Ingest
 user stack default sidecare2e TestE2eUserScrub9
+user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHuman1Service
 user stack default sidecare2e TestE2eUserHuman2Service
 user stack default sidecare2e TestE2eUserHuman3Service
@@ -1062,6 +1081,7 @@ user stack default sidecare2e TestE2eUserScope4 TestE2eUserScope4OwnCloud
 user stack default sidecare2e TestE2eUserScope4GoogleSnp
 user stack default sidecare2e TestE2eUserScope4OwnCloudRestart
 user stack default sidecare2e TestE2eUserScope5 TestE2eUserScope5Desktops
+user stack default sidecare2e TestE2eUserScope5ContainerMap
 user stack default sidecare2e TestE2eUserHimp11
 user stack default sidecare2e TestE2eUserHimp12
 user stack default sidecare2e TestE2eUserHimp14
@@ -1222,7 +1242,7 @@ user stack default sidecare2e TestE2eUserHstr4 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr5 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserNotice9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserNotice8
-user stack default sidecare2e TestE2eUserScrub12Devices
+user stack default sidecare2e TestE2eUserScrub12
 user stack default sidecare2e TestE2eUserScrub15 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub15Reasoning
 user stack default sidecare2e TestE2eUserScrub15Program

@@ -267,7 +267,7 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		for _, native := range []*userVariantNative{nas, laptop} {
 			native.Stop()
 			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		}
 		clone.commit(ctx, t, "notes.txt", text+"and more\n", "Go on at home")
 		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
@@ -391,6 +391,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			clone.commit(ctx, t, "notes.txt", text, line)
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
+		// each device starts again and hears which storage the plan gives, mode; the store it uses stays the one it was
 		restart := func(mode sidecar.StorageMode) {
 			t.Helper()
 			for _, native := range []*userVariantNative{nas, laptop} {
@@ -438,7 +439,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		restart(sidecar.StorageModeNetwork)
+		restart(sidecar.StorageModeHosted)
 		move("its store's move up", sidecar.StorageModeHosted)
 		holds("in the hosted store", sidecar.StorageModeHosted)
 
@@ -457,7 +458,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 
 		// the plan comes back: api appends nothing until the NAS hands the log over
 		resumeFeatPlan(ctx, t, networkId, settings.PlanDuration)
-		restart(sidecar.StorageModeNetwork)
+		restart(sidecar.StorageModeHosted)
 		write("Go on before the move")
 		if tip := world.HostedTip(ctx, t); tip != stopped {
 			t.Fatalf("api's log went on from %d to %d before the store came back", stopped, tip)

@@ -38,6 +38,9 @@ type userMailStoreCase struct {
 	// The services a chaos run may restart, at one of so many points.
 	points int
 	blocks []string
+	// Sam searches his mail. A search index is of storage format 2, which a store on a device of its owner's takes once
+	// the owner turns it on (DESIGN 19.11).
+	searches bool
 }
 
 // Sam's Community network, with the app on the NAS that keeps its mail.
@@ -93,6 +96,7 @@ func (self *userMailStore) openKeeper(t testing.TB, device *userSdkPhone) *sdk.S
 			if self.setting.home.Sends {
 				proveUserMail(settings)
 			}
+			settings.Storage.Format2 = self.setting.searches
 			self.core = settings
 		},
 		func() (*sidecar.MailSettings, error) { return self.home.deviceMail(userVariantNas, self.setting.home) })
@@ -111,7 +115,7 @@ func (self *userMailStore) openHome(ctx context.Context, t testing.TB) {
 	self.home = home
 	home.network, home.root = &WorldNetwork{T3Network: self.Network}, self.Credential
 	home.components = []string{sdk.SidecarComponentSockets}
-	home.admit, home.searches = self.joinPhone, true
+	home.admit, home.searches = self.joinPhone, self.setting.searches
 	home.kept = func(_ context.Context, t testing.TB, closing *caseClose) {
 		t.Helper()
 		closing.keepsItsOwnStore(self.Network, self.sidecarIds)
@@ -391,6 +395,7 @@ func runUserMail2Store(t *testing.T) {
 	build := func() string { return buildUserGatewayUr(t) }
 	runUserMailStore(t, &userMailStoreCase{
 		name: "MAIL-2", variant: userVariantStore, points: 4, blocks: []string{WorldBlockMxedge, WorldBlockSockets}, home: &userMailHomeSettings{Receives: true},
+		searches: true,
 	}, func(ctx context.Context, t testing.TB, closing *caseClose, cut *userMailCut, store *userMailStore) {
 		runUserMail2Category(ctx, t, closing, cut, store.home, build(), git)
 	})
