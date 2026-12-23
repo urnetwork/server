@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/netip"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -123,7 +124,9 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 				}
 				seen[check.Tool+"@"+check.Version] = true
 				self.host.release(check.Tool + "@" + check.Version)
-				key := check.Command[0] + "-" + check.Version
+				// a wrapper that the repository keeps, as ./gradlew, is a command by its own name alone
+				command := path.Base(check.Command[0])
+				key := command + "-" + check.Version
 				artifact := served[key]
 				if artifact == nil {
 					body := self.artifact(check.Tool, check.Version)
@@ -131,7 +134,7 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 						t.Fatal("the tools' host took no artifact")
 					}
 					artifact = &sidecar.ProgramTemplateTool{Platform: "linux/amd64", Url: "https://" + tmplOwnTools + "/" + key,
-						Sha256: fmt.Sprintf("%x", sha256.Sum256(body)), Format: sidecar.ProgramTemplateToolFile, Commands: map[string]string{check.Command[0]: ""}}
+						Sha256: fmt.Sprintf("%x", sha256.Sum256(body)), Format: sidecar.ProgramTemplateToolFile, Commands: map[string]string{command: ""}}
 					served[key] = artifact
 				}
 				tool := *artifact
