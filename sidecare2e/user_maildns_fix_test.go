@@ -242,6 +242,18 @@ func (self *maildnsFix) begin(ctx context.Context, t testing.TB, networkIds ...s
 	}
 }
 
+// A laptop that only sends provides Service only while it dials smtpedge, so it refuses the contract of what smtpedge
+// sends it at another time: to end what it still held of the laptop as the block stops, and to a laptop started again,
+// for the process before it. The laptop says so in three lines, and nothing it asked for is lost: the case's own sends
+// all reach the shop. times is how often the case has one or the other.
+func (self *maildnsFix) refusesContracts(t testing.TB, times int) {
+	t.Helper()
+	if err := self.closing.Surprises().Expect("a laptop that only sends refuses the contract of what smtpedge sends it while it dials nothing",
+		sidecartest.CaseSurpriseError, `Contract verification failed|exit contract verification failed \(Service\)`, 0, 3*times); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // One network of a case, with a laptop that sends its mail.
 type maildnsFixNetwork struct {
 	fix     *maildnsFix

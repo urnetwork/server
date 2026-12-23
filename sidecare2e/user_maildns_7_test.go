@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -370,20 +371,29 @@ func maildns7Versions(ctx context.Context, t testing.TB, root string) map[server
 	return versions
 }
 
-// Whether got is before with the zones of written up by writes, and no other moved.
+// Whether each zone of written was written writes times since before, and no other zone of the root was. A zone's version
+// is the root's serial at its last write (dns_root.serial), which every write in the root moves by one: so the zones
+// written end above the serial that before ends at, the last of them by as many as there were writes, and no two alike.
 func maildns7SameVersions(got map[server.Id]uint64, before map[server.Id]uint64, writes uint64, written ...server.Id) bool {
 	if len(got) != len(before) {
 		return false
 	}
-	for networkId, version := range before {
-		if slices.Contains(written, networkId) {
-			version += writes
+	last := func(versions map[server.Id]uint64) uint64 { return slices.Max(slices.Collect(maps.Values(versions))) }
+	serial := last(before)
+	seen := map[uint64]bool{}
+	for networkId, version := range got {
+		if !slices.Contains(written, networkId) {
+			if version != before[networkId] {
+				return false
+			}
+			continue
 		}
-		if got[networkId] != version {
+		if version <= serial || seen[version] {
 			return false
 		}
+		seen[version] = true
 	}
-	return true
+	return len(seen) == len(written) && last(got) == serial+writes*uint64(len(written))
 }
 
 // networkId has count repairs in its admin log, all since began, each by the platform and for one record, which the event

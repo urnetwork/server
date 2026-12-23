@@ -39,6 +39,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 	closing.leaveOut("the key's replacement is in the network's admin log, not a device's record", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		fix := newMaildnsFix(t, run, closing, nil, WorldBlockSmtpedge, WorldBlockMxedge)
+		fix.refusesContracts(t, 1)
 		world, shop := fix.world, fix.world.dnssec.sender
 		defer world.Close()
 		defer fix.space.Close()

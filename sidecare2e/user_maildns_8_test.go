@@ -48,6 +48,7 @@ func TestE2eUserMaildns8(t *testing.T) {
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		fix := newMaildnsFix(t, run, closing, nil, WorldBlockSmtpedge, WorldBlockMxedge)
+		fix.refusesContracts(t, 1)
 		world := fix.world
 		defer world.Close()
 		defer fix.space.Close()
