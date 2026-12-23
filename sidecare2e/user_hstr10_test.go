@@ -417,5 +417,6 @@ func testUserHstr10Limits(ctx context.Context, t testing.TB, desk *userParDesk) 
 	if err != nil || strings.Contains(string(shown), secret) || !strings.Contains(string(shown), "Problem: the label service refuses [REDACTED:") {
 		t.Fatalf("ur threads does not show the marker: %v", err)
 	}
+	desk.laptop.record(ctx, t, agent.Run().Id(), agent.model)
 	agent.finish(t)
 }
