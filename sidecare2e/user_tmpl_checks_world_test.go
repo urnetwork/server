@@ -385,7 +385,8 @@ func tmplChecksRequest(t testing.TB, request any) string {
 }
 
 // The app's preview of a template on a repository, once the release's checksums cover every tool it names. A scheduled
-// run ends on the repository's own suite, so the CI gate's tools are released with the first template's.
+// run ends on the repository's own suite, so the CI gate's tools are released with the first template's, and a sweep's
+// runs start the repository's formatters too, which are Guardrails' own.
 func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) *sidecar.ProgramTemplatePreview {
 	t.Helper()
 	read := func(template string) *sidecar.ProgramTemplatePreview {
@@ -396,6 +397,9 @@ func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) 
 	if !self.suites[repository] {
 		self.suites[repository] = true
 		missing = append(missing, read("ci-gate").MissingPins...)
+	}
+	if template == "dead-code" {
+		missing = append(missing, read("guardrails").MissingPins...)
 	}
 	preview := read(template)
 	if missing = append(missing, preview.MissingPins...); 0 < len(missing) {

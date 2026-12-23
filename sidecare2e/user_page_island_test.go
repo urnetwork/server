@@ -432,9 +432,10 @@ func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
 	})
 }
 
-// SITE-3 on Community: Sam's NAS holds the network's store. ur.io shows the store by a number, which is the one the NAS
-// shows for the browser; with her yes on each the browser is a device of hers on that store. Its chat is in the store
-// where her laptop reads it, and nothing of it is with URnetwork. Revoked, it has nothing.
+// SITE-3 on Community: Sam's NAS holds the network's store. Like any device of hers the browser first stands on an island
+// of its own (§11.13.1). ur.io shows the store it found by a number, which is the one the NAS shows for the browser; with
+// her yes on each the browser is a device of hers on that store. Its chat is in the store where her laptop reads it, and
+// nothing of it is with URnetwork. Revoked, it has nothing.
 func TestE2eUserSite3Community(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-3", "node")
 	closing := newCaseClose(t, "SITE-3", nil)
@@ -442,23 +443,19 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self, ctx := openPageIsland(t, closing, userVariantStore, false)
 		page, world := self.page, self.world
 
-		waiting := self.enroll(ctx, t, "first", "waiting")
+		self.enroll(ctx, t, "first", "admitted")
+		var alone *pageIslandStorage
 		if err := page.await(ctx, func() bool {
-			waiting = page.AwaitAdmission(ctx, t, "first", "waiting")
-			return len(waiting.Stores) != 0
+			alone = self.storage(ctx, t, "first")
+			return alone.Join != nil && len(alone.Join.Numbers) != 0
 		}); err != nil {
-			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s", err, waiting, page.diagnosis())
+			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s", err, alone, page.diagnosis())
 		}
-		if len(waiting.Stores) != 1 || waiting.Stores[0].Confirmed {
-			t.Fatalf("ur.io shows the stores %+v", waiting.Stores)
+		if alone.Mode != string(sidecar.StorageModeIsland) || !alone.Local || len(alone.Join.Numbers) != 1 || alone.Join.Numbers[0].Confirmed {
+			t.Fatalf("ur.io's storage screen reads %+v with the stores %+v", alone, alone.Join.Numbers)
 		}
-		number := waiting.Stores[0].Number
+		number := alone.Join.Numbers[0].Number
 		self.privacy.Capture.AddSecret("the store's number", []byte(number))
-		for _, operation := range []string{"app_storage", "app_sessions", "app_inboxes"} {
-			if reply := page.Request(ctx, t, "first", operation, nil); reply.Ok {
-				t.Errorf("a browser no device admitted answers %s: %s", operation, reply.raw)
-			}
-		}
 		if reply := page.Request(ctx, t, "first", "app_storage_join", map[string]any{"number": strings.Repeat("0", 60), "decision": "same", "confirmed": true}); reply.Ok {
 			t.Errorf("the browser takes a store by a number it never showed: %s", reply.raw)
 		}
