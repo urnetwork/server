@@ -388,6 +388,8 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	world := newUserVariantMailWorld(t, settings)
 	ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 	defer cancel()
+	// taskworker's part, which the world does not run: a removal ends the removed device's sign-in
+	defer worldRunConfigLogEffects(world.World.T3().Context())()
 	laptop, phone := world.Laptop, world.Phone.app
 	address := makeUserStart1Address(ctx, t, phone, "sam")
 	if address == "" {
