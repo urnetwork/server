@@ -81,6 +81,7 @@ func TestE2eUserDec10Island(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		closing.plantSaid([]string{userDec10Answer}, userDec10Question)
 		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 1, sidecar.PlanIdGrok: 2}, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
 		closing.finish(ctx, t)
 		qualification.complete()

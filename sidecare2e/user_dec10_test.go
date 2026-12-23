@@ -23,6 +23,11 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+const (
+	userDec10Question = "Does the policy let this through?"
+	userDec10Answer   = "The policy lets it."
+)
+
 // ur.io's page as its frame speaks to the Worker, with all the Worker told it.
 type userDec10Page struct {
 	host *sidecar.PlanPageHost
@@ -126,19 +131,20 @@ func requireUserDec10Answers(t testing.TB, ctx context.Context, plans *userPlanW
 // Each device asks the plan's model and is answered in count calls, each by one of URnetwork's exits.
 func requireUserDec10Calls(t testing.TB, ctx context.Context, plans *userPlanWorld, when, planId string, count int, devices ...*userPlanDevice) {
 	t.Helper()
-	const answer = "The policy lets it."
 	api, model := plans.companies.chat, userPlanChatGptModel
 	if planId == sidecar.PlanIdGrok {
 		api, model = plans.companies.grok, userPlanGrokModel
 	}
 	skip := len(userPlanCalls(t, api))
 	for _, device := range devices {
-		if err := api.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{answer},
+		if err := api.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{userDec10Answer},
 			Usage: computetest.FakeInferenceUsage{InputTokens: 12, OutputTokens: 4}}); err != nil {
 			t.Fatal(err)
 		}
-		if text, err := device.ask(ctx, model, "Does the policy let this through?"); err != nil || text != answer {
+		if text, err := device.ask(ctx, model, userDec10Question); err != nil || text != userDec10Answer {
 			t.Fatalf("%s's %s call %s: %q, %v", device.Name, planId, when, text, err)
+		} else {
+			showedPlanAnswer(device.Name, text, userDec10Answer)
 		}
 	}
 	calls := userPlanCalls(t, api)[skip:]
@@ -379,6 +385,7 @@ func TestE2eUserDec10(t *testing.T) {
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault), map[string][]byte{"what the page was told": page.told.Bytes()})
 		closing.Screens().Showed(browser.Name, "her plans", page.told.String())
 		closing.Screens().Says(browser.Name, "her plans", sidecar.PlanIdChatGpt, sidecar.PlanIdGrok, string(sidecar.ConnectionStateActive))
+		closing.plantSaid([]string{userDec10Answer}, userDec10Question)
 		// Each plan answered the three devices in four rounds. ChatGPT also did with Grok off, the chat's first question,
 		// and the page's with the phone off: once, and twice as its token had lapsed.
 		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 4*3 + 3 + 1 + 1 + 2, sidecar.PlanIdGrok: 4 * 3}, sidecar.PlanIdChatGpt, sidecar.PlanIdGrok)
