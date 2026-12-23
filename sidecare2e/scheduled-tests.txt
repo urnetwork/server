@@ -1101,6 +1101,7 @@ user stack hosted sidecare2e TestE2eUserBw6Limits tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw6Limits tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw7 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw7 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw7Enclave tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw7Receivers tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw8 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw8 tags=sidecar_native_s5
