@@ -173,7 +173,7 @@ func testNetworkActiveProxyCount(ctx context.Context, networkId server.Id) (coun
 }
 
 // The free plan holds 1 active hosted proxy per network (owner, 2026-11-24; it
-// was 5, and on 2026-11-04/05 one network held 123,295 active hosted proxies).
+// was 5, and before the cap a network could hold any number).
 // A free network with no proxy creates one. Its second is refused with the
 // upgrade prompt and nothing is created, whether it is top-level or derived
 // from one of the network's clients. A client that is not a proxy is neither
