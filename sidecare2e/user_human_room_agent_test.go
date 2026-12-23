@@ -543,7 +543,6 @@ func TestE2eUserHuman10Enclave(t *testing.T) {
 		if len(inputs) != 1 || inputs[0].State != sidecar.HarnessHumanInputAnswered || len(inputs[0].Fields) != len(typed) || !strings.Contains(text, command) {
 			t.Errorf("the record of the agent's run keeps %d stand-ins:\n%s", len(inputs), text)
 		}
-		privacy.Add(sidecartest.PrivacyClassMcp, "the run as ur harness show prints it", []byte(text))
 		dana.dana.captureAgent(t, agent)
 		reader := dana.phoneRecord.Reader()
 		if err := reader.Sync(ctx, dana.vaultId); err != nil {

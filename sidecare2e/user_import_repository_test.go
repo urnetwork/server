@@ -109,7 +109,7 @@ type userImportRepository struct {
 	url string
 }
 
-// Brings Dana's checkout of the host's repository to her store, with her laptop's git over the local tier. Call it
+// Brings Dana's checkout of the host's repository to her store, over the local tier of her laptop's git. Call it
 // before a Get, so that the import's device is given the repository's key as it is admitted.
 func (self *userImportRoomWorld) publishRepository(ctx context.Context, t testing.TB) *userImportRepository {
 	t.Helper()
@@ -144,9 +144,12 @@ func (self *userImportRoomWorld) publishRepository(ctx context.Context, t testin
 	repository.run("clone", "--quiet", repository.url, repository.cloneDir)
 	repository.mount(id, "Dana")
 	repository.git("remote", "add", "acme", self.git.CloneUrl(userImportRepositoryName))
-	repository.git("fetch", "--quiet", checkout, "main")
+	// its commits are other people's, which a push does not carry: they go in as `ur evs import` brings them
+	if _, err := repository.evs.Repo(id).Import(ctx, &sidecar.EvsImportArgs{Dir: checkout, Ref: "refs/heads/main"}); err != nil {
+		t.Fatalf("bring %s to Dana's store: %v", userImportRepositoryName, err)
+	}
+	repository.git("fetch", "--quiet", "origin", "main")
 	repository.git("checkout", "--quiet", "-B", "main", "FETCH_HEAD")
-	repository.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
 	return repository
 }
 

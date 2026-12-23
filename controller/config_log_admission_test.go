@@ -254,7 +254,7 @@ func TestAPreApprovedKeysDeviceFilesItsOwnAdmission(t *testing.T) {
 		// the twin lands, and its retry finds it
 		signed := self.admission(t, device, nil)
 		pin, err := post(device, signed)
-		if err != nil || pin.N != 3 {
+		if err != nil || pin.N != 4 { // after both bases and the Delegation
 			t.Fatalf("the device's own admission: %v %+v", err, pin)
 		}
 		self.world.SetTip(&bridge.AuthPin{Version: pin.N, Chain: pin.Chain})

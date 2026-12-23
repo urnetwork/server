@@ -90,7 +90,8 @@ func (self *featTierWorld) hour(ctx context.Context, t testing.TB) (bytes int64,
 	return bytes, after - before
 }
 
-// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use.
+// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use, though her laptop's own
+// storage is the network's from now on.
 func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	t.Helper()
 	endFeatPlan(ctx, t, self.Network.NetworkId)
@@ -99,7 +100,10 @@ func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	}
 	self.Laptop.Stop()
 	self.Laptop.Start(ctx, t)
-	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	if have, want := self.journey.clone(ctx, t, self.Laptop).head(ctx, t), self.clone.head(ctx, t); have != want {
+		t.Fatalf("the hosted store the plan left behind reads at %s, not %s", have, want)
+	}
 }
 
 // Dana runs `ur storage migrate` on her laptop and it ends with the store there: the repo opens with every commit, and
