@@ -485,6 +485,14 @@ func TestCommunityRevocationRemovesTheClientAtOnce(t *testing.T) {
 		if _, err := model.ClientProofPublicKey(ctx, subject.clientId); err == nil {
 			t.Fatal("the removed client's proof key stands")
 		}
+		// its refresh hears the 401 that ends its generation, as an unsigned removal's does, never the proof gate's 403,
+		// which a sidecar asks past
+		if w := self.serve(http.MethodGet, "/auth/refresh", "Bearer "+subject.token, nil); w.Code != http.StatusUnauthorized {
+			t.Fatalf("the removed client's refresh: %d %s", w.Code, w.Body.String())
+		}
+		if w := self.serve(http.MethodGet, "/auth/refresh", "Bearer "+signer.token, nil); w.Code != http.StatusForbidden {
+			t.Fatalf("a live client's refresh without a proof: %d %s", w.Code, w.Body.String())
+		}
 		if outcome, _ := model.BindSidecarIdentity(ctx, subject.bindingRecord(self.networkId, server.NewId(), 2), server.NowUtc()); outcome != model.SidecarBindSidecarRevoked {
 			t.Fatalf("a bind of the revoked sidecar: %s", outcome)
 		}
