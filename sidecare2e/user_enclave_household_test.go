@@ -249,9 +249,14 @@ func TestE2eUserEnc3(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		unread := ""
 		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the desk to read that the enclave's agent is done", func(step context.Context) (bool, error) {
 			plan, err := continues.Plan(step, &sidecar.SessionContinueSpec{RunId: theirs})
-			return err == nil && !plan.Live && plan.LiveUnknown == "", err
+			if told := fmt.Sprint(err); err != nil && told != unread {
+				unread = told
+				t.Logf("the desk cannot read the enclave's run yet: %s", told)
+			}
+			return err == nil && !plan.Live && plan.LiveUnknown == "", nil
 		})
 		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2])
 		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)

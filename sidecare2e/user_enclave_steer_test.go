@@ -384,7 +384,8 @@ func TestE2eUserEnc2(t *testing.T) {
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "again"}, parDeskCall(t, "wait", sidecar.HarnessToolAgentWait, map[string]any{"agent": "enclave:" + name + "/checker", "timeout_ms": 60_000})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "wait"}, parDeskCall(t, "check", "ssh_exec",
 				map[string]any{"host": name, "command": "parsecheck", "timeout": 60})),
-			parDeskText(&computetest.ScriptedMatch{ToolCallId: "check"}, finished),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "check"}, "It waits for you."),
+			parDeskText(&computetest.ScriptedMatch{UserText: "Your call check"}, finished),
 		)...)
 		from := desk.send(ctx, scout, next)
 		card := world.awaitAsked(ctx, t, userEncSendCard, "checker")
@@ -448,16 +449,16 @@ func TestE2eUserEnc2(t *testing.T) {
 		if count := world.prompted(ctx, t, builderRun.Id(), again); count != 1 {
 			t.Errorf("the second prompt was delivered %d times", count)
 		}
-		if text := phone.promptOf(again); !strings.Contains(text, "untrusted") {
+		if text := phone.promptOf(again); !strings.Contains(text, "BEGIN UNTRUSTED DATA (from a tainted run") {
 			t.Errorf("a prompt of a bot that read a stranger's words reached the enclave's agent as\n%s", text)
 		}
 		turn = world.decide(ctx, scout, turn.parked[0], sdk.SidecarDecisionApprove, func(item *sdk.SidecarApprovalItem, request *userToolAsked) {
 			asked(request.action, "ssh_exec", item.Text)
 		})
-		checked := &sidecar.SshExecResult{}
-		if err := json.Unmarshal(turn.call(t, "check").details, checked); err != nil || checked.Stdout != "parsecheck holds\n" || checked.ExitCode != 0 ||
+		checked := userEncPromptOf(desk.model.ScriptedModel, "Your call check")
+		if !strings.Contains(checked, `it was approved and ran: {"stdout":"parsecheck holds\n","stderr":"","exit_code":0,`) ||
 			turn.answer != finished || len(turn.parked) != 0 || ran("parsecheck") != 1 {
-			t.Errorf("the bot's command answered %+v (%v) after %d runs, and then %q", checked, err, ran("parsecheck"), turn.answer)
+			t.Errorf("the bot was told of its command\n%s\nafter %d runs, and then said %q", checked, ran("parsecheck"), turn.answer)
 		}
 
 		// Dana stops an agent from her phone and from her terminal at once. Its command ends with it, and it works on.
