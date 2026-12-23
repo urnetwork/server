@@ -844,6 +844,7 @@ user stack default sidecare2e TestE2eUserTmpl2Install
 user stack default sidecare2e TestE2eUserTmpl3Verdict
 user stack default sidecare2e TestE2eUserTmpl4Refusals
 user stack default sidecare2e TestE2eUserTmpl5Limit
+user stack default sidecare2e TestE2eUserTmpl5Agent
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
 user stack default sidecare2e TestE2eUserPar1
