@@ -683,6 +683,17 @@ func (self *sitePage) told(count int) string {
 	return strings.Join(lines, "\n")
 }
 
+// Every message the page was given, for a scan of what it may not hold.
+func (self *sitePage) Shown() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	texts := []string{}
+	for _, message := range self.shown {
+		texts = append(texts, string(message))
+	}
+	return texts
+}
+
 // Asks again until found is true, as a page that polls.
 func (self *sitePage) await(ctx context.Context, found func() bool) error {
 	return self.awaitWithin(ctx, self.settings.StateTimeout, found)
