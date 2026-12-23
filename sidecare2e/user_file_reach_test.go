@@ -56,6 +56,10 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	for check, reason := range args.leftOut {
 		closing.leaveOut(reason, check)
 	}
+	if err := closing.Surprises().Expect("a device ends a session it turns out not to need, one that was still opening logs so", sidecartest.CaseSurpriseError,
+		`\] \[tls\]`+caseRedisId+` client c=false `+caseRedisId+` completeHandshake failed: context canceled$`, 0, 2); err != nil {
+		t.Fatal(err)
+	}
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.ConfigureWorld, settings.DeskMethods = args.name, closing.join, userFileReachMethods
 	if args.configure != nil {
@@ -139,6 +143,14 @@ func userFileRemote(t testing.TB, core *sidecar.Sidecar, client *sidecar.EvsClie
 		t.Fatal("the laptop names no address for its repo")
 	}
 	return remote.Url
+}
+
+// What the phone calls a file of the repo, by the label its app has read.
+func (self *userFileReach) phoneUrl(ctx context.Context, t testing.TB, repo *userFileRepo, path string) string {
+	t.Helper()
+	core := self.phone.app.Core()
+	awaitUserFilePhoneLabel(ctx, t, core)
+	return userFileRemote(t, core, core.EvsClient(), repo.id) + "/" + path
 }
 
 // Waits for the label a phone's app reads from api at its first client generation: from then on it names each repo by it,
