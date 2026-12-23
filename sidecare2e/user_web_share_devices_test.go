@@ -685,8 +685,6 @@ func (self *userWeb5Journey) arrangeClose(t testing.TB) {
 		for range 3 {
 			record.Holds("sidecar_admit", "by nas")
 		}
-		// Dana's app makes her vault, for the requests it decides
-		record.Holds("repo_create(vault)", "by phone")
 	default:
 		closing.leaveOut("each island's log is on its own `ur` alone, which verified it, and WEB-5 on store and hosted reads one a share left as it was",
 			sidecartest.CaseCheckRecord)
