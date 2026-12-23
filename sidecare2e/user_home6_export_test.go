@@ -143,8 +143,9 @@ func exportUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, d
 	return words, true
 }
 
-// What the holder says of the export in dir as Sam asks to import it: its words, and whether it checked whole. Reading
-// it in is not built (TestE2eUserHome6Restore), so a whole export is told apart by the words alone.
+// What the holder says of the export in dir as Sam asks to import it: its words, and whether it checked whole. A whole
+// one is a copy of the very store in use, which is refused here, so the words alone tell it apart. A device that uses
+// another store reads one in: TestE2eUserHome6Restore and TestE2eUserHome6ExportIntoTheStore.
 func (self *userHome6Holder) check(ctx context.Context, t testing.TB, dir string) (string, bool) {
 	t.Helper()
 	nas := self.world.Nas

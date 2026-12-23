@@ -281,8 +281,9 @@ func TestE2eUserTier27Wizard(t *testing.T) {
 		}
 		refused := world.journey.clone(ctx, t, world.Laptop)
 		refused.commit(ctx, t, "more.txt", "more than the credits hold\n", "Add a file")
-		if printed, err := refused.try(ctx, "push", "origin", "HEAD:refs/heads/main"); err == nil {
-			t.Fatalf("an unfunded network's push went through: %s", printed)
+		// git names the quota that evs refused it for, so no other failure reads as this one
+		if printed, err := refused.try(ctx, "push", "origin", "HEAD:refs/heads/main"); err == nil || !strings.Contains(printed, "(QUOTA_") {
+			t.Fatalf("an unfunded network's push was not refused for its storage: %v, %s", err, printed)
 		}
 		world.endPlan(ctx, t)
 		world.moveHome(ctx, t, stored)
