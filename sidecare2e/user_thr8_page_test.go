@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -79,22 +78,7 @@ func runUserThr8Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	now := clock.Now()
 	clock.offset = -8*thrDay - time.Hour
 	self, ctx, pageSettings := openUserSite3(t, run, closing, func(settings *userVariantSettings) {
-		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
-			t.Helper()
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
-				if settings.Harness == nil {
-					settings.Harness = sidecar.DefaultHarnessSettings()
-				}
-				settings.Harness.SetClockForTest(clock)
-				settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = thrClaim, thrClaim
-				settings.Harness.SessionClaimRenewAfter = thrClaim / 2
-			})
-			if err != nil {
-				t.Fatalf("open the phone's app: %v", err)
-			}
-			hearCaseApp(t, app)
-			return app
-		}
+		settings.OpenApp = openThrPhone(clock)
 	})
 
 	const prompt = "Write down what waits for me."
