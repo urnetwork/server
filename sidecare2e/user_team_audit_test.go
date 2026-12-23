@@ -389,17 +389,22 @@ func checkTeamAuditRecord(ctx context.Context, t testing.TB, team *WorldTeam, an
 	t.Helper()
 	writer := ben.Devices()[0]
 	writerEvs := evsFileModeEvs(t, writer)
-	vault, err := writerEvs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &ben.MemberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatal(err)
+	// a member with a phone has the vault it made
+	vaultId, held := sidecar.NewRecordAuthView(writer.Follower().Client().State()).Vault(ben.MemberId)
+	if !held {
+		vault, err := writerEvs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &ben.MemberId, Confirmed: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		vaultId = vault.RepoId()
 	}
 	teamLog, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
 	if err != nil {
 		t.Fatal(err)
 	}
-	teamLogId, vaultId := teamLog.RepoId(), vault.RepoId()
+	teamLogId := teamLog.RepoId()
 	if _, err := team.Grant(ctx, ana, teamLogId, team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("grant Ana the team record's ingest rights: %v", err)
 	}
