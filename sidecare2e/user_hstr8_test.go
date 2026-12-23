@@ -28,6 +28,8 @@ const (
 	userHstr8Weak   = "local-hstr-lean-off"
 	userHstr8Strong = "local-hstr-guided-off"
 	userHstr8Cores  = 4
+	// the weak run's last words
+	userHstr8Released = "The handler is built, its configuration holds and its docs are written."
 	// what the prompts and agent_launch's description say of a child
 	userHstr8Delegation = "Give a part of the work to a child only when it needs its own context, or when running it beside the rest finishes sooner."
 )
@@ -114,7 +116,6 @@ type userHstr8Desk struct {
 	app      *dueHostView
 	terminal *dueHostDesk
 	shell    *dueHostShell
-	private  func(name string) string
 }
 
 // Lets a turn answer once the agent asks for it.
@@ -165,7 +166,7 @@ func (self *userHstr8Desk) wantSteps(t testing.TB, agentId, when string, want ma
 func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, qualification *dueCapacityQualification) {
 	t.Helper()
 	world, app, shell, model := desk.world, desk.app, desk.shell, desk.build1.model
-	plan := userHstr8Plan("Release the handler " + desk.private("HSTR-8 plan goal"))
+	plan := userHstr8Plan("Release the handler " + world.private("HSTR-8 plan goal"))
 	command := func(id, line string) *computetest.ScriptedToolCall { return due21Command(t, id, line, true) }
 
 	plan.state("doing", "1")
@@ -195,8 +196,8 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	extended := *plan
 	extended.Steps = append(slices.Clone(plan.Steps), dueCapacityStep{Id: "6", Title: "Rename the flags", State: "doing", Pass: "later", Estimate: 1, Makes: []string{"flags"}})
 	tooLate := userHstr8Turn(userHstr8Report(t, "hstr8-too-late", &extended))
-	end := &dueCapacityTurn{text: "The handler is built, its configuration holds and its docs are written."}
-	prompt := "Release the handler in 30 minutes. " + desk.private("HSTR-8 prompt")
+	end := &dueCapacityTurn{text: userHstr8Released}
+	prompt := "Release the handler in 30 minutes. " + world.private("HSTR-8 prompt")
 	scriptDueCapacityTurns(t, model, "hstr8", prompt, []*dueCapacityTurn{planned, loaded, noted, chosen, early, second, docsWait, handlerWait, soak, tooLate, end})
 	// the child's page is one command. It is told that the command waits for the host, so it waits for it with a tool it
 	// loads as its parent did.
@@ -332,6 +333,46 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	if card := app.card(t, agentId); !card.Clock.Due.Equal(clock.Due) {
 		t.Fatalf("the deadline moved from %s to %s", clock.Due, card.Clock.Due)
 	}
+	desk.checkRecord(ctx, t, agentId, userHstr8Weak, "hstr8-too-late", userHstr8Released)
+}
+
+// Dana's laptop opens the agent's signed run from the hosted vault: every request its model was sent, exactly, each at no
+// charge, and words among what the run says.
+func (self *userHstr8Desk) checkRecord(ctx context.Context, t testing.TB, agentId, model string, words ...string) {
+	t.Helper()
+	if err := self.build1.record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runId := self.build1.agent(t, agentId).Run().Id()
+	calls := []*computetest.ScriptedCall{}
+	for _, call := range self.build1.model.Calls() {
+		if call.Request.RunId != nil && *call.Request.RunId == runId {
+			calls = append(calls, call)
+		}
+	}
+	view, rebuilt := userBot4Rebuild(ctx, t, self.world.hosts["laptop"].record, self.world.vaultId, runId, self.build1.id(), model, len(calls))
+	if len(calls) == 0 || len(rebuilt) != len(calls) {
+		t.Fatalf("the signed run holds %d model calls, and its model was asked %d times", len(rebuilt), len(calls))
+	}
+	for i, call := range calls {
+		if digest, err := sidecar.SessionRequestSha256Of(call.Request); err != nil || digest != rebuilt[i].RequestSha256 {
+			t.Fatalf("signed call %d is not the request the model was sent: %v", i+1, err)
+		}
+		if view.Calls[i].Body.GetReportedMicroUsd() != 0 {
+			t.Fatalf("local call %d was charged", i+1)
+		}
+	}
+	var text strings.Builder
+	for _, node := range view.Nodes {
+		if node.Body != nil {
+			text.Write(node.Body.GetItem())
+		}
+	}
+	for _, word := range words {
+		if !strings.Contains(text.String(), word) {
+			t.Fatalf("the signed run never says %q", word)
+		}
+	}
 }
 
 // Step 4, and the same plan in the weak harness: three ready steps, each a helper's. The answer is the order they started in.
@@ -400,6 +441,7 @@ func (self *userHstr8Desk) order(ctx context.Context, t testing.TB, model, name 
 		t.Fatal(err)
 	}
 	self.wantSteps(t, agentId, "at its end", map[string]sidecar.AgentWorkState{"1": sidecar.AgentWorkDone, "2": sidecar.AgentWorkDone, "3": sidecar.AgentWorkDone})
+	self.checkRecord(ctx, t, agentId, model, "Every step is done.")
 	return order
 }
 
