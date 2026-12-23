@@ -358,6 +358,19 @@ func (self *stripeCardCheckFake) writes() (updates []string, detached []string, 
 	return slices.Clone(self.updates), slices.Clone(self.detached), slices.Clone(self.canceled)
 }
 
+// Takes the stamps of trials let start (stripeTrialRule.claim) out of the updates:
+// the subscriptions stamped, and the updates that are left.
+func splitStripeFirstTrials(updates []string) (started []string, others []string) {
+	for _, update := range updates {
+		if subscriptionId, ok := strings.CutSuffix(update, " metadata["+stripeMetadataTrialCard+"]="+stripeTrialCardFirst); ok {
+			started = append(started, subscriptionId)
+		} else {
+			others = append(others, update)
+		}
+	}
+	return started, others
+}
+
 // The country a card was issued in.
 func (self *stripeCardCheckFake) setCardCountry(paymentMethodId string, country string) {
 	self.stateLock.Lock()

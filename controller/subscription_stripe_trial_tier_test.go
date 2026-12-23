@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,12 +112,12 @@ func TestStripeCheckoutTrialPricedByItsCardBeforeCredit(t *testing.T) {
 	ctx := context.Background()
 	now := server.NowUtc()
 	trialEnd := now.Add(StripeSubscriptionTrialDays * 24 * time.Hour)
-	networkId := server.NewId()
+	// each of another account, because an account starts one free trial
 	add := func(name string, country string) *stripe.Subscription {
 		t.Helper()
 		fake.addCard("pm_"+name, "cus_"+name, "pass")
 		fake.setCardCountry("pm_"+name, country)
-		fake.addSubscription("sub_"+name, "cus_"+name, networkId, "trialing", map[string]string{"plan": "yearly", "price_tier": priceTierTestRegional}, "pm_"+name, "in_"+name, now.Add(-time.Minute), trialEnd)
+		fake.addSubscription("sub_"+name, "cus_"+name, server.NewId(), "trialing", map[string]string{"plan": "yearly", "price_tier": priceTierTestRegional}, "pm_"+name, "in_"+name, now.Add(-time.Minute), trialEnd)
 		fake.setSubscriptionItem("sub_"+name, "si_"+name, "price_regional_yearly", 400, "usd")
 		fake.addInvoice("in_"+name, "sub_"+name, 0, now.Add(-time.Minute), trialEnd)
 		sub, err := stripeSubscriptionForInvoice(ctx, "in_"+name)
@@ -140,7 +141,17 @@ func TestStripeCheckoutTrialPricedByItsCardBeforeCredit(t *testing.T) {
 	if decision := gate(us); decision != stripeTrialCardCredit {
 		t.Fatalf("decision %d, want credit", decision)
 	}
-	updates, _, _ := fake.writes()
+	// what was written for a price, without the stamps of the trials let start
+	priceUpdates := func(started ...string) []string {
+		t.Helper()
+		updates, _, _ := fake.writes()
+		got, others := splitStripeFirstTrials(updates)
+		if !slices.Equal(got, started) {
+			t.Fatalf("let start %v, want %v", got, started)
+		}
+		return others
+	}
+	updates := priceUpdates("sub_standardcard")
 	if len(updates) != 1 || !strings.HasPrefix(updates[0], "sub_standardcard ") ||
 		!strings.Contains(updates[0], "items[0][price]=price_standard_yearly") ||
 		!strings.Contains(updates[0], "items[0][id]=si_standardcard") ||
@@ -153,12 +164,12 @@ func TestStripeCheckoutTrialPricedByItsCardBeforeCredit(t *testing.T) {
 		t.Fatalf("lock at stripe: %v", fake.metadata("sub_standardcard"))
 	}
 
-	// a regional card keeps the regional price, and writes nothing
+	// a regional card keeps the regional price, and writes nothing for it
 	regional := add("regionalcard", "IN")
 	if decision := gate(regional); decision != stripeTrialCardCredit {
 		t.Fatalf("decision %d, want credit", decision)
 	}
-	if updates, _, _ := fake.writes(); len(updates) != 1 {
+	if updates := priceUpdates("sub_standardcard", "sub_regionalcard"); len(updates) != 1 {
 		t.Fatalf("a regional card wrote %v", updates)
 	}
 	// a dry run prices nothing
@@ -167,7 +178,7 @@ func TestStripeCheckoutTrialPricedByItsCardBeforeCredit(t *testing.T) {
 	if decision, err := stripeInvoiceTrialCardGate(dry, invoice, now, true, func() bool { return false }); err != nil || decision != stripeTrialCardCredit {
 		t.Fatalf("dry run: %d %v", decision, err)
 	}
-	if updates, _, _ := fake.writes(); len(updates) != 1 {
+	if updates := priceUpdates("sub_standardcard", "sub_regionalcard"); len(updates) != 1 {
 		t.Fatalf("a dry run wrote %v", updates)
 	}
 }

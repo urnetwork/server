@@ -302,6 +302,17 @@ func TestStripeTrialAnswerTwoTapsChargeOnce(t *testing.T) {
 	self := newStripeTrialQuestionTest(t, nil)
 	results := make([]*StripeTrialAnswerResult, 2)
 	answered := sync.WaitGroup{}
+	// neither goes on before both saw that no plan bills yet, so both ask Stripe for
+	// the plan
+	looked := sync.WaitGroup{}
+	looked.Add(len(results))
+	refusal := stripeTrialAnswerPlanRefusalFunc
+	stripeTrialAnswerPlanRefusalFunc = func(clientSession *session.ClientSession, customerId string) string {
+		refused := refusal(clientSession, customerId)
+		looked.Done()
+		looked.Wait()
+		return refused
+	}
 	for i := range results {
 		// both read the question before either answers it
 		trial := self.trial(t)
@@ -319,7 +330,8 @@ func TestStripeTrialAnswerTwoTapsChargeOnce(t *testing.T) {
 	}
 	self.requirePlans(t, 1, 4000)
 
-	// the second tap finds the first one's plan billing already
+	// a later tap finds the first one's plan billing already
+	stripeTrialAnswerPlanRefusalFunc = refusal
 	late := self.trial(t)
 	late.answers = nil
 	connect.AssertEqual(t, late.answerYes(stripeExactAmount(4000, "usd"), self.clientSession).Status, StripeTrialAnswerStatusSubscribed)
