@@ -625,7 +625,8 @@ const (
 // §42.11's paragraph, which every strong prompt holds, and the weak prompt's own words for the same limits.
 var (
 	userHstr3StrongLimits = strings.Join([]string{"The line after your tool results shows every limit that can end this run: its turns of the cap, its",
-		"budget, its deadline, and its turns without progress once they count. The budget and time shown are", "the run's to use."}, "\n")
+		"budget, its deadline, and its turns without progress once they count. The budget and time shown are", "the run's to use. If the task or environment is broken, use report_problem when available.",
+		"Otherwise explain it in your result."}, "\n")
 	userHstr3WeakLimits = strings.Join([]string{"the Harness adds one line: the turn of the run's cap, the context in use, tokens and cost so far, the",
 		"budget left, the time used of the deadline with its phase, and the turns without progress once they",
 		"count. Those are the limits that can end the run, and the budget and time shown are the run's to use."}, "\n")
@@ -1480,6 +1481,13 @@ func TestE2eUserHstr6(t *testing.T) {
 			desk.testGuided(ctx, t)
 			desk.reset(t)
 			desk.testGateOn(ctx, t)
+			desk.reset(t)
+			on, off := sidecar.HarnessSwitchOn, sidecar.HarnessSwitchOff
+			desk.testNeverPasses(ctx, t, "dana-lean-stuck", userHstr6Lean, &sidecar.HarnessModelSettings{MeasuredOn: userHstr6Day, TypedTools: on,
+				StepChecks: on, FreshRetries: on, ParseGates: on, CommandSyntax: on, FreshSessions: on, RefuseLater: on})
+			desk.reset(t)
+			desk.testNeverPasses(ctx, t, "dana-guided-stuck", userHstr6Guided, &sidecar.HarnessModelSettings{MeasuredOn: userHstr6Day,
+				StepChecks: off, FreshRetries: off, ParseGates: off, CommandSyntax: off, FreshSessions: off, RefuseLater: off}, desk.plan(t))
 		})
 }
 
