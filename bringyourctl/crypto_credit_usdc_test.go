@@ -277,7 +277,7 @@ func TestCryptoCreditUsdcCommandCreditsTheInvoice(t *testing.T) {
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "synthetic-credit-usdc", server.NewId())
 
-		// a year quoted 40.005505 USDC an hour ago, expiring now
+		// a year quoted 40.001234 USDC an hour ago, expiring now
 		reference := "SyntheticCreditUsdcReference" + server.NewId().String()
 		quotedAt := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
 		tokenHash := sha256.Sum256([]byte("synthetic-status-token"))
@@ -299,22 +299,22 @@ func TestCryptoCreditUsdcCommandCreditsTheInvoice(t *testing.T) {
 			ExpiresAt:                quotedAt.Add(time.Hour),
 			CreateTime:               quotedAt,
 		}
-		if err := model.CreateLinkedSolanaCryptoPaymentIntent(ctx, intent, 40, func() int64 { return 5505 }); err != nil {
+		if err := model.CreateLinkedSolanaCryptoPaymentIntent(ctx, intent, 40, func() int64 { return 1234 }); err != nil {
 			t.Fatal(err)
 		}
-		if intent.AmountAtomic != 40_005_505 {
+		if intent.AmountAtomic != 40_001_234 {
 			t.Fatal("quote", intent.AmountAtomic)
 		}
 
-		// the exchange sent the quote and its fee, without the reference, 32
-		// minutes into the quote; the webhook recorded it unfulfilled
+		// the exchange sent the quote and its fee, without the reference, half
+		// an hour into the quote; the webhook recorded it unfulfilled
 		signature := "SyntheticCreditUsdcSignature" + server.NewId().String()
-		sentAt := quotedAt.Add(32 * time.Minute)
-		note := "memo-less: no intent was quoted 40.093109 USDC"
+		sentAt := quotedAt.Add(30 * time.Minute)
+		note := "memo-less: no intent was quoted 40.056789 USDC"
 		if err := model.RecordUnfulfilledSolanaPayment(ctx, &model.UnfulfilledSolanaPayment{
 			TxSignature:     signature,
 			Reason:          model.SolanaUnfulfilledReasonNoIntent,
-			TokenAmountUsd:  40.093109,
+			TokenAmountUsd:  40.056789,
 			TransactionTime: &sentAt,
 			MatchNote:       &note,
 		}); err != nil {
@@ -355,7 +355,7 @@ func TestCryptoCreditUsdcCommandCreditsTheInvoice(t *testing.T) {
 		}
 		noEmail(stdout.String())
 		t.Logf("dry run:\n%s", stdout.String())
-		if !strings.Contains(stdout.String(), "credit $40.00: on time: the price\n") || !strings.Contains(stdout.String(), "  0.087604 usdc over the quote\n") {
+		if !strings.Contains(stdout.String(), "credit $40.00: on time: the price\n") || !strings.Contains(stdout.String(), "  0.055555 usdc over the quote\n") {
 			t.Fatal("dry run plan", stdout.String())
 		}
 		match := regexp.MustCompile(`(?m)^to credit exactly this: bringyourctl crypto credit-usdc --intent=\S+ --tx=\S+ --commit --expect=([0-9a-f]{64})$`).FindStringSubmatch(stdout.String())
