@@ -42,6 +42,7 @@ TestE2eUserWeb2LiveChange	host-table	store5
 TestE2eUserWeb2ChargesEnd	host-table	store5
 TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
+TestE2eUserStart3PreApprovedKeyAdmitsItsDevice	host-table	store5
 TestE2eUserStart5Thief	host-table	store5
 TestE2eUserStart6	release-ur	store5
 TestE2eUserStart6	host-table	store5
