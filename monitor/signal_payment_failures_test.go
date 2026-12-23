@@ -314,7 +314,7 @@ func TestPaymentCreditUnfulfillableCoversStorePurchases(t *testing.T) {
 	}
 
 	for target, wants := range map[string][]string{
-		"apple":  {"paid App Store purchase(s)", "no appAccountToken and no offer-code binding", "App Store Connect order lookup", "Never credit a network on an email or name match"},
+		"apple":  {"paid App Store purchase(s)", "no appAccountToken and no offer-code binding", "App Store Connect order lookup", "credit_unknown_before_ledger the account is known", "bringyourctl upgrade-plan", "Never credit a network on an email or name match"},
 		"google": {"paid Google Play purchase(s)", "bound to a different network", "order id on the customer's receipt", "Never credit a network on an email or name match"},
 	} {
 		unfulfillable, err := paymentFailureFinding("credit_unfulfillable", target, 1, 1800, 1800)

@@ -100,7 +100,7 @@ func (self *ProxyDeviceManager) checkPinnedExit(ctx context.Context, proxyId ser
 	if self.installedDeviceRoutable(proxyId) {
 		return nil
 	}
-	offline := server.HandleError1(func() bool {
+	offline := server.HandleRequestError1(ctx, func() bool {
 		offline, err := self.pinnedExitOfflineReader(ctx, *result.entry.pinnedExitClientId)
 		return err == nil && offline
 	}, func(err error) bool {

@@ -126,6 +126,9 @@ type DeriveLocationsSettings struct {
 	LightBoundSuspectMinProviders int
 	LightBoundSuspectShare        float64
 	LightBoundMaxLabelPairs       int
+
+	// the country check, counted only (derive_location_country_check.go)
+	CountryCheck *DeriveCountryCheckSettings
 }
 
 // The defaults: sixteen cursors, the pingers' designed samples (D26), and the
@@ -160,6 +163,7 @@ func DefaultDeriveLocationsSettings() *DeriveLocationsSettings {
 		LightBoundSuspectShare:        0.2,
 		// a bounded label set on the gauge
 		LightBoundMaxLabelPairs: 20,
+		CountryCheck:            DefaultDeriveCountryCheckSettings(),
 	}
 }
 
@@ -621,6 +625,32 @@ func deriveLocations(
 	}
 	logDerivation()
 
+	// The country check: counts only, nothing moved or dropped
+	// (derive_location_country_check.go). It runs once everything is published,
+	// so a slow one delays nothing, and a failure of it costs one run's counts.
+	countryCheck := &deriveCountryCheck{}
+	countryVerdicts := []*model.DeriveCountryVerdict{}
+	countryCheckHeld := false
+	server.HandleError(func() {
+		cells := deriveCountryCells(places.Cities(), jobSettings.CountryCheck.CellDegrees)
+		check := checkCountries(inputs.terms, inputs.nodeKeys, geneses, cells, jobSettings.CountryCheck)
+		previousRunTime, previousRecord, _ := model.GetDeriveCountryVerdicts(ctx)
+		verdicts, record, held := continueCountryVerdicts(check, previousRunTime, previousRecord, now, jobSettings.CountryCheck)
+		model.SetDeriveCountryVerdicts(ctx, now, record)
+		countryCheck, countryVerdicts, countryCheckHeld = check, verdicts, held
+		glog.Infof(
+			"[derive]country check, counted only: %d providers tested, %d measured, %d agree, %d unexplained, %d disagree, held %t; %d of %d extenders proven\n",
+			check.tested,
+			check.measured,
+			check.agreed,
+			check.unexplained,
+			len(countryVerdicts),
+			countryCheckHeld,
+			check.provenExtenders,
+			check.extenders,
+		)
+	})
+
 	// The record of this run, which the dashboard and the monitor read
 	// (SIGNALS.md §2.19c); a failure to record it costs them one run's
 	// numbers, never the derivation. Sources are the nodes with terms of
@@ -680,6 +710,25 @@ func deriveLocations(
 		LightBoundSuspectExtenders: len(lightBound.suspectExtenders),
 		LightBoundFlagged:          len(lightBound.flags),
 		LightBoundFalsified:        lightBound.counts,
+
+		CountryCheckTested:          countryCheck.tested,
+		CountryCheckMeasured:        countryCheck.measured,
+		CountryCheckAgreed:          countryCheck.agreed,
+		CountryCheckUnexplained:     countryCheck.unexplained,
+		CountryCheckExtenders:       countryCheck.extenders,
+		CountryCheckProvenExtenders: countryCheck.provenExtenders,
+		CountryCheckHeld:            countryCheckHeld,
+		CountryCheckDisagreements:   countCountryVerdicts(countryVerdicts, jobSettings.CountryCheck.MaxLabelPairs),
+	}
+	for _, verdict := range countryVerdicts {
+		count, confirmedCount := &run.CountryCheckMoved, &run.CountryCheckMovedConfirmed
+		if verdict.Measured == "" {
+			count, confirmedCount = &run.CountryCheckDropped, &run.CountryCheckDroppedConfirmed
+		}
+		*count += 1
+		if verdict.Confirmed {
+			*confirmedCount += 1
+		}
 	}
 	server.HandleError(func() {
 		model.AddDeriveLocationsRun(ctx, run)
@@ -905,6 +954,9 @@ type deriveGenesis struct {
 	// case, whatever the genesis was placed from; "" for an extender and for a
 	// provider without a fresh probe
 	probeCountryCode string
+	// the network the node belongs to, nil when the rows that place it do not
+	// say
+	networkId *server.Id
 }
 
 // Whether the genesis places the node at no city of its own: a lookup that
@@ -1036,7 +1088,11 @@ func loadDeriveGeneses(
 		var ok bool
 		switch key.nodeKind {
 		case model.DerivedLocationNodeKindExtender:
-			genesis, ok = resolver.extenderGenesis(activations[key.id])
+			activation := activations[key.id]
+			genesis, ok = resolver.extenderGenesis(activation)
+			if ok {
+				genesis.networkId = &activation.NetworkId
+			}
 		case model.DerivedLocationNodeKindProvider:
 			genesis, ok = resolver.providerGenesis(probes[key.id], connections[key.id])
 			if probe := probes[key.id]; ok && probe != nil {
@@ -1048,6 +1104,11 @@ func loadDeriveGeneses(
 					lastCountryLocationId = &countryLocationId
 				}
 				genesis, ok = resolver.departedProviderGenesis(recordedLookups[key.id], lastCountryLocationId)
+			}
+			for _, connection := range []*model.ConnectionGenesisLocation{recordedLookups[key.id], connections[key.id]} {
+				if ok && connection != nil && connection.NetworkId != nil {
+					genesis.networkId = connection.NetworkId
+				}
 			}
 		}
 		if ok {

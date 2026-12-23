@@ -379,6 +379,21 @@ func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 				{Listed: "bd", Closest: "us", Count: 3},
 				{Listed: model.DeriveLightBoundOtherLabel, Closest: model.DeriveLightBoundOtherLabel, Count: 1},
 			},
+			CountryCheckTested:           100,
+			CountryCheckMeasured:         63,
+			CountryCheckAgreed:           53,
+			CountryCheckUnexplained:      3,
+			CountryCheckMoved:            5,
+			CountryCheckDropped:          2,
+			CountryCheckMovedConfirmed:   4,
+			CountryCheckDroppedConfirmed: 1,
+			CountryCheckExtenders:        30,
+			CountryCheckProvenExtenders:  12,
+			CountryCheckHeld:             true,
+			CountryCheckDisagreements: []model.DeriveCountryCount{
+				{Listed: "bd", Measured: "us", Count: 5},
+				{Listed: "bd", Measured: model.DeriveCountryNoneLabel, Count: 2},
+			},
 		})
 
 		statsRefreshDerivedLocations(ctx)
@@ -404,6 +419,15 @@ func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 		}
 		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveLightBoundFalsifiedGauge.gauge.WithLabelValues("bd", "us")), 3.0)
 		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveLightBoundFalsifiedGauge.gauge.WithLabelValues("other", "other")), 1.0)
+		// the country check's counts
+		for verdict, want := range map[string]float64{"agrees": 53, "moved": 5, "dropped": 2, "moved_confirmed": 4, "dropped_confirmed": 1, "unexplained": 3, "unmeasured": 37} {
+			connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckProvidersGauge.gauge.WithLabelValues(verdict)), want)
+		}
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckDisagreementsGauge.gauge.WithLabelValues("bd", "us")), 5.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckDisagreementsGauge.gauge.WithLabelValues("bd", "none")), 2.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckExtendersGauge.gauge.WithLabelValues("proven")), 12.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckExtendersGauge.gauge.WithLabelValues("unproven")), 18.0)
+		connect.AssertEqual(t, testStatsGaugeValue(t, statsDeriveCountryCheckHeldGauge), 1.0)
 
 		// the sweep empties the table: the kinds read zero rather than
 		// disappearing

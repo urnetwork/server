@@ -80,6 +80,7 @@ var rescueHelpers = []rescueHelper{
 	{module: "server", name: "HandleError", firstHandler: 1},
 	{module: "server", name: "HandleError1", firstHandler: 1, results: 1},
 	{module: "server", name: "HandleError2", firstHandler: 1, results: 2},
+	{module: "server", name: "HandleRequestError1", firstHandler: 2, results: 1},
 	{module: "connect", name: "HandleError", firstHandler: 1},
 	{module: "connect", name: "HandleError1", firstHandler: 1, results: 1},
 	{module: "connect", name: "HandleError2", firstHandler: 1, results: 2},
@@ -140,7 +141,7 @@ func TestEveryRescueHandlerArgumentIsRunnable(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !bytes.Contains(source, []byte("HandleError")) && !bytes.Contains(source, []byte("ExpectErrorWithReturn")) {
+		if !slices.ContainsFunc(rescueHelpers, func(helper rescueHelper) bool { return bytes.Contains(source, []byte(helper.name)) }) {
 			unparsedPaths[filepath.Dir(path)] = append(unparsedPaths[filepath.Dir(path)], path)
 			return nil
 		}
@@ -216,11 +217,11 @@ func TestEveryRescueHandlerArgumentIsRunnable(t *testing.T) {
 					t.Errorf("%s: %s.%s receives a handler list it cannot be checked through; pass each handler", fset.Position(call.Pos()), module, name)
 					return true
 				}
-				// HandleError1 and HandleError2 run only a handler whose results
-				// are their own, so the results are compared as written
+				// a helper with results runs only a handler whose results are
+				// its own, so the results are compared as written
 				var results []string
 				if 0 < helper.results {
-					results = rescueHelperResults(call)
+					results = rescueHelperResults(call, helper)
 				}
 				for i := helper.firstHandler; i < len(call.Args); i++ {
 					arg := call.Args[i]
@@ -449,10 +450,10 @@ func rescueFuncLitResults(lit *ast.FuncLit) []string {
 	return results
 }
 
-// The result types of a HandleError1 or HandleError2 call as written: its
-// type arguments, or else its do literal's results. Nil when the call writes
-// neither.
-func rescueHelperResults(call *ast.CallExpr) []string {
+// The result types of a call of a helper with results, as written: its type
+// arguments, or else the results of its do literal, the argument before the
+// first handler. Nil when the call writes neither.
+func rescueHelperResults(call *ast.CallExpr, helper rescueHelper) []string {
 	switch fun := call.Fun.(type) {
 	case *ast.IndexExpr:
 		return []string{types.ExprString(fun.Index)}
@@ -463,8 +464,8 @@ func rescueHelperResults(call *ast.CallExpr) []string {
 		}
 		return results
 	}
-	if 0 < len(call.Args) {
-		if do, ok := call.Args[0].(*ast.FuncLit); ok {
+	if helper.firstHandler <= len(call.Args) {
+		if do, ok := call.Args[helper.firstHandler-1].(*ast.FuncLit); ok {
 			return rescueFuncLitResults(do)
 		}
 	}

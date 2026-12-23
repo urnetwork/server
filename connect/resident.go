@@ -834,12 +834,13 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 
 		ExchangeConnectTimeout: 15 * time.Second,
 		// An exchange ping only keeps the peer's read deadline and the
-		// resident's activity TTL from lapsing on an idle connection, so a
-		// third of the read deadline leaves room for two late pings. It was
-		// the clients' 1 s minimum ping, inherited by a rename, which made
-		// pings three quarters of all exchange frames. Every version reads
-		// with the same 30 s deadline, so mixed versions interoperate.
-		ExchangePingTimeout:                connectionHandlerSettings.ReadTimeout / 3,
+		// resident's activity TTL from lapsing on an idle connection, so it
+		// is as rare as they allow: a ping that takes its whole 15 s write
+		// timeout still arrives a second before the 30 s read deadline. A
+		// peer host that dies on an idle connection is found by the
+		// keepalive, 5 s after a ping is due. Every version reads with the
+		// same deadline, so mixed versions interoperate.
+		ExchangePingTimeout:                14 * time.Second,
 		ExchangeReadTimeout:                connectionHandlerSettings.ReadTimeout,
 		ExchangeReadHeaderTimeout:          exchangeResidentWaitTimeout,
 		ExchangeWriteHeaderTimeout:         exchangeResidentWaitTimeout,
@@ -1002,7 +1003,11 @@ type Exchange struct {
 	// the handler's announcements and authorization leases. Nil in an
 	// exchange a test builds without newExchange, which gives each such timer
 	// a sweep of its own (LBALTOPT2.md §8.1).
-	timerSweep            *timersweep.Sweep
+	timerSweep *timersweep.Sweep
+	// what the residents and forwards mark their activity with
+	// (resident_activity_clock.go). Nil, the wall clock, in an exchange a test
+	// builds without newExchange.
+	activityClock         *activityClock
 	memoryOwnerLedger     *connect.TransferMemoryOwnerLedger
 	payloadOwnerLedger    *residentPayloadLedger
 	sdkPayloadOwnerLedger *connect.TransferPayloadOwnerLedger
@@ -1227,6 +1232,8 @@ func newExchange(
 	}
 
 	exchange.publishDrainPace()
+
+	exchange.activityClock = newActivityClock(cancelCtx, exchange.timerSweep)
 
 	if settings.KeyEventDelivery.Enabled {
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
@@ -3217,8 +3224,8 @@ func (self *Exchange) Close() {
 // WaitForIdle waits until every admitted resident, listener, accepted
 // connection, and in-process transport and forward link has completed
 // teardown, with the local transport's and local forward's control loops and
-// pacers and the stuck provider recycle's workers. Close must be called first
-// so no wait group can receive another admission.
+// pacers, the stuck provider recycle's workers and the activity clock. Close
+// must be called first so no wait group can receive another admission.
 func (self *Exchange) WaitForIdle(ctx context.Context) bool {
 	done := make(chan struct{})
 	go func() {
@@ -3235,6 +3242,9 @@ func (self *Exchange) WaitForIdle(ctx context.Context) bool {
 		}
 		if self.stuckProviderRecycle != nil {
 			self.stuckProviderRecycle.workers.Wait()
+		}
+		if self.activityClock != nil {
+			<-self.activityClock.done
 		}
 		close(done)
 	}()
@@ -4811,7 +4821,8 @@ type ResidentForward struct {
 	send *messageQueue
 
 	// activity is tracked with an atomic, not a mutex, so UpdateActivity is
-	// lock-free on the per-frame forward path
+	// lock-free on the per-frame forward path. A mark can be behind its
+	// activity (resident_activity_clock.go).
 	lastActivityNanos atomic.Int64
 
 	// What the mover's affinity reads (move_affinity.go): the host of the
@@ -5028,9 +5039,14 @@ func (self *ResidentForward) UpdateActivity() bool {
 	case <-self.ctx.Done():
 		return false
 	default:
-		self.lastActivityNanos.Store(time.Now().UnixNano())
+		self.exchange.activityClock.mark(&self.lastActivityNanos)
 		return true
 	}
+}
+
+// How long the forward may still stay idle, not positive once it expires.
+func (self *ResidentForward) idleRemaining() time.Duration {
+	return self.exchange.activityClock.idleRemaining(self.lastActivityNanos.Load(), self.exchange.settings.ForwardIdleTimeout)
 }
 
 func (self *ResidentForward) CancelIfIdle() bool {
@@ -5040,8 +5056,7 @@ func (self *ResidentForward) CancelIfIdle() bool {
 	default:
 	}
 
-	idleTimeout := time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-	if self.exchange.settings.ForwardIdleTimeout <= idleTimeout {
+	if self.idleRemaining() <= 0 {
 		self.cancel()
 		return true
 	}
@@ -5050,8 +5065,9 @@ func (self *ResidentForward) CancelIfIdle() bool {
 
 // Owns idle expiry independently from socket liveness. Forward activity is
 // payload admission; exchange keepalives do not extend this deadline. The
-// wait is on the exchange's timer sweep, so expiry comes at the idle deadline
-// or at most one sweep tick after it, never before (LBALTOPT2.md §8.1).
+// wait is on the exchange's timer sweep and its activity clock, so expiry comes
+// at the idle deadline or at most two sweep ticks after it, never before
+// (LBALTOPT2.md §8.1).
 func (self *ResidentForward) runIdleWatcher(sourceId server.Id) {
 	timer := self.exchange.timerSweep.NewTimer(self.exchange.settings.ForwardIdleTimeout)
 	defer timer.Stop()
@@ -5064,8 +5080,7 @@ func (self *ResidentForward) runIdleWatcher(sourceId server.Id) {
 		}
 		// Activity can move the deadline after the prior timer was armed.
 		// Recheck then wait only for the remaining existing idle allowance.
-		remaining := self.exchange.settings.ForwardIdleTimeout - time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-		timer.Reset(max(0, remaining))
+		timer.Reset(max(0, self.idleRemaining()))
 		select {
 		case <-self.Done():
 			return
@@ -5156,7 +5171,8 @@ type Resident struct {
 	controlLimiter *limiter
 
 	// activity is tracked with an atomic, not stateLock, so UpdateActivity is
-	// lock-free on the per-frame inbound and forward paths
+	// lock-free on the per-frame inbound and forward paths. A mark can be
+	// behind its activity (resident_activity_clock.go).
 	lastActivityNanos atomic.Int64
 	// transports, and forwards to this resident, attached in process
 	// (resident_local_transport.go, resident_local_forward.go). While any is
@@ -6370,9 +6386,23 @@ func (self *Resident) UpdateActivity() bool {
 	case <-self.ctx.Done():
 		return false
 	default:
-		self.lastActivityNanos.Store(time.Now().UnixNano())
+		self.activityClock().mark(&self.lastActivityNanos)
 		return true
 	}
+}
+
+// The exchange's activity clock. A resident a test builds without an exchange
+// marks with the wall clock.
+func (self *Resident) activityClock() *activityClock {
+	if self.exchange == nil {
+		return nil
+	}
+	return self.exchange.activityClock
+}
+
+// How long the resident may still stay idle, not positive once it retires.
+func (self *Resident) idleRemaining() time.Duration {
+	return self.activityClock().idleRemaining(self.lastActivityNanos.Load(), self.exchange.settings.ExchangeResidentTtl)
 }
 
 // TransportCount is the number of client transports attached to this
@@ -6401,8 +6431,7 @@ func (self *Resident) CancelIfIdle() bool {
 		return false
 	}
 
-	idleTimeout := time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-	if self.exchange.settings.ExchangeResidentTtl <= idleTimeout {
+	if self.idleRemaining() <= 0 {
 		self.cancel()
 		return true
 	}
@@ -6414,8 +6443,8 @@ func (self *Resident) CancelIfIdle() bool {
 // Activity can move the deadline after arming; rechecking on wake preserves
 // that activity's full allowance without changing accepted control teardown.
 //
-// The wait is on the exchange's timer sweep: retirement comes at the idle
-// deadline or at most one sweep tick after it, never before.
+// The wait is on the exchange's timer sweep and its activity clock: retirement
+// comes at the idle deadline or at most two sweep ticks after it, never before.
 func (self *Resident) runIdleWatcher() {
 	defer self.Cancel()
 	timer := self.exchange.timerSweep.NewTimer(self.exchange.settings.ExchangeResidentTtl)
@@ -6427,8 +6456,7 @@ func (self *Resident) runIdleWatcher() {
 			}
 			return
 		}
-		remaining := self.exchange.settings.ExchangeResidentTtl - time.Since(time.Unix(0, self.lastActivityNanos.Load()))
-		timer.Reset(max(0, remaining))
+		timer.Reset(max(0, self.idleRemaining()))
 		select {
 		case <-self.Done():
 			return

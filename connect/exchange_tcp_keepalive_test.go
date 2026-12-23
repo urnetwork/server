@@ -29,7 +29,7 @@ func TestExchangeKeepAliveStartsAfterTheNormalPingCadence(t *testing.T) {
 	if keepAlive.Idle <= settings.ExchangePingTimeout {
 		t.Fatalf("keepalive idle %s does not outlast the ping every %s, so live connections probe", keepAlive.Idle, settings.ExchangePingTimeout)
 	}
-	if keepAlive.Idle != 11*time.Second || keepAlive.Interval != time.Second || keepAlive.Count != 4 {
+	if keepAlive.Idle != 15*time.Second || keepAlive.Interval != time.Second || keepAlive.Count != 4 {
 		t.Fatalf("default exchange probe settings changed: %+v", keepAlive)
 	}
 }
