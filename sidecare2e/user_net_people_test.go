@@ -612,9 +612,8 @@ func userNetSignals(native *userVariantNative) string {
 	return strings.Join(said, "\n")
 }
 
-// Waits for the receipt that the record in logId, as the phone reads it, holds of peer's reach to host under a grant that
-// ended.
-func awaitUserNetReceipt(ctx context.Context, t testing.TB, phone *userSdkPhone, logId sidecar.Id, host *userVariantNative, peer sidecar.Id, grantId string) *protocol.ReachReceipt {
+// Waits for the receipt that the record in logId, as the phone reads it, holds of peer's reach under a grant that ended.
+func awaitUserNetReceipt(ctx context.Context, t testing.TB, phone *userSdkPhone, logId sidecar.Id, peer sidecar.Id, grantId string) *protocol.ReachReceipt {
 	t.Helper()
 	record := prepareUserBotFileRecord(ctx, t, phone.app.Core())
 	var found *protocol.ReachReceipt
@@ -647,7 +646,7 @@ func awaitUserNetReceipt(ctx context.Context, t testing.TB, phone *userSdkPhone,
 		}
 		return fmt.Errorf("the record's receipts are of the grants %q, not %s", seen, grantId)
 	}); err != nil {
-		t.Fatalf("the record holds no receipt by the %s of %s: %v\n%s\n%s", host.Name, peer, err, userNetSignals(host), host.recentLogs())
+		t.Fatalf("the record holds no receipt of %s: %v", peer, err)
 	}
 	return found
 }
