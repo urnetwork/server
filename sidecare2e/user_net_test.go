@@ -275,7 +275,7 @@ func TestE2eUserNet3(t *testing.T) {
 			t.Fatalf("Dana's forward ended with her agent's: %v", err)
 		}
 
-		// The agent's grant, minutes here for its hour, ends with the connection it carries; Dana's goes on.
+		// The agent's grant, minutes here for its hour, ends with the connection it carries.
 		ended, err := agentConn.awaitEnd(time.Until(ends) + case3.settings.DialTimeout)
 		if err != nil {
 			t.Fatalf("the agent's grant ended: %v", err)
@@ -287,9 +287,10 @@ func TestE2eUserNet3(t *testing.T) {
 			t.Fatalf("after the agent's grant: %v", err)
 		}
 		logs.awaitIdle(ctx, t)
-		if err := dana.ask(database, "select 6"); err != nil {
-			t.Fatalf("Dana's forward ended with the agent's grant: %v", err)
-		}
+		// Dana's own grant and forward stand. Ben's laptop tells the connections of one computer to one address of its
+		// apart by no grant (DESIGN-DETAILS 12.2.2), so the end of one it admits by resets them all: her client connects
+		// again through the forward she has, and nobody is asked.
+		dana = awaitUserNetReach(ctx, t, database, loopback(local), "select 6", timeout)
 		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, laptop.Binding.SidecarId, grants[answer.ForwardId])
 		if receipt.GetStreamCount() == 0 || receipt.GetByteCount() == 0 {
 			t.Fatalf("the receipt counts %d connections and %d bytes", receipt.GetStreamCount(), receipt.GetByteCount())
