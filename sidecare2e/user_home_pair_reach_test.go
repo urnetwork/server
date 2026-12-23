@@ -279,6 +279,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 			return 0 <= at
 		})
 		terminal.Await(home2Steered)
+		closing.Screens().Showed("laptop", "Sam's session", terminal.screen())
 		closing.Screens().Showed("phone", "the laptop's bot", heard)
 		closing.Screens().Says("phone", "the laptop's bot", home2Steered)
 		if left := model.Remaining(); left != 0 {
@@ -297,7 +298,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 		terminal.Answer("/quit")
 		terminal.End()
-		finishHome2Reach(ctx, t, islands, closing, "delegation by phone", "key_register by phone", "sidecar_admit by phone",
+		finishHome2Reach(ctx, t, islands, closing, "key_register by phone", "delegation by phone", "sidecar_admit by phone",
 			"sidecar_revoke by phone")
 	})
 	run.Complete()
