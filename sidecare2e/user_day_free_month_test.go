@@ -374,7 +374,8 @@ func (self *userDay3Month) startsNasAgain(t testing.TB) {
 }
 
 // The NAS is off for the week of the second review: the site's server keeps its message, no review runs, and the phone
-// shows what it had and keeps what Sam writes. Once the NAS is back nothing of it is lost.
+// shows what it had, also after its app was closed and opened again, and keeps what Sam writes. Once the NAS is back
+// nothing of it is lost.
 func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB, burner *userDay3Burner, kept *bwDelivery, next *bwDelivery) {
 	t.Helper()
 	self.startsNasAgain(t)
@@ -392,6 +393,13 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 		t.Fatalf("the phone does not show the notebook it had opened: %v", err)
 	}
 	self.awaitShown(ctx, t, self.Handset, "inbox", kept)
+	// what the phone read is on its disk, and so is what was erased, without which it would list no mail
+	self.Handset.Stop(ctx, t)
+	self.Handset.Start(ctx, t)
+	self.awaitShown(ctx, t, self.Handset, "inbox", kept)
+	if got, err := self.open(ctx, t, self.Handset, userDay3NotePath); err != nil || got != self.note {
+		t.Fatalf("the phone, opened again, does not show the notebook it had opened: %v", err)
+	}
 	self.written = "Water the beans. " + self.private("a note written while the NAS was away")
 	if value := self.save(ctx, t, userDay3QueuedPath, self.written); value != "queued" {
 		t.Fatalf("the phone answered %q to a change its store could not take", value)
@@ -399,6 +407,7 @@ func (self *userDay3Month) spendWeekWithoutNas(ctx context.Context, t testing.TB
 
 	self.Receiver.Start(ctx, t)
 	self.standRecord(ctx, t, self.Receiver)
+	self.schedule.witness = self.standRecord(ctx, t, self.Handset).Reader()
 	self.awaitOpen(ctx, t, self.Receiver, userDay3QueuedPath, self.written)
 	message := self.receive(ctx, t, burner, "inbox", next)
 	self.awaitShown(ctx, t, self.Receiver, "inbox", next)

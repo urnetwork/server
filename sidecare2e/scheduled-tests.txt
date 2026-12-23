@@ -58,6 +58,7 @@ full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses TestE2eHarnessR
 full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_testhooks
 
 # The suite's own fixtures: seeds, readiness, privacy scopes, the ingress and the case clock.
+full stack - sidecare2e TestE2eSitePageHarnessCarrier
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms TestHome10RetainedStoreDialStopsOnRefusalOrHolderEnd TestHome10RetainedStoreDialWaitsForListener
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline tags=sidecar_testhooks
 full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
@@ -109,6 +110,7 @@ user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1Phone tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet1Tun tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet1Names
 user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
@@ -561,6 +563,8 @@ user stack hosted sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet7 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet7Traffic
+user stack hosted sidecare2e TestE2eUserNet7Tun tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet7TunStrict tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel6
 user stack default sidecare2e TestE2eUserModel7
 user stack default sidecare2e TestE2eUserModel7Island
@@ -791,6 +795,8 @@ user stack default sidecare2e TestE2eUserImp1
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
+user stack default sidecare2e TestE2eUserImp5
+user stack default sidecare2e TestE2eUserImp5StartsAgain
 user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9Repository
 user stack default sidecare2e TestE2eUserImp15

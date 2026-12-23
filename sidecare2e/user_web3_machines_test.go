@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,7 @@ func TestE2eUserWeb3Machines(t *testing.T) {
 	settings.Policy = userWeb3Policy(t)
 	runUserWebWorld(t, newUserVariantRun(t, "WEB-3", userVariantHosted), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
 		desktop := world.AddNative(ctx, t, "desktop")
+		world.closing.joined(world, desktop)
 		world.trustIssuer(ctx, t, desktop)
 		desktop.AwaitConfig(ctx, t, world.Phone.app.Core().ConfigFollower().Client().Pin().GetVersion())
 		world.openBridge(ctx, t, desktop)
@@ -170,6 +172,8 @@ func TestE2eUserWeb3Machines(t *testing.T) {
 			world.run.AddFaults(1)
 		}
 		world.Ingress.SetOffline(userVariantPhone, false)
+		// as the phone's system tells the app of a network that came up
+		world.Phone.device.NetworkChanged()
 		world.awaitListeners(ctx, t, site, phoneId)
 		server.shows(ctx, t, reader, site, writer.article)
 		if !slices.ContainsFunc(server.heard(), func(change *sdk.SidecarRepoChange) bool {
@@ -208,7 +212,7 @@ func (self *userWeb1World) visitEach(ctx context.Context, t testing.TB, site *us
 	visitors, streams := map[string]*userWeb1Browser{}, map[string]*websocket.Conn{}
 	for index := 0; len(streams) < count; index++ {
 		if visitorMaxCount <= index {
-			t.Fatalf("%d visitors reached %d servers alone", index, len(streams))
+			t.Fatalf("%d visitors reached %d servers alone: %q", index, len(streams), slices.Sorted(maps.Keys(streams)))
 		}
 		visitor := self.browserAt(t, fmt.Sprintf("visitor %d", index+1), netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0x03, byte(index), 15: 1}))
 		who, stream := visitor.reaches(ctx, t, site)

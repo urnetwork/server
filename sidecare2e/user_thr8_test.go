@@ -200,7 +200,7 @@ func (self *thr8Places) countAndColor(ctx context.Context, t testing.TB) {
 	shown := self.console.openReview(ctx, badge)
 	rows := self.console.rows(shown)
 	aged := slices.IndexFunc(rows, func(row string) bool {
-		return regexp.MustCompile(`^• 19[2-9]h[0-9]+m0s · ` + thr8Lamp + `: `).MatchString(row)
+		return regexp.MustCompile(`^• 8d · ` + thr8Lamp + `: `).MatchString(row)
 	})
 	others := slices.Index(rows, "Waiting on others (1)")
 	if aged < 0 || others < aged || len(rows) <= others+1 || !strings.HasPrefix(rows[others+1], "#1: Paint the garden gate · ") {

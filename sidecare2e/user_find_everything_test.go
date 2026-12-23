@@ -71,7 +71,7 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		}
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: userFindStatements(run, "docs", "code")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: world.statements("docs", "code")})
 		run.Complete()
 	})
 }
@@ -450,8 +450,31 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 	if stale := awaitUserFindPage(ctx, t, pages, 1); !stale.done || stale.hits.Len() != 0 || stale.progress.Code != sdk.SidecarSearchCodeExpired {
 		t.Fatalf("the search open across the erasure went on: %+v with %d hits", stale.progress, stale.hits.Len())
 	}
-	if listed := titles(); !slices.Equal(listed, []string{userFindNoteText}) {
-		t.Fatalf("after the erasure the phone's search shows %q", listed)
+	// The erasure ends the vault's index too, until a device that writes it lands the next. Meanwhile the note may be
+	// missing, never the claim shown, and the search says that it covers less than there is.
+	if err := waitUserFind(ctx, t, func() error {
+		listed, progress := []string{}, (*sdk.SidecarSearchProgress)(nil)
+		func() {
+			pages, handle := startUserFindSearch(ctx, search, &sdk.SidecarSearchQuery{Text: userFindTask, Remote: sdk.SidecarSearchRemoteOff})
+			defer handle.Cancel()
+			page := awaitUserFindPage(ctx, t, pages, userFindPageSize)
+			progress = page.progress
+			for index := range page.hits.Len() {
+				listed = append(listed, page.hits.Get(index).Title)
+			}
+		}()
+		if slices.Contains(listed, userFindClaimText) {
+			t.Fatalf("after the erasure the phone's search shows %q", listed)
+		}
+		if slices.Equal(listed, []string{userFindNoteText}) {
+			return nil
+		}
+		if progress.Code == "" && progress.Waiting == "" && progress.Uncovered == 0 {
+			t.Errorf("after the erasure the phone's search shows %q and says nothing is missing: %+v", listed, progress)
+		}
+		return fmt.Errorf("it shows %q, %d changes uncovered (%q %q)", listed, progress.Uncovered, progress.Code, progress.Waiting)
+	}); err != nil {
+		t.Fatalf("the note after the erasure: %v", err)
 	}
 }
 

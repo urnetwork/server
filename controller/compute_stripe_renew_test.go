@@ -633,6 +633,11 @@ func TestComputeTierUpdateRecordsWhetherItRenews(t *testing.T) {
 			if err != nil || tier == nil || tier.State != step.want || !tier.PeriodEnd.Equal(periodEnd) {
 				tb.Fatalf("%s: the tier %+v, %v, want %s", step.name, tier, err, step.want)
 			}
+			// what the balance route answers of the plan: off once it is set to end, as a store's plan is
+			state, err := sidecarcontroller.ComputeAutoRenew(env, ctx, ledger, networkId)
+			if err != nil || state.Monthly.On != (step.want != ending) || state.Monthly.Market != model.ComputeMarketStripe {
+				tb.Fatalf("%s: the plan %+v, %v, want on %t", step.name, state, err, step.want != ending)
+			}
 		}
 		// one update reads the subscription, which is cancelled and recorded as ending before that update records it
 		fake.stateLock.Lock()

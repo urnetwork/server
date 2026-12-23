@@ -36,6 +36,12 @@ var featMoveSkipChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) skip: `)
 // The number of the wizard's answer that keeps two repos of one name, the moved one under its device's.
 var featMoveKeepBothChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) keep-both: `)
 
+// Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
+const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
+
+// How long a device's own store takes to delete what it gave away, 20 s after its move, a restart in between.
+const featMoveFreesTimeout = 90 * time.Second
+
 // Which device `ur storage status` says holds the store in use.
 var featStoreHolderLine = regexp.MustCompile(`(?m)^holder:\s+(.*)$`)
 
@@ -139,8 +145,10 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 		select {
 		case <-terminal.changed:
 		case <-terminal.done:
-			if _, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
+			if words, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
 				logFeatMoveStacks(t, native)
+			} else if err != nil && strings.Contains(words, featMoveStillFreeing) {
+				return terminal.screen()
 			}
 			terminal.Finish()
 			return terminal.screen()
@@ -480,6 +488,24 @@ func endFeatPlan(ctx context.Context, t testing.TB, networkId server.Id) {
 	}
 }
 
+// The config repo that the network's log at api names.
+func featConfigRepoId(ctx context.Context, t testing.TB, networkId server.Id) sidecar.Id {
+	t.Helper()
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := sequencer.Core().State(ctx, sidecar.Id(networkId))
+	if err != nil || state == nil {
+		t.Fatalf("api's log of the network: %v", err)
+	}
+	repoId, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repoId
+}
+
 // Starts the plan endFeatPlan ended again, as a new purchase of the same plan.
 func resumeFeatPlan(ctx context.Context, t testing.TB, networkId server.Id, period time.Duration) {
 	t.Helper()
@@ -547,8 +573,21 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		move := func(what string, to sidecar.StorageMode) {
 			t.Helper()
 			awaitFeatOffer(ctx, t, nas, what, "the newest pending")
-			if words := moveFeatNative(ctx, t, nas); !strings.Contains(words, "done: ") {
-				t.Fatalf("%s ended with %q\n%s", what, words, nas.recentLog())
+			// a store takes back what it gave away once it has deleted its own copy: until then the move pauses and says
+			// so, and she starts it again
+			freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
+			defer cancel()
+			if err := s5WaitEvery(freesCtx, 5*time.Second, func() error {
+				words := moveFeatNative(ctx, t, nas)
+				if strings.Contains(words[max(0, strings.LastIndex(words, "paused: ")):], featMoveStillFreeing) {
+					return errors.New(featMoveStillFreeing)
+				}
+				if !strings.Contains(words, "done: ") {
+					t.Fatalf("%s ended with %q\n%s", what, words, nas.recentLog())
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("%s: %v\n%s", what, err, nas.recentLog())
 			}
 			nas.AwaitStorage(ctx, t, to)
 			if run.Chaos {
@@ -558,8 +597,8 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 				run.AddFaults(1)
 			}
 		}
-		// the repo opens from the store in use with every commit, and the laptop follows and makes a repo there
-		holds := func(where string, mode sidecar.StorageMode) {
+		// the repo opens from the store in use with every commit, and the laptop follows and makes a repo there, answered
+		holds := func(where string, mode sidecar.StorageMode) *sdk.Id {
 			t.Helper()
 			write("Go on " + where)
 			fresh := journey.clone(ctx, t, nas)
@@ -576,6 +615,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			first := own.clone(ctx, t, laptop)
 			first.commit(ctx, t, "list.txt", privacy.Capture.CanaryText("the laptop's file "+where)+"\n", "Start a list")
 			first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+			return own.repoId
 		}
 		write("Start the notes")
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
@@ -583,7 +623,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		}
 		restart(sidecar.StorageModeHosted)
 		move("its store's move up", sidecar.StorageModeHosted)
-		holds("in the hosted store", sidecar.StorageModeHosted)
+		hosted := []*sdk.Id{journey.repoId, holds("in the hosted store", sidecar.StorageModeHosted)}
 
 		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
 		endFeatPlan(ctx, t, networkId)
@@ -596,6 +636,12 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		holds("at home", sidecar.StorageModeNetwork)
 		if tip := world.HostedTip(ctx, t); tip != stopped {
 			t.Fatalf("api's log went on from %d to %d after the store went home", stopped, tip)
+		}
+
+		// evs frees what went home, its config repo too, which taskworker's job does
+		freeFeatMovedRepo(ctx, t, world.World, featConfigRepoId(ctx, t, networkId))
+		for _, repoId := range hosted {
+			freeFeatMovedRepo(ctx, t, world.World, sidecar.Id(repoId.Bytes()))
 		}
 
 		// the plan comes back: api appends nothing until the NAS hands the log over
