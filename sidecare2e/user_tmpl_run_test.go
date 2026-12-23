@@ -176,7 +176,8 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if started.err != nil || !strings.Contains(started.output, "Started template Guardrails on enclave "+name+", run ") {
 			t.Fatalf("Dana's Run: %v\n%s", started.err, started.output)
 		}
-		awaitPassiveVaultT3(t, ctx, name+" to end Dana's Run", func(step context.Context) (bool, error) {
+		// it proves the approval in Dana's vault before and after each of its checks, which took 26 s of an idle machine
+		awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, name+" to end Dana's Run", func(step context.Context) (bool, error) {
 			ended, _ := host.ran(repository, "golangci-lint")
 			return len(ended) != 0, step.Err()
 		})
