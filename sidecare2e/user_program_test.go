@@ -1125,7 +1125,8 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("the changed digest made %d model calls past its pause limit", made-calls)
 		}
 		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
-		sam.comesTo(ctx, t, digest, sidecar.ProgramSchedulePausedTimeout, moved)
+		// the mornings after that one went by while the change still waited, and count as missed once he approves
+		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleSkippedLate, moved)
 		if night := moved.Sub(before); night != 23*time.Hour && night != 25*time.Hour {
 			t.Fatalf("the clocks moved, and the mornings are %s apart", night)
 		}
