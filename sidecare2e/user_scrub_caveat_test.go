@@ -120,7 +120,7 @@ func checkScrubRow(t testing.TB, name string, rows *sdk.SidecarPrivacyRowList, s
 	expected := []sdk.SidecarPrivacyCaveat{}
 	for _, caveat := range want {
 		sent := caveat.Sent
-		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Rotate: true})
+		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Possible: caveat.Possible, Rotate: true})
 	}
 	if row.Kind != scrubTokenRule || row.State != string(state) || !slices.Equal(shown, expected) {
 		t.Errorf("%s shows a %s, %s, that went to %+v, not to %+v", name, row.Kind, row.State, shown, expected)
