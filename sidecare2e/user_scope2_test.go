@@ -67,6 +67,59 @@ type userScope2 struct {
 	link string
 	// everything a model was given
 	given []string
+	// each computer's support log, by the computer's name
+	supportLogs map[string]*sidecar.SupportLog
+}
+
+// Gives each of Sam's computers the support log that ur daemon opens before it starts a sidecar (cli/cmd_support.go),
+// and answers them by the computer's name.
+func keepUserScope2SupportLogs(t testing.TB, settings *userToolWorldSettings) map[string]*sidecar.SupportLog {
+	t.Helper()
+	logs, configure := map[string]*sidecar.SupportLog{}, settings.ConfigureComputer
+	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
+		configure(name, device)
+		log, err := sidecar.OpenSupportLog(&sidecar.SupportLogArgs{Directory: t.TempDir(), Settings: device.Support})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(log.Close)
+		device.SupportLog, logs[name] = log, log
+	}
+	return logs
+}
+
+// Neither secret is in what a computer logged, nor in the support log that any of Sam's devices could send.
+func (self *userScope2) checkLogs() {
+	t := self.t
+	t.Helper()
+	self.requireWithheld("the devices' logs", self.sam.logged())
+	require := func(what string, bundle []byte, events int) {
+		t.Helper()
+		if events == 0 {
+			t.Errorf("%s's support log holds no event to look at", what)
+		}
+		self.requireWithheld(what+"'s support log", string(bundle))
+	}
+	if len(self.supportLogs) != len(self.sam.world.network.Clients) {
+		t.Fatalf("%d of Sam's computers keep a support log", len(self.supportLogs))
+	}
+	for name, log := range self.supportLogs {
+		bundle, err := log.Bundle(nil)
+		if err != nil {
+			t.Fatalf("bundle %s's support log: %v", name, err)
+		}
+		encoded, err := json.Marshal(bundle.Document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		require(name, encoded, len(bundle.Document.Events))
+	}
+	shown, err := self.sam.world.phone.app.Support().Logs("")
+	document := &sidecar.SupportLogBundleDocument{}
+	if err != nil || json.Unmarshal([]byte(shown), document) != nil {
+		t.Fatalf("Sam's phone shows its support log as %s: %v", shown, err)
+	}
+	require("Sam's phone", []byte(shown), len(document.Events))
 }
 
 // Sam's desk has a file, a calendar and two letters that would let whoever
@@ -430,10 +483,13 @@ func (self *userScope2) inviteGuest(ctx context.Context) {
 func TestE2eUserScope2(t *testing.T) {
 	qualification := readUserToolQualification(t, "SCOPE-2")
 	settings := userTool3Settings("sam-scope")
-	settings.Mail = true
+	settings.Mail, settings.Close = true, "SCOPE-2"
+	// everything the computers log, not the newest lines alone
+	settings.ConfigureWorld = func(world *WorldSettings) { world.DumpLogLineCount = 1 << 20 }
+	supportLogs := keepUserScope2SupportLogs(t, settings)
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self := openUserScope2(ctx, t, world)
-		self.t = t
+		self.t, self.supportLogs = t, supportLogs
 		for _, by := range []*userCalendarHarness{
 			{Name: "calendar-summary", SessionId: "studio-booking", Pid: 12001}, {Name: "mail-digest", SessionId: "studio-digest", Pid: 12011},
 		} {
@@ -445,7 +501,7 @@ func TestE2eUserScope2(t *testing.T) {
 			return self.findOnPhone(ctx, userScope2Word) == 2, nil
 		})
 		self.checkDefaults(ctx)
-		self.requireWithheld("the devices' logs", self.sam.logged())
+		self.checkLogs()
 
 		self.set(ctx, "--sign-in-mail=allow")
 		for _, reader := range self.readers {
@@ -472,9 +528,9 @@ func TestE2eUserScope2(t *testing.T) {
 		self.inviteGuest(ctx)
 		// the setup's own message and the two letters
 		world.mail.requireUnread(ctx, t, 3)
-		self.requireWithheld("the devices' logs", self.sam.logged())
+		self.checkLogs()
 		self.sam.requireNoCredential(append(self.given, self.sam.logged())...)
-		if err := world.desk.record.Flush(ctx); err != nil {
+		if err := flushAttachRecord(ctx, world.desk.record); err != nil {
 			t.Fatal(err)
 		}
 		if qualification != nil {
@@ -484,8 +540,26 @@ func TestE2eUserScope2(t *testing.T) {
 		}
 		world.requirePrivate(t, map[string]string{"the sign-in code": "code is " + userScope2Code, "the reset link": userScope2Secret,
 			"the app password": userCalendarPassword, "an event's title": userScope2Rehearsal})
+		self.closes()
 		qualification.hold()
 	})
+}
+
+// What the shared close reads of the case.
+func (self *userScope2) closes() {
+	closing := self.sam.world.closing
+	closing.plant(map[string]string{
+		"the sign-in code": "code is " + userScope2Code, "the reset link": userScope2Secret, "a letter's subject": userScope2CodeSubject,
+		"an event's title": userScope2Rehearsal, "an event's guest": userScope2Guest,
+	})
+	// the repo his agents read, which his other devices share
+	closing.signed("repo_create by "+userToolLaptop, "repo_grant by "+userToolLaptop)
+	closing.sealed(userToolPhone)
+	closing.registered(userToolLaptop, userToolLaptop)
+	closing.once("calendar event", self.sam.titles, userTool3Setup, userScope2Rehearsal)
+	closing.shows(userToolLaptop, "the harnesses' answers", strings.Join(self.given, "\n"), userScope2CodeForm, userScope2LinkForm, userScope2McpOff)
+	closing.costsNothing(0, "the agents' own model")
+	closing.asksThePerson(self.t)
 }
 
 // A route a model outside the desk is reached by.
