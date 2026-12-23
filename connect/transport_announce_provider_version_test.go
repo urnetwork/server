@@ -297,7 +297,7 @@ func TestConnectProviderVersionGaugeCarriers(t *testing.T) {
 				defer connect.MessagePoolReturn(authBytes)
 				switch carrier {
 				case "h3":
-					conn, err := quic.DialAddr(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), &tls.Config{
+					conn, err := dialLoopbackQuic(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), &tls.Config{
 						InsecureSkipVerify: true, ServerName: "127.0.0.1", // Private fixture certificate only.
 					}, &quic.Config{MaxIdleTimeout: 10 * time.Second})
 					if err != nil {

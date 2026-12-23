@@ -33,13 +33,14 @@ var cryptoPayCredits = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Crypto invoices credited, by asset, delivery and timing (on_time, late)",
 }, []string{"asset", "delivery", "timing"})
 
-// What became of a plan that renewed when a coin plan was credited, by store and
-// outcome (turned_off, failed: one attempt, left_to_customer: only they can).
+// What became of a plan that renewed when another plan was credited, by store and
+// outcome (turned_off, failed: one attempt, left_to_customer: only they can,
+// charge_moved: a card plan's own next charge, after the days paid for).
 var cryptoPayOtherRenewals = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "crypto_pay",
 	Name:      "other_renewals_total",
-	Help:      "Plans that renewed beside a credited crypto plan, by store and outcome (turned_off, failed, left_to_customer)",
+	Help:      "Plans that renewed beside another credited plan, by store and outcome (turned_off, failed, left_to_customer, charge_moved)",
 }, []string{"store", "outcome"})
 
 // Receipts by state and review reason, as the scanner last counted them.

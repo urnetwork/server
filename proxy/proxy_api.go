@@ -167,7 +167,7 @@ func (self *apiServer) httpConfiguration() (http.Handler, server.HttpServerOptio
 	flowTrace := flowTraceHandler{
 		auth: authHeaderProxyId,
 		open: func(proxyId server.Id) (*ProxyDevice, error) {
-			return self.proxyDeviceManager.openProxyDeviceFor(proxyDeviceCaller{path: proxyDevicePathFlowTrace}, proxyId)
+			return self.proxyDeviceManager.openProxyDeviceInPlan(proxyDeviceCaller{path: proxyDevicePathFlowTrace}, proxyId)
 		},
 		lookup: self.proxyDeviceManager.flowTraceDevice,
 	}
@@ -238,7 +238,7 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 
 	// the api is its own ingress (router.NewIngressHandler), so the remote
 	// address is the caller's connection
-	proxyDevice, err := self.proxyDeviceManager.openProxyDeviceFor(
+	proxyDevice, err := self.proxyDeviceManager.openProxyDeviceInPlan(
 		proxyDeviceCaller{path: proxyDevicePathWarmup, addr: proxyCallerAddr(r.RemoteAddr)},
 		proxyId,
 	)
@@ -247,6 +247,10 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 		// signed proxy id gets the same answer (proxy_gone.go)
 		if proxyDeviceGone(err) {
 			writeProxyGone(w)
+			return
+		}
+		if errors.Is(err, errHostedProxyProRequired) {
+			writeHostedProxyProRequired(w)
 			return
 		}
 		// the proxy's last devices relayed nothing (proxy_device_unused_reopen.go)

@@ -271,7 +271,7 @@ func TestRunRouterDirectH3LoopbackCompletesHandshake(t *testing.T) {
 	// can overtake the flight (APPLICATION_ERROR). The admission lock keeps the
 	// accepted connection unserved until the dial returns.
 	handler.activeLock.Lock()
-	connection, err := quic.DialAddr(
+	connection, err := dialLoopbackQuic(
 		dialCtx,
 		packetConn.LocalAddr().String(),
 		&tls.Config{

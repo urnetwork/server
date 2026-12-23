@@ -77,9 +77,10 @@ const (
 // X402Versions are the versions this server speaks, newest first.
 var X402Versions = []int{X402VersionV2, X402VersionV1}
 
-// X402 sku ids. Prices and amounts come from pro.yml. x402.yml turns on the
-// Pro month; the data skus are pro.yml's data packs sold over x402
-// (data_code.skus with rails x402): data_1tib, data_10tib and data_256gib.
+// X402 sku ids. Prices and amounts come from pro.yml. The data skus are pro.yml's
+// data packs sold over x402 (data_code.skus with rails x402): data_1tib,
+// data_10tib and data_256gib. The Pro month is not sold: agents don't buy it. Its
+// id stays for the payments of earlier versions' quotes (x402_agent_refusal.go).
 const (
 	X402SkuProMonth  = "pro_1month"
 	X402SkuData1Tib  = "data_1tib"
@@ -329,6 +330,9 @@ type X402PaymentRequired struct {
 	X402Version int          `json:"x402Version"`
 	Error       string       `json:"error"`
 	Accepts     []X402Accept `json:"accepts"`
+	// our own field: which plan rule asks for the payment, as the JSON refusal
+	// names it in error.reason (WriteX402UpgradeRequired)
+	Reason string `json:"reason,omitempty"`
 }
 
 // X402ResourceInfo describes what is being paid for, once per x402 v2
@@ -440,9 +444,9 @@ func (self *X402Terms) withError(v1Error string, v2Error string) *X402Terms {
 	return terms
 }
 
-// X402Sku is a thing an agent can buy, with price and amount from pro.yml. The Pro
-// month is on when x402.yml lists it; a data sku is on when pro.yml sells its pack over
-// x402.
+// X402Sku is a thing an agent can buy, with price and amount from pro.yml. A data
+// sku is on when pro.yml sells its pack over x402, and an agent sku when x402.yml
+// lists it (x402_agent_skus.go).
 type X402Sku struct {
 	SkuId       string  `json:"sku_id"`
 	Description string  `json:"description"`
@@ -451,8 +455,9 @@ type X402Sku struct {
 	// quote: USDC has 6 decimals, so $5.00 is "5000000". An agent sets its
 	// client's per-payment cap from it.
 	Amount string `json:"amount,omitempty"`
-	// Pro is true for the Pro-month sku: it grants the Pro entitlement. The data
-	// skus grant data only and never confer Pro.
+	// Pro is true for the Pro-month sku, which grants the Pro entitlement and is
+	// in no catalog (x402QuotedProMonthSku). The data skus grant data only and
+	// never confer Pro.
 	Pro       bool            `json:"pro"`
 	ByteCount model.ByteCount `json:"byte_count,omitempty"`
 	// Kind is what the sku buys: pro, data, team, team_seat or
@@ -462,6 +467,9 @@ type X402Sku struct {
 	Seats int `json:"seats,omitempty"`
 	// compute credit: the dollars of compute the sku credits
 	CreditUsd float64 `json:"credit_usd,omitempty"`
+	// Note is what the sku leaves out that its buyer may expect
+	// (x402HostedProxyNote), in the catalog only
+	Note string `json:"note,omitempty"`
 }
 
 // X402Skus is everything purchasable over x402, with prices and amounts from pro.yml
@@ -477,34 +485,17 @@ func X402SkuById(skuId string) *X402Sku {
 func x402SkusForConfig(c *X402Config) []*X402Sku {
 	skus := []*X402Sku{}
 
-	// x402.yml turns on the Pro month; pro.yml is the only place a PRICE lives, and the
-	// only list of data packs and where each is sold.
+	// pro.yml is the only place a PRICE lives, and the only list of data packs and where
+	// each is sold.
 	//
 	// The price used to be duplicated in x402.yml, so it could drift from pro.yml and an
 	// agent would be quoted a different number than a human paying by card for the same
 	// thing. There is one price.
-	if _, ok := c.Skus[X402SkuProMonth]; ok {
-		priceUsd := model.Pro().PriceMonthlyUsd()
-		byteCount := model.Pro().DataAmount(true)
-		// Never offer it for nothing. With no pro.yml both of these are zero, and a sku
-		// quoted at $0.00 is not merely odd -- the terms would settle against a payment of
-		// nothing, and an agent would get a Pro month free. An unpriced sku is not for
-		// sale. (The data skus below already do this; the Pro one used to not.)
-		if priceUsd <= 0 || byteCount <= 0 {
-			glog.Errorf("[x402]no price/amount in pro.yml for %s; not offering it\n", X402SkuProMonth)
-		} else {
-			skus = append(skus, &X402Sku{
-				SkuId:       X402SkuProMonth,
-				Description: "UR Pro, 1 month",
-				PriceUsd:    priceUsd,
-				Amount:      usdToAtomic(priceUsd),
-				Pro:         true,
-				ByteCount:   byteCount,
-				Kind:        X402SkuKindPro,
-			})
-		}
-	}
-
+	//
+	// The Pro month is not here, whatever x402.yml lists: agents don't buy UR Pro (owner
+	// 2026-12-18; x402_agent_refusal.go). It was, so every agent that read the catalog,
+	// asked for its terms or was refused at a plan's limit was offered it.
+	//
 	// The data skus are pro.yml's data packs that its rails sell over x402
 	// (data_code.skus, model.DataRailX402), in pro.yml order, so the catalog is stable
 	// across calls: data_1tib, data_10tib and data_256gib, the 256 GiB pack at $0.75 for
@@ -627,13 +618,27 @@ func x402TermsForConfig(
 	if sku == nil {
 		return nil, fmt.Errorf("unknown x402 sku: %s", skuId)
 	}
+	return x402TermsForSku(c, resource, sku, reason)
+}
+
+// The terms of sku, which a payment for it is checked against, whether or not
+// the catalog has it (x402PaymentSkuById). To quote, use X402TermsFor.
+func x402TermsForSku(
+	c *X402Config,
+	resource string,
+	sku *X402Sku,
+	reason string,
+) (*X402Terms, error) {
+	if !c.Enabled {
+		return nil, fmt.Errorf("x402 is not enabled")
+	}
 	if sku.PriceUsd <= 0 {
-		return nil, fmt.Errorf("x402 sku %s has no price set", skuId)
+		return nil, fmt.Errorf("x402 sku %s has no price set", sku.SkuId)
 	}
 	if 0 < c.MaxPaymentUsd && c.MaxPaymentUsd < sku.PriceUsd {
 		return nil, fmt.Errorf(
 			"x402 sku %s price %.2f exceeds max_payment_usd %.2f",
-			skuId, sku.PriceUsd, c.MaxPaymentUsd,
+			sku.SkuId, sku.PriceUsd, c.MaxPaymentUsd,
 		)
 	}
 
@@ -1018,13 +1023,13 @@ func writeX402PurchaseError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	if paymentError.settlement != nil {
+		writeX402Settlement(w, paymentError.version, paymentError.settlement)
+	}
 	terms := paymentError.QuotedTerms()
 	if terms == nil {
 		http.Error(w, paymentError.Message, paymentError.Status)
 		return
-	}
-	if paymentError.settlement != nil {
-		writeX402Settlement(w, paymentError.version, paymentError.settlement)
 	}
 	WriteX402PaymentRequired(w, terms)
 }
@@ -1193,9 +1198,11 @@ func x402ExtraContains(extra map[string]any, want map[string]any) bool {
 //
 // It is the ONLY place an x402 payment turns into an entitlement, and it grants only
 // after the facilitator confirms settlement. The grants reuse the same seams as the
-// card/crypto flows, so an agent's Pro month is indistinguishable from a human's:
-//   - pro_1month -> a subscription renewal + a Pro balance (pro = true) for the month
+// card/crypto flows:
 //   - data_*     -> a data balance (pro = false), valid for pro.yml data_code.duration
+//   - pro_1month -> a subscription renewal + a Pro balance (pro = true) for the month,
+//     only for a payment of terms an earlier version quoted (x402PaymentSkuById)
+//   - the agents' skus -> x402_agent_skus.go
 func X402Purchase(
 	ctx context.Context,
 	networkId server.Id,
@@ -1208,9 +1215,13 @@ func X402Purchase(
 		return nil, fmt.Errorf("x402 is not enabled")
 	}
 
-	sku := X402SkuById(purchase.SkuId)
+	sku := x402PaymentSkuById(purchase.SkuId, server.NowUtc())
 	if sku == nil {
-		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)}
+		message := fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)
+		if purchase.SkuId == X402SkuProMonth {
+			message = x402NotSoldMessage() + " Nothing was charged."
+		}
+		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: message}
 	}
 
 	// what the purchase may not do is refused before anything moves: the
@@ -1238,8 +1249,9 @@ type x402SettledPayment struct {
 // A payment matched to the terms of its sku and verified by the facilitator,
 // not yet settled: nothing has moved.
 type x402VerifiedPayment struct {
-	sku            *X402Sku
-	terms          *X402Terms
+	sku *X402Sku
+	// what a settlement that fails is quoted again; nil for the Pro month
+	quotedTerms    *X402Terms
 	prepared       *x402PreparedPayment
 	verifyResponse *X402VerifyResponse
 }
@@ -1287,9 +1299,15 @@ func x402VerifyPayment(
 ) (*x402VerifiedPayment, error) {
 	// rebuild the terms we would have quoted, so the payment is checked against OUR
 	// price and OUR merchant address -- never against anything the agent supplied
-	terms, err := X402TermsFor(resource, sku.SkuId, "")
+	terms, err := x402TermsForSku(X402(), resource, sku, "")
 	if err != nil {
 		return nil, err
+	}
+	// what a payment that fails is quoted again: never the Pro month, whose
+	// terms only a payment made for an earlier version's quote is checked against
+	quotedTerms := terms
+	if sku.Pro {
+		quotedTerms = nil
 	}
 
 	// the header is base64 of the signed PaymentPayload; one that is not an x402
@@ -1306,7 +1324,7 @@ func x402VerifyPayment(
 		return nil, &X402PaymentError{
 			Status:  http.StatusPaymentRequired,
 			Message: err.Error(),
-			Terms:   terms,
+			Terms:   quotedTerms,
 		}
 	}
 
@@ -1324,13 +1342,13 @@ func x402VerifyPayment(
 			Status:  http.StatusPaymentRequired,
 			Message: fmt.Sprintf("x402 payment invalid: %s", reason),
 			Reason:  reason,
-			Terms:   terms,
+			Terms:   quotedTerms,
 		}
 	}
 
 	return &x402VerifiedPayment{
 		sku:            sku,
-		terms:          terms,
+		quotedTerms:    quotedTerms,
 		prepared:       prepared,
 		verifyResponse: verifyResponse,
 	}, nil
@@ -1346,7 +1364,7 @@ func x402SettleVerifiedPayment(
 	verified *x402VerifiedPayment,
 ) (*x402SettledPayment, error) {
 	sku := verified.sku
-	terms := verified.terms
+	terms := verified.quotedTerms
 	prepared := verified.prepared
 	verifyResponse := verified.verifyResponse
 
@@ -1657,13 +1675,18 @@ func x402TransactionGrantedInConn(connOwner server.PgConn, ctx context.Context, 
 }
 
 // WriteX402UpgradeRequired turns an "upgrade required" auth result into a 402 with
-// payment terms, so an agent that asked for them can pay for a Pro month inline
-// and retry the SAME request. Returns true when it wrote the response.
+// payment terms, so an agent that asked for them can pay for a Team month inline,
+// which has Pro's limits and features, and retry the SAME request. Returns true when
+// it wrote the response.
 //
 // It is a no-op (false) when the result is not upgrade-required, when the caller
-// did not ask for terms (X402QuotesClient), or when x402 is off or cannot quote --
-// and then the normal JSON body with `upgrade_required` is written instead, which
-// is what the apps, the browser extensions and ur.io show an upgrade prompt from.
+// did not ask for terms (X402QuotesClient), or when x402 is off, sells no Team month
+// or cannot quote -- and then the normal JSON body with `upgrade_required` is written
+// instead, which is what the apps, the browser extensions and ur.io show an upgrade
+// prompt from, and which AnswerAgentRefusal words for an agent. Nothing else x402
+// sells lifts the refusal, so nothing else is quoted for it.
+//
+// Before, the terms were a Pro month's, which agents don't buy (owner 2026-12-18).
 func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *model.AuthNetworkClientResult) bool {
 	if result == nil || result.Error == nil || !result.Error.UpgradeRequired {
 		return false
@@ -1675,16 +1698,23 @@ func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *mo
 		return false
 	}
 
+	skuId := X402FetchProxyCapSkuId()
+	if skuId == "" {
+		return false
+	}
 	terms, err := X402TermsFor(
 		x402AuthClientResource,
-		X402SkuProMonth,
-		result.Error.Message,
+		skuId,
+		result.Error.AgentMessage(),
 	)
 	if err != nil {
-		// cannot quote (e.g. the Pro price is not filled in) -- fall back to the
+		// cannot quote (e.g. no network can be quoted now) -- fall back to the
 		// normal error body rather than emitting broken terms
 		glog.Errorf("[x402]could not quote upgrade terms: %s\n", err)
 		return false
+	}
+	if terms.V1 != nil {
+		terms.V1.Reason = result.Error.Reason
 	}
 
 	WriteX402PaymentRequired(w, terms)
@@ -1705,7 +1735,7 @@ func WriteX402UpgradeRequired(w http.ResponseWriter, r *http.Request, result *mo
 // the published browser extensions (no client info at all), which showed
 // "HTTP error! status: 402" at the free plan's hosted proxy cap (support inbox
 // 8244). Every client reads the JSON refusal, and an agent that did not ask can
-// still buy Pro at /x402/purchase and pay on its retry here.
+// still buy at /x402/purchase and retry.
 //
 // A request that already carries a payment (settled before the auth ran) is
 // never quoted again, so a refusal after a payment never asks for a second one.
@@ -1721,8 +1751,10 @@ const x402AuthClientResource = "/network/auth-client"
 
 // X402SettleInlineUpgrade settles a payment presented on a gated request: the
 // agent was quoted 402, signed a payment, and retried the same request with it
-// in PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). Settling grants Pro, so the
-// handler that runs next sees an upgraded network and simply succeeds.
+// in PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1). The payment is for the Team month
+// WriteX402UpgradeRequired quotes, or for the Pro month an earlier version quoted.
+// Either grants Pro, so the handler that runs next sees an upgraded network and
+// simply succeeds.
 //
 // Returns true to continue handling the request (no payment presented, or the payment
 // settled). Returns false when it has already written an error response.
@@ -1757,19 +1789,18 @@ func X402SettleInlineUpgrade(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
-	// nothing is verified or settled for a guest network
-	// (purchase_guest_guard.go)
-	if err := X402RefuseGuest(clientSession); err != nil {
-		writeX402PurchaseError(w, err)
-		return false
+	skuIds := []string{}
+	if skuId := X402FetchProxyCapSkuId(); skuId != "" {
+		skuIds = append(skuIds, skuId)
 	}
-
-	result, err := X402Purchase(
+	skuIds = append(skuIds, X402SkuProMonth)
+	result, err := X402PurchaseMatching(
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
 		payment,
 		// the key behind the caller's credential holds the payment to its caps
-		&X402PurchaseArgs{SkuId: X402SkuProMonth, ApiKeyId: model.AgentKeyOfSession(clientSession)},
+		&X402PurchaseArgs{ApiKeyId: model.AgentKeyOfSession(clientSession)},
+		skuIds,
 		x402AuthClientResource,
 	)
 	if err != nil {
@@ -2281,7 +2312,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") == "" {
 		if purchase.SkuId == "" {
 			// a probe with no body is quoted the agents' first offer
-			purchase.SkuId = model.TeamX402SkuMonth
+			purchase.SkuId = x402AgentFirstSkuId()
 		}
 		x402UnauthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
 		return
@@ -2339,6 +2370,10 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 	}
 
 	if payment == "" {
+		if purchase.SkuId == X402SkuProMonth {
+			http.Error(w, x402NotSoldMessage(), http.StatusBadRequest)
+			return
+		}
 		// a key's caps refuse before a quote: an agent is never offered what
 		// its key would not let it pay
 		if sku := X402SkuById(purchase.SkuId); sku != nil && purchase.ApiKeyId != nil {
@@ -2351,20 +2386,13 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 		terms, err := X402TermsFor(
 			resource,
 			purchase.SkuId,
-			fmt.Sprintf("payment required for %s", purchase.SkuId),
+			x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", purchase.SkuId), X402SkuById(purchase.SkuId)),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		WriteX402PaymentRequired(w, x402WithAgentDiscovery(terms, purchase.SkuId))
-		return
-	}
-
-	// nothing is verified or settled for a guest network
-	// (purchase_guest_guard.go)
-	if err := X402RefuseGuest(clientSession); err != nil {
-		writeX402PurchaseError(w, err)
 		return
 	}
 
@@ -2412,6 +2440,10 @@ func X402SkusHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := X402()
+	skus := X402Skus()
+	for _, sku := range skus {
+		sku.Note = x402HostedProxyNote(sku, server.NowUtc())
+	}
 	networkIds := map[string]string{}
 	for _, network := range c.Networks {
 		if caip2, ok := x402Caip2Network(network); ok {
@@ -2424,7 +2456,7 @@ func X402SkusHandler(w http.ResponseWriter, r *http.Request) {
 		Networks:     c.Networks,
 		NetworkIds:   networkIds,
 		Asset:        c.Asset,
-		Skus:         X402Skus(),
+		Skus:         skus,
 	})
 	if err != nil {
 		http.Error(w, "Could not encode skus.", http.StatusInternalServerError)

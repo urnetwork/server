@@ -149,7 +149,8 @@ func (self *urlProbeRampPublication) SubmitEgressHealth(ctx context.Context, cli
 }
 
 // A turn remains occupied through joined close and acknowledged publication.
-// Releasing one owner refills one slot while sixty-three unrelated owners wait.
+// Releasing one owner refills one slot, once its claim group's wait is over,
+// while sixty-three unrelated owners wait.
 func TestUrlProbeRampRefillsOneOfSixtyFourAfterCloseAndPublication(t *testing.T) {
 	settings := testUrlProbeRampSettings(t, 8, 64)
 	synctest.Test(t, func(t *testing.T) {
@@ -233,6 +234,15 @@ func TestUrlProbeRampRefillsOneOfSixtyFourAfterCloseAndPublication(t *testing.T)
 			t.Error("turn released its slot before actual publication acknowledged")
 		}
 		close(acknowledge)
+		synctest.Wait()
+		// no other turn ends, so the slot waits out its group
+		// (provider_url_probe_claim_group.go)
+		time.Sleep(2*time.Second - time.Millisecond)
+		synctest.Wait()
+		if started.Load() != 64 || closed.Load() != 1 || len(requests) != 1 {
+			t.Error("one free slot claimed before its group's wait was over")
+		}
+		time.Sleep(time.Millisecond)
 		synctest.Wait()
 		inner.stateLock.Lock()
 		health, published := inner.health["synthetic-ramp-00"]

@@ -154,11 +154,15 @@ func clientExitCaller(clientSession *session.ClientSession) (networkId server.Id
 	return clientSession.ByJwt.NetworkId, *clientSession.ByJwt.ClientId, nil
 }
 
-func clientExitUpgradeRequired() *ClientExitResult {
+func clientExitUpgradeRequired(clientSession *session.ClientSession) *ClientExitResult {
 	return &ClientExitResult{
 		Error: &ClientExitError{
 			UpgradeRequired: true,
-			Message:         "A unique exit IP is a UR Pro feature. Upgrade to UR Pro to use an exit IP no other device on your account shares.",
+			Message: planRefusalMessage(
+				clientSession,
+				"A unique exit IP is a UR Pro feature. Upgrade to UR Pro to use an exit IP no other device on your account shares.",
+				"The network's plan doesn't include a unique exit IP. A person can add a plan at "+agentPlanUrl+".",
+			),
 		},
 	}
 }
@@ -421,7 +425,7 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 		return nil, fmt.Errorf("400 %w", err)
 	}
 	if !clientExitPro(ctx, networkId, true) {
-		return clientExitUpgradeRequired(), nil
+		return clientExitUpgradeRequired(clientSession), nil
 	}
 	if !uniqueExitProxyActive(ctx, clientId, networkId) {
 		return clientExitInactive(), nil
@@ -501,7 +505,7 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 		glog.Infof("[upe]draw for device %s: %s\n", clientId, err)
 	}
 	noSupply := func() *ClientExitResult {
-		proxyUniqueExitAllocations.WithLabelValues("no_supply").Inc()
+		countUniqueExitNoSupply(ctx, drawSpecs)
 		message := uniqueExitNoSupplyError(args.ExitClass).Message
 		if current != nil {
 			message += " The device keeps its current exit."
@@ -584,7 +588,7 @@ func GetClientExit(clientSession *session.ClientSession) (*ClientExitResult, err
 		return nil, err
 	}
 	if !clientExitPro(clientSession.Ctx, networkId, false) {
-		return clientExitUpgradeRequired(), nil
+		return clientExitUpgradeRequired(clientSession), nil
 	}
 	return &ClientExitResult{Exit: getClientExit(clientSession.Ctx, networkId, clientId)}, nil
 }
@@ -600,7 +604,7 @@ func RotateClientExit(args *ClientExitRotateArgs, clientSession *session.ClientS
 	}
 	ctx := clientSession.Ctx
 	if !clientExitPro(ctx, networkId, false) {
-		return clientExitUpgradeRequired(), nil
+		return clientExitUpgradeRequired(clientSession), nil
 	}
 	noExit := &ClientExitResult{
 		Error: &ClientExitError{Message: "This device has no unique exit."},

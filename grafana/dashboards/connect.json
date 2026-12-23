@@ -4175,7 +4175,7 @@
         {
             "id": 109,
             "type": "row",
-            "title": "no-record close answers (controller/connect_control_no_record.go)",
+            "title": "close reports: no-record answers (controller/connect_control_no_record.go) and closes after the outcome (connect_control_resolved_close.go)",
             "collapsed": false,
             "gridPos": {
                 "h": 1,
@@ -4223,6 +4223,52 @@
                     "refId": "A",
                     "expr": "sum by (party, report) (rate(urnetwork_contract_close_no_record_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "{{party}} {{report}}"
+                }
+            ]
+        },
+        {
+            "id": 170,
+            "type": "timeseries",
+            "title": "closes of contracts that already have their outcome / s",
+            "description": "Close reports refused because their contract already has its outcome; the control failures panel counts the same reports as close_contract / contract_already_closed. Each one opens a transaction and locks its contract's row and changes nothing. The first query says which party of the contract sends them (other: the contract no longer names the client), through which service, and how long after the outcome: under 10 s is the other side's normal close or a re-send that crossed the settlement, over 5 minutes (or no recorded close time) a client that keeps reporting a contract that is over. The second splits the same reports by control ingress, with a report id (identified) or without (legacy), and final or checkpoint. Every series starts at zero; no data means processes that predate the counter.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 393
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "ops",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (service, party, age) (rate(urnetwork_connect_resolved_contract_closes_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{service}} {{party}} {{age}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (ingress, report, kind) (rate(urnetwork_connect_resolved_contract_closes_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "report {{ingress}} {{report}} {{kind}}"
                 }
             ]
         },

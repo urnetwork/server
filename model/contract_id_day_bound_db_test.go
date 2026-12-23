@@ -48,7 +48,7 @@ type contractIdDayStatement struct {
 // passes.
 func contractIdDayStatements() []contractIdDayStatement {
 	contract := func(fixture contractIdDayFixture) []any { return []any{fixture.contractId} }
-	return []contractIdDayStatement{
+	return append([]contractIdDayStatement{
 		{"close report order lock", lockContractForCloseReportOrderSql, contract},
 		{"close report order prior report", contractCloseReportOrderPriorSql, func(f contractIdDayFixture) []any {
 			return []any{f.contractId, ContractPartySource, f.reportId}
@@ -90,6 +90,37 @@ func contractIdDayStatements() []contractIdDayStatement {
 		{"contract extender insert", contractExtenderInsertSql, func(f contractIdDayFixture) []any {
 			return []any{f.contractId, f.sourceId, f.destinationId, ContractPartySource, ContractPartyDestination}
 		}},
+		{"contract extender insert of given endpoints", contractExtenderGivenInsertSql, func(f contractIdDayFixture) []any {
+			return []any{f.contractId, []server.Id{server.NewId()}, []ContractParty{ContractPartySource}, []server.Id{f.sourceId}, ContractPartySource}
+		}},
+	}, contractIdDayLastStatements()...)
+}
+
+// The statements of the expiry, the settlement's escrows and participants and
+// the debit flush, the last on these paths to take their day.
+func contractIdDayLastStatements() []contractIdDayStatement {
+	contract := func(fixture contractIdDayFixture) []any { return []any{fixture.contractId} }
+	return []contractIdDayStatement{
+		{"contract deadline", contractExpirationTimeSql, contract},
+		{"force close deadline and grants", forceCloseRowDeadlineOwnerSql, func(f contractIdDayFixture) []any {
+			return []any{f.contractId, deadlineEscrowRowLimit + 1}
+		}},
+		{"force close owner batch", forceCloseDeadlineOwnerSql, func(f contractIdDayFixture) []any {
+			return []any{[]server.Id{f.contractId}}
+		}},
+		{"expiry header", contractExpiryHeaderSql, contract},
+		{"expiry header lock", contractExpiryHeaderLockSql, contract},
+		{"expiry reports", contractExpiryClosesSql, contract},
+		{"expiry proof", contractExpiryRetainProofSql, func(f contractIdDayFixture) []any {
+			return []any{f.contractId, contractIdDayFixtureUsage}
+		}},
+		{"participants' contract", contractParticipantOwnerSql, contract},
+		{"participants of the stream", contractParticipantStreamSql, contract},
+		{"participants by extender", contractParticipantExtenderSql, contract},
+		{"settlement escrows", settlementEscrowReadSql, contract},
+		{"debit flush escrows", transferDebitSettleEscrowsSql, func(f contractIdDayFixture) []any {
+			return []any{f.balanceId, []server.Id{f.contractId}, []ByteCount{77}}
+		}},
 	}
 }
 
@@ -105,6 +136,7 @@ var contractIdDayBoundColumns = []string{
 	"c.contract_id",
 	"e.contract_id",
 	"j.contract_id",
+	"escrow.contract_id",
 }
 
 // The statement as it ran before its days: each bound is true.

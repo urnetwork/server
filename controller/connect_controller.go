@@ -245,7 +245,9 @@ func controlFrameErrorClass(err error) string {
 // spam the logs; the counter is the lossless signal. Watch the `other` class
 // for causes that are not yet classified. A ClientKey failure is counted
 // under its own class (clientKeyFailureClass), and a line per class is
-// sampled into the default log (clientKeyFailureLog).
+// sampled into the default log (clientKeyFailureLog). A close of a contract
+// that already has its outcome is also counted by who sent it and when
+// (recordResolvedContractClose).
 func recordControlFrameFailure(ctx context.Context, message any, err error) {
 	cause := controlFrameErrorClass(err)
 	_, clientKey := message.(*protocol.ClientKey)
@@ -256,6 +258,9 @@ func recordControlFrameFailure(ctx context.Context, message any, err error) {
 	controlFrameFailureCounter.WithLabelValues(messageLabel, cause).Inc()
 	if clientKey {
 		defaultClientKeyFailureLog.record(controlFrameIngress(ctx), cause, err)
+	}
+	if closeContract, ok := message.(*protocol.CloseContract); ok {
+		recordResolvedContractClose(ctx, closeContract, err)
 	}
 	if glog.V(1) {
 		glog.Infof("[control][error] message=%s class=%s err = %v\n", messageLabel, cause, err)

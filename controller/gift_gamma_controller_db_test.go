@@ -267,8 +267,8 @@ func TestGiftGammaOrderLifecycle(t *testing.T) {
 	})
 }
 
-// A guest network may buy gifts with Gamma, since the codes are the delivery,
-// though it may not buy a Gamma plan.
+// A guest network may buy a plan and gifts with Gamma, as with every other way to
+// pay (purchase_guest.go).
 func TestGiftGammaGuestNetworkMayBuy(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -279,7 +279,9 @@ func TestGiftGammaGuestNetworkMayBuy(t *testing.T) {
 		guest := newPurchaseGuestDbNetwork(t, ctx)
 
 		plan := gammaDbIntent(t, guest.clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
-		connect.AssertEqual(t, plan.Error.Code, PurchaseErrorCodeGuestSignInRequired)
+		if plan.Error != nil {
+			t.Fatalf("a guest's Gamma plan was refused: %+v", plan.Error)
+		}
 
 		gift := giftGammaTestIntent(t, guest.clientSession, giftGammaTestArgs(2, model.GiftDeliveryMe))
 		if gift.Error != nil {
@@ -588,9 +590,10 @@ func TestGiftGammaNewPurchaseVoidsTheOpenOne(t *testing.T) {
 	})
 }
 
-// While an earlier gift's spend is in flight, a new gift purchase is refused
-// with payment_in_progress, storing nothing, and so is the earlier order's
-// cancel. Once it is credited, the cancel answers paid, and the next gift is
+// While an earlier gift's spend is in flight, a gift asked for without an
+// idempotency key, which can't be told from the same one asked for again, is refused
+// with payment_in_progress, storing nothing, and so is the earlier order's cancel
+// (with a key of its own: gamma_second_purchase_db_test.go). Once it is credited, the cancel answers paid, and the next gift is
 // sold. A spend that landed and is not yet credited is in flight too.
 func TestGiftGammaPaymentInProgress(t *testing.T) {
 	installSyntheticPro(t)

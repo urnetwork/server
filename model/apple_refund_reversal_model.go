@@ -270,6 +270,8 @@ func RestoreRefundedAppleEntitlementInTx(
 	))
 	// a make-good the refund slid up to the cut overlaps the window again
 	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
+	// and its overlap, taken back with the refund, is given back again
+	giveBackRestoredStoreOverlapInTx(tx, ctx, networkId, SubscriptionMarketApple, transactionId, server.NowUtc())
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

@@ -312,7 +312,7 @@ func (self *deviceRpcHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	pd, err := self.proxyDeviceManager.openProxyDeviceFor(proxyDeviceCaller{path: proxyDevicePathRpc}, proxyId)
+	pd, err := self.proxyDeviceManager.openProxyDeviceInPlan(proxyDeviceCaller{path: proxyDevicePathRpc}, proxyId)
 	if err != nil {
 		// a proxy gone for good is refused, not reported unavailable: the
 		// same signed proxy id gets the same answer (proxy_gone.go)
@@ -322,6 +322,18 @@ func (self *deviceRpcHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			}
 			glog.Infof("[drpc][%s]proxy gone = %s\n", proxyId, err)
 			writeProxyGone(w)
+			return
+		}
+		// refused while its network's plan has no hosted proxies. Its remotes
+		// keep dialing, so it is logged only at V(1)
+		if errors.Is(err, errHostedProxyProRequired) {
+			if custom {
+				connect.RecordH1PlusSelection(self.settings.DeviceRpcH1PlusStats, time.Since(upgradeStart), &connect.HTTPUpgradeError{StatusCode: http.StatusForbidden, Reason: "authorization", Terminal: true})
+			}
+			if glog.V(1) {
+				glog.Infof("[drpc][%s]refused: %s\n", proxyId, err)
+			}
+			writeHostedProxyProRequired(w)
 			return
 		}
 		glog.Infof("[drpc][%s]open device err = %s\n", proxyId, err)

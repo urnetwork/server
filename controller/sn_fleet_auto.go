@@ -13,8 +13,13 @@ package controller
 //
 // Everything here is dark while binding is closed: routes answer closed, nothing is
 // scheduled, nothing is stored and nothing is read from the chain. A device's check is
-// answered from a short list of networks held in memory, so about 100k providers asking
-// a few times a day cost one in-memory lookup each.
+// answered from a short list of networks held in memory, so beyond authenticating, about
+// 100k providers asking a few times a day cost one in-memory lookup each.
+//
+// Nobody pays for a spot that would stay empty: the claim says how many devices could be
+// chosen now (counts.checked), the app registers only above 0, and a top-up is refused at
+// 0, when it's asked for and again when it's sent. A device that pinned another payout
+// key or hotkey can't sign, so it isn't one of them.
 
 import (
 	"context"
@@ -67,6 +72,10 @@ const (
 	snFleetAutoImmunityBlocks = 21_600
 	// and early enough to settle, publish, mirror, sign and bind before the epoch starts
 	snFleetAutoRegisterRunwayBlocks = 5_400
+	// A top-up is paid from this many blocks before registering opens. The app asks at the
+	// window's first block, by its own read of the chain, and this host's read can be a
+	// minute older. The app registers by its own read, so nothing registers early
+	snFleetAutoTopUpLeadBlocks = 10
 
 	// a binding is renewed from this many epochs before it ends
 	snFleetAutoRenewEpochs = 1
@@ -74,6 +83,51 @@ const (
 	// the short list's age
 	snFleetAutoNetworksTtl = time.Minute
 )
+
+// The tunables of what stands behind a claim before anyone pays for it.
+type snFleetAutoSettings struct {
+	// A device that asked this recently could be chosen by a list built for a spot
+	// registered now. Every online device asks within 7.5 hours. It's less than
+	// snFleetAutoDeviceFresh by what the census and the next step may take
+	DeviceReady time.Duration
+	// how long after an authorization every online device has asked at least once, so a
+	// network with none by then has none
+	NoDeviceAfter time.Duration
+	// how many of a network's devices are looked at in one read, the newest first
+	DeviceBatch int
+	// What follows a device list has to fit before the epoch starts: the hotkey
+	// publishes it, the coordinator mirrors it, each device finds its binding at its
+	// next check, and the relay binds it. 10 hours of blocks
+	BindRunwayBlocks uint64
+	// a top-up that paid nothing is tried again this long after, and signed at most this
+	// many times
+	TopUpRetryAfter time.Duration
+	TopUpTries      int
+	// a binding the coordinator refused for free is tried again this long after, until
+	// its epoch starts
+	BindRetryAfter time.Duration
+	// The first settlement epoch a spot can be registered for, by chain id: none has one
+	// by default. The releases whose devices sign by themselves reach providers before
+	// anyone can pay for a spot. Until its window opens a claim authorizes, which is
+	// free, and nothing else
+	FirstEpochs map[uint64]uint64
+}
+
+func defaultSnFleetAutoSettings() *snFleetAutoSettings {
+	return &snFleetAutoSettings{
+		DeviceReady:      10 * time.Hour,
+		NoDeviceAfter:    8 * time.Hour,
+		DeviceBatch:      256,
+		BindRunwayBlocks: 3_000,
+		TopUpRetryAfter:  time.Hour,
+		TopUpTries:       3,
+		BindRetryAfter:   time.Hour,
+		// mainnet: registering opens on 2026-12-29 at 18:39Z, for a start on 01-01
+		FirstEpochs: map[uint64]uint64{964: 13},
+	}
+}
+
+var snFleetAutoConfig = defaultSnFleetAutoSettings()
 
 // Binding opening is the release decision behind snTopBindingOpen. A variable only so
 // tests can run the open paths.
@@ -220,6 +274,10 @@ type SnFleetSignedMessage struct {
 type SnFleetDeviceArgs struct {
 	// this device has no pinned coldkey yet, so it wants the network's consent
 	NeedConsent bool
+	// the keys this device pinned, as 0x hex, each empty until it has one. A device signs
+	// for no others
+	Coldkey string
+	Hotkey  string
 }
 
 // SnFleetDeviceResult answers a device's check (`GET /sn/fleet/device`). Almost always
@@ -231,6 +289,9 @@ type SnFleetDeviceResult struct {
 	Authorization    *SnFleetSignedMessage `json:"authorization,omitempty"`
 	BindingJson      string                `json:"binding_json,omitempty"`
 	HotkeySignature  string                `json:"hotkey_signature,omitempty"`
+	// this device left, and its binding is still open past this epoch with no revocation
+	// on its way: it should send its Leave again
+	LeaveAgain bool `json:"leave_again,omitempty"`
 }
 
 // The network's newest consent, for a device to pin its coldkey the first time it
@@ -260,6 +321,40 @@ func snFleetAutoConsent(ctx context.Context, networkId server.Id) (consent *SnFl
 	return consent
 }
 
+// A key a device says it pinned. An empty one is no pin.
+func snFleetAutoPin(name string, value string) (*[32]byte, error) {
+	if value == "" {
+		return nil, nil
+	}
+	raw, err := snParseHexBytes(value)
+	if err != nil || len(raw) != 32 {
+		return nil, fmt.Errorf("400 %s must be 32 bytes of hex.", name)
+	}
+	pin := [32]byte(raw)
+	return &pin, nil
+}
+
+// The name of a client's revocation from an epoch, so asking twice is one transaction.
+func snFleetAutoRevokeOperation(clientId server.Id, generation uint64, effectiveEpoch uint64) string {
+	return fmt.Sprintf("revoke:%s:%d:%d", clientId, generation, effectiveEpoch)
+}
+
+// Whether a device that left is still bound past this epoch and nothing sent for this
+// epoch ends that. A revocation taken just before an epoch starts reaches the coordinator
+// after it, and is refused; and a binding that was already sent when the device left can
+// land after it did. Without another Leave the device would stay bound to the end.
+func snFleetAutoLeaveAgain(ctx context.Context, deploymentKey model.StDeploymentKey, clientId server.Id) bool {
+	state := snFleetAutoEpochFn(ctx)
+	if state == nil {
+		return false
+	}
+	version := snFleetAutoOpenVersion(model.GetSnFleetBindingVersionsForClients(ctx, deploymentKey, []server.Id{clientId}), clientId, state.Epoch)
+	if version == nil || version.ValidToEpoch <= state.Epoch {
+		return false
+	}
+	return model.GetSnFleetAutoRelayOfOperation(ctx, deploymentKey, snFleetAutoRevokeOperation(clientId, version.Generation, state.Epoch+1)) == nil
+}
+
 // GetSnFleetDevice answers one device's check.
 func GetSnFleetDevice(args *SnFleetDeviceArgs, clientSession *session.ClientSession) (*SnFleetDeviceResult, error) {
 	ctx := clientSession.Ctx
@@ -267,6 +362,14 @@ func GetSnFleetDevice(args *SnFleetDeviceArgs, clientSession *session.ClientSess
 	networkId := clientSession.ByJwt.NetworkId
 	clientId := *clientSession.ByJwt.ClientId
 	result := &SnFleetDeviceResult{NextCheckSeconds: int64(snFleetAutoCheckClosed / time.Second)}
+	coldkey, err := snFleetAutoPin("coldkey", args.Coldkey)
+	if err != nil {
+		return nil, err
+	}
+	hotkey, err := snFleetAutoPin("hotkey", args.Hotkey)
+	if err != nil {
+		return nil, err
+	}
 	// a device pins before there's anything to attack, so this is the one thing a
 	// closed answer carries
 	if args.NeedConsent {
@@ -284,13 +387,42 @@ func GetSnFleetDevice(args *SnFleetDeviceArgs, clientSession *session.ClientSess
 	if !snFleetAutoNetworkListed(ctx, deploymentKey, networkId, now) {
 		return result, nil
 	}
-	model.TouchSnFleetAutoDevice(ctx, deploymentKey, networkId, clientId, now)
+	authorization := model.GetSnFleetAutoAuthorization(ctx, deploymentKey, networkId)
+	if authorization == nil {
+		return result, nil
+	}
+	signed := &SnFleetSignedMessage{Message: authorization.Message, Signature: snFleetAutoHex(authorization.Signature)}
+	// a device that pinned another key would refuse this authorization's bindings, so it
+	// doesn't count as one that could be chosen
+	fits := (coldkey == nil || *coldkey == authorization.Coldkey) && (hotkey == nil || *hotkey == authorization.Hotkey)
+	left := false
+	if fits {
+		left = model.TouchSnFleetAutoDevice(ctx, deploymentKey, networkId, clientId, now)
+	} else {
+		left = model.RemoveSnFleetAutoDevice(ctx, deploymentKey, networkId, clientId, now)
+	}
 	// a device that left asks without a pin only after a person reset it
 	if args.NeedConsent {
-		model.ClearSnFleetAutoDeviceLeft(ctx, deploymentKey, networkId, clientId)
+		model.ResetSnFleetAutoDevice(ctx, deploymentKey, networkId, clientId)
+		left = false
+	}
+	if left {
+		result.LeaveAgain = snFleetAutoLeaveAgain(ctx, deploymentKey, clientId)
+		return result, nil
+	}
+	if !fits {
+		// it checks this itself, and says on its own screen what changed
+		result.Authorization = signed
+		return result, nil
 	}
 	member := model.GetSnFleetAutoDeviceMember(ctx, deploymentKey, networkId, clientId)
 	if member == nil || member.Refusal != "" || member.ClientSignature != nil {
+		return result, nil
+	}
+	if binding, err := snFleetAutoBindingFromJson(member.BindingJson); err != nil {
+		return nil, err
+	} else if binding.Hotkey != authorization.Hotkey {
+		// made before the network authorized this hotkey: the next batch makes a new one
 		return result, nil
 	}
 	state := snFleetAutoEpochFn(ctx)
@@ -302,11 +434,7 @@ func GetSnFleetDevice(args *SnFleetDeviceArgs, clientSession *session.ClientSess
 		result.NextCheckSeconds = int64(snFleetAutoCheckChosen / time.Second)
 		return result, nil
 	}
-	authorization := model.GetSnFleetAutoAuthorization(ctx, deploymentKey, networkId)
-	if authorization == nil {
-		return result, nil
-	}
-	result.Authorization = &SnFleetSignedMessage{Message: authorization.Message, Signature: snFleetAutoHex(authorization.Signature)}
+	result.Authorization = signed
 	result.BindingJson = member.BindingJson
 	result.HotkeySignature = snFleetAutoHex(member.HotkeySignature)
 	return result, nil
@@ -515,7 +643,7 @@ func SnFleetDeviceLeave(args *SnFleetDeviceLeaveArgs, clientSession *session.Cli
 		RelayId:   server.NewId(),
 		NetworkId: networkId,
 		Kind:      model.SnFleetAutoRelayRevoke,
-		Operation: fmt.Sprintf("revoke:%s:%d:%d", clientId, args.Generation, args.EffectiveEpoch),
+		Operation: snFleetAutoRevokeOperation(clientId, args.Generation, args.EffectiveEpoch),
 		FromKey:   model.SnFleetAutoRelayKeyBinding,
 		ToAddress: cfg.ContractAddress.Hex(),
 		Calldata:  calldata,
@@ -544,6 +672,10 @@ type SnFleetDeviceCounts struct {
 	Bound         int64 `json:"bound"`
 	Refused       int64 `json:"refused"`
 	StillToUpdate int64 `json:"still_to_update"`
+	// the devices that could be chosen now, while none is bound: they asked in the last
+	// hours, didn't leave, and can sign for this authorization. 0 means a spot
+	// registered now would stay empty. With very many devices it's at least this many
+	Checked int64 `json:"checked"`
 }
 
 type SnFleetTopUpState struct {
@@ -556,37 +688,80 @@ type SnFleetTopUpState struct {
 // SnFleetClaimResult is `GET /sn/fleet/claim`: the network's claim, what the key
 // holder's device has to do next, and what its card shows.
 type SnFleetClaimResult struct {
-	BindingOpen          bool                  `json:"binding_open"`
-	ClaimPrompt          bool                  `json:"claim_prompt"`
-	ConsentColdkey       string                `json:"consent_coldkey"`
-	ChainId              uint64                `json:"chain_id"`
-	Netuid               uint64                `json:"netuid"`
-	Coordinator          string                `json:"coordinator"`
-	AuthorizationMessage string                `json:"authorization_message"`
-	Registered           bool                  `json:"registered"`
-	Uid                  uint64                `json:"uid"`
-	CurrentEpoch         uint64                `json:"current_epoch"`
-	CurrentBlock         uint64                `json:"current_block"`
-	NextEpochStartBlock  uint64                `json:"next_epoch_start_block"`
-	RegisterAfterBlock   uint64                `json:"register_after_block"`
-	RegisterBeforeBlock  uint64                `json:"register_before_block"`
-	Manifest             *SnFleetManifestState `json:"manifest,omitempty"`
-	HotkeyWork           []*SnFleetHotkeyWork  `json:"hotkey_work,omitempty"`
-	Counts               SnFleetDeviceCounts   `json:"counts"`
-	TopUp                SnFleetTopUpState     `json:"top_up"`
+	BindingOpen          bool   `json:"binding_open"`
+	ClaimPrompt          bool   `json:"claim_prompt"`
+	ConsentColdkey       string `json:"consent_coldkey"`
+	ChainId              uint64 `json:"chain_id"`
+	Netuid               uint64 `json:"netuid"`
+	Coordinator          string `json:"coordinator"`
+	AuthorizationMessage string `json:"authorization_message"`
+	Registered           bool   `json:"registered"`
+	Uid                  uint64 `json:"uid"`
+	CurrentEpoch         uint64 `json:"current_epoch"`
+	CurrentBlock         uint64 `json:"current_block"`
+	NextEpochStartBlock  uint64 `json:"next_epoch_start_block"`
+	RegisterAfterBlock   uint64 `json:"register_after_block"`
+	RegisterBeforeBlock  uint64 `json:"register_before_block"`
+	// counts.checked is 0, and every online device has had its turn to ask since the
+	// authorization
+	NoDevice   bool                  `json:"no_device"`
+	Manifest   *SnFleetManifestState `json:"manifest,omitempty"`
+	HotkeyWork []*SnFleetHotkeyWork  `json:"hotkey_work,omitempty"`
+	Counts     SnFleetDeviceCounts   `json:"counts"`
+	TopUp      SnFleetTopUpState     `json:"top_up"`
 }
 
 // A registration here has its UID still immune when its binding starts, and leaves
-// time to bind first. Past the runway the window moves to the next epoch.
-func snFleetAutoRegisterWindow(state *StEpochState) (after uint64, before uint64, nextEpochStart uint64) {
+// time to bind first. Past the runway the window moves to the next epoch. So it does when
+// this network's devices couldn't be bound by then: when they can be chosen only from a
+// block too near the epoch's start, or when this epoch's one list is built already. It's
+// never for an epoch before firstEpoch.
+func snFleetAutoRegisterWindow(state *StEpochState, chooseFromBlock uint64, listBuilt bool, firstEpoch uint64) (after uint64, before uint64, nextEpochStart uint64) {
 	nextEpochStart = state.EpochStartBlock + state.TEpochBlocks
 	before = nextEpochStart - min(nextEpochStart, snFleetAutoRegisterRunwayBlocks)
 	after = nextEpochStart - min(nextEpochStart, snFleetAutoImmunityBlocks)
-	if before < state.HeadBlock {
-		after += state.TEpochBlocks
-		before += state.TEpochBlocks
+	epoch := state.Epoch + 1
+	if before < state.HeadBlock || nextEpochStart < chooseFromBlock+snFleetAutoConfig.BindRunwayBlocks || listBuilt {
+		epoch += 1
 	}
-	return after, before, nextEpochStart
+	epoch = max(epoch, firstEpoch)
+	later := (epoch - state.Epoch - 1) * state.TEpochBlocks
+	return after + later, before + later, nextEpochStart
+}
+
+// When this network's hotkey may be registered: what the claim tells the app, and what a
+// top-up waits for.
+func snFleetAutoNetworkWindow(cfg *StConfig, state *StEpochState, authorization *model.SnFleetAutoAuthorization, generation *model.SnFleetAutoGeneration, now time.Time) (after uint64, before uint64, nextEpochStart uint64) {
+	listBuilt := generation != nil && generation.BuiltEpoch == state.Epoch
+	return snFleetAutoRegisterWindow(state, snFleetAutoChooseFromBlock(cfg, state, authorization, now), listBuilt, snFleetAutoConfig.FirstEpochs[cfg.ChainId])
+}
+
+// The first block the network's devices can be chosen at: once they've had time to ask
+// since the authorization. A network with none yet would authorize now at the soonest.
+func snFleetAutoChooseFromBlock(cfg *StConfig, state *StEpochState, authorization *model.SnFleetAutoAuthorization, now time.Time) uint64 {
+	wait := snFleetAutoSettle
+	if authorization != nil {
+		wait = max(0, snFleetAutoSettle-now.Sub(authorization.UpdateTime))
+	}
+	return state.HeadBlock + uint64(wait/snFleetAutoBlockTime(cfg))
+}
+
+func snFleetAutoBlockTime(cfg *StConfig) time.Duration {
+	if cfg == nil || cfg.BlockSeconds <= 0 {
+		return stDefaultBlockSeconds * time.Second
+	}
+	return time.Duration(cfg.BlockSeconds) * time.Second
+}
+
+// Whether a binding counts for nothing because its hotkey no longer holds the UID it
+// names. A hotkey that lost its UID and registers again gets another one, and its old
+// bindings neither count nor make room until they are cleaned up.
+func snFleetAutoUidLost(version *model.SnFleetBindingVersion, holders *model.SnUidHolders) bool {
+	if version == nil || holders == nil {
+		return false
+	}
+	holder, read := holders.Holders[version.Uid]
+	return read && holder.Hotkey != version.Hotkey
 }
 
 // The UID a hotkey holds at the newest metagraph census.
@@ -621,6 +796,8 @@ func GetSnFleetClaim(clientSession *session.ClientSession) (*SnFleetClaimResult,
 	networkId := clientSession.ByJwt.NetworkId
 	result.ChainId, result.Netuid = cfg.ChainId, cfg.Netuid
 	result.Coordinator = strings.ToLower(cfg.ContractAddress.Hex())
+	var consentColdkey [32]byte
+	consented := false
 	if domain, ok := stClientKeyHistoryDomain(); ok {
 		consent, err := model.GetNetworkWalletMappingConsent(ctx, domain, networkId)
 		if err != nil {
@@ -628,37 +805,43 @@ func GetSnFleetClaim(clientSession *session.ClientSession) (*SnFleetClaimResult,
 		}
 		if consent != nil {
 			result.ConsentColdkey = consent.ColdkeySs58
+			consentColdkey, consented = consent.Coldkey, true
 		}
 	}
 	result.ClaimPrompt = snFleetAutoClaimPromptFn(ctx, networkId)
+	authorization := model.GetSnFleetAutoAuthorization(ctx, deploymentKey, networkId)
+	generation := model.GetSnFleetAutoNewestGeneration(ctx, deploymentKey, networkId)
 	state := snFleetAutoEpochFn(ctx)
 	if state != nil {
 		result.CurrentEpoch, result.CurrentBlock = state.Epoch, state.HeadBlock
-		result.RegisterAfterBlock, result.RegisterBeforeBlock, result.NextEpochStartBlock = snFleetAutoRegisterWindow(state)
+		result.RegisterAfterBlock, result.RegisterBeforeBlock, result.NextEpochStartBlock = snFleetAutoNetworkWindow(cfg, state, authorization, generation, now)
 	}
-	topUp := model.GetSnFleetAutoTopUp(ctx, deploymentKey, networkId)
-	if topUp != nil {
-		result.TopUp.Used = true
-		result.TopUp.AmountRao = topUp.AmountRao
-		result.TopUp.Landed = topUp.Status == model.SnFleetAutoRelayDone
-	} else {
-		result.TopUp.Available = result.ClaimPrompt && snFleetRelayerFn().Available(ctx, model.SnFleetAutoRelayKeyTopUp)
-	}
+	result.TopUp = snFleetAutoTopUpState(ctx, model.GetSnFleetAutoTopUp(ctx, deploymentKey, networkId), result.ClaimPrompt, now)
 
-	authorization := model.GetSnFleetAutoAuthorization(ctx, deploymentKey, networkId)
 	if authorization == nil {
-		result.Counts.StillToUpdate = 0
 		return result, nil
 	}
 	result.AuthorizationMessage = authorization.Message
-	uid, registered := snFleetAutoUid(snFleetAutoHoldersFn(ctx, deploymentKey), authorization.Hotkey)
+	holders := snFleetAutoHoldersFn(ctx, deploymentKey)
+	uid, registered := snFleetAutoUid(holders, authorization.Hotkey)
 	result.Registered, result.Uid = registered, uint64(uid)
 	result.Counts.StillToUpdate = model.CountSnFleetAutoStillToUpdate(ctx, deploymentKey, networkId, now.Add(-snFleetAutoDeviceFresh))
-
-	generation := model.GetSnFleetAutoNewestGeneration(ctx, deploymentKey, networkId)
-	if generation == nil {
-		return result, nil
+	if generation != nil {
+		snFleetAutoClaimGeneration(ctx, deploymentKey, authorization, generation, holders, state, result)
 	}
+	// once a device is bound the spot is filled, and nobody asks. An authorization for an
+	// earlier payout key is replaced before anything is paid, so it has no device
+	if state != nil && result.Counts.Bound == 0 && consented && consentColdkey == authorization.Coldkey {
+		result.Counts.Checked = snFleetAutoReadyDevices(ctx, deploymentKey, authorization, generation, holders, state.Epoch, now)
+		result.NoDevice = result.Counts.Checked == 0 && snFleetAutoConfig.NoDeviceAfter <= now.Sub(authorization.UpdateTime)
+	}
+	return result, nil
+}
+
+// The claim's newest device list: what the hotkey has to publish and sign, and where each
+// device of it stands.
+func snFleetAutoClaimGeneration(ctx context.Context, deploymentKey model.StDeploymentKey, authorization *model.SnFleetAutoAuthorization, generation *model.SnFleetAutoGeneration, holders *model.SnUidHolders, state *StEpochState, result *SnFleetClaimResult) {
+	networkId := authorization.NetworkId
 	result.Manifest = &SnFleetManifestState{Generation: generation.Generation, Manifest: generation.Manifest, Mirrored: generation.MirroredBlock != nil}
 	members := model.GetSnFleetAutoMembers(ctx, deploymentKey, networkId, generation.Generation)
 	clientIds := make([]server.Id, 0, len(members))
@@ -676,19 +859,19 @@ func GetSnFleetClaim(clientSession *session.ClientSession) (*SnFleetClaimResult,
 		if state != nil {
 			version = snFleetAutoOpenVersion(versions, member.ClientId, state.Epoch)
 		}
-		bound := version != nil && version.FleetId == generation.FleetId && version.Hotkey == generation.Hotkey
+		bound := snFleetAutoInFleet(version, generation.FleetId, generation.Hotkey) && !snFleetAutoUidLost(version, holders)
 		if bound {
 			result.Counts.Bound += 1
 		}
 		if bound || member.ClientSignature != nil {
 			result.Counts.Ready += 1
 		}
-		// a binding still awaiting the hotkey, and whose epoch hasn't begun
-		if member.BindingJson != "" && member.HotkeySignature == nil && state != nil && state.Epoch < member.ValidFromEpoch {
+		// a binding still awaiting the hotkey, and whose epoch hasn't begun. One made for
+		// an earlier hotkey is nothing the authorized one can sign
+		if member.BindingJson != "" && member.HotkeySignature == nil && state != nil && state.Epoch < member.ValidFromEpoch && generation.Hotkey == authorization.Hotkey {
 			result.HotkeyWork = append(result.HotkeyWork, &SnFleetHotkeyWork{BindingJson: member.BindingJson})
 		}
 	}
-	return result, nil
 }
 
 type SnFleetAuthorizationArgs struct {
@@ -888,90 +1071,191 @@ func snFleetTopUpAmount(burnRao uint64, feeRao uint64, freeRao uint64) (amountRa
 	return max(needed-freeRao, snFleetTopUpMinimumRao), true
 }
 
-// SnFleetTopUp sends a network what registering costs (`POST /sn/fleet/top-up`): the
-// live burn plus its fee, once per network, only for a network the app prompts to claim,
-// and only with a funded key. Everything else fails closed: no transaction is queued.
-func SnFleetTopUp(clientSession *session.ClientSession) (*SnFleetTopUpResult, error) {
-	fail := func(format string, values ...any) (*SnFleetTopUpResult, error) {
-		return &SnFleetTopUpResult{Error: snFleetAutoFail(format, values...)}, nil
+// Why a network can't have a top-up, or that it was queued: the metric's label.
+const (
+	snFleetTopUpQueued        = "queued"
+	snFleetTopUpHadOne        = "had_one"
+	snFleetTopUpNotPrompted   = "not_prompted"
+	snFleetTopUpNoConsent     = "no_consent"
+	snFleetTopUpNotAuthorized = "not_authorized"
+	snFleetTopUpRegistered    = "registered"
+	snFleetTopUpNotOpen       = "not_open"
+	snFleetTopUpNoDevice      = "no_device"
+	snFleetTopUpNotNeeded     = "not_needed"
+	// ours to look at: the key isn't funded or gas is over the limit, the chain can't be
+	// read, or the burn is over the ceiling
+	snFleetTopUpUnavailable = "unavailable"
+	snFleetTopUpChain       = "chain"
+	snFleetTopUpBurnHigh    = "burn_high"
+)
+
+var snFleetTopUpResults = []string{
+	snFleetTopUpQueued, snFleetTopUpHadOne, snFleetTopUpNotPrompted, snFleetTopUpNoConsent, snFleetTopUpNotAuthorized, snFleetTopUpRegistered,
+	snFleetTopUpNotOpen, snFleetTopUpNoDevice, snFleetTopUpNotNeeded, snFleetTopUpUnavailable, snFleetTopUpChain, snFleetTopUpBurnHigh,
+}
+
+// Whether the network may ask again after a top-up that paid nothing.
+func snFleetAutoTopUpAgain(topUp *model.SnFleetAutoTopUp) bool {
+	return topUp.Unpaid() && (!topUp.Signed || topUp.Try < snFleetAutoConfig.TopUpTries)
+}
+
+// What the claim says of the network's top-up. One that failed and can be asked for again
+// is on its way until then, and available after. One that failed for good is neither, so
+// the person is told to fund the registration.
+func snFleetAutoTopUpState(ctx context.Context, topUp *model.SnFleetAutoTopUp, prompt bool, now time.Time) (state SnFleetTopUpState) {
+	switch {
+	case topUp == nil:
+	case topUp.Status != model.SnFleetAutoRelayFailed:
+		return SnFleetTopUpState{Used: true, AmountRao: topUp.AmountRao, Landed: topUp.Status == model.SnFleetAutoRelayDone}
+	case !snFleetAutoTopUpAgain(topUp):
+		return SnFleetTopUpState{}
+	case now.Before(topUp.StatusTime.Add(snFleetAutoConfig.TopUpRetryAfter)):
+		return SnFleetTopUpState{Used: true, AmountRao: topUp.AmountRao}
 	}
+	return SnFleetTopUpState{Available: prompt && snFleetRelayerFn().Available(ctx, model.SnFleetAutoRelayKeyTopUp)}
+}
+
+// Whether the network is one a top-up helps, and the coldkey it pays: the board prompts it
+// to claim, that coldkey authorized a hotkey which isn't registered yet and may be now, and
+// one of the network's devices could be chosen now. Asked before a top-up is queued and again before
+// it's signed, since it can wait days for the key's funds. A result other than "" says why
+// not, and text says it for a person.
+func snFleetTopUpColdkey(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, networkId server.Id, now time.Time) (coldkey [32]byte, result string, text string, err error) {
+	if !snFleetAutoClaimPromptFn(ctx, networkId) {
+		return coldkey, snFleetTopUpNotPrompted, "This network isn't being prompted to claim a spot.", nil
+	}
+	domain, ok := stClientKeyHistoryDomain()
+	if !ok {
+		return coldkey, snFleetTopUpUnavailable, snFleetAutoClosedMessage, nil
+	}
+	consent, err := model.GetNetworkWalletMappingConsent(ctx, domain, networkId)
+	if err != nil {
+		return coldkey, "", "", err
+	}
+	if consent == nil {
+		return coldkey, snFleetTopUpNoConsent, "The network has no payout consent yet.", nil
+	}
+	authorization := model.GetSnFleetAutoAuthorization(ctx, deploymentKey, networkId)
+	if authorization == nil || authorization.Coldkey != consent.Coldkey {
+		return coldkey, snFleetTopUpNotAuthorized, "The network's payout key hasn't authorized a hotkey yet.", nil
+	}
+	holders := snFleetAutoHoldersFn(ctx, deploymentKey)
+	if _, registered := snFleetAutoUid(holders, authorization.Hotkey); registered {
+		return coldkey, snFleetTopUpRegistered, "The network's hotkey is registered already.", nil
+	}
+	state := snFleetAutoEpochFn(ctx)
+	if state == nil {
+		return coldkey, snFleetTopUpChain, "The chain can't be read right now.", nil
+	}
+	generation := model.GetSnFleetAutoNewestGeneration(ctx, deploymentKey, networkId)
+	if after, before, _ := snFleetAutoNetworkWindow(cfg, state, authorization, generation, now); state.HeadBlock+snFleetAutoTopUpLeadBlocks < after || before < state.HeadBlock {
+		return coldkey, snFleetTopUpNotOpen, "Registering isn't open yet. Try again when it is.", nil
+	}
+	if snFleetAutoReadyDevices(ctx, deploymentKey, authorization, generation, holders, state.Epoch, now) == 0 {
+		return coldkey, snFleetTopUpNoDevice, "None of the network's devices is ready to join yet.", nil
+	}
+	return consent.Coldkey, "", "", nil
+}
+
+// SnFleetTopUp sends a network what registering costs (`POST /sn/fleet/top-up`): the
+// live burn plus its fee, once per network, only for a network the app prompts to claim
+// and whose device could fill the spot, and only with a funded key. One that paid nothing
+// can be asked for again. Everything else fails closed: no transaction is queued.
+func SnFleetTopUp(clientSession *session.ClientSession) (*SnFleetTopUpResult, error) {
 	if !snFleetAutoOpen() {
-		return fail(snFleetAutoClosedMessage)
+		return &SnFleetTopUpResult{Error: snFleetAutoFail(snFleetAutoClosedMessage)}, nil
+	}
+	fail := func(result string, message string) (*SnFleetTopUpResult, error) {
+		snFleetTopUpRequests.WithLabelValues(result).Inc()
+		return &SnFleetTopUpResult{Error: snFleetAutoFail("%s", message)}, nil
 	}
 	cfg := stConfig()
 	deploymentKey, ok := StDeploymentKey()
 	if cfg == nil || !ok {
-		return fail(snFleetAutoClosedMessage)
+		return fail(snFleetTopUpUnavailable, snFleetAutoClosedMessage)
 	}
 	owner, err := snNetworkWalletMappingOwner(clientSession)
 	if err != nil {
-		return fail("Only the network's owner can ask for this.")
+		return &SnFleetTopUpResult{Error: snFleetAutoFail("Only the network's owner can ask for this.")}, nil
 	}
 	ctx := clientSession.Ctx
-	if model.GetSnFleetAutoTopUp(ctx, deploymentKey, owner.NetworkId) != nil {
-		return fail("This network has had its top-up.")
+	now := server.NowUtc()
+	previous := model.GetSnFleetAutoTopUp(ctx, deploymentKey, owner.NetworkId)
+	if previous != nil && (!snFleetAutoTopUpAgain(previous) || now.Before(previous.StatusTime.Add(snFleetAutoConfig.TopUpRetryAfter))) {
+		return fail(snFleetTopUpHadOne, "This network has had its top-up.")
 	}
-	if !snFleetAutoClaimPromptFn(ctx, owner.NetworkId) {
-		return fail("This network isn't being prompted to claim a spot.")
-	}
-	consent, err := model.GetNetworkWalletMappingConsent(ctx, owner.Domain, owner.NetworkId)
+	coldkey, refusal, text, err := snFleetTopUpColdkey(ctx, cfg, deploymentKey, owner.NetworkId, now)
 	if err != nil {
 		return nil, err
 	}
-	if consent == nil {
-		return fail("The network has no payout consent yet.")
+	if refusal != "" {
+		return fail(refusal, text)
 	}
 	relayer := snFleetRelayerFn()
 	if !relayer.Available(ctx, model.SnFleetAutoRelayKeyTopUp) {
-		return fail("Top-ups aren't available right now.")
+		return fail(snFleetTopUpUnavailable, "Top-ups aren't available right now.")
 	}
 	chain := snFleetAutoChainFn()
 	if chain == nil {
-		return fail("Top-ups aren't available right now.")
+		return fail(snFleetTopUpUnavailable, "Top-ups aren't available right now.")
 	}
 	netuid := uint16(cfg.Netuid)
 	burn, err := chain.RegistrationBurnRao(ctx, netuid)
 	if err != nil {
-		return fail("The chain can't be read right now.")
+		return fail(snFleetTopUpChain, "The chain can't be read right now.")
 	}
 	fee, err := chain.RegistrationFeeRao(ctx, netuid)
 	if err != nil {
-		return fail("The chain can't be read right now.")
+		return fail(snFleetTopUpChain, "The chain can't be read right now.")
 	}
-	free, err := chain.FreeBalanceRao(ctx, consent.Coldkey)
+	free, err := chain.FreeBalanceRao(ctx, coldkey)
 	if err != nil {
-		return fail("The chain can't be read right now.")
+		return fail(snFleetTopUpChain, "The chain can't be read right now.")
 	}
 	amount, owed := snFleetTopUpAmount(burn, fee, free)
 	if !owed {
-		return fail("A top-up isn't needed, or the burn is too high right now. Try again later.")
+		result := snFleetTopUpNotNeeded
+		if uint64(sdkprotocol.FleetClaimMaxBurnRao) < burn {
+			result = snFleetTopUpBurnHigh
+		}
+		return fail(result, "A top-up isn't needed, or the burn is too high right now. Try again later.")
 	}
-	calldata, err := snFleetTopUpCalldata(consent.Coldkey)
+	calldata, err := snFleetTopUpCalldata(coldkey)
 	if err != nil {
 		return nil, err
 	}
-	relayId := server.NewId()
-	claimed := model.ClaimSnFleetAutoTopUp(
-		ctx,
-		deploymentKey,
-		&model.SnFleetAutoTopUp{NetworkId: owner.NetworkId, Coldkey: consent.Coldkey, BurnRao: burn, FeeRao: fee, AmountRao: amount, RelayId: relayId},
-		&model.SnFleetAutoRelay{
-			RelayId:   relayId,
-			NetworkId: owner.NetworkId,
-			Kind:      model.SnFleetAutoRelayTopUp,
-			Operation: fmt.Sprintf("top_up:%s", owner.NetworkId),
-			FromKey:   model.SnFleetAutoRelayKeyTopUp,
-			ToAddress: snFleetTopUpPrecompile.Hex(),
-			Calldata:  calldata,
-			ValueWei:  fmt.Sprintf("%d%09d", amount, 0),
-		},
-	)
-	if !claimed {
-		return fail("This network has had its top-up.")
+	try := 1
+	if previous != nil {
+		try = previous.Try
+		if previous.Signed {
+			try += 1
+		}
 	}
-	coldkey, _ := ss58.Encode(consent.Coldkey, ss58.BittensorPrefix)
-	glog.Infof("[sn]fleet top-up of %d rao queued for %s\n", amount, coldkey)
+	relayId := server.NewId()
+	topUp := &model.SnFleetAutoTopUp{NetworkId: owner.NetworkId, Coldkey: coldkey, BurnRao: burn, FeeRao: fee, AmountRao: amount, RelayId: relayId}
+	relay := &model.SnFleetAutoRelay{
+		RelayId:   relayId,
+		NetworkId: owner.NetworkId,
+		Kind:      model.SnFleetAutoRelayTopUp,
+		Operation: model.SnFleetAutoTopUpOperation(owner.NetworkId, try),
+		FromKey:   model.SnFleetAutoRelayKeyTopUp,
+		ToAddress: snFleetTopUpPrecompile.Hex(),
+		Calldata:  calldata,
+		ValueWei:  fmt.Sprintf("%d%09d", amount, 0),
+	}
+	claimed := false
+	if previous == nil {
+		claimed = model.ClaimSnFleetAutoTopUp(ctx, deploymentKey, topUp, relay)
+	} else {
+		claimed = model.RetrySnFleetAutoTopUp(ctx, deploymentKey, previous.RelayId, topUp, relay)
+	}
+	if !claimed {
+		return fail(snFleetTopUpHadOne, "This network has had its top-up.")
+	}
+	address, _ := ss58.Encode(coldkey, ss58.BittensorPrefix)
+	glog.Infof("[sn]fleet top-up of %d rao queued for %s, try %d\n", amount, address, try)
 	snFleetAutoTopUps.Inc()
+	snFleetTopUpRequests.WithLabelValues(snFleetTopUpQueued).Inc()
 	return &SnFleetTopUpResult{AmountRao: amount}, nil
 }
 
@@ -989,6 +1273,9 @@ type snFleetAutoCandidate struct {
 	LastCheck time.Time
 	// its newest binding that hasn't ended, nil without one
 	Binding *model.SnFleetBindingVersion
+	// that binding instead, when its hotkey lost the UID it names: it counts for nothing,
+	// and the relay ends it before the device is bound again
+	Lost *model.SnFleetBindingVersion
 }
 
 // One chosen device and what its binding needs.
@@ -1031,18 +1318,22 @@ func snFleetAutoBetter(a *snFleetAutoCandidate, b *snFleetAutoCandidate, fleetId
 	return a.ClientId.Cmp(b.ClientId)
 }
 
+// Whether a device can be bound to this fleet from the next epoch: one bound to someone
+// else's into it can't be until that ends.
+func snFleetAutoChoosable(candidate *snFleetAutoCandidate, epoch uint64, fleetId [32]byte, hotkey [32]byte) bool {
+	return candidate.Binding == nil || snFleetAutoInFleet(candidate.Binding, fleetId, hotkey) || candidate.Binding.ValidToEpoch <= epoch
+}
+
 // snFleetAutoPlan chooses the devices that add score: score counts distinct prefixes, so
 // a second device on a prefix adds nothing and would lose its pool share. One per prefix,
 // up to the limit, and one per client key, since a manifest can't name a key twice and
-// slots on one host share theirs. A device bound to someone else's fleet into the next
-// epoch can't be bound here until that ends.
+// slots on one host share theirs.
 func snFleetAutoPlan(candidates []*snFleetAutoCandidate, limit int, epoch uint64, fleetId [32]byte, hotkey [32]byte) []*snFleetAutoPlanMember {
 	eligible := make([]*snFleetAutoCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if candidate.Binding != nil && !snFleetAutoInFleet(candidate.Binding, fleetId, hotkey) && epoch < candidate.Binding.ValidToEpoch {
-			continue
+		if snFleetAutoChoosable(candidate, epoch, fleetId, hotkey) {
+			eligible = append(eligible, candidate)
 		}
-		eligible = append(eligible, candidate)
 	}
 	slices.SortFunc(eligible, func(a *snFleetAutoCandidate, b *snFleetAutoCandidate) int {
 		return snFleetAutoBetter(a, b, fleetId, hotkey)
@@ -1092,47 +1383,100 @@ func snFleetAutoNextGeneration(previous *model.SnFleetAutoGeneration, versions [
 	return next
 }
 
-// snFleetAutoBuild makes the epoch's manifest for a network when its plan binds anything.
-func snFleetAutoBuild(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, authorization *model.SnFleetAutoAuthorization, previous *model.SnFleetAutoGeneration, epoch uint64, now time.Time) (*model.SnFleetAutoGeneration, error) {
-	devices := model.GetSnFleetAutoDevices(ctx, deploymentKey, authorization.NetworkId, now.Add(-snFleetAutoDeviceFresh))
-	clientIds := []server.Id{}
-	lastCheck := map[server.Id]time.Time{}
-	for _, device := range devices {
-		if device.LeftTime == nil {
-			clientIds = append(clientIds, device.ClientId)
-			lastCheck[device.ClientId] = device.LastCheckTime
-		}
-	}
-	if len(clientIds) == 0 {
-		return nil, nil
-	}
+// The clients that refused the list before this one, which leaves them out once. A refusal
+// from longer ago says nothing about now: with no other device there was no list since, and
+// it would keep the network's only device out for good.
+func snFleetAutoRefused(ctx context.Context, deploymentKey model.StDeploymentKey, previous *model.SnFleetAutoGeneration, epoch uint64) map[server.Id]bool {
 	refused := map[server.Id]bool{}
-	if previous != nil {
-		for _, member := range model.GetSnFleetAutoMembers(ctx, deploymentKey, authorization.NetworkId, previous.Generation) {
-			if member.Refusal != "" {
-				refused[member.ClientId] = true
-			}
+	if previous == nil || previous.BuiltEpoch+1 < epoch {
+		return refused
+	}
+	for _, member := range model.GetSnFleetAutoMembers(ctx, deploymentKey, previous.NetworkId, previous.Generation) {
+		if member.Refusal != "" {
+			refused[member.ClientId] = true
 		}
+	}
+	return refused
+}
+
+// The devices that stay when those that left are taken out.
+func snFleetAutoStayed(devices []*model.SnFleetAutoDevice) []*model.SnFleetAutoDevice {
+	return slices.DeleteFunc(devices, func(device *model.SnFleetAutoDevice) bool {
+		return device.LeftTime != nil
+	})
+}
+
+// Which of these devices the plan can choose from, with every binding they have had and
+// how many a fleet may hold. The device list is built from this, and the claim is told
+// from it whether anyone could fill a spot, so the two can't disagree.
+func snFleetAutoCandidates(ctx context.Context, deploymentKey model.StDeploymentKey, devices []*model.SnFleetAutoDevice, refused map[server.Id]bool, holders *model.SnUidHolders, epoch uint64, now time.Time) (candidates []*snFleetAutoCandidate, versions []*model.SnFleetBindingVersion, perFleet int) {
+	clientIds := make([]server.Id, 0, len(devices))
+	for _, device := range devices {
+		clientIds = append(clientIds, device.ClientId)
 	}
 	evidence := snFleetAutoEvidenceFn(ctx, clientIds, now)
-	versions := model.GetSnFleetBindingVersionsForClients(ctx, deploymentKey, clientIds)
-	candidates := []*snFleetAutoCandidate{}
-	for _, clientId := range clientIds {
+	versions = model.GetSnFleetBindingVersionsForClients(ctx, deploymentKey, clientIds)
+	for _, device := range devices {
+		clientId := device.ClientId
 		clientKey, hasKey := evidence.ClientKeys[clientId]
 		prefix, hasPrefix := evidence.Prefixes[clientId]
 		if !hasKey || !hasPrefix || !evidence.Eligible[clientId] || refused[clientId] {
 			continue
 		}
-		candidates = append(candidates, &snFleetAutoCandidate{
+		candidate := &snFleetAutoCandidate{
 			ClientId:  clientId,
 			ClientKey: clientKey,
 			Prefix:    prefix,
 			Measured:  evidence.Measured[clientId],
-			LastCheck: lastCheck[clientId],
+			LastCheck: device.LastCheckTime,
 			Binding:   snFleetAutoOpenVersion(versions, clientId, epoch),
-		})
+		}
+		if snFleetAutoUidLost(candidate.Binding, holders) {
+			candidate.Binding, candidate.Lost = nil, candidate.Binding
+		}
+		candidates = append(candidates, candidate)
 	}
-	limit := min(evidence.PerFleet, sdkprotocol.FleetRelayDeviceLimit)
+	return candidates, versions, evidence.PerFleet
+}
+
+// How many of the network's devices could be chosen for a spot registered now. It looks at
+// the newest first and stops at the first batch with any, so it's a floor for a network
+// with more than a batch of them. A device that asked before the authorization changed
+// said nothing about the one that holds now.
+func snFleetAutoReadyDevices(ctx context.Context, deploymentKey model.StDeploymentKey, authorization *model.SnFleetAutoAuthorization, previous *model.SnFleetAutoGeneration, holders *model.SnUidHolders, epoch uint64, now time.Time) int64 {
+	since := now.Add(-snFleetAutoConfig.DeviceReady)
+	if since.Before(authorization.UpdateTime) {
+		since = authorization.UpdateTime
+	}
+	devices := snFleetAutoStayed(model.GetSnFleetAutoDevices(ctx, deploymentKey, authorization.NetworkId, since))
+	if len(devices) == 0 {
+		return 0
+	}
+	refused := snFleetAutoRefused(ctx, deploymentKey, previous, epoch)
+	for batch := range slices.Chunk(devices, snFleetAutoConfig.DeviceBatch) {
+		ready := int64(0)
+		candidates, _, _ := snFleetAutoCandidates(ctx, deploymentKey, batch, refused, holders, epoch, now)
+		for _, candidate := range candidates {
+			if snFleetAutoChoosable(candidate, epoch, authorization.FleetId, authorization.Hotkey) {
+				ready += 1
+			}
+		}
+		if 0 < ready {
+			return ready
+		}
+	}
+	return 0
+}
+
+// snFleetAutoBuild makes the epoch's manifest for a network when its plan binds anything.
+func snFleetAutoBuild(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, authorization *model.SnFleetAutoAuthorization, previous *model.SnFleetAutoGeneration, holders *model.SnUidHolders, epoch uint64, now time.Time) (*model.SnFleetAutoGeneration, error) {
+	devices := snFleetAutoStayed(model.GetSnFleetAutoDevices(ctx, deploymentKey, authorization.NetworkId, now.Add(-snFleetAutoDeviceFresh)))
+	if len(devices) == 0 {
+		return nil, nil
+	}
+	refused := snFleetAutoRefused(ctx, deploymentKey, previous, epoch)
+	candidates, versions, perFleet := snFleetAutoCandidates(ctx, deploymentKey, devices, refused, holders, epoch, now)
+	limit := min(perFleet, sdkprotocol.FleetRelayDeviceLimit)
 	plan := snFleetAutoPlan(candidates, limit, epoch, authorization.FleetId, authorization.Hotkey)
 	binds := false
 	for _, member := range plan {
@@ -1141,7 +1485,36 @@ func snFleetAutoBuild(ctx context.Context, cfg *StConfig, deploymentKey model.St
 	if !binds {
 		return nil, nil
 	}
+	// a dead binding makes no room for a new one until it's cleaned up. Queued before the
+	// list is stored, so a restart between the two leaves nothing out, and the relay sends
+	// it before the binds that follow
+	for _, member := range plan {
+		if lost := member.Candidate.Lost; member.Bind && lost != nil && epoch < lost.ValidToEpoch {
+			if err := snFleetAutoEnqueueCleanup(ctx, cfg, deploymentKey, authorization.NetworkId, lost); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return snFleetAutoStoreGeneration(ctx, cfg, deploymentKey, authorization, previous, versions, plan, epoch)
+}
+
+// Queues the end of a binding whose hotkey lost its UID. Anyone may end one, and the
+// coordinator refuses it for a binding that still counts, before any gas is spent.
+func snFleetAutoEnqueueCleanup(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, networkId server.Id, lost *model.SnFleetBindingVersion) error {
+	calldata, err := stabi.NewSTCoordinator().TryPackCleanupFleetBinding([16]byte(lost.ClientId))
+	if err != nil {
+		return err
+	}
+	model.EnqueueSnFleetAutoRelay(ctx, deploymentKey, &model.SnFleetAutoRelay{
+		RelayId:   server.NewId(),
+		NetworkId: networkId,
+		Kind:      model.SnFleetAutoRelayCleanup,
+		Operation: fmt.Sprintf("cleanup:%s:%d", lost.ClientId, lost.Generation),
+		FromKey:   model.SnFleetAutoRelayKeyBinding,
+		ToAddress: cfg.ContractAddress.Hex(),
+		Calldata:  calldata,
+	})
+	return nil
 }
 
 func snFleetAutoStoreGeneration(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, authorization *model.SnFleetAutoAuthorization, previous *model.SnFleetAutoGeneration, versions []*model.SnFleetBindingVersion, plan []*snFleetAutoPlanMember, epoch uint64) (*model.SnFleetAutoGeneration, error) {
@@ -1247,30 +1620,86 @@ func SnFleetAutoStep(ctx context.Context) {
 	}, func(err error) {
 		glog.Infof("[sn]fleet retention failed: %s\n", err)
 	})
+	server.HandleError(func() {
+		if requeued := model.RequeueSnFleetAutoRefusedBinds(ctx, deploymentKey, state.Epoch, now.Add(-snFleetAutoConfig.BindRetryAfter)); 0 < requeued {
+			glog.Infof("[sn]fleet relay tries %d refused bindings again\n", requeued)
+		}
+	}, func(err error) {
+		glog.Infof("[sn]fleet refused bindings can't be queued again: %s\n", err)
+	})
 	holders := snFleetAutoHoldersFn(ctx, deploymentKey)
-	for _, authorization := range model.GetSnFleetAutoAuthorizations(ctx, deploymentKey) {
+	authorizations := model.GetSnFleetAutoAuthorizations(ctx, deploymentKey)
+	for _, authorization := range authorizations {
 		server.HandleError(func() {
 			snFleetAutoStepNetwork(ctx, cfg, deploymentKey, authorization, holders, state.Epoch, now)
 		}, func(err error) {
 			glog.Infof("[sn]fleet step for network %s failed: %s\n", authorization.NetworkId, err)
+			snFleetAutoStepErrors.Inc()
 		})
 	}
+	server.HandleError(func() {
+		empty := snFleetAutoEmptyNetworks(authorizations, model.GetSnFleetBindingVersions(ctx, deploymentKey), holders, state, snFleetAutoBlockTime(cfg), now)
+		observeSnFleetAutoStep(len(authorizations), empty, now)
+	}, func(err error) {
+		glog.Infof("[sn]fleet networks can't be counted: %s\n", err)
+	})
+}
+
+// How many claiming networks have no bound device where one is due.
+type snFleetAutoEmpty struct {
+	// the hotkey held its UID in time for the current epoch: someone paid for this spot
+	Registered int
+	// authorized before the last whole epoch, and the hotkey still has no UID
+	Unregistered int
+}
+
+func snFleetAutoEmptyNetworks(authorizations []*model.SnFleetAutoAuthorization, versions []*model.SnFleetBindingVersion, holders *model.SnUidHolders, state *StEpochState, blockTime time.Duration, now time.Time) (empty snFleetAutoEmpty) {
+	type fleetKey struct {
+		fleetId [32]byte
+		hotkey  [32]byte
+	}
+	fleetBounds := map[fleetKey]bool{}
+	for _, version := range model.SnFleetBindingsAt(versions, state.Epoch) {
+		if !snFleetAutoUidLost(version, holders) {
+			fleetBounds[fleetKey{fleetId: version.FleetId, hotkey: version.Hotkey}] = true
+		}
+	}
+	lastWholeEpoch := now.Add(-time.Duration(state.HeadBlock-min(state.HeadBlock, state.EpochStartBlock)+state.TEpochBlocks) * blockTime)
+	for _, authorization := range authorizations {
+		if fleetBounds[fleetKey{fleetId: authorization.FleetId, hotkey: authorization.Hotkey}] {
+			continue
+		}
+		uid, registered := snFleetAutoUid(holders, authorization.Hotkey)
+		switch {
+		case registered:
+			if holders.Holders[uid].BlockAtRegistration+snFleetAutoRegisterRunwayBlocks <= state.EpochStartBlock {
+				empty.Registered += 1
+			}
+		case authorization.UpdateTime.Before(lastWholeEpoch):
+			empty.Unregistered += 1
+		}
+	}
+	return empty
 }
 
 func snFleetAutoStepNetwork(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, authorization *model.SnFleetAutoAuthorization, holders *model.SnUidHolders, epoch uint64, now time.Time) {
 	generation := model.GetSnFleetAutoNewestGeneration(ctx, deploymentKey, authorization.NetworkId)
 
-	// once per epoch, once the hotkey holds a UID and the devices have had time to ask
+	// once per epoch, once the hotkey holds a UID and the devices have had time to ask. A
+	// hotkey registered by hand for an epoch before the first one waits like any other
 	_, registered := snFleetAutoUid(holders, authorization.Hotkey)
 	settled := snFleetAutoSettle <= now.Sub(authorization.UpdateTime)
-	if registered && settled && (generation == nil || generation.BuiltEpoch < epoch) {
-		built, err := snFleetAutoBuild(ctx, cfg, deploymentKey, authorization, generation, epoch, now)
+	open := snFleetAutoConfig.FirstEpochs[cfg.ChainId] <= epoch+1
+	if registered && settled && open && (generation == nil || generation.BuiltEpoch < epoch) {
+		built, err := snFleetAutoBuild(ctx, cfg, deploymentKey, authorization, generation, holders, epoch, now)
 		server.Raise(err)
 		if built != nil {
 			generation = built
 		}
 	}
-	if generation == nil {
+	if generation == nil || generation.Hotkey != authorization.Hotkey {
+		// a list made for an earlier hotkey goes no further: its devices would be bound
+		// to a fleet the network left
 		return
 	}
 

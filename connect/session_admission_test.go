@@ -47,7 +47,7 @@ func dialSessionAdmissionWithInstance(ctx context.Context, env *peerDiscoveryEnv
 	}
 	defer connectlib.MessagePoolReturn(authBytes)
 	if carrier == "h3" {
-		conn, err := quic.DialAddr(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), &tls.Config{InsecureSkipVerify: true, ServerName: "127.0.0.1"}, &quic.Config{MaxIdleTimeout: 10 * time.Second})
+		conn, err := dialLoopbackQuic(ctx, fmt.Sprintf("127.0.0.1:%d", env.h3Port), &tls.Config{InsecureSkipVerify: true, ServerName: "127.0.0.1"}, &quic.Config{MaxIdleTimeout: 10 * time.Second})
 		if err != nil {
 			return nil, nil, err
 		}

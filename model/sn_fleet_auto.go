@@ -8,6 +8,9 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +23,8 @@ const (
 	SnFleetAutoRelayBind   = "bind"
 	SnFleetAutoRelayRevoke = "revoke"
 	SnFleetAutoRelayTopUp  = "top_up"
+	// ends a binding whose hotkey lost the UID it names, so the device can be bound again
+	SnFleetAutoRelayCleanup = "cleanup"
 )
 
 // Where one relayed transaction stands.
@@ -34,13 +39,20 @@ const (
 	SnFleetAutoRelayFailed = "failed"
 )
 
+// Why a signed transaction paid nothing and never will.
+const (
+	SnFleetAutoRelayReverted   = "reverted on-chain"
+	SnFleetAutoRelayNonceTaken = "another transaction took its nonce"
+)
+
 // Which key pays. They are separate so a top-up's funding can't drain the binds'.
 const (
 	SnFleetAutoRelayKeyBinding = "binding"
 	SnFleetAutoRelayKeyTopUp   = "top_up"
 )
 
-// The coldkey's signed authorization of a hotkey.
+// The coldkey's signed authorization of a hotkey. UpdateTime is when it last named other
+// keys: signing the same ones again changes nothing for the devices.
 type SnFleetAutoAuthorization struct {
 	NetworkId  server.Id
 	Coldkey    [32]byte
@@ -123,8 +135,40 @@ type SnFleetAutoTopUp struct {
 	AmountRao  uint64
 	RelayId    server.Id
 	CreateTime time.Time
-	// the relay's status
-	Status string
+	// the relay's status, why it failed, whether it was ever signed, and since when
+	Status     string
+	Error      string
+	Signed     bool
+	StatusTime time.Time
+	// 1 for the first, and one more for each signed one that failed before it
+	Try int
+}
+
+// Whether this top-up is over and certainly paid nothing: it was never signed, the
+// transaction reverted, or another one took its nonce.
+func (self *SnFleetAutoTopUp) Unpaid() bool {
+	if self.Status != SnFleetAutoRelayFailed {
+		return false
+	}
+	return !self.Signed || strings.Contains(self.Error, SnFleetAutoRelayReverted) || self.Error == SnFleetAutoRelayNonceTaken
+}
+
+// The relay's name of a network's top-up. Each signed try has its own.
+func SnFleetAutoTopUpOperation(networkId server.Id, try int) string {
+	if try <= 1 {
+		return fmt.Sprintf("top_up:%s", networkId)
+	}
+	return fmt.Sprintf("top_up:%s:%d", networkId, try)
+}
+
+func snFleetAutoTopUpTry(networkId server.Id, operation string) int {
+	suffix, ok := strings.CutPrefix(operation, SnFleetAutoTopUpOperation(networkId, 1)+":")
+	if !ok {
+		return 1
+	}
+	try, err := strconv.Atoi(suffix)
+	server.Raise(err)
+	return try
 }
 
 const snFleetAutoAuthorizationColumns = `network_id, coldkey, hotkey, fleet_id, message, signature, create_time, update_time`
@@ -186,10 +230,20 @@ func SetSnFleetAutoAuthorization(ctx context.Context, deploymentKey StDeployment
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
 				ON CONFLICT (deployment_key, network_id) DO UPDATE
 				SET coldkey = EXCLUDED.coldkey, hotkey = EXCLUDED.hotkey, fleet_id = EXCLUDED.fleet_id,
-					message = EXCLUDED.message, signature = EXCLUDED.signature, update_time = EXCLUDED.update_time
+					message = EXCLUDED.message, signature = EXCLUDED.signature,
+					update_time = CASE
+						WHEN sn_fleet_auto_authorization.coldkey = EXCLUDED.coldkey AND sn_fleet_auto_authorization.hotkey = EXCLUDED.hotkey THEN sn_fleet_auto_authorization.update_time
+						ELSE EXCLUDED.update_time
+					END
 			`,
 			key, authorization.NetworkId, authorization.Coldkey[:], authorization.Hotkey[:], authorization.FleetId[:], authorization.Message, authorization.Signature, now,
 		))
+		if previous != nil && [32]byte(previous) != authorization.Hotkey {
+			// the devices signed these for the hotkey just replaced. Bound to it they
+			// couldn't be bound to the new one until those bindings end. One already
+			// signed by the relay may still land
+			cancelSnFleetAutoBindsInTx(ctx, tx, key, authorization.NetworkId, nil, "the network authorized another hotkey", now)
+		}
 		oweSubnetConsentNoticeInTx(ctx, tx, authorization.NetworkId, SecurityWalletDestinationFleetHotkey, func() *securityWallet {
 			return subnetStoredKeyWallet(previous)
 		}, authorization.Hotkey, 0, 0)
@@ -199,6 +253,24 @@ func SetSnFleetAutoAuthorization(ctx context.Context, deploymentKey StDeployment
 
 type snFleetAutoAbort struct {
 	cause error
+}
+
+// Ends the network's binds that nothing has been signed for, or one client's of them. The
+// relay marks a row as sent only while it's still queued, so one it's about to sign isn't
+// sent either.
+func cancelSnFleetAutoBindsInTx(ctx context.Context, tx server.PgTx, key string, networkId server.Id, clientId *server.Id, reason string, now time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE sn_fleet_auto_relay SET status = $5, error = $6, update_time = $7
+			WHERE deployment_key = $1 AND network_id = $2 AND kind = $3 AND status = $4
+				AND ($8::uuid IS NULL OR relay_id IN (
+					SELECT relay_id FROM sn_fleet_auto_member
+					WHERE deployment_key = $1 AND network_id = $2 AND client_id = $8 AND relay_id IS NOT NULL
+				))
+		`,
+		key, networkId, SnFleetAutoRelayBind, SnFleetAutoRelayQueued, SnFleetAutoRelayFailed, reason, now, clientId,
+	))
 }
 
 func GetSnFleetAutoAuthorization(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id) (authorization *SnFleetAutoAuthorization) {
@@ -247,33 +319,72 @@ func GetSnFleetAutoNetworkIds(ctx context.Context, deploymentKey StDeploymentKey
 	return networkIds
 }
 
+// The hotkeys the deployment's networks authorized, whose UIDs the metagraph census reads.
+func GetSnFleetAutoHotkeys(ctx context.Context, deploymentKey StDeploymentKey) [][32]byte {
+	key := requireStDeploymentKey(deploymentKey)
+	hotkeys := [][32]byte{}
+	server.Db(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, `SELECT hotkey FROM sn_fleet_auto_authorization WHERE deployment_key = $1 ORDER BY create_time, network_id`, key)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				var hotkey []byte
+				server.Raise(rows.Scan(&hotkey))
+				hotkeys = append(hotkeys, [32]byte(hotkey))
+			}
+		})
+	})
+	return hotkeys
+}
+
 // Records that a device of an authorized network asked: it runs a release with this
-// support and has signing on.
-func TouchSnFleetAutoDevice(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id, clientId server.Id, now time.Time) {
+// support and has signing on. Returns whether it left earlier.
+func TouchSnFleetAutoDevice(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id, clientId server.Id, now time.Time) (left bool) {
 	key := requireStDeploymentKey(deploymentKey)
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
+		server.Raise(tx.QueryRow(
 			ctx,
 			`
 				INSERT INTO sn_fleet_auto_device (deployment_key, network_id, client_id, last_check_time)
 				VALUES ($1, $2, $3, $4)
 				ON CONFLICT (deployment_key, network_id, client_id) DO UPDATE SET last_check_time = EXCLUDED.last_check_time
+				RETURNING left_time IS NOT NULL
 			`,
 			key, networkId, clientId, now,
-		))
+		).Scan(&left))
 		// one statement, so a device's parallel requests don't fail each other
 	}, server.TxReadCommitted)
+	return
 }
 
-// The network's devices that asked since then. A device that left is included, so
-// the plan can tell it from one that never asked.
+// Records that a device asked and can't sign for the network's authorization, since it
+// pinned another key: it no longer counts as one that asked. A device that left stays
+// marked as left. Returns whether it left earlier.
+func RemoveSnFleetAutoDevice(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id, clientId server.Id, now time.Time) (left bool) {
+	key := requireStDeploymentKey(deploymentKey)
+	server.Tx(ctx, func(tx server.PgTx) {
+		left = 0 < server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE sn_fleet_auto_device SET last_check_time = $4 WHERE deployment_key = $1 AND network_id = $2 AND client_id = $3 AND left_time IS NOT NULL`,
+			key, networkId, clientId, now,
+		)).RowsAffected()
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`DELETE FROM sn_fleet_auto_device WHERE deployment_key = $1 AND network_id = $2 AND client_id = $3 AND left_time IS NULL`,
+			key, networkId, clientId,
+		))
+	}, server.TxReadCommitted)
+	return
+}
+
+// The network's devices that asked since then, the most recent first. A device that left
+// is included, so the plan can tell it from one that never asked.
 func GetSnFleetAutoDevices(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id, since time.Time) []*SnFleetAutoDevice {
 	key := requireStDeploymentKey(deploymentKey)
 	devices := []*SnFleetAutoDevice{}
 	server.Db(ctx, func(conn server.PgConn) {
 		rows, err := conn.Query(
 			ctx,
-			`SELECT network_id, client_id, last_check_time, left_time FROM sn_fleet_auto_device WHERE deployment_key = $1 AND network_id = $2 AND $3 <= last_check_time ORDER BY client_id`,
+			`SELECT network_id, client_id, last_check_time, left_time FROM sn_fleet_auto_device WHERE deployment_key = $1 AND network_id = $2 AND $3 <= last_check_time ORDER BY last_check_time DESC, client_id`,
 			key, networkId, since,
 		)
 		server.WithPgResult(rows, err, func() {
@@ -301,25 +412,42 @@ func SetSnFleetAutoDeviceLeft(ctx context.Context, deploymentKey StDeploymentKey
 			`,
 			key, networkId, clientId, now,
 		))
-		// a binding not yet on chain is dropped. Its relay row, if any, is the
-		// relay's: a sent transaction may still land and is revoked by its own Leave
+		// a binding not yet on chain is dropped, with its bind when nothing is signed
+		// for it. A sent transaction may still land and is revoked by its own Leave,
+		// which the device is asked for again then
+		cancelSnFleetAutoBindsInTx(ctx, tx, key, networkId, &clientId, "the device left", now)
 		server.RaisePgResult(tx.Exec(
 			ctx,
-			`UPDATE sn_fleet_auto_member SET refusal = 'device_left', update_time = $4 WHERE deployment_key = $1 AND network_id = $2 AND client_id = $3 AND relay_id IS NULL AND digest IS NOT NULL AND refusal IS NULL`,
+			`
+				UPDATE sn_fleet_auto_member SET refusal = 'device_left', update_time = $4
+				WHERE deployment_key = $1 AND network_id = $2 AND client_id = $3 AND digest IS NOT NULL AND refusal IS NULL
+					AND (relay_id IS NULL OR EXISTS (
+						SELECT 1 FROM sn_fleet_auto_relay
+						WHERE sn_fleet_auto_relay.relay_id = sn_fleet_auto_member.relay_id AND sn_fleet_auto_relay.status = 'failed' AND sn_fleet_auto_relay.tx_hash IS NULL
+					))
+			`,
 			key, networkId, clientId, now,
 		))
 	})
 }
 
-// The network has asked before, but a person reset this device: it may be chosen
-// again.
-func ClearSnFleetAutoDeviceLeft(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id, clientId server.Id) {
+// A person reset this device, or it never pinned a key: it may be chosen again, and what
+// it refused before says nothing about it now. A binding still open is offered again.
+func ResetSnFleetAutoDevice(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id, clientId server.Id) {
 	key := requireStDeploymentKey(deploymentKey)
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`UPDATE sn_fleet_auto_device SET left_time = NULL WHERE deployment_key = $1 AND network_id = $2 AND client_id = $3`,
 			key, networkId, clientId,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE sn_fleet_auto_member SET refusal = NULL, update_time = $4
+				WHERE deployment_key = $1 AND network_id = $2 AND client_id = $3 AND refusal IS NOT NULL
+			`,
+			key, networkId, clientId, server.NowUtc(),
 		))
 	})
 }
@@ -633,6 +761,17 @@ func EnqueueSnFleetAutoRelay(ctx context.Context, deploymentKey StDeploymentKey,
 	return
 }
 
+// Whether an open relay row is still owed. A deleted account's binds and top-up that
+// nothing was signed for aren't: they would spend a key's money for nobody. What was
+// signed may land, and a Leave ends a binding whoever asks.
+func snFleetAutoRelayOwedSql(alias string) string {
+	return `(
+		` + alias + `.status = 'sent' OR
+		` + alias + `.kind = 'revoke' OR
+		EXISTS (SELECT 1 FROM network WHERE network.network_id = ` + alias + `.network_id)
+	)`
+}
+
 // The relay's open work, oldest first: what was sent comes before anything new, so
 // one account's nonces stay in order.
 func GetSnFleetAutoRelayOpen(ctx context.Context, deploymentKey StDeploymentKey, limit int) []*SnFleetAutoRelay {
@@ -643,7 +782,7 @@ func GetSnFleetAutoRelayOpen(ctx context.Context, deploymentKey StDeploymentKey,
 			ctx,
 			`
 				SELECT `+snFleetAutoRelayColumns+` FROM sn_fleet_auto_relay
-				WHERE deployment_key = $1 AND status IN ('queued', 'sent')
+				WHERE deployment_key = $1 AND status IN ('queued', 'sent') AND `+snFleetAutoRelayOwedSql("sn_fleet_auto_relay")+`
 				ORDER BY (status = 'sent') DESC, create_time, relay_id
 				LIMIT $2
 			`,
@@ -658,16 +797,87 @@ func GetSnFleetAutoRelayOpen(ctx context.Context, deploymentKey StDeploymentKey,
 	return relays
 }
 
-// The durable record of a signed transaction, written before it is sent. A restart
-// settles it from its receipt or sends the same bytes again.
-func SetSnFleetAutoRelaySent(ctx context.Context, relayId server.Id, fromAddress string, nonce uint64, txHash string, raw []byte) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
+// What a relay key still has to do.
+type SnFleetAutoRelayBacklog struct {
+	Count int64
+	// since when the oldest is as it is: queued, queued again, or sent and not settled
+	OldestTime time.Time
+}
+
+// The open work of each relay key, for the gauges. A key with none is absent.
+func GetSnFleetAutoRelayBacklogs(ctx context.Context, deploymentKey StDeploymentKey) map[string]*SnFleetAutoRelayBacklog {
+	key := requireStDeploymentKey(deploymentKey)
+	keyBacklogs := map[string]*SnFleetAutoRelayBacklog{}
+	server.Db(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(
 			ctx,
-			`UPDATE sn_fleet_auto_relay SET status = $2, from_address = $3, nonce = $4, tx_hash = $5, raw_transaction = $6, update_time = $7 WHERE relay_id = $1`,
-			relayId, SnFleetAutoRelaySent, fromAddress, int64(nonce), txHash, raw, server.NowUtc(),
-		))
+			`
+				SELECT from_key, count(*), min(update_time) FROM sn_fleet_auto_relay
+				WHERE deployment_key = $1 AND status IN ('queued', 'sent') AND `+snFleetAutoRelayOwedSql("sn_fleet_auto_relay")+`
+				GROUP BY from_key
+			`,
+			key,
+		)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				var fromKey string
+				backlog := &SnFleetAutoRelayBacklog{}
+				server.Raise(rows.Scan(&fromKey, &backlog.Count, &backlog.OldestTime))
+				keyBacklogs[fromKey] = backlog
+			}
+		})
 	})
+	return keyBacklogs
+}
+
+// RequeueSnFleetAutoRefusedBinds lets the relay try again what the coordinator refused
+// before anything was signed, once it has waited since `before`: a mirror a little behind
+// refuses a good binding, and trying costs nothing. Only while the binding can still
+// start, for the hotkey the network authorizes, and for a device that didn't leave.
+func RequeueSnFleetAutoRefusedBinds(ctx context.Context, deploymentKey StDeploymentKey, epoch uint64, before time.Time) (requeued int64) {
+	key := requireStDeploymentKey(deploymentKey)
+	server.Tx(ctx, func(tx server.PgTx) {
+		requeued = server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE sn_fleet_auto_relay SET status = 'queued', update_time = $4
+				FROM sn_fleet_auto_member, sn_fleet_auto_generation, sn_fleet_auto_authorization
+				WHERE
+					sn_fleet_auto_relay.deployment_key = $1 AND
+					sn_fleet_auto_relay.kind = $5 AND
+					sn_fleet_auto_relay.status = 'failed' AND
+					sn_fleet_auto_relay.tx_hash IS NULL AND
+					sn_fleet_auto_relay.update_time < $3 AND
+					sn_fleet_auto_member.deployment_key = $1 AND
+					sn_fleet_auto_member.network_id = sn_fleet_auto_relay.network_id AND
+					sn_fleet_auto_member.relay_id = sn_fleet_auto_relay.relay_id AND
+					sn_fleet_auto_member.refusal IS NULL AND
+					$2 < sn_fleet_auto_member.valid_from_epoch AND
+					sn_fleet_auto_generation.deployment_key = $1 AND
+					sn_fleet_auto_generation.network_id = sn_fleet_auto_member.network_id AND
+					sn_fleet_auto_generation.generation = sn_fleet_auto_member.generation AND
+					sn_fleet_auto_authorization.deployment_key = $1 AND
+					sn_fleet_auto_authorization.network_id = sn_fleet_auto_member.network_id AND
+					sn_fleet_auto_authorization.hotkey = sn_fleet_auto_generation.hotkey
+			`,
+			key, int64(epoch), before.UTC(), server.NowUtc(), SnFleetAutoRelayBind,
+		)).RowsAffected()
+	})
+	return
+}
+
+// The durable record of a signed transaction, written before it is sent. A restart
+// settles it from its receipt or sends the same bytes again. Returns false when the row is
+// no longer queued, or gone: the transaction must not be sent then.
+func SetSnFleetAutoRelaySent(ctx context.Context, relayId server.Id, fromAddress string, nonce uint64, txHash string, raw []byte) (stored bool) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		stored = 0 < server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE sn_fleet_auto_relay SET status = $2, from_address = $3, nonce = $4, tx_hash = $5, raw_transaction = $6, error = NULL, update_time = $7 WHERE relay_id = $1 AND status = $8`,
+			relayId, SnFleetAutoRelaySent, fromAddress, int64(nonce), txHash, raw, server.NowUtc(), SnFleetAutoRelayQueued,
+		)).RowsAffected()
+	})
+	return
 }
 
 func SetSnFleetAutoRelaySettled(ctx context.Context, relayId server.Id, status string, relayError string) {
@@ -715,6 +925,20 @@ func GetSnFleetAutoRelay(ctx context.Context, relayId server.Id) (relay *SnFleet
 	return
 }
 
+// One relay row by its operation, nil when there's none.
+func GetSnFleetAutoRelayOfOperation(ctx context.Context, deploymentKey StDeploymentKey, operation string) (relay *SnFleetAutoRelay) {
+	key := requireStDeploymentKey(deploymentKey)
+	server.Db(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, `SELECT `+snFleetAutoRelayColumns+` FROM sn_fleet_auto_relay WHERE deployment_key = $1 AND operation = $2`, key, operation)
+		server.WithPgResult(rows, err, func() {
+			if rows.Next() {
+				relay = scanSnFleetAutoRelay(rows)
+			}
+		})
+	})
+	return
+}
+
 // ClaimSnFleetAutoTopUp takes the network's one top-up and queues its transfer in the
 // same transaction. A network that had one gets false, whatever happened to it.
 func ClaimSnFleetAutoTopUp(ctx context.Context, deploymentKey StDeploymentKey, topUp *SnFleetAutoTopUp, relay *SnFleetAutoRelay) (claimed bool) {
@@ -740,6 +964,35 @@ func ClaimSnFleetAutoTopUp(ctx context.Context, deploymentKey StDeploymentKey, t
 	return
 }
 
+// RetrySnFleetAutoTopUp queues the transfer again in place of one that paid nothing
+// (SnFleetAutoTopUp.Unpaid), whose relay is named, so of two requests at once one wins. A
+// row that was never signed goes, and one that was stays for its nonce.
+func RetrySnFleetAutoTopUp(ctx context.Context, deploymentKey StDeploymentKey, unpaidRelayId server.Id, topUp *SnFleetAutoTopUp, relay *SnFleetAutoRelay) (claimed bool) {
+	key := requireStDeploymentKey(deploymentKey)
+	server.Tx(ctx, func(tx server.PgTx) {
+		claimed = false
+		tag, err := tx.Exec(
+			ctx,
+			`
+				UPDATE sn_fleet_auto_top_up SET coldkey = $4, burn_rao = $5, fee_rao = $6, amount_rao = $7, relay_id = $8, create_time = $9
+				WHERE deployment_key = $1 AND network_id = $2 AND relay_id = $3
+			`,
+			key, topUp.NetworkId, unpaidRelayId, topUp.Coldkey[:], int64(topUp.BurnRao), int64(topUp.FeeRao), int64(topUp.AmountRao), relay.RelayId, server.NowUtc(),
+		)
+		server.Raise(err)
+		if tag.RowsAffected() == 0 {
+			return
+		}
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sn_fleet_auto_relay WHERE relay_id = $1 AND status = 'failed' AND tx_hash IS NULL`, unpaidRelayId))
+		if !snFleetAutoEnqueueRelayInTx(ctx, tx, key, relay) {
+			// nothing is kept of a try whose name is taken
+			server.Raise(fmt.Errorf("the top-up %s is queued already", relay.Operation))
+		}
+		claimed = true
+	})
+	return
+}
+
 // The network's one top-up with where it stands, nil before it has had one.
 func GetSnFleetAutoTopUp(ctx context.Context, deploymentKey StDeploymentKey, networkId server.Id) (topUp *SnFleetAutoTopUp) {
 	key := requireStDeploymentKey(deploymentKey)
@@ -747,7 +1000,8 @@ func GetSnFleetAutoTopUp(ctx context.Context, deploymentKey StDeploymentKey, net
 		rows, err := conn.Query(
 			ctx,
 			`
-				SELECT t.network_id, t.coldkey, t.burn_rao, t.fee_rao, t.amount_rao, t.relay_id, t.create_time, r.status
+				SELECT t.network_id, t.coldkey, t.burn_rao, t.fee_rao, t.amount_rao, t.relay_id, t.create_time,
+					r.status, COALESCE(r.error, ''), r.tx_hash IS NOT NULL, r.update_time, r.operation
 				FROM sn_fleet_auto_top_up t
 				INNER JOIN sn_fleet_auto_relay r ON r.relay_id = t.relay_id
 				WHERE t.deployment_key = $1 AND t.network_id = $2
@@ -759,7 +1013,9 @@ func GetSnFleetAutoTopUp(ctx context.Context, deploymentKey StDeploymentKey, net
 				topUp = &SnFleetAutoTopUp{}
 				var coldkey []byte
 				var burn, fee, amount int64
-				server.Raise(rows.Scan(&topUp.NetworkId, &coldkey, &burn, &fee, &amount, &topUp.RelayId, &topUp.CreateTime, &topUp.Status))
+				var operation string
+				server.Raise(rows.Scan(&topUp.NetworkId, &coldkey, &burn, &fee, &amount, &topUp.RelayId, &topUp.CreateTime, &topUp.Status, &topUp.Error, &topUp.Signed, &topUp.StatusTime, &operation))
+				topUp.Try = snFleetAutoTopUpTry(networkId, operation)
 				topUp.Coldkey, topUp.BurnRao, topUp.FeeRao, topUp.AmountRao = [32]byte(coldkey), uint64(burn), uint64(fee), uint64(amount)
 			}
 		})

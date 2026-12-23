@@ -231,7 +231,8 @@ type stripeCardFailure struct {
 	CustomerId      string
 	PaymentIntentId string
 	// the card, by its fingerprint, else its payment method id, "" when the
-	// event names neither: a session's declined cards are counted by it
+	// event names neither: a session's declined cards are compared by it. In
+	// memory only: it is never stored, logged or a label
 	CardKey string
 }
 
@@ -262,6 +263,14 @@ type stripeCardFailureChargeObject struct {
 	} `json:"payment_method_details"`
 }
 
+// The card the charge failed on (see stripeCardFailure.CardKey).
+func (self *stripeCardFailureChargeObject) cardKey() string {
+	if details := self.PaymentMethodDetails; details != nil && details.Card != nil && details.Card.Fingerprint != "" {
+		return "card:" + details.Card.Fingerprint
+	}
+	return stripeIdFromRaw(self.PaymentMethod)
+}
+
 // The fields of a setup_intent.setup_failed SetupIntent the watch reads.
 type stripeCardFailureSetupIntentObject struct {
 	Id             string            `json:"id"`
@@ -278,6 +287,18 @@ type stripeCardFailureSetupIntentObject struct {
 			} `json:"card"`
 		} `json:"payment_method"`
 	} `json:"last_setup_error"`
+}
+
+// The card the setup failed on (see stripeCardFailure.CardKey).
+func (self *stripeCardFailureSetupIntentObject) cardKey() string {
+	if self.LastSetupError == nil || self.LastSetupError.PaymentMethod == nil {
+		return ""
+	}
+	paymentMethod := self.LastSetupError.PaymentMethod
+	if paymentMethod.Card != nil && paymentMethod.Card.Fingerprint != "" {
+		return "card:" + paymentMethod.Card.Fingerprint
+	}
+	return paymentMethod.Id
 }
 
 // stripeCardFailurePaymentMethodType reports whether a failure on a payment
@@ -461,10 +482,7 @@ func (self *stripeCardFailureRecorder) readFailure(ctx context.Context, event *S
 		if intentId == "" {
 			intentId = charge.Id
 		}
-		failure.CardKey = stripeIdFromRaw(charge.PaymentMethod)
-		if details := charge.PaymentMethodDetails; details != nil && details.Card != nil && details.Card.Fingerprint != "" {
-			failure.CardKey = "card:" + details.Card.Fingerprint
-		}
+		failure.CardKey = charge.cardKey()
 	case "setup_intent.setup_failed":
 		var setupIntent stripeCardFailureSetupIntentObject
 		if err := json.Unmarshal(event.Data.Object, &setupIntent); err != nil {
@@ -477,13 +495,8 @@ func (self *stripeCardFailureRecorder) readFailure(ctx context.Context, event *S
 				return nil
 			}
 			code, declineCode = setupError.Code, setupError.DeclineCode
-			if paymentMethod := setupError.PaymentMethod; paymentMethod != nil {
-				failure.CardKey = paymentMethod.Id
-				if paymentMethod.Card != nil && paymentMethod.Card.Fingerprint != "" {
-					failure.CardKey = "card:" + paymentMethod.Card.Fingerprint
-				}
-			}
 		}
+		failure.CardKey = setupIntent.cardKey()
 		failure.Kind = stripeCardFailureKindSetup
 		failure.ReasonClass = stripeCardFailureReasonClass(code, declineCode, "")
 		customerId = stripeIdFromRaw(setupIntent.Customer)

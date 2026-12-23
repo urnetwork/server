@@ -24,6 +24,9 @@ func appleRefundTestSubscribe(
 	networkId server.Id,
 	transactionId string,
 ) {
+	// the period's own balance holds no data, so only the cycle's grant shows
+	// whether a revocation ends the data
+	setProCycleTestData(t, 10*model.Tib)
 	now := server.NowUtc().Truncate(time.Millisecond)
 	processed, err := ProcessAppleNotification(ctx, AppleNotificationDecodedPayload{
 		NotificationType: "SUBSCRIBED",
@@ -42,6 +45,7 @@ func appleRefundTestSubscribe(
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, processed, true)
 	connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+	connect.AssertEqual(t, proCycleTestActiveBytes(ctx, networkId), 10*model.Tib)
 }
 
 // appleRevocationNotification builds a REFUND/REVOKE payload: the same

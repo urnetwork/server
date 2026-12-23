@@ -404,11 +404,11 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		}
 		common.tier = tierWarn
 		common.class = "payment-second-subscription"
-		common.symptom = fmt.Sprintf("%d new card subscription(s) were credited beside another one that bills the same account, in 24 hours", count)
-		common.mechanism = "The customer pays for the same days twice. A checkout is refused while another subscription bills the account, but only when it is made, so two checkouts opened before either was paid can both be paid. The credit of the second one's first invoice finds the first (controller stripeRecordSecondSubscriptionInTx), credits the payment and records this."
-		common.context = "The durable event (payment_reconciliation_event, store=stripe, action=second_subscription, evidence=the new subscription's first invoice) carries the new subscription and the market of the other one. Written once per invoice; a renewal or a plan switch writes none. The count is distinct invoices."
+		common.symptom = fmt.Sprintf("%d free trial(s) of a card subscription started beside another card subscription of the same account, in 24 hours", count)
+		common.mechanism = "The customer will pay two card plans that renew. A checkout is refused while another card subscription bills the account, but only when it is made, so two checkouts opened before either was finished can both be. The credit of the second one's first invoice finds the first (controller stripeRecordSecondSubscriptionInTx), credits the trial and records this. A second one that is paid records nothing: its days start after the other's, whose renewal is turned off."
+		common.context = "The durable event (payment_reconciliation_event, store=stripe, action=second_subscription, evidence=the new subscription's first invoice) carries the new subscription and the market of the other one. Written once per invoice; a renewal or a plan switch writes none. A subscription that was canceled at once, with days left, is counted as the other one too. The count is distinct invoices."
 		common.baseline = "An account is billed by one recurring subscription at a time."
-		common.action = "Bring each one to the owner, who decides with the customer which subscription stays: the other is canceled where it was bought, and its unused payment is refunded only on the owner's go. Nothing is refunded or canceled by itself. If they come in number, check that the checkout's refusal (stripeNewSubscriptionRefusal) still runs."
+		common.action = "Read at Stripe whether the other subscription still bills; if it was canceled, nothing is left to do. Bring each other one to the owner, who decides with the customer which subscription stays: the other is canceled where it was bought, and its unused payment is refunded only on the owner's go. Nothing is refunded or canceled by itself. If they come in number, check that the checkout's refusal (stripeNewSubscriptionRefusal) still runs."
 		common.verify = "Each account has one subscription that renews, with the second payment refunded or kept by a documented decision. The 24-hour count can remain until its window expires; aging out does not prove disposition."
 	case "other_renewal_left_on":
 		switch target {
@@ -418,11 +418,11 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		}
 		common.tier = tierWarn
 		common.class = "payment-other-renewal-left-on"
-		common.symptom = fmt.Sprintf("%d plan(s) at %s could not be read or turned off for an hour after a crypto plan was credited beside them, in 24 hours", count, target)
-		common.mechanism = "A crypto plan is credited beside a plan that renews, and a task then turns that renewal off (controller TurnOffOtherRenewals). The store refused or did not answer every attempt of the first hour, so it may charge the customer again."
+		common.symptom = fmt.Sprintf("%d plan(s) at %s could not be read, turned off or given their next charge for an hour after a plan was credited beside another one, in 24 hours", count, target)
+		common.mechanism = "A plan is credited beside a plan that renews, and a task then turns that renewal off (controller TurnOffOtherRenewals). A card plan credited beside days already paid for starts after them, and a task moves its next charge at Stripe to the end of its own period (controller MoveStripeRenewal). The store refused or did not answer every attempt of the first hour, so it may charge the customer again, or too early."
 		common.context = "The durable event (payment_reconciliation_event, action=other_renewal_left_on, evidence=the network and the credit's day) is written once per day and store. The task goes on, at least hourly. urnetwork_crypto_pay_other_renewals_total counts the attempts by store and outcome. A plan in the App Store that only the customer can cancel records nothing."
-		common.baseline = "Every plan the server can turn off is off within minutes of the crypto payment."
-		common.action = "Read the task's log lines ([cryptopay]could not turn off, could not read) for the store's answer: a revoked key, a missing permission or an outage. Repair that; the next attempt turns the renewal off. If the store has charged the customer meanwhile, bring it to the owner. Nothing is refunded by itself."
+		common.baseline = "Every plan the server can turn off is off, and every charge it moves is moved, within minutes of the payment."
+		common.action = "Read the task's log lines ([cryptopay]could not turn off, could not read; [stripe]could not move the next charge) for the store's answer: a revoked key, a missing permission or an outage. Repair that; the next attempt does it. If the store has charged the customer meanwhile, bring it to the owner. Nothing is refunded by itself."
 		common.verify = "The task's next run logs that it turned the renewal off, and the count of new events stops. The 24-hour count can remain until its window expires."
 	case "credit_unfulfillable":
 		if target == "gift" {

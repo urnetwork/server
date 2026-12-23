@@ -60,7 +60,8 @@ type SnIncentiveUid struct {
 	LastUpdate      uint64
 	ValidatorPermit bool
 	ValidatorTrust  uint16
-	// the holder was read: every permitted validator's and bound fleet's UID
+	// the holder was read: every permitted validator's and bound fleet's UID, and
+	// every UID a hotkey authorized for a Top 200 claim holds
 	HolderRead          bool
 	Hotkey              [32]byte
 	BlockAtRegistration uint64
