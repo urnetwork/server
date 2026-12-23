@@ -546,14 +546,13 @@ func TestE2eUserDec4(t *testing.T) {
 				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
 			}},
 			draws: map[string]int64{sidecar.QuotaMeterMx: int64(7 * len(newsBody)), sidecar.QuotaMeterEvs: int64(7 * len(newsBody))},
-			// The first device with an entry to write files its member's vault: Ana's phone, with the request her
-			// Unsubscribe waits on. Ben writes none, so he has none.
+			// a member's vault, which the close takes on its own, is in no line
 			statements: []string{
 				"repo_create(directory) by Ana's laptop",
 				"repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
 				"repo_create(mailbox) by Ben's laptop", "sidecar_admit by Ana's laptop",
-				"key_register by Ana's phone", "repo_create(vault) by Ana's phone",
+				"key_register by Ana's phone",
 			},
 		})
 		closing.finish(ctx, t)
@@ -837,7 +836,6 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 		if err := shops.AddDomain(shopDomain, "plainhost", sidecartest.FakeDnsHostZoneSettings{NoConnect: true}); err != nil {
 			t.Fatal(err)
 		}
-		world.dnssec.attached.internet.Store(shops)
 		userVariantCleanup(t, func() { world.dnssec.attached.internet.Store(nil) })
 
 		// the phone answers its own request, so it asks for her face or fingerprint
@@ -875,9 +873,13 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 		const body = "Every lamp in the shop is half price until Sunday."
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "reported message", body)
+		// the shop's name is in the DNS while its mail comes in. The platform's own names are not in this internet, and Ana's
+		// computer signs no mail until its key's name answers there, so it is gone again before she reports.
+		world.dnssec.attached.internet.Store(shops)
 		first, original := deliver("lamps@"+shopDomain, "Half price lamps", "lamps-1@"+shopDomain, body)
 		second, _ := deliver("lamps@"+shopDomain, "The last lamps", "lamps-2@"+shopDomain, body)
 		own, _ := deliver(service.Address("offers"), "Send more mail with us", "offers-1@"+service.Domain(), "Our plans start at one coin a month.")
+		world.dnssec.attached.internet.Store(nil)
 		closing.Screens().Reads("phone", "reported message", func(ctx context.Context) (string, error) { return inbox.Read(first.Id) })
 		closing.Screens().Says("phone", "reported message", body)
 
