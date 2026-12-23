@@ -185,6 +185,8 @@ type caseClose struct {
 	logDir  string
 	// the sdk apps the case has opened, for their names in the close
 	appCount atomic.Int64
+	// the sdk apps it hears, by *sdk.Sidecar, each once
+	heardApps sync.Map
 
 	stateLock sync.Mutex
 	world     *World
