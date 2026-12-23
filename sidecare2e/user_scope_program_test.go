@@ -21,6 +21,8 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -47,6 +49,7 @@ const (
 	scope10OutsideText    = "The caterer can load in from four."
 
 	scope10DanaDesk  = "Dana's desk"
+	scope10DanaPhone = "Dana's phone"
 	scope10CleoDesk  = "Cleo's desk"
 	scope10CleoPhone = "Cleo's phone"
 )
@@ -135,7 +138,7 @@ func openScope10Desk(ctx context.Context, t testing.TB, name string, device *sid
 	t.Helper()
 	userProgramHarness(t, device.Sidecar(), engine)
 	desk := &scope10Desk{name: name, terminal: newUserReviewTerminal(t, ctx, directory, instance, device.Sidecar()), writer: writer, vault: vault, engine: engine}
-	desk.terminal.serve(t, sidecar.ProgramExportDaemonMethods(desk.terminal.daemon))
+	desk.terminal.serve(t, sidecar.ProgramExportDaemonMethods(desk.terminal.daemon), sidecar.ProgramImportDaemonMethods(desk.terminal.daemon))
 	return desk
 }
 
@@ -312,13 +315,24 @@ func scope10SheetNames(agents []sidecar.ProgramExportSheetAgent) []string {
 	return names
 }
 
-// Dana gives the program its instructions, its mail tool and a second agent: another version of hers.
+// Dana writes the program's instructions in her app, over the version she read there. Then it takes its mail tool and a
+// second agent, which no surface but a model's reviewed draft adds, so its store saves them as that review does
+// (sidecar/program_editor_review.go). Each is another version of hers.
 func (self *scope10Desk) edit(ctx context.Context, t testing.TB, id sidecar.Id) {
 	t.Helper()
+	starred, programs := self.version(ctx, t, id), self.terminal.app.Programs()
+	raw, err := programs.ReviewTrust(id.String())
+	read := userReviewJson[sidecar.ProgramTrustReview](t, raw, err)
+	raw, err = programs.SetInstructions(id.String(), read.Version.String(), "", scope10LeadInstructions, true)
+	saved := userReviewJson[sidecar.ProgramInstructionsResult](t, raw, err)
 	before := self.version(ctx, t, id)
+	if !saved.Changed || saved.Reapprove || read.Version != starred.EntryId || before.EntryId != saved.Version || before.Replaces == nil || *before.Replaces != starred.EntryId ||
+		before.Source == sidecar.RecordSourceObserved || before.Program.Agents[0].Spec.Instructions != scope10LeadInstructions || self.programEntryCount(ctx, t) != 3 {
+		t.Fatalf("Dana's instructions, saved as %+v over %s, left version %+v", saved, read.Version, before)
+	}
 	edited := before.Program
 	edited.Description = scope10Description
-	edited.Agents[0].Role, edited.Agents[0].Spec.Instructions, edited.Agents[0].Spec.Tools = "Stage lead", scope10LeadInstructions, []string{"mail_send"}
+	edited.Agents[0].Role, edited.Agents[0].Spec.Tools = "Stage lead", []string{"mail_send"}
 	edited.Agents = append(edited.Agents, sidecar.ProgramAgent{Role: "Sound checker", Spec: sidecar.HarnessAgentSpec{Name: scope10Sound,
 		Profile: sidecar.HarnessProfileLocal, Model: irevWorker, Instructions: scope10SoundInstruction, Tools: []string{"read"}, SingleAttempt: true}})
 	edited.Edges = []sidecar.ProgramEdge{{From: scope10Lead, To: scope10Sound, Kind: sidecar.ProgramEdgeLaunches}}
@@ -326,7 +340,7 @@ func (self *scope10Desk) edit(ctx context.Context, t testing.TB, id sidecar.Id) 
 		t.Fatalf("save Dana's edit: %v", err)
 	}
 	after := self.version(ctx, t, id)
-	if after.Replaces == nil || *after.Replaces != before.EntryId || after.EntryId == before.EntryId || self.programEntryCount(ctx, t) != 3 {
+	if after.Replaces == nil || *after.Replaces != before.EntryId || after.EntryId == before.EntryId || self.programEntryCount(ctx, t) != 4 {
 		t.Fatalf("Dana's edit replaced %v, not %s", after.Replaces, before.EntryId)
 	}
 }
@@ -334,7 +348,20 @@ func (self *scope10Desk) edit(ctx context.Context, t testing.TB, id sidecar.Id) 
 // Dana exports the program from her terminal and takes its history along: the file holds what her agents said.
 func (self *scope10Desk) export(ctx context.Context, t testing.TB, id sidecar.Id, path string) {
 	t.Helper()
-	self.terminal.confirm(t, ctx, "History: included", "y", "program", "export", id.String(), "-o", path, "--history")
+	// Her receipt is in her vault before the file is whole, and evs may answer that write 429 past its write budget with
+	// nothing refused. ur then says so, and she asks again.
+	var refused error
+	cli := self.terminal.terminal
+	if err := s5Wait(ctx, func() error {
+		_, refused = answerUserCliPrompt(t, cli.command(ctx, cli.executable, "program", "export", id.String(), "-o", path, "--history"),
+			"History: included", "[y/N] ", "y", nil)
+		if refused != nil && strings.Contains(refused.Error(), protocol.EvsRefusalCode_EVS_REFUSAL_RESOURCE_EXHAUSTED.String()) {
+			return refused
+		}
+		return nil
+	}); err != nil || refused != nil {
+		t.Fatalf("ur program export: %v, %v", refused, err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -569,7 +596,7 @@ func (self *scope10Desk) store(t testing.TB) *sidecar.ProgramStore {
 // The newest version of each of the person's programs, once what the desk saved is pushed.
 func (self *scope10Desk) versions(ctx context.Context, t testing.TB) []*sidecar.ProgramVersion {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	versions, err := self.store(t).List(ctx)
@@ -582,7 +609,7 @@ func (self *scope10Desk) versions(ctx context.Context, t testing.TB) []*sidecar.
 // The newest version of one program, once what the desk saved is pushed.
 func (self *scope10Desk) version(ctx context.Context, t testing.TB, id sidecar.Id) *sidecar.ProgramVersion {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	version, err := self.store(t).Get(ctx, id)
@@ -595,7 +622,7 @@ func (self *scope10Desk) version(ctx context.Context, t testing.TB, id sidecar.I
 // How many entries of each kind the person's vault holds.
 func (self *scope10Desk) kinds(ctx context.Context, t testing.TB) map[sidecar.RecordKind]int {
 	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.writer.Reader().Sync(ctx, self.vault); err != nil {
@@ -619,7 +646,14 @@ func (self *scope10Desk) programEntryCount(ctx context.Context, t testing.TB) in
 // takes the file, history and all, and her import leaves that history in it.
 func TestE2eUserScope10Share(t *testing.T) {
 	qualification := qualifyUserReview(t, "SCOPE-10 share", 2)
-	ran := false
+	requireUserSdkFixture(t)
+	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			qualification.ranInChild()
+		}
+		return
+	}
+	closing := closeTmpl(t, "SCOPE-10", defaultPebbleCaseCloseSettings("SCOPE-10"))
 	var engine *computetest.ScriptedModel
 	withProgramShareWorldOn(t, func(t testing.TB) {
 		worker, judge := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("grader")
@@ -630,13 +664,13 @@ func TestE2eUserScope10Share(t *testing.T) {
 		}
 		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
 	}, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
-		ran = true
 		directory := userReviewRuntimeDirectory(t)
 		dana := openScope10Desk(ctx, t, scope10DanaDesk, shares.desktops[0].device, directory, "dana", shares.desk.vault, shares.desk.writer, engine)
 		dana.terminal.serve(t, sidecar.ProgramShareDaemonMethods(dana.terminal.daemon))
 		id := dana.begin(ctx, t)
 		dana.edit(ctx, t, id)
 		review := dana.share(ctx, t, shares, id)
+		closing.Effects().Did(progShareEffect, review.ShareId)
 		shares.serve(ctx, t, world, shares.desktops[0])
 		qualification.checkpoint(t, world)
 
@@ -668,6 +702,7 @@ func TestE2eUserScope10Share(t *testing.T) {
 			}
 		}
 		checkScope10Hidden(t, "the graph", page)
+		sayUserReview(scope10CleoDesk, "the link's graph", string(page), scope10Lead, scope10Sound, scope10Doors, "Import")
 		response, file := browser.open(ctx, t, shares.page+"/program.agentx")
 		if digest := sha256.Sum256(file); response.StatusCode != http.StatusOK || hex.EncodeToString(digest[:]) != review.AgentxSha256 || int64(len(file)) != review.AgentxByteCount {
 			t.Fatalf("the file Cleo took: status %d, %d bytes of SHA-256 %x, want the %d approved", response.StatusCode, len(file), digest, review.AgentxByteCount)
@@ -678,17 +713,55 @@ func TestE2eUserScope10Share(t *testing.T) {
 			t.Fatal(err)
 		}
 		cleo.trust(ctx, t, cleo.importFile(ctx, t, path, scope10RunAgents()), scope10RunAgents())
+		closing.Effects().Did(scope10ImportEffect, review.AgentxSha256)
 		if engine.Remaining() != 0 {
 			t.Fatalf("%d scripted turns were not asked for", engine.Remaining())
 		}
-		checkUserReviewPrivate(t, world, map[string]string{"the share id": review.ShareId, "a program's instructions": scope10LeadInstructions,
-			"a program's description": scope10Description, "a prompt": scope10Name, "an answer in the history": scope10LeadAnswer})
 		qualification.checkpoint(t, world)
+		dana.closesShare(ctx, t, closing, shares, cleo, id, review)
 		qualification.finish(t)
-	})
-	if !ran && !t.Failed() {
-		qualification.ranInChild()
+	}, closing.join)
+}
+
+// The effect the close counts at Cleo's: a program of her vault, by the hash of the file it came from.
+const scope10ImportEffect = "program in Cleo's vault"
+
+// The hash of the file each program of the vault came from.
+func (self *scope10Desk) importedFiles(t testing.TB) sidecartest.CaseEffectRead {
+	return func(ctx context.Context) ([]string, error) {
+		sources := []string{}
+		for _, version := range self.versions(ctx, t) {
+			sources = append(sources, version.Program.Source)
+		}
+		return sources, nil
 	}
+}
+
+// What the close reads of the link, while everybody's devices are open: Dana's one share, Cleo's one program, the one
+// approval in Dana's vault, and none in Cleo's.
+func (self *scope10Desk) closesShare(ctx context.Context, t testing.TB, closing *caseClose, shares *programShareWorld, cleo *scope10Desk, id sidecar.Id, review *sidecar.ProgramShareReview) {
+	t.Helper()
+	closing.Effects().Read(progShareEffect, func(context.Context) ([]string, error) {
+		ids := []string{}
+		for _, share := range self.page(t, id).Shares {
+			ids = append(ids, share.ShareId)
+		}
+		return ids, nil
+	})
+	closing.Effects().Read(scope10ImportEffect, cleo.importedFiles(t))
+	// the front Dana's desktop serves the link behind asks for its names with a key of its own
+	if err := closing.currentCapture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+		t.Fatal(err)
+	}
+	tmplRecord(closing, "Dana's vault", shares.desk.vault, map[sidecar.Id]string{
+		self.terminal.core.Identity().SidecarId: tmplLaptop, shares.desk.app.Core().Identity().SidecarId: tmplPhone,
+	}, tmplApproved, shares.desk.writer, shares.desk.answers)
+	tmplRecord(closing, "Cleo's vault", cleo.vault, nil, nil, cleo.writer)
+	for kind, text := range map[string]string{"the share id": review.ShareId, "a program's instructions": scope10LeadInstructions,
+		"a program's description": scope10Description, "a prompt": scope10Name, "an answer in the history": scope10LeadAnswer} {
+		closing.Plant(closing.currentCapture(), kind, text)
+	}
+	closing.finish(ctx, t)
 }
 
 // page shows none of the program's instructions or history, nor any of words.
@@ -721,11 +794,12 @@ func (self *scope10Desk) share(ctx context.Context, t testing.TB, shares *progra
 	if !strings.Contains(shown.Text, review.Link) || !strings.Contains(strings.ToLower(shown.Text), "history") {
 		t.Fatalf("the phone's card names no link or no history: %s", shown.Text)
 	}
+	sayUserReview(scope10DanaPhone, "the share's card", shown.Text, review.Link)
 	raw, err = programs.Share(review.ReviewId)
 	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link {
 		t.Fatalf("the approved share: %+v", shared)
 	}
-	if err := self.writer.Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, self.writer); err != nil {
 		t.Fatal(err)
 	}
 	shares.origin, shares.page = "https://"+host, "/"+path

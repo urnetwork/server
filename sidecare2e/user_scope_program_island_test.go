@@ -7,6 +7,8 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -19,7 +21,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -35,6 +36,7 @@ const (
 // and trusts it, and its history stays in the file. No service holds a store of either, nor a word of the program.
 func TestE2eUserScope10Island(t *testing.T) {
 	qualification := qualifyUserReview(t, "SCOPE-10 island", 3)
+	closing := newCaseClose(t, "SCOPE-10", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
@@ -60,14 +62,18 @@ func TestE2eUserScope10Island(t *testing.T) {
 		id := dana.prompt(ctx, t)
 		dana.edit(ctx, t, id)
 		// the definition alone needs no word of the run, so she shares it before her store has taken the history
-		dana.shareFromIsland(ctx, t, id, false)
+		definition := dana.shareFromIsland(ctx, t, id, false)
 		qualification.checkpoint(t, home.World)
 
 		path := filepath.Join(t.TempDir(), "stage.agentx")
 		dana.exportInApp(ctx, t, id, path)
-		dana.shareFromIsland(ctx, t, id, true)
+		whole := dana.shareFromIsland(ctx, t, id, true)
 		qualification.checkpoint(t, home.World)
 
+		file, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cleo.trust(ctx, t, cleo.importFile(ctx, t, path, scope10EditedAgents()), scope10EditedAgents())
 		if engine.Remaining() != 0 {
 			t.Fatalf("%d scripted turns were not asked for", engine.Remaining())
@@ -87,6 +93,45 @@ func TestE2eUserScope10Island(t *testing.T) {
 			privacy.Capture.Forbid(name, []byte(text))
 		}
 		privacy.Check(ctx, t)
+
+		sayUserReview(dana.name, irevRuns, dana.terminal.shown(), scope10LeadAnswer)
+		// her computer asked for each share and she approved it there, since it is all the devices she has
+		approved := []tmplEntry{}
+		for _, review := range []*sidecar.ProgramShareReview{definition, whole} {
+			closing.Effects().Did(progShareEffect, review.ShareId)
+			for _, kind := range []sidecar.RecordKind{sidecar.RecordKindApproval, sidecar.RecordKindApprovalDecision, sidecar.RecordKindApprovalUse} {
+				approved = append(approved, tmplEntry{kind: kind, by: scope10DanaHost})
+			}
+		}
+		closing.Effects().Read(progShareEffect, func(ctx context.Context) ([]string, error) {
+			listed, err := dana.shares(ctx, t, id)
+			ids := []string{}
+			for _, share := range listed {
+				ids = append(ids, share.ShareId)
+			}
+			return ids, err
+		})
+		digest := sha256.Sum256(file)
+		closing.Effects().Did(scope10ImportEffect, hex.EncodeToString(digest[:]))
+		closing.Effects().Read(scope10ImportEffect, cleo.importedFiles(t))
+		tmplRecord(closing, "Dana's vault", dana.vault, map[sidecar.Id]string{dana.terminal.core.Identity().SidecarId: scope10DanaHost}, approved, dana.writer)
+		tmplRecord(closing, "Cleo's vault", cleo.vault, nil, nil, cleo.writer)
+		for kind, text := range map[string]string{"a prompt": scope10Name, "an answer in the history": scope10LeadAnswer,
+			"a program's instructions": scope10LeadInstructions, "a program's description": scope10Description} {
+			closing.Plant(closing.currentCapture(), kind, text)
+		}
+		closing.expect(
+			&caseNetwork{network: home.Network, client: dana.terminal.core.ConfigFollower().Client(), community: true,
+				deviceNames: map[sidecar.Id]string{dana.terminal.core.Identity().SidecarId: scope10DanaHost}, statements: []string{
+					"key_register by " + scope10DanaHost,
+					// the agent she names has a repo of its own (DESIGN-COMPUTE's agent repos, on by default)
+					"repo_create(agents) by " + scope10DanaHost, "repo_create(agent) by " + scope10DanaHost,
+				}},
+			&caseNetwork{network: away.Network, client: cleo.terminal.core.ConfigFollower().Client(), community: true,
+				deviceNames: map[sidecar.Id]string{cleo.terminal.core.Identity().SidecarId: scope10CleoPhone},
+				unwritten:   "Cleo imports a file and trusts its program on her one phone, which her sealed vault keeps and no signed log"},
+		)
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }
@@ -98,7 +143,8 @@ func openScope10App(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	world.OpenPhone(ctx, t)
 	app := world.Phone.app
 	core, memberId := app.Core(), world.Network.MemberId()
-	vaultId := openScope10Vault(ctx, t, core, memberId)
+	// the app makes its member's vault by itself
+	vaultId := awaitWorldMemberVault(ctx, t, core.ConfigFollower(), memberId)
 	if err := s5Wait(ctx, func() error {
 		_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(core.Identity().SidecarId))
 		return err
@@ -159,33 +205,6 @@ func (self *scope10Desk) host(ctx context.Context, t testing.TB) {
 	running.Go(func() { gate.Inbox().Run(runCtx) })
 }
 
-// The member's vault, which their app may be making at the same moment: the first their network's log names is theirs,
-// and a later one goes.
-func openScope10Vault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, memberId sidecar.Id) sidecar.Id {
-	t.Helper()
-	standing := func() (sidecar.Id, bool) {
-		return sidecar.NewRecordAuthView(core.ConfigFollower().Client().State()).Vault(memberId)
-	}
-	if vaultId, ok := standing(); ok {
-		return vaultId
-	}
-	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("make the member's vault: %v", err)
-	}
-	// the state that shows this vault shows every vault filed before it
-	vaultId, ok := standing()
-	if !ok || vaultId == vault.RepoId() {
-		return vault.RepoId()
-	}
-	if err := vault.FiledBy(core.ConfirmedStatements(nil)).Delete(ctx, true); err != nil {
-		t.Fatalf("delete the member's later vault: %v", err)
-	}
-	return vaultId
-}
-
 // Dana prompts a new agent in her app, which answers without a helper: one program at once, and her star a
 // version of its own.
 func (self *scope10Desk) prompt(ctx context.Context, t testing.TB) sidecar.Id {
@@ -242,7 +261,7 @@ func (self *scope10Desk) exportInApp(ctx context.Context, t testing.TB, id sidec
 	t.Helper()
 	// an island's history waits on its device until the first look at the room its store has
 	userRecoveryWait(ctx, t, "the history of "+self.name+" in its own store", func() (bool, error) {
-		if err := self.writer.Flush(ctx); err != nil {
+		if err := flushAttachRecord(ctx, self.writer); err != nil {
 			return false, err
 		}
 		held, err := self.writer.HeldBodies(self.vault)
@@ -269,7 +288,7 @@ func (self *scope10Desk) exportInApp(ctx context.Context, t testing.TB, id sidec
 // Dana shares the program from her island and approves it there. Her share is kept with the link it will always have,
 // and the sheet, the answer and her list say why the link opens for nobody: no evidence ties this device's store to
 // that host. The sign-in of a visitor to it is given to nobody either.
-func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id sidecar.Id, history bool) {
+func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id sidecar.Id, history bool) *sidecar.ProgramShareReview {
 	t.Helper()
 	programs := self.terminal.app.Programs()
 	head := func() uint64 { return self.terminal.core.ConfigFollower().Client().Pin().GetVersion() }
@@ -283,6 +302,7 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 	if review.Warning != sidecar.ProgramCommunityServingProofRequired || len(review.Serving) != 0 {
 		t.Fatalf("the share sheet of an island warns %q and names %d serving devices", review.Warning, len(review.Serving))
 	}
+	sayUserReview(self.name, "the share sheet", raw, scope10Name, scope10Description, string(sidecar.ProgramCommunityServingProofRequired))
 	raw, err = programs.Share(review.ReviewId)
 	pending := userReviewJson[sidecar.ProgramShareResult](t, raw, err)
 	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
@@ -309,14 +329,7 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 		t.Fatalf("the approved share: %+v", shared)
 	}
 
-	shares, err := self.terminal.core.ProgramShares()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := self.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	listed, err := shares.Shares(ctx, id)
+	listed, err := self.shares(ctx, t, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,4 +344,18 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 	if endpoint := oauth.CommunityEdgeEndpoint(label, 443); endpoint != nil {
 		t.Fatalf("the sign-in gives a visitor of an unproved host the audience %v", endpoint.Audience)
 	}
+	return review
+}
+
+// The shares of one program as its person's device lists them, once what it saved is pushed.
+func (self *scope10Desk) shares(ctx context.Context, t testing.TB, id sidecar.Id) ([]*sidecar.ProgramShareView, error) {
+	t.Helper()
+	shares, err := self.terminal.core.ProgramShares()
+	if err != nil {
+		return nil, err
+	}
+	if err := flushAttachRecord(ctx, self.writer); err != nil {
+		return nil, err
+	}
+	return shares.Shares(ctx, id)
 }
