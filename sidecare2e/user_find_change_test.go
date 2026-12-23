@@ -138,10 +138,14 @@ func (self *userFind4Journey) change(ctx context.Context, t testing.TB, repo *us
 // Fails where the phone opened a guide since mark.
 func (self *userFind4Journey) checkRuledOut(t testing.TB, mark int) {
 	t.Helper()
+	read := []string{}
 	for index := range userFindGuideCount {
 		if path, content := userFindGuide(index); self.opened.has(self.phone.core, mark, content) {
-			t.Fatalf("the phone read %s, which its index rules out", path)
+			read = append(read, path)
 		}
+	}
+	if len(read) != 0 {
+		t.Fatalf("the phone read %q, which its index rules out", read)
 	}
 }
 

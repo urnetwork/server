@@ -72,10 +72,10 @@ type userToolAnswered struct {
 	answer string
 }
 
-// The Harness of core with its built-in tools and a local model to script.
-func newUserToolStation(t testing.TB, core *sidecar.Sidecar) *userToolStation {
+// The Harness of core with its built-in tools and a local model to script, one of models where any is given.
+func newUserToolStation(t testing.TB, core *sidecar.Sidecar, models ...*sidecar.InferManifestModel) *userToolStation {
 	t.Helper()
-	model, err := computetest.NewScriptedModel(nil)
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 	if err != nil {
 		t.Fatal(err)
 	}
