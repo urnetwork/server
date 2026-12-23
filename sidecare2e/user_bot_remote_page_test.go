@@ -452,9 +452,16 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the page does not reach the laptop again: %s\n%s", self.page.diagnosis(), laptop.recentLogs())
 	}
 	self.scope = map[string]any{"harness": self.target, "view": managed.View}
-	launch := map[string]any{"name": userBot5PageLookout, "model": computetest.ScriptedModelDefaultName, "tools": []string{"read", "page_reads_all"}}
+	launch := map[string]any{"name": userBot5PageLookout, "model": computetest.ScriptedModelDefaultName, "instructions": "Look after the hall.",
+		"tools": []string{"read", "page_reads_all"}}
 	if refused := self.page.Remote(ctx, t, "chat", "launch", self.scope, launch); refused != nil {
 		t.Error("the laptop opened an agent with a tool only the page names")
+	}
+	// the page hears only a refusal, and the laptop's log says it was the agent's own
+	if err := self.page.await(ctx, func() bool {
+		return strings.Contains(laptop.recentLogs(), "an agent launched from another device did not start: ")
+	}); err != nil {
+		t.Errorf("the laptop refused the page's agent for another reason: %v\n%s", err, laptop.recentLogs())
 	}
 	launch["tools"] = []string{"read"}
 	if err := desk.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userBot5PageLook}, Text: []string{userBot5PageLooked}}); err != nil {
