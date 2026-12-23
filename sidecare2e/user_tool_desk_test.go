@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,6 +62,8 @@ type userToolStation struct {
 	events  *userToolEvents
 	// the last turn that settled, nil before one
 	last *userToolAnswered
+	// what the person replies to a question a run asks them, by its title, as the app sends it
+	replies map[string]string
 }
 
 // An agent and what it last answered.
@@ -241,6 +244,8 @@ type userToolModel struct {
 	// What the case has the Harness quote of its own untainted runs, by the label between the markers: a plan it grades, or
 	// the memory a run left. Quoting it taints no run.
 	own []string
+	// How many calls the case cuts by stopping the agent that made them.
+	stopped int
 
 	stateLock sync.Mutex
 	untainted []string
@@ -326,10 +331,16 @@ func (self *userToolModel) check(t testing.TB) {
 	if remaining := self.Remaining(); remaining != 0 {
 		t.Fatalf("%d scripted turns were never asked for", remaining)
 	}
+	stopped := 0
 	for index, call := range self.Calls() {
-		if call.Err != nil {
+		if stopped < self.stopped && errors.Is(call.Err, context.Canceled) {
+			stopped++
+		} else if call.Err != nil {
 			t.Fatalf("model call %d of %d failed: %v", index+1, len(self.Calls()), call.Err)
 		}
+	}
+	if stopped != self.stopped {
+		t.Fatalf("%d model calls were cut, want %d", stopped, self.stopped)
 	}
 }
 
@@ -424,6 +435,8 @@ type userToolTurn struct {
 	order  []string
 	parked []*sidecar.HarnessParkedCall
 	ended  []*sidecar.HarnessParkedCall
+	// the questions the person replied to
+	asked  []*sidecar.HarnessUiRequest
 	answer string
 	stop   string
 	detail string
@@ -451,11 +464,17 @@ func (self *userToolTurn) call(t testing.TB, id string) *userToolCall {
 // Reads agent's events from index from until it settles.
 func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.HarnessAgent, from int) *userToolTurn {
 	self.t.Helper()
+	return self.readTurn(ctx, agent, from, sidecar.HarnessStopEnded, nil)
+}
+
+// Reads the events match picks, nil for every agent's, from index from until one settles with stop.
+func (self *userToolStation) readTurn(ctx context.Context, agent sidecar.HarnessAgent, from int, stop string, match func(*sidecar.HarnessEvent) bool) *userToolTurn {
+	self.t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
 	defer cancel()
 	turn := &userToolTurn{calls: map[string]*userToolCall{}, next: from}
 	for {
-		event := self.events.await(ctx, self.t, "the turn of "+agent.Name()+" to settle", &turn.next, nil)
+		event := self.events.await(ctx, self.t, "the turn of "+agent.Name()+" to settle", &turn.next, match)
 		switch event.Type {
 		case sidecar.HarnessEventToolExecutionEnd:
 			var id string
@@ -478,8 +497,15 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 			turn.order = append(turn.order, id)
 		case sidecar.HarnessEventUiRequest:
 			// a model that failed asks the person what to do next, and no script answers that
-			if request := event.UiRequest(); request != nil && request.Method == sidecar.HarnessUiSelect && strings.Contains(request.Title, " failed: ") {
+			request := event.UiRequest()
+			if request != nil && request.Method == sidecar.HarnessUiSelect && strings.Contains(request.Title, " failed: ") {
 				self.t.Fatalf("the turn of %s stopped at %q: %s\n%s", agent.Name(), request.Title, request.Message, self.model.lastRefusal())
+			}
+			if request != nil && self.replies[request.Title] != "" {
+				turn.asked = append(turn.asked, request)
+				if err := self.view.RespondUi(request.Id, self.replies[request.Title]); err != nil {
+					self.t.Fatalf("reply to %q: %v", request.Title, err)
+				}
 			}
 		case sidecar.HarnessEventCallParked:
 			turn.parked = append(turn.parked, self.parkedCall(event))
@@ -492,8 +518,8 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 		case sidecar.HarnessEventAgentSettled:
 			event.Decode("stopReason", &turn.stop)
 			event.Decode("errorMessage", &turn.detail)
-			if turn.stop != sidecar.HarnessStopEnded {
-				self.t.Fatalf("the turn of %s ended with %q (%s) after %v", agent.Name(), turn.stop, turn.detail, turn.order)
+			if turn.stop != stop {
+				self.t.Fatalf("the turn of %s ended with %q (%s) after %v, want %q", agent.Name(), turn.stop, turn.detail, turn.order, stop)
 			}
 			self.last = &userToolAnswered{agent: agent, answer: turn.answer}
 			return turn
