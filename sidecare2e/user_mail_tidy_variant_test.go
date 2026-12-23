@@ -131,7 +131,9 @@ func runUserMail6(t *testing.T) {
 		home.takeBack(ctx, t)
 		home.reportSpam(ctx, t)
 
-		if taken := reports.all(); len(taken) != 0 {
+		// a send reads its network's standing first, which reports nothing
+		taken := slices.DeleteFunc(reports.all(), func(route string) bool { return route == "GET /abuse/status" })
+		if len(taken) != 0 {
 			t.Errorf("URnetwork was told of spam it did not carry: %v", taken)
 		}
 		if after := userDecAbuseCaseCount(ctx); after != cases {
@@ -240,6 +242,8 @@ func (self *userMail6Home) linkCalendar(ctx context.Context, t testing.TB) {
 	if err := calendars.SetLink(encode()); err != nil {
 		t.Fatalf("save the calendar's link on the phone: %v", err)
 	}
+	// the phone keeps the calendar's password
+	self.statements = append(self.statements, "repo_create(secret) by phone")
 	for _, capture := range []func(kind string, value []byte){self.Privacy.Capture.AddSecret, self.closing.currentCapture().AddSecret} {
 		capture("calendar password", []byte(userCalendarPassword))
 	}
@@ -720,7 +724,6 @@ func (self *userMail6Home) finish(ctx context.Context, t testing.TB, letter stri
 	if self.Handset.app.Core().StorageMode() != self.mode() {
 		t.Errorf("the phone's storage is %s", self.Handset.app.Core().StorageMode())
 	}
-	self.statements = append(self.statements, "repo_create(secret) by phone")
 }
 
 // Holds a case's network to Community: its mail asked nothing of the hosted stores, and api holds no log of it.
