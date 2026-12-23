@@ -62,6 +62,10 @@ func TestE2eUserTmpl19(t *testing.T) {
 		link := world.reach(ctx, t, room, desk.core)
 		guest := room.room.guest.Sidecar()
 		host.runsIn(guest.Identity().SidecarId, name)
+		// the image's daemon attaches this (sidecar/cli/daemon_clients.go), which hears what is new in Dana's vault
+		if _, err := guest.AddComponent(sidecar.NewEvsComponent(guest.EvsClient())); err != nil {
+			t.Fatalf("have %s hear Dana's vault: %v", name, err)
+		}
 		installTemplateHost(t, ctx, guest, host)
 		func() {
 			host.stateLock.Lock()
