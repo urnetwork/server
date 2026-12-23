@@ -11,6 +11,7 @@
 # lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
+TestE2eUserStore3Page	host-table	store5
 TestE2eUserStore5	host-table	store5
 TestE2eUserUpd1	release-ur	store5
 TestE2eUserUpd1	host-table	store5
