@@ -833,8 +833,13 @@ func (self *userMail5Team) removeBen(ctx context.Context, t testing.TB, ben *use
 		t.Error("the removal did not end Ben's way in alone")
 	}
 	groupRead := controlPlaneRepoScope(self.GroupId, "r")
-	if granted, err := controlPlaneGrantedScopes(ctx, self.World, ben.Computer, WorldBlockEvs, []string{groupRead}); err == nil && granted[groupRead] {
-		t.Error("the service still gives Ben's computer the group's repo")
+	if granted, err := controlPlaneGrantedScopes(ctx, self.World, cleo.Computer, WorldBlockEvs, []string{groupRead}); err != nil || !granted[groupRead] {
+		t.Errorf("the service gives Cleo's computer %v of the group's repo: %v", granted, err)
+	}
+	if granted, err := controlPlaneGrantedScopes(ctx, self.World, ben.Computer, WorldBlockEvs, []string{groupRead}); err == nil {
+		t.Errorf("the service still gives Ben's computer %v of the group's repo", granted)
+	} else if _, code := controlPlaneApiRefusal(err); code != "invalid_scope" {
+		t.Errorf("Ben's computer was refused the group's repo as %v, not invalid_scope", err)
 	}
 }
 
