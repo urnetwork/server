@@ -10,7 +10,6 @@ package sidecare2e
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
