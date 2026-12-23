@@ -58,8 +58,34 @@ func newTmplOwnWorld(t testing.TB, world *tmplChecksWorld, name string) *tmplOwn
 	}); err != nil {
 		t.Fatalf("put the tools' host outside the enclave: %v", err)
 	}
+	// build1 is an enclave, whose fetches leave by the mode it was launched with and by no other way
+	_, remove, err := installUserImportEgress(t.Context(), world.room.Sidecar(), sidecar.EnclaveEgressDirect)
+	if err != nil {
+		t.Fatalf("apply the enclave's egress mode: %v", err)
+	}
+	t.Cleanup(remove)
+	if err := world.room.Sidecar().InstallEnclaveDirectDialerForTest(&tmplOwnRoute{web: web}); err != nil {
+		t.Fatalf("lead the enclave's own route to the tools' host: %v", err)
+	}
 	return &tmplOwnWorld{tmplChecksWorld: world, web: web, language: "Go", artifact: tmplChecksArtifact}
 }
+
+// The last hop of build1's own route: whatever it resolves and dials is the stand-in web's.
+type tmplOwnRoute struct {
+	web *computetest.FakeWeb
+}
+
+// See sidecar.ServiceEgressDialer.
+func (self *tmplOwnRoute) Session(context.Context, *sidecar.ServiceEgressDialArgs) (sidecar.ServiceEgressDialSession, error) {
+	return &tmplOwnSession{userHumanWebSession: &userHumanWebSession{web: self.web}}, nil
+}
+
+type tmplOwnSession struct {
+	*userHumanWebSession
+}
+
+// See sidecar.ServiceEgressDialSession: its own route has no exit.
+func (self *tmplOwnSession) Exit() (sidecar.Id, string) { return sidecar.Id{}, "" }
 
 // Makes a repository of Dana's with these files on main, which her devices read. Her enclave may not open it yet.
 func (self *tmplOwnWorld) repository(ctx context.Context, t testing.TB, files map[string]string) sidecar.Id {
