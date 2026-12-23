@@ -67,27 +67,20 @@ func (self *userImportRoomWorld) openPhoneRooms(ctx context.Context, t testing.T
 		defer self.enclaves.authority.stateLock.Unlock()
 		self.enclaves.authority.members[core.Identity().SidecarId] = self.desk.device.MemberId
 	}()
-	remove, err := core.InstallSshRoster(
-		func(context.Context, sidecar.Id, sidecar.Id) (net.Conn, error) {
-			return nil, errors.New("no device of Dana's serves ssh here")
-		},
-		func(ctx context.Context, networkId sidecar.Id, sidecarId sidecar.Id) (net.Conn, error) {
-			room := self.enclaves.rooms.of(sidecarId)
-			if room == nil || networkId != core.Identity().NetworkId {
-				return nil, errors.New("no such room on this overlay")
-			}
-			room.stateLock.Lock()
-			address := room.sshAddress
-			room.stateLock.Unlock()
-			if address == "" {
-				return nil, errors.New("the room serves no ssh yet")
-			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", address)
-		}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(remove)
+	// the app binds its own roster, whose window to a room is the platform's VPN component: only that dial is the case's
+	core.UseEnclaveSshDialForTest(t, func(ctx context.Context, networkId sidecar.Id, sidecarId sidecar.Id) (net.Conn, error) {
+		room := self.enclaves.rooms.of(sidecarId)
+		if room == nil || networkId != core.Identity().NetworkId {
+			return nil, errors.New("no such room on this overlay")
+		}
+		room.stateLock.Lock()
+		address := room.sshAddress
+		room.stateLock.Unlock()
+		if address == "" {
+			return nil, errors.New("the room serves no ssh yet")
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	})
 }
 
 // What app shows of the notice id.
@@ -218,7 +211,8 @@ func TestE2eUserImp1(t *testing.T) {
 				t.Errorf("%s costs %d an hour on the phone", card.Skill.Name, card.PricePerHour)
 			}
 		}
-		if !slices.Equal(listed, []string{"Engineering " + stack.Name, "Documents and data " + docs.Name, "Infrastructure and security " + infra.Name}) {
+		// in the release's own order, which is by name here
+		if !slices.Equal(listed, []string{"Documents and data " + docs.Name, "Infrastructure and security " + infra.Name, "Engineering " + stack.Name}) {
 			t.Fatalf("the phone lists %q", listed)
 		}
 		review, get := world.openOnPhone(t, stack.Name)

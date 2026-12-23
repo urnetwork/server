@@ -81,6 +81,10 @@ func runUserThr8Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		settings.OpenApp = openThrPhone(clock)
 	})
 
+	// the browser joins while nothing is open, and shows that too
+	self.openPage(ctx, t, pageSettings)
+	self.wantPageLeft(ctx, t, 0, 0, false)
+
 	const prompt = "Write down what waits for me."
 	threads := []map[string]any{}
 	for _, title := range []string{thr8Hours, thr8Bunting} {
@@ -109,33 +113,29 @@ func runUserThr8Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	})
 	clock.advanceTo(t, now.Add(time.Since(now)))
 
-	// the browser joins a week later and holds the same threads
-	self.openPage(ctx, t, pageSettings)
+	// a week later the page shows the same threads, and counts down as Dana drops the questions; the branches are in a
+	// folder of another device, which TestE2eUserThr8 drops there
 	self.wantPageLeft(ctx, t, 2, 3, true)
-	for left := 4; 0 <= left; left-- {
+	for left := 1; 0 <= left; left-- {
 		review := thrLeftOf(t, app)
 		row := (*sidecar.ThreadReviewRow)(nil)
-		for _, group := range review.Groups {
-			if group.Kind != "dropped" && row == nil {
-				row = group.Rows[0]
+		for _, title := range []string{thr8Hours, thr8Bunting} {
+			if found, group := thrTitleRow(t, review, title); found != nil && group != "dropped" && row == nil {
+				row = found
 			}
 		}
 		if row == nil {
-			t.Fatalf("%d threads are left and the phone lists none\n%s", left+1, thrLeftText(review))
+			t.Fatalf("%d questions are left and the phone lists none\n%s", left+1, thrLeftText(review))
 		}
 		thrDropInApp(t, app, row.Id)
-		if left == 0 {
-			break
-		}
-		after := awaitThrLeft(ctx, t, app, "one thread fewer", func(review *sidecar.ThreadReview) bool { return review.Questions+review.Work == left })
-		self.wantPageLeft(ctx, t, after.Questions, after.Work, true)
+		self.wantPageLeft(ctx, t, left, 3, true)
 	}
-	self.wantPageLeft(ctx, t, 0, 0, false)
 
 	capture := closing.currentCapture()
 	closing.Plant(capture, "a question", "the plum bunting")
 	closing.Plant(capture, "a branch", thr8Lamp)
-	self.finish(ctx, t, "sidecar_admit by laptop", "key_register by browser", "repo_create(agents) by phone", "repo_create(agent) by phone")
+	// the browser joins a person who has a vault already, so the device that admits it also confirms it for the vault
+	self.finish(ctx, t, "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "repo_create(agents) by phone", "repo_create(agent) by phone")
 }
 
 // Waits until the page shows that number and the very rows the phone shows.
@@ -162,6 +162,10 @@ func (self *userSite3) wantPageLeft(ctx context.Context, t testing.TB, questions
 	}); err != nil {
 		t.Fatalf("the page never showed %q as the phone does: %v\nthe page: %s\nthe phone: %q\n%s", badge, err, last, want, self.page.diagnosis())
 	}
-	self.closing.Screens().Showed("browser", "what is left open", badge)
-	self.closing.Screens().Says("browser", "what is left open", badge)
+	self.closing.Screens().Showed("browser", "what is left open", last)
+	for _, group := range view.Groups {
+		for _, row := range group.Rows {
+			self.closing.Screens().Says("browser", "what is left open", row.Title)
+		}
+	}
 }

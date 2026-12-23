@@ -120,11 +120,14 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		branch := "ur/guardrails/" + world.monday(ctx, t, 1)
 		tap := world.waiting(ctx, t, tmplDeliveryOpens)
 		works, asked := judged()
-		if len(works) != 1 || works[0].Attempt != 1 || works[0].Answer != "Checked every error these functions drop." || !strings.Contains(works[0].Preview, tmplDeliveryOpens) ||
+		if len(works) != 1 || works[0].Attempt != 1 || works[0].Answer != "Checked every error these functions drop." || !strings.HasPrefix(works[0].Preview, "Open one draft pull request in "+repository+": ") ||
 			!strings.Contains(works[0].Preview, branch) || !slices.ContainsFunc(works[0].Checks, func(check sidecar.ProgramTemplateRunCheck) bool {
 			return check.Name == "errcheck" && check.Fixed == 20 && check.Left == 40
 		}) {
-			t.Fatalf("the reviewer was asked %d times before the tap, with %+v", len(works), works)
+			for _, work := range works {
+				t.Logf("attempt %d for %q after %q, with %+v", work.Attempt, work.Preview, work.Answer, work.Checks)
+			}
+			t.Fatalf("the reviewer was asked %d times before the tap", len(works))
 		}
 		changed := 0
 		for name, text := range works[0].Tree {

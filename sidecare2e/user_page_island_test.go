@@ -90,6 +90,10 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	self.world = newUserVariantWorld(t, settings)
 	ctx, cancel := self.world.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)
+	// no exit is dialed, so the page needs no authority but the one its browser trusts
+	if pageSettings.Roots, err = os.ReadFile(self.world.Ingress.RootPath); err != nil {
+		t.Fatal(err)
+	}
 	self.page = newSitePage(ctx, t, self.world, pageSettings)
 	if hello := self.page.Open(ctx, t, "first"); !hello.MemberDevice || !hello.Persisted {
 		t.Fatalf("ur.io opens as %+v", hello)
@@ -103,7 +107,14 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 func (self *pageIsland) enroll(ctx context.Context, t testing.TB, tab string, state string) *sitePageAdmission {
 	t.Helper()
 	self.page.Enroll(ctx, t, tab)
-	admission := self.page.AwaitAdmission(ctx, t, tab, state)
+	// the page waits from the first tap, and names its device once the device has its keys
+	var admission *sitePageAdmission
+	if err := self.page.await(ctx, func() bool {
+		admission = self.page.AwaitAdmission(ctx, t, tab, state)
+		return admission.SidecarId != ""
+	}); err != nil {
+		t.Fatalf("the page names no device: %v %+v\n%s", err, admission, self.page.diagnosis())
+	}
 	id, err := sidecar.ParseId(admission.SidecarId)
 	if err != nil {
 		t.Fatalf("the page names itself %+v: %v", admission, err)
@@ -382,10 +393,7 @@ func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
 			t.Errorf("the phone lists %v to pair with", candidates)
 		}
 		// asked for by its id all the same, it is no device to pair with
-		adding := world.Laptop.Terminal(ctx, t, "pair", "add", self.id.String())
-		adding.Await("[y/N] ")
-		adding.Answer("yes")
-		if said, err := adding.End(); err == nil || strings.Contains(said, home2Question) {
+		if said, err := world.Laptop.run(ctx, "pair", "add", self.id.String()); err == nil || !strings.Contains(said, "no device listed by that name or id") {
 			t.Errorf("the laptop offers to pair the browser: %q %v", said, err)
 		}
 		for _, operation := range []string{"app_storage_pair", "app_storage_pairings"} {
@@ -424,9 +432,10 @@ func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
 	})
 }
 
-// SITE-3 on Community: Sam's NAS holds the network's store. ur.io shows the store by a number, which is the one the NAS
-// shows for the browser; with her yes on each the browser is a device of hers on that store. Its chat is in the store
-// where her laptop reads it, and nothing of it is with URnetwork. Revoked, it has nothing.
+// SITE-3 on Community: Sam's NAS holds the network's store. Like any device of hers the browser first stands on an island
+// of its own (§11.13.1). ur.io shows the store it found by a number, which is the one the NAS shows for the browser; with
+// her yes on each the browser is a device of hers on that store. Its chat is in the store where her laptop reads it, and
+// nothing of it is with URnetwork. Revoked, it has nothing.
 func TestE2eUserSite3Community(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-3", "node")
 	closing := newCaseClose(t, "SITE-3", nil)
@@ -434,23 +443,19 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self, ctx := openPageIsland(t, closing, userVariantStore, false)
 		page, world := self.page, self.world
 
-		waiting := self.enroll(ctx, t, "first", "waiting")
+		self.enroll(ctx, t, "first", "admitted")
+		var alone *pageIslandStorage
 		if err := page.await(ctx, func() bool {
-			waiting = page.AwaitAdmission(ctx, t, "first", "waiting")
-			return len(waiting.Stores) != 0
+			alone = self.storage(ctx, t, "first")
+			return alone.Join != nil && len(alone.Join.Numbers) != 0
 		}); err != nil {
-			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s", err, waiting, page.diagnosis())
+			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s", err, alone, page.diagnosis())
 		}
-		if len(waiting.Stores) != 1 || waiting.Stores[0].Confirmed {
-			t.Fatalf("ur.io shows the stores %+v", waiting.Stores)
+		if alone.Mode != string(sidecar.StorageModeIsland) || !alone.Local || len(alone.Join.Numbers) != 1 || alone.Join.Numbers[0].Confirmed {
+			t.Fatalf("ur.io's storage screen reads %+v with the stores %+v", alone, alone.Join.Numbers)
 		}
-		number := waiting.Stores[0].Number
+		number := alone.Join.Numbers[0].Number
 		self.privacy.Capture.AddSecret("the store's number", []byte(number))
-		for _, operation := range []string{"app_storage", "app_sessions", "app_inboxes"} {
-			if reply := page.Request(ctx, t, "first", operation, nil); reply.Ok {
-				t.Errorf("a browser no device admitted answers %s: %s", operation, reply.raw)
-			}
-		}
 		if reply := page.Request(ctx, t, "first", "app_storage_join", map[string]any{"number": strings.Repeat("0", 60), "decision": "same", "confirmed": true}); reply.Ok {
 			t.Errorf("the browser takes a store by a number it never showed: %s", reply.raw)
 		}

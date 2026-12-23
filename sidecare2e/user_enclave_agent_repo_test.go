@@ -90,14 +90,18 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 		if message := arrived[0].Message.Message; message.Body != question || message.From.Name != "planner" || message.Thread != sent.Message.Thread {
 			t.Fatalf("the enclave's agent got %+v", message)
 		}
+		// each text is recorded as the device that opened it read it
+		userEncShowed(closing, "the enclave", "its agent's inbox", arrived[0].Message.Message.Body, map[string]string{"question to the enclave's agent": question})
 		replied, err := agents.Send(ctx, &sidecar.AgentSendArgs{From: "builder", To: "planner", Thread: sent.Message.Thread, ThreadRepoId: repoId, Body: answer,
 			RunId: sidecar.NewId(), ToolCallId: "answer", Tainted: true})
 		if err != nil || replied.RepoId != repoId {
 			t.Fatalf("answer from the enclave: %+v, %v", replied, err)
 		}
-		if back := awaitImportMessages(ctx, t, desk, "planner", 1)[0].Message.Message; back.Body != answer || back.From.SidecarId != enclaveId {
+		back := awaitImportMessages(ctx, t, desk, "planner", 1)[0].Message.Message
+		if back.Body != answer || back.From.SidecarId != enclaveId {
 			t.Fatalf("the desk's agent got %+v", back)
 		}
+		userEncShowed(closing, "laptop", "its agent's inbox", back.Body, map[string]string{"answer of the enclave's agent": answer})
 
 		// Dana writes to it from her phone, which shows the thread. What she says lands in its own inbox too
 		awaitWorldRepoKeys(t, ctx, world.World, world.network, repoId)
@@ -117,8 +121,6 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 			t.Fatalf("the phone shows of Dana's thread: %+v", shown)
 		}
 		userEncShowed(closing, "phone", "the thread with the enclave's agent", shown.Threads[0].Messages[0].Body, map[string]string{"message Dana typed": typed})
-		closing.Plant(closing.currentCapture(), "question to the enclave's agent", question)
-		closing.Plant(closing.currentCapture(), "answer of the enclave's agent", answer)
 
 		// the enclave makes no other repo, and its agent keeps the one it has
 		client := core.EvsClient()
@@ -130,6 +132,12 @@ func TestE2eUserEnc2AgentRepo(t *testing.T) {
 		if _, err := client.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_GENERAL}); !errors.As(err, &refused) ||
 			refused.Status != http.StatusForbidden || refused.Code != "config_refused" {
 			t.Errorf("the enclave made a repo of another kind: %v", err)
+		}
+		// nor a second one for the same agent, as two sends at once would file
+		danaId := world.network.MemberId()
+		if _, err := client.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_AGENT, OwnerMemberId: &danaId, LabelMac: acl.Repo(repoId).GetLabelMac()}); !errors.As(err, &refused) ||
+			refused.Status != http.StatusForbidden || refused.Code != "config_refused" {
+			t.Errorf("the enclave made its agent a second repo: %v", err)
 		}
 		again, err := agents.Register(ctx, &sidecar.AgentRegisterArgs{Name: "builder", Harness: "fixture", Model: "fixture", Host: "enclave:build1"})
 		if err != nil || again.Card.AgentRepo != repoId || again.Created {

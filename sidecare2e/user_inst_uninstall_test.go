@@ -121,9 +121,8 @@ func (self *userOffWorld) WriteNote(ctx context.Context, t testing.TB, privacy *
 	self.statements = append(self.statements, "repo_create by "+userOffPhone)
 }
 
-// Dana compares the safety number her computer shows with the one on her phone's card, and approves it there. Nothing
-// of the product carries a waiting device to another device yet, so the test puts it on the phone's list, with the key
-// the network's service has for it.
+// Dana compares the safety number her computer shows with the one on her phone's card, and approves it there. The phone
+// lists the computer by itself, once api names it among her devices.
 func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	// what ur login says after the line, since the address before it has a port of five digits too
@@ -131,13 +130,7 @@ func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffCo
 	if !waits {
 		t.Fatalf("the %s's ur login does not say that it waits for an approval, and by which number:\n%s", on.Name, on.SignedIn)
 	}
-	app, number := self.Phone.app, userVariantNumber(t, shown)
-	if _, err := app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{
-		SidecarId: on.Binding.SidecarId, MemberId: self.Network.MemberId(), IdentityPublicKey: on.Binding.IdentityPublicKey,
-	}); err != nil {
-		t.Fatalf("put the %s on the phone's list: %v", on.Name, err)
-	}
-	item := self.dana.approve(ctx, t, userOffPhone, app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
+	item := self.dana.approve(ctx, t, userOffPhone, self.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{userVariantNumber(t, shown)}})
 	if item.SidecarId == nil || item.SidecarId.String() != on.Binding.SidecarId.String() {
 		t.Fatalf("the card with the %s's number is another device's: %v", on.Name, item.SidecarId)
 	}

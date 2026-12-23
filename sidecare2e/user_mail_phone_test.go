@@ -107,6 +107,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		sending.SenderAddress, sending.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
 		sending.DeliveryTimeout = time.Minute
 		delivery := &WorldMailDelivery{Dns: route, From: from, To: []string{home.address}, Message: message}
+		before := offlineMailWakeCounters()
 		attempt := make(chan error, 1)
 		go func() { attempt <- world.DeliverMail(ctx, delivery, &sending) }()
 
@@ -118,9 +119,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 					wake = submission
 				}
 			case err := <-attempt:
-				t.Fatalf("the sender's session ended before the phone was woken: %v", err)
+				t.Fatalf("the sender's session ended before the phone was woken: %v\n%s", err, userMailWakeState(ctx, world, identity, before, wakes))
 			case <-ctx.Done():
-				t.Fatalf("the sleeping phone was not woken: %v", ctx.Err())
+				t.Fatalf("the sleeping phone was not woken: %v\n%s", ctx.Err(), userMailWakeState(context.WithoutCancel(ctx), world, identity, before, wakes))
 			}
 		}
 		if want := fmt.Sprintf(`{"aps":{"content-available":1},"t":"mail","v":%d}`, wake.Payload.Version); wake.Token != token || string(wake.Body) != want {
@@ -275,6 +276,29 @@ func moveUserMailRow(ctx context.Context, t testing.TB, inbox *sdk.SidecarMailIn
 		left, err := onLaptop(ctx, move.from)
 		return err == nil && left == nil, nil
 	})
+}
+
+// Where a wake that never came stopped: what mxedge held and hinted since before, whether the phone still has its token
+// and hints, and what the push sender did.
+func userMailWakeState(ctx context.Context, world *World, identity *sidecar.SidecarIdentity, before map[string]float64, wakes *pushservice.WakeSender) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	counts := offlineMailWakeCounters()
+	for key, count := range counts {
+		if counts[key] = count - before[key]; counts[key] == 0 {
+			delete(counts, key)
+		}
+	}
+	redis, clientId := world.T3().Host().Redis, connect.Id(identity.ClientId)
+	_, hasToken, tokenErr := redis.Get(ctx, pushservice.HintTokenKey(clientId))
+	topics := []string{}
+	hints, hintErr := redis.StreamRange(ctx, pushservice.HintStreamKey(clientId), "", 100)
+	for _, raw := range hints {
+		if hint, err := pushservice.ParseHintEntry(raw); err == nil {
+			topics = append(topics, hint.Topic)
+		}
+	}
+	return fmt.Sprintf("mxedge and push %v; the phone's token stands: %t (%v), its hints: %q (%v); the push sender: %+v", counts, hasToken, tokenErr, topics, hintErr, wakes.Stats())
 }
 
 // The push sender, which reaches a stand-in for the phone maker's push service alone.

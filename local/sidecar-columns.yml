@@ -1460,6 +1460,10 @@ tables:
       balance_stop_time: compute-4
       bootstrap_sha256: compute-4
       catalog_out: compute-4
+      charge_catalog_version: compute-4
+      charge_cost_per_hour_nano_usd: compute-4
+      charge_member_id: compute-4
+      charge_price_read: compute-4
       create_time: compute-4
       effect_key: compute-4
       egress_mode: compute-4

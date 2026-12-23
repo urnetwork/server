@@ -143,7 +143,8 @@ func newSiteDialogClose(t *testing.T, name string) *caseClose {
 	return closing
 }
 
-// The end of a journey on the page's dialogs, over what Sam's devices and the page signed.
+// The end of a journey on the page's dialogs, over what Sam's devices and the page signed, in its order. The laptop's
+// admission of the page confirms it for its owner in the same act.
 func (self *userSite3) finishDialogs(ctx context.Context, t testing.TB, statements ...string) {
 	t.Helper()
 	record := holdSiteNetwork(self.closing, self.Network, self.Owner.Follower().Client(), map[sidecar.Id]string{
@@ -276,8 +277,8 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if view := safetyRouteView(t, app, siteDialogDisclosure); view.Acknowledged != 2 || !view.Covered || core.Identity().SidecarId == self.pageId {
 		t.Errorf("the phone ends with %+v", view)
 	}
-	self.finishDialogs(ctx, t, "sidecar_admit by laptop", "repo_create(secret) by phone", "key_register by browser", "repo_create(agents) by browser",
-		"repo_create(agent) by browser")
+	self.finishDialogs(ctx, t, "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
+		"repo_create(agents) by browser", "repo_create(agent) by browser")
 }
 
 // Sam connects his notes on the phone, once he has read the text about them there. The text's next version comes out
@@ -343,8 +344,8 @@ func signSiteNotes(t testing.TB, services *userToolServices, edit func(text *sid
 	return signed
 }
 
-// Waits until the phone has sealed the connection's token to the page, which asked for it as it was admitted. The phone
-// answers such asks every few minutes, and at once here.
+// Waits until the phone has sealed the connection's token to the page, which asks for it once it is admitted. Each does
+// so every few minutes: the page's test build every two seconds (testbuild/model_js.go), and the phone at once here.
 func (self *userSite3) sealToPage(ctx context.Context, t testing.TB, repoId sidecar.Id) {
 	t.Helper()
 	core := self.Phone.app.Core()
@@ -389,7 +390,8 @@ func (self *userSite3) awaitTextAsked(ctx context.Context, t testing.TB, bot *si
 		}
 		return asked != nil
 	}); err != nil {
-		t.Fatalf("the bot at ur.io asks Sam for nothing: %v\n%s", err, page.diagnosis())
+		t.Fatalf("the bot at ur.io asks Sam for nothing: %v\nit was last told %.6000s\nand said %.3000s\n%s", err, self.lastTold(t), page.Said("chat", bot),
+			page.diagnosis())
 	}
 	if asked.Method != sidecar.HarnessUiDisclosure || asked.DisclosureId != siteDialogDisclosure || asked.DisclosureVersion != version || asked.Title != "" || asked.Message != "" {
 		t.Fatalf("the bot at ur.io asks %+v", asked)
@@ -497,6 +499,8 @@ func (self *userSite3) requireCodeUnseen(t testing.TB, calls []*computetest.Scri
 func TestE2eUserImp1Page(t *testing.T) {
 	run := newUserVariantRun(t, "IMP-1", "default")
 	requireUserSdkFixture(t)
+	closing := newSiteDialogClose(t, "IMP-1")
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Sam reads a list that every release carries in the open"
 	skills := []*computetest.FakeFeaturedSkill{}
 	for _, name := range append([]string{computetest.FakePackReader}, userImportFeatured...) {
 		pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: t.TempDir()})
@@ -509,12 +513,22 @@ func TestE2eUserImp1Page(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// in the order a release is built in, by category (BuildProgramFeaturedRelease), which a device's list keeps
+	slices.SortFunc(featured.Reviews, func(a, b *computetest.FakeFeaturedReview) int {
+		return slices.Index(userImportFeatured, a.Pin.Name) - slices.Index(userImportFeatured, b.Pin.Name)
+	})
+	reviews, err := json.Marshal(featured.Reviews)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if featured.Json, err = sidecar.CanonicalJson(reviews); err != nil {
+		t.Fatal(err)
+	}
 	restore, err := featured.Install()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
-	closing := newSiteDialogClose(t, "IMP-1")
 	e2eTestEnv().Run(t, func(t testing.TB) { runUserImp1Page(t, run, closing, featured) })
 	run.Complete()
 }
@@ -581,8 +595,11 @@ func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, feat
 			t.Errorf("the page's card of %s: %+v", card.Skill.Name, card)
 		}
 	}
-	if !slices.Equal(names, userImportFeatured) || !reflect.DeepEqual(all.Cards, listed) {
-		t.Fatalf("the page lists %q, and the phone %+v", names, listed)
+	if !slices.Equal(names, userImportFeatured) {
+		t.Errorf("the page lists %q", names)
+	}
+	if !reflect.DeepEqual(all.Cards, listed) {
+		t.Errorf("the page's cards are %+v, and the phone's %+v", all.Cards, listed)
 	}
 	for _, category := range all.Categories {
 		if row := panel(map[string]any{"category": category}); !reflect.DeepEqual(row.Cards, native(category)) {
@@ -603,5 +620,5 @@ func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, feat
 	}
 	closing.Screens().Showed("browser", "Featured skills", string(text))
 	closing.Screens().Says("browser", "Featured skills", userImportFeatured...)
-	self.finishDialogs(ctx, t, "sidecar_admit by laptop", "key_register by browser")
+	self.finishDialogs(ctx, t, "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser")
 }

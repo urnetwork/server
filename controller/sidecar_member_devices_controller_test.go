@@ -152,11 +152,13 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(teamId), sidecar.Id(*created.MemberId), sidecar.Id(phoneKeys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
-		if _, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{
+		base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{
 			SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes,
-		}, phoneSession); err != nil {
+		}, phoneSession)
+		if err != nil {
 			t.Fatal(err)
 		}
+		world.SetTip(&bridge.AuthPin{Version: base.N, Chain: base.Chain})
 
 		_, inviteeId, inviteePersonal := testSwitchPersonalNetwork(t, ctx, "invite-invitee")
 		var member *model.NetworkMember

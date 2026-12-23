@@ -136,7 +136,8 @@ const thr9Badge = "3 questions · 4 unmerged"
 func (self *thr9Review) want() [][]string {
 	return [][]string{
 		{"waiting", "Waiting on you", thr9Hour},
-		{"repository", self.app, thr9Door, thr9BellRow, "Look over " + thr9Labels},
+		// oldest by when each was opened: the scan files a branch an hour after it first saw it
+		{"repository", self.app, thr9Door, "Look over " + thr9Labels, thr9BellRow},
 		{"repository", self.web, thr9Pond, "Look over " + thr9Map},
 		{"others", "Waiting on others", "#1: Lock the garden gate"},
 		{"closed", "Recently closed", "Look over " + thr9Note},
@@ -231,22 +232,29 @@ func (self *thr9Review) walk(ctx context.Context, t testing.TB) []string {
 func (self *thr9Review) look(ctx context.Context, t testing.TB) {
 	t.Helper()
 	before := thrLeftOf(t, self.desk.app).Cursor
-	for index, choices := range [][]string{
+	for index, sheet := range []struct {
+		choices []string
+		// what the last choice's preview says it does
+		preview []string
+	}{
 		{},
-		// Sam hasn't said yet how this repository merges, so Finish asks first
-		{"Finish", "Merge and push", "Confirm finish"},
-		{"Drop", "Confirm drop"},
+		// nothing says yet how this repository merges, and its host takes pull requests
+		{choices: []string{"Finish", "Confirm finish"}, preview: []string{"Check " + thrSessionCheck, "Push " + thr9Bell + " to origin and open a pull request into main"}},
+		{choices: []string{"Drop", "Confirm drop"}, preview: []string{"Branch " + thr9Bell, "Unique commit "}},
 	} {
 		if 0 < index {
 			self.console.openReview(ctx, thr9Badge)
 		}
 		self.openBell(ctx, t)
-		for at, choice := range choices {
+		for at, choice := range sheet.choices {
 			self.console.chooseRow(ctx, choice)
-			if at < len(choices)-1 {
+			if at < len(sheet.choices)-1 {
 				self.console.press(t, userPar12Enter)
 			}
 		}
+		self.console.await(ctx, t, "what "+strings.Join(sheet.choices, ", ")+" does", func(screen *userPar12Screen) bool {
+			return !slices.ContainsFunc(sheet.preview, func(line string) bool { return !screen.holds(line) })
+		})
 		self.escape(ctx, t)
 	}
 	if after := thrLeftOf(t, self.desk.app); after.Cursor != before {

@@ -132,7 +132,7 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		}
 		world := newComputeEnclaveWorld(t, port, settings)
 		defer world.Close()
-		https := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: world.Block(worldBlockComputeLedger)})
+		https := startComputeBudgetTLS(listener, tlsConfig, world.front(&worldLb{block: world.Block(worldBlockComputeLedger)}))
 		defer https.Close()
 		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
@@ -158,12 +158,26 @@ type computeEnclaveWorld struct {
 	extension *enclaveWorldExtension
 	// The broker's installation, read at each run of its block. Nil is the stand-in authority's.
 	install func() *computeservice.ComputeEnclaveInstallation
+	// Asked of each request to the broker before it is served: whether its caller gets no answer. It may have the broker
+	// serve the request first. Nil loses none.
+	lose atomic.Pointer[func(request *http.Request, serve func()) bool]
 
 	brokerLock sync.Mutex
 	// The current broker's copy of every network's configuration.
 	callers *sidecar.AclGateCache
 	// The current broker's copy of every network's abuse standing.
 	standings *model.NetworkAbuseGate
+}
+
+// The way to the broker through next, on which lose drops answers: the caller's connection ends with none.
+func (self *computeEnclaveWorld) front(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		lose := self.lose.Load()
+		if lose != nil && (*lose)(request, func() { next.ServeHTTP(httptest.NewRecorder(), request) }) {
+			panic(http.ErrAbortHandler)
+		}
+		next.ServeHTTP(writer, request)
+	})
 }
 
 // What a case changes of its rooms and its sponsors. A nil member changes nothing.
@@ -1140,6 +1154,8 @@ type enclaveSponsor struct {
 	// Runs between a launch's admission and its bundle, or nil.
 	beforeBundle func(context.Context) error
 	retired      []sidecar.EnclaveLifecycleTarget
+	// Who runs an enclave a case moved to a measured machine (userTeeEnclaves), by its id: the provider and its label.
+	moved map[sidecar.Id][2]string
 }
 
 // Adds a funded network of one member's two devices, each able to launch with the other's approval.
@@ -1694,6 +1710,12 @@ func (self *enclaveSponsor) observe(ctx context.Context, target sidecar.EnclaveL
 	}
 	if view == nil {
 		return nil, sidecar.ErrEnclaveSettingsUnavailable
+	}
+	self.stateLock.Lock()
+	moved, found := self.moved[target.EnclaveId]
+	self.stateLock.Unlock()
+	if found {
+		view.Provider, view.Label = moved[0], moved[1]
 	}
 	row, err := self.readRow(ctx, target.SidecarId)
 	if err != nil {

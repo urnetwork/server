@@ -50,6 +50,10 @@ func TestE2eUserTmpl19(t *testing.T) {
 				t.Fatalf("answer %s at the desk: %v", method.Name, err)
 			}
 		}
+		// the daemon's follower runs the desk's record, which carries an approved schedule to its enclave
+		if _, err := desk.core.AddComponent(sidecar.NewRecordComponent(desk.record)); err != nil {
+			t.Fatalf("run the desk's record: %v", err)
+		}
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
@@ -72,8 +76,11 @@ func TestE2eUserTmpl19(t *testing.T) {
 		t.Cleanup(stop)
 		defer func() {
 			if t.Failed() {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				defer cancel()
 				words, _ := hosted.reported(sidecar.Id{})
-				t.Logf("%s's schedules reported:\n%s", name, words)
+				t.Logf("%s's schedules reported:\n%s\nand it reads\n%s", name, words, guest.DescribeEnclaveProgramsForTest(ctx))
+				t.Logf("the desk's record is sent with %v, and it reads\n%s", desk.record.Flush(ctx), desk.core.DescribeEnclaveProgramsForTest(ctx))
 			}
 		}()
 
@@ -125,11 +132,12 @@ func TestE2eUserTmpl19(t *testing.T) {
 		// what starts nothing
 		asks := func(reply string, more ...string) *userFlTerminal {
 			t.Helper()
-			question := runs
+			// the template's id is enough where she has one program made from it
+			question, named := runs, "guardrails"
 			if len(more) != 0 {
-				question = "Run program " + program.String() + " with these inputs on enclave build2?"
+				question, named = "Run program "+program.String()+" with these inputs on enclave build2?", program.String()
 			}
-			return desk.cli.converse(ctx, []userFlAnswer{{question: question, reply: reply}}, append([]string{"program", "run", program.String()}, more...)...)
+			return desk.cli.converse(ctx, []userFlAnswer{{question: question, reply: reply}}, append([]string{"program", "run", named}, more...)...)
 		}
 		if declined := asks("n"); declined.err != nil || !strings.Contains(declined.output, "Nothing started.") {
 			t.Fatalf("Dana's no: %v\n%s", declined.err, declined.output)

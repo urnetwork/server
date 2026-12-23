@@ -36,6 +36,9 @@ const (
 	// How long the desk's claim on a run lasts. A desk that is awake renews it every half minute, which a jump of its
 	// clock leaves no time for, so it outlasts every week a case lets pass.
 	thrClaim = 40 * thrDay
+	// How often a wait reads what an app shows. Each read brings the app's whole vault up to date, and the case's close
+	// scans all that the world carried within the case's bound (INTEGRATION.md 10.3).
+	thrReadEvery = 250 * time.Millisecond
 )
 
 type thrDesk struct {
@@ -49,6 +52,8 @@ type thrDesk struct {
 	git *computetest.FakeGitClient
 	// the folder their repositories are in, which the scanner watches
 	folder string
+	// Claude Code on the laptop, where the case sets it up: the shared close quits it
+	sessions *thrSessions
 }
 
 // Runs a case at login's desk, with the git host's other people beside them.
@@ -189,6 +194,9 @@ func (self *thrDesk) closes(ctx context.Context, t testing.TB, agentCount int, w
 func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map[string]string, signed func()) {
 	t.Helper()
 	closing := self.closing
+	if self.sessions != nil {
+		self.sessions.quit(ctx, t)
+	}
 	rows := func(review *sidecar.ThreadReview) []string {
 		rows := []string{}
 		for _, group := range review.Groups {
@@ -200,6 +208,10 @@ func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map
 		return rows
 	}
 	kept := rows(thrLeftOf(t, self.desk.app))
+	// nothing runs the desk's record between its writes, as the record's component does in an app
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("send the vault what the laptop wrote last: %v", err)
+	}
 	awaitThrLeft(ctx, t, self.phone.app, "what the laptop lists", func(review *sidecar.ThreadReview) bool { return slices.Equal(rows(review), kept) })
 	closing.once("thread", func() []string { return rows(thrLeftOf(t, self.phone.app)) }, kept...)
 	for device, app := range map[string]*sdk.Sidecar{userToolLaptop: self.desk.app, userToolPhone: self.phone.app} {
@@ -359,11 +371,24 @@ func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what stri
 			t.Logf("the review when %s was waited for:\n%s\nand what ran then:\n%s", what, thrLeftText(review), thrRunning())
 		}
 	}()
-	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
+	awaitPassiveVaultT3(t, ctx, what, thrPaced(func(context.Context) (bool, error) {
 		review = thrLeftOf(t, app)
 		return holds(review), nil
-	})
+	}))
 	return review
+}
+
+// A wait's check that reads at once and then every thrReadEvery, however often the wait asks.
+func thrPaced(check func(context.Context) (bool, error)) func(context.Context) (bool, error) {
+	var read time.Time
+	return func(ctx context.Context) (bool, error) {
+		if !read.IsZero() && time.Since(read) < thrReadEvery {
+			return false, nil
+		}
+		ok, err := check(ctx)
+		read = time.Now()
+		return ok, err
+	}
 }
 
 // What the process has under way in the vault, a Finish, a git command or an answer of the world's: the stacks of a wait

@@ -97,10 +97,39 @@ func (self *tmplChecksReports) words() (string, bool) {
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range slices.Concat(self.installs, self.notices) {
-		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
+		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v%s", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err, tmplCauses(notice.Err)))
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
+}
+
+// What an error's own words leave out for its reader: every cause beneath it, for a case that failed.
+func tmplCauses(err error) string {
+	words, seen := "", ""
+	if err != nil {
+		seen = err.Error()
+	}
+	var walk func(err error)
+	walk = func(err error) {
+		var causes []error
+		switch err := err.(type) {
+		case interface{ Unwrap() []error }:
+			causes = err.Unwrap()
+		case interface{ Unwrap() error }:
+			causes = []error{err.Unwrap()}
+		}
+		for _, cause := range causes {
+			if cause == nil {
+				continue
+			}
+			if text := cause.Error(); !strings.Contains(seen, text) {
+				words, seen = words+"; because "+text, seen+text
+			}
+			walk(cause)
+		}
+	}
+	walk(err)
+	return words
 }
 
 // Forgets the ends a case has looked at.
@@ -385,7 +414,8 @@ func tmplChecksRequest(t testing.TB, request any) string {
 }
 
 // The app's preview of a template on a repository, once the release's checksums cover every tool it names. A scheduled
-// run ends on the repository's own suite, so the CI gate's tools are released with the first template's.
+// run ends on the repository's own suite, so the CI gate's tools are released with the first template's, and a sweep's
+// runs start the repository's formatters too, which are Guardrails' own.
 func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) *sidecar.ProgramTemplatePreview {
 	t.Helper()
 	read := func(template string) *sidecar.ProgramTemplatePreview {
@@ -396,6 +426,9 @@ func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) 
 	if !self.suites[repository] {
 		self.suites[repository] = true
 		missing = append(missing, read("ci-gate").MissingPins...)
+	}
+	if template == "dead-code" {
+		missing = append(missing, read("guardrails").MissingPins...)
 	}
 	preview := read(template)
 	if missing = append(missing, preview.MissingPins...); 0 < len(missing) {

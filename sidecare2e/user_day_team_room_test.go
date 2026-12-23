@@ -89,6 +89,10 @@ func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedge
 	record, directory := userDayTeamRecord(ctx, t, room.machine)
 	agent := newUserDayTeamAgent(ctx, t, edDevice, directory, project.RepoId(), "night-check")
 	room.claim = claimUserDayTeamRun(ctx, t, room.machine, record, agent, "Check the demo overnight.")
+	// a reader judges an announcement at the place in the config log its writer named, so the Team's devices reach it first
+	if err := team.Sync(ctx, room.machine.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
 	readUserDayTeamRun(ctx, t, reader, *room.claim.AnnouncementId, room.machine.Sidecar().Identity().SidecarId, room.claim.Version, sidecar.DirectoryItemActive)
 	worktree := openUserDayTeamBundle(ctx, t, git, room.project, bundlePath, edDevice)
 	if head := runUserDayTeamGit(ctx, t, git, worktree, "rev-parse", "HEAD"); head != commit {
@@ -174,7 +178,7 @@ func requireUserDayTeamLeaverIdle(ctx context.Context, t testing.TB, world *comp
 	}
 }
 
-// Cleo's app shows the week's costs by member and by agent as her device reads them.
+// Cleo's app shows its thirty days' costs by member and by agent, whose last week is as her device reads it.
 func readUserDayTeamSpendInApp(ctx context.Context, t testing.TB, device *sidecart3.T3Device, client *sidecar.ComputeClient) {
 	t.Helper()
 	app := net6SdkApp(t, ctx, device.Sidecar(), sidecar.DaemonComputeMethods(nil))
@@ -191,8 +195,9 @@ func readUserDayTeamSpendInApp(ctx context.Context, t testing.TB, device *sideca
 		if err != nil {
 			t.Fatalf("Cleo's app shows no costs by %s: %v", by, err)
 		}
-		var shown, read any
-		if json.Unmarshal([]byte(answer), &shown) != nil || json.Unmarshal(want, &read) != nil || !reflect.DeepEqual(shown, read) {
+		var shown, read map[string]any
+		if json.Unmarshal([]byte(answer), &shown) != nil || json.Unmarshal(want, &read) != nil || len(spend.Days) == 0 ||
+			!reflect.DeepEqual(userDayTeamSpendWeek(shown, read, len(spend.Days)), any(read)) {
 			t.Errorf("Cleo's app shows other costs by %s than her device reads:\n%s\n%s", by, answer, want)
 		}
 		if closing := caseCloseRunning.Load(); closing != nil {
@@ -200,6 +205,34 @@ func readUserDayTeamSpendInApp(ctx context.Context, t testing.TB, device *sideca
 			closing.Screens().Says(device.Name, "costs by "+string(by), string(sidecar.ComputeChargeKindEnclaveRun.Service()), string(sidecar.ComputeChargeKindWebSearch.Service()))
 		}
 	}
+}
+
+// The app's costs over the last dayCount of its days alone, the window week starts at.
+func userDayTeamSpendWeek(shown map[string]any, week map[string]any, dayCount int) any {
+	var last func(value any) any
+	last = func(value any) any {
+		switch value := value.(type) {
+		case map[string]any:
+			cut := map[string]any{}
+			for key, field := range value {
+				if days, ok := field.([]any); ok && (key == "days" || key == "all_days") && dayCount < len(days) {
+					field = days[len(days)-dayCount:]
+				}
+				cut[key] = last(field)
+			}
+			return cut
+		case []any:
+			cut := []any{}
+			for _, each := range value {
+				cut = append(cut, last(each))
+			}
+			return cut
+		}
+		return value
+	}
+	cut := last(shown).(map[string]any)
+	cut["window_start"] = week["window_start"]
+	return cut
 }
 
 // Globex's page of the demo, by the address its alias gives.
