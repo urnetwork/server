@@ -437,7 +437,7 @@ func TestE2eUserBw8(t *testing.T) {
 				t.Errorf("the history of %s reads %+v, not %s", list.Name, entry, want)
 				continue
 			}
-			texts = append(texts, entry.Card.Name+": "+entry.State)
+			texts = append(texts, entry.Card.Name+": "+entry.State+" "+entry.Card.Key)
 		}
 		bw.closing.Screens().Showed("phone", "history", strings.Join(texts, "\n"))
 		bw.closing.Screens().Says("phone", "history", tides.Name+": unsubscribed", festival.Name+": unsubscribe_failed")
@@ -577,7 +577,7 @@ func TestE2eUserBw8BadServers(t *testing.T) {
 		if entry := history[silent.key()]; entry == nil || entry.State != "unsubscribe_failed" || entry.Failure == "" {
 			t.Errorf("the history of %s reads %+v", silent.Name, entry)
 		} else {
-			bw.closing.Screens().Showed("phone", "history", entry.Card.Name+": "+entry.State)
+			bw.closing.Screens().Showed("phone", "history", entry.Card.Name+": "+entry.State+" "+entry.Card.Key)
 			bw.closing.Screens().Says("phone", "history", silent.Name+": unsubscribe_failed")
 		}
 		publication := readBw5Publication(ctx, t, phone.Mail(ctx, t))

@@ -62,8 +62,12 @@ func bw6TokenPaths(t testing.TB, what string, pushes []*protocol.EvsPush, depth 
 	t.Helper()
 	paths := map[string]int{}
 	for _, push := range pushes {
+		if push.GetChangeCount() != 0 {
+			t.Errorf("a push of %s holds its %d changes elsewhere", what, push.GetChangeCount())
+		}
 		if len(push.GetChanges()) == 0 {
-			t.Errorf("a push of %s holds its changes elsewhere", what)
+			// one that names the paths anew, for example, changes no file
+			t.Logf("a push of %s has no change, flags %d", what, push.GetFlags())
 		}
 		for _, change := range push.GetChanges() {
 			tokens := change.GetTokenPath()
@@ -132,7 +136,6 @@ func TestE2eUserBw6(t *testing.T) {
 		capture.Forbid("list's address", []byte(lists[2].From))
 		capture.Forbid("list's domain", []byte(domainName))
 		capture.Forbid("decision", []byte(`"decision":"block"`))
-		capture.Forbid("wizard's folder", []byte("bw/"))
 
 		// 1. The first batch of twelve makes her block set. What the second leaves with the services is measured.
 		mailboxId := phone.MailboxId(t)
@@ -170,6 +173,12 @@ func TestE2eUserBw6(t *testing.T) {
 			if len(name) < 32 || strings.ContainsAny(name, "@.:/ ") || strings.ToLower(name) != name {
 				t.Errorf("a record of bw/ is named %q, which is no hash", name)
 			}
+		}
+		for _, record := range phone.Records(ctx, t) {
+			if !strings.HasPrefix(record.Path, "bw/") {
+				t.Errorf("a record of the wizard's is at %q", record.Path)
+			}
+			capture.Forbid("wizard's record", []byte(record.Path))
 		}
 
 		// 2. 64 tags, 20 of them hers, sealed to the receivers alone.

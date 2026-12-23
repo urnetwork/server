@@ -31,7 +31,7 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 		t.Skip("a Community network's enclave holds its store, and is its one receiver by that and not by a designation")
 	}
 	const name, blocked, welcome = "studio-mail", "ada", "noor"
-	qualification := readUserToolQualification(t, "BW-7")
+	qualification := readUserToolQualification(t, "BW-7", userVariantHosted)
 	settings := newUserEncSettings("studio")
 	closing, reporter := newUserImportPartClose(t, "BW-7", settings)
 	closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)

@@ -1070,9 +1070,22 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		for {
 			plan, err := core.PlanAclPolicy(ctx, policy)
 			if err != nil {
-				return nil, fmt.Errorf("preview: %w", err)
+				err = fmt.Errorf("preview: %w", err)
 			}
-			pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+			var pin *bridge.AuthPin
+			if err == nil {
+				pin, err = core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+			}
+			if errors.Is(err, sidecar.ErrStorageServiceClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+				// a device just made the network's store closes its island's service and opens the network's: what it asked
+				// meanwhile is cut off, and she saves again
+				select {
+				case <-ctx.Done():
+					return nil, errors.Join(err, ctx.Err())
+				case <-time.After(userMailReopenInterval):
+				}
+				continue
+			}
 			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
 				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
 				continue
