@@ -36,7 +36,7 @@ var moveTestNow = time.Date(2026, 11, 17, 19, 0, 0, 0, time.UTC)
 type moveFakeEvent struct {
 	originalTransactionId string
 	fromNetworkId         server.Id
-	source                appleMoveSource
+	source                storeMoveSource
 	toNetworkId           server.Id
 	rehomed               bool
 }
@@ -48,14 +48,18 @@ type moveFakeState struct {
 	// the guests, with why each can be reached, "" for one nobody can reach.
 	// Any other network is no guest
 	guestReach map[server.Id]string
-	moves      map[string]model.AppleSubscriptionMove
+	moves      map[string]model.StorePurchaseMove
 	// the credit ledger: transaction id -> network
 	ledger map[string]server.Id
 	// the transactions bought before the ledger was kept
 	beforeLedger map[string]bool
+	// the transactions the credit gate has nothing to give for
+	notCredited map[string]bool
 	// open Pro windows: network -> transaction ids
 	windows map[server.Id]map[string]bool
-	events  []moveFakeEvent
+	// the transactions whose open window is a hold, which pays for nothing
+	holds  map[string]bool
+	events []moveFakeEvent
 	// the records for support: transaction id -> the network each names
 	creditUnknown map[string][]server.Id
 }
@@ -72,7 +76,7 @@ type moveFakeEnv struct {
 // its writes only on commit, like a db rollback otherwise.
 type moveFakeStore struct {
 	env    *moveFakeEnv
-	moves  map[string]model.AppleSubscriptionMove
+	moves  map[string]model.StorePurchaseMove
 	ledger map[string]server.Id
 	opened map[server.Id]map[string]bool
 	ended  map[string]bool
@@ -88,7 +92,7 @@ type moveFakeStore struct {
 func (self *moveFakeEnv) newStore() *moveFakeStore {
 	return &moveFakeStore{
 		env:    self,
-		moves:  map[string]model.AppleSubscriptionMove{},
+		moves:  map[string]model.StorePurchaseMove{},
 		ledger: map[string]server.Id{},
 		opened: map[server.Id]map[string]bool{},
 		ended:  map[string]bool{},
@@ -144,7 +148,7 @@ func (self *moveFakeStore) GuestReach(networkId server.Id, now time.Time) (strin
 	return "it is not a guest account", true, nil
 }
 
-func (self *moveFakeStore) MovedTo(originalTransactionId string) *model.AppleSubscriptionMove {
+func (self *moveFakeStore) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
 	if move, ok := self.moves[originalTransactionId]; ok {
 		return &move
 	}
@@ -171,14 +175,15 @@ func (self *moveFakeStore) Move(transaction *validatedAppleTransaction, fromNetw
 	} else if !exists || current.ToNetworkId != *replaceToNetworkId {
 		return false
 	}
-	self.moves[transaction.originalTransactionId] = model.AppleSubscriptionMove{
+	self.moves[transaction.originalTransactionId] = model.StorePurchaseMove{
 		FromNetworkId: fromNetworkId,
 		ToNetworkId:   toNetworkId,
 	}
 	return true
 }
 
-func (self *moveFakeStore) CreditedNetworkId(transactionId string) (server.Id, bool) {
+func (self *moveFakeStore) CreditedNetworkId(transaction *validatedAppleTransaction) (server.Id, bool) {
+	transactionId := transaction.transactionId
 	if networkId, ok := self.ledger[transactionId]; ok {
 		return networkId, true
 	}
@@ -186,7 +191,7 @@ func (self *moveFakeStore) CreditedNetworkId(transactionId string) (server.Id, b
 	return networkId, ok
 }
 
-func (self *moveFakeStore) LedgerKept(transaction *validatedAppleTransaction) bool {
+func (self *moveFakeStore) CreditKnown(transaction *validatedAppleTransaction) bool {
 	return !self.env.state.beforeLedger[transaction.transactionId]
 }
 
@@ -202,13 +207,13 @@ func (self *moveFakeStore) open(networkId server.Id, transactionId string) {
 	self.opened[networkId][transactionId] = true
 }
 
-func (self *moveFakeStore) Credit(transaction *validatedAppleTransaction) bool {
-	if _, credited := self.CreditedNetworkId(transaction.transactionId); credited {
-		return false
+func (self *moveFakeStore) Credit(transaction *validatedAppleTransaction) (bool, error) {
+	if _, credited := self.CreditedNetworkId(transaction); credited || self.env.state.notCredited[transaction.transactionId] {
+		return false, nil
 	}
 	self.ledger[transaction.transactionId] = transaction.networkId
 	self.open(transaction.networkId, transaction.transactionId)
-	return true
+	return true, nil
 }
 
 func (self *moveFakeStore) Rehome(transaction *validatedAppleTransaction, fromNetworkIds []server.Id, toNetworkId server.Id, now time.Time) (releasedNetworkIds []server.Id) {
@@ -220,7 +225,11 @@ func (self *moveFakeStore) Rehome(transaction *validatedAppleTransaction, fromNe
 	if len(releasedNetworkIds) == 0 {
 		return nil
 	}
-	if _, credited := self.CreditedNetworkId(transaction.transactionId); !credited {
+	if self.env.state.holds[transaction.transactionId] {
+		self.ended[transaction.transactionId] = true
+		return releasedNetworkIds
+	}
+	if _, credited := self.CreditedNetworkId(transaction); !credited {
 		// a credit from before the ledger
 		self.ledger[transaction.transactionId] = releasedNetworkIds[0]
 	}
@@ -230,7 +239,7 @@ func (self *moveFakeStore) Rehome(transaction *validatedAppleTransaction, fromNe
 	return releasedNetworkIds
 }
 
-func (self *moveFakeStore) RecordMove(transaction *validatedAppleTransaction, fromNetworkId server.Id, source appleMoveSource, toNetworkId server.Id, rehomed bool) {
+func (self *moveFakeStore) RecordMove(transaction *validatedAppleTransaction, fromNetworkId server.Id, source storeMoveSource, toNetworkId server.Id, rehomed bool) {
 	self.events = append(self.events, moveFakeEvent{
 		originalTransactionId: transaction.originalTransactionId,
 		fromNetworkId:         fromNetworkId,
@@ -252,10 +261,12 @@ func installMoveFakes(t *testing.T) *moveFakeEnv {
 			networks:     map[server.Id]bool{},
 			deleted:      map[server.Id]bool{},
 			guestReach:   map[server.Id]string{},
-			moves:        map[string]model.AppleSubscriptionMove{},
+			moves:        map[string]model.StorePurchaseMove{},
 			ledger:       map[string]server.Id{},
 			beforeLedger: map[string]bool{},
+			notCredited:  map[string]bool{},
 			windows:      map[server.Id]map[string]bool{},
+			holds:        map[string]bool{},
 
 			creditUnknown: map[string][]server.Id{},
 		},
@@ -272,8 +283,8 @@ func installMoveFakes(t *testing.T) *moveFakeEnv {
 	})
 	appleSubscriptionMoveRunFunc = func(
 		ctx context.Context,
-		callback func(store appleSubscriptionMoveTx) appleSubscriptionMoveResult,
-	) appleSubscriptionMoveResult {
+		callback func(store storePurchaseMoveTx[*validatedAppleTransaction]) storePurchaseMoveResult,
+	) storePurchaseMoveResult {
 		store := env.newStore()
 		result := callback(store)
 		if result.commit {
@@ -386,7 +397,7 @@ func TestAppleRestoreMovesSubscriptionOfDeletedAccount(t *testing.T) {
 	connect.AssertEqual(t, env.state.events, []moveFakeEvent{{
 		originalTransactionId: "orig-1",
 		fromNetworkId:         deletedNetworkId,
-		source:                appleMoveSourceDeleted,
+		source:                storeMoveSourceDeleted,
 		toNetworkId:           networkId,
 		rehomed:               false,
 	}})
@@ -394,6 +405,50 @@ func TestAppleRestoreMovesSubscriptionOfDeletedAccount(t *testing.T) {
 	// nothing of the deleted account comes back
 	connect.AssertEqual(t, env.state.networks[deletedNetworkId], false)
 	connect.AssertEqual(t, len(env.state.windows[deletedNetworkId]), 0)
+}
+
+// The credit gate has nothing to give for the transaction, and no ledger row says that
+// another report was faster. The plan moves with nothing credited, and its next renewal
+// is the new account's.
+func TestAppleRestoreMovesASubscriptionTheGateCreditsNothingFor(t *testing.T) {
+	env := installMoveFakes(t)
+	_, deletedNetworkId := env.addNetwork()
+	env.deleteNetwork(deletedNetworkId)
+	clientSession, networkId := env.addNetwork()
+	env.state.notCredited["tx-1"] = true
+
+	for range 2 {
+		connect.AssertEqual(t, verifyMove(t, moveTestClaims(deletedNetworkId, "orig-1", "tx-1", 24*time.Hour), clientSession), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, env.state.moves["orig-1"].ToNetworkId, networkId)
+		connect.AssertEqual(t, len(env.state.ledger), 0)
+		connect.AssertEqual(t, len(env.state.windows[networkId]), 0)
+		connect.AssertEqual(t, len(env.state.creditUnknown), 0)
+	}
+	connect.AssertEqual(t, verifyMove(t, moveTestClaims(deletedNetworkId, "orig-1", "tx-2", time.Hour), clientSession), VerifyPurchaseStatusCredited)
+	connect.AssertEqual(t, env.state.ledger["tx-2"], networkId)
+}
+
+// A hold is all that is open on an account that is gone. It ends there and pays for
+// nothing, so the report credits nothing, on the move and after it.
+func TestStoreRestoreOfAHoldAloneCreditsNothing(t *testing.T) {
+	for _, movedBefore := range []bool{false, true} {
+		env := installMoveFakes(t)
+		_, deletedNetworkId := env.addNetwork()
+		env.creditToNetwork(deletedNetworkId, "tx-1")
+		env.state.holds["tx-1"] = true
+		env.deleteNetwork(deletedNetworkId)
+		clientSession, networkId := env.addNetwork()
+		if movedBefore {
+			env.state.moves["orig-1"] = model.StorePurchaseMove{FromNetworkId: deletedNetworkId, ToNetworkId: networkId}
+		}
+
+		claims := moveTestClaims(deletedNetworkId, "orig-1", "tx-1", 24*time.Hour)
+		connect.AssertEqual(t, verifyMove(t, claims, clientSession), VerifyPurchaseStatusAlreadyCredited)
+		connect.AssertEqual(t, len(env.state.windows[deletedNetworkId]), 0)
+		connect.AssertEqual(t, len(env.state.windows[networkId]), 0)
+		connect.AssertEqual(t, len(env.state.events), 1)
+		connect.AssertEqual(t, env.state.events[0].rehomed, false)
+	}
 }
 
 // The account was deleted inside a paid period the ledger credited to it: the
@@ -497,8 +552,8 @@ func TestAppleRestoreMoveIsIdempotentAndRaceSafe(t *testing.T) {
 	previousRun := appleSubscriptionMoveRunFunc
 	appleSubscriptionMoveRunFunc = func(
 		ctx context.Context,
-		callback func(store appleSubscriptionMoveTx) appleSubscriptionMoveResult,
-	) appleSubscriptionMoveResult {
+		callback func(store storePurchaseMoveTx[*validatedAppleTransaction]) storePurchaseMoveResult,
+	) storePurchaseMoveResult {
 		store := env.newStore()
 		store.staleMovedTo = true
 		result := callback(store)
@@ -613,14 +668,14 @@ func TestAppleRestoreMovesSubscriptionOfUnreachableGuest(t *testing.T) {
 	connect.AssertEqual(t, env.state.windows[networkId]["tx-1"], true)
 	connect.AssertEqual(t, env.state.windows[guestNetworkId]["tx-1"], false)
 	connect.AssertEqual(t, env.state.ledger, map[string]server.Id{"tx-1": guestNetworkId})
-	connect.AssertEqual(t, env.state.moves["orig-1"], model.AppleSubscriptionMove{
+	connect.AssertEqual(t, env.state.moves["orig-1"], model.StorePurchaseMove{
 		FromNetworkId: guestNetworkId,
 		ToNetworkId:   networkId,
 	})
 	connect.AssertEqual(t, env.state.events, []moveFakeEvent{{
 		originalTransactionId: "orig-1",
 		fromNetworkId:         guestNetworkId,
-		source:                appleMoveSourceUnreachableGuest,
+		source:                storeMoveSourceUnreachableGuest,
 		toNetworkId:           networkId,
 		rehomed:               true,
 	}})
@@ -715,7 +770,7 @@ func TestAppleRestoreFromTheGuestAfterTheMove(t *testing.T) {
 	connect.AssertEqual(t, env.state.windows[guestNetworkId]["tx-2"], true)
 	connect.AssertEqual(t, env.state.windows[networkId]["tx-2"], false)
 	// and it is the guest's own again
-	connect.AssertEqual(t, env.state.moves["orig-1"], model.AppleSubscriptionMove{
+	connect.AssertEqual(t, env.state.moves["orig-1"], model.StorePurchaseMove{
 		FromNetworkId: guestNetworkId,
 		ToNetworkId:   guestNetworkId,
 	})
@@ -739,7 +794,7 @@ func TestAppleRestoreMovesAgainFromAnUnreachableGuest(t *testing.T) {
 	connect.AssertEqual(t, env.state.windows[thirdNetworkId]["tx-1"], true)
 	connect.AssertEqual(t, len(env.state.windows[secondNetworkId]), 0)
 	connect.AssertEqual(t, env.state.events[1].fromNetworkId, secondNetworkId)
-	connect.AssertEqual(t, env.state.events[1].source, appleMoveSourceUnreachableGuest)
+	connect.AssertEqual(t, env.state.events[1].source, storeMoveSourceUnreachableGuest)
 
 	transaction, err := validateAppleTransactionBound(
 		context.Background(),
@@ -839,7 +894,7 @@ func TestAppleRestoreOfUnknownCreditIsRecordedForSupport(t *testing.T) {
 		_, oldNetworkId := env.addGuest("")
 		move.prepare(env, oldNetworkId)
 		clientSession, networkId := env.addNetwork()
-		count := storePurchaseMoves.WithLabelValues(string(model.SubscriptionMarketApple), string(appleMoveSourceUnreachableGuest), move.credit)
+		count := storePurchaseMoves.WithLabelValues(string(model.SubscriptionMarketApple), string(storeMoveSourceUnreachableGuest), move.credit)
 		before := testutil.ToFloat64(count)
 		for range 2 {
 			verifyMove(t, moveTestClaims(oldNetworkId, "orig-1", "tx-1", 24*time.Hour), clientSession)

@@ -631,6 +631,7 @@ var deletedNetworkKeptTables = map[string]string{
 	"payment_reconciliation_event":     deletedNetworkKeepFinancial,
 	"payout_wallet":                    deletedNetworkKeepFinancial,
 	"play_purchase_binding":            deletedNetworkKeepFinancial,
+	"play_purchase_move":               deletedNetworkKeepFinancial,
 	"pro_grant_cycle":                  deletedNetworkKeepFinancial,
 	"solana_payment_intent":            deletedNetworkKeepFinancial,
 	"solana_unfulfilled_payment":       deletedNetworkKeepFinancial,

@@ -38,7 +38,7 @@ type offerCodeFakeState struct {
 	bindingOffers map[string]string
 	// ledger: transaction id -> network
 	ledger map[string]server.Id
-	moves  map[string]model.AppleSubscriptionMove
+	moves  map[string]model.StorePurchaseMove
 }
 
 func (self *offerCodeFakeState) clone() *offerCodeFakeState {
@@ -48,7 +48,7 @@ func (self *offerCodeFakeState) clone() *offerCodeFakeState {
 		bindings:      map[string]server.Id{},
 		bindingOffers: map[string]string{},
 		ledger:        map[string]server.Id{},
-		moves:         map[string]model.AppleSubscriptionMove{},
+		moves:         map[string]model.StorePurchaseMove{},
 	}
 	for k, v := range self.networks {
 		c.networks[k] = v
@@ -129,7 +129,7 @@ func (self *offerCodeFakeStore) CreditedNetworkId(transactionId string) (server.
 	return networkId, ok
 }
 
-func (self *offerCodeFakeStore) MovedTo(originalTransactionId string) *model.AppleSubscriptionMove {
+func (self *offerCodeFakeStore) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
 	if move, ok := self.state.moves[originalTransactionId]; ok {
 		return &move
 	}
@@ -155,7 +155,7 @@ func (self *offerCodeMoveFakeStore) GuestReach(networkId server.Id, now time.Tim
 	return "it is not a guest account", self.state.networks[networkId], nil
 }
 
-func (self *offerCodeMoveFakeStore) MovedTo(originalTransactionId string) *model.AppleSubscriptionMove {
+func (self *offerCodeMoveFakeStore) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
 	if move, ok := self.state.moves[originalTransactionId]; ok {
 		return &move
 	}
@@ -166,12 +166,12 @@ func (self *offerCodeMoveFakeStore) Move(transaction *validatedAppleTransaction,
 	panic("the binding tests move no subscription")
 }
 
-func (self *offerCodeMoveFakeStore) CreditedNetworkId(transactionId string) (server.Id, bool) {
-	networkId, ok := self.state.ledger[transactionId]
+func (self *offerCodeMoveFakeStore) CreditedNetworkId(transaction *validatedAppleTransaction) (server.Id, bool) {
+	networkId, ok := self.state.ledger[transaction.transactionId]
 	return networkId, ok
 }
 
-func (self *offerCodeMoveFakeStore) LedgerKept(transaction *validatedAppleTransaction) bool {
+func (self *offerCodeMoveFakeStore) CreditKnown(transaction *validatedAppleTransaction) bool {
 	return true
 }
 
@@ -179,7 +179,7 @@ func (self *offerCodeMoveFakeStore) HoldsWindow(networkId server.Id, transaction
 	return self.state.ledger[transaction.transactionId] == networkId
 }
 
-func (self *offerCodeMoveFakeStore) Credit(transaction *validatedAppleTransaction) bool {
+func (self *offerCodeMoveFakeStore) Credit(transaction *validatedAppleTransaction) (bool, error) {
 	panic("the binding tests move no subscription")
 }
 
@@ -187,7 +187,7 @@ func (self *offerCodeMoveFakeStore) Rehome(transaction *validatedAppleTransactio
 	panic("the binding tests move no subscription")
 }
 
-func (self *offerCodeMoveFakeStore) RecordMove(transaction *validatedAppleTransaction, fromNetworkId server.Id, source appleMoveSource, toNetworkId server.Id, rehomed bool) {
+func (self *offerCodeMoveFakeStore) RecordMove(transaction *validatedAppleTransaction, fromNetworkId server.Id, source storeMoveSource, toNetworkId server.Id, rehomed bool) {
 	panic("the binding tests move no subscription")
 }
 
@@ -252,8 +252,8 @@ func installOfferCodeFakes(t *testing.T) *offerCodeFakeEnv {
 	}
 	appleSubscriptionMoveRunFunc = func(
 		ctx context.Context,
-		callback func(store appleSubscriptionMoveTx) appleSubscriptionMoveResult,
-	) appleSubscriptionMoveResult {
+		callback func(store storePurchaseMoveTx[*validatedAppleTransaction]) storePurchaseMoveResult,
+	) storePurchaseMoveResult {
 		return callback(&offerCodeMoveFakeStore{state: env.state})
 	}
 	appleSubscriptionMoveLookupFunc = func(connOwner server.PgConn, ctx context.Context, originalTransactionId string, tokenNetworkId server.Id) (server.Id, bool) {
@@ -698,7 +698,7 @@ func TestVerifyAppleTokenlessPurchaseMovedAwayIsNotTheBoundNetworks(t *testing.T
 	clientSession, networkId := env.addNetwork(false, 0)
 	_, holderNetworkId := env.addNetwork(false, 0)
 	env.state.bindings["orig-1"] = networkId
-	env.state.moves["orig-1"] = model.AppleSubscriptionMove{FromNetworkId: networkId, ToNetworkId: holderNetworkId}
+	env.state.moves["orig-1"] = model.StorePurchaseMove{FromNetworkId: networkId, ToNetworkId: holderNetworkId}
 
 	connect.AssertEqual(t, verifyOfferCode(t, tokenlessTrialTestClaims("orig-1", "tx-2", time.Hour), clientSession), VerifyPurchaseStatusWrongNetwork)
 	connect.AssertEqual(t, len(env.state.ledger), 0)

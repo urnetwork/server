@@ -3002,6 +3002,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 	if len(sub.LineItems) == 0 {
 		return true
 	}
+	// the purchase's last row can be one of an account it moved from, when it moved
+	// with no window open: what is repaired and recorded is the account's it is on
+	renewal.NetworkId = playFollowMoveFunc(self.connOwner, ctx, purchaseToken, sub, renewal.NetworkId, !self.dryRun)
 
 	maxExpiryTime := sub.LineItems[0].RequireExpiryTime()
 	for _, item := range sub.LineItems[1:] {
@@ -3319,7 +3322,7 @@ func playUnlinkedBoundElsewhereInConn(connOwner server.PgConn,
 		return false
 	}
 	networkId, bound := playPurchaseBindingLookupFunc(connOwner, clientSession.Ctx, renewal.PurchaseToken, subscription.LinkedPurchaseToken, false)
-	return bound && networkId != renewal.NetworkId
+	return bound && playFollowMoveFunc(connOwner, clientSession.Ctx, renewal.PurchaseToken, subscription, networkId, false) != renewal.NetworkId
 }
 
 func playRenewalMatchesSubscription(

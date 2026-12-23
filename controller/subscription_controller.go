@@ -1324,6 +1324,9 @@ func playWebhook(
 				}
 				networkId = boundNetworkId
 			}
+			// a purchase that moved from the account it names is the account's it
+			// moved to (play_purchase_move_controller.go)
+			networkId = playFollowMoveFunc(nil, clientSession.Ctx, rtdnMessage.SubscriptionNotification.PurchaseToken, sub, networkId, true)
 			otherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, "", playSubscriptionRenews(sub))
 
 			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
@@ -1639,7 +1642,7 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 			// Gone
 			case 410:
 				return endTerminalPlaySubscriptionRenewalInConn(connOwner,
-					playSubscriptionRenewal,
+					playFollowMoveOfRenewal(connOwner, clientSession.Ctx, playSubscriptionRenewal, &PlaySubscription{}),
 					clientSession,
 					time.Time{},
 				)
@@ -1654,6 +1657,8 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 	if len(sub.LineItems) == 0 {
 		return nil, fmt.Errorf("Google play cannot not renew subscription with zero line items (%s)", playSubscriptionRenewal.PurchaseToken)
 	}
+
+	playSubscriptionRenewal = playFollowMoveOfRenewal(connOwner, clientSession.Ctx, playSubscriptionRenewal, sub)
 
 	maxExpiryTime := sub.LineItems[0].RequireExpiryTime()
 	minExpiryTime := maxExpiryTime
@@ -1907,6 +1912,16 @@ func playCreditWindowInTx(
 	); err != nil {
 		return playWindowCovered, false, err
 	}
+	// The purchase can move while this credit waits for the lock. The account it
+	// left is credited nothing more, and on the one it moved to, a period that was
+	// credited before the move is covered, also when its window has ended.
+	move, err := playMoveForCreditInTx(tx, clientSession.Ctx, playSubscriptionRenewal)
+	if err != nil {
+		return playWindowCovered, false, err
+	}
+	if move != nil && move.CreditedExpiryTime != nil && !move.CreditedExpiryTime.Before(maxExpiryTime) {
+		return playWindowCovered, false, nil
+	}
 	// A provider response can cross a terminal poll while waiting
 	// for this lock. Never let a stale ACTIVE response whose paid
 	// window has now ended recreate the entitlement the terminal
@@ -1946,6 +1961,11 @@ func playCreditWindowInTx(
 		)
 		if err != nil {
 			return playWindowCovered, false, err
+		}
+		if move != nil && move.CreditedExpiryTime != nil {
+			// credited on the account it moved from
+			earlierExpiries = append(earlierExpiries, *move.CreditedExpiryTime)
+			slices.SortFunc(earlierExpiries, time.Time.Compare)
 		}
 		credit = classifyPlayCredit(sub, playSubscriptionRenewal.SubscriptionId, startTime, maxExpiryTime, earlierExpiries)
 	}
@@ -2097,6 +2117,9 @@ func playHoldGraceEntitlementInTx(
 		playSubscriptionRenewal.NetworkId,
 		playSubscriptionRenewal.PurchaseToken,
 	); err != nil {
+		return false, err
+	}
+	if _, err := playMoveForCreditInTx(tx, ctx, playSubscriptionRenewal); err != nil {
 		return false, err
 	}
 	endTime := maxExpiryTime.Add(SubscriptionGracePeriod)
@@ -2267,8 +2290,20 @@ func PlaySubscriptionRenewalPost(
 ) error {
 	settings := defaultPlayRenewalPollSettings()
 
+	polledNetworkId := playSubscriptionRenewal.NetworkId
+	// the next poll, and a notice, are for the account the purchase is on now
+	if move := model.GetPlayPurchaseMoveInTx(tx, clientSession.Ctx, playSubscriptionRenewal.PurchaseToken); move != nil {
+		playSubscriptionRenewal.NetworkId = move.ToNetworkId
+	}
+
 	if playSubscriptionRenewalResult.NetworkDeleted {
 		// the network is gone: no notice, and no poll again
+		if playSubscriptionRenewal.NetworkId != polledNetworkId {
+			// the purchase moved while this poll ran for the account it left, and
+			// the poll the move scheduled merged into this one
+			playSubscriptionRenewal.CheckTime = server.NowUtc()
+			SchedulePlaySubscriptionRenewal(clientSession, tx, playSubscriptionRenewal)
+		}
 		return nil
 	}
 
