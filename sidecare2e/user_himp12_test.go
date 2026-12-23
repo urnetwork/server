@@ -2,8 +2,9 @@
 
 // HIMP-12: an enclave runs the ur Harness and no other, over the world of user_enclave_world_test.go. PiG is only the
 // source of the goldens this file reads (sidecar/testdata/harness, DESIGN-COMPUTE D-HIMP-7), and none of it runs. The
-// device's link opens with `ur harness rpc --manage`: the design's earlier `--new` belongs to the session mode, which is
-// not built.
+// device's link opens with `ur harness rpc --manage` and reaches the agents that are open there. A new session over the
+// link, §7.10's `ur harness rpc --new`, is served at a device's own terminal alone (TestE2eUserBot5DeskSession): the SSH
+// end takes --manage and --session (sidecar/ssh_device_attach.go).
 package sidecare2e
 
 import (
