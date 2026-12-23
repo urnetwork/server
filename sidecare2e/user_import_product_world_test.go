@@ -283,16 +283,16 @@ var errUserImportUnanswered = errors.New("the broker did not answer")
 // Keeps what provision answers for a device.
 func (self *userImportRoomWorld) holdProvision(device *sidecar.Sidecar, source sidecar.EnclaveProvisionSource, controls *sidecar.EnclaveLifecycle) (func(), error) {
 	self = self.root()
-	// each stop is recorded before the broker is asked for it, so this stands for a broker that does not answer
-	controls.RecordStop = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget, reason sidecar.EnclaveStopRecord) error {
+	// a stop first asks what the broker knows of the enclave, and only a failed setup's is asked of one in this phase
+	observe := controls.Keeper.Observe
+	controls.Keeper.Observe = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
 		if self.stopsUnanswered.Load() {
-			return errUserImportUnanswered
+			if record, err := userImportRoomRecord(device, target.EnclaveId.String()); err == nil && string(record["phase"]) == `"rollback"` {
+				self.stopsRefused.Add(1)
+				return nil, errUserImportUnanswered
+			}
 		}
-		recorder, err := device.EnclaveRecorder(controls.Store)
-		if err != nil {
-			return err
-		}
-		return recorder.Stop(ctx, target, reason)
+		return observe(ctx, target)
 	}
 	retire := controls.Retire
 	controls.Retire = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget, effectKey []byte) error {
@@ -314,6 +314,25 @@ func (self *userImportRoomWorld) holdProvision(device *sidecar.Sidecar, source s
 	}, nil
 }
 
+// What a device keeps of an import's enclave, as its record's fields.
+func userImportRoomRecord(device *sidecar.Sidecar, enclave string) (map[string]json.RawMessage, error) {
+	store, err := device.LocalStore().Directory("program-import-rooms", "program-import-rooms")
+	if err != nil {
+		return nil, err
+	}
+	file, err := store.Open(enclave)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(file)
+	if err != nil {
+		return nil, err
+	}
+	record := map[string]json.RawMessage{}
+	return record, json.Unmarshal(raw, &record)
+}
+
 // The folder of her computer's own store that holds what it keeps of its imports' enclaves, or of their receipts.
 func (self *userImportRoomWorld) importStore(t testing.TB, name string) sidecar.SidecarStore {
 	t.Helper()
@@ -324,16 +343,14 @@ func (self *userImportRoomWorld) importStore(t testing.TB, name string) sidecar.
 	return store
 }
 
-// What her computer keeps of an import's enclave, as its record's fields.
+// What her own computer keeps of it.
 func (self *userImportRoomWorld) roomRecord(t testing.TB, enclave string) map[string]json.RawMessage {
 	t.Helper()
-	file, err := self.importStore(t, "program-import-rooms").Open(enclave)
+	record, err := userImportRoomRecord(self.desk.core, enclave)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
-	raw, err := io.ReadAll(file)
-	return *decodeUserImport[map[string]json.RawMessage](t, "the record of an import's enclave", string(raw), err)
+	return record
 }
 
 func (self *userImportRoomWorld) keepRoomRecord(t testing.TB, enclave string, record map[string]json.RawMessage) {
