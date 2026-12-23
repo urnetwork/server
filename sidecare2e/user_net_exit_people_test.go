@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -235,22 +236,77 @@ func TestE2eUserNet7(t *testing.T) {
 // The one line `ur tun` shows a person whose network holds default egress on.
 const net7LockLine = "  required   default egress stays on: network "
 
-// NET-7 on a computer that can make a tun: `ur tun` shows the lock and keeps default egress on, and with the host's
-// reverse path filter strict it says how to loosen it and takes nothing (owner decision 479).
+// NET-7 on a computer that can make a tun: `ur tun` shows the lock and keeps default egress on.
 func TestE2eUserNet7Tun(t *testing.T) {
-	const missing = "NET-7's `ur tun` leg needs container/entry.sh to make /dev/net/tun and to leave the worker CAP_NET_ADMIN and a writable rp_filter: "
+	runNet7Tun(t, false, func(ctx context.Context, t testing.TB, home *net7Home) {
+		if words, err := home.laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, net7LockLine) {
+			t.Fatalf("ur tun: %v %q\n%s", err, words, home.laptop.recentLogs())
+		}
+		home.requireLocked(ctx, t, "with a tun up")
+		if words, err := home.laptop.run(ctx, "tun", "down"); err != nil {
+			t.Fatalf("ur tun down: %v %q", err, words)
+		}
+	})
+}
+
+// NET-7's Also: with the host's reverse path filter strict, `ur tun` says how to loosen it and takes nothing (owner
+// decision 479). No container may write the filter, so one that starts strict runs it (`e2e run`'s UR_E2E_TUN=strict).
+func TestE2eUserNet7TunStrict(t *testing.T) {
+	runNet7Tun(t, true, func(ctx context.Context, t testing.TB, home *net7Home) {
+		// the laptop reaches the internet by an interface of its own, whose way back the host filters
+		const uplink = "net7-uplink"
+		ip := func(arguments ...string) string {
+			t.Helper()
+			output, err := exec.CommandContext(ctx, "ip", arguments...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("ip %s: %v %s", strings.Join(arguments, " "), err, output)
+			}
+			return string(output)
+		}
+		ip("tuntap", "add", "dev", uplink, "mode", "tun")
+		defer func() {
+			if output, err := exec.Command("ip", "link", "del", uplink).CombinedOutput(); err != nil {
+				t.Errorf("ip link del %s: %v %s", uplink, err, output)
+			}
+		}()
+		ip("addr", "add", "192.0.2.10/24", "dev", uplink)
+		ip("link", "set", uplink, "up")
+		ip("route", "add", "default", "via", "192.0.2.1", "dev", uplink)
+		rules := ip("rule", "show")
+		words, err := home.laptop.run(ctx, "tun")
+		if err != nil || !strings.Contains(words, "exits      held: the reverse path filter is strict (rp_filter 1)") || !strings.Contains(words, uplink) ||
+			!strings.Contains(words, "to 2, loose") {
+			t.Fatalf("under a strict reverse path filter ur tun says %v %q", err, words)
+		}
+		showUserNet(home.team.closing, home.laptop.Name, "tun", words, "exits      held", "rp_filter")
+		if route := ip("route", "get", "198.51.100.7"); !strings.Contains(route, uplink) {
+			t.Errorf("under a strict reverse path filter the internet's route is %q, not the laptop's own", route)
+		}
+		if after := ip("rule", "show"); after != rules {
+			t.Errorf("under a strict reverse path filter ur tun left the policy rules %q, and they were %q", after, rules)
+		}
+		if words, err := home.laptop.run(ctx, "tun", "down"); err != nil {
+			t.Fatalf("ur tun down: %v %q", err, words)
+		}
+	})
+}
+
+// Runs steps on Dana's laptop, whose network requires it to leave by the exit, where the worker can make a tun and the
+// host's reverse path filter is strict or not.
+func runNet7Tun(t *testing.T, strict bool, steps func(ctx context.Context, t testing.TB, home *net7Home)) {
+	t.Helper()
+	const missing = "NET-7's `ur tun` leg needs /dev/net/tun and CAP_NET_ADMIN of its worker (container/needs.tsv's tun): "
 	tun, err := os.OpenFile(net7NoTun, os.O_RDWR, 0)
 	if err != nil {
 		t.Skip(missing + err.Error())
 	}
 	tun.Close()
-	strictPath := filepath.Join("/proc/sys/net/ipv4/conf", "all", "rp_filter")
-	filter, err := os.ReadFile(strictPath)
+	filter, err := os.ReadFile(filepath.Join("/proc/sys/net/ipv4/conf", "all", "rp_filter"))
 	if err != nil {
-		t.Skip(missing + err.Error())
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(strictPath, filter, 0o644); err != nil {
-		t.Skip(missing + err.Error())
+	if held := strings.TrimSpace(string(filter)) == "1"; held != strict {
+		t.Skipf("the host's reverse path filter is %q, and this leg runs where strict is %t", strings.TrimSpace(string(filter)), strict)
 	}
 	run := newUserVariantRun(t, "NET-7", userVariantHosted)
 	closing := newCaseClose(t, "NET-7", nil)
@@ -264,22 +320,7 @@ func TestE2eUserNet7Tun(t *testing.T) {
 		words := home.setLaptopEgress(ctx, t, "exit", true, "and require its devices to keep default egress on")
 		showUserNet(closing, home.exit.Name, "the laptop's egress", words, "device     "+home.laptop.Name, "required   default egress stays on")
 		home.awaitListing(ctx, t, home.laptop, "  egress     exits")
-		if words, err := home.laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, net7LockLine) {
-			t.Fatalf("ur tun: %v %q\n%s", err, words, home.laptop.recentLogs())
-		}
-		home.requireLocked(ctx, t, "with a tun up")
-		if words, err := home.laptop.run(ctx, "tun", "down"); err != nil {
-			t.Fatalf("ur tun down: %v %q", err, words)
-		}
-
-		// Also: the host filters strictly by the way back.
-		if err := os.WriteFile(strictPath, []byte("1\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		defer os.WriteFile(strictPath, filter, 0o644)
-		if words, _ := home.laptop.run(ctx, "tun"); !strings.Contains(words, "rp_filter") {
-			t.Fatalf("under a strict reverse path filter ur tun says %q", words)
-		}
+		steps(ctx, t, home)
 		closing.expect(home.team.expected("bridge_route by exit", "bridge_egress by exit"))
 		closing.finish(ctx, t)
 	})

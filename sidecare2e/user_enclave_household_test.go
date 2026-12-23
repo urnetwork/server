@@ -93,6 +93,11 @@ func TestE2eUserEnc3(t *testing.T) {
 			}
 			return marks&sidecar.HarnessMarkPrivate != 0
 		}
+		// the card of a crossing names the run that asks, and no agent's name
+		crosses := func(agentId string) string {
+			t.Helper()
+			return fmt.Sprintf("Cross with run %x ", phone.run(t, agentId).Id().Bytes())
+		}
 		ran := func(command string) int {
 			count := 0
 			for _, run := range room.system.started() {
@@ -128,7 +133,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		// the turn its event's answer starts asks for the shell, and stays open until Dana says
 		world.answerCard(ctx, t, world.awaitAsked(ctx, t, userEncCalendarCard, visit), sdk.SidecarDecisionApprove)
-		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, "secretary", sdk.SidecarDecisionDeny)
+		turn = world.decided(ctx, t, phone, secretary, userEncSendCard, crosses(secretary), sdk.SidecarDecisionDeny)
 		if said := phone.promptOf("Your call event"); !strings.Contains(said, "it was approved and ran") || calendar.events()[visit] == nil {
 			t.Errorf("the approved event: the enclave's agent was told %q", said)
 		}
@@ -161,7 +166,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "peek"}, built),
 		)...)
 		phone.tell(t, builder, build)
-		turn = world.decided(ctx, t, phone, builder, userEncSendCard, "builder", sdk.SidecarDecisionDeny)
+		turn = world.decided(ctx, t, phone, builder, userEncSendCard, crosses(builder), sdk.SidecarDecisionDeny)
 		installed := readUserEncShell(t, turn, "install")
 		if installed.ExitCode == nil || *installed.ExitCode != 0 || !strings.Contains(installed.Stdout, "Setting up "+userEncPackage+"\n0\n") {
 			t.Errorf("the build answered %+v", installed)
@@ -182,7 +187,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hour"}, wrote),
 		)...)
 		phone.tell(t, mixer, both)
-		card := world.awaitAsked(ctx, t, userEncSendCard, "mixer")
+		card := world.awaitAsked(ctx, t, userEncSendCard, crosses(mixer))
 		if ran("ten-of-the-clock") != 0 {
 			t.Error("the private run's command did not wait")
 		}

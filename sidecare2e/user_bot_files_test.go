@@ -728,7 +728,14 @@ func prepareUserBotFileRecord(ctx context.Context, t testing.TB, core *sidecar.S
 	if err := record.BindMemberReplica(core.ConfigFollower().Client(), core.EvsClient()); err != nil {
 		t.Fatalf("bind the device's signed Record replica: %v", err)
 	}
-	// A device admitted a moment ago gets its vault's key a moment later, and its own loop tries again until then.
+	awaitUserBotRecordWriter(ctx, t, record)
+	return record
+}
+
+// Prepares record's direct writes. A device admitted a moment ago gets its vault's key a moment later, and its own loop
+// tries again until then.
+func awaitUserBotRecordWriter(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) {
+	t.Helper()
 	wait, cancel := context.WithTimeout(ctx, userBotFileKeyTimeout)
 	defer cancel()
 	var refused error
@@ -741,7 +748,6 @@ func prepareUserBotFileRecord(ctx context.Context, t testing.TB, core *sidecar.S
 	}); err != nil || refused != nil {
 		t.Fatalf("prepare the device's Record writer: %v", errors.Join(err, refused))
 	}
-	return record
 }
 
 // Relates exact rebuilt requests, displayed tool results and costs to signed Record entries on the other device.

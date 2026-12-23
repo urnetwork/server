@@ -271,6 +271,7 @@ func TestE2eUserMaildns12(t *testing.T) {
 // domain's own: the first signs nothing until the host answers it, and the next is owed while the first still signs.
 func TestE2eUserMaildns12RefusedNs(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "MAILDNS-12", nil)
 	run := newSafeQualification(t, "MAILDNS-12", "hosted", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultUserMaildnsSettings()
@@ -278,7 +279,7 @@ func TestE2eUserMaildns12RefusedNs(t *testing.T) {
 		settings.Sender = true
 		settings.World = userMaildnsSendWorld
 		settings.Hosts = func(hosts *WorldDnsHostsSettings) { hosts.Internet.Hosts[0].RefuseUnderscoreNs = true }
-		world := newUserMaildnsWorld(t, nil, settings)
+		world := newUserMaildnsWorld(t, closing, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.CaseTimeout)
 		defer cancel()
@@ -286,6 +287,7 @@ func TestE2eUserMaildns12RefusedNs(t *testing.T) {
 		acme := world.addTeam(ctx, t, "acme", userMaildnsSends(func(sender *sidecar.SmtpSenderSettings) {
 			sender.DkimRotateTimeout = sender.DkimRetiredKeepTimeout + time.Millisecond
 		}), world.sendSettings(t))
+		acme.keepNote(ctx, t, closing, "Ana's laptop")
 		acme.addDomain(ctx, t, userMaildnsDomain, WorldDnsHostConnect)
 		if err := host.AddRecord(userMaildnsDomain, "_dmarc", "TXT", userMaildnsOwnPolicy); err != nil {
 			t.Fatal(err)
@@ -319,6 +321,8 @@ func TestE2eUserMaildns12RefusedNs(t *testing.T) {
 		if state := applied.state("NS ur._domainkey." + userMaildnsDomain); state != "none" {
 			t.Errorf("the app still asks for the NS record the host refuses: %q", state)
 		}
+		closing.Screens().Showed("Ana's phone", "mail records", applied.String())
+		closing.Screens().Says("Ana's phone", "mail records", userMaildnsDomain, "by_design")
 		run.pass(t, world.World, 0)
 
 		// The first message makes the first selector, which the app asks the Team for, and nothing is signed without it.
@@ -370,6 +374,13 @@ func TestE2eUserMaildns12RefusedNs(t *testing.T) {
 			t.Fatalf("with its successor %s answered the laptop signs under %q", second, last.selector)
 		}
 		world.judge(ctx, t, last, userMaildnsDomain)
+		closing.expect(acme.caseNetwork(map[string]sidecar.Id{
+			"Ana's laptop": acme.laptop.Sidecar().Identity().SidecarId, "Ana's phone": ana.sidecarId(),
+		},
+			"repo_create(directory) by Ana's laptop", "repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
+			"repo_create by Ana's laptop", "repo_grant by Ana's laptop", "sidecar_admit by Ana's laptop",
+		).drew(sidecar.QuotaMeterSmtp))
+		closing.finish(ctx, t)
 		run.report(t)
 	})
 }

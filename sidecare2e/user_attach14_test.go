@@ -359,8 +359,15 @@ func (self *attach14Case) narrow(t testing.TB, ctx context.Context) {
 	if after := self.log(t); after != before {
 		t.Fatalf("the refused policy moved the network's log from %d to %d", before, after)
 	}
-	pushed := self.cli.converse(ctx, []userFlAnswer{{question: "sign and save this policy as the network's?", reply: "y"}},
-		"acl", "push", self.policyFile(t, "ports.json", "tcp:3000", "tcp:5173"))
+	ports := self.policyFile(t, "ports.json", "tcp:3000", "tcp:5173")
+	push := func() *userFlTerminal {
+		return self.cli.converse(ctx, []userFlAnswer{{question: "sign and save this policy as the network's?", reply: "y"}}, "acl", "push", ports)
+	}
+	pushed := push()
+	for pushed.err != nil && strings.Contains(pushed.output, "Run the ACL preview again") && ctx.Err() == nil {
+		// a statement of her phone came between the preview and her yes, which saved nothing, and she does as it says
+		pushed = push()
+	}
 	if pushed.err != nil || !strings.Contains(pushed.output, "the policy is saved") {
 		t.Fatalf("ur acl push of the laptop's two ports: %v\n%s", pushed.err, pushed.output)
 	}

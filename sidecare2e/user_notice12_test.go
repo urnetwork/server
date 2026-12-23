@@ -732,9 +732,10 @@ func TestE2eUserNotice12(t *testing.T) {
 		}
 		dana.checkSends(ctx, t, "after the yes came again")
 
-		// A no sends nothing.
+		// A no sends nothing. It is to somebody new, since her yes to the door stands for what she writes there next
+		// (decision 280).
 		refused := outbox.keep(&notice12Letter{
-			From: address, To: []string{"door@" + studioDomain}, Subject: "A second party", Body: "We may bring eight more people.",
+			From: address, To: []string{"foyer@" + studioDomain}, Subject: "A second party", Body: "We may bring eight more people.",
 		})
 		outbox.press(refused, true)
 		outbox.awaitRequest(ctx, t, refused)

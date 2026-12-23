@@ -328,6 +328,7 @@ func TestE2eUserNotice9(t *testing.T) {
 		defer cancel()
 		world.SignUp(ctx, t)
 		world.OpenPhone(ctx, t)
+		awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 		world.AllowMail(ctx, t)
 		phone, screens := world.Phone, closing.Screens()
 		identity := phone.app.Core().Identity()
@@ -520,7 +521,8 @@ func TestE2eUserNotice9(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
 			deviceNames: map[sidecar.Id]string{identity.SidecarId: "phone"},
-			statements:  []string{"key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone", "repo_create(vault) by phone"},
+			// the app makes Dana's vault as it opens, before she sets up her mail
+			statements: []string{"repo_create(vault) by phone", "key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone"},
 		})
 		closing.finish(ctx, t)
 		qualification.finish(t)

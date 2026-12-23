@@ -654,6 +654,7 @@ func TestE2eUserDay3(t *testing.T) {
 		// The lost phone is out, still open in somebody's hand, and reads nothing that comes after.
 		month.Phone = fresh.userSdkPhone
 		month.AllowPhoneApprovals(ctx, t)
+		month.awaitWarned(ctx, t, fresh, nas, phone)
 		oldMail := phone.Mail(ctx, t)
 		removeUserDay3Phone(ctx, t, fresh.app, phone.sidecarId)
 		late := newBw9Letter(month.Domains.Get(t, userDay3KeptSite), "accounts", kept.Address, "Only the new phone opens this "+month.private("late subject"),
@@ -766,7 +767,9 @@ func (self *userDay3Month) close(ctx context.Context, t testing.TB, fresh *bwApp
 		// the messages to his burners, and his reply from one
 		draws: map[string]int64{sidecar.QuotaMeterMx: 1, sidecar.QuotaMeterSmtp: 1},
 		statements: []string{
-			"indexer_set by laptop", "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop", "repo_create(mailbox) by laptop",
+			// the NAS's app makes Sam's vault as it decides his requests, before anything else of the network
+			"repo_create(vault) by laptop",
+			"indexer_set by laptop", "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
 			"sidecar_admit by laptop", "key_register by phone", "recovery_bind by phone",
 			// the NAS's model, registered as an agent for the reviews
 			"repo_create(agents) by laptop", "repo_create(agent) by laptop", "repo_create by phone",
@@ -774,6 +777,29 @@ func (self *userDay3Month) close(ctx context.Context, t testing.TB, fresh *bwApp
 		},
 	})
 	self.closing.finish(ctx, t)
+}
+
+// Waits until each of devices, which Sam had before the recovery, asks him about the phone that came in by his words: it
+// is a device none of his own signed, and its window ran out too soon by their clocks (§5.6). A device removed before it
+// reads the log that far never warns.
+func (self *userDay3Month) awaitWarned(ctx context.Context, t testing.TB, fresh *bwApp, devices ...*bwApp) {
+	t.Helper()
+	for _, device := range devices {
+		self.await(ctx, t, "the "+device.Name+" to warn of the new phone", func() error {
+			items, err := device.app.Core().PendingApprovals()
+			if err != nil {
+				return err
+			}
+			for _, kind := range []string{sidecar.SidecarApprovalAdmissionAlarm, sidecar.SidecarApprovalRecoveryUnseen} {
+				if !slices.ContainsFunc(items, func(item *sidecar.SidecarApprovalItem) bool {
+					return item.Kind == kind && item.SidecarId != nil && *item.SidecarId == fresh.sidecarId
+				}) {
+					return fmt.Errorf("no %s among its %d questions", kind, len(items))
+				}
+			}
+			return nil
+		})
+	}
 }
 
 // Sam removes the lost phone in the new one's device list: the preview names that phone, his yes signs the removal, and

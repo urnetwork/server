@@ -33,6 +33,8 @@ const (
 	userMail7LargeMonthMessageCount = 2000
 	userMail7LargeCount             = userMail7LargeMonthCount*userMail7LargeMonthMessageCount + 1
 	userMail7LargeSubjectPrefix     = "Log entry "
+	// how many files one push of them holds, a third of a month's with its list
+	userMail7LargePushCount = 667
 	// how many drives' writes the evs block is allotted
 	userMail7LargeDriveCount = 100
 )
@@ -46,9 +48,11 @@ func userMail7LargeBody(number int) string {
 	return fmt.Sprintf("Entry %05d of the reading log.\r\nPages read: %d.", number, number*7%311)
 }
 
-// Puts the old months in Dana's mailbox as ingest leaves mail, each month's messages first and its list after them, so
-// no list names a message that is not there. extra is said by message 1 beside its own body. One push follows another,
-// as one device's ingest pushes: evs merges a push onto a ref that moved under it ten times as slowly.
+// Puts the old months in Dana's mailbox as ingest leaves mail, each month's list with the last of its messages, so no
+// list names a message that is not there. extra is said by message 1 beside its own body. One push follows another, as
+// one device's ingest pushes: evs merges a push onto a ref that moved under it ten times as slowly. Each push is about as
+// large as one part may be, so all of them stay within evs's window: past 128 a push waits for a fold of the oldest 64,
+// which writes one entry at a time.
 func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId sidecar.Id, extra string) {
 	t.Helper()
 	repo := self.Phone.app.Core().EvsClient().Repo(repoId)
@@ -79,15 +83,11 @@ func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId
 		if err != nil {
 			return err
 		}
-		for push := range slices.Chunk(writes, 250) {
+		writes = append(writes, &sidecar.EvsPathWrite{Path: sidecar.MailIndexPath(month, 0), Content: bytes.NewReader(list)})
+		for push := range slices.Chunk(writes, userMail7LargePushCount) {
 			if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: push}); err != nil {
 				return fmt.Errorf("month %s: %w", month, err)
 			}
-		}
-		if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: []*sidecar.EvsPathWrite{
-			{Path: sidecar.MailIndexPath(month, 0), Content: bytes.NewReader(list)},
-		}}); err != nil {
-			return fmt.Errorf("the list of month %s: %w", month, err)
 		}
 		return nil
 	}
