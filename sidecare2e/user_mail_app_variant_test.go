@@ -204,6 +204,15 @@ func userMail7Row(subject string, seen bool, flagged bool) string {
 	return subject
 }
 
+// Waits until the letters Dana wrote to herself are in the folders an app opens, as the ingest brings them in a moment
+// after each send.
+func (self *userMail7Home) awaitMail(ctx context.Context, t testing.TB, subjects ...string) {
+	t.Helper()
+	app := self.open(ctx, t, "Apple Mail", userMail7AppleTag)
+	self.agree(ctx, t, "once Dana's letters are in", map[string][]string{"INBOX": subjects, "Sent": subjects}, app)
+	app.do("LOGOUT")
+}
+
 // Waits until the phone and each mail app show want in every folder, the same messages once each with the same marks,
 // and the same count of unread ones. want names no empty folder.
 func (self *userMail7Home) agree(ctx context.Context, t testing.TB, step string, want map[string][]string, apps ...*userMail7App) {
@@ -656,6 +665,7 @@ func runUserMail7(t *testing.T) {
 			home.send(ctx, t, subject, "A note to myself about "+subject+".")
 		}
 		home.makeCredential(ctx, t)
+		home.awaitMail(ctx, t, boat, dinner, choir, receipts)
 
 		// Apple Mail's first sync, as its connection log reads
 		apple := home.open(ctx, t, "Apple Mail", userMail7AppleTag)
@@ -1017,9 +1027,7 @@ func runUserMail7WrongPasswords(t *testing.T) {
 		body := privacy.Canary("message Dana's mail app reads")
 		home.send(ctx, t, subject, body)
 		home.makeCredential(ctx, t)
-		before := home.open(ctx, t, "Apple Mail", userMail7AppleTag)
-		home.agree(ctx, t, "before the guesses", map[string][]string{"INBOX": {subject}, "Sent": {subject}}, before)
-		before.do("LOGOUT")
+		home.awaitMail(ctx, t, subject)
 
 		// every guess begins alike, so one look finds any of them in a log
 		guess := strings.Repeat("guessed-", 4)
