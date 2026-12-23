@@ -704,7 +704,6 @@ func (self *bwOffice) state() *sidecar.ConfigState {
 }
 
 // Who read the network's log from its first entry on, as the close does.
-
 func (self *bwOffice) client() *sidecar.ConfigClient {
 	if self.team != nil {
 		// the owner's laptop signed the log's first entry, and the others joined after it
