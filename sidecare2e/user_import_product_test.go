@@ -315,6 +315,8 @@ func TestE2eUserImp5(t *testing.T) {
 	settings.Packs = []string{computetest.FakePackSkills}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	const idleMinutes = 5
+	// an idle stop comes at most one look late, and a minute is a tenth of what the case has
+	settings.Computer = func(device *sidecar.SidecarSettings) { device.Program.ImportKeeper.CheckInterval = 10 * time.Second }
 	closing := newCaseClose(t, "IMP-5", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
