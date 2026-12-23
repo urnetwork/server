@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -1152,6 +1153,14 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	parked := run.await(ctx, t, sidecar.HarnessEventCallParked, 1)[0].ParkedCall()
 	thr5One(t, run.leftOpen(ctx, t, 1), "parked call")
 	row := thr5Row(phone.await(ctx, t, desk, "the push that waits", func(review *sidecar.ThreadReview) bool { return thr5Row(review, thr5Parked) != nil }), thr5Parked)
+	defer func() {
+		// which requests each device holds is what tells why a card did not come
+		if t.Failed() {
+			t.Log(thr5Requests(desk, parked.ApprovalId))
+		}
+	}()
+	// the request's own card is on her phone beside its thread, and stands there through the drop
+	desk.phone.approval(ctx, t, parked.ApprovalId)
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: row.Id}
 	phone.confirm(t, choice, phone.preview(t, choice))
 	gone := run.await(ctx, t, sidecar.HarnessEventCallResumed, 1)[0].ParkedCall()
@@ -1167,6 +1176,31 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	}
 	thr5Close(ctx, t, desk, nil, nil, notes, 1)
 	run.closeThr(t)
+}
+
+// The requests each of Dana's devices lists, and what it holds as the answer to the one of id.
+func thr5Requests(desk *due6Desk, id sidecar.Id) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	text := &strings.Builder{}
+	fmt.Fprintf(text, "the request %s at %s", id, desk.clock.Now().UTC().Format(time.RFC3339))
+	for _, device := range []struct {
+		name      string
+		approvals *sidecar.RecordApprovals
+	}{{"the laptop", desk.record.Approvals()}, {"the phone", desk.phone.record.Approvals()}} {
+		answer, err := device.approvals.Decision(ctx, id)
+		fmt.Fprintf(text, "\n%s holds an answer: %t, %v", device.name, answer != nil, err)
+		waiting, err := device.approvals.Pending(ctx)
+		fmt.Fprintf(text, "\n%s lists %d requests, %v", device.name, len(waiting), err)
+		for _, item := range waiting {
+			if item.Request == nil {
+				fmt.Fprintf(text, "\n  refused: %v", item.Refused)
+				continue
+			}
+			fmt.Fprintf(text, "\n  %s until %s", item.Request.ApprovalId(), time.UnixMilli(item.Request.Request.GetNotAfterMillis()).UTC().Format(time.RFC3339))
+		}
+	}
+	return text.String()
 }
 
 // The Also: a run that leaves nothing files nothing, and its terminal says nothing of it.
