@@ -341,14 +341,18 @@ func (self *userSite3) finish(ctx context.Context, t testing.TB, statements ...s
 	self.closing.finish(ctx, t)
 }
 
-// Sam's network with the laptop, the phone and the vault its chats are recorded in, and the page's settings.
-func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose) (*userSite3, context.Context, *sitePageSettings) {
+// Sam's network with the laptop, the phone and the vault its chats are recorded in, and the page's settings. Another
+// case's world is Sam's with its own changes to the settings.
+func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose, configure ...func(settings *userVariantSettings)) (*userSite3, context.Context, *sitePageSettings) {
 	t.Helper()
 	browser, phoneModel := newUserSite3Models(t)
 	sidecar.UseInferReleaseManifestForTest(t, browser.Manifest())
 	public := newUserPublicNet(t, nil)
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Configure = append(settings.Configure, closing.join, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	for _, change := range configure {
+		change(settings)
+	}
 	pageSettings := DefaultSitePageSettings()
 	pageSettings.Model, pageSettings.Roots = browser, sitePublicNetRoots()
 	self := &userSite3{run: run, closing: closing, public: public, browser: browser, keep: pageSettings.keepCredentials(settings)}
