@@ -33,6 +33,8 @@ from suite_source import SuiteSource  # noqa: E402
 
 
 HOST_TABLES = CONTAINER.parent / "testdata"
+MODEL_BUILD = HOST_TABLES / "native_model/build.sh"
+MODEL_ENVIRONMENT = "UR_SITE3_UR"
 DEFAULT_HOST_TABLE = "store5"
 HOST_TABLE_WORDS = "requires binaries built with a host table"  # what a test says that was built without one
 PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
@@ -118,6 +120,7 @@ NEED_VALUES = {
     "module-test": r"[a-z][a-z0-9_/-]*",
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "release-ur": r"[a-z0-9-]+",
+    "model-ur": r"[a-z0-9-]+",
     "source": r"[a-z][a-z0-9_/.-]*",
     "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
@@ -320,6 +323,19 @@ class Build:
             command += ["-replace", f"api_hosts_v1.json={HOST_TABLES / table / 'api_hosts_v1.json'}"]
         return self.make(name, command, sidecar, {})
 
+    def model_command_line(self, table):
+        """The `ur` of a desktop whose local model a case scripts, as the script beside its model builds it."""
+        name = f"model-ur-{table}/ur"
+        if name in self.compiled:
+            return self.compiled[name]
+        # build.sh replaces files under the checkout's own name, so its go command must start there
+        sidecar, table = self.paths["sidecar"].resolve(), HOST_TABLES / table / "api_hosts_v1.json"
+        built = self.make(name, ["sh", str(MODEL_BUILD), str((self.folder / name).parent), str(sidecar), str(table), self.go],
+                          sidecar / "cli", PLATFORM)
+        if table.read_bytes() not in (self.folder / name).read_bytes():
+            raise ValueError(f"{name} was built without {table}")
+        return built
+
     def release_scripts(self):
         """ur.io's scripts, served beside the release's `ur`, where a test that installs or removes one reads them."""
         found = {name: RELEASE_SCRIPTS / name for name in RELEASE_SCRIPT_NAMES if (RELEASE_SCRIPTS / name).is_file()}
@@ -416,6 +432,11 @@ class Build:
                 built = self.release_command_line(value)
                 self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
                 names |= {built["file"]} | self.release_scripts()
+                continue
+            if need == "model-ur":
+                built = self.model_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})[MODEL_ENVIRONMENT] = built
+                names.add(built["file"])
                 continue
             if need == "variable":
                 variable, _, text = value.partition("=")
