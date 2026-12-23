@@ -98,11 +98,11 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 	}
 	grant := &sidecar.EnclaveContainerGrant{}
 	switch {
-	case len(args) == 3 && args[0] == "install" && args[2] == "--gateway":
+	case (len(args) == 3 || len(args) == 4 && args[3] == "--default") && args[0] == "install" && args[2] == "--gateway":
 		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{Harness: args[1]}, grant); err != nil {
 			return err
 		}
-		return installUserImportRoomHarness(instance, args[1], grant)
+		return installUserImportRoomHarness(instance, args[1], grant, len(args) == 4)
 	case 2 <= len(args) && args[0] == "gateway" && args[1] == "token":
 		harness, agent := option("--harness"), option("--agent")
 		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{
@@ -135,14 +135,14 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 }
 
 // Writes the harness's entries, its gateway settings among them, into the room's own home.
-func installUserImportRoomHarness(instance string, harness string, grant *sidecar.EnclaveContainerGrant) error {
+func installUserImportRoomHarness(instance string, harness string, grant *sidecar.EnclaveContainerGrant, makeDefault bool) error {
 	state, err := sidecar.SidecarStateDirectory(instance)
 	if err != nil {
 		return err
 	}
 	// no agent, as none was asked for: the tokens then name the grant's own
 	gateway := &mcp.HarnessGateway{
-		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers,
+		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers, Default: makeDefault,
 		StreamIdleTimeoutMillis: sidecar.DefaultGatewaySettings().HarnessStreamIdleTimeout.Milliseconds(),
 	}
 	for _, model := range grant.Models {
@@ -172,6 +172,8 @@ type userImportRoomSystem struct {
 	outside []string
 	// See userImportRoomWorldSettings.Workers.
 	workers bool
+	// The commands with a person's private values, under the container's lock (user_import_room_private_test.go).
+	private []*userImportRoomPrivate
 }
 
 var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
@@ -393,6 +395,10 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	containerSettings := sidecar.DefaultEnclaveContainerSettings()
 	// no user namespace here: the container's root is the runner's own user
 	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1
+	if self.world.settings.Private {
+		// the guest's own count, so the plan has the private commands' user
+		containerSettings.Agents.UidCount = sidecar.DefaultEnclaveContainerSettings().Agents.UidCount
+	}
 	containerSettings.ExecSearchPath = self.path("bin") + ":/usr/local/bin:/usr/bin:/bin"
 	socketSettings := *containerSettings.Socket
 	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
@@ -470,7 +476,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	}
 	self.container, self.binding = container, binding
 	closes = append(closes, func() {
-		for _, run := range self.system.started() {
+		for _, run := range slices.Concat(self.system.started(), self.system.privateRuns()) {
 			select {
 			case <-run.done:
 			default:
