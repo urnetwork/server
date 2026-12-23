@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,7 +24,8 @@ const featRestoreStep = 90 * time.Second
 // phone holds, and the phone is lost. His new phone keeps storage of its own by the time he imports the export: the
 // lost store opens beside it, read by nobody until his 12 words ask it, waits the 72 h window out by its own log's
 // time, and is then the store in use, his notes in it with their history. What he kept on the new phone meanwhile
-// moves in with the wizard, and all of it is there when the app next opens.
+// moves in with the wizard, a repo of the same name beside the one from the export, which then goes by the export's
+// date, and all of it is there when the app next opens.
 func TestE2eUserHome6ExportComesBack(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantIsland)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -49,13 +51,17 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		words := readUserStart5PrivateBindingInput(ctx, t, lost.app)
 		defer clear(words)
 		capture.Forbid("recovery words", words)
-		repo := func(app *sdk.Sidecar, name string) *home3Store {
+		name := privacy.Capture.CanaryText("the notes' name")
+		repo := func(app *sdk.Sidecar) *home3Store {
 			repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-				app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText(name), false, callback)
+				app.GetEvs().CreateRepo("general", name, false, callback)
 			}))
 			if err != nil {
 				t.Fatal(err)
 			}
+			userVariantResult(ctx, t, "name the repo", func(callback sdk.SidecarResultCallback) {
+				app.GetEvs().SetRepoName(repoId, name, callback)
+			})
 			return &home3Store{world: world, run: run, repoId: repoId}
 		}
 		save := func(app *sdk.Sidecar, store *home3Store, text string) {
@@ -64,7 +70,7 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 			})
 			store.awaitOpen(ctx, t, app, "note.txt", text)
 		}
-		notes := repo(lost.app, "the lost phone's repo name")
+		notes := repo(lost.app)
 		first, second := privacy.Capture.CanaryText("the lost phone's first note")+"\n", privacy.Capture.CanaryText("the lost phone's second note")+"\n"
 		save(lost.app, notes, first)
 		save(lost.app, notes, second)
@@ -72,18 +78,18 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		if held.Mode != sidecar.StorageModeIsland || len(held.GenesisSha256) != sha256.Size {
 			t.Fatalf("the phone keeps its notes in %+v", held)
 		}
-		disk := t.TempDir()
+		disk, exportedOn := t.TempDir(), []time.Time{time.Now().UTC()}
 		if words, done := exportUserHome6InApp(ctx, t, lost.app, disk); !done {
 			t.Fatalf("the phone's export: %s", words)
 		}
-		exported := userDecFiles(t, disk)
+		exported, exportedOn := userDecFiles(t, disk), append(exportedOn, time.Now().UTC())
 		if err := lost.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("lose the phone: %v", err)
 		}
 
 		// the new phone, with storage and a repo of its own
 		fresh := world.AddPhone(ctx, t)
-		meanwhile := repo(fresh.app, "the new phone's repo name")
+		meanwhile := repo(fresh.app)
 		since := privacy.Capture.CanaryText("the new phone's note") + "\n"
 		save(fresh.app, meanwhile, since)
 		inUse := func() []byte {
@@ -158,10 +164,17 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		}
 		notes.awaitOpen(ctx, t, fresh.app, "note.txt", second)
 
-		// what the new phone kept on its own moves in
-		if migration := moveFeatApp(ctx, t, fresh.app, "new phone"); !featMoved(migration, meanwhile.repoId) {
+		// what the new phone kept on its own moves in, beside the export's repo of the same name
+		if migration := moveFeatAppNamed(ctx, t, fresh.app, "new phone", sidecar.SidecarMigrationKeepBoth); !featMoved(migration, meanwhile.repoId) {
 			t.Errorf("the new phone's own repo ended as %+v", migration)
 		}
+		dated := []string{}
+		for _, day := range exportedOn {
+			dated = append(dated, fmt.Sprintf("%s (export %d %s)", name, day.Day(), day.Format("Jan")))
+		}
+		awaitPassiveVaultT3(t, ctx, "the new phone to read both repos' names", func(ctx context.Context) (bool, error) {
+			return fresh.app.GetEvs().RepoName(meanwhile.repoId) == name && slices.Contains(dated, fresh.app.GetEvs().RepoName(notes.repoId)), nil
+		})
 		third := privacy.Capture.CanaryText("the note after the loss") + "\n"
 		save(fresh.app, notes, third)
 		reopen()
