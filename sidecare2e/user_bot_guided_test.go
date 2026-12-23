@@ -388,16 +388,14 @@ func userBot8Prompt(t testing.TB, ctx context.Context, view *sdk.SidecarHarness,
 	}
 }
 
-// Provisions the owner's vault and opens the phone's verified writer and the desktop's independent reader.
+// Waits for the vault the owner's phone makes by itself, which a run claims its session in (QD-1759, QD-2094), and opens
+// the phone's verified writer and the desktop's independent reader.
 func openUserBot8CompactionVault(t testing.TB, ctx context.Context, world *World, network *WorldNetwork,
 	phone *sidecar.Sidecar) (sidecar.Id, *sidecar.SidecarRecord, *sidecar.SidecarRecord) {
 	t.Helper()
-	vaultId, err := createWorldMemberVault(ctx, network)
-	if err != nil {
-		t.Fatalf("provision the member's hosted vault: %v", err)
-	}
-	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 	desktop := network.Owner()
+	vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), desktop.MemberId)
+	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 	key, err := desktop.Gkm.CurrentRepoKey(ctx, vaultId)
 	if err != nil || key == nil {
 		t.Fatalf("read the vault's signed key commitment: %v", err)

@@ -92,7 +92,6 @@ func TestE2eUserStore1(t *testing.T) {
 		origin := newUserStoreEvsOrigin(t, world)
 		privacy := origin.privacy
 		repoName := privacy.CanaryText("repo name")
-		closing.settings.Privacy.UnshownKindReasons["repo name"] = "git resolves an opaque repo id, and no view the apps bind gives a repo's display name back"
 		fileName := privacy.CanaryText("file name") + ".txt"
 		author := privacy.CanaryText("commit author")
 		message := privacy.CanaryText("commit message")
@@ -125,9 +124,20 @@ func TestE2eUserStore1(t *testing.T) {
 			t.Fatal("the two devices received different hosted network labels")
 		}
 		t.Log(laptop.run("--version"))
-		// The git endpoint currently resolves opaque repo IDs. The display name
-		// passed through the SDK is independently covered by the privacy check.
-		url := "ur://" + laptop.label + "/id:" + repoId.String()
+		// the app gives the repo its name, which Dana then types in both clones' address
+		callback, named := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+		phone.app.GetEvs().SetRepoName(repoId, repoName, callback)
+		if answer := userStoreAwait(ctx, t, "name the repo in the app", named); answer == nil || !answer.Ok {
+			t.Fatalf("name the repo in the app: %+v", answer)
+		}
+		closing.Screens().Showed("phone", "repo", phone.app.GetEvs().RepoName(repoId))
+		closing.Screens().Says("phone", "repo", repoName)
+		for _, device := range network.Clients {
+			awaitPassiveVaultT3(t, ctx, "the repo's name on "+device.Name, func(context.Context) (bool, error) {
+				return device.Sidecar().StandingRepoNames()[coreRepoId] == repoName, nil
+			})
+		}
+		url := "ur://" + laptop.label + "/" + repoName
 		laptop.run("clone", "--quiet", url, laptop.cloneDir)
 		desktop.run("clone", "--quiet", url, desktop.cloneDir)
 		laptop.mount(coreRepoId, author)

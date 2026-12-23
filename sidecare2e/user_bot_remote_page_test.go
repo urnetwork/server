@@ -243,6 +243,8 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	// the page reaches the laptop over its own socket to the platform, which takes it once an environment names its origin
 	world, ctx, pageSettings := openUserSite3(t, run, closing, func(settings *userVariantSettings) {
 		settings.Configure = append(settings.Configure, admitSitePageOrigin)
+		// the agent's terminal stands open for the whole journey, a minute of which is the page's lost link
+		settings.TerminalTimeout = 8 * time.Minute
 	})
 	laptop := world.Laptop
 	self := &userBot5Page{userSite3: world, target: "device:" + laptop.Binding.SidecarId.String()}

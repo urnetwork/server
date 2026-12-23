@@ -936,7 +936,9 @@ func (self *userHome9) requireElsewhere(t testing.TB, device *bwApp) {
 	requireUserHome9Refused(t, "the "+device.Name+"'s search", code, found.Code, found.Message)
 	made := userMailBook(t, func() (string, error) { return book.CreateCategory(`{"site":"https://kettles.example"}`) })
 	requireUserHome9Refused(t, "a category on the "+device.Name, code, made.Code, made.Message)
-	sent := self.press(t, device, self.draft("an answer from nowhere", self.World.dnssec.sender.Address("orders")))
+	const unsent = "an answer from nowhere"
+	self.closing.settings.Privacy.UnshownKindReasons[unsent] = "a device that has none of Sam's mail refuses the message he typed there, and keeps nothing of it to show"
+	sent := self.press(t, device, self.draft(unsent, self.World.dnssec.sender.Address("orders")))
 	requireUserHome9Refused(t, "a message from the "+device.Name, code, sent.Code, sent.Message)
 	// nor does it take the mail over: the network has one receiver, and the mail is on it
 	enabled := sidecarMailResult(self.ctx, t, device.app.GetMail().EnableNetworkMail)
@@ -1227,8 +1229,9 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		home.requireInbox(t, laptop)
 
 		home.closes(t, laptop, phone)
+		// the phone answered the shop while it was paired, and has signed nothing since the store took it in
 		home.finish(t, []*bwApp{laptop, phone}, append(home.mailOn(laptop),
-			"sidecar_admit by "+laptop.Name, "indexer_set by "+laptop.Name, "sidecar_admit by "+laptop.Name, "key_register by "+phone.Name))
+			"sidecar_admit by "+laptop.Name, "indexer_set by "+laptop.Name, "sidecar_admit by "+laptop.Name))
 	})
 }
 

@@ -412,7 +412,7 @@ func TestE2eUserNet2(t *testing.T) {
 		// filings, which it files again.
 		var fault *userVariantFaultRun
 		if run.Chaos {
-			fault = world.Ingress.AddFault(userVariantFault{Device: office1.Name, Method: "POST", Count: 1})
+			fault = world.Ingress.AddFault(userVariantFault{Device: office1.Name, Service: "api", Method: "POST", PathPrefix: "/network/config/delta", Count: 1})
 		}
 		expose := func(office *userVariantNative, prefix string, options ...string) string {
 			t.Helper()
@@ -633,26 +633,11 @@ func TestE2eUserNet4(t *testing.T) {
 			}
 		}
 		activating.Answer("yes")
-		if err := s5Wait(ctx, func() error {
-			select {
-			case <-activating.done:
-				// what it said is judged below
-				return nil
-			default:
-			}
-			if screen := activating.screen(); !strings.Contains(screen, "; waiting") {
-				return fmt.Errorf("the activation says %q", screen)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("%v\n%s", err, laptop.recentLogs())
-		}
-		if strings.Contains(activating.screen(), "; waiting") {
-			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
-				"Share with another network", "asked by sidecar " + laptop.Binding.SidecarId.String(),
-			}})
-			closing.Screens().Says("phone", "approval", "asked by sidecar "+laptop.Binding.SidecarId.String())
-		}
+		awaitUserNetPending(t, activating)
+		ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
+			"Share with another network", "asked by sidecar " + laptop.Binding.SidecarId.String(),
+		}})
+		closing.Screens().Says("phone", "approval", "asked by sidecar "+laptop.Binding.SidecarId.String())
 		words, err = activating.End()
 		activated := net4GrantLine.FindStringSubmatch(words)
 		if err != nil || activated == nil || activated[1] != shareId || activated[2] != globex.networkId().String() {

@@ -327,9 +327,10 @@ func (self *home2Islands) expectWindowsEnd(ctx context.Context, t testing.TB, cl
 	if len(ids) == 0 {
 		t.Fatal("api holds no window client of the phone, over which it reached the laptop's bot")
 	}
-	pattern := `^\[s\]` + self.laptop.Binding.ClientId.String() + `->\[\]\.\.\.(` + strings.Join(ids, "|") +
+	// a daemon's own line, its level first
+	pattern := `^E \[s\]` + self.laptop.Binding.ClientId.String() + `->\[\]\.\.\.(` + strings.Join(ids, "|") +
 		`) s\([0-9a-f-]+\) exit could not create contract\.$`
-	if err := closing.Surprises().Expect("the laptop still had something to send to a window of the phone that ended",
+	if err := closing.Surprises().Expect("the laptop still had something to send to a window of the phone that ended, or had sent it all",
 		sidecartest.CaseSurpriseError, pattern, 0, len(ids)); err != nil {
 		t.Fatal(err)
 	}

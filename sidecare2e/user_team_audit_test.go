@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -676,9 +677,18 @@ func checkTeamAuditChainRejections(t testing.TB, networkId server.Id, events []*
 	reordered := slices.Clone(events)
 	reordered[1], reordered[2] = reordered[2], reordered[1]
 	missing := append(slices.Clone(events[:1]), events[2:]...)
-	for _, events := range [][]*model.NetworkAdminEventResult{changed, reordered, missing} {
-		if err := model.VerifyNetworkAdminEventResults(networkId, events); err == nil {
-			t.Fatal("the audit verifier accepted a broken chain")
+	for _, broken := range []struct {
+		name   string
+		events []*model.NetworkAdminEventResult
+		// where the chain breaks, as its reader is told
+		at string
+	}{
+		{name: "changed", events: changed, at: fmt.Sprintf("event %d does not hash to its chain value", events[1].Seq)},
+		{name: "reordered", events: reordered, at: fmt.Sprintf("event %d follows %d", events[2].Seq, events[0].Seq)},
+		{name: "missing", events: missing, at: fmt.Sprintf("event %d follows %d", events[2].Seq, events[0].Seq)},
+	} {
+		if err := model.VerifyNetworkAdminEventResults(networkId, broken.events); err == nil || !strings.HasSuffix(err.Error(), broken.at) {
+			t.Fatalf("the audit verifier says of a log with an event %s: %v, want %q", broken.name, err, broken.at)
 		}
 	}
 }

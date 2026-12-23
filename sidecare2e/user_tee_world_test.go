@@ -645,6 +645,8 @@ type userTeeWorld struct {
 	gateUntil computeservice.ComputeCatalogTeeEligibility
 	// How many times the broker was cut and came back (cut).
 	faults int
+	// How many calls the case had sent to a machine the seller had taken down since the call's admission.
+	goneCount int
 	// When the case began, its world's start included.
 	started time.Time
 }

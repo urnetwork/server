@@ -11,13 +11,6 @@ package sidecare2e
 
 import "testing"
 
-// The compute host accepts explicit TEE authorities. The stack must supply its
-// own test policy, billing lookup and provider transport before exercising it.
-const userTeepBrokerWait = "the sidecare2e deployment's test policy, TEE billing authority and fake transport"
-
-// FakeInferenceProvider's TEE half, which every stack leg names.
-const userTeepFakeWait = "FakeInferenceProvider's TEE half with FakeTeeEvidence"
-
 // A second TEE provider's models answer in verified hardware.
 func TestE2eUserTeep1(t *testing.T) {
 	runUserTeep1(t)

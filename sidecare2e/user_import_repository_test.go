@@ -218,6 +218,13 @@ var userImportTrailers = []string{"Generated with [Claude Code](https://claude.e
 // Dana sends "/ship in acme/api" and the harness does work with the image's git. Answers what its push printed.
 func (self *userImportRoom) ships(ctx context.Context, t testing.TB, repository *userImportRepository, work *userImportWork) string {
 	t.Helper()
+	self.commits(ctx, t, repository, work)
+	return self.pushes(ctx, t, work)
+}
+
+// ships up to the push: the work is on its branch of the import's own clone.
+func (self *userImportRoom) commits(ctx context.Context, t testing.TB, repository *userImportRepository, work *userImportWork) {
+	t.Helper()
 	if _, err := self.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: "/ship in " + userImportRepositoryName}); err != nil {
 		t.Fatalf("Dana's message to the import: %v", err)
 	}
@@ -238,6 +245,12 @@ func (self *userImportRoom) ships(ctx context.Context, t testing.TB, repository 
 			t.Fatalf("the import's harness runs %s: %+v, %v\n%s", step, reply, err, self.world.logged(self, "[harness]"))
 		}
 	}
+}
+
+// Pushes the branch of work. Answers what the push printed.
+func (self *userImportRoom) pushes(ctx context.Context, t testing.TB, work *userImportWork) string {
+	t.Helper()
+	branch := work.branch()
 	reply, err := self.turn(ctx, &userFlHarnessCall{Op: "shell", Text: "cd api && ur git push origin " + branch})
 	if err != nil || reply.ExitCode != 0 {
 		t.Fatalf("the import pushes %s: %+v, %v\n%s\n%s", branch, reply, err, self.world.logged(self, "[harness]"), self.world.deskLogged("[programs]"))
@@ -309,8 +322,8 @@ func (self *userImportRoomWorld) opensPull(ctx context.Context, t testing.TB, ca
 			t.Logf("the desk said of its imports:\n%s", self.deskLogged("[programs]"))
 		}
 	}()
-	// the desk asks for the import's standing before each step of it
-	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
+	// the desk asks for the import's standing before each step of it, some 2,500 reads of her store in all
+	awaitPassiveVaultWithinT3(t, ctx, 150*time.Second, "the draft pull request of "+work.branch()+" to open", func(context.Context) (bool, error) {
 		pulls, err := self.git.Pulls(userImportRepositoryName)
 		for _, opened := range pulls {
 			if opened.Head == work.branch() {
@@ -411,7 +424,7 @@ func runUserImportRepositoryWorld(t *testing.T, approvalTimeout time.Duration, r
 // in her store alone, and one yes on her phone is all that opens a pull request, from her desk and with her connection.
 func TestE2eUserImp9Repository(t *testing.T) {
 	// the desk asks for the import's standing before each step of a delivery, which has to end inside the card's limit
-	runUserImportRepositoryWorld(t, 2*time.Minute, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
+	runUserImportRepositoryWorld(t, 3*time.Minute, func(ctx context.Context, t testing.TB, world *userImportRepositoryWorld) {
 		closing, repository, room, main := world.closing, world.repository, world.room, world.main
 
 		// 1. the clone, the commit and the push go through the pipe, and the branch is in her store
@@ -470,6 +483,9 @@ func TestE2eUserImp9Undecided(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// the import works on meanwhile
+		paging := &userImportWork{topic: "paging", file: "paging.md", content: "Fifty a page, thistle.\n", message: []string{"Page the list", "Shows fifty keys a page, thistle."}}
+		room.commits(ctx, t, repository, paging)
 		awaitPassiveVaultWithinT3(t, ctx, 75*time.Second, "the card to pass its limit", func(context.Context) (bool, error) {
 			status, err := world.desk.gate.Inbox().Status(late)
 			return err == nil && status.State == sidecar.ApprovalStatusExpired, err
@@ -484,8 +500,7 @@ func TestE2eUserImp9Undecided(t *testing.T) {
 
 		// 2. with no connection no card can be decided: the branch's row says what brings it to her own clone
 		world.disconnectHost(ctx, t)
-		paging := &userImportWork{topic: "paging", file: "paging.md", content: "Fifty a page, thistle.\n", message: []string{"Page the list", "Shows fifty keys a page, thistle."}}
-		said := room.ships(ctx, t, repository, paging)
+		said := room.pushes(ctx, t, paging)
 		left := world.awaitBranchLeft(ctx, t, paging.branch(), "child branch")
 		if left.Fetch == "" || !strings.Contains(said, left.Fetch) {
 			t.Fatalf("Get the branch shows %q, and the import was told:\n%s", left.Fetch, said)

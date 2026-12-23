@@ -1152,6 +1152,10 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
+		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and his phone says so (DESIGN-COMPUTE 16.6, QD-1392)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+"$", 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
 		if _, err := sam.core.ConfigFollower().Client().WaitFor(ctx, revoked); err != nil {
 			t.Fatalf("the desktop did not follow its own removal: %v", err)
@@ -1169,6 +1173,13 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("Sam's phone shows the removed desktop's schedule as %+v", row)
 		}
 		sayUserReview(prog2Phone, "the digest's page", raw, `"waits_on":"approval"`)
+		config, err := sam.app.Core().MemberHarnessConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := config.Read(ctx); err != nil || read.Source != sidecar.MemberHarnessConfigSourceMissing || len(read.PassedOver) != 1 {
+			t.Fatalf("Sam's phone still takes the setting the removed desktop wrote: %+v, %v", read, err)
+		}
 		if made := len(sam.engine.Calls()); made != calls || sam.engine.Remaining() != 0 {
 			t.Fatalf("the removed desktop made %d model calls, with %d scripted turns left", made-calls, sam.engine.Remaining())
 		}

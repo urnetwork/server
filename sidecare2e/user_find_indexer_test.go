@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -95,7 +96,10 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		closing.Screens().Says(userVariantPhone, "an opened hit", userFindOldTitle)
 		closing.Screens().Says(userFindSamDevice, "an opened hit", userFindOldTitle)
 		world.finish(ctx, t, closing, &userFindClose{
-			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), statements: userFindStatements(run, "farm"),
+			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
+			others: []*caseNetwork{journey.acme},
+			statements: append(world.statements("farm"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
+				"sidecar_admit by "+userStore1Owner, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
 		})
 		run.Complete()
 	})
@@ -109,6 +113,10 @@ type userFind2Journey struct {
 	oldText   string
 	// the indexers, by their sidecar ids
 	indexers map[string]*userVariantNative
+	// what the phone's core warned of an indexer, or of a store's head
+	alarms userFindAlarms
+	// Sam's team, for the close
+	acme *caseNetwork
 }
 
 // Writes an old file and a recent one through evs, and the index a roll-up of the old one's time would have left.
@@ -209,6 +217,7 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 		// the store keeps its store and gives search up, so that the phone can lose every indexer and still read
 		answerUserFind(ctx, t, self.Nas, "indexer", "add", "--services=mail,mirror").Finish()
 	}
+	t.Cleanup(self.alarms.follow(self.phone.app))
 	self.indexers = map[string]*userVariantNative{}
 	for _, native := range []*userVariantNative{self.Laptop, self.AddNative(ctx, t, userFindAttic)} {
 		enableUserFindMail(ctx, t, native)
@@ -258,6 +267,46 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 		t.Fatalf("the phone's list of indexers: %v", err)
 	}
 	userVariantResult(ctx, t, "search on her own devices", func(callback sdk.SidecarResultCallback) { search.SetRemote(sdk.SidecarSearchRemoteOwn, callback) })
+}
+
+// The alarms an app gave, in their order.
+type userFindAlarms struct {
+	stateLock sync.Mutex
+	events    []string
+}
+
+func (self *userFindAlarms) follow(app *sdk.Sidecar) func() {
+	subscription := app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
+		if event.Kind != string(sidecar.SidecarEventSearchAlarm) && event.Kind != string(sidecar.SidecarEventHeadAlarm) {
+			return
+		}
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.events = append(self.events, fmt.Sprintf("%s %s%s of %v", event.Kind, event.SearchAlarm, event.HeadAlarm, event.SidecarId))
+	}))
+	return subscription.Close
+}
+
+func (self *userFindAlarms) list() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.events)
+}
+
+// What the phone holds of each indexer and what each one logged last, for a failure's message.
+func (self *userFind2Journey) indexerWords(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	words := []string{fmt.Sprintf("the phone warned of %q", self.alarms.list())}
+	dispatcher := registerNet6RpcOn(t, ctx, self.phone.core, nil)
+	for id, native := range self.indexers {
+		if peer, ok := dispatcher.PeerIdentity(native.Binding.ClientId); ok {
+			words = append(words, fmt.Sprintf("its session with the %s (%s) has the features %#x", native.Name, id, peer.Features))
+		} else {
+			words = append(words, fmt.Sprintf("it has no session with the %s (%s)", native.Name, id))
+		}
+		words = append(words, native.recentLog())
+	}
+	return strings.Join(words, "\n")
 }
 
 // One search on a phone, read to its end or to what it waits for.
@@ -332,13 +381,13 @@ func (self *userFind2Journey) checkOlder(t testing.TB, what string, found *userF
 }
 
 // Holds a search an indexer answered: every repo served, nothing downloaded, and each older hit naming the device.
-func (self *userFind2Journey) checkAnswered(t testing.TB, what string, found *userFindRemote) string {
+func (self *userFind2Journey) checkAnswered(ctx context.Context, t testing.TB, what string, found *userFindRemote) string {
 	t.Helper()
 	self.checkOlder(t, what, found)
 	progress := found.progress
 	if progress.Remote != sdk.SidecarSearchRemoteStateAnswered || progress.Waiting != "" || progress.FallbackReason != "" || progress.FetchedByteCount != 0 ||
 		progress.RemoteBy == nil || progress.RemoteBy.SidecarId == nil || self.indexers[progress.RemoteBy.SidecarId.String()] == nil {
-		t.Fatalf("%s was not answered by an indexer of Dana's: %s", what, found)
+		t.Fatalf("%s was not answered by an indexer of Dana's: %s\n%s", what, found, self.indexerWords(ctx, t))
 	}
 	names := []string{}
 	listed := self.phone.app.GetSearch().GetIndexers()
@@ -383,7 +432,7 @@ func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	before = self.evsRequests()
 	found := self.searchMore(ctx, t, false)
 	after := self.evsRequests()
-	first := self.checkAnswered(t, "Search older mail", found)
+	first := self.checkAnswered(ctx, t, "Search older mail", found)
 	for device, count := range after {
 		if count != before[device] {
 			t.Fatalf("a search an indexer answered made %d requests to evs from the %s", count-before[device], device)
@@ -401,7 +450,7 @@ func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 
 	// the one that answered is killed, and the other answers
 	self.indexers[first].Stop()
-	second := self.checkAnswered(t, "a search after the first indexer died", self.searchMore(ctx, t, false))
+	second := self.checkAnswered(ctx, t, "a search after the first indexer died", self.searchMore(ctx, t, false))
 	if second == first {
 		t.Fatalf("the dead %s answered", self.indexers[first].Name)
 	}
@@ -472,6 +521,16 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	phone := openUserSdkPhoneWithApp(ctx, t, self.Space, strings.TrimPrefix(sam.Root, "Bearer "), openUserFindMeteredApp, sdk.SidecarComponentEvs)
 	defer phone.close(t)
 	config, _ := admitUserTeam1Phone(ctx, t, team, sam, invite, received, phone, nil)
+	self.acme = &caseNetwork{
+		network: team.T3Network, client: desktop.Follower().Client(), draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, reached: true,
+		deviceNames: map[sidecar.Id]string{
+			desktop.Sidecar().Identity().SidecarId: "acme's desktop", phone.app.Core().Identity().SidecarId: userFindSamDevice,
+		},
+		statements: []string{
+			"sidecar_admit by acme's desktop", "sidecar_admit by acme's desktop", "acl_set by acme's desktop", "repo_create by acme's desktop",
+			"repo_grant by acme's desktop", "repo_grant by acme's desktop", "indexer_set by acme's desktop",
+		},
+	}
 	// acme's policy names its owner, so its config holds the address the notice shows
 	policy := fmt.Appendf(nil, `{"groups": {"group:farm": [%q]}, "grants": []}`, team.Owner.Email)
 	subjects := &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{team.Owner.Email: team.Owner.MemberId}}
@@ -721,7 +780,13 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		indexer.checkSizes(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The orchard gate sticks")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{farm}, statements: userFindStatements(run, "farm")})
+		// the two lies, each named once
+		if err := closing.Surprises().Expect("the indexer hides a match and then invents one", sidecartest.CaseSurpriseAlarm, "^search_alarm\\b", 2, 2); err != nil {
+			t.Fatal(err)
+		}
+		world.finish(ctx, t, closing, &userFindClose{
+			repos: []*userFindRepo{farm}, reached: true, statements: append(world.statements("farm"), "indexer_set by "+userFindDeskName),
+		})
 		run.Complete()
 	})
 }
