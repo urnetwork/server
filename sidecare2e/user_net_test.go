@@ -571,6 +571,13 @@ func TestE2eUserNet4(t *testing.T) {
 		acme.nameDevices(ctx, t, laptop, build)
 		globex.nameDevices(ctx, t, hals, lost)
 		initech.nameDevices(ctx, t, peters)
+		// Also: the policy a Team starts with lets no other network be granted anything, so an invite no activation could
+		// follow is refused with the reason, before there is a code to pass on.
+		const invites, accepts = "Invite one other network to reach ", "Accept this invite?"
+		if words, err := net4Yes(ctx, t, laptop, invites, "bridge", "invite", "build=192.0.2.10/32,tcp:443"); err == nil || net4InviteLines.MatchString(words) ||
+			!strings.Contains(words, "no requests rule from network:* or another network to these devices") {
+			t.Fatalf("invite another network under a policy that shares nothing: %v %q\n%s", err, words, laptop.recentLogs())
+		}
 		// a Team shares nothing until its policy says who may grant it: here the policy of a network without one, whose last
 		// word on network:* a Team's starting document leaves out
 		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}), laptop, build)
@@ -597,7 +604,6 @@ func TestE2eUserNet4(t *testing.T) {
 			}
 			fault = world.Ingress.AddFault(disturbed)
 		}
-		const invites, accepts = "Invite one other network to reach ", "Accept this invite?"
 		target := "build=" + address[1] + "/32,tcp:443"
 		words, err := net4Yes(ctx, t, laptop, invites, "bridge", "invite", target)
 		invited := net4InviteLines.FindStringSubmatch(words)
