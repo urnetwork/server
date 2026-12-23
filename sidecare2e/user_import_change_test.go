@@ -38,14 +38,21 @@ const userImportRemovalLine = "This deletes the enclave and its snapshot. Your p
 // Has the import answer one message, and answers the run it was in.
 func (self *userImportRoomWorld) says(ctx context.Context, t testing.TB, room *userImportRoom, text string) sidecar.Id {
 	t.Helper()
-	answered := room.model.count()
+	if room.remote != nil && self.compute.provider.Remaining() == 0 {
+		room.answers(directFixtureAnswer)
+	}
+	answered := room.modelCalls()
 	reply, err := room.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: text})
 	if err != nil {
 		t.Fatalf("the import's turn: %v", err)
 	}
-	if reply.ModelStatus != 200 || reply.Answer == "" || room.model.count() == answered {
-		t.Fatalf("the import did not answer: %+v", reply)
+	if reply.ModelStatus != 200 || reply.Answer == "" || room.modelCalls() == answered {
+		t.Fatalf("the import did not answer: %+v; the broker refused %q", reply, self.compute.refusedAuthorizations())
 	}
+	if room.remote != nil && room.model.count() != 0 {
+		t.Fatalf("the import's turn went to its host's local model")
+	}
+	room.awaitSettled(ctx, t)
 	return room.currentRun()
 }
 

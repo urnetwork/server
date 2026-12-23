@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -102,7 +103,7 @@ func requireSidecarConfigOpensNothing(t *testing.T, name string, config *Sidecar
 			t.Errorf("%s: format2 admits %s", name, networkId)
 		}
 	}
-	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge} {
+	for _, switchName := range []string{SidecarSwitchPush, SidecarSwitchWake, SidecarSwitchBridge, SidecarSwitchEscrowDrawOrder, SidecarSwitchAclContractGate, SidecarSwitchCerts, SidecarSwitchDnsedge, SidecarSwitchCommunityLocal} {
 		if config.Switch(switchName) {
 			t.Errorf("%s: %s is on", name, switchName)
 		}
@@ -585,6 +586,44 @@ func TestSidecarConfigReadsTheDnsedgeSwitch(t *testing.T) {
 				}
 			}
 		}()
+	}
+}
+
+// community_local is off unless the file says on, moves with a reread, holds over a broken push, and is never listed
+// to a client.
+func TestSidecarConfigReadsCommunityLocal(t *testing.T) {
+	networkId := NewId()
+	for text, want := range map[string]bool{
+		"":                                  false,
+		"sidecar: {}\n":                     false,
+		"sidecar:\n  community_local: {}\n": false,
+		"sidecar:\n  community_local: {enabled: false}\n":                            false,
+		"sidecar:\n  push: {enabled: true}\n":                                        false,
+		"sidecar:\n  community_local: {enabled: true}\n":                             true,
+		"sidecar:\n  community_local: {enabled: true}\n  dnsedge: {enabled: true}\n": true,
+	} {
+		config, err := parseSidecarConfig([]byte(text))
+		if err != nil {
+			t.Fatalf("%q: %s", text, err)
+		}
+		if config.CommunityLocal() != want {
+			t.Errorf("%q: community_local %t, want %t", text, config.CommunityLocal(), want)
+		}
+		if slices.Contains(config.GatesFor(networkId), SidecarSwitchCommunityLocal) {
+			t.Errorf("%q: community_local is listed to a client", text)
+		}
+	}
+	defer Testing_PushSidecarConfig("sidecar:\n  community_local: {enabled: false}\n")()
+	if CurrentSidecarConfig().CommunityLocal() {
+		t.Fatal("off reads on")
+	}
+	defer Testing_RereadSidecarConfig("sidecar:\n  community_local: {enabled: true}\n")()
+	if !CurrentSidecarConfig().CommunityLocal() {
+		t.Fatal("the push did not turn it on")
+	}
+	defer Testing_RereadSidecarConfig("sidecar: [\n")()
+	if config := CurrentSidecarConfig(); !config.CommunityLocal() || config.FailedFirstRead() {
+		t.Fatal("a broken push turned it off")
 	}
 }
 

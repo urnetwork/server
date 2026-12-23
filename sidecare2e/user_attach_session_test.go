@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -121,10 +122,18 @@ func startAttachAgent(ctx context.Context, t testing.TB, core *sidecar.Sidecar, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	asked := time.Now()
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: computetest.ScriptedModelDefaultName, Profile: profile,
 		Tools: append([]string{sidecar.AgentToolWorkPlan}, tools...)})
 	if err != nil {
-		t.Fatalf("start %s: %v", name, err)
+		// a refused start names no cause, so say what the device still reads its person's vault by
+		record, recordErr := core.Record()
+		if recordErr != nil {
+			t.Fatalf("start %s: %v; no record: %v", name, err, recordErr)
+		}
+		vaultId, vaultErr := record.SessionReader().VaultId()
+		t.Fatalf("start %s after %s: %v; the step %v, the vault %s, %v, at config version %d", name, time.Since(asked), err, ctx.Err(), vaultId, vaultErr,
+			core.ConfigFollower().Client().Pin().GetVersion())
 	}
 	return &attachAgent{agent: agent, model: model}
 }

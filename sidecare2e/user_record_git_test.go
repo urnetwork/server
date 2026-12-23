@@ -31,8 +31,14 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Dana's scripted harness discovers a checkout over MCP and opens its supported ur URL.
+// "Check out the repo and commit the fix", with stock `ur` and git on hosted and on Dana's NAS
+// (user_record_repo_test.go).
 func TestE2eUserRec4(t *testing.T) {
+	runUserRec4(t, newUserVariantRun(t, "REC-4", userVariantHosted, userVariantStore))
+}
+
+// Dana's scripted harness discovers a checkout over MCP and opens its supported ur URL.
+func TestE2eUserRec4HostedDirect(t *testing.T) {
 	qualification := readUserRec4Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
@@ -46,6 +52,9 @@ func TestE2eUserRec4HostedRecorded(t *testing.T) {
 }
 
 const userRecordFileGitPrompt = "Could you commit that handout with Git?"
+
+// What git hears of a push to a ref that keeps files, beside the tools that do change them.
+const userRecordFileGitRefusal = "the ref keeps files, not commits"
 const userRecordFileGitGuidance = "Git commits are unavailable for this file repository. Use evs_read to inspect it and evs_write to save a revision. Choose a Git repository when you need commits."
 
 // Runs both repo modes through the installed hooks and verifies their signed history independently.
@@ -168,7 +177,7 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 		privacy.Forbid("the fixture telemetry token", []byte(harness.telemetryToken))
 		authorization.Forbid("the fixture telemetry token", []byte(harness.telemetryToken))
 		skillPath := filepath.Join(harness.cli.home, ".claude", "skills", sidecar.SkillName, "SKILL.md")
-		publishedSkill, err := sidecar.SkillText(sidecar.SkillProfileInstalled)
+		publishedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(sidecar.DefaultSidecarSettings()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,16 +239,11 @@ func testUserRecordGitJourney(t *testing.T, directCheckout bool, qualification *
 			defer session.Close()
 			fileVersion, filePushId := editUserRecordFileRepo(ctx, t, session, filesId, filePath, fileText, fileFixed, firstFile.PathVersion)
 			harness.hook(ctx, t, filesSession, "UserPromptSubmit", map[string]any{"prompt": userRecordFileGitPrompt})
-			if git.run("ls-remote", filesRemote) != "" {
-				t.Fatal("the file repo advertised a Git ref")
-			}
-			// The hosted receiver returns non-fast-forward for this file-only main.
-			userRecordGitCommand(ctx, t, harness, filesSession, "toolu_rec4_file_git", git.command("-C", git.cloneDir, "push", filesRemote, "HEAD:refs/heads/main"), "non-fast-forward")
+			requireUserRecordNoGit(t, git, filesRemote)
+			userRecordGitCommand(ctx, t, harness, filesSession, "toolu_rec4_file_git", git.command("-C", git.cloneDir, "push", filesRemote, "HEAD:refs/heads/main"), userRecordFileGitRefusal)
 			// The scripted harness takes the file repo's supported route after the Git refusal.
 			readUserRecordGitFile(ctx, t, session, filesId, filePath, fileFixed, fileVersion)
-			if git.run("ls-remote", filesRemote) != "" {
-				t.Fatal("the refused push wrote a Git ref to the file repo")
-			}
+			requireUserRecordNoGit(t, git, filesRemote)
 			fileRepo := phoneEvsClient.Repo(repoIds["handouts"])
 			checkUserRecordFileRef(ctx, t, fileRepo, fileVersion)
 			writerId := laptop.Sidecar().Identity().SidecarId
@@ -574,6 +578,15 @@ func readUserRecordGitFile(ctx context.Context, t testing.TB, session *mcpclient
 	}
 }
 
+// Stock Git is told that the file repo has no commits to fetch, and which tools do read it.
+func requireUserRecordNoGit(t testing.TB, git *userStoreGitDevice, remote string) {
+	t.Helper()
+	output, err := git.command("ls-remote", remote).CombinedOutput()
+	if err == nil || !bytes.Contains(output, []byte("this repository keeps files, not Git commits")) || !bytes.Contains(output, []byte("evs_write")) {
+		t.Fatalf("Git was not told that the file repo has no commits: %v (%s)", err, output)
+	}
+}
+
 // Checks the hosted ref listing on the independent device after Git refused to write.
 func checkUserRecordFileRef(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo, version uint64) {
 	t.Helper()
@@ -714,7 +727,7 @@ func verifyUserRecordGitOnPhone(ctx context.Context, t testing.TB, git *userStor
 				fileWrites++
 				fileWriteSeq = header.GetSeq()
 			}
-			if run == filesRun && body.GetToolUseId() == "toolu_rec4_file_git" && bytes.Contains(body.GetOutput(), []byte("non-fast-forward")) &&
+			if run == filesRun && body.GetToolUseId() == "toolu_rec4_file_git" && bytes.Contains(body.GetOutput(), []byte(userRecordFileGitRefusal)) &&
 				sidecar.RecordSource(header.GetSource()) == sidecar.RecordSourceHook {
 				filePushRefusals++
 				fileRefusalSeq = header.GetSeq()

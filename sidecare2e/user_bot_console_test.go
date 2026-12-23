@@ -190,7 +190,7 @@ func (self *userBot13Sam) awaitListed(ctx context.Context, t testing.TB, title s
 		}
 		want = append(want, marker+row)
 	}
-	self.console.await(ctx, t, fmt.Sprintf("%q", want), func(screen *userPar12Screen) bool {
+	listed := self.console.await(ctx, t, fmt.Sprintf("%q", want), func(screen *userPar12Screen) bool {
 		above := []string{}
 		for _, row := range slices.Sorted(maps.Keys(screen.rows)) {
 			if row < screen.cursor {
@@ -199,6 +199,7 @@ func (self *userBot13Sam) awaitListed(ctx context.Context, t testing.TB, title s
 		}
 		return slices.Equal(above, want)
 	})
+	self.desk.closing.Screens().Showed("laptop", title, listed.String())
 }
 
 // Where the last row that holds text is, or 0.
@@ -473,11 +474,13 @@ func userBot13Asks(path string, rows ...string) func(screen *userPar12Screen) bo
 		}
 		below := []string{}
 		for _, row := range shown[from:] {
-			if row < screen.cursor {
-				below = append(below, strings.TrimPrefix(screen.rows[row], "  "))
+			// the takeover ends above the prompt; the cursor stands on the pill below it
+			if screen.rows[row] == "> " {
+				return slices.Equal(below, rows)
 			}
+			below = append(below, strings.TrimPrefix(screen.rows[row], "  "))
 		}
-		return slices.Equal(below, rows)
+		return false
 	}
 }
 
@@ -536,6 +539,7 @@ func (self *userBot13Sam) testApproval(ctx context.Context, t testing.TB) {
 		if file := desk.read(ctx, t, repoId, path); file.body != text {
 			t.Fatalf("the approved write left %q", file.body)
 		}
+		desk.closing.Screens().Showed("second device", path, text)
 	}
 
 	rule, done := "Keep the pages short.\n"+desk.canary("Have Ben review each page")+"\n", "The rule is in."
@@ -628,6 +632,7 @@ func (self *userBot13Sam) checkKept(ctx context.Context, t testing.TB) {
 		t.Fatalf("open Sam's session on his other device: %v", err)
 	}
 	told := desk.recorded(ctx, t, self.agent.Run().Id(), view).told
+	desk.closing.Screens().Showed("second device", "Sam's session", strings.Join(told, "\n"))
 	for _, prompt := range self.sent {
 		if count := len(slices.DeleteFunc(slices.Clone(told), func(text string) bool { return text != prompt })); count != 1 {
 			t.Errorf("the record holds %q %d times", prompt, count)
@@ -665,7 +670,14 @@ func (self *userBot13Sam) checkKept(ctx context.Context, t testing.TB) {
 
 // BOT-13's three steps with its Holds and Also lines.
 func TestE2eUserBot13(t *testing.T) {
-	args := &userParDeskArgs{Who: "sam", Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(userBot13Model, sidecar.HarnessStrengthStrong)}}
+	closing := newUserParDeskClose(t, "BOT-13", "default", &userParDeskReads{
+		Once: "the model's script holds each turn to one request, and a turn left over fails the desk (withUserParDesk); the signed record " +
+			"holds each prompt Sam sent once (userBot13Sam.checkKept)",
+		Money:  "the model runs on Sam's own devices and the world has no broker, so nothing can be charged",
+		Record: "Sam's other device opens his signed session (userBot13Sam.checkKept), and the console's approval is read back with its channel and signer",
+		Screen: "each step waits for the console's own rows and names those that must show (userBot13Sam.awaitListed, userBot13Asks)",
+	})
+	args := &userParDeskArgs{Who: "sam", Close: closing, Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(userBot13Model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "BOT-13", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		sam := &userBot13Sam{desk: desk, events: newUserPar12Events(), earlier: []string{
 			"Which stalls still owe rent?", desk.canary("Price the blue van for"), "Ask Mo which van is free on Friday.",

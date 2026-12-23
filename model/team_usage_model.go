@@ -15,10 +15,12 @@ import (
 // closes, RollupTeamServiceUsage writes, for each Team network whose subscription was live during d
 // (a team_subscription row, owner decision 199), these network_service_usage rows for d:
 //
-//	team_seats              network_member rows active within 30 days of d's close: a member any of whose
-//	                        clients (network_client_owner.member_id) signed in (network_client.auth_time) in
-//	                        that window, an always-on device or a member's agent keeping the seat billed;
-//	                        Auditor and Billing admin never count, and an agent is no member
+//	team_seats              the members holding a seat as the pass runs, a row GET /network/usage shows and no
+//	                        meter: seats are bought up front (team_seat_model.go; owner decision 929). In a
+//	                        binary that does not link the seats' group, the older count, which it meters: the
+//	                        members any of whose clients (network_client_owner.member_id) signed in
+//	                        (network_client.auth_time) within 30 days of d's close, Auditor and Billing admin
+//	                        aside
 //	team_credit_window      W(d), hidden: the sum of used = start_balance_byte_count - balance_byte_count over
 //	                        S(d), the network's team_credit balances that start before d's close and end
 //	                        after it less 7 days
@@ -31,7 +33,7 @@ import (
 //	team_storage_overage    the day's stored bytes past the network's storage limit, exact; none while
 //	                        storage_gib_month is unset
 //
-// and the day's stripe_meter_report rows (WriteStripeMeterRowsInTx) in whole units: seats as counted;
+// and the day's stripe_meter_report rows (WriteStripeMeterRowsInTx) in whole units:
 // transfer as round(C(d) / GiB) - round(C(p) / GiB), so rounding never accumulates; storage as the
 // day's overage in whole GiB-days, rounded. A line's set reaches 7 days past its end so the debits of
 // its last contracts, settled late, are still seen; a balance only falls (DESIGN-DETAILS 13.2.2), so
@@ -249,8 +251,13 @@ func computeTeamUsageDayInTx(ctx context.Context, tx server.PgTx, networkId serv
 		MeterValues: map[string]int64{},
 	}
 
-	usage.SeatCount = CountTeamSeatsInTx(ctx, tx, networkId, close)
-	usage.MeterValues[TeamMeterSeats] = usage.SeatCount
+	if server.SidecarTeamSeatLinked() {
+		// seats are bought, so none is metered (owner decision 929): the day keeps how many were held
+		usage.SeatCount = GetTeamSeatsWithQuery(ctx, tx, networkId, close).UsedCount
+	} else {
+		usage.SeatCount = CountTeamSeatsInTx(ctx, tx, networkId, close)
+		usage.MeterValues[TeamMeterSeats] = usage.SeatCount
+	}
 
 	// QD-090's running sum
 	usage.CreditWindowByteCount = teamCreditUsedInTx(ctx, tx, networkId, close, close.Add(-settings.CreditWindowMargin))
@@ -380,6 +387,8 @@ func rollupTeamServiceUsage(ctx context.Context, day time.Time, after *server.Id
 		server.HandleError(func() {
 			server.Tx(ctx, func(tx server.PgTx) {
 				written = rollupTeamUsageDayInTx(ctx, tx, networkId, day, now)
+				// a join left waiting where a seat was freed and nothing let it in
+				SettleTeamSeatsInTx(ctx, tx, networkId, now)
 				if written && hooks != nil && hooks.beforeCommit != nil {
 					server.Raise(hooks.beforeCommit(networkId))
 				}

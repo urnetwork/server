@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -27,6 +26,8 @@ const (
 	hstr16Small  = "small-window"
 	// a window whose quarter the profile's whole set passes and its small set fits
 	hstr16SmallWindow = 48 * 1024
+	// the enclave as the case's close names it
+	hstr16Enclave = "enclave"
 )
 
 // The release's manifest of those models.
@@ -42,8 +43,7 @@ func hstr16Models() []*sidecar.InferManifestModel {
 // The world of one of the cases, whose laptop can hold a person's own service.
 func hstr16Settings(name, caseId string) *userToolWorldSettings {
 	settings := userTool4Settings(name)
-	settings.Case, settings.Models, settings.Timeout = caseId, hstr16Models(), 9*time.Minute
-	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
+	settings.Case, settings.Close, settings.Models, settings.Timeout = caseId, caseId, hstr16Models(), 9*time.Minute
 	return settings
 }
 
@@ -62,11 +62,21 @@ func openHstr16Room(t testing.TB, desk *userToolDesk, profile sidecar.HarnessPro
 	if err != nil {
 		t.Fatal(err)
 	}
-	desk.model = &userToolModel{ScriptedModel: model, runs: desk.model.runs}
+	// a mentor reads its worker's own question between the markers, which taints nobody
+	desk.model = &userToolModel{ScriptedModel: model, runs: desk.model.runs, own: []string{"worker"}}
 	if err := desk.core.SetInferLocalEngine(desk.model); err != nil {
 		t.Fatal(err)
 	}
 	return &hstr16Room{userToolDesk: desk, t: t, profile: profile}
+}
+
+// Dana's agents' enclave with the four models behind it. The case's close knows it from then on.
+func openHstr16Enclave(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *hstr16Room {
+	t.Helper()
+	desk := openUserTool4Enclave(ctx, t, world, services)
+	world.closing.listed(userToolLaptop)
+	world.closing.admitted(desk.core, hstr16Enclave)
+	return openHstr16Room(t, desk, sidecar.HarnessProfileEnclave)
 }
 
 // One agent of the room, and the model it runs on.

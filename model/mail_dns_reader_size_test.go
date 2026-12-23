@@ -14,8 +14,9 @@ import (
 	"github.com/miekg/dns"
 )
 
-// A burner's selector whose answer is 512 bytes on the wire is right and needs no second query over TCP, and one byte
-// more is a large answer. Both are read back from the wire, where a message forgets that its names were compressed.
+// A selector whose answer is 512 bytes on the wire is right and needs no second query over TCP, and one byte more is a
+// large answer, but at a burner's name, whose word the platform drew. Each is read back from the wire, where a message
+// forgets that its names were compressed.
 func TestMailDnsSelectorSizeIsTheWireSize(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -28,16 +29,20 @@ func TestMailDnsSelectorSizeIsTheWireSize(t *testing.T) {
 	const domain = "k7q2m9abcd.ur.network"
 	value := smtpDkimRecordValue(der)
 	limits := DefaultMailDnsSettings()
-	for burner, want := range map[string]struct {
+	for _, want := range []struct {
+		name       string
+		burner     bool
 		size       int
 		state      string
 		reason     string
 		transports []string
 	}{
-		"maple-1234":  {size: 512, state: "ok", transports: []string{"udp"}},
-		"walnut-1234": {size: 513, state: "wrong", reason: "large_answer", transports: []string{"udp", "tcp"}},
+		{name: "maple-1234", size: 512, state: "ok", transports: []string{"udp"}},
+		{name: "walnut-1234", size: 513, state: "wrong", reason: "large_answer", transports: []string{"udp", "tcp"}},
+		{name: "maple-1234", burner: true, size: 512, state: "ok", transports: []string{"udp"}},
+		{name: "walnut-1234", burner: true, size: 513, state: "ok", transports: []string{"udp", "tcp"}},
 	} {
-		owner := strings.Repeat("x", 26) + "._domainkey." + burner + "." + domain + "."
+		owner := strings.Repeat("x", 26) + "._domainkey." + want.name + "." + domain + "."
 		transports := []string{}
 		reader := &mailDnsReader{limits: limits, exchange: func(_ context.Context, query *dns.Msg, _ string, transport string) (*dns.Msg, error) {
 			transports = append(transports, transport)
@@ -52,18 +57,18 @@ func TestMailDnsSelectorSizeIsTheWireSize(t *testing.T) {
 				return nil, err
 			}
 			if len(wire) != want.size {
-				t.Fatalf("%s's answer is %d bytes, not %d", burner, len(wire), want.size)
+				t.Fatalf("%s's answer is %d bytes, not %d", want.name, len(wire), want.size)
 			}
 			read := new(dns.Msg)
 			return read, read.Unpack(wire)
 		}}
 		reply, err := reader.ask(t.Context(), owner, dns.TypeTXT, "fake", false)
 		if err != nil || !slices.Equal(transports, want.transports) {
-			t.Fatalf("%s was asked for over %v: %v", burner, transports, err)
+			t.Fatalf("%s was asked for over %v: %v", want.name, transports, err)
 		}
-		got := reader.judgeMailDnsAnswer(MailDnsQuestion{Kind: "label", Domain: domain, Owner: owner, Type: "TXT", Want: value}, reply, false)
+		got := reader.judgeMailDnsAnswer(MailDnsQuestion{Kind: "label", Domain: domain, Owner: owner, Type: "TXT", Want: value, Private: want.burner}, reply, false)
 		if got.State != want.state || got.Reason != want.reason {
-			t.Errorf("%s's selector reads %s (%s), not %s (%s)", burner, got.State, got.Reason, want.state, want.reason)
+			t.Errorf("%s's selector, a burner's %t, reads %s (%s), not %s (%s)", want.name, want.burner, got.State, got.Reason, want.state, want.reason)
 		}
 	}
 }

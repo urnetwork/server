@@ -469,12 +469,6 @@ func TestE2eUserTier27(t *testing.T) {
 	qualification.report(t, child, parent)
 }
 
-// TIER-27's migration wizard, which an unfunded network may still run to take its data off the hosted store.
-func TestE2eUserTier27Wizard(t *testing.T) {
-	t.Skip("no hosted store can move to a local island yet: sidecar's storage_migrate_whole.go refuses a whole move before anything moves, and " +
-		"nothing proposes a migration whose source is the hosted store, so neither the app nor ur storage migrate has one to run")
-}
-
 // TIER-28. acme's members fill one store, whose one reserve comes from the Team's shared balance. When it cannot fund
 // Cleo's upload she sees Ask your admin, and the Owner and the Billing admin are asked.
 func TestE2eUserTier28(t *testing.T) {
