@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -221,6 +222,7 @@ func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB, releasi
 		t.Fatal(err)
 	}
 	var asked *sidecar.SidecarRequestItem
+	started, told := time.Now(), false
 	awaitPassiveVaultWithinT3(t, ctx, 30*time.Second, "the release's request at the desk", func(step context.Context) (bool, error) {
 		select {
 		case ended := <-releasing:
@@ -230,6 +232,17 @@ func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB, releasi
 		waiting, err := approver.Pending(step)
 		if 0 < len(waiting) {
 			asked = waiting[0]
+		}
+		if asked == nil && !told && 20*time.Second < time.Since(started) {
+			told = true
+			t.Logf("no request after 20 s; the desk's record answers a flush with: %v", self.desk.record.Flush(step))
+			stacks := make([]byte, 16<<20)
+			stacks = stacks[:runtime.Stack(stacks, true)]
+			for _, stack := range strings.Split(string(stacks), "\n\n") {
+				if strings.Contains(stack, "HarnessRelease") || strings.Contains(stack, "enclaveDeviceDecision") {
+					t.Logf("the release waits in:\n%s", stack)
+				}
+			}
 		}
 		return asked != nil, err
 	})
