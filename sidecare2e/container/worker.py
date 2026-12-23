@@ -119,6 +119,7 @@ NEED_VALUES = {
     "source": r"[a-z][a-z0-9_/.-]*",
     "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
+    "lan-address": r"[0-9]{1,3}(\.[0-9]{1,3}){3}",
 }
 
 
@@ -416,6 +417,15 @@ class Build:
             if need == "variable":
                 variable, _, text = value.partition("=")
                 self.manifest["inputs"].setdefault(name, {})[variable] = {"value": text}
+                continue
+            if need == "lan-address":
+                # entry.sh gives the shard's loopback device every address served under this folder
+                served = f"lan-address/{value}"
+                self.files[served] = self.folder / served
+                self.files[served].parent.mkdir(exist_ok=True)
+                self.files[served].write_text(value + "\n", encoding="utf-8")
+                self.manifest["inputs"].setdefault(name, {})["UR_E2E_LAN_ADDRESS"] = {"value": value}
+                names.add(served)
                 continue
             if need == "source":
                 repository, checkout, path = self.sibling(value)
