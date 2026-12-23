@@ -101,7 +101,7 @@ func (self *userImportRoomWorld) talks(ctx context.Context, t testing.TB, closin
 	t.Helper()
 	capture := closing.currentCapture()
 	typed, answer := "What can you do here? "+capture.CanaryText("command Dana typed"), "Read: "+capture.CanaryText("import's answer")
-	room.model.says(answer)
+	room.answers(answer)
 	runId := self.says(ctx, t, room, typed)
 	for _, text := range []string{typed, answer} {
 		self.requireHistory(ctx, t, runId, text)

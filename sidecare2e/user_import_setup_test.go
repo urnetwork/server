@@ -39,14 +39,14 @@ const userImportProviderMissing = "Missing in the product: the import provider (
 
 // IMP-1: a featured skill's page, the first import's disclosure, then Get in one tap.
 func TestE2eUserImp1(t *testing.T) {
-	t.Skip("not run: TestE2eUserImp1Featured holds steps 1 and 2 and the disclosure's text; TestE2eUserImp1Get holds steps 3 and 4 from the laptop over stand-in rooms. " +
-		userImportProviderMissing + ", so no phone can Get; the setup's log by phase on the import's page; the Featured skills panel in ur.io's Bot")
+	t.Skip("not run: TestE2eUserImp1Featured holds steps 1 and 2 and the disclosure's text; TestE2eUserImp1Page the list at ur.io; TestE2eUserImp1Get holds steps 3 and 4 from the laptop over stand-in rooms. " +
+		userImportProviderMissing + ", so no phone can Get; and the setup's log by phase on the import's page")
 }
 
 // IMP-3: sharing an import shares a reference, which the receiver checks by its digest.
 func TestE2eUserImp3(t *testing.T) {
 	t.Skip("not run: TestE2eUserImp3Reference holds steps 2 and 3 and the receiver's review; TestE2eUserImp3Export holds step 4, Sam's own Get over stand-in rooms and that nothing trusts it; " +
-		"TestE2eUserImp3Share holds step 1's page and Sam's sign-in there, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared; and a link import has no summary, so its share's page shows none")
+		"TestE2eUserImp3Share holds step 1's page, with the summary Dana types there, and Sam's sign-in, of a stored import. " + userImportProviderMissing + ", so no import that Dana got herself can be shared")
 }
 
 // IMP-4: setup in four phases.

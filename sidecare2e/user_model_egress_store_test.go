@@ -136,8 +136,15 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		laptop, server, phone := devices[0], devices[1], devices[2]
 		runUserModel9(t, ctx, executable, qualification, &userModel9Place{
 			plans: plans, networkId: networkId, vault: vault, laptop: laptop, phone: phone, server: server,
-			// The NAS runs the stock ur daemon, which takes a login's format 2 once that is a host's default.
-			withoutPlan: !sidecar.DefaultSidecarSettings().Storage.Format2,
+			// The NAS runs the stock ur daemon, whose store Dana turns format 2 on in at its terminal. Her devices, open all
+			// along, follow what the NAS answers them.
+			keepLogins: func() {
+				t.Helper()
+				home.Nas.TurnOnFormat2(ctx, t)
+				for i, core := range cores {
+					awaitUserFormat2(ctx, t, names[i], core)
+				}
+			},
 			limit: func(egress sidecar.AclComputeModelEgress) {
 				t.Helper()
 				source := []byte(plans.exitPolicy(t, egress, server, laptop, phone))
