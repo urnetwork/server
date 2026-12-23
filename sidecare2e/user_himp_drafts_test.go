@@ -331,7 +331,7 @@ func (self *himp7Suite) raise(ctx context.Context, t testing.TB, count int, word
 	if shown.Action != "compute_budget_raise" || len(self.model.Calls()) != calls {
 		t.Fatalf("the phone asks for a %s, after %d calls of a model", shown.Action, len(self.model.Calls())-calls)
 	}
-	self.paid.follow()
+	self.paid.follow(ctx, self.room)
 	self.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 }
 
