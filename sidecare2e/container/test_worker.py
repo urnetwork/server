@@ -65,18 +65,28 @@ class DriverTest(unittest.TestCase):
         selection, qualified = worker.runner.test_selection("full", users)
         names = {name for name, _ in qualified} | {name for (package, _), tests in selection.items() if package == "sidecare2e"
                                                    for name in tests}
-        # The hosted form of a case with variants is a world of its own, which takes the stock host table.
-        elsewhere = {name for name, variant in qualified if variant != "hosted"}
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
-        asks = {"host-table": "requires binaries built with a host table", "release-ur": r"computetest\.FindFakeReleaseUr\b",
+        asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b",
                 "site": rf'"{worker.SITE_ENVIRONMENT}"', "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(names):
             source = suite.reach(name)
             declared = {need for need, _, _ in needs.get(name, [])}
-            undeclared += [f"{name} {need}" for need, words in asks.items() if need not in declared and re.search(words, source) and
-                           (need != "host-table" or name in elsewhere)]
+            undeclared += [f"{name} {need}" for need, words in asks.items() if need not in declared and re.search(words, source)]
         self.assertEqual([], undeclared)
+
+    def test_a_test_that_asks_for_a_host_table_gets_the_store_worlds_without_a_row(self):
+        """New store tests landed almost every hour without their row, and each then skipped in the next campaign."""
+        plan = [phase(name) for name in ("TestE2eStore", "TestE2eHosted", "TestE2eOwnTable", "TestE2eNone")]
+        plan.append({"required": ["TestE2eNotPlanned"], "unavailable": "no"})
+        needs = {"TestE2eStore": [("release-ur", "store5", "")], "TestE2eOwnTable": [("host-table", "web1-browser", "")]}
+        qualified = {("TestE2eStore", "store"): (), ("TestE2eStore", "hosted"): (), ("TestE2eHosted", "hosted"): (),
+                     ("TestE2eOwnTable", "default"): (), ("TestE2eNone", "store"): (), ("TestE2eNotPlanned", "store"): ()}
+        sources = SimpleNamespace(reach=lambda name: "" if name == "TestE2eNone" else f't.Skipf("{worker.HOST_TABLE_WORDS} ...")')
+        with mock.patch.object(worker, "SuiteSource", lambda: sources):
+            self.assertEqual({**needs, "TestE2eStore": [("release-ur", "store5", ""), ("host-table", "store5", "")]},
+                             worker.with_default_host_tables(needs, plan, qualified))
+        self.assertIn(worker.HOST_TABLE_WORDS, SuiteSource().reach("TestE2eUserHome3IslandsMoveIn"))
 
     def test_the_receipt_holds_every_checkout_the_phases_read(self):
         """ur.io's scripts came from another branch than the test once, and nothing in the campaign's receipt said so."""
