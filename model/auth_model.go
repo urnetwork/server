@@ -47,6 +47,13 @@ type WalletAuthArgs struct {
 	Signature  string `json:"wallet_signature,omitempty"`
 	Message    string `json:"wallet_message,omitempty"`
 	Blockchain string `json:"blockchain,omitempty"`
+	// DoublePublicKey and DoubleSignature are the wallet's double key and its
+	// signature over the same challenge (wallet_auth_double_key.go), base64.
+	// A wallet's network-create or add registers the key with the wallet, and
+	// from then on every use of that wallet needs both. They come together or
+	// not at all.
+	DoublePublicKey string `json:"double_public_key,omitempty"`
+	DoubleSignature string `json:"double_signature,omitempty"`
 	// Nonce is the legacy wallet-login nonce (see AuthWalletNonceCreate).
 	// DEPRECATED and inert: nothing on the server reads it. Replay is
 	// prevented instead by the server-issued single-use challenge that
@@ -724,10 +731,12 @@ func handleLoginWallet(
 	 * and marks the challenge as used atomically.
 	 */
 	useResult, err := UseWalletAuthChallenge(&UseWalletAuthChallengeArgs{
-		Blockchain: walletAuth.Blockchain,
-		PublicKey:  walletAuth.PublicKey,
-		Message:    walletAuth.Message,
-		Signature:  walletAuth.Signature,
+		Blockchain:      walletAuth.Blockchain,
+		PublicKey:       walletAuth.PublicKey,
+		Message:         walletAuth.Message,
+		Signature:       walletAuth.Signature,
+		DoublePublicKey: walletAuth.DoublePublicKey,
+		DoubleSignature: walletAuth.DoubleSignature,
 	}, ctx)
 	if err != nil {
 		returnErr = err
@@ -788,6 +797,14 @@ func handleLoginWallet(
 
 	if userId == nil {
 		returnErr = errors.New("user ID not found for wallet auth")
+		return
+	}
+
+	// the challenge's use held the request to the wallet's rows as they were
+	// then; a sign-up that committed since may have registered a double key,
+	// so the row that signs in is asked again
+	if err := checkWalletDoubleKey(walletAuths[0].DoublePublicKey, useResult.DoublePublicKey); err != nil {
+		returnErr = err
 		return
 	}
 

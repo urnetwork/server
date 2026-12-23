@@ -47,6 +47,11 @@ type SnSetWalletArgs struct {
 	// wallet_allow_unsigned policy).
 	Signature string `json:"signature,omitempty"`
 	Message   string `json:"message,omitempty"`
+	// The coldkey's double key and its signature over the same Message, for a
+	// coldkey that also signs in to a network that registered one
+	// (model/wallet_auth_double_key.go), base64.
+	DoublePublicKey string `json:"double_public_key,omitempty"`
+	DoubleSignature string `json:"double_signature,omitempty"`
 }
 
 // Stable machine codes for a refused wallet set. Apps pick a localized
@@ -137,6 +142,9 @@ func SnSetWallet(
 			PublicKey:  coldkeySs58,
 			Message:    setWallet.Message,
 			Signature:  setWallet.Signature,
+
+			DoublePublicKey: setWallet.DoublePublicKey,
+			DoubleSignature: setWallet.DoubleSignature,
 		}, clientSession.Ctx)
 		if useErr != nil {
 			return nil, useErr
