@@ -251,8 +251,9 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		if ran := world.ran(t, stack.Name, "setup"); ran != 0 {
 			t.Errorf("the changed tree's setup ran %d times", ran)
 		}
-		if names := world.importNames(ctx, t); slices.Contains(names, "stack-link") {
-			t.Errorf("the failed Get is listed: %q", names)
+		// its approval was spent, so it has a page of its own that says where it failed, with nothing to talk to
+		if failed := world.installed(t, "stack-link"); failed.Phase != "failed" || failed.Live == nil || failed.Live.SetupStep != "source" || failed.Live.Talk {
+			t.Errorf("the failed Get's page reads %s: %+v", failed.Phase, failed.Live)
 		}
 		for _, made := range world.everyRoom() {
 			if made != room && made != hooked && made.room.state() != "deleted" {
