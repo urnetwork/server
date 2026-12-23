@@ -126,11 +126,11 @@ func (self *userPlanWorld) publishDisclosure(t testing.TB, ctx context.Context, 
 	}
 }
 
-// Ana, the Owner, saves the rule her terminal said the Team lacks: the document a Team starts with, which lets nobody
-// create an enclave (DESIGN-COMPUTE §16.5), with that rule more.
-func allowUserDec9Enclaves(t testing.TB, ctx context.Context, plans *userPlanWorld, team *WorldTeam, laptop *userPlanDevice) {
+// The document a Team in state starts with, which lets nobody create an enclave (DESIGN-COMPUTE §16.5), and one rule
+// more that lets its members.
+func teamEnclavesPolicy(t testing.TB, state *sidecar.ConfigState) string {
 	t.Helper()
-	state, features := laptop.T3Device.Follower().Client().State(), sidecar.AuthFeature(0)
+	features := sidecar.AuthFeature(0)
 	for _, feature := range []sidecar.AuthFeature{sidecar.AuthFeatureAgentRepos, sidecar.AuthFeatureComputePolicy, sidecar.AuthFeatureListeners} {
 		if state.AuthFeatureOn(feature) {
 			features |= feature
@@ -141,8 +141,13 @@ func allowUserDec9Enclaves(t testing.TB, ctx context.Context, plans *userPlanWor
 	if strings.Count(start, opening) != 1 {
 		t.Fatalf("a Team's starting document has no one place for its rules:\n%s", start)
 	}
-	pin, err := team.SaveAclPolicy(ctx, laptop.T3Device, strings.Replace(start, opening,
-		opening+`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]},`, 1))
+	return strings.Replace(start, opening, opening+`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]},`, 1)
+}
+
+// Ana, the Owner, saves the rule her terminal said the Team lacks.
+func allowUserDec9Enclaves(t testing.TB, ctx context.Context, plans *userPlanWorld, team *WorldTeam, laptop *userPlanDevice) {
+	t.Helper()
+	pin, err := team.SaveAclPolicy(ctx, laptop.T3Device, teamEnclavesPolicy(t, laptop.T3Device.Follower().Client().State()))
 	if err != nil {
 		t.Fatalf("let the Team create enclaves: %v", err)
 	}

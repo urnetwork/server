@@ -249,6 +249,10 @@ func (self *scope8Desk) restart(ctx context.Context) {
 	t.Helper()
 	userBot4Flush(ctx, t, self.record)
 	self.stop()
+	// as ur daemon stops its networks: each run's session is given back while the store still answers
+	if err := before.CloseAndWait(ctx); err != nil {
+		t.Fatalf("stop the laptop: %v", err)
+	}
 	if err := self.dana.device.Restart(ctx); err != nil {
 		t.Fatalf("restart the laptop: %v", err)
 	}

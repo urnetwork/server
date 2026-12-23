@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
@@ -77,14 +78,58 @@ func newUserScrub16Dana(ctx context.Context, t testing.TB, desk *userParDesk) *u
 		desk.unreadable.Forbid(label, []byte(value))
 	}
 	dana.app = serveUserScrub(ctx, t, desk.laptop, sidecar.DaemonRgMethod())
-	desk.laptop.core.BindMemberSearch(ctx, desk.laptop.device.EvsClient)
+	// what ur daemon binds as it starts: the index each write brings, and the search over it
+	core, client := desk.laptop.core, desk.laptop.core.EvsClient()
+	if err := core.BindSearchWrites(client); err != nil {
+		t.Fatalf("index what the laptop writes: %v", err)
+	}
+	core.BindMemberSearch(ctx, desk.laptop.device.EvsClient)
+	core.SetSearchConditions(true, true, false)
+	core.SetSearchForeground(true)
 	dana.repoId = desk.repo(ctx, t, map[string]string{userScrub16Path: userScrub16Text + "\n"})
-	client := desk.laptop.core.EvsClient()
+	dana.sync(ctx, t)
+	awaitPassiveVaultT3(t, ctx, "the shared repo's index", func(context.Context) (bool, error) {
+		status, err := core.GetSearchStatus(&dana.repoId)
+		return status != nil && status.IndexOn && status.Uncovered == 0 && len(status.Excluded) == 0, err
+	})
 	dana.remote = desk.laptop.core.EvsRepoRemotes(client, map[sidecar.Id]protocol.RepoKind{dana.repoId: protocol.RepoKind_REPO_KIND_GENERAL})[dana.repoId].Url
 	if dana.remote == "" {
 		t.Fatal("the shared repo has no address")
 	}
 	return dana
+}
+
+// Has the laptop fetch what its search holds of every repo now.
+func (self *userScrub16Dana) sync(ctx context.Context, t testing.TB) {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := self.desk.laptop.core.RunSearchBackgroundSync(window); err != nil {
+		t.Fatalf("sync the laptop's search: %v", err)
+	}
+}
+
+// Dana opens each run her vault lists on the laptop, which reads its bodies there: the search of her own history covers
+// what a device has read, and a run's words are filed apart until it is opened.
+func (self *userScrub16Dana) openRuns(ctx context.Context, t testing.TB) {
+	t.Helper()
+	record, opened := self.desk.laptop.writer, map[sidecar.Id]bool{}
+	if err := record.Reader().Sync(ctx, self.desk.vaultId); err != nil {
+		t.Fatalf("read the vault on the laptop: %v", err)
+	}
+	for _, entry := range record.Reader().Entries(self.desk.vaultId) {
+		runId, err := sidecar.IdFromBytes(entry.Header.Header.GetRunId())
+		if err != nil || entry.Kind() != sidecar.RecordKindSessionEntry || opened[runId] {
+			continue
+		}
+		opened[runId] = true
+		if _, err := record.SessionReader().Open(ctx, self.desk.vaultId, runId); err != nil {
+			t.Fatalf("open the run %s on the laptop: %v", runId, err)
+		}
+	}
+	if len(opened) == 0 {
+		t.Fatal("the vault lists no run of Dana's")
+	}
 }
 
 // Serves a person's redaction list, and more, over the machine's daemon, and opens her app there: every caller here is
@@ -217,7 +262,7 @@ func (self *userScrub16Dana) testThread(ctx context.Context, t testing.TB) {
 // The one question Dana's app lists for the door, by the words beside the redacted one, and the whole answer.
 func (self *userScrub16Dana) thread(t testing.TB) (*sidecar.ThreadReviewRow, string) {
 	t.Helper()
-	raw, err := self.desk.laptop.app.Threads().List()
+	raw, err := self.app.Threads().List()
 	review := userReviewJson[sidecar.ThreadReview](t, raw, err)
 	rows := []*sidecar.ThreadReviewRow{}
 	for _, group := range review.Groups {
@@ -243,8 +288,29 @@ func (self *userScrub16Dana) look(ctx context.Context, t testing.TB) *userScrub1
 	const prompt = "Look for the words I gave you in my history and my files."
 	laptop := self.desk.laptop
 	userBot4Flush(ctx, t, laptop.writer)
-	if err := laptop.writer.Reader().Sync(ctx, self.desk.vaultId); err != nil {
-		t.Fatalf("read the vault on the laptop: %v", err)
+	self.openRuns(ctx, t)
+	self.sync(ctx, t)
+	stream := string(sidecar.RecordStreamRefName(laptop.core.Identity().SidecarId))
+	// no redaction hides this word, so the look starts once the laptop's own search finds it
+	window, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s5Wait(window, func() error {
+		tools, err := laptop.core.SearchTools()
+		if err != nil {
+			return err
+		}
+		found, err := tools.Search(window, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{
+			Query: userScrub16Beside, Repos: []string{self.desk.vaultId.String()}, Ref: stream,
+		})
+		if err != nil {
+			return err
+		}
+		if !found.Status.Complete || len(found.Hits) == 0 {
+			return fmt.Errorf("it shows %d hits, %+v over %s", len(found.Hits), found.Status, userFlCoverage(found))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("find Dana's history in the laptop's search: %v", err)
 	}
 	self.lookCount++
 	name := fmt.Sprintf("dana-looks-%d", self.lookCount)
@@ -254,7 +320,7 @@ func (self *userScrub16Dana) look(ctx context.Context, t testing.TB) *userScrub1
 	for index, word := range words {
 		calls = append(calls, userBot9Call(t, fmt.Sprintf("%s-find-%d", name, index), sidecar.HarnessToolSearch, map[string]any{
 			"query": word, "scope": "repo", "repos": []string{self.desk.vaultId.String()},
-			"ref": string(sidecar.RecordStreamRefName(laptop.core.Identity().SidecarId)), "verify": "local", "wait_ms": 3000,
+			"ref": stream, "verify": "local", "wait_ms": 3000,
 		}))
 	}
 	rg := userBot9Call(t, name+"-rg", sidecar.HarnessToolRg, map[string]any{"args": []string{"-H", userScrub16Word, self.remote}})

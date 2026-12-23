@@ -228,6 +228,15 @@ func adminEventChain(prevSha256 []byte, event *NetworkAdminEvent) []byte {
 	return h.Sum(nil)
 }
 
+// Takes the network's chain lock, held to the end of the caller's transaction.
+func lockAdminEventChainInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('network_admin_event:' || $1::uuid::text, 0))`,
+		networkId,
+	))
+}
+
 // Appends the event to its network's chain in the caller's transaction and
 // returns it as stored. A binary that does not link MG1 records nothing and
 // returns nil. Safe under any isolation level (see the file header).
@@ -242,12 +251,7 @@ func addAdminEventInTxAt(ctx context.Context, tx server.PgTx, event *AdminEvent,
 		return nil
 	}
 	checkAdminEvent(event)
-	// the network's chain lock, held to the end of the caller's transaction
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended('network_admin_event:' || $1::uuid::text, 0))`,
-		event.NetworkId,
-	))
+	lockAdminEventChainInTx(ctx, tx, event.NetworkId)
 
 	stored := &NetworkAdminEvent{
 		AdminEvent: *event,

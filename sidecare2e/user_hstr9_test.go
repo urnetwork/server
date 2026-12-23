@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ func openUserHstr9Run(ctx context.Context, t testing.TB, stack *dueStack, deskto
 	run.half = plan.with(map[string]string{"1": "done", "2": "done", "3": "doing"})
 	run.beside = run.half.with(map[string]string{"5": "doing"})
 	first := run.script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
-	if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes."); err != nil {
+	if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes. "+stack.privacy.word("Sam's prompt to "+name)); err != nil {
 		t.Fatal(err)
 	}
 	run.script.request(ctx, t, first)
@@ -125,8 +126,9 @@ func (self *userHstr9Run) to(t testing.TB, after time.Duration) {
 	self.stack.clock.advanceTo(t, self.deadline(t).Requested.Add(after))
 }
 
-// Has Sam stop the run, whose last answer was already asked for.
-func (self *userHstr9Run) stop(ctx context.Context, t testing.TB, last *dueTurn) {
+// Has Sam stop the run, whose last answer was already asked for. What his app showed of it, words among it, goes to the
+// case's close.
+func (self *userHstr9Run) stop(ctx context.Context, t testing.TB, last *dueTurn, words ...string) {
 	t.Helper()
 	if stopped := self.change(t, map[string]any{"stop": true}); !stopped.Stopped {
 		t.Fatal("Stop now left the run open")
@@ -135,6 +137,20 @@ func (self *userHstr9Run) stop(ctx context.Context, t testing.TB, last *dueTurn)
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
+	events, _, err := self.events.read()
+	if err != nil {
+		t.Fatalf("read what Sam's app was told of %s: %v", self.name, err)
+	}
+	var shown strings.Builder
+	for _, event := range events {
+		line, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shown.Write(line)
+		shown.WriteByte('\n')
+	}
+	thrShowed("laptop", self.name+"'s run", shown.String(), words...)
 }
 
 // Fails unless the plan's steps stand as want says, by id.
@@ -214,7 +230,7 @@ func testUserHstr9Default(ctx context.Context, t testing.TB, stack *dueStack, de
 	if passes := run.firstPasses(t); passes != 1 {
 		t.Fatalf("the first pass was delivered %d times", passes)
 	}
-	run.stop(ctx, t, last)
+	run.stop(ctx, t, last, userHstr9Refused)
 	view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, run.agent)
 	if stages := dueRecordedPasses(t, view, stack.laptop.Sidecar().Identity().SidecarId); len(stages) == 0 || stages[0].Stage != "delivered" || stages[0].Checks != "passed" {
 		t.Fatalf("Sam's phone reads the run's results as %+v", stages)

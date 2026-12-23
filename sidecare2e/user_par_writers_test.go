@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -440,8 +441,11 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 	defer hold.Release()
 	// a new prompt is planned anew before its first change
 	self.stack.engine.script(t, self.ask, append([]*computetest.ScriptedTurn{parPlans(t, "Merge the branches"), parCalls(self.fetchCall(t))}, turns...)...)
-	// a check that ends after the lead's last turn wakes it, and one that ends before shares a request
-	self.stack.engine.spare(t, self.ask, checks)
+	// a check that ends after the lead's last turn wakes it, and one that ends before shares a request; and a lead that
+	// has not pushed is asked once what it leaves (§36.10)
+	self.stack.engine.spare(t, self.ask, checks+1)
+	// Dana prompts a lead at rest: its last words come before its turn ends, and one at work takes no prompt
+	userBot4Idle(ctx, t, self.lead)
 	if err := self.stack.view.Prompt(self.lead.Id().String(), "Merge what they did."); err != nil {
 		t.Fatal(err)
 	}
@@ -452,14 +456,21 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 			return !self.lead.Running() && len(parMergeChecks(t, parLastRequest(t, self.model))) == checks, nil
 		})
 	}
-	if schedule != nil {
-		schedule.checkpoint(ctx, t, self.stack, finish)
-	} else {
-		finish()
-	}
+	cut := schedule.checkpoint(ctx, t, self.stack, finish)
 	// a writer whose work its lead has merged is closed and its copy removed before the check's result goes out (§35.15)
 	for _, child := range self.children {
-		if 0 < len(child.files) && (self.stack.open(t, child.name) != nil || len(self.stack.clones(t, child.branch)) != 0) {
+		if len(child.files) == 0 {
+			continue
+		}
+		if self.stack.open(t, child.name) != nil {
+			t.Fatalf("%s is still open after its branch was merged", child.name)
+		}
+		if cut {
+			// a copy goes only once EVS says that it holds the work (§36.7), and the Harness asks again each minute
+			awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, child.name+"'s copy removed once the store answers", func(context.Context) (bool, error) {
+				return len(self.stack.clones(t, child.branch)) == 0, nil
+			})
+		} else if len(self.stack.clones(t, child.branch)) != 0 {
 			t.Fatalf("%s still has its workspace after its branch was merged", child.name)
 		}
 	}
@@ -598,6 +609,13 @@ func parWritersBreak(ctx context.Context, t testing.TB, stack *parStack, repo *p
 	}
 	if check := callChecks["merge-server"]; !strings.Contains(check, "Merge check failed") || !strings.Contains(check, "app/config.yaml") || !strings.Contains(check, "retries") {
 		t.Fatalf("the check of a config with one key twice answered %q", check)
+	}
+	stockDir, _ := run.stockMerge(t, false, client, server)
+	if merged, stock := run.stock(run.main, "rev-parse", "HEAD^{tree}"), repo.git.run("-C", stockDir, "rev-parse", "HEAD^{tree}"); merged != stock {
+		t.Fatalf("the lead merged the tree %s, stock git %s", merged, stock)
+	}
+	if config := run.stock(run.main, "show", "HEAD:config.yaml"); strings.Count(config, "retries: ") != 2 {
+		t.Fatalf("the clean merge does not hold the key twice:\n%s", config)
 	}
 	run.close(t)
 }

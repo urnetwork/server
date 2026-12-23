@@ -27,26 +27,33 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
+
+// The effect the close holds to one event for the key Ben made and the device Ana revoked.
+const userTeam8HostedEffect = "audited change"
 
 // The Auditor verifies a signed record checkpoint and continues the admin audit across pages.
 func TestE2eUserTeam8(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted audit fixture")
-	userTeam8HostedAudit(t, true)
+	runUserTeam8HostedAudit(t, true, false, qualifyUserTeam(t, "TEAM-8", 1, ""))
 }
 
 // Exercises team authorization, audit-chain verification and the delivery cursor.
 func TestE2eUserTeam8HostedAudit(t *testing.T) {
-	userTeam8HostedAudit(t, false)
+	runUserTeam8HostedAudit(t, false, false, nil)
 }
 
-func userTeam8HostedAudit(t *testing.T, verifySignedReadback bool) {
+// qualification, or nil, is the scheduled run's.
+func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted bool, qualification *userTeamQualification) {
 	t.Helper()
-	runUserTeam8HostedAudit(t, verifySignedReadback, false)
-}
-
-func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted bool) {
-	t.Helper()
+	var closing *caseClose
+	if verifySignedReadback && !recoverHosted {
+		closing = newCaseClose(t, "TEAM-8", nil)
+		closing.leaveOut("the case changes a team's authority and moves no metered file", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case reads the signed checkpoint and the network's own log", sidecartest.CaseCheckRecord)
+		closing.leaveOut("the case reads what api answers Gil; TestE2eUserTeam8GilReadsEveryAct reads his phone", sidecartest.CaseCheckScreen)
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
@@ -54,6 +61,7 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Sidecar.RemoteAddr = "198.51.100.84:4000"
+		settings.CaseClose = closing
 		world := NewWorld(t, settings)
 		defer world.Close()
 
@@ -122,6 +130,11 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			})
 		}
 		privateTitle, checkpoint := checkTeamAuditRecord(ctx, t, team, ana, ben, gilDevice, verifySignedReadback)
+		if closing != nil {
+			const kind = "a session's title"
+			closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Ben's own vault, and the case reads what Gil is answered, which must not hold it"
+			closing.Plant(world.T3().Net().Capture(), kind, privateTitle)
+		}
 
 		api := world.T3().Api()
 		call := func(method, path, credential string, input any, expectedStatus int, output any) []byte {
@@ -225,6 +238,10 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			}
 			userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events)
 		}
+		if qualification != nil {
+			qualification.checkpoint(t, world)
+			checkpoint.verify(ctx, t)
+		}
 		if recoverHosted {
 			userTeam8RecoverHostedAudit(ctx, t, world, gilDevice, checkpoint, func() {
 				userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events, secrets...)
@@ -250,6 +267,29 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 				call(http.MethodGet, fmt.Sprintf("%s?after=%d", auditRoute, page.Events[0].Seq), gil.Root, nil, http.StatusForbidden, nil)
 			}
 		})
+		if closing != nil {
+			for _, event := range []*model.NetworkAdminEventResult{key, revoke} {
+				closing.Effects().Did(userTeam8HostedEffect, fmt.Sprintf("%s %s", event.Action, event.TargetId))
+			}
+			closing.Effects().Read(userTeam8HostedEffect, func(context.Context) ([]string, error) {
+				var page model.GetNetworkAdminEventsResult
+				call(http.MethodGet, auditRoute+"?limit=100", team.Owner.Root, nil, http.StatusOK, &page)
+				if err := model.VerifyNetworkAdminEventResults(team.NetworkId, page.Events); err != nil || page.More {
+					return nil, fmt.Errorf("the log at the close is not one verified page: %w", err)
+				}
+				read := []string{}
+				for _, event := range page.Events {
+					if event.Action == key.Action || event.Action == revoke.Action {
+						read = append(read, fmt.Sprintf("%s %s", event.Action, event.TargetId))
+					}
+				}
+				return read, nil
+			})
+			closing.finish(ctx, t)
+		}
+		if qualification != nil {
+			qualification.finish(t)
+		}
 	})
 }
 

@@ -40,14 +40,16 @@ import (
 // Base's providers name different hashes for one final block. Nothing more is
 // signed or settled until they agree, and then both go on by themselves.
 func TestE2eUserTool1ChainSourcesDisagree(t *testing.T) {
+	qualification := qualifyUserReview(t, "TOOL-1 sources disagree", 2)
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-lanterns-sources"
+	settings.Name, settings.Close = "dana-lanterns-sources", "TOOL-1"
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
 		search.open(ctx, world)
 		search.parallel.Script(userTool1Results())
 		checkUserTool1Card(t, userTool1Terminal(ctx, t, desk))
 
+		qualification.checkpoint(t, world.World)
 		pages := userToolSearchAlarms(t, searchsigner.SearchSignerAlarmBaseDisagree)
 		source := search.base.Source(computetest.FakeBaseAlchemy)
 		latest, _, _ := search.base.Heads()
@@ -64,6 +66,7 @@ func TestE2eUserTool1ChainSourcesDisagree(t *testing.T) {
 			t.Fatalf("a payment was signed or settled over disagreeing sources: %+v, %v", counts, err)
 		}
 
+		qualification.checkpoint(t, world.World)
 		source.Agree()
 		if settled := search.finalize(ctx, 0); settled.settled != 1 || settled.unattributed != 0 {
 			t.Fatalf("the payment did not settle once the sources agreed: %+v", settled)
@@ -77,6 +80,10 @@ func TestE2eUserTool1ChainSourcesDisagree(t *testing.T) {
 		if charges := userTool1Charges(t, desk); len(charges) != 2 {
 			t.Fatalf("two payments made %d charges", len(charges))
 		}
+		search.closes(ctx, world, map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site})
+		world.closing.causesAlarm(searchsigner.SearchSignerAlarmBaseDisagree, "Base's two providers name different hashes for one final block")
+		world.closing.terminalSays(userTool1Excerpt, sidecar.WebSearchCodeCapacity)
+		qualification.finish(t)
 	})
 }
 
@@ -108,8 +115,9 @@ func userToolSearchAlarms(t testing.TB, kind string) float64 {
 // it while the network's search goes on, and the member's own device finds no
 // search behind the charge and disputes it, once.
 func TestE2eUserTool1PaysItself(t *testing.T) {
+	qualification := qualifyUserReview(t, "TOOL-1 pays itself", 2)
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "mallory-lanterns"
+	settings.Name, settings.Close = "mallory-lanterns", "TOOL-1"
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
 		core := world.network.Owner().Sidecar()
@@ -154,6 +162,7 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatalf("the network that paid itself was charged %+v", charges)
 		}
 
+		qualification.checkpoint(t, world.World)
 		// The member's device finds no search in the record behind the charge. The
 		// charge is disputed once however often the device checks, and stands
 		// until a person decides.
@@ -189,6 +198,7 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatal("the gateway took a payment")
 		}
 
+		qualification.checkpoint(t, world.World)
 		// The next search is served and paid for as any other, and the first
 		// payment still waits for its review, alone.
 		search.parallel.Script(userTool1Results())
@@ -206,6 +216,9 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		if flags, err := computemodel.ComputeSearchFlagsOf(world.env, ctx, world.network.NetworkId); err != nil || len(flags) != 1 || !flags[0].Open() {
 			t.Fatalf("the payment's review came to %+v, %v", flags, err)
 		}
+		search.closes(ctx, world, map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site})
+		world.closing.terminalSays(userTool1Excerpt)
+		qualification.finish(t)
 	})
 }
 
@@ -254,8 +267,9 @@ func userTool1Authorize(ctx context.Context, t testing.TB, world *userToolWorld,
 // Dana's two computers search at once with three searches left in the day:
 // three are paid for between them, whoever asked first.
 func TestE2eUserTool1DailyCapTogether(t *testing.T) {
+	qualification := qualifyUserReview(t, "TOOL-1 daily cap", 2)
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-lanterns-cap"
+	settings.Name, settings.Close = "dana-lanterns-cap", "TOOL-1"
 	settings.ComputerCount = 2
 	settings.ConfigureWorld = func(world *WorldSettings) { world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000 }
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
@@ -275,6 +289,7 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 			}
 		}
 
+		qualification.checkpoint(t, world.World)
 		type outcome struct {
 			output string
 			err    error
@@ -294,6 +309,7 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 		answered := 0
 		for range each * len(desks) {
 			outcome := <-outcomes
+			world.desk.printed(outcome.output)
 			switch {
 			case outcome.err == nil:
 				answered += 1
@@ -301,6 +317,7 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 				t.Errorf("a search at the day's cap failed otherwise: %v\n%s", outcome.err, outcome.output)
 			}
 		}
+		qualification.checkpoint(t, world.World)
 		counts := search.finalize(ctx, 0)
 		if answered != dayMax || counts.issued != dayMax || counts.settled != dayMax || len(search.settledNonces()) != dayMax {
 			t.Fatalf("%d searches were answered under a cap of %d, with %+v", answered, dayMax, counts)
@@ -309,6 +326,9 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 		if charges := userTool1Charges(t, desks[1]); len(charges) != dayMax {
 			t.Fatalf("%d payments made %d charges", dayMax, len(charges))
 		}
+		search.closes(ctx, world, map[string]string{"the query": userTool1Query})
+		world.closing.terminalSays(sidecar.WebSearchCodeRateLimited)
+		qualification.finish(t)
 	})
 }
 
@@ -317,8 +337,9 @@ func TestE2eUserTool1DailyCapTogether(t *testing.T) {
 // still joined as the network's charge and the other as URnetwork's expense.
 // Three days on, no row of a single search is left.
 func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
+	qualification := qualifyUserReview(t, "TOOL-1 maps lost", 2)
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-lanterns-midnight"
+	settings.Name, settings.Close = "dana-lanterns-midnight", "TOOL-1"
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
 		networkId := world.network.NetworkId
@@ -334,6 +355,7 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 		if lost := userToolSearchLoseMaps(ctx, t); lost == 0 {
 			t.Fatal("no payment map stood to be lost")
 		}
+		qualification.checkpoint(t, world.World)
 
 		// past midnight, and past the hour after which an unreported hold goes back
 		search.clock.Advance(day.Add(26 * time.Hour).Sub(search.clock.Now()))
@@ -375,6 +397,7 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 			t.Fatalf("the day reconciles as %+v, signer %+v, charges %+v", reconciled, reconciled.Signer, reconciled.Charges)
 		}
 
+		qualification.checkpoint(t, world.World)
 		// the charge and its operation go, and the day's sum stays
 		search.clock.Advance(72*time.Hour - 5*time.Minute)
 		search.bringLedger()
@@ -405,6 +428,17 @@ func TestE2eUserTool1PaymentMapsLostAtMidnight(t *testing.T) {
 			spend.AllTotal.AmountNanoUsd != userToolSearchPrice || spend.AllTotal.Count != 1 {
 			t.Fatalf("the spend lost the purged search's day: %+v, %v", spend, err)
 		}
+
+		values := map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site}
+		search.requirePrivate(ctx, world, values)
+		closing := world.closing
+		closing.plant(values)
+		// no row of a single search is left, so the day's sum stands for them
+		closing.computeSums(userTool1Credits*computeLedgerCredit).Moves(userToolSpendCause, world.network.Name, -userToolSearchPrice)
+		closing.causesAlarm(computeservice.ComputeAlarmSearchUnattributed, "a payment whose maps were lost joins no network")
+		closing.terminalSays(userTool1Excerpt)
+		closing.asksThePerson(t)
+		qualification.finish(t)
 	})
 }
 

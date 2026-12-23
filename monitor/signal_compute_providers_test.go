@@ -73,6 +73,21 @@ func TestComputeProviderSharesPageAtTheirLines(t *testing.T) {
 	}
 }
 
+// A provider with a listed model short of instances pages while there is one, and one with none does not (§4.3's E7).
+func TestComputeModelInstancesPage(t *testing.T) {
+	findings := computeTestFindings(computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{
+		computeTestLive(),
+		computeTestSample("compute-model-instances-low", "value", 1, map[string]string{"provider": "provider-a"}),
+		computeTestSample("compute-model-instances-low", "value", 0, map[string]string{"provider": "provider-b"}),
+	}), "compute-model-instances-low")
+	if short, ok := findings["provider-a"]; !ok || short.healthy || short.unobservable || !strings.Contains(short.action, "names the model") {
+		t.Fatalf("a model short of instances: %+v", short)
+	}
+	if whole, ok := findings["provider-b"]; !ok || !whole.healthy {
+		t.Fatalf("a provider with every model served: %+v", whole)
+	}
+}
+
 // An operator alarm or an unreadable wallet check must page the compute rota.
 func TestComputeChainStopPages(t *testing.T) {
 	settings := computeTestSettings("providers")
@@ -100,5 +115,17 @@ func TestComputeGammaUnknownSpendPage(t *testing.T) {
 	balance, ok := pageClassOf("compute-provider-balance-low")
 	if !ok || !strings.Contains(balance.row, "Chutes") || !strings.Contains(balance.action, "7 days") || !strings.Contains(balance.action, "14 days") {
 		t.Fatalf("provider balance procedure %+v", balance)
+	}
+}
+
+// A payment uncredited past its time pages, and the page says how its provider comes back.
+func TestComputeProviderUncreditedPage(t *testing.T) {
+	findings := computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{
+		computeTestLive(), computeTestSample("compute-provider-uncredited", "alarms", 1, nil),
+	})
+	result, ok := computeTestFindings(findings, "compute-provider-uncredited")["compute"]
+	row, listed := pageClassOf("compute-provider-uncredited")
+	if !ok || result.healthy || result.unobservable || !listed || row.action != result.action || !strings.Contains(row.action, "compute provider resume") {
+		t.Fatalf("uncredited page %+v, class %+v", result, row)
 	}
 }

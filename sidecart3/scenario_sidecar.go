@@ -41,6 +41,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -412,6 +413,7 @@ func (self *T3Api) Call(ctx context.Context, method string, path string, authori
 type t3SidecarHost struct {
 	store    sidecar.SidecarStore
 	keyStore sidecar.SidecarKeyStore
+	owner    *T3Sidecar
 }
 
 func (self *t3SidecarHost) Store() sidecar.SidecarStore {
@@ -426,6 +428,16 @@ func (self *t3SidecarHost) TokenSource() sidecar.SidecarTokenSource {
 	return nil
 }
 
+// See sidecar.HumanInputProvider. None until SetHumanInputs gives it a queue.
+func (self *t3SidecarHost) HumanInputFor(owner *sidecar.Sidecar) *sidecar.HumanInput {
+	return self.owner.humanInputs.Load().HumanInputFor(owner)
+}
+
+// See sidecar.DaemonHumanInputHost.
+func (self *t3SidecarHost) DaemonHumanInputs() *sidecar.DaemonHumanInputs {
+	return self.owner.humanInputs.Load()
+}
+
 // None (sidecar.SidecarHostCredentialScanner), so the build machine's own app state never decides a run.
 func (self *t3SidecarHost) HostCredentialStores() []sidecar.SidecarHostCredentialStore {
 	return nil
@@ -435,6 +447,9 @@ func (self *t3SidecarHost) HostCredentialStores() []sidecar.SidecarHostCredentia
 type t3SidecarPlatform struct {
 	api      *T3Api
 	exchange *exchangePlatform
+	// what the device's client generations dial the exchange with, nil for the exchange's own; a device on a link of its
+	// own has one (T3DeviceLink)
+	clientStrategy *connect.ClientStrategy
 }
 
 func (self *t3SidecarPlatform) ApiTransport() http.RoundTripper {
@@ -471,9 +486,13 @@ func (self *t3SidecarPlatform) OpenClient(ctx context.Context, args *sidecar.Sid
 	transportSettings := *args.PlatformTransportSettings
 	// no dns carrier, as the exchange's own clients dial none
 	transportSettings.DnsPort = 0
+	clientStrategy := self.clientStrategy
+	if clientStrategy == nil {
+		clientStrategy = self.exchange.clientStrategy
+	}
 	transport := connect.NewPlatformTransportWithTargetMode(
 		ctx,
-		self.exchange.clientStrategy,
+		clientStrategy,
 		client.RouteManager(),
 		self.exchange.platformUrl,
 		args.Auth,
@@ -613,6 +632,8 @@ type T3Sidecar struct {
 	backend   sidecar.SidecarStoreBackend
 	keyStore  sidecar.SidecarKeyStore
 	closeOnce sync.Once
+	// where its runs ask the person for private input, nil for a device with no dialog
+	humanInputs atomic.Pointer[sidecar.DaemonHumanInputs]
 
 	stateLock sync.Mutex
 	running   *sidecar.Sidecar
@@ -645,7 +666,12 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0
-	settings.Connect.Platform = &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
+	platform := &t3SidecarPlatform{api: t3Api, exchange: exchange.platform}
+	if linked, ok := settings.Connect.Platform.(*t3LinkPlatform); ok {
+		settings.Connect.Platform = linked.over(platform)
+	} else {
+		settings.Connect.Platform = platform
+	}
 
 	var backend sidecar.SidecarStoreBackend
 	if t3Settings.StoreBackendForDevice != nil {
@@ -692,7 +718,7 @@ func (self *T3Sidecar) start(networkId *sidecar.Id) (*sidecar.Sidecar, *sidecar.
 		cancel()
 		return nil, nil, nil, err
 	}
-	running, err := sidecar.NewSidecar(runCtx, &t3SidecarHost{store: instance.Store(networkId), keyStore: self.keyStore}, nil, self.Settings)
+	running, err := sidecar.NewSidecar(runCtx, &t3SidecarHost{store: instance.Store(networkId), keyStore: self.keyStore, owner: self}, nil, self.Settings)
 	if err != nil {
 		instance.Close()
 		cancel()
@@ -703,6 +729,13 @@ func (self *T3Sidecar) start(networkId *sidecar.Id) (*sidecar.Sidecar, *sidecar.
 		running.AddEventCallback(func(event sidecar.SidecarEvent) { eventTee(self.Name, event) })
 	}
 	return running, instance, cancel, nil
+}
+
+// Has the sidecar's runs ask for private input through inputs from now on, as ur daemon's host does: a daemon that serves
+// sidecar.DaemonHumanInputMethods for it then shows the requests in ur harness. Without it no device of the tier has a
+// dialog, and a call with a stand-in is refused.
+func (self *T3Sidecar) SetHumanInputs(inputs *sidecar.DaemonHumanInputs) {
+	self.humanInputs.Store(inputs)
 }
 
 // The running Sidecar.

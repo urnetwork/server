@@ -1,16 +1,13 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// PROG-3 gates the program journey on its shipped capabilities. Its hosted
-// companion follows the native Harness's signed agent activity to Dana's phone.
+// PROG-3's hosted companion: the native Harness's signed agent activity
+// reaches Dana's phone as it was written.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"reflect"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,54 +15,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// The design's full journey needs the actual plan tools, work events, signed
-// work status, and Programs surface. A new capability reopens this test.
-func TestE2eUserProg3(t *testing.T) {
-	engine, err := computetest.NewScriptedModel(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	router, err := engine.Router(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := func() (*sidecar.AgentsClient, error) { return nil, sidecar.ErrAgentsUnavailable }
-	tools, err := sidecar.NewAgentsTools(&sidecar.AgentsToolsArgs{Client: client})
-	if err != nil {
-		t.Fatal(err)
-	}
-	harness, err := sidecar.NewHarness(&sidecar.HarnessArgs{
-		Router: router,
-		Skill:  sidecar.NewAgentsHarnessSkill(&sidecar.AgentsHarnessSkillArgs{Client: client, Tools: tools}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer harness.Close()
-	availableCapabilities := []string{}
-	toolSpecs := sidecar.AgentToolSpecs()
-	for _, name := range []string{"work_plan", "work_items"} {
-		_, _, local := harness.Tools().Tool(name, sidecar.HarnessProfileLocal)
-		_, _, enclave := harness.Tools().Tool(name, sidecar.HarnessProfileEnclave)
-		if local || enclave || slices.ContainsFunc(toolSpecs, func(spec *sidecar.AgentToolSpec) bool { return spec.Name == name }) {
-			availableCapabilities = append(availableCapabilities, name)
-		}
-	}
-	if sidecar.HarnessEventTypeRegistered("work_update") {
-		availableCapabilities = append(availableCapabilities, "work_update")
-	}
-	if _, ok := reflect.TypeFor[sidecar.AgentStatus]().FieldByName("Work"); ok {
-		availableCapabilities = append(availableCapabilities, "agent status work")
-	}
-	if _, ok := reflect.TypeFor[*sdk.Sidecar]().MethodByName("Programs"); ok {
-		availableCapabilities = append(availableCapabilities, "Programs SDK")
-	}
-	if len(availableCapabilities) != 0 {
-		t.Fatalf("PROG-3 capability now available (%s). Exercise the corresponding assertions in the exact program journey.", strings.Join(availableCapabilities, ", "))
-	}
-	t.Skip("PROG-3 awaits shipped work_plan, work_items, work_update, signed work status and the Programs SDK")
-}
 
 // A running turn and its settlement produce signed activity on a different
 // device. The child has its own row while the original entry agent stays idle.
@@ -76,10 +25,15 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		const childPrompt = "Review the synthetic migration output."
 		entryStall, childStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 		entryTurn := userProgramTurn(entryPrompt, "The inventory is ready for review.")
-		childTurn := userProgramTurn(childPrompt, "The migration output matches the inventory.")
+		const childAnswer = "The migration output matches the inventory."
+		childTurn := userProgramTurn(childPrompt, childAnswer)
+		// the Harness's own note of the child's time follows what it was asked
+		childTurn.Match = &computetest.ScriptedMatch{AfterUserText: childPrompt}
 		entryTurn.Stall, childTurn.Stall = entryStall, childStall
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
-			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn},
+			// the child's answer reaches the entry agent as a message, which it takes up in a turn of its own
+			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn, {
+				Match: &computetest.ScriptedMatch{AfterUserText: "Child answer\n"}, Text: []string{"The review agrees with the inventory."}}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -247,6 +201,8 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		checkStatus(entry, sidecar.AgentStateIdle, "idle", "", entryWorking)
 		t.Log("the SDK phone opened the exact signed working and idle statuses emitted by the native entry agent")
 
+		// an independent reviewer checks a child's answer before it goes to the agent that launched it
+		prog1Reviews(t, model, 1)
 		child, err := harness.Launch(ctx, entry.Id(), &sidecar.HarnessLaunchSpec{
 			Name: "migration-reviewer", Model: modelName, Instructions: childPrompt, Tools: []string{"read"},
 		})
@@ -261,15 +217,16 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		select {
 		case <-childStall.Reached():
 		case <-ctx.Done():
-			t.Fatalf("the review child did not reach its scripted engine barrier: %v", ctx.Err())
+			t.Fatalf("the review child did not reach its scripted engine barrier: %v\n%s", ctx.Err(), dueModelTrail(model))
 		}
 		childWorking := checkStatus(child, sidecar.AgentStateWorking, "working on a turn", entry.Name(), 0)
 		checkUserProg3SdkStatus(t, phone.app.Agents(), entry, sidecar.AgentStateIdle, "idle", "")
 		childStall.Release()
 		userProgramIdle(ctx, t, child)
 		checkStatus(child, sidecar.AgentStateIdle, "idle", entry.Name(), childWorking)
-		if model.Remaining() != 0 || len(model.Calls()) != 2 {
-			t.Fatal("the entry and review child did not complete one real Harness turn each")
+		awaitUserDirectEvent(t, ctx, entryEvents, sidecar.HarnessEventAgentSettled)
+		if model.Remaining() != 0 || len(model.Calls()) != 4 {
+			t.Fatalf("the entry agent, its review child, that one's reviewer and the entry agent told of the answer did not make one call each:\n%s", dueModelTrail(model))
 		}
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatal(err)

@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // CACHE-9's direct half: a program's runs in one burst on a model whose provider keeps a prefix for 30 minutes. Dana's
-// program is hers in the record, and its runs start from the app and from ur.
+// program is hers in the record, and its runs start from the app, from ur and, the next day, by its approved schedule.
 package sidecare2e
 
 import (
@@ -211,14 +211,18 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		family(policy)
 		policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
 	}
-	// her runs' clock is the provider's, so an hour on one is an hour on the other
-	var clock sidecar.Clock
+	// her runs' clock is the provider's, so an hour on one is an hour on the other, and her schedules' is the same one,
+	// whose moves wake what waits on it
+	var clock *cacheStackClock
 	provider := seller.provider
 	seller.provider = func(args *computetest.FakeInferenceProviderArgs) {
-		clock = args.Clock
+		clock = newCacheStackClock(args.Clock.(*directFixtureClock))
 		provider(args)
 	}
-	seller.device = func(settings *sidecar.SidecarSettings) { settings.Harness.SetClockForTest(clock) }
+	seller.device = func(settings *sidecar.SidecarSettings) {
+		settings.Harness.SetClockForTest(clock.directFixtureClock)
+		settings.Program.SetScheduleClockForTest(clock)
+	}
 	runUserCacheFormsCase(t, seller, time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
 		t := world.t
 		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-direct-suite")
@@ -228,10 +232,16 @@ func TestE2eUserCache9Direct(t *testing.T) {
 			t.Fatal("the journey needs the ur binary: an absolute UR_START3_CLI")
 		}
 		cli := newUserModelPolicyCli(t, ctx, executable, running, userCacheFormsHarnessMethods(running)...)
-		cli.registerUserCache9(t, sidecar.ProgramDaemonMethods(cli.daemon)...)
+		cli.registerUserCache9(t, slices.Concat(sidecar.ProgramDaemonMethods(cli.daemon), sidecar.ProgramScheduleDaemonMethods(cli.daemon))...)
 		app := openUserCache9App(t, cli)
 		dana.harness.SetHost(userModelTerminalWorkspace(t.TempDir()))
 		suite := saveUserCache9Program(ctx, t, running, dana.record, app, cli, "harbour-suite", model.name())
+		// the schedule's card shows the provider's disclosure, which her phone reads from the policy it verified
+		if err := sidecar.InstallComputePolicyForTest(dana.other.core, dana.other.policyDevice.Store, dana.other.policyDevice.Gate); err != nil {
+			t.Fatal(err)
+		}
+		due := clock.Now().Add(userCache9Due).Truncate(time.Minute)
+		suite.scheduleOn(ctx, t, &userCache9Desk{world: world.World, laptop: dana.device, phone: dana.other.device, writer: dana.record}, userCache9Daily(due))
 
 		read := func(call *computetest.FakeInferenceCall) (userCache9Link, *userCacheFormsRequest) {
 			request := readUserCacheFormsRequest(t, model.api, call.Body)
@@ -284,15 +294,18 @@ func TestE2eUserCache9Direct(t *testing.T) {
 			}
 		}
 
-		world.clock.Advance(24 * time.Hour)
-		stock.at(userCache9Runs+1, userCache9Runs+2, func() { world.cut(ctx, "the next day's run", dana) })
-		suite.runFromTerminal(ctx, t)
+		stock.at(userCache9Runs+1, userCache9Runs+2, func() { world.cut(ctx, "the next day's scheduled run", dana) })
+		if early := len(world.provider.Calls()); early != len(made) {
+			t.Fatalf("%d calls were made before the schedule was due", early-len(made))
+		}
+		clock.AdvanceTo(due.Add(time.Second))
+		suite.awaitScheduled(ctx, t, running)
 		last := world.provider.Calls()
 		if len(last) != len(made)+1 {
-			t.Fatalf("the next day's run made %d calls", len(last)-len(made))
+			t.Fatalf("the next day's scheduled run made %d calls", len(last)-len(made))
 		}
 		if own, _ := read(last[len(made)]); own.salt == link.salt || own.key == link.key || last[len(made)].Usage.CachedInputTokens != 0 {
-			t.Fatal("the next day's run is linked to the day before's")
+			t.Fatal("the next day's scheduled run is linked to the day before's")
 		}
 		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: last})
 		// the reviewer's call is in its verdict

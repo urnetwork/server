@@ -43,8 +43,8 @@ func upd11LaidOut(t testing.TB, on *userOffComputer, version string) {
 var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 
 // Dana's ur setup at her terminal: she signs in through her browser, leaves the checklist as it is with the return key
-// and says yes to the one preview. Answers what ur setup says before the checklist and after her yes.
-func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) (string, string) {
+// and says yes to the one preview. Answers all that ur setup says.
+func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) string {
 	t.Helper()
 	terminal := on.Open(ctx, t, "ur", "setup")
 	on.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
@@ -59,7 +59,7 @@ func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) (string,
 	const title = "ur install found 2 harnesses on this computer. Pick the ones to set up:"
 	on.Expect(ctx, t, terminal, title)
 	on.Expect(ctx, t, terminal, "Enter go on")
-	first, checklist, _ := strings.Cut(terminal.Screen(), title)
+	_, checklist, _ := strings.Cut(terminal.Screen(), title)
 	checked := []string{}
 	for _, row := range upd11Checked.FindAllStringSubmatch(checklist, -1) {
 		checked = append(checked, row[1])
@@ -75,9 +75,8 @@ func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) (string,
 	on.Expect(ctx, t, terminal, userOffNoQuestion)
 	on.Type(t, terminal, "y")
 	screen := on.Finish(ctx, t, terminal, 0)
-	last := screen[strings.LastIndex(screen, userOffNoQuestion):]
 	updSays(t, "ur setup", screen, "Step 1 of 2: ur login\n", "Step 2 of 2: ur install\n", "claude set up, sealed ", "codex set up, sealed ")
-	return first, last
+	return screen
 }
 
 // Every file that starts ur on a computer with Claude Code and Codex set up and the daemon installed: the harnesses',
@@ -135,6 +134,7 @@ func upd11Entries(t testing.TB, on *userOffComputer) map[string]string {
 // tools and the browser's extension reaches it. install.sh run again puts back the two links she had lost.
 func TestE2eUserUpd11(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-11", "default")
+	closing := newCaseClose(t, "UPD-11", nil)
 	kit := newReleaseKit(t, 131)
 	pair := kit.pair(t, 1)
 	releases := []*computetest.FakeRelease{}
@@ -146,13 +146,7 @@ func TestE2eUserUpd11(t *testing.T) {
 		releases = append(releases, updMake(t, kit, pair, version, program, nil))
 	}
 	kit.promote(t, releases[0])
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, releases[0], DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
+	runUpd(t, run, closing, kit, releases[0], DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		executable, err := os.Executable()
 		if err != nil {
 			tb.Fatal(err)
@@ -177,13 +171,9 @@ func TestE2eUserUpd11(t *testing.T) {
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
 		kit.promote(t, releases[1])
 		on.Do(ctx, tb, 2, "ur", "update", "--check")
-		first, end := upd11SetUp(ctx, tb, on)
-		for _, words := range []string{first, end} {
-			updSaysNot(tb, "ur setup", words, updRelease3, "ur update", "is out", "checks for updates")
-		}
+		updSaysNot(tb, "ur setup", upd11SetUp(ctx, tb, on), updRelease3, "ur update", "is out", "checks for updates")
 		on.Binding = awaitUserStartSelectionBinding(ctx, tb, on.networks, world.Network.NetworkId, on.Name)
-		approveUserStartSelectionDevice(ctx, tb, world.Owner, on.Binding, world.Network.MemberId())
-		on.AwaitStorage(ctx, tb, sidecar.StorageModeHosted)
+		world.Admit(ctx, tb, on, on.Name)
 		record := world.Record(ctx, tb, on)
 		// Codex runs no hook before she trusts it, once
 		on.Session(ctx, tb, "codex", &inst1Script{Trust: true})
@@ -193,6 +183,7 @@ func TestE2eUserUpd11(t *testing.T) {
 			kit.promote(t, release)
 			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(releases[i].Version, release.Version), Typed: "y"})
 			updSays(tb, "ur update", screen, "ur is "+release.Version+" now. "+releases[i].Version+" is kept")
+			userDocShowed(on, "ur update to "+release.Version, screen, "ur is "+release.Version+" now.")
 			updRuns(ctx, tb, on, release.Version)
 			updKeeps(tb, on, releases[i].Version, release.Version)
 			world.release = release
@@ -209,13 +200,14 @@ func TestE2eUserUpd11(t *testing.T) {
 			tb.Errorf("the updates changed the harnesses' files: %q", changes)
 		}
 		for harness, kind := range map[string]string{"claude": "a prompt to Claude Code", "codex": "a prompt to Codex"} {
-			script := userDocScript(privacy, kind)
+			script := userDocScript(world.privacy, kind)
 			if report := on.Session(ctx, tb, harness, script); len(report.Hooks) == 0 || len(report.Skipped) != 0 || len(report.Result) == 0 {
 				tb.Errorf("%s's next session: %+v", harness, report)
 			}
 			if run := record.AwaitRun(ctx, tb, harness, script); slices.Contains(run.Gaps, inst1GapConfigChanged) {
 				tb.Errorf("%s's run is recorded as one of changed settings: %+v", harness, run)
 			}
+			world.Ran(script)
 		}
 		on.RequireExtension(ctx, tb)
 
@@ -239,8 +231,6 @@ func TestE2eUserUpd11(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
 
@@ -265,6 +255,7 @@ func upd12GoodAt(t testing.TB, on *userOffComputer) time.Time {
 // rest. uninstall.sh then takes both kept releases away with her update state, and leaves the administrator's file.
 func TestE2eUserUpd12(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-12", "default")
+	closing := newCaseClose(t, "UPD-12", nil)
 	kit := newReleaseKit(t, 132)
 	pair := kit.pair(t, 1)
 	script, err := kit.Ur.Script("uninstall.sh")
@@ -286,9 +277,7 @@ func TestE2eUserUpd12(t *testing.T) {
 	old, next := kit.promote(t, made(updRelease2, nil)), made(updRelease3, nil)
 	// never unpacked, since the update to it is cut off
 	last := made(updRelease4, computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease4}))
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, DefaultUserVariantSettings(userVariantHosted))
+	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		list, err := sidecar.SidecarHostListV1()
 		if err != nil {
 			tb.Fatal(err)
@@ -296,11 +285,6 @@ func TestE2eUserUpd12(t *testing.T) {
 		for _, entry := range list.Hosts {
 			world.Ingress.Reach(true, entry.Host)
 		}
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
 
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{ClockOffset: -ago, ClockMoves: true}, "codex")
 		const administrators = "{\"daily\": \"on\"}\n"
@@ -373,7 +357,7 @@ func TestE2eUserUpd12(t *testing.T) {
 			tb.Fatal(err)
 		}
 		// she signs in only now, when her clock is right: no service takes a sign-in of eight days ago
-		updSignIn(ctx, tb, on)
+		updJoin(ctx, tb, world, on)
 
 		// 2. the report, one yes for Codex's entry, and the command she runs herself
 		left := "sudo rm -rf '" + updIncoming(updRelease4) + "'"
@@ -417,7 +401,12 @@ func TestE2eUserUpd12(t *testing.T) {
 			"Remove your update state "+on.Home()+"/.local/state/ur/update.json.\n", "Remove the download cache "+on.Home()+"/.cache/ur/update.\n",
 			"Keep administrator settings at "+upd9Administrators+".")
 
-		// 3. and with her y does it, and nothing it did not say
+		// 3. and with her y does it, and nothing it did not say. Her update state and the cut-off update's download are there
+		for _, name := range []string{"/.local/state/ur/update.json", "/.local/state/ur/update.lock", "/.cache/ur/update/" + releaseKitArchive(updRelease4)} {
+			if !on.Exists(on.Home() + name) {
+				tb.Errorf("%s is not there to remove", on.Home()+name)
+			}
+		}
 		steps := len(on.RootSteps())
 		screen = on.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""})
 		tb.Logf("uninstall.sh:\n%s\nas root: %q", screen, on.RootSteps()[steps:])
@@ -452,7 +441,5 @@ func TestE2eUserUpd12(t *testing.T) {
 		}
 		on.AwaitListed(ctx, tb, false)
 		on.RequireLive(tb)
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }

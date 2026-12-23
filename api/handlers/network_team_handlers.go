@@ -85,6 +85,12 @@ func SetNetworkScimToken(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.SetNetworkScimToken, w, r)
 }
 
+// POST /network/sso-required {required}: whether the team refuses every sign-in
+// but its IdP's (§7.6); the Owner's.
+func SetNetworkSsoRequired(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.SetNetworkSsoRequired, w, r)
+}
+
 // GET /network/scim-changes?after=<change_id>: the team's queued SCIM changes for
 // an admin device to carry out, a page at a time (TEAM-M6-07).
 func GetNetworkScimChanges(w http.ResponseWriter, r *http.Request) {

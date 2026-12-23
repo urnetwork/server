@@ -57,16 +57,6 @@ func userAttachClock(core *sidecar.SidecarSettings, clock *parClock) {
 	core.Harness.SessionClaimRenewAfter, core.Harness.SessionClaimTimeout = userAttachClaim/2, userAttachClaim/2
 }
 
-// Dana's phone, whose app also shows what waits for her approval.
-func newUserAttachPhone(t testing.TB, ctx context.Context, executable string, device *userFlDevice) *userFlPhone {
-	t.Helper()
-	phone := newUserFlPhone(t, ctx, executable, device)
-	running := device.Sidecar()
-	phone.app = net6SdkApp(t, ctx, running, slices.Concat(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), userFlPersonMethods(),
-		userReviewApprovalMethods(running), sidecar.DaemonApprovalsAppMethods()))
-	return phone
-}
-
 // Runs one case at the desk, and its shared close after it.
 func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func(context.Context, testing.TB, *userAttachDesk)) {
 	t.Helper()
@@ -94,7 +84,7 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 		dana := setUpUserFlMember(t, ctx, world, nil, devices...)
 		dana.closeRuns(closing)
 		desk := &userAttachDesk{team: team, clock: clock, userBot6Desk: &userBot6Desk{world: world, closing: closing, dana: dana,
-			phone: newUserAttachPhone(t, ctx, executable, devices[0]), laptop: newUserFlLaptop(t, ctx, executable, devices[1], nil)}}
+			phone: newUserFlPhone(t, ctx, executable, devices[0]), laptop: newUserFlLaptop(t, ctx, executable, devices[1], nil)}}
 		for _, binary := range settings.Installed {
 			desk.laptop.install(t, ctx, binary)
 		}
@@ -114,6 +104,14 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
+}
+
+// Gives the close what Dana's terminal shows of a run, which must say each of
+// says.
+func (self *userAttachDesk) show(ctx context.Context, t testing.TB, what, run string, says ...string) {
+	t.Helper()
+	self.closing.Screens().Showed("phone", what, self.command(t, ctx, nil, says, "show", run))
+	self.closing.Screens().Says("phone", what, says...)
 }
 
 // Opens Claude Code on the laptop. Dana reads and accepts its harness's

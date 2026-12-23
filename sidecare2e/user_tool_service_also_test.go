@@ -17,7 +17,7 @@ import (
 // desk turns it on.
 func TestE2eUserTool4PartialGrant(t *testing.T) {
 	settings := userTool4Settings("dana-partial")
-	settings.Case = "TOOL-4"
+	settings.Case, settings.Close = "TOOL-4", "TOOL-4"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		services.googleNotes.keep("Paint", "Green for the shutters.")
@@ -66,6 +66,13 @@ func TestE2eUserTool4PartialGrant(t *testing.T) {
 		userTool4Details(t, desk.prompt(ctx, agent, again), "granted", http.StatusOK)
 		services.requireNoSecret(desk.events.shown())
 		world.requirePrivate(t, services.secrets())
+		closing := world.closing
+		closing.plant(map[string]string{"what she asked": colour, "a service's note": "Green for the shutters."})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
+		closing.connections(world.phone.app, "google")
+		closing.costsNothing(0, sidecar.ServiceToolCall)
+		closing.asksThePerson(t)
 	})
 }
 
@@ -74,7 +81,7 @@ func TestE2eUserTool4PartialGrant(t *testing.T) {
 // connects it again as the same account.
 func TestE2eUserTool4RotationAnswerLost(t *testing.T) {
 	settings := userTool4Settings("dana-lost-answer")
-	settings.Case = "TOOL-4"
+	settings.Case, settings.Close = "TOOL-4", "TOOL-4"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		services := openUserTool4(ctx, t, world)
 		if err := services.employer.AddUser(&computetest.FakeOauthUserArgs{Name: "someone-else"}); err != nil {
@@ -178,5 +185,13 @@ func TestE2eUserTool4RotationAnswerLost(t *testing.T) {
 		services.requireNoSecret(desk.events.shown(), phone.events.shown())
 		world.requirePrivate(t, services.secrets())
 		phone.model.check(t)
+		closing := world.closing
+		closing.plant(map[string]string{"a note's text": userTool4NoteText, "a service's note": "Seating, music, rain."})
+		closing.sealed(userToolLaptop, userToolLaptop)
+		closing.registered(userToolPhone, userToolLaptop)
+		closing.connections(phone.app, userTool4Studio, "microsoft")
+		closing.shows(userToolPhone, "the phone's own agent", phone.events.shown(), string(sidecar.ServiceCodeConnectionRejected))
+		closing.costsNothing(0, sidecar.ServiceToolCall)
+		closing.asksThePerson(t)
 	})
 }

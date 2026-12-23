@@ -336,6 +336,28 @@ func TestPostConfigReseedAdoptsWhatTwoMembersDevicesUpload(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(held.Uploads), 0)
 
+		// on Community the route takes no log. In a grace the copy ends at api's last tip, so the written run alone
+		// ends re-seed mode
+		server.Redis(owner.ctx, func(r server.RedisClient) {
+			server.Raise(r.Del(owner.ctx, configReseedKey(owner.networkId)).Err())
+		})
+		SetConfigLogSequencer(NewConfigLogSequencer(testReseedFakeCluster(t), sequencerSettings, nil))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		_, err = postConfigReseed(args(self.kept(self.ownerSidecarId), nil), ownerDevice, uploads, settings)
+		connect.AssertEqual(t, refusal(err), ConfigLogCodeLocalStore)
+		advanced, err := AdvanceNetworkAclHead(owner.ctx, owner.networkId, self.tip.GetVersion(), self.tip.GetChain(), false)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, advanced, true)
+		_, err = postConfigReseed(args(self.kept(self.memberSidecarId), nil), memberDevice, uploads, settings)
+		connect.AssertEqual(t, err, nil)
+		result, err = postConfigReseed(args(self.kept(self.ownerSidecarId), configPushes), ownerDevice, uploads, settings)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Written, true)
+		connect.AssertEqual(t, result.Tip == nil, true)
+		resumed, err = ConfigReseedResumed(owner.ctx, owner.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, resumed, true)
+
 		// the other network stays in re-seed mode, its upload kept
 		resumed, err = ConfigReseedResumed(owner.ctx, waitingNetworkId)
 		connect.AssertEqual(t, err, nil)

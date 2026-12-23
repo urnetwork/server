@@ -20,6 +20,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -37,13 +38,41 @@ const (
 func (self *safeDesk) openMailbox(ctx context.Context, t testing.TB) {
 	t.Helper()
 	receivers := &WorldNetwork{T3Network: self.network.T3Network, Clients: self.network.Clients[1:]}
-	self.mailbox = worldSmokeMailInbound(t, self.world, defaultWorldSmokeSettings(), receivers)
+	smoke := defaultWorldSmokeSettings()
+	smoke.Mail.ApproveAlias = self.approveAddress
+	self.mailbox = worldSmokeMailInbound(t, self.world, smoke, receivers)
 	settings := defaultWorldSmokeMailSettings().Mail
 	mail, err := self.world.StartMail(ctx, self.laptop, false, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.mailbox.Reader, self.mailbox.Mail = self.laptop, mail
+}
+
+// Dana reads on her phone that her spare computer asks for her mail address, and approves it there: the first decision
+// her vault holds.
+func (self *safeDesk) approveAddress(ctx context.Context, t testing.TB, gate *sidecar.ApprovalGate, approvalId sidecar.Id) {
+	t.Helper()
+	if err := self.spareRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+		t.Fatal(err)
+	}
+	approvals := self.phone.app.GetApprovals()
+	if shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId); !strings.Contains(shown.Text, defaultWorldSmokeMailSettings().Alias) {
+		t.Fatalf("Dana's phone asks for her address with %q", shown.Text)
+	}
+	pending, err := self.phoneRecord.Approvals().Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Request == nil || pending[0].Request.ApprovalId() != approvalId {
+		t.Fatalf("Dana's phone holds %d requests, not her address's alone", len(pending))
+	}
+	approveUserRecordAction(ctx, t, approvals, self.phoneRecord, self.spareRecord, gate, approvalId, sdk.SidecarDecisionApprove,
+		self.phone.app.Core().Identity().SidecarId, pending[0].Request)
+	self.addressApprovalId = approvalId
 }
 
 // Delivers a plain message to Dana's address from the internet; its id as mail_list and mail_read name it.
@@ -132,8 +161,60 @@ type safeEnclave struct {
 // on her laptop. openAgents comes first.
 func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.AgentMeRegistration, egress sidecar.EnclaveEgressMode) *safeEnclave {
 	t.Helper()
+	enclave, guest := self.admitEnclave(ctx, t, me, egress)
+	// Dana's agent on her laptop launched the one in build1, which a Harness registers as a child: it has no repo of its
+	// own until it sends, and reads what comes to it in its parent's.
+	const launcher = "launcher"
+	parent, err := userBotAgentsClient(t, self.laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: launcher, Harness: "urnetwork", Model: "fixture", Host: "laptop"})
+	if err != nil || parent.Name != launcher {
+		t.Fatalf("register the laptop's agent: %+v, %v", parent, err)
+	}
+	for _, network := range []*WorldNetwork{self.network, guest} {
+		awaitWorldRepoKeys(t, ctx, self.world, network, parent.InboxRepoId)
+	}
+	registration, err := enclave.agents.Register(ctx, &sidecar.AgentRegisterArgs{
+		Name: safeEnclaveAgent, Harness: "urnetwork", Model: "fixture", Host: safeEnclaveName, Parent: launcher, ChildOfHarness: true,
+	})
+	if err != nil || registration.Name != safeEnclaveAgent || registration.InboxRepoId != parent.InboxRepoId {
+		t.Fatalf("register %s's agent: %+v, %v", safeEnclaveName, registration, err)
+	}
+	return enclave
+}
+
+// addEnclave with an agent Dana opened in build1 herself: no agent of hers launched it, so what comes to it lands in a
+// repo of its own, which the enclave creates and one of her devices forms the group of (DESIGN-COMPUTE 16.6).
+func (self *safeDesk) addEnclaveAgent(ctx context.Context, t testing.TB, me *sidecar.AgentMeRegistration, egress sidecar.EnclaveEgressMode) *safeEnclave {
+	t.Helper()
+	enclave, guest := self.admitEnclave(ctx, t, me, egress)
+	register := &sidecar.AgentRegisterArgs{Name: safeEnclaveAgent, Harness: "urnetwork", Model: "fixture", Host: safeEnclaveName}
+	var registration *sidecar.AgentRegistration
+	// one registration waits up to 20 s for the group, so the limit leaves room for a second
+	awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, safeEnclaveName+"'s agent to have a repo of its own", func(step context.Context) (bool, error) {
+		registered, err := enclave.agents.Register(step, register)
+		if err != nil {
+			if churnLoadTransient(err) != "" {
+				return false, nil
+			}
+			return false, err
+		}
+		registration = registered
+		return registration.Card.AgentRepo != (sidecar.Id{}), nil
+	})
+	if registration.Name != safeEnclaveAgent || registration.InboxRepoId != registration.Card.AgentRepo || registration.InboxRepoId == me.InboxRepoId {
+		t.Fatalf("register %s's agent: %+v", safeEnclaveName, registration)
+	}
+	for _, network := range []*WorldNetwork{self.network, guest} {
+		awaitWorldRepoKeys(t, ctx, self.world, network, registration.InboxRepoId)
+	}
+	return enclave
+}
+
+// Admits build1 as an agents' enclave of Dana's that reads her agents repo and writes its settings with egress. It has no
+// agent yet. Answers its own device beside it.
+func (self *safeDesk) admitEnclave(ctx context.Context, t testing.TB, me *sidecar.AgentMeRegistration, egress sidecar.EnclaveEgressMode) (*safeEnclave, *WorldNetwork) {
+	t.Helper()
 	laptop := self.laptop.Sidecar()
-	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: safeEnclaveName, Count: 1})
+	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: safeEnclaveName, Count: 1, Settings: self.device})
 	if err != nil {
 		t.Fatalf("enroll %s's sidecar: %v", safeEnclaveName, err)
 	}
@@ -185,23 +266,7 @@ func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.
 	guest := &WorldNetwork{T3Network: self.network.T3Network, Clients: devices}
 	enclave.agents = userBotAgentsClient(t, enclave.device)
 	awaitWorldRepoKeys(t, ctx, self.world, guest, me.AgentsRepoId)
-	// Dana's agent on her laptop launched the one in build1, which a Harness registers as a child: it has no repo of its
-	// own until it sends, and reads what comes to it in its parent's.
-	const launcher = "launcher"
-	parent, err := userBotAgentsClient(t, self.laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: launcher, Harness: "urnetwork", Model: "fixture", Host: "laptop"})
-	if err != nil || parent.Name != launcher {
-		t.Fatalf("register the laptop's agent: %+v, %v", parent, err)
-	}
-	for _, network := range []*WorldNetwork{self.network, guest} {
-		awaitWorldRepoKeys(t, ctx, self.world, network, parent.InboxRepoId)
-	}
-	registration, err := enclave.agents.Register(ctx, &sidecar.AgentRegisterArgs{
-		Name: safeEnclaveAgent, Harness: "urnetwork", Model: "fixture", Host: safeEnclaveName, Parent: launcher, ChildOfHarness: true,
-	})
-	if err != nil || registration.Name != safeEnclaveAgent || registration.InboxRepoId != parent.InboxRepoId {
-		t.Fatalf("register %s's agent: %+v, %v", safeEnclaveName, registration, err)
-	}
-	return enclave
+	return enclave, guest
 }
 
 // What the enclave's agent received by now, in order, each message once.

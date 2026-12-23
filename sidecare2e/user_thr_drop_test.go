@@ -20,6 +20,8 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -55,7 +57,9 @@ type thr12Home struct {
 // Sam drops a worktree, a branch and a stash, one worktree from his phone and a call that waits for him, and restores
 // what he misses ten days later.
 func TestE2eUserThr12(t *testing.T) {
-	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-12", nil)
+	closing.leaveOut("the case reads each thread Sam dropped from the phone's copy of the signed record, and evs' own list of the erased bundles", sidecartest.CaseCheckRecord)
+	withDueDesk(t, &dueOptions{StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		var err error
 		if desk.gate, err = desk.world.InstallApprovalGate(ctx, desk.laptop); err != nil {
 			t.Fatal(err)
@@ -75,6 +79,8 @@ func TestE2eUserThr12(t *testing.T) {
 		thr12DropCall(ctx, t, desk)
 		home.restore(ctx, t)
 		home.expire(ctx, t)
+		closing.settings.Privacy.UnshownKindReasons["Sam's notes on the cache"] = "the words are in the dropped files, and a sheet names files and shows none"
+		desk.closesThr(ctx, t, closing, map[string]string{"a repository's folder": home.app.dir, "a branch": "draft-notes"})
 	})
 }
 
@@ -89,8 +95,11 @@ func thr12NameDevices(ctx context.Context, t testing.TB, desk *dueDesk) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin, err := desk.laptop.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+	// opening the desk saved a base too, and the network takes one a minute
+	pin, err := saveWorldBase(ctx, desk.world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return desk.laptop.Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
 	})
 	if err != nil {
 		t.Fatalf("name Sam's devices: %v", err)
@@ -386,7 +395,8 @@ func (self *thr12Home) dropFromThePhone(ctx context.Context, t testing.TB) {
 // and the shared file stays as it was.
 func thr12DropCall(ctx context.Context, t testing.TB, desk *dueDesk) {
 	t.Helper()
-	const path, before = "plan.md", "Ship on Monday.\n"
+	// what every agent of the shared repo reads, so an agent's change to it needs his yes
+	const path, before = "AGENTS.md", "Ship on Monday.\n"
 	repoId, err := desk.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
@@ -404,7 +414,9 @@ func thr12DropCall(ctx context.Context, t testing.TB, desk *dueDesk) {
 	run.role.request(ctx, t, move)
 	reply := run.role.turn(t, "The new date waits for your yes.")
 	move.stall.Release()
-	run.role.request(ctx, t, reply)
+	if answer := dueAnswer(t, run.role.request(ctx, t, reply), "move"); !strings.Contains(answer, "This hasn't happened yet.") {
+		t.Fatalf("the change to %s, which needs Sam's yes, was answered %s", path, answer)
+	}
 	reply.stall.Release()
 	parked := desk.events.await(ctx, t, "the call that waits for Sam", func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventCallParked && event.Agent == run.id
@@ -490,7 +502,7 @@ func (self *thr12Home) restore(ctx context.Context, t testing.TB) {
 	rows := thrWorkRows(thrWorkReview(t, desk.app), false)
 	for _, id := range []string{worktree, stash, branch} {
 		if row := rows[id]; row == nil || row.State != "open" || row.ClosedMillis != 0 {
-			t.Errorf("after its restore the thread reads %+v", row)
+			t.Errorf("after its restore the thread %s reads %+v of\n%s", id, row, thrLeftText(thrWorkReview(t, desk.app)))
 		}
 	}
 }

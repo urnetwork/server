@@ -6,7 +6,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -220,7 +220,7 @@ func (self *thr14Work) ask(ctx context.Context, t testing.TB, console *userPar12
 	if strings.Contains(listed, self.pullTitle) || strings.Contains(listed, self.ledger) {
 		t.Errorf("threads_list names more than this folder's threads:\n%s", listed)
 	}
-	if refused := dueAnswer(t, answered, "over"); strings.Contains(refused, "filed: ") {
+	if refused := dueAnswer(t, answered, "over"); !strings.Contains(refused, "it was open before your work, and it stands as it was") {
 		t.Errorf("the agent filed over a thread nobody asked it to: %s", refused)
 	}
 	const offer = "I can finish the rounding branch when you say so."
@@ -229,7 +229,7 @@ func (self *thr14Work) ask(ctx context.Context, t testing.TB, console *userPar12
 	role.request(ctx, t, last)
 	last.stall.Release()
 	console.await(ctx, t, "the agent's answer", func(screen *userPar12Screen) bool {
-		return screen.holds("Ben's open pull request changes "+thr14File) && screen.holds("when you say so.") && !screen.holds("[Stop]")
+		return screen.holds("Ben's open pull request changes "+thr14File) && screen.holds("say so.") && !screen.holds("[Stop]")
 	})
 	agents := desk.harness.Agents()
 	if len(agents) != 1 {
@@ -267,35 +267,22 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	const session, event = "thr-14-attached", "SessionStart"
 	harness := newUserRecordHarness(ctx, t, self.desk.terminal.executable, self.till.dir, git, self.desk.laptop)
 	harness.install(ctx, t)
-	payload, err := json.Marshal(map[string]any{"session_id": session, "cwd": self.till.dir, "hook_event_name": event, "permission_mode": "default",
-		"transcript_path": harness.transcriptPath(session), "source": "startup", "model": "recorded-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	words := strings.Fields(harness.config.hookCommands[event])
-	if len(words) == 0 {
-		t.Fatalf("the install put no hook on %s", event)
-	}
-	command := harness.cli.command(ctx, words[0], words[1:]...)
-	var complaint bytes.Buffer
-	command.Dir, command.Stdin, command.Stderr = self.till.dir, bytes.NewReader(payload), &complaint
-	printed, err := command.Output()
-	if err != nil || complaint.Len() != 0 {
-		t.Fatalf("the %s hook: %v\n%s", event, err, complaint.String())
-	}
+	attached := openThrFolderSession(ctx, t, harness, session, self.till.dir)
+	printed := attached.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"})
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
 			Context string `json:"additionalContext"`
 		} `json:"hookSpecificOutput"`
 	}{}
-	if err := json.Unmarshal(printed, &answer); err != nil || answer.Output.Event != event {
+	if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event {
 		t.Fatalf("the %s hook printed %q: %v", event, printed, err)
 	}
 	self.checkContext(t, "the attached session", answer.Output.Context)
 	if run := harness.run(ctx, t, session); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Errorf("the attached session's run is tainted %t for %v", run.Tainted, run.TaintReasons)
 	}
+	attached.close(t)
 	self.check(t, "after the attached session's start")
 }
 
@@ -318,7 +305,11 @@ func (self *thr14Work) backlog(ctx context.Context, t testing.TB) {
 	events, _ := desk.events.read(t)
 	mark := len(events)
 	desk.urYes(ctx, t, "threads", "add", folder)
-	found := desk.thrFolderSettle(ctx, t, "the old branches", func(review *sidecar.ThreadReview) bool { return thrFolderGroup(review, "backlog") != nil })
+	// the scan files them one after another
+	found := desk.thrFolderSettle(ctx, t, "the old branches", func(review *sidecar.ThreadReview) bool {
+		group := thrFolderGroup(review, "backlog")
+		return group != nil && len(group.Rows) >= thr14BacklogCount
+	})
 	group := thrFolderGroup(found, "backlog")
 	line := fmt.Sprintf("%d found from before today", thr14BacklogCount)
 	if group.Name != line || group.Backlog != folder || len(group.Rows) != thr14BacklogCount || found.Work != thr14BacklogCount+3 {
@@ -375,7 +366,12 @@ func (self *thr14Work) backlog(ctx context.Context, t testing.TB) {
 // Dana starts ur where two threads are open, asks for something else, and then adds a folder of old repositories.
 func TestE2eUserThr14(t *testing.T) {
 	worker, model := dueNamedModel("thr-starts", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14"})
-	withDueDesk(t, &dueOptions{Models: []*sidecar.InferManifestModel{worker}, StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-14", nil)
+	closing.leaveOut("the case reads each thread's state and revision as each step ends, and that no agent changed one", sidecartest.CaseCheckRecord)
+	for _, kind := range []string{"the title of Ben's pull request", "the branch of Ben's pull request"} {
+		closing.settings.Privacy.UnshownKindReasons[kind] = "a colleague's pull request is the agent's context alone, and no review lists it"
+	}
+	withDueDesk(t, &dueOptions{Models: []*sidecar.InferManifestModel{worker}, StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		desk.thrFolderServe(ctx, t, model)
 		work := openThr14Work(ctx, t, desk, model)
@@ -386,5 +382,6 @@ func TestE2eUserThr14(t *testing.T) {
 		work.attach(ctx, t)
 		desk.interruptStore(t)
 		work.backlog(ctx, t)
+		desk.closesThr(ctx, t, closing, map[string]string{"a branch": work.rounding})
 	})
 }

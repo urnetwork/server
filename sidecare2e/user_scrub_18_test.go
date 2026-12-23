@@ -52,7 +52,7 @@ func forbidUserScrub18Entry(desk *userParDesk, t testing.TB, token string, entry
 	}
 	hash := sha256.Sum256([]byte(token))
 	secrets := map[string][]byte{"the token": []byte(token), "the token's hash": hash[:], "the token's keyed hash": keyed,
-		"the token's kind": []byte(entry.Rule), "the token's marker": []byte(userScrubMarkerOf(entry))}
+		"the token's kind": []byte(userScrub18Rule), "the token's marker": []byte(userScrubMarkerOf(entry))}
 	for label, value := range secrets {
 		forbidUserScrub18(desk, label, value)
 	}
@@ -134,19 +134,25 @@ func newUserScrub18Audit(ctx context.Context, t testing.TB, desk *userParDesk) *
 	return audit
 }
 
-// Everything the Team's record holds, opened on Ben's device: Dana's calls are there, and nothing of what she redacted or
-// that she did.
+// Everything the Team's record holds, opened on Ben's device: it has the start and the coverage of Dana's run, which are
+// what it takes of one, no entry of what she said, and nothing of what she redacted or that she did.
 func (self *userScrub18Audit) check(ctx context.Context, t testing.TB, desk *userParDesk, secrets map[string][]byte) {
 	t.Helper()
+	if _, err := desk.team.admin.Follower().Client().WaitFor(ctx, desk.laptop.device.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("Ben's device does not follow what Dana's laptop signed under: %v", err)
+	}
 	if err := self.record.Ingester().Ingest(ctx, self.logId); err != nil {
 		t.Fatalf("Ben takes Dana's entries in: %v", err)
 	}
 	userBot4Flush(ctx, t, self.record)
-	laptopId, calls := desk.laptop.core.Identity().SidecarId, 0
+	laptopId, kinds := desk.laptop.core.Identity().SidecarId, map[sidecar.RecordKind]int{}
 	for _, entry := range userScrubEntries(ctx, t, self.record.Reader(), self.logId) {
 		kind := entry.Kind()
-		if kind == sidecar.RecordKindModelCall && bytes.Equal(entry.Header.Header.GetWriterSidecarId(), laptopId[:]) {
-			calls++
+		if bytes.Equal(entry.Header.Header.GetWriterSidecarId(), laptopId[:]) {
+			kinds[kind]++
+			if kind.Class() == sidecar.RecordClassCapture {
+				t.Errorf("the Team's record took a %s entry of Dana's, which her vault alone keeps", kind)
+			}
 		}
 		if kind == userScrubListKind || kind == userScrubBodyKind {
 			t.Errorf("Ben's audit lists an entry of the reserved kind %d", kind)
@@ -157,8 +163,11 @@ func (self *userScrub18Audit) check(ctx context.Context, t testing.TB, desk *use
 			}
 		}
 	}
-	if calls == 0 {
-		t.Error("the Team's record has none of Dana's calls, so Ben's audit says nothing")
+	// the start's own copy in her vault is titled with the words that held the token
+	for _, kind := range []sidecar.RecordKind{sidecar.RecordKindContext, sidecar.RecordKindCoverage} {
+		if kinds[kind] == 0 {
+			t.Errorf("the Team's record has no %s entry of Dana's run, so Ben's audit says nothing: %v", kind, kinds)
+		}
 	}
 
 	// the hosted audit he reads as an Admin

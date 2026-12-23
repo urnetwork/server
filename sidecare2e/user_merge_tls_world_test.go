@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,10 +73,31 @@ type mergeTlsWorld struct {
 	issued *mergeTlsIssuer
 	// passes the case's next checkpoint, where a run under chaos may lose the vault host
 	checkpoint func(t testing.TB)
+	// whether the case holds a signed log of its own to the close (keepsRecord)
+	recorded bool
+	// what each network was to pay the edge for at the last settle, nil before the first, and whether a case visits on
+	// after it
+	paidByteCounts map[server.Id]int64
+	visitsOn       bool
 
 	seenLock sync.Mutex
 	// everything a site or the issuer answered a visitor
 	seen []byte
+	// each connection a browser opened to a site
+	wires    []*mergeTlsWire
+	browsers []*mergeTlsBrowser
+}
+
+// A browser's connection to a site, and how much came over it.
+type mergeTlsWire struct {
+	net.Conn
+	receivedByteCount atomic.Int64
+}
+
+func (self *mergeTlsWire) Read(p []byte) (int, error) {
+	n, err := self.Conn.Read(p)
+	self.receivedByteCount.Add(int64(n))
+	return n, err
 }
 
 // Every byte of every answer a visitor got, headers and body.
@@ -99,9 +121,6 @@ func runMergeTls(t *testing.T, name string, checkpointCount int, configure func(
 	}
 	closing := newCaseClose(t, name, defaultPebbleCaseCloseSettings(name))
 	closing.leaveOut("each request is taken from the service that got it, one at a time", sidecartest.CaseCheckOnce)
-	closing.leaveOut("who pays for a connection is read from the edge's record of it and its token", sidecartest.CaseCheckMoney)
-	closing.leaveOut("each sign-in, grant, approval and rule is read where its step makes it", sidecartest.CaseCheckRecord)
-	closing.leaveOut("what the browser, the terminal and the app show is read at each step", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mount := &mergeTlsMount{read: make(chan struct{})}
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
@@ -147,16 +166,109 @@ func runMergeTls(t *testing.T, name string, checkpointCount int, configure func(
 			qualification.checkpoint(t, world)
 		}
 		body(ctx, t, self)
+		if !self.recorded {
+			closing.leaveOut("the case's visitors sign in at the issuer and pay the edge, which no signed log records", sidecartest.CaseCheckRecord)
+		}
 		// a case that signs nobody in has a canary of its own
 		if answers := string(self.answered()); strings.Contains(answers, mergeTlsSecret) {
 			closing.Plant(capture, page, mergeTlsSecret)
 			closing.Screens().Showed("a visitor's browser", "the sites' answers", answers)
+			closing.Screens().Says("a visitor's browser", "the sites' answers", mergeTlsSecret)
 		}
+		if self.paidByteCounts == nil {
+			self.settle(ctx, t)
+		}
+		self.expectLedger()
 		closing.finish(ctx, t)
 		if !t.Failed() {
 			qualification.finish(t)
 		}
 	})
+}
+
+// Holds client's signed log to the close, as authorityRecord does, for a case that made what stands there.
+func (self *mergeTlsWorld) keepsRecord(name string, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string) *sidecartest.CaseRecord {
+	self.recorded = true
+	return self.closing.authorityRecord(name, client, deviceNames)
+}
+
+// Closes every visitor's browser, restarts the edge, which drains until the last connection has ended, and holds the
+// ledger to what the edge recorded: each connection has a record, the visitor's network pays for the bytes after its
+// bind and the site's for the rest, and every network's tls meter holds that to the byte.
+func (self *mergeTlsWorld) settle(ctx context.Context, t testing.TB) {
+	t.Helper()
+	browsers := func() []*mergeTlsBrowser {
+		self.seenLock.Lock()
+		defer self.seenLock.Unlock()
+		return slices.Clone(self.browsers)
+	}()
+	for _, browser := range browsers {
+		browser.reconnect()
+	}
+	if err := self.Restart(WorldBlockTlsedge); err != nil {
+		t.Fatal(err)
+	}
+	receivedByteCount := func() int64 {
+		self.seenLock.Lock()
+		defer self.seenLock.Unlock()
+		sum := int64(0)
+		for _, wire := range self.wires {
+			sum += wire.receivedByteCount.Load()
+		}
+		return sum
+	}()
+	networks := self.T3().Networks()
+	waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := dnsCertsRetry(waitCtx, 250*time.Millisecond, func() error {
+		paid, recordedByteCount := map[server.Id]int64{}, int64(0)
+		for _, network := range networks {
+			for _, record := range model.Testing_ReadTlsConnectionRecords(waitCtx, sidecar.Id(network.NetworkId), time.Now().Add(-time.Hour)) {
+				recordedByteCount += record.ByteCount
+				paid[network.NetworkId] += record.ByteCount - record.BoundByteCount
+				if record.BoundByteCount != 0 {
+					paid[server.Id(record.PayerNetworkId)] += record.BoundByteCount
+				}
+			}
+		}
+		if receivedByteCount == 0 || recordedByteCount < receivedByteCount {
+			return fmt.Errorf("the edge sent the visitors %d bytes and recorded %d both ways", receivedByteCount, recordedByteCount)
+		}
+		ledgers, err := self.ReadLedgers(waitCtx, time.Time{})
+		if err != nil {
+			return err
+		}
+		for _, network := range networks {
+			if metered := ledgers.Meters.ByteCount(network.NetworkId, sidecar.QuotaMeterTls); metered != paid[network.NetworkId] {
+				return fmt.Errorf("%s is to pay for %d bytes and pays for %d: %s", network.Name, paid[network.NetworkId], metered, ledgers.Meters.Describe(network.NetworkId))
+			}
+		}
+		self.paidByteCounts = paid
+		return nil
+	}); err != nil {
+		t.Fatalf("who pays for the visitors' connections: %v", err)
+	}
+}
+
+// Holds the transfer ledger at the close to the last settle, and to more where the case visited on.
+func (self *mergeTlsWorld) expectLedger() {
+	networks := self.T3().Networks()
+	ledger := self.closing.transferLedger(networks...)
+	for _, network := range networks {
+		cause, byteCount := sidecar.QuotaMeterTls+" "+network.Name, self.paidByteCounts[network.NetworkId]
+		switch {
+		case byteCount == 0:
+			ledger.MovesNothing(cause, network.Name)
+		case self.visitsOn:
+			ledger.DrawsAtLeast(cause, network.Name, byteCount)
+		default:
+			ledger.Moves(cause, network.Name, -byteCount)
+		}
+		// what the devices keep in their repos and say to each other
+		for _, meter := range []string{sidecar.QuotaMeterEvs, sidecar.QuotaMeterRelay} {
+			ledger.DrawsAtMost(meter+" "+network.Name, network.Name, self.closing.settings.RelayMostByteCount)
+		}
+	}
 }
 
 // The issuer's sets as auth.yml lists them on a deployed api, with one charge key, whose public half the edge mounts.
@@ -249,8 +361,8 @@ func (self *mergeTlsMount) serve(clients []*sidecar.SocketEdgeClient) {
 	self.clients = slices.Clone(clients)
 }
 
-// Has every client of the edge answer binds with answer until the returned end.
-func (self *mergeTlsMount) answerBinds(t testing.TB, answer func() ([]byte, error)) func() {
+// Has every client of the edge answer binds with answer until the returned end, which says how many it answered.
+func (self *mergeTlsMount) answerBinds(t testing.TB, answer func() ([]byte, error)) func() int {
 	t.Helper()
 	clients := func() []*sidecar.SocketEdgeClient {
 		self.stateLock.Lock()
@@ -261,8 +373,10 @@ func (self *mergeTlsMount) answerBinds(t testing.TB, answer func() ([]byte, erro
 		t.Fatal("the edge has no clients")
 	}
 	restores := []func(){}
+	var count atomic.Int64
 	for _, client := range clients {
 		restore, err := client.Subprotocol.ReplaceHandlerForTest(protocol.MessageType_TLS_CHARGE_BIND, func(context.Context, *sidecar.SubprotocolRequest) ([]byte, error) {
+			count.Add(1)
 			return answer()
 		}, nil)
 		if err != nil {
@@ -270,10 +384,11 @@ func (self *mergeTlsMount) answerBinds(t testing.TB, answer func() ([]byte, erro
 		}
 		restores = append(restores, restore)
 	}
-	return func() {
+	return func() int {
 		for _, restore := range restores {
 			restore()
 		}
+		return int(count.Load())
 	}
 }
 
@@ -830,6 +945,9 @@ func (self *mergeTlsWorld) browser(t testing.TB, credential string, address stri
 		Jar: jar, Transport: &http.Transport{DialTLSContext: browser.dial}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	t.Cleanup(browser.client.CloseIdleConnections)
+	self.seenLock.Lock()
+	defer self.seenLock.Unlock()
+	self.browsers = append(self.browsers, browser)
 	return browser
 }
 
@@ -855,11 +973,16 @@ func (self *mergeTlsBrowser) dial(ctx context.Context, network, address string) 
 	if err != nil {
 		return nil, err
 	}
-	conn := tls.Client(raw, &tls.Config{RootCAs: self.world.stack.Pebble.Roots, ServerName: host, MinVersion: tls.VersionTLS12})
+	wire := &mergeTlsWire{Conn: raw}
+	conn := tls.Client(wire, &tls.Config{RootCAs: self.world.stack.Pebble.Roots, ServerName: host, MinVersion: tls.VersionTLS12})
 	if err := conn.HandshakeContext(ctx); err != nil {
 		conn.Close()
 		return nil, err
 	}
+	// one that no front answered was no connection of a site's, and has no record
+	self.world.seenLock.Lock()
+	defer self.world.seenLock.Unlock()
+	self.world.wires = append(self.world.wires, wire)
 	return conn, nil
 }
 
@@ -1125,18 +1248,24 @@ func mergeTlsKid(t testing.TB, token string) string {
 // How many binds the edge answered with status, "" for any.
 func mergeTlsBinds(t testing.TB, status string) int {
 	t.Helper()
+	return mergeTlsCounter(t, "urnetwork_tlsedge_charge_binds_total", "status", status)
+}
+
+// What the edge's metric name counts under label's value, "" for any.
+func mergeTlsCounter(t testing.TB, name, label, value string) int {
+	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
 		t.Fatal(err)
 	}
 	count := 0.0
 	for _, family := range families {
-		if family.GetName() != "urnetwork_tlsedge_charge_binds_total" {
+		if family.GetName() != name {
 			continue
 		}
 		for _, metric := range family.GetMetric() {
-			for _, label := range metric.GetLabel() {
-				if label.GetName() == "status" && (status == "" || label.GetValue() == status) {
+			for _, pair := range metric.GetLabel() {
+				if pair.GetName() == label && (value == "" || pair.GetValue() == value) {
 					count += metric.GetCounter().GetValue()
 				}
 			}

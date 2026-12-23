@@ -92,7 +92,8 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 	apiAnswer, changelogAnswer := stack.canary("PAR-6 api answer"), stack.canary("PAR-6 changelog answer")
 	question, choice := stack.canary("PAR-6 question"), stack.canary("PAR-6 choice")
 
-	intent := map[string]any{"ask": "Document release 2.4", "done": done}
+	const wanted = "Document release 2.4 for the people who run it"
+	intent := map[string]any{"ask": wanted, "done": done}
 	launch := func(id, name, task string, paths, tools []string) *computetest.ScriptedToolCall {
 		return parCall(t, id, sidecar.HarnessToolAgentLaunch, map[string]any{"name": name, "model": parModelName,
 			"instructions": task, "intent": intent, "paths": paths, "tools": tools})
@@ -133,8 +134,8 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 		task, paths string
 	}{"api-docs": {api, apiTask, `"docs/api.md"`}, "changelog": {changelog, changelogTask, `"CHANGELOG.md"`}} {
 		request := first.model.Calls()[0].Request
-		if text := parPersonText(request); !strings.Contains(text, first.task) || !strings.Contains(text, done) || !strings.Contains(text, first.paths) ||
-			strings.Contains(text, ask) {
+		if text := parPersonText(request); !strings.Contains(text, first.task) || !strings.Contains(text, wanted) || !strings.Contains(text, done) ||
+			!strings.Contains(text, first.paths) || strings.Contains(text, ask) {
 			t.Fatalf("%s's first request did not hold just its instructions, the lead's intent and its paths", name)
 		}
 	}

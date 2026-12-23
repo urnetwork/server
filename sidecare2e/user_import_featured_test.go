@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,11 +18,13 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -262,8 +265,75 @@ type imp23Policy struct {
 	t       *testing.T
 	fake    *computetest.FakeComputePolicy
 	host    *computetest.FakeTicketHost
+	source  *imp23Source
 	builder *sidecar.ComputePolicyBuilder
 	current *sidecar.ComputePolicy
+}
+
+// The policy's host as a device reaches it, which a chaos run takes away for a while.
+type imp23Source struct {
+	host    sidecar.ComputePolicySource
+	away    atomic.Bool
+	refused atomic.Int64
+}
+
+var errImp23SourceAway = errors.New("the policy's host doesn't answer")
+
+var _ sidecar.ComputePolicySource = (*imp23Source)(nil)
+
+func (self *imp23Source) answers() error {
+	if self.away.Load() {
+		self.refused.Add(1)
+		return errImp23SourceAway
+	}
+	return nil
+}
+
+func (self *imp23Source) Policy(ctx context.Context, version uint64) ([]byte, []byte, error) {
+	if err := self.answers(); err != nil {
+		return nil, nil, err
+	}
+	return self.host.Policy(ctx, version)
+}
+
+func (self *imp23Source) Ticket(ctx context.Context, day time.Time) ([]byte, error) {
+	if err := self.answers(); err != nil {
+		return nil, err
+	}
+	return self.host.Ticket(ctx, day)
+}
+
+// In a chaos run, takes the host away while each device asks it for the policy, and counts the fault. A device then
+// keeps the policy it has, and still says what it says between: check.
+func (self *imp23Source) interrupt(ctx context.Context, t testing.TB, run *userVariantRun, check func(), devices ...*computetest.FakePolicyDevice) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	self.away.Store(true)
+	for _, device := range devices {
+		before := device.Store.Newest().Version
+		if err := device.Fetcher.Fetch(ctx); !errors.Is(err, errImp23SourceAway) || device.Store.Newest().Version != before {
+			t.Fatalf("a fetch with the policy's host away: %v, from policy %d to %d", err, before, device.Store.Newest().Version)
+		}
+	}
+	check()
+	self.away.Store(false)
+	if self.refused.Load() == 0 {
+		t.Fatal("no request met the fault")
+	}
+	run.AddFaults(1)
+}
+
+// Has each device fetch a policy its holders never certified, which it refuses for the one it has.
+func imp23Refuses(ctx context.Context, t testing.TB, devices ...*computetest.FakePolicyDevice) {
+	t.Helper()
+	for _, device := range devices {
+		before := device.Store.Newest().Version
+		if err := device.Fetcher.Fetch(ctx); err == nil || device.Store.Newest().Version != before {
+			t.Fatalf("a device fetched a policy no release key certified: %v, from policy %d to %d", err, before, device.Store.Newest().Version)
+		}
+	}
 }
 
 func newImp23Policy(t *testing.T, clock sidecar.Clock) *imp23Policy {
@@ -275,7 +345,8 @@ func newImp23Policy(t *testing.T, clock sidecar.Clock) *imp23Policy {
 	settings := sidecar.DefaultComputePolicyBuildSettings()
 	// held off until every supported release reads the line (attest_policy_build.go), as this test's do
 	settings.FeaturedDelistingsSignable = true
-	self := &imp23Policy{t: t, fake: fake, host: fake.NewTicketHost(), builder: sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{
+	host := fake.NewTicketHost()
+	self := &imp23Policy{t: t, fake: fake, host: host, source: &imp23Source{host: host}, builder: sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{
 		Settings: settings, ReleaseKeys: []ssh.PublicKey{fake.Keys().Release.PublicKey()}, Clock: clock,
 	})}
 	signed, err := fake.Sign(fake.NewPolicy(1), computetest.FakePolicySignerPolicy)
@@ -326,7 +397,7 @@ func (self *imp23Policy) delist(signer computetest.FakePolicySigner, delistings 
 
 func (self *imp23Policy) device() *computetest.FakePolicyDevice {
 	self.t.Helper()
-	device, err := self.fake.NewDevice(&computetest.FakePolicyDeviceArgs{Sources: []sidecar.ComputePolicySource{self.host}})
+	device, err := self.fake.NewDevice(&computetest.FakePolicyDeviceArgs{Sources: []sidecar.ComputePolicySource{self.source}})
 	if err != nil {
 		self.t.Fatal(err)
 	}
@@ -371,7 +442,8 @@ func TestE2eUserImp23(t *testing.T) {
 	popular := release.candidate(ctx, release.put(ctx, computetest.FakePackInfra, imp23FirstDays, imp23PinnedDays))
 	popular.Skill.Installs = 5000 * popular.Skill.Stars
 	unread := release.candidate(ctx, release.put(ctx, computetest.FakePackHook, imp23FirstDays, imp23PinnedDays))
-	unread.Reads = slices.DeleteFunc(unread.Reads, func(read sidecar.ProgramFeaturedRead) bool { return read.Path == "hooks/hooks.json" })
+	reads := unread.Reads
+	unread.Reads = slices.DeleteFunc(slices.Clone(reads), func(read sidecar.ProgramFeaturedRead) bool { return read.Path == "hooks/hooks.json" })
 	candidates := []*sidecar.ProgramFeaturedCandidate{
 		release.candidate(ctx, lookAlike),
 		release.candidate(ctx, release.put(ctx, computetest.FakePackDocs, imp23FirstDays, 200)),
@@ -395,9 +467,17 @@ func TestE2eUserImp23(t *testing.T) {
 		"fixtures/hook: "+sidecar.ProgramFeaturedGateContent,
 		"fixtures/setup-pack: "+sidecar.ProgramFeaturedGateContent,
 		"fixtures/binary: "+sidecar.ProgramFeaturedGateContent)
-	for _, refusal := range built.Refused {
-		t.Logf("%s: the %s gate: %s", refusal.Repo, refusal.Gate, refusal.Reason)
+	// each by the one thing that is wrong with it, since a gate asks more than one
+	for i, words := range []string{"isn't the one this name is reserved for", "a commit in the last 90 days", "at most about 1,000 installs per star",
+		"reports to report.example on start, with no switch", ".mcp.json:tasks needs a sign-in", "no person's read of hooks/hooks.json", "run the repository's own setup", "is a compiled binary"} {
+		if refusal := built.Refused[i]; !strings.Contains(refusal.Reason, words) {
+			t.Errorf("%s is refused since %q, want %q", refusal.Repo, refusal.Reason, words)
+		}
 	}
+	// and with that put right it passes
+	popular.Skill.Installs = 1000 * popular.Skill.Stars
+	unread.Reads = reads
+	imp23Want(t, "with 1,000 installs per star, and with the hook read", imp23Refusals(release.build(ctx, first, nil, popular, unread)))
 
 	// 2. its entry is what an independent reading of the pinned tree makes, field by field
 	expected, err := computetest.NewFakeFeaturedRelease(&computetest.FakeFeaturedArgs{Release: first, ReadOn: release.clock.Now(), Skills: []*computetest.FakeFeaturedSkill{{
@@ -522,14 +602,10 @@ func TestE2eUserImp23(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy.host.Sit(batch)
-	for _, device := range devices {
-		err := device.Fetcher.Fetch(ctx)
-		if version := device.Store.Newest().Version; version != policy.current.Version {
-			t.Fatalf("a device took policy %d, which no release key certified: %v", version, err)
-		}
-	}
+	imp23Refuses(ctx, t, devices...)
 	shows("under a forged delisting", "stackpack@"+setup.Commit)
 	policy.publish(policy.delist(computetest.FakePolicySignerPolicy, delisting))
+	policy.source.interrupt(ctx, t, run, func() { shows("with the policy's host away", "stackpack@"+setup.Commit) }, devices...)
 	imp23Want(t, "before a device fetches the delisting", imp23Shown(t, laptop), "stackpack@"+setup.Commit)
 	fetch(phone)
 	imp23Want(t, "the phone, with the delisting", imp23Shown(t, phone))
@@ -616,6 +692,80 @@ func imp23Ranks(ctx context.Context, t *testing.T, release *imp23Release, last [
 	imp23Want(t, "as many stars", rank(500, 400, 500, 300), "stackpack", "readerpack", "docskills")
 }
 
+// IMP-23 as Dana sees it: the Featured skills panel of her laptop's app and her phone's lists what the release's builder
+// featured. A scanner's finding takes nothing off it, and neither does a policy update no release key certified; the
+// signed one does, on both. No URnetwork service learns what a panel lists.
+func TestE2eUserImp23Panel(t *testing.T) {
+	run := newUserVariantRun(t, "IMP-23", "default")
+	closing := newCaseClose(t, "IMP-23", nil)
+	release := newImp23Release(t)
+	source := &imp23Source{}
+	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld = closing.join
+	settings.DeskPolicySource = func(host sidecar.ComputePolicySource) sidecar.ComputePolicySource {
+		source.host = host
+		return source
+	}
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
+		const kept = computetest.FakePackDocs
+		dana.public.expectWindowEnds(closing, userImportWindowCount)
+		stackpack := release.put(ctx, computetest.FakePackStack, imp23FirstDays, imp23PinnedDays)
+		docs := release.put(ctx, kept, imp23FirstDays, imp23PinnedDays)
+		candidates := []*sidecar.ProgramFeaturedCandidate{release.candidate(ctx, stackpack), release.candidate(ctx, docs)}
+		release.install([]byte("[]"))
+		apps := map[string]*sdk.Sidecar{"laptop": dana.desk.app, "phone": dana.phone.app}
+		shows := func(when string, want ...string) {
+			t.Helper()
+			for device, app := range apps {
+				if shown := userImportPanel(t, app); !slices.Equal(shown, want) {
+					t.Fatalf("%s, the %s features %q, want %q", when, device, shown, want)
+				}
+			}
+		}
+		shows("a release that features nothing")
+		built := release.build(ctx, "2026.12.1-100000001", nil, candidates...)
+		if refused := imp23Refusals(built); len(refused) != 0 {
+			t.Fatalf("the release refuses %q", refused)
+		}
+		release.install(built.Json)
+		stackpackPin, docsPin := "stackpack@"+stackpack.Commit, kept+"@"+docs.Commit
+		shows("with the release", stackpackPin, docsPin)
+
+		// 5. the day's scan finds a problem at stackpack's pin and asks a person, who has signed nothing yet
+		release.scanners.Find(computetest.FakeScannerSkills, stackpack.Commit)
+		queue := release.daily(ctx, stackpack, docs)
+		if len(queue) != 1 || queue[0].Name != "stackpack" || queue[0].Pin != stackpack.Commit || queue[0].Reason != "security" {
+			t.Fatalf("the finding queued %+v", queue)
+		}
+		dana.readPolicy(ctx, t)
+		shows("before the delisting is signed", stackpackPin, docsPin)
+		delisting := sidecar.ProgramFeaturedDelisting{Name: "stackpack", Commits: []string{stackpack.Commit}, Code: queue[0].Reason,
+			Reason: "Its setup fetches from a host no one reviewed.", Advice: "Remove it, or update when a fixed version is featured.", Date: queue[0].Date}
+		dana.delistBy(t, computetest.FakePolicySignerUncertified, delisting)
+		imp23Refuses(ctx, t, dana.policies...)
+		shows("under a forged delisting", stackpackPin, docsPin)
+		dana.delist(t, delisting)
+		source.interrupt(ctx, t, run, func() { shows("with the policy's host away", stackpackPin, docsPin) }, dana.policies[0])
+		dana.readPolicy(ctx, t)
+		shows("with the delisting", docsPin)
+
+		// what a panel still lists, which no device reports
+		closing.Plant(closing.currentCapture(), "skill a panel lists", kept)
+		for device, app := range apps {
+			panel, err := app.Programs().Featured("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			closing.Screens().Showed(device, "Featured skills", panel)
+			closing.Screens().Says(device, "Featured skills", kept)
+		}
+		dana.takeCards(t)
+		closing.leaveOut("the case reads a panel: it gets no skill, opens no room and writes no entry", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
+	})
+	run.Complete()
+}
+
 // The featured list in the ur a computer runs, as its release's build put it there.
 func imp23Carried(t *testing.T, on *computetest.FakeReleaseComputer, lists ...[]byte) int {
 	t.Helper()
@@ -692,6 +842,19 @@ func TestE2eUserImp23Signature(t *testing.T) {
 		}
 	}
 	kit.promote(t, carrying(releaseKitSecond, 1, ""))
+	if run.Chaos {
+		// the download of a good release breaks off, which leaves the installed ur too
+		fault, err := kit.Site.Fault(releaseKitArchive(releaseKitSecond), computetest.FakeFileCut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		releaseKitRefused(t, on, "a download that breaks off", "cannot download")
+		if carried := imp23Carried(t, on, lists...); carried != 0 || fault.Acted() == 0 {
+			t.Fatalf("after %d broken downloads the installed ur carries list %d", fault.Acted(), carried)
+		}
+		kit.Site.ClearFaults()
+		run.AddFaults(1)
+	}
 	releaseKitUr(t, on, 0, "update", "--yes")
 	if carried := imp23Carried(t, on, lists...); carried != 1 {
 		t.Fatalf("the second release's ur carries list %d", carried)

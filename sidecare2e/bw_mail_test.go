@@ -32,6 +32,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -340,6 +341,11 @@ func dialBwMta(ctx context.Context, world *World, dnsAnswer *WorldMailDns, sourc
 	if err != nil {
 		return nil, err
 	}
+	return startBwMta(conn, dnsAnswer, settings)
+}
+
+// A sender's dialog on conn, which it takes, up to its EHLO past STARTTLS.
+func startBwMta(conn net.Conn, dnsAnswer *WorldMailDns, settings *bwMailSettings) (*bwMta, error) {
 	mta := &bwMta{ScriptedMta: sidecartest.NewScriptedMta(conn), settings: settings}
 	ready := false
 	defer func() {

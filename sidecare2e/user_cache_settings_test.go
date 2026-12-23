@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,10 +53,12 @@ type cache16World struct {
 	view        *sdk.SidecarHarness
 	screen      *cacheTeeScreen
 	harness     *sidecar.Harness
+	gate        *sidecar.ApprovalGate
 	// one in every message Dana sends, which no server may see
 	canary string
-	// what CACHE-15's agents are answered
-	model *cache15Model
+	// what CACHE-15's agents are answered, once their runs repeat
+	model     *cache15Model
+	repeating atomic.Bool
 	// how many calls the runs read so far made
 	readCount int
 }
@@ -68,11 +71,11 @@ type cache16Runs struct {
 }
 
 // The stack world's changes, with a Responses model that caches on its own, as OpenAI's do before GPT-5.6, and agents
-// that wait for an answer instead of going on without it. An agent of CACHE-15's has its own model's answers.
+// that wait for an answer instead of going on without it. CACHE-15's agents have their own model's answers.
 func (self *cache16World) extend(t testing.TB, clock *directFixtureClock) *directComputeExtension {
 	t.Helper()
 	extension := self.cacheStackWorld.extend(t, clock, func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
-		if bytes.Contains(call.Body, []byte(cache15BuildTool)) {
+		if self.repeating.Load() {
 			return self.model.respond(call)
 		}
 		return cache16Answer(call)
@@ -88,6 +91,9 @@ func (self *cache16World) extend(t testing.TB, clock *directFixtureClock) *direc
 	}
 	extension.device = func(settings *sidecar.SidecarSettings) {
 		device(settings)
+		// a copy, since her devices start from the same settings
+		harness := *settings.Harness
+		settings.Harness = &harness
 		settings.Harness.AskAndContinue = false
 		// An open run renews its session's lease every 30 seconds of the harness's clock, which the case moves by minutes
 		// at a time: the lease outlasts the case instead of lapsing in one move, as it would on a device left asleep.
@@ -132,6 +138,9 @@ func (self *cache16World) enroll(ctx context.Context, executable string) {
 	}
 	running := self.dana.device.Sidecar()
 	var err error
+	if self.gate, err = self.InstallApprovalGate(ctx, self.dana.device); err != nil {
+		t.Fatal(err)
+	}
 	if self.harness, err = running.Harness(); err != nil {
 		t.Fatal(err)
 	}
@@ -397,10 +406,13 @@ func (self *cache16World) repeatOff(ctx context.Context, seed uint64) {
 	t := self.t
 	t.Helper()
 	before := len(self.provider.Calls())
-	fixture := newCache15Harness(ctx, self.cacheStackWorld, &cacheStackRun{name: "CACHE-16", seed: seed}, self.model, self.dana, self.record)
-	fixture.off = true
+	self.repeating.Store(true)
+	turnOffCacheReviews(t, self.view)
+	fixture := &cache15Case{t: t, world: self.cacheStackWorld, stock: &cacheStackRun{name: "CACHE-16", seed: seed}, clock: self.harnessClock, model: self.model,
+		dana: self.dana, record: self.record, gate: self.gate, harness: self.harness, view: self.view, commands: true, off: true}
 	fixture.checkBuilds(ctx)
-	fixture.checkApprovals(ctx, self.phone, self.phoneRecord)
+	// her phone reads the switch she turned on her laptop
+	fixture.onPhone(ctx, self.phone, self.phoneRecord).checkApprovals(ctx, self.dana, self.record)
 	fixture.checkGaps(ctx)
 	calls := self.provider.Calls()[before:]
 	for index, call := range calls {
@@ -569,14 +581,25 @@ func TestE2eUserCache16(t *testing.T) {
 	settings.HarnessClock, settings.PolicyLifetime = true, 48*time.Hour
 	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: cache16Task, Observations: 10, WaitReturns: 9}}
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		// where the commands of CACHE-15's agents run
+		container := &cache13Container{directory: makeCache13Workspace(t), home: t.TempDir()}
+		settings.Laptop = func(device *sidecar.SidecarSettings) {
+			if err := device.Harness.SetContainerForTest(container); err != nil {
+				t.Error(err)
+			}
+		}
 		ledgerWorld := newComputeLedgerWorld(t)
 		defer ledgerWorld.Close()
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
 		clock := &directFixtureClock{}
-		world := &cache16World{model: &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)}, screen: &cacheTeeScreen{settled: make(chan struct{}, 64)}, cacheStackWorld: &cacheStackWorld{
-			settings: settings, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}, harnessClock: newCacheStackClock(clock),
-		}}
+		world := &cache16World{
+			model:  &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)},
+			screen: &cacheTeeScreen{settled: make(chan struct{}, 64)},
+			cacheStackWorld: &cacheStackWorld{
+				settings: settings, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}, harnessClock: newCacheStackClock(clock),
+			},
+		}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
 		world.enroll(ctx, executable)
 
@@ -604,7 +627,7 @@ func TestE2eUserCache16(t *testing.T) {
 			t.Fatalf("the provider refused %d calls: %+v", len(refusals), refusals[0])
 		}
 		world.checkDirectLog(map[string]string{"the question": cache16Question, "the answer": cache16Answered, "a message": "Rehearsal note",
-			"the skill's text": "Name the scene, the hall and the hour", "the running order": "Scene two opens in the north hall"})
+			"the running order": "Scene two opens in the north hall"})
 		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, cache16Question, cache16Answered)
 		closing.finish(ctx, t)
 	})

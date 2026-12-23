@@ -432,18 +432,23 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		shared := userPlanLogin(t, ctx, cleo.devices[1], sidecar.PlanIdChatGpt)
 		qualification.at(t, ctx, plans, 0, cleo.devices[0])
 
-		// No app or command starts a member's own Leave yet, so the device's core runs the act its screen will.
-		leave, err := dana.devices[0].Sidecar().ConnectionLeave()
-		if err != nil {
-			t.Fatal(err)
-		}
-		plan, err := leave.Plan(ctx)
-		if err != nil || len(plan.Plans) != 1 {
-			t.Fatalf("what leaving would end: %+v, %v", plan, err)
-		}
-		left, err := leave.Leave(ctx, &sidecar.ConnectionLeaveArgs{Origin: sidecar.SidecarActConfirmed})
-		if err != nil || len(left.Plans) != 1 {
-			t.Fatalf("Dana's Leave: %+v, %v", left, err)
+		// Dana ends her logins herself before she leaves. The terminal names what goes and what stays, and nothing ends
+		// before her yes.
+		quiet := len(issuer.Requests()) + len(chat.Requests())
+		transcript, err := newUserModelPolicyCli(t, ctx, executable, dana.devices[0].Sidecar(),
+			slices.Concat(userPlanMethods(ctx), sidecar.DaemonConnectionMethods())...).planConverse(t, ctx, []userPlanStep{
+			{prompt: "End all of these on all your devices, as you leave this network?", answer: "y", act: func(shown string) {
+				if !strings.Contains(shown, "chatgpt") {
+					t.Errorf("the terminal asked before it named the login:\n%s", shown)
+				}
+				if now := len(issuer.Requests()) + len(chat.Requests()); now != quiet || issuer.Oauth().Grants()[0].Ended {
+					t.Errorf("%d requests reached the company before Dana said yes", now-quiet)
+				}
+			}},
+		}, "disconnect", "--all")
+		if err != nil || !strings.Contains(transcript, "Disconnected chatgpt.") ||
+			!strings.Contains(transcript, "You are still a member of this network until an Admin removes you.") {
+			t.Fatalf("ur disconnect --all: %v\n%s", err, transcript)
 		}
 		grants = issuer.Oauth().Grants()
 		if !grants[0].Ended || grants[0].EndReason != computetest.FakeOauthGrantRevoked || grants[1].Ended {
@@ -592,33 +597,53 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 			t.Fatalf("%s reads no model call of %s. %s", device.Name, one.Name, device.recorded(vault, append(others, device)...))
 		}
 	}
-	want := sidecar.PlanUsageCount{}
+	// a row for each model of the plan, in the order of their names
+	want := []*sidecar.PlanUsage{}
 	for _, call := range calls {
-		if call.Route == sidecar.RecordModelCallRoutePlan {
-			want.Calls++
-			want.Tokens += call.InputTokens + call.OutputTokens
-			if call.ReportedMicroUsd != 0 || call.Provider != sidecar.PlanIdChatGpt || call.Exit != string(sidecar.ModelEgressDevice) {
-				t.Fatalf("a plan's recorded call: %+v", call)
-			}
+		if call.Route != sidecar.RecordModelCallRoutePlan {
+			continue
+		}
+		if call.ReportedMicroUsd != 0 || call.Provider != sidecar.PlanIdChatGpt || call.Exit != string(sidecar.ModelEgressDevice) {
+			t.Fatalf("a plan's recorded call: %+v", call)
+		}
+		index, listed := slices.BinarySearchFunc(want, call.Model, func(usage *sidecar.PlanUsage, model string) int { return strings.Compare(usage.Model, model) })
+		if !listed {
+			want = slices.Insert(want, index, &sidecar.PlanUsage{Plan: sidecar.PlanIdChatGpt, Model: call.Model})
+		}
+		want[index].AllTime.Calls++
+		want[index].AllTime.Tokens += call.InputTokens + call.OutputTokens
+		want[index].SevenDays = want[index].AllTime
+	}
+	told := []string{}
+	for _, usage := range want {
+		told = append(told, fmt.Sprintf("%+v", *usage))
+		if usage.AllTime.Tokens == 0 {
+			t.Fatalf("the record holds %+v of the plan", *usage)
 		}
 	}
-	if want.Calls == 0 || want.Tokens == 0 {
-		t.Fatalf("the record holds %+v of the plan", want)
+	if len(want) == 0 {
+		t.Fatal("the record holds no call of the plan")
 	}
 	view := &sidecar.ComputeSpendView{}
 	raw := terminal.planRun(t, ctx, "compute", "spend", "--json")
 	if err := json.Unmarshal([]byte(raw), view); err != nil {
 		t.Fatalf("ur compute spend: %v\n%s", err, raw)
 	}
-	if len(view.Plans) != 1 || view.Plans[0].Plan != sidecar.PlanIdChatGpt || view.Plans[0].AllTime != want || view.Plans[0].SevenDays != want ||
+	if !slices.EqualFunc(view.Plans, want, func(shown, want *sidecar.PlanUsage) bool { return shown != nil && *shown == *want }) ||
 		view.AllTotal.AmountNanoUsd != 0 || view.AllTotal.Count != 0 || view.HeldNanoUsd != 0 {
-		t.Fatalf("the spend view, want %+v of the plan and no charge:\n%s", want, raw)
+		t.Fatalf("the spend view, want %v of the plan and no charge:\n%s", told, raw)
 	}
 	screen := terminal.planRun(t, ctx, "compute", "spend")
 	_, personal, found := strings.Cut(screen, "Personal plans, included in your subscription\n")
-	line, _, _ := strings.Cut(personal, "\n")
-	if !found || strings.Contains(line, "$") || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", want.Calls, want.Tokens)) {
+	if !found {
 		t.Fatalf("the spend screen:\n%s", screen)
+	}
+	for _, usage := range want {
+		var line string
+		line, personal, _ = strings.Cut(personal, "\n")
+		if strings.Contains(line, "$") || !strings.Contains(line, usage.Model) || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", usage.AllTime.Calls, usage.AllTime.Tokens)) {
+			t.Fatalf("the spend screen says %q of %+v:\n%s", line, *usage, screen)
+		}
 	}
 }
 

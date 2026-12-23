@@ -384,7 +384,8 @@ func TestE2eUserNotice9(t *testing.T) {
 		if !filled.Ok || filled.Credential == nil || filled.Credential.Username != notice9User || filled.Credential.Password != password || filled.Credential.OneTimeCode != "" {
 			t.Fatalf("the request did not get the shop's password alone: %q", filled.Code)
 		}
-		screens.Showed("phone", "the shop's sign-in", filled.Credential.Username)
+		// the shop's own form, as the request filled it
+		screens.Showed("phone", "the shop's sign-in", filled.Credential.Username+"\n"+filled.Credential.Password)
 		screens.Says("phone", "the shop's sign-in", notice9User)
 		if ready := askNotice9(t, "a sign-up's addresses", book.FillCategories, map[string]any{"max": 4}); !ready.Ok || ready.Categories == nil || !ready.Categories.Ready {
 			t.Errorf("the phone that keeps the mail offers no new address: %q, %+v", ready.Code, ready.Categories)
@@ -504,8 +505,9 @@ func TestE2eUserNotice9(t *testing.T) {
 			t.Errorf("after the requests the phone keeps %d logins, %d addresses and %d categories", len(whole.Entries), len(whole.Addresses), len(whole.Categories))
 		}
 
-		closing.Plant(capture, "shop password", password)
-		closing.Plant(capture, "shop authenticator key", seedText)
+		// the password is the capture's own canary; no device shows the key that makes the codes, and no service may hold it
+		capture.AddSecret("shop authenticator key", seed)
+		capture.Forbid("shop authenticator key's text", []byte(seedText))
 		effects := closing.Effects()
 		for _, sidecarId := range []sidecar.Id{identity.SidecarId, spareIdentity.SidecarId} {
 			effects.Did("enrollment", sidecarId.String())

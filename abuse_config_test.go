@@ -296,3 +296,39 @@ func TestAbuseConfigLocalFileIsDark(t *testing.T) {
 		t.Errorf("business_hours %+v", hours)
 	}
 }
+
+// A read under way as a test pushes its file may hold the file before the push,
+// so it answers its own caller and is not kept: the next caller reads the pushed
+// file, on a first read and on a reread alike.
+func TestAbuseConfigReaderKeepsNoReadThatForgetOvertook(t *testing.T) {
+	before, pushed := &AbuseConfig{}, &AbuseConfig{}
+	for _, first := range []bool{true, false} {
+		now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+		reader := newAbuseConfigReader(DefaultAbuseConfigSettings())
+		reader.now = func() time.Time { return now }
+		overtake, loadCount := first, 0
+		reader.load = func(previous *AbuseConfig) *AbuseConfig {
+			loadCount += 1
+			if overtake {
+				overtake = false
+				reader.forget()
+				return before
+			}
+			return pushed
+		}
+		if !first {
+			reader.get()
+			now = now.Add(reader.settings.RereadInterval)
+			overtake = true
+		}
+		if config := reader.get(); config != before {
+			t.Fatalf("first %t: the overtaken read did not answer its own caller", first)
+		}
+		wantLoadCount := loadCount + 1
+		for range 2 {
+			if config := reader.get(); config != pushed || loadCount != wantLoadCount {
+				t.Fatalf("first %t: the pushed file was not read once and kept: %d reads", first, loadCount)
+			}
+		}
+	}
+}

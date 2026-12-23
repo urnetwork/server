@@ -57,6 +57,10 @@ type TlsCertSubject struct {
 	// Whether §8's gate holds an active tls/ or smtp/ grant covering the set
 	// for the caller.
 	Granted bool
+	// Not granted, for a member who may share programs and whose device has
+	// neither a Team scope nor a publish grant: either would grant it, and only
+	// an admin gives one (§13.9), so the refusal names them.
+	NeedsScope bool
 }
 
 // What the routes run on. Every field is required.
@@ -87,6 +91,7 @@ var (
 	errTlsCertsUnavailable   = fmt.Errorf("%d Certificates are temporarily unavailable.", http.StatusServiceUnavailable)
 	errTlsCertsUnauthorized  = fmt.Errorf("%d Not authorized.", http.StatusUnauthorized)
 	errTlsCertsNotGranted    = fmt.Errorf("%d No grant for the certificate's names.", http.StatusForbidden)
+	errTlsCertsNeedsScope    = fmt.Errorf("%d No grant for the certificate's names. To serve this member's program shares, an admin declares a scope for the member, or grants this device a published host.", http.StatusForbidden)
 	errTlsCertsNotSidecar    = fmt.Errorf("%d Not a sidecar's token.", http.StatusForbidden)
 	errTlsCertsRequest       = fmt.Errorf("%d Certificate request refused.", http.StatusBadRequest)
 	errTlsCertsNotFound      = fmt.Errorf("%d Certificate not found.", http.StatusNotFound)
@@ -164,6 +169,9 @@ func TlsCertOrder(ctx context.Context, token string, args *sidecar.TlsCertOrderA
 	}
 	if !subject.Granted {
 		// before the engine reads the request: a caller with no grant learns nothing of its CSR
+		if subject.NeedsScope {
+			return nil, errTlsCertsNeedsScope
+		}
 		return nil, errTlsCertsNotGranted
 	}
 	result, err := deps.Service.Accept(ctx, &certsservice.CertsOrderRequest{

@@ -194,7 +194,7 @@ func userAttach7Limit(ctx context.Context, t testing.TB, desk *userAttachDesk, c
 		card.Tool != "" || card.State != "started" || card.Result != "" {
 		t.Errorf("the working task's card reads %+v", card)
 	}
-	desk.closing.Screens().Showed("phone", "a working task", desk.command(t, ctx, nil, []string{run, "still working"}, "show", run))
+	desk.show(ctx, t, "a working task", run, run, "still working")
 	// one place is left, which no later word of its work may take
 	for range 2 {
 		desk.clock.advance(userAttach7Interval)
@@ -222,7 +222,7 @@ func userAttach7Limit(ctx context.Context, t testing.TB, desk *userAttachDesk, c
 			t.Errorf("the thread says more than that the task works: %s", data)
 		}
 	}
-	desk.closing.Screens().Showed("phone", "a task the plan's limit ended", desk.command(t, ctx, nil, []string{"rate_limit", userBot6LimitText}, "show", run))
+	desk.show(ctx, t, "a task the plan's limit ended", run, "rate_limit", userBot6LimitText)
 	claude.show(t, desk.closing, printed)
 }
 
@@ -244,7 +244,7 @@ func userAttach7Stop(ctx context.Context, t testing.TB, desk *userAttachDesk, cl
 	if card.State != "stopped" || card.Stopped != "stopped" || !strings.Contains(card.Result, "Recorded answer from the ") {
 		t.Errorf("the stopped task's card reads %+v", card)
 	}
-	desk.closing.Screens().Showed("phone", "a stopped task", desk.command(t, ctx, nil, []string{"stopped"}, "show", run))
+	desk.show(ctx, t, "a stopped task", run, "stopped")
 	if handed := claude.finish(t); handed != "" {
 		t.Errorf("the stopped session was handed %q", handed)
 	}

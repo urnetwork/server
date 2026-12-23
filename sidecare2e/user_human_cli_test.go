@@ -19,8 +19,8 @@ import (
 
 	"github.com/creack/pty"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -82,8 +82,9 @@ func userHumanTerminalWith(t testing.TB, cmd *exec.Cmd, started func(), prompts 
 	return shown.String(), err
 }
 
-// Serves the saved-secret methods from a real daemon on Dana's laptop to the stock ur.
-func newUserHumanCli(ctx context.Context, t testing.TB, executable string, laptop *sidecart3.T3Device) *userGatewayCli {
+// Serves the saved-secret methods from a real daemon on Dana's laptop to the stock ur. The case's last scan reads the
+// daemon's log and all that it and ur left in their folders.
+func newUserHumanCli(ctx context.Context, t testing.TB, executable string, dana *userHumanWorld) *userGatewayCli {
 	t.Helper()
 	// a Unix socket's path is short, which the test's own temporary directory is not
 	directory, err := os.MkdirTemp("", "ur-human-")
@@ -91,6 +92,7 @@ func newUserHumanCli(ctx context.Context, t testing.TB, executable string, lapto
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(directory) })
+	dana.privacy.AddDirectory(sidecartest.PrivacyClassStore, directory)
 	const instance = "human-case"
 	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
 	stateDirectory := filepath.Join(stateRoot, "ur", instance)
@@ -101,7 +103,8 @@ func newUserHumanCli(ctx context.Context, t testing.TB, executable string, lapto
 	}
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: instance, Home: home, StateDirectory: stateDirectory, Version: sidecar.Version,
-		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: laptop.Settings.LocalSettings,
+		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: dana.owner.Settings.LocalSettings,
+		Log: &userPlanAppLog{printed: connect.DefaultLogger(), kept: dana.privacy.Logger("laptop daemon log")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,33 +117,39 @@ func newUserHumanCli(ctx context.Context, t testing.TB, executable string, lapto
 			t.Errorf("close the laptop's daemon: %v", err)
 		}
 	})
-	running := laptop.Sidecar()
+	running := dana.owner.Sidecar()
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	// as cli's urSupportUnderHarness decides it, on the daemon's one network
-	underHarness := func(ctx context.Context, call *sidecar.DaemonCall) bool {
-		return call.Hello == nil || call.Hello.PeerPid <= 0 || running.HarnessAncestor(ctx, int(call.Hello.PeerPid))
-	}
-	for _, method := range sidecar.HumanSecretsDaemonMethods(underHarness) {
+	for _, method := range sidecar.HumanSecretsDaemonMethods(userHumanUnderHarness(running)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+	return &userGatewayCli{daemon: daemon, executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "UR_INSTANCE=" + instance,
 		"PATH=" + filepath.Dir(executable) + ":" + os.Getenv("PATH"), "TERM=dumb",
 	}}
 }
 
+// Whether a harness of running's is above a call's process, as cli's urSupportUnderHarness decides it on a daemon of one
+// network.
+func userHumanUnderHarness(running *sidecar.Sidecar) func(context.Context, *sidecar.DaemonCall) bool {
+	return func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return call.Hello == nil || call.Hello.PeerPid <= 0 || running.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	}
+}
+
 // Dana saves a registry password at her laptop's terminal. Nothing echoes it, a harness's shell is refused before it
 // is asked anything, and the saved value fills a call on her phone after one confirmation.
 func TestE2eUserHuman4SecretsAdd(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-4")
+	t.Cleanup(func() { stock.report(t) })
 	executable := buildUserGatewayUr(t)
 	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		const name = "deploy registry"
 		password := dana.privacy.CanaryText("typed registry password")
-		cli := newUserHumanCli(ctx, t, executable, dana.owner)
+		cli := newUserHumanCli(ctx, t, executable, dana)
 
 		// A harness on the laptop is a run bound to its process, and this shell is that process.
 		laptop := dana.owner.Sidecar()
@@ -207,6 +216,12 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		if field := asked.Fields.Get(0); asked.Fields.Len() != 1 || *field != (sdk.SidecarHumanInputField{Label: name, Saved: true}) {
 			t.Fatalf("the saved secret's confirmation: %+v", field)
 		}
+		stock.outage(ctx, t, dana, func() {
+			if still := dialog.await(ctx, t); still.Version != asked.Version {
+				t.Fatalf("the waiting confirmation moved without Dana: %+v", still)
+			}
+			dana.registry.requireTaken(t)
+		})
 		dialog.submit(t, asked, userHumanUse{}, "")
 		if outcome := agent.awaitResumed(ctx, t, "push"); outcome != sidecar.HarnessParkedRan {
 			t.Fatalf("the confirmed push ended %q", outcome)
@@ -214,5 +229,6 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		agent.awaitCalls(ctx, t, 3)
 		dana.registry.requireTaken(t, userHumanTaken{host: userHumanRegistryHost, value: password})
 		dana.captureAgent(t, agent)
+		stock.pass()
 	})
 }

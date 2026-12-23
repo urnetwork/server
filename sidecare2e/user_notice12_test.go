@@ -10,6 +10,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/mail"
@@ -486,6 +487,73 @@ func notice12Delivered(servers ...*sidecartest.ScriptedMx) ([]string, error) {
 }
 
 // The approval screen says when Send takes effect.
+// The phone's answer to a list of Dana's sends, as SidecarMailInbox.Sends gives it.
+type notice12Sends struct {
+	Ok    bool `json:"ok"`
+	Sends []*struct {
+		SendId  string `json:"send_id"`
+		State   string `json:"state"`
+		Message *struct {
+			Subject string `json:"subject"`
+		} `json:"message"`
+		Domains []*sdk.SidecarSendDomain `json:"domains"`
+	} `json:"sends"`
+}
+
+// What a list of sends says of one: its id, where it stands, its copy's subject and what each domain did, by domain.
+func notice12SendLine(sendId string, state string, subject string, domains []*sdk.SidecarSendDomain) string {
+	outcomes := []string{}
+	for _, domain := range domains {
+		outcomes = append(outcomes, fmt.Sprintf("%s: %s %d %s", domain.Domain, domain.Outcome, domain.ReplyCode, domain.Copy))
+	}
+	slices.Sort(outcomes)
+	return strings.Join(append([]string{sendId, state, subject}, outcomes...), "\n")
+}
+
+// Holds the copies in Sent, on the phone, to letters, newest first: each names its send and says what every domain did
+// with it as the send's own result does. The list of what is still open holds those of them that did not all go.
+func (self *notice12World) checkSentCopies(ctx context.Context, t testing.TB, when string, letters ...*notice12Letter) {
+	t.Helper()
+	states := map[notice12Stage]string{
+		notice12OnWay: sidecar.MailSendStateOnItsWay, notice12Problem: sidecar.MailSendStateAttention, notice12Sent: sidecar.MailSendStateSent,
+	}
+	all, open := []string{}, []string{}
+	for _, letter := range letters {
+		stage := notice12StageOf(letter.domains)
+		line := notice12SendLine(letter.sendId, states[stage], letter.Subject, letter.domains)
+		all = append(all, line)
+		if stage != notice12Sent {
+			open = append(open, line)
+		}
+	}
+	for request, want := range map[string][]string{`{}`: all, `{"open":true}`: open} {
+		userRecoveryWait(ctx, t, "the phone's list "+request+" of what Dana sent "+when, func() (bool, error) {
+			reply, err := self.home.phone.app.GetMail().Inbox().Sends(request)
+			if err != nil {
+				return false, err
+			}
+			answer := &notice12Sends{}
+			if err := json.Unmarshal([]byte(reply), answer); err != nil {
+				return false, err
+			}
+			lines := []string{}
+			for _, send := range answer.Sends {
+				if send.Message == nil {
+					return false, fmt.Errorf("a send with no copy: %s", reply)
+				}
+				lines = append(lines, notice12SendLine(send.SendId, send.State, send.Message.Subject, send.Domains))
+			}
+			if !answer.Ok || !slices.Equal(lines, want) {
+				return false, fmt.Errorf("it answers %s, want %q", reply, want)
+			}
+			for _, line := range lines {
+				self.outbox.screens.Showed("phone", "sent folder", line)
+			}
+			return true, nil
+		})
+	}
+}
+
 func TestE2eUserNotice12(t *testing.T) {
 	run := newUserVariantRun(t, "NOTICE-12", "default")
 	closing := newCaseClose(t, "NOTICE-12", nil)
@@ -680,7 +748,7 @@ func TestE2eUserNotice12(t *testing.T) {
 
 		// She changes the sender, the recipient or the words of a message that waits. The yes to what stood there
 		// before, given late, sends neither.
-		oldRequests := []string{}
+		oldRequests, changedLetters := []string{}, []*notice12Letter{}
 		for _, changed := range []struct {
 			what   string
 			change func(*notice12Letter)
@@ -707,8 +775,12 @@ func TestE2eUserNotice12(t *testing.T) {
 			dana.checkSends(ctx, t, "after a yes to the "+changed.what+" before the change")
 			dana.checkWaits(t, "after a yes to the "+changed.what+" before the change", letter)
 			dana.dana.decline(ctx, t, "tablet", tablet.app, dana.card(letter, notice12Consequence))
+			changedLetters = append(changedLetters, letter)
+		}
+		// by the time the phone has acted on the no to each, it has seen the late yes to what stood there before
+		for _, letter := range changedLetters {
 			if answer := outbox.awaitAnswer(ctx, t, letter); answer.Ok {
-				t.Fatalf("the declined message with another %s went: %+v", changed.what, answer)
+				t.Fatalf("the declined message %q went: %+v", letter.Subject, answer)
 			}
 			outbox.discard(letter)
 		}
@@ -720,6 +792,9 @@ func TestE2eUserNotice12(t *testing.T) {
 		})
 		outbox.press(unsent, true)
 		outbox.awaitRequest(ctx, t, unsent)
+		if _, err := dana.dana.awaitCard(ctx, tablet.app, dana.card(unsent, notice12Consequence)); err != nil {
+			t.Fatalf("the tablet's card of the message that waits: %v", err)
+		}
 		oldRequests = append(oldRequests, unsent.approvalId)
 		for _, request := range append([]string{firstRequest}, oldRequests...) {
 			if count := outbox.eventCount(func(event *notice12Event) bool { return event.approvalId == request && event.sendId != "" }); count != 0 {
@@ -746,6 +821,11 @@ func TestE2eUserNotice12(t *testing.T) {
 		dana.awaitYes(ctx, t, unsent.approvalId)
 		outbox.checkRow(t, "after the app closed", 0, notice12Sent)
 		dana.checkSends(ctx, t, "after the app closed")
+		// what she did send is in her mailbox, so the app that opened again still says where each stands
+		onWay := func(domains map[string]*sdk.SidecarSendDomain) bool { return len(domains) == 1 }
+		outbox.follow(ctx, t, invite, onWay)
+		outbox.follow(ctx, t, plans, onWay)
+		dana.checkSentCopies(ctx, t, "after the app closed", invite, plans)
 
 		// One message to three domains. Her laptop wakes and carries everything out, and the Outbox says what each
 		// domain did with it.
@@ -788,6 +868,13 @@ func TestE2eUserNotice12(t *testing.T) {
 		}
 		outbox.checkRow(t, "after two domains took nothing", 1, notice12Problem)
 		screens.Says("phone", "outbox", notice12StageWords[notice12Problem])
+		gone := func(domains map[string]*sdk.SidecarSendDomain) bool {
+			return len(domains) == 1 && domains[studioDomain] != nil && domains[studioDomain].Outcome == sdk.SidecarSendOutcomeSent
+		}
+		outbox.follow(ctx, t, invite, gone)
+		outbox.follow(ctx, t, plans, gone)
+		dana.checkSentCopies(ctx, t, "after the laptop woke", programme, invite, plans)
+		screens.Says("phone", "sent folder", programme.Subject, closedDomain+": "+sdk.SidecarSendOutcomeRefused, paperDomain+": "+sdk.SidecarSendOutcomeTlsRefused)
 		outbox.discard(programme)
 		outbox.checkRow(t, "after she is done with it", 0, notice12Sent)
 
@@ -818,13 +905,15 @@ func TestE2eUserNotice12(t *testing.T) {
 		closing.Plant(capture, "subject", programme.Subject)
 		closing.Plant(capture, "changed message", "The keys are with the neighbor.")
 		closing.Plant(capture, "unsent message", unsent.Body)
+		// each message goes out once and leaves its copy in Sent
+		sentByteCount := int64(len(plans.Body) + len(invite.Body) + len(programme.Body))
 		closing.expect(&caseNetwork{
 			network: home.team.T3Network, client: home.laptop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{laptopId: "laptop", phoneId: "phone", tabletId: "tablet"},
-			draws:       map[string]int64{sidecar.QuotaMeterSmtp: int64(len(plans.Body) + len(invite.Body) + len(programme.Body))},
+			draws:       map[string]int64{sidecar.QuotaMeterSmtp: sentByteCount, sidecar.QuotaMeterEvs: sentByteCount},
 			statements: []string{
 				"repo_create(directory) by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop",
-				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(vault) by phone",
+				"sidecar_admit by laptop", "sidecar_admit by laptop",
 			},
 		})
 		closing.finish(ctx, t)

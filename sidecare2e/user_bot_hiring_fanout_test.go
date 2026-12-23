@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 // children with a copy of their own are kept below three quarters of the host's cores.
 func TestE2eUserBot2HostedFanout(t *testing.T) {
 	reportUserCase(t, "BOT-2", "default")
+	closing := newCaseClose(t, "BOT-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const count = 50
 		const instructions = "Check your assigned studio."
@@ -36,7 +38,7 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		settings := DefaultWorldSettings()
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.Blocks, settings.CaseClose = []string{WorldBlockEvs, WorldBlockGkm}, closing
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
@@ -146,6 +148,26 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 				t.Fatalf("the lead heard %s's answer %d times", name, times)
 			}
 		}
+		const hired = "call of a hired reader"
+		effects := closing.Effects()
+		for _, child := range children {
+			effects.Did(hired, child.Name())
+		}
+		effects.Read(hired, func(context.Context) ([]string, error) {
+			names := []string{}
+			for _, call := range model.Calls() {
+				if index := slices.IndexFunc(children, func(child sidecar.HarnessAgent) bool { return child.Id() == *call.Request.AgentId }); 0 <= index {
+					names = append(names, children[index].Name())
+				}
+			}
+			return names, nil
+		})
+		showUserBotAgents(closing, "desktop", "what the lead heard", engine.lead.texts(), children[0].Name(), children[count-1].Name(), "The assigned studio is ready.")
+		plantUserBotWords(closing, map[string][]string{"an answer": {"The assigned studio is ready."}, "an agent's name": {children[count-1].Name()}})
+		// Dana's own inbox and the lead's: a child that sends nothing gets none (DESIGN-COMPUTE §20.5)
+		expectUserBotNetwork(closing, network, []string{"The assigned studio is ready."}, map[sidecar.Id]string{running.Identity().SidecarId: "desktop"},
+			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by desktop")
+		closing.finish(ctx, t)
 	})
 }
 

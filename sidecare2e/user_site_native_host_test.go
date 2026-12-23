@@ -354,29 +354,28 @@ func (self *siteShopVault) checkPasskey(ctx context.Context, t testing.TB, nativ
 
 func TestE2eUserSite4(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-4", "fixture")
-	if run.Chaos {
-		t.Fatal("SITE-4 has no chaos leg")
-	}
 	binary := os.Getenv(userSite4BinaryEnv)
 	if binary == "" {
 		t.Skipf("not run: requires a ur built with the test's extension ids via %s (testdata/native_host/build.sh)", userSite4BinaryEnv)
 	}
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "SITE-4", nil)
 	stock := os.Getenv(nativePublicTlsBinaryEnv)
 	t.Setenv(nativePublicTlsBinaryEnv, binary)
-	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite4(t, stock) })
+	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite4(t, run, closing, stock) })
 	run.Complete()
 }
 
-func runUserSite4(t testing.TB, stock string) {
-	privacy := newUserVariantPrivacy(t)
+func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock string) {
 	settings := DefaultUserVariantSettings(userVariantHosted)
+	settings.Configure = append(settings.Configure, closing.join)
 	settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentMail)
 	world := newUserVariantMailWorld(t, settings)
 	ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
 	defer cancel()
 	laptop, phone := world.Laptop, world.Phone.app
-	if address := makeUserStart1Address(ctx, t, phone, "sam"); address == "" {
+	address := makeUserStart1Address(ctx, t, phone, "sam")
+	if address == "" {
 		t.Fatal("Sam has no address")
 	}
 
@@ -392,8 +391,10 @@ func runUserSite4(t testing.TB, stock string) {
 		}
 	}
 
-	// The form's burner and its entry, made on the laptop and shown on the phone.
+	// The form's burner and its entry, made on the laptop and shown on the phone, whose first read of them may be lost.
 	desktop := openSiteDesktopApp(t, laptop)
+	userRecoveryWait(ctx, t, "Sam's address in the desktop app", func() (bool, error) { return userStart1HoldsAddress(desktop, address), nil })
+	undisturb := disturbSite(t, run, world, userVariantPhone, "evs")
 	burner := makeSiteBurner(ctx, t, desktop, phone, userSite4Shop)
 	if burner.EntryId == nil || burner.Address == "" {
 		t.Fatalf("the form's burner has no vault entry: %+v", burner)
@@ -401,8 +402,14 @@ func runUserSite4(t testing.TB, stock string) {
 	shop := saveSiteShop(ctx, t, laptop, burner.EntryId.String())
 	userRecoveryWait(ctx, t, "the shop's new entry on the phone", func() (bool, error) {
 		entry, err := siteVaultEntry(ctx, phone, shop.entryId)
-		return err == nil && entry != nil && entry.Address == burner.Address && entry.Password == shop.password && entry.HasTotp && entry.HasPasskey, err
+		if err != nil || entry == nil || entry.Address != burner.Address || entry.Password != shop.password || !entry.HasTotp || !entry.HasPasskey || entry.Urls == nil {
+			return false, err
+		}
+		closing.Screens().Showed(userVariantPhone, "the shop's entry", strings.Join([]string{entry.Address, entry.Password, entry.Urls.Get(0)}, "\n"))
+		return true, nil
 	})
+	undisturb()
+	closing.Screens().Says(userVariantPhone, "the shop's entry", burner.Address, shop.password, userSite4Shop)
 	if entry, err := siteVaultEntry(ctx, desktop, shop.entryId); err != nil || entry == nil || entry.Password != shop.password {
 		t.Fatalf("the desktop app reads no login of the shop's from the daemon: %v", err)
 	}
@@ -437,11 +444,11 @@ func runUserSite4(t testing.TB, stock string) {
 	// One profile closes while the host waits for its next event. The other goes on.
 	cursor := siteExtensionEvents(t, second, "", 0).Cursor
 	first.send(sidecar.DaemonMethodEvents, &sidecar.DaemonEventsParams{After: siteExtensionEvents(t, first, "", 0).Cursor, WaitMs: time.Minute.Milliseconds()}, nil)
-	closing := time.Now()
+	closed := time.Now()
 	if err := first.close(); err != nil {
 		t.Errorf("the closed profile's host ended with %v: %s", err, first.stderr.String())
 	}
-	if took := time.Since(closing); time.Minute/2 < took {
+	if took := time.Since(closed); time.Minute/2 < took {
 		t.Errorf("the closed profile's host waited %s for an event nobody reads", took)
 	}
 	if status := second.status(); status.State != string(sidecar.SidecarStateOnline) {
@@ -518,8 +525,47 @@ func runUserSite4(t testing.TB, stock string) {
 			}
 		}
 	}
-	privacy.Capture.Forbid("the shop's password", []byte(shop.password))
-	privacy.Check(ctx, t)
+
+	// Each step was signed once, by the device Sam took it on, and no server learned the shop's login.
+	capture := closing.currentCapture()
+	closing.Plant(capture, "a site's password", shop.password)
+	closing.Plant(capture, "a site", userSite4Shop)
+	capture.Forbid("the shop's code secret", shop.secret)
+	capture.Forbid("the laptop's pass", []byte(world.Settings.Pass))
+	closing.Screens().Showed(userVariantLaptop, "the extension's bar", string(sidecar.SidecarStateRevoked))
+	closing.Screens().Says(userVariantLaptop, "the extension's bar", string(sidecar.SidecarStateRevoked))
+	const burners = "burner made in the app"
+	closing.Effects().Did(burners, burner.Label)
+	closing.Effects().Read(burners, func(ctx context.Context) ([]string, error) { return siteBurners(ctx, phone) })
+	record := holdSiteNetwork(closing, world.Network, world.Owner.Follower().Client(), map[sidecar.Id]string{
+		world.Owner.Sidecar().Identity().SidecarId: "first device", laptop.Binding.SidecarId: userVariantLaptop, phone.Core().Identity().SidecarId: userVariantPhone,
+	})
+	for _, signed := range [][2]string{
+		{"sidecar_admit", "by first device"}, {"sidecar_admit", "by first device"}, {"key_register", "by phone"},
+		{"repo_create(mailcfg)", "by phone"}, {"repo_create(mailbox)", "by phone"}, {"sidecar_revoke", "by phone"},
+	} {
+		record.Holds(signed[0], signed[1])
+	}
+	record.MayHold("repo_create(vault)", "the first device to need the network's vault makes it, in its own time")
+	holdSiteLedger(closing, world.Network)
+	closing.finish(ctx, t)
+}
+
+// The label of each burner the app's mail lists.
+func siteBurners(ctx context.Context, app *sdk.Sidecar) ([]string, error) {
+	mail, err := app.Core().Mail()
+	if err != nil {
+		return nil, err
+	}
+	burners, err := mail.Burners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	labels := []string{}
+	for _, burner := range burners {
+		labels = append(labels, burner.Label)
+	}
+	return labels, nil
 }
 
 // Sam takes a lost device out in the app, which shows what the removal does before Sam says yes.

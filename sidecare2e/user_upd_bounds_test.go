@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path"
@@ -24,11 +25,27 @@ type upd13Fault struct {
 	kind computetest.FakeFileFaultKind
 	// The file's name.
 	name string
-	// The most ur may write of it: its cap, or an archive's listed size. install.sh reads one byte more to know.
+	// The most that may be written of it: its cap, or an archive's listed size.
 	most int64
+	// How many bytes a padded file has past its end, and whether its answer names no length.
+	padding int64
+	unnamed bool
 	// What each says; install.sh reads no ML-DSA-87 signature and no key statement.
 	update  string
 	install string
+}
+
+// The file and what is wrong with it.
+func (self *upd13Fault) String() string {
+	if self.kind != computetest.FakeFilePadded {
+		return self.name + " " + string(self.kind)
+	}
+	return fmt.Sprintf("%s with %d bytes more, its length named %t", self.name, self.padding, !self.unnamed)
+}
+
+// Whether ur opens a file for it: an answer that names a length past the listed size is refused before the first byte.
+func (self *upd13Fault) begins(archive string) bool {
+	return self.name == archive && (self.kind != computetest.FakeFilePadded || self.unnamed)
 }
 
 // A command that may write no file past most bytes: the kernel refuses the byte after them, and the command fails otherwise
@@ -49,6 +66,7 @@ func upd13Unpacked(on *userOffComputer, from int, version string) []string {
 // download stops at its cap or its signed size, names the file, and leaves nothing; from honest hosts both then go on.
 func TestE2eUserUpd13(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-13", "default")
+	closing := newCaseClose(t, "UPD-13", nil)
 	kit := newReleaseKit(t, 133)
 	pair := kit.pair(t, 1)
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
@@ -65,21 +83,17 @@ func TestE2eUserUpd13(t *testing.T) {
 	}
 	exceeds := fmt.Sprintf("%s exceeds its limit of %d bytes", archive, listed)
 	archives := []*upd13Fault{
-		{kind: computetest.FakeFilePadded, name: archive, most: listed, update: archive + " passed its listed size, ", install: exceeds},
+		{kind: computetest.FakeFilePadded, name: archive, most: listed, padding: 4096, update: archive + " passed its listed size, ", install: exceeds},
+		{kind: computetest.FakeFilePadded, name: archive, most: listed, padding: 1, unnamed: true, update: archive + " passed its listed size, ", install: exceeds},
 		{kind: computetest.FakeFileEndless, name: archive, most: listed, update: archive + " passed its listed size, ", install: exceeds},
 		{kind: computetest.FakeFileShort, name: archive, most: listed, update: archive + " does not match its signed sum", install: archive + " does not match ur " + updRelease3 + "'s signed SHA256SUMS"},
 	}
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Ingress.CertificateLifetime = 2 * upd8DayCount * upd8Day
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := updSetUp(ctx, tb, world, "debian", &computer.Args{ClockMoves: true})
+	runUpd(t, run, closing, kit, old, settings, func(ctx context.Context, tb testing.TB, world *userDocWorld) {
+		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
+		updInstall(ctx, tb, on, computer.SudoFree)
+		updJoin(ctx, tb, world, on)
 		// so that no check of her daemon's meets a fault meant for hers
 		on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 		fresh := world.LayOut(tb, "fresh debian", computetest.FakeInstallByScript, &computer.Args{})
@@ -89,7 +103,7 @@ func TestE2eUserUpd13(t *testing.T) {
 			made := &computetest.FakeFileFault{Kind: test.kind, Address: kit.Site.Address(test.name)}
 			switch test.kind {
 			case computetest.FakeFilePadded:
-				made.ByteCount = 4096
+				made.ByteCount, made.Unnamed = test.padding, test.unnamed
 			case computetest.FakeFileShort:
 				made.At = listed - 1
 			}
@@ -105,13 +119,14 @@ func TestE2eUserUpd13(t *testing.T) {
 		installed := releaseKitInstalled(t, on.FakeReleaseComputer)
 		refused := func(test *upd13Fault, argv ...string) {
 			tb.Helper()
-			what := fmt.Sprintf("ur %s with %s %s", strings.Join(argv[1:], " "), test.name, test.kind)
+			what := fmt.Sprintf("ur %s with %s", strings.Join(argv[1:], " "), test)
 			made := fault(test)
 			execs, writes := len(on.Execs()), len(on.Writes())
 			screen := on.At(ctx, tb, 1, upd13Bounded(test.most, argv...))
 			tb.Logf("%s:\n%s", what, screen)
 			updSays(tb, what, screen, test.update)
 			updSaysNot(tb, what, screen, userOffNoQuestion)
+			userDocShowed(on, what, screen, test.update)
 			if acted := made.Acted(); acted != 1 {
 				tb.Errorf("%s: it was sent %d times, want once", what, acted)
 			}
@@ -124,7 +139,7 @@ func TestE2eUserUpd13(t *testing.T) {
 			for name := range releaseKitCached(t, on.FakeReleaseComputer) {
 				tb.Errorf("%s: %s is kept", what, name)
 			}
-			// an archive that was begun was there to remove; a longer length is refused before the first byte
+			// an archive that was begun was there to remove
 			opened, removed := false, false
 			for _, write := range on.Writes()[writes:] {
 				if path.Base(write.Path) == archive {
@@ -132,7 +147,7 @@ func TestE2eUserUpd13(t *testing.T) {
 					removed = opened && write.Kind == "unlink"
 				}
 			}
-			if begins := test.name == archive && test.kind != computetest.FakeFilePadded; opened != begins || removed != begins {
+			if begins := test.begins(archive); opened != begins || removed != begins {
 				tb.Errorf("%s: the archive was begun %t and removed %t, want %t", what, opened, removed, begins)
 			}
 			kit.Site.ClearFaults()
@@ -198,11 +213,12 @@ func TestE2eUserUpd13(t *testing.T) {
 			if test.install == "" {
 				continue
 			}
-			what := fmt.Sprintf("install.sh with %s %s", test.name, test.kind)
+			what := fmt.Sprintf("install.sh with %s", test)
 			made, execs := fault(test), len(fresh.Execs())
-			words := fresh.Do(ctx, tb, 1, upd13Bounded(test.most+1, script...)...)
+			words := fresh.Do(ctx, tb, 1, upd13Bounded(test.most, script...)...)
 			tb.Logf("%s:\n%s", what, words)
 			updSays(tb, what, words, "install.sh: refused: "+test.install+"\n", "install.sh: nothing was installed\n")
+			userDocShowed(fresh, what, words, "install.sh: refused: "+test.install, "install.sh: nothing was installed")
 			if acted := made.Acted(); acted != 1 {
 				tb.Errorf("%s: it was sent %d times, want once", what, acted)
 			}
@@ -222,6 +238,7 @@ func TestE2eUserUpd13(t *testing.T) {
 		updSays(tb, "ur update --check", on.Do(ctx, tb, 2, "ur", "update", "--check"), "ur "+updRelease3+" is out (this is "+updRelease2+")")
 		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
+		userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now.")
 		updRuns(ctx, tb, on, updRelease3)
 		updKeeps(tb, on, updRelease2, updRelease3)
 		fresh.Do(ctx, tb, 0, script...)
@@ -238,7 +255,5 @@ func TestE2eUserUpd13(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }

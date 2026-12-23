@@ -186,8 +186,10 @@ func attachItBridgeDiscovery(t testing.TB, peer *itBridgeDevice, args *sidecar.B
 		}
 		return targets
 	}
+	// the device forgets its follower as it closes, which ends this component only after
+	follower := peer.t3.Follower()
 	args.DiscoveryBlock = func() *sidecar.AclDiscoveryBlock {
-		if local := peer.t3.Follower().AclLocal(); local != nil {
+		if local := follower.AclLocal(); local != nil {
 			return local.Discovery
 		}
 		return nil

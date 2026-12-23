@@ -11,6 +11,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/hex"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
@@ -76,6 +78,8 @@ type inst1World struct {
 	statements [][2]string
 	// The devices the case admitted beside the first, the phone and the laptop, by what the case calls each.
 	devices map[sidecar.Id]string
+	// Those of them whose runs in the vault the case reads beside the laptop's.
+	writers map[sidecar.Id]bool
 	// The entries Dana erased, which no longer say anything of their run.
 	erased map[sidecar.Id]bool
 }
@@ -168,28 +172,67 @@ func inst1ReleaseUr(t testing.TB, what string, args *computetest.FakeReleaseUrAr
 	return binary
 }
 
-// Dana's network with her phone, her laptop and her vault.
-func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, closing *caseClose, home *computetest.FakeHomeArgs, binary string) *inst1World {
+// The release a `ur` is, as it says itself: "" for a build from source.
+func inst1Version(ctx context.Context, t testing.TB, binary string) string {
+	t.Helper()
+	output, err := exec.CommandContext(ctx, binary, "--version").Output()
+	version, ok := strings.CutPrefix(string(output), "ur ")
+	if err != nil || !ok {
+		t.Fatalf("%s names no version: %v %q", binary, err, output)
+	}
+	return strings.TrimSpace(version)
+}
+
+// Dana's network with her phone, her laptop and her vault, opened as configure says too.
+func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, closing *caseClose, home *computetest.FakeHomeArgs, binary string,
+	configure ...func(settings *userVariantSettings)) *inst1World {
 	t.Helper()
 	settings := DefaultInst1Settings()
 	variant := DefaultUserVariantSettings(userVariantHosted)
 	variant.Laptop = false
 	variant.TerminalTimeout = settings.CommandTimeout
 	variant.Configure = append(variant.Configure, closing.join)
+	for _, each := range configure {
+		each(variant)
+	}
 	self := &inst1World{userVariantWorld: newUserVariantBase(t, variant), Run: run, Closing: closing, Settings: settings}
 	openCtx, cancel := self.World.StepContext(ctx, settings.OpenTimeout)
 	defer cancel()
 	self.SignUp(openCtx, t)
 	self.OpenDevices(openCtx, t)
+	// ur install files the member's vault where the laptop knows of none, so the phone's stands before the laptop joins
+	var version uint64
+	self.VaultId, version = awaitMemberVault(openCtx, t, self.Owner)
 	self.openLaptop(ctx, t, home, binary)
-	vault, err := self.Owner.Sidecar().EvsClient().CreateRepo(openCtx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &self.Owner.MemberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	self.VaultId = vault.RepoId()
+	self.Laptop.AwaitConfig(openCtx, t, version)
 	return self
+}
+
+// The vault of device's member once the network's log holds one, and where the log is then. An app that decides its person's
+// requests makes the vault when it opens, and a second one would take nothing: a member's vault is the earliest.
+func awaitMemberVault(ctx context.Context, t testing.TB, device *sidecart3.T3Device) (sidecar.Id, uint64) {
+	t.Helper()
+	config := device.Follower().Client()
+	var vaultId sidecar.Id
+	if err := s5Wait(ctx, func() error {
+		if err := config.CatchUp(ctx); err != nil {
+			return err
+		}
+		acl, err := config.State().Acl()
+		if err != nil {
+			return err
+		}
+		for _, repoId := range acl.RepoIds() {
+			if repo := acl.Repo(repoId); repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && bytes.Equal(repo.GetOwnerMemberId(), device.MemberId.Bytes()) {
+				vaultId = repoId
+				return nil
+			}
+		}
+		return errors.New("no device has made the member's vault")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return vaultId, config.Pin().GetVersion()
 }
 
 // A text of Dana's no server may hold, which her phone shows.
@@ -207,10 +250,16 @@ func (self *inst1World) Secret(kind string) string {
 // counts the fault once the runs arrived.
 func (self *inst1World) Disturb(t testing.TB) func() {
 	t.Helper()
+	return self.DisturbDevice(t, userVariantLaptop)
+}
+
+// Disturb for the calls of the device the front's log names so.
+func (self *inst1World) DisturbDevice(t testing.TB, device string) func() {
+	t.Helper()
 	if !self.Run.Chaos {
 		return func() {}
 	}
-	fault := userVariantFault{Device: userVariantLaptop, Service: "evs", Count: 1}
+	fault := userVariantFault{Device: device, Service: "evs", Count: 1}
 	if self.Run.Seed%2 == 1 {
 		fault.Status = 503
 	}
@@ -219,7 +268,7 @@ func (self *inst1World) Disturb(t testing.TB) func() {
 		t.Helper()
 		acted := acting.Stop()
 		if acted == 0 {
-			t.Fatal("no call of the laptop's met the fault")
+			t.Fatalf("no call of the %s's met the fault", device)
 		}
 		self.Run.AddFaults(acted)
 	}
@@ -289,10 +338,12 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	screens.Says("laptop", "ur install", "sealed")
 	self.Closing.transferLedger(self.Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+self.Network.Name, self.Network.Name, int64(byteCount))
 	record := self.Closing.authorityRecord("Dana's network", config, names)
-	for range len(names) - 1 {
+	// the phone joins and makes the vault, and then the laptop and what follows it join
+	record.Holds("sidecar_admit", "by first device")
+	record.Holds("repo_create(vault)", "by phone")
+	for range len(names) - 2 {
 		record.Holds("sidecar_admit", "by first device")
 	}
-	record.Holds("repo_create(vault)", "by first device")
 	for _, statement := range self.statements {
 		record.Holds(statement[0], statement[1])
 	}
@@ -334,7 +385,7 @@ func (self *inst1World) openLaptop(ctx context.Context, t testing.TB, args *comp
 	environment := append(home.Environ(), "TMPDIR="+dir, "UR_INSTANCE=s5", "XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+dir, "XDG_CONFIG_HOME="+dir, "XDG_CACHE_HOME="+dir,
 		"HTTPS_PROXY="+self.Ingress.proxyFor(t, userVariantLaptop), connect.ExtraRootCAFileEnv+"="+self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "no-session-bus"))
-	native := &userVariantNative{Name: userVariantLaptop, world: self.userVariantWorld, profile: &s5NativeUr{binary: binary, dir: dir, env: environment}}
+	native := &userVariantNative{Name: userVariantLaptop, world: self.userVariantWorld, profile: &s5NativeUr{binary: binary, dir: dir, env: environment, version: inst1Version(ctx, t, binary)}}
 	native.Start(ctx, t)
 	t.Cleanup(func() { native.close() })
 	openCtx, cancel := self.World.StepContext(ctx, self.Settings.OpenTimeout)
@@ -597,7 +648,7 @@ func (self *inst1Run) key() string {
 	return self.RunId.String()
 }
 
-// Every run of the vault, each entry verified on the phone and signed by the laptop.
+// Every run of the vault, each entry verified on the phone and signed by the laptop or by one of the case's writers.
 func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 	record, err := self.Phone.app.Core().Record()
 	if err != nil {
@@ -618,11 +669,11 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			return nil, err
 		}
 		writerId, err := sidecar.IdFromBytes(header.GetWriterSidecarId())
-		if err == nil && self.devices[writerId] != "" || self.erased[entry.EntryId] && entry.State == sidecar.RecordEntryErased {
+		if err == nil && self.devices[writerId] != "" && !self.writers[writerId] || self.erased[entry.EntryId] && entry.State == sidecar.RecordEntryErased {
 			// another device's run, or one of the laptop's entries as Dana left it
 			continue
 		}
-		if err != nil || writerId != self.Laptop.Binding.SidecarId || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
+		if err != nil || writerId != self.Laptop.Binding.SidecarId && !self.writers[writerId] || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
 			return nil, fmt.Errorf("a %s of run %s is not a live entry of the laptop's: writer %s, state %s, invalid %t, %v", entry.Kind(), runId, writerId, entry.State, entry.BodyInvalid, err)
 		}
 		at := slices.IndexFunc(runs, func(run *inst1Run) bool { return run.RunId == runId })

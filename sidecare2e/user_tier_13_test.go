@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -111,6 +112,13 @@ func (self *tier13Person) needsYou() ([]*sidecar.ComputePlanRequest, string) {
 		self.t.Fatalf("%s's Needs you: %s, %v", self.member.Name, word, err)
 	}
 	return plans.Requests, word
+}
+
+// How many content-free compute hints the server has pushed to the person's device.
+func (self *tier13Person) computeHints(ctx context.Context) int {
+	self.t.Helper()
+	device := &pay3NoticeDevice{id: connect.Id(self.device.Sidecar().Identity().ClientId), redis: model.NewSidecarPushRedis(nil)}
+	return device.countHints(ctx, self.t)
 }
 
 // One balance pays for every member of a Team, each call under its member's budget. When it runs out, a member who may
@@ -243,10 +251,14 @@ func runTier13(ctx context.Context, stripe *computeLedgerStripeFixture, run *tie
 	if address, err := cleo.Compute().Subscribe("pro"); err == nil || address != "" {
 		t.Fatalf("Cleo, who may not buy, got a checkout page: %q, %v", address, err)
 	}
+	hints := map[*tier13Person]int{ana: ana.computeHints(ctx), dee: dee.computeHints(ctx)}
 	if err := cleo.Compute().Request(sidecar.ComputeActionModel); err != nil {
 		t.Fatalf("Cleo asks her admin: %v", err)
 	}
 	for _, admin := range []*tier13Person{ana, dee} {
+		if count := admin.computeHints(ctx); count <= hints[admin] {
+			t.Fatalf("%s's device was not pushed a hint of Cleo's request: %d before it and %d after", admin.member.Name, hints[admin], count)
+		}
 		requests, word := admin.needsYou()
 		if len(requests) != 1 || requests[0].MemberId != cleo.member.MemberId.String() || requests[0].Action != sidecar.ComputeActionModel ||
 			requests[0].Plan != "pro" || requests[0].RequestedMs <= 0 {

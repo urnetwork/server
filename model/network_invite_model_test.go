@@ -136,10 +136,75 @@ func TestMemberInviteCreateAndAccept(t *testing.T) {
 		actions := self.eventActions(t)
 		connect.AssertEqual(t, actions[len(actions)-2:], []string{AdminEventActionMemberInviteCreate, AdminEventActionMemberAdd})
 
-		// spent: a second accept finds no invite
+		// spent, and answered again to the person whose first answer was lost: nothing changes
 		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, again.Error.Message, networkInviteInvalidMessage)
+		if again.Error != nil || again.NetworkId == nil || *again.NetworkId != self.teamNetworkId || again.MemberId == nil || *again.MemberId != member.MemberId ||
+			again.InvitedRole != NetworkMemberRoleAdmin || again.WaitingForSeat {
+			t.Fatalf("the accept repeated by its person: %+v", again)
+		}
+		connect.AssertEqual(t, len(self.eventActions(t)), len(actions))
+
+		// to nobody else, and not once the person is out
+		_, _, _, other := testTeamPersonalNetwork(t, self.ctx, "other")
+		refused, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, other)
+		connect.AssertEqual(t, err, nil)
+		if refused.NetworkId != nil || refused.Error == nil || refused.Error.Message != networkInviteInvalidMessage {
+			t.Fatalf("a spent invite answered another person: %+v", refused)
+		}
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_member WHERE member_id = $1`, member.MemberId))
+		})
+		removed, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
+		connect.AssertEqual(t, err, nil)
+		if removed.NetworkId != nil || removed.Error == nil || removed.Error.Message != networkInviteInvalidMessage {
+			t.Fatalf("a spent invite let a removed person back in: %+v", removed)
+		}
+	})
+}
+
+// A person whose first IdP sign-in left them pending joins by the invite an admin device issues to their email (§7.6):
+// the same membership, no longer pending, with its reauthentication deadline kept, which then signs in. The invite is
+// spent, and a member who is in already is still refused.
+func TestMemberInviteAdmitsAPendingMember(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteFixture(t)
+		_, inviteeUserId, inviteeEmail, invitee := testTeamPersonalNetwork(t, self.ctx, "invitee")
+		idp := &NetworkIdp{IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
+		settings := DefaultNetworkIdpSettings()
+		login, err := func() (login *NetworkSsoLogin, err error) {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				login, err = ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &NetworkOidcIdentity{Sub: "employee-7", Email: inviteeEmail, EmailVerified: true}, &inviteeUserId, self.now, settings)
+			})
+			return
+		}()
+		if err != nil || !login.Pending {
+			t.Fatalf("the first IdP sign-in: %v %+v", err, login)
+		}
+
+		created := self.invite(t, inviteeEmail, NetworkMemberRoleAuditor)
+		accepted, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
+		if err != nil || accepted.Error != nil {
+			t.Fatalf("the pending person's accept: %v %+v", err, accepted)
+		}
+		connect.AssertEqual(t, *accepted.MemberId, login.MemberId)
+		connect.AssertEqual(t, accepted.InvitedRole, NetworkMemberRoleAuditor)
+		member := GetNetworkMemberOfUser(self.ctx, self.teamNetworkId, inviteeUserId)
+		if member == nil || member.Pending || member.MemberId != login.MemberId || member.Role != NetworkMemberRoleMember {
+			t.Fatalf("the admitted membership: %+v", member)
+		}
+		if member.ReauthDeadline == nil || !member.ReauthDeadline.After(self.now) || ResolveNetworkSignIn(self.ctx, inviteeUserId, self.teamNetworkId, self.now) == nil {
+			t.Fatalf("the admitted member does not sign in within its window: %+v", member.ReauthDeadline)
+		}
+		found, _, _, _ := self.inviteRow(t, *created.InviteId)
+		connect.AssertEqual(t, found, false)
+
+		second := self.invite(t, inviteeEmail, NetworkMemberRoleMember)
+		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: second.InviteBearer}, invitee)
+		if err != nil || again.Error == nil || again.Error.Message != networkInviteAlreadyMemberMessage ||
+			again.NetworkId == nil || *again.NetworkId != self.teamNetworkId || again.MemberId != nil {
+			t.Fatalf("a member who is in already: %v %+v", err, again)
+		}
 	})
 }
 

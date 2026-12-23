@@ -98,7 +98,7 @@ func (self *tierRun) report(t testing.TB) {
 	t.Log(self.receipt())
 }
 
-// Ends a case whose other part, in the test part, the product can't do yet: it prints no receipt, which would say the
+// Ends a case whose other part, in the test part, no release can do yet: it prints no receipt, which would say the
 // whole case held.
 func (self *tierRun) reportWithout(t testing.TB, part string) {
 	t.Helper()
@@ -108,7 +108,7 @@ func (self *tierRun) reportWithout(t testing.TB, part string) {
 	if !self.completed || self.chaos != (self.faults == 1) {
 		t.Fatalf("%s did not finish: completed %t, %d faults", self.caseId, self.completed, self.faults)
 	}
-	t.Logf("%s holds as far as this test goes, seed %s, %d faults. No receipt: %s is not run", self.caseId, self.seed, self.faults, part)
+	t.Logf("%s holds as far as this test goes, seed %s, %d faults. No receipt: %s says what no release does yet", self.caseId, self.seed, self.faults, part)
 }
 
 func (self *tierRun) receipt() string {

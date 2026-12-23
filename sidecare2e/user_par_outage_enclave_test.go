@@ -85,6 +85,26 @@ func (self *par15RoomEdge) installMode(ctx context.Context, t testing.TB, core *
 	t.Cleanup(remove)
 }
 
+// Has the daemon of the one room launched from here on follow its sponsor's egress, as ur's own does, and answers it
+// once the room's daemon starts.
+func par15FollowEgress(t testing.TB, world *userImportRoomWorld) <-chan *enclaveRoomEgress {
+	started := make(chan *enclaveRoomEgress, 1)
+	world.enclaves.extension.daemon = func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id, args *sidecar.EnclaveDaemonArgs) error {
+		egress, err := newEnclaveRoomEgress(ctx, room, enclaveId, args)
+		if err != nil {
+			return err
+		}
+		remove, err := room.guest.Sidecar().InstallWebFetchEnclaveEgress(egress.edge.plan)
+		if err != nil {
+			return err
+		}
+		t.Cleanup(remove)
+		started <- egress
+		return nil
+	}
+	return started
+}
+
 // What each of the two logged of the sessions between them, which no run prints.
 func par15SshLogs(world *userImportRoomWorld, ends ...*sidecart3.T3Sidecar) string {
 	lines := []string{}
@@ -102,21 +122,28 @@ func par15SshLogs(world *userImportRoomWorld, ends ...*sidecart3.T3Sidecar) stri
 // Harness's own client reaches it, checks its evidence and its registered key, and brings the command's output back.
 func TestE2eUserPar15Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "PAR-15")
+	closing := newCaseClose(t, "PAR-15", nil)
 	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld = closing.join
 	settings.Name, settings.Commands, settings.Measured = "dana-par15", true, newUserTeeEnclaves(t)
-	settings.Egress = string(sidecar.EnclaveEgressNone)
 	settings.Disclosures = []*sidecar.ComputePolicyDisclosure{{Id: par15RoomDisclosure, Version: 1, GraceDays: 14, SinceMs: time.Now().Add(-time.Hour).UnixMilli(),
 		Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en", Summary: "Synthetic text of the enclave's provider.",
 			Exposed: []string{"What the enclave's provider could see."}, Private: []string{"What the enclave's provider can't see."}}}}}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const note, prompt, answer = "Fennel canary", "Rosemary canary: check the parser on build1.", "The parser holds on build1."
+		world.public.expectImportWindows(closing)
 		world.readsNotice(t, userImportRoomProviderText)
+		egress := par15FollowEgress(t, world)
 		room := world.launchAgents(ctx, t, par15RoomName)
 		settings.Measured.measure(ctx, t, world, room)
 		world.readsNotice(t, par15RoomDisclosure)
 		guest, desk := room.room.guest.Sidecar(), world.desk.core
-		// the one mode ur's enclave daemon applies (cli/cmd_enclave_daemon.go), which Dana launched the room with
-		(&par15RoomEdge{}).installMode(ctx, t, guest, sidecar.EnclaveEgressNone)
+		// she launched the room without naming its egress, and its daemon applies the default, URnetwork's own
+		applied := <-egress
+		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the room to apply its egress", func(step context.Context) (bool, error) {
+			mode, err := applied.mode()
+			return err == nil && mode == sidecar.EnclaveEgressAuto, step.Err()
+		})
 		// the check Dana's image has and her laptop doesn't
 		if err := os.WriteFile(room.path("bin/parsecheck"), []byte("#!/bin/sh\nread line\necho \"checked $line\"\necho \"one case skipped\" >&2\nexit 3\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -170,9 +197,22 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		if !agent.Run().Tainted() {
 			t.Error("the enclave's output did not taint the run")
 		}
+		// her laptop sends a short run's record within DepositInterval, 5 min; it sends it now
+		userBot4Flush(ctx, t, world.desk.record)
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, note)
-		world.requirePrivate(t, map[string]string{"PAR-15 command input": note, "PAR-15 prompt": "Rosemary canary"})
+
+		// what she typed, what her agent sent the enclave and what it said are for her devices alone
+		capture := closing.currentCapture()
+		closing.Plant(capture, "a command's input", note)
+		closing.Plant(capture, "a prompt", prompt)
+		closing.Plant(capture, "an answer", answer)
+		closing.Screens().Showed("laptop", "the agent's run", remote.text+"\n"+string(remote.details)+"\n"+turn.answer)
+		closing.Screens().Says("laptop", "the agent's run", "checked "+note, "one case skipped", answer)
+		closing.Screens().Showed("phone", "the run's history", world.historyText(ctx, t, runId))
+		closing.Screens().Says("phone", "the run's history", prompt, note, answer)
+		world.expectRoomEnds(closing, room)
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

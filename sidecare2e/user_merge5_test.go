@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // MERGE-5 (QD-1620, QD-1622): Cleo's network holds as many sign-ins and clients as a small cap allows. She enrolls one
-// client by an auth key and one by an API key, and each gives its place back when she removes it, while her own sign-in
-// keeps its. A client that serves no egress takes no place of the cap for as long as it lives, but still one of the
+// client by an auth key and one by an API key, and each gives its place back when she removes it from her app's devices,
+// while her own sign-in keeps its. A client that serves no egress takes no place of the cap for as long as it lives, but still one of the
 // network's connected sidecars. Then two contracts that ended early wait for their return traffic, and only the one
 // whose deadline passed is swept.
 
@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	connectprotocol "github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
@@ -34,10 +36,19 @@ import (
 // The bytes each side reports of each contract.
 const merge5ContractBytes = 64 * 1024
 
+// How long a screen of Cleo's app may take to load, or to answer what she asked of it.
+const merge5ScreenTimeout = 30 * time.Second
+
+// The device Cleo's app is on.
+const merge5Phone = "Cleo's phone"
+
 // Cleo's network as its owner reaches it.
 type merge5Network struct {
 	world     *World
 	networkId server.Id
+	// her app, signed in, and what it shows her; nil in a case that only asks the api
+	api     *sdk.Api
+	screens *sidecartest.CaseScreens
 	// the token of her password sign-in
 	bearer  string
 	clients *controlPlaneClients
@@ -60,24 +71,20 @@ type merge5Contract struct {
 // See the file's comment.
 func TestE2eUserMerge5(t *testing.T) {
 	qualification := qualifyUserReview(t, "MERGE-5", 3)
+	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "MERGE-5", nil)
 	closing.leaveOut("the case counts each session and origin row in the step that moves it, and sends no file", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case charges nothing but the two contracts it closes itself", sidecartest.CaseCheckMoney)
 	closing.leaveOut("sessions and contracts are the services' rows, which no signed log records", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the case reads the sessions list the app reads, through the api", sidecartest.CaseCheckScreen)
-	closing.leaveOut("Cleo writes nothing here: her sign-in, keys, clients and contracts are what the services themselves keep", sidecartest.CaseCheckPrivacy)
+	closing.settings.Privacy.NoCanaryReason = "Cleo writes nothing here: her sign-in, keys, clients and contracts are what the services themselves keep"
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.NetworkCount = 0
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		closing.join(settings)
-		world := NewWorld(t, settings)
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { settings.NetworkCount = 0 })
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 
 		defer session.Testing_SetSessionCreationEnabled(true)()
-		network := newMerge5Network(ctx, t, world)
+		network := newMerge5AppNetwork(ctx, t, world, space.GetApi(), closing.Screens())
 		defer network.clients.close()
 		network.requireSessions(ctx, t, "after the sign-in", 1, 0, 0)
 
@@ -217,20 +224,45 @@ func merge5SetCap(live int) (pop func()) {
 	})
 }
 
-// Cleo's network, with her signed in by her password.
+// Cleo's network, with her signed in by her password and no app.
 func newMerge5Network(ctx context.Context, t testing.TB, world *World) *merge5Network {
+	t.Helper()
+	return openMerge5Network(ctx, t, world, func(person *WorldPerson) string {
+		var signedIn model.AuthLoginWithPasswordResult
+		site1LoginCall(t, ctx, world.T3().Api(), http.MethodPost, "/auth/login-with-password", "",
+			&model.AuthLoginWithPasswordArgs{UserAuth: person.Email, Password: "password"}, &signedIn)
+		if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == nil {
+			t.Fatal("Cleo did not sign in")
+		}
+		return *signedIn.Network.ByJwt
+	})
+}
+
+// Cleo's network, with her signed in to her app by her password. What the app shows goes to screens.
+func newMerge5AppNetwork(ctx context.Context, t testing.TB, world *World, api *sdk.Api, screens *sidecartest.CaseScreens) *merge5Network {
+	t.Helper()
+	network := openMerge5Network(ctx, t, world, func(person *WorldPerson) string {
+		signedIn := userHomeAnswer(ctx, t, "sign Cleo in", func(callback connect.ApiCallback[*sdk.AuthLoginWithPasswordResult]) {
+			api.AuthLoginWithPassword(&sdk.AuthLoginWithPasswordArgs{UserAuth: person.Email, Password: "password"}, callback)
+		})
+		if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == "" {
+			t.Fatal("Cleo did not sign in to her app")
+		}
+		api.SetByJwt(signedIn.Network.ByJwt)
+		return signedIn.Network.ByJwt
+	})
+	network.api, network.screens = api, screens
+	return network
+}
+
+// The network of a new person, Cleo, by the token her sign-in answers.
+func openMerge5Network(ctx context.Context, t testing.TB, world *World, signIn func(person *WorldPerson) string) *merge5Network {
 	t.Helper()
 	person, err := world.NewPerson(ctx, "cleo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var signedIn model.AuthLoginWithPasswordResult
-	site1LoginCall(t, ctx, world.T3().Api(), http.MethodPost, "/auth/login-with-password", "",
-		&model.AuthLoginWithPasswordArgs{UserAuth: person.Email, Password: "password"}, &signedIn)
-	if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == nil {
-		t.Fatal("Cleo did not sign in")
-	}
-	bearer := "Bearer " + *signedIn.Network.ByJwt
+	bearer := "Bearer " + signIn(person)
 	if _, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
 		Name:          "cleo",
 		NetworkId:     person.PersonalNetworkId,
@@ -246,8 +278,8 @@ func newMerge5Network(ctx context.Context, t testing.TB, world *World) *merge5Ne
 	}
 }
 
-// Requires the counts the sessions list shows Cleo: her sign-ins, the clients her keys made, and how many of those the
-// cap leaves out.
+// Requires what Cleo's Sessions screen shows her, her sign-ins and the clients her keys made, and what the api counts
+// for the cap, which leaves out exempt of those clients.
 func (self *merge5Network) requireSessions(ctx context.Context, t testing.TB, when string, signins int, keyClients int, exempt int) {
 	t.Helper()
 	var result session.NetworkSessionsResult
@@ -269,6 +301,43 @@ func (self *merge5Network) requireSessions(ctx context.Context, t testing.TB, wh
 	if len(result.Sessions) != counts.Live || current != 1 {
 		t.Errorf("%s, the list holds %d sessions of %d, with Cleo's own sign-in %d times", when, len(result.Sessions), counts.Live, current)
 	}
+	if self.api == nil {
+		return
+	}
+	self.screens.Showed(merge5Phone, "sessions "+when, self.sessionsScreen(ctx, t, when))
+	self.screens.Says(merge5Phone, "sessions "+when, merge5SessionsText(signins, true, keyClients, 0))
+}
+
+// Opens the Sessions screen of Cleo's app, and answers what its first reading says.
+func (self *merge5Network) sessionsScreen(ctx context.Context, t testing.TB, when string) string {
+	t.Helper()
+	screen := sdk.NewClientSessionViewControllerWithApi(ctx, self.api)
+	defer screen.Close()
+	screen.Start()
+	var snapshot *sdk.ClientSessionSnapshot
+	if err := controlPlaneAwait(ctx, merge5ScreenTimeout, 20*time.Millisecond, func() (bool, error) {
+		snapshot = screen.GetSnapshot()
+		if snapshot.Error != nil {
+			return false, fmt.Errorf("the screen says %q", snapshot.Error.Message)
+		}
+		return snapshot.Loaded, nil
+	}); err != nil {
+		t.Fatalf("%s, Cleo's Sessions screen did not load: %v", when, err)
+	}
+	keyClients, others := 0, 0
+	for i := range snapshot.Groups.Len() {
+		if group := snapshot.Groups.Get(i); group.Kind == sdk.ClientSessionGroupApiClients {
+			keyClients += group.Count
+		} else {
+			others += group.Count
+		}
+	}
+	return merge5SessionsText(snapshot.SessionCount, 0 < snapshot.Sessions.Len() && snapshot.Sessions.Get(0).Current, keyClients, others)
+}
+
+// What a Sessions screen with these rows says.
+func merge5SessionsText(signins int, currentFirst bool, keyClients int, others int) string {
+	return fmt.Sprintf("%d signed in, this device first: %t; %d API clients; %d other clients", signins, currentFirst, keyClients, others)
 }
 
 // Waits until the network has want sidecars connected.
@@ -307,18 +376,27 @@ func (self *merge5Network) clientOf(t testing.TB, running *sidecart3.T3Sidecar) 
 	return &merge5Client{clientId: server.Id(identity.ClientId), bearer: "Bearer " + token}
 }
 
-// An API key Cleo makes on her account.
+// An API key Cleo makes, in her app where she has one.
 func (self *merge5Network) apiKey(ctx context.Context, t testing.TB) string {
 	t.Helper()
-	var result model.CreateApiKeyResult
-	site1LoginCall(t, ctx, self.world.T3().Api(), http.MethodPost, "/account/api-key", self.bearer, &model.CreateApiKeyArgs{Name: "runners"}, &result)
+	if self.api == nil {
+		var result model.CreateApiKeyResult
+		site1LoginCall(t, ctx, self.world.T3().Api(), http.MethodPost, "/account/api-key", self.bearer, &model.CreateApiKeyArgs{Name: "runners"}, &result)
+		if result.Error != nil || result.ApiKey == "" {
+			t.Fatalf("the API key was refused: %+v", result.Error)
+		}
+		return result.ApiKey
+	}
+	result := userHomeAnswer(ctx, t, "make the API key", func(callback connect.ApiCallback[*sdk.CreateApiKeyResult]) {
+		self.api.CreateApiKey(&sdk.CreateApiKeyArgs{Name: "runners"}, callback)
+	})
 	if result.Error != nil || result.ApiKey == "" {
 		t.Fatalf("the API key was refused: %+v", result.Error)
 	}
 	return result.ApiKey
 }
 
-// A client made with the API key, or the code of its refusal. One that serves no egress is strict_exp, as every sidecar's
+// A client a script makes with the API key alone, or the code of its refusal. One that serves no egress is strict_exp, as every sidecar's
 // is (QD-1699).
 func (self *merge5Network) apiKeyClient(ctx context.Context, t testing.TB, apiKey string, name string, noEgress bool) (client *merge5Client, refusal string) {
 	t.Helper()
@@ -343,15 +421,35 @@ func (self *merge5Network) apiKeyClient(ctx context.Context, t testing.TB, apiKe
 	return &merge5Client{clientId: *result.ClientId, bearer: "Bearer " + *result.ByClientJwt}, ""
 }
 
-// Cleo removes client.
+// Cleo removes client from the devices her app lists.
 func (self *merge5Network) remove(ctx context.Context, t testing.TB, client *merge5Client) {
 	t.Helper()
-	var result model.RemoveNetworkClientResult
-	site1LoginCall(t, ctx, self.world.T3().Api(), http.MethodPost, "/network/remove-client", self.bearer,
-		&model.RemoveNetworkClientArgs{ClientId: client.clientId}, &result)
-	if result.Error != nil {
-		t.Fatalf("remove the client: %+v", result.Error)
+	clientId, err := sdk.ParseId(client.clientId.String())
+	if err != nil {
+		t.Fatal(err)
 	}
+	devices := self.api.OpenManageDevicesViewController()
+	defer devices.Close()
+	await := func(what string, listed bool) {
+		t.Helper()
+		if err := controlPlaneAwait(ctx, merge5ScreenTimeout, 20*time.Millisecond, func() (bool, error) {
+			snapshot := devices.GetSnapshot()
+			if snapshot.ErrorId != sdk.ManageDevicesErrorNone {
+				return false, fmt.Errorf("the screen says %q", snapshot.ErrorId)
+			}
+			found := false
+			for i := range snapshot.Devices.Len() {
+				found = found || snapshot.Devices.Get(i).ClientId.Cmp(clientId) == 0
+			}
+			return snapshot.Loaded && snapshot.RemovingClientId == nil && found == listed, nil
+		}); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	devices.Start()
+	await("Cleo's devices do not list the client", true)
+	devices.RemoveDevice(clientId)
+	await("Cleo's devices still list the client she removed", false)
 	if model.GetNetworkClient(ctx, client.clientId) != nil {
 		t.Error("the removed client is still active")
 	}

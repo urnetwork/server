@@ -11,8 +11,9 @@ package model
 //	           sidecarRemovesAtApi posts; every header it holds names the caller's network
 //	signer     the caller's own sidecar: signer_id names the sidecar the caller's client is bound to, with no key_id,
 //	           and the signature verifies under that sidecar's identity key as api's sidecar_identity holds it
-//	caller     a client token of an untagged, non-ephemeral, top-level client of the network, active and bound to a
-//	           sidecar of the network whose identity is active
+//	caller     a client token of an untagged, non-ephemeral client of the network, active and bound to a sidecar of
+//	           the network whose identity is active: a daemon's own top-level client, or an app's, a child of its
+//	           device's client (D-CORE-4)
 //	network    one whose log is in a local store (NetworkLogLocal), a downgrade's grace included, since api's frozen
 //	           copy takes no revocation either; a network whose log is api's applies its revocations from that log
 //	           (config_log_effects.go) and refuses one here
@@ -109,9 +110,10 @@ type removeClientSignedCaller struct {
 	memberId    server.Id
 }
 
-// The caller's client as a signed removal takes it: an active, top-level, untagged and non-ephemeral client of the
-// network, with the current binding of an active sidecar. The effect transaction holds the identity lock and
-// share-locks both client records until it commits.
+// The caller's client as a signed removal takes it: an active, untagged and non-ephemeral client of the network, with
+// the current binding of an active sidecar. An app's is a child of its device's client, and the binding tells it from
+// a sidecar's window clients, which have none. The effect transaction holds the identity lock and share-locks both
+// client records until it commits.
 func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, networkId server.Id, clientId server.Id, lockClient bool) (caller *removeClientSignedCaller) {
 	lock := ""
 	if lockClient {
@@ -134,7 +136,6 @@ func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, 
 					network_client.client_id = $1 AND
 					network_client.network_id = $2 AND
 					network_client.active AND
-					network_client.source_client_id IS NULL AND
 					NOT network_client_owner.tagged AND
 					NOT network_client_owner.ephemeral AND
 					sidecar_identity.network_id = $2 AND
@@ -616,9 +617,10 @@ func init() {
 // and for a paid network whether api holds no head for it. An ephemeral client's enrollment waits for base 1 at api
 // unless the network's log is local (enrollNetworkClientWithSettings), and an adoption writes the head, so a paid
 // network with an ephemeral client and no head is one whose log its upgrade has not yet adopted (NetworkLogLocal's
-// paid case). Without MG2 the free tier alone answers.
-func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
+// paid case). Without MG2 the free tier alone answers. While the process does not know the switch, the answer is as if
+// it were on, for the caller to refuse on.
+func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, settings *NetworkLogLocalSettings) bool {
+	if !settings.CommunityLocal && !settings.Unknown {
 		return false
 	}
 	_, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId)
@@ -636,9 +638,11 @@ func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId se
 // A reap's callback (reapEphemeralClientInTx), in its transaction after the client's deactivation: on a network whose
 // log is in a local store, a sidecar whose last live client was reaped is revoked with reason deactivated, as a
 // reap's tick and its effects revoke it on Pro and Team. Reaping uses read committed. The next query sees binds or
-// other reaps that committed while it waited for the identity lock.
+// other reaps that committed while it waited for the identity lock. While the process does not know whether the network's
+// log is local, the reap that would revoke is undone and tried again at a later pass, so no sidecar is left standing.
 func revokeReapedLocalSidecarInTx(ctx context.Context, tx server.PgTx, networkId server.Id, clientId server.Id) {
-	if !server.SidecarMg1Linked() || !reapedNetworkLogLocalInTx(ctx, tx, networkId) {
+	settings := GetNetworkLogLocalSettings()
+	if !server.SidecarMg1Linked() || !reapedNetworkLogLocalInTx(ctx, tx, networkId, settings) {
 		return
 	}
 	var sidecarId server.Id
@@ -683,6 +687,9 @@ func revokeReapedLocalSidecarInTx(ctx context.Context, tx server.PgTx, networkId
 	).Scan(&liveClient))
 	if liveClient {
 		return
+	}
+	if settings.Unknown {
+		server.Raise(ErrNetworkLogLocalUnknown)
 	}
 	server.Raise(removeConfigSidecarInTx(ctx, tx, networkId, sidecarId, sidecar.RevocationReasonDeactivated, server.NowUtc()))
 }

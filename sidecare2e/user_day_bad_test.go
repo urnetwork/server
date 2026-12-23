@@ -26,12 +26,12 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
 	day4People       = 20
 	day4DefaultSeed  = uint64(410540207)
-	day4Note         = "Both storage services were unavailable. Check the recovered rehearsal copy."
 	day4ClockDriftAt = 45 * time.Minute
 )
 
@@ -45,6 +45,7 @@ type userDay4Schedule struct {
 	extraAt                                             time.Duration
 	extraBlock                                          string
 	extraReader                                         int
+	parted, lost, agent                                 int
 }
 
 // Draws only safe phase orders and distinct actors. Index zero is the owner.
@@ -67,6 +68,7 @@ func planUserDay4(seed uint64) userDay4Schedule {
 	schedule.extraAt = time.Duration(46+random.IntN(3)) * time.Minute
 	schedule.extraBlock = blocks[random.IntN(len(blocks))]
 	schedule.extraReader = people[4] + 1
+	schedule.parted, schedule.lost, schedule.agent = people[5]+1, people[6]+1, people[7]+1
 	return schedule
 }
 
@@ -108,14 +110,15 @@ func TestE2eUserDay4(t *testing.T) {
 		t.Fatal(bursts.seedError)
 	}
 	schedule := planUserDay4(bursts.Seed)
+	closing := newTierWholeClose(t, "DAY-4", false)
 	qualification := userDay4QualificationFor(t, bursts.Seed)
 	if schedule != planUserDay4(bursts.Seed) {
 		t.Fatal("the seed did not reproduce the same fault schedule")
 	}
-	t.Logf("DAY-4 replay seed %d via %s, outage %s, %s restored %s, %s restored %s, removal %s; EVS reader %d, key reader %d, departing %d, restarting %d",
+	t.Logf("DAY-4 replay seed %d via %s, outage %s, %s restored %s, %s restored %s, removal %s; EVS reader %d, key reader %d, departing %d with their enclave, restarting %d, parted link %d, lost device %d, second agent %d",
 		schedule.seed, worldBurstSeedEnv, schedule.faultAt,
 		schedule.firstBlock, schedule.firstRestoreAt, schedule.secondBlock, schedule.secondRestoreAt, schedule.removalAt,
-		schedule.evsReader, schedule.keyReader, schedule.departing, schedule.restarting)
+		schedule.evsReader, schedule.keyReader, schedule.departing, schedule.restarting, schedule.parted, schedule.lost, schedule.agent)
 
 	var verifiedExtraFaults int
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -134,6 +137,7 @@ func TestE2eUserDay4(t *testing.T) {
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(worldSettings, "")
+		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 15*time.Minute)
@@ -170,7 +174,7 @@ func TestE2eUserDay4(t *testing.T) {
 		}
 		defer churn.release()
 		churn.team = churn.addNetwork(team.WorldNetwork, team, true)
-		people := enrollUserDay4People(ctx, t, world, team, churn.team)
+		people := enrollUserDay4People(ctx, t, world, team, churn.team, schedule.parted)
 		owner, observer := team.Owner.Devices()[0], team.Owner.Devices()[1]
 		repo, err := team.CreateRepo(ctx, owner, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {
@@ -182,7 +186,10 @@ func TestE2eUserDay4(t *testing.T) {
 				t.Fatalf("grant the shared writer role to %s: %v", person.member.Name, err)
 			}
 		}
-		churn.team.evs = newEvsConcurrencyRepo("the bad day's shared files", repoId)
+		// what the Team wrote is its own: no server's store or log may hold it
+		private := closing.currentCapture()
+		note := "Both storage services were unavailable. " + private.CanaryText("note of the outage")
+		churn.team.evs = newEvsConcurrencyRepo(private.CanaryText("shared files"), repoId)
 		churn.team.evsCase = &evsConcurrencyCase{t: t, settings: settings.Evs, world: world, repos: []*evsConcurrencyRepo{churn.team.evs}}
 		churn.team.configRepoId, err = gkmConcurrencyConfigRepoId(owner)
 		if err != nil {
@@ -210,6 +217,13 @@ func TestE2eUserDay4(t *testing.T) {
 		if len(baseline) != day4People {
 			t.Fatalf("%d participants acknowledged baseline writes, want %d", len(baseline), day4People)
 		}
+		closing.Screens().Showed("the first writer", "the shared file", string(baseline[0].content))
+
+		clock.AdvanceTo(start.Add(userDay4PartedAt))
+		partUserDay4Link(ctx, t, churn, people[schedule.parted], people[schedule.evsReader], baseline, func() { clock.AdvanceTo(start.Add(userDay4JoinedAt)) })
+		room := openUserDay4Room(ctx, t, churn, team, people[schedule.departing])
+		room.read(ctx, t, "before the outage", baseline)
+		agents := startUserDay4Agents(ctx, t, repoId, people[schedule.departing], people[schedule.agent])
 
 		evsProbe := people[schedule.evsReader].device
 		keyProbe := people[schedule.keyReader].device.device
@@ -243,7 +257,7 @@ func TestE2eUserDay4(t *testing.T) {
 		// This goes through the same signed outbox that later flushes to EVS.
 		refs, appendErr := writer.Writer().Append(&sidecar.RecordDraft{
 			Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceObserved, NoSession: true,
-			Body: &protocol.CoordinationBody{Text: day4Note},
+			Body: &protocol.CoordinationBody{Text: note},
 		})
 		group.Wait()
 		if err := errors.Join(probed[:]...); err != nil {
@@ -253,6 +267,7 @@ func TestE2eUserDay4(t *testing.T) {
 			refs[0].Seq == 0 || refs[0].EntryId == (sidecar.Id{}) {
 			t.Fatalf("the owner did not keep one local signed team note during both outages: %v", appendErr)
 		}
+		agents.claimWhileDown(ctx, t, private.CanaryText("claim of an agent"))
 		if _, available := world.Block(WorldBlockGkm).Status(); available {
 			t.Fatal("GKM returned before both concurrent observations finished")
 		}
@@ -285,12 +300,14 @@ func TestE2eUserDay4(t *testing.T) {
 		if err := errors.Join(checkEvs(ctx, true), checkGkm(ctx, true)); err != nil {
 			t.Fatalf("the refused operations did not work again after recovery: %v", err)
 		}
+		room.read(ctx, t, "after the outage", baseline)
 		quotaCommits := teamQuota.recover(ctx)
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatalf("flush the note recorded during the outage: %v", err)
 		}
 		provider.recover(ctx)
-		verifyUserDay4Note(ctx, t, reader.Reader(), refs[0], owner.Sidecar().Identity().SidecarId)
+		verifyUserDay4Note(ctx, t, reader.Reader(), refs[0], owner.Sidecar().Identity().SidecarId, note)
+		agents.handOver(ctx, t, closing)
 		// Every seed restores both services by minute 44. The seeded extra cut begins no earlier than minute 46.
 		clock.AdvanceTo(start.Add(day4ClockDriftAt))
 		if clock.Now().Sub(start) != day4ClockDriftAt {
@@ -314,12 +331,16 @@ func TestE2eUserDay4(t *testing.T) {
 		checkStoreRead := openUserDay4EvsProbe(t, churn, people[schedule.restarting].device, baseline)
 		checkUserDay4StoreLoss(ctx, t, world, team, owner, observer, checkStoreRead)
 
+		clock.AdvanceTo(start.Add(userDay4LostAt))
+		replacement := loseUserDay4Device(ctx, t, churn, team, owner, people[schedule.lost], baseline)
+
 		clock.AdvanceTo(start.Add(schedule.removalAt))
 		departing := people[schedule.departing]
 		departingClient := server.Id(departing.device.device.Sidecar().Identity().ClientId)
 		departing.device.stateLock.Lock()
 		departing.device.departed = true
 		departing.device.stateLock.Unlock()
+		team.Retire(room.machine)
 		if _, err := team.RemoveMember(ctx, team.Owner, owner, departing.member); err != nil {
 			t.Fatalf("file the selected participant's ordinary device and membership removal: %v", err)
 		}
@@ -329,6 +350,8 @@ func TestE2eUserDay4(t *testing.T) {
 		if err != nil || active[departingClient] {
 			t.Fatalf("the removed member's client remained active in the hosted state: %v", err)
 		}
+		room.requireGone(ctx, t, team, owner)
+		agents.requireOnlyStaying(ctx, t)
 		restarted := people[schedule.restarting].device
 		restartId := restarted.device.Sidecar().Identity().SidecarId
 		if err := restarted.device.Restart(ctx); err != nil {
@@ -348,8 +371,8 @@ func TestE2eUserDay4(t *testing.T) {
 		if clock.Now().Sub(start) != time.Hour {
 			t.Fatal("the replay did not end after exactly one fixture hour")
 		}
-		survivors := slices.DeleteFunc(slices.Clone(writers), func(device *churnLoadDevice) bool {
-			return device == departing.device
+		survivors := slices.DeleteFunc(append(slices.Clone(writers), replacement), func(device *churnLoadDevice) bool {
+			return device == departing.device || device == people[schedule.lost].device
 		})
 		writeUserDay4Files(ctx, t, churn, "survivor writes after recovery", survivors)
 		expectedFileCommits := day4People + (day4People - 1) + 1 + quotaCommits // baseline, survivors, clock and quota
@@ -359,9 +382,16 @@ func TestE2eUserDay4(t *testing.T) {
 		churn.checkMembership(ctx, "end of the bad day")
 		churn.checkEvs(ctx, "end of the bad day", true)
 		churn.checkAlarms("end of the bad day")
-		verifyUserDay4Note(ctx, t, reader.Reader(), refs[0], owner.Sidecar().Identity().SidecarId)
+		verifyUserDay4Note(ctx, t, reader.Reader(), refs[0], owner.Sidecar().Identity().SidecarId, note)
+		closing.Screens().Showed("the owner's other device", "the note", note)
 		checkUserDay4Ledger(ctx, t, world, team)
 		provider.reconcile(ctx)
+		closing.leaveOut("the churn ledger counts every acknowledged write, the usage journal every byte and the provider's ledger every charge, each once, in the steps above",
+			sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
+		closing.leaveOut("every live device's verified log is compared with each join, removal and revocation above, and the outage's note with its signer",
+			sidecartest.CaseCheckRecord)
+		closing.leaveOut("the day's people work through their devices' cores, and the case opens no app", sidecartest.CaseCheckScreen)
+		closing.finish(ctx, t)
 		t.Logf("DAY-4 replay %d reached its fixture hour with %d original participants and %d verified file commits",
 			schedule.seed, len(people), len(churn.team.evs.commitList()))
 	})
@@ -421,11 +451,14 @@ func checkUserDay4ExtraFault(ctx context.Context, t testing.TB, world *World, bl
 type userDay4Person struct {
 	member *WorldTeamMember
 	device *churnLoadDevice
+	// the device's own link, of the one participant whose link parts
+	link *sidecart3.T3DeviceLink
 }
 
 // Uses the real invite, app acceptance and signed device admission for each
-// member. The second owner device independently reads the owner's record.
-func enrollUserDay4People(ctx context.Context, t testing.TB, world *World, team *WorldTeam, network *churnLoadNetwork) []*userDay4Person {
+// member. The second owner device independently reads the owner's record. The
+// participant at parted has a link of their own, which the case cuts.
+func enrollUserDay4People(ctx context.Context, t testing.TB, world *World, team *WorldTeam, network *churnLoadNetwork, parted int) []*userDay4Person {
 	t.Helper()
 	people := []*userDay4Person{{member: team.Owner, device: network.owner()}}
 	network.enrolled = slices.Clone(network.devices)
@@ -448,7 +481,13 @@ func enrollUserDay4People(ctx context.Context, t testing.TB, world *World, team 
 		if _, err := team.AdmitMember(ctx, owner, member); err != nil {
 			t.Fatalf("admit %s in the signed config: %v", name, err)
 		}
-		devices, err := team.AddMemberDevices(ctx, member, invite, 1)
+		var devices []*sidecart3.T3Device
+		var link *sidecart3.T3DeviceLink
+		if index == parted {
+			devices, link, err = enrollUserDay4Linked(ctx, team, member, invite)
+		} else {
+			devices, err = team.AddMemberDevices(ctx, member, invite, 1)
+		}
 		if err != nil || len(devices) != 1 {
 			t.Fatalf("enroll the fixture device for %s: %v", name, err)
 		}
@@ -456,7 +495,7 @@ func enrollUserDay4People(ctx context.Context, t testing.TB, world *World, team 
 		network.devices = append(network.devices, device)
 		network.enrolled = append(network.enrolled, device)
 		network.joined = append(network.joined, member)
-		people = append(people, &userDay4Person{member: member, device: device})
+		people = append(people, &userDay4Person{member: member, device: device, link: link})
 	}
 	if len(team.Members()) != day4People {
 		t.Fatalf("the world enrolled %d people, want %d", len(team.Members()), day4People)
@@ -625,7 +664,7 @@ func userDay4Record(ctx context.Context, t testing.TB, device *sidecart3.T3Devic
 }
 
 // Verifies exactly one copy of the signed outage note on the independent reader.
-func verifyUserDay4Note(ctx context.Context, t testing.TB, reader *sidecar.RecordReader, ref *sidecar.RecordEntryRef, signer sidecar.Id) {
+func verifyUserDay4Note(ctx context.Context, t testing.TB, reader *sidecar.RecordReader, ref *sidecar.RecordEntryRef, signer sidecar.Id, note string) {
 	t.Helper()
 	if err := reader.Sync(ctx, ref.LogId); err != nil {
 		t.Fatalf("open the recovered signed note on the independent reader: %v", err)
@@ -634,7 +673,7 @@ func verifyUserDay4Note(ctx context.Context, t testing.TB, reader *sidecar.Recor
 	entries, _ := reader.EntriesOfKinds(ref.LogId, 0, sidecar.RecordKindNote)
 	for _, entry := range entries {
 		var body protocol.CoordinationBody
-		if proto.Unmarshal(entry.Body, &body) != nil || body.GetText() != day4Note {
+		if proto.Unmarshal(entry.Body, &body) != nil || body.GetText() != note {
 			continue
 		}
 		if entry.EntryId != ref.EntryId || entry.Leaf != ref.Leaf || entry.State != sidecar.RecordEntryLive ||

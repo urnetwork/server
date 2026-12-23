@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -31,9 +32,10 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// The hosted single-member recovery through the stock CLI and daemon.
-// This does not stand in for the app recovery, team, or Island journeys.
-func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
+// Dana recovers in a terminal, by the stock `ur login --recover` and its daemon, which take the 12 words from the
+// terminal alone.
+func TestE2eUserStart5Terminal(t *testing.T) {
+	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
@@ -178,6 +180,28 @@ func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// her words as arguments, in the environment or on stdin start no recovery
+		for given, offer := range map[string]func(command *exec.Cmd){
+			"as arguments":    func(command *exec.Cmd) { command.Args = append(command.Args, strings.Fields(string(words))...) },
+			"as one argument": func(command *exec.Cmd) { command.Args[len(command.Args)-1] += "=" + string(words) },
+			"on stdin":        func(command *exec.Cmd) { command.Stdin = strings.NewReader(string(words) + "\n") },
+			"in the environment": func(command *exec.Cmd) {
+				command.Env = append(slices.Clone(command.Env), "RECOVERY_CODE="+string(words), "UR_RECOVERY_CODE="+string(words), "URNETWORK_RECOVERY_CODE="+string(words))
+			},
+		} {
+			step, cancel := context.WithTimeout(ctx, 20*time.Second)
+			command := fresh.command(step, "login", "--recover")
+			command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			offer(command)
+			output, err := command.CombinedOutput()
+			cancel()
+			if command.ProcessState == nil || command.ProcessState.ExitCode() <= 0 || userStart5NativeWindow.Match(output) || bytes.Contains(output, []byte("this device is admitted")) {
+				t.Errorf("ur took the words %s: %v", given, err)
+			}
+			if after, err := sequencer.Tip(ctx, network.NetworkId); err != nil || !proto.Equal(before, after) {
+				t.Fatalf("the words %s changed the authorization tip: %v", given, err)
+			}
+		}
 		mistyped := []byte("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon")
 		invalid, err := enterUserStart5Native(t, ctx, fresh, mistyped)
 		if err == nil || !bytes.Contains(invalid, []byte(sidecar.ErrRecoveryCodeChecksum.Error())) {
@@ -289,6 +313,7 @@ func TestE2eUserStart5HostedNativeTerminalRecovery(t *testing.T) {
 			sidecartest.CaseCheckRecord)
 		closing.finish(ctx, t)
 		t.Log("stock ur checked the checksum, waited 72 hours, verified the original genesis, reopened the signed file, and revoked both lost identities")
+		run.Complete()
 	})
 }
 

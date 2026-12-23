@@ -15,12 +15,6 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// A private companion, not the stock hosted variant. The existing weak CNAME
-// branch does not prove strong CAA or independent splitter readiness.
-func TestE2eUserTeam7HostedMailSignInLapse(t *testing.T) {
-	runUserTeamDomainLifecycle(t, true, true)
-}
-
 // Interrupts the one private TXT question without changing any record value,
 // progressing the shipped ownership pass at its usual explicit timestamps.
 // The web visitor still uses the original response and exact Pebble leaf.

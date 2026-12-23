@@ -31,9 +31,11 @@ const (
 	userTeeShapeInterval = 20 * time.Millisecond
 	userTeeShapeBytes    = 1024
 	userTeeShapeGroup    = 8
+	// Of a long answer, the token no later than which the first has to be on the phone.
+	userTeeFirstBound = 5
 )
 
-// One answer of the enclave's model, a token at a time. After the first it waits for release, nil for no wait.
+// One answer of the enclave's model, a token at a time. Before the fifth it waits for release, nil for no wait.
 type userTeeSpoken struct {
 	tokens  []string
 	release chan struct{}
@@ -47,11 +49,14 @@ type userTeeSpeaker struct {
 	answers   []*userTeeSpoken
 	// How many tokens left the model in all.
 	spoken int
+	// How often the model was asked, whether it had an answer or not.
+	asked int
 }
 
 // See sidecar.InferLocalEngine.
 func (self *userTeeSpeaker) Generate(ctx context.Context, _ *sidecar.InferCall, emit sidecar.InferEmit) error {
 	self.speakLock.Lock()
+	self.asked += 1
 	if len(self.answers) == 0 {
 		self.speakLock.Unlock()
 		return fmt.Errorf("the enclave's model was asked once more than it was given answers")
@@ -61,7 +66,7 @@ func (self *userTeeSpeaker) Generate(ctx context.Context, _ *sidecar.InferCall, 
 	self.speakLock.Unlock()
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
 	for index, token := range answer.tokens {
-		if index == 1 && answer.release != nil {
+		if index == userTeeFirstBound-1 && answer.release != nil {
 			select {
 			case <-answer.release:
 			case <-ctx.Done():
@@ -99,6 +104,8 @@ type userTeeRelay struct {
 
 	stateLock sync.Mutex
 	flows     []*userTeeRelayFlow
+	// The enclave is out of the device's reach until it is back.
+	away bool
 }
 
 // One write of the enclave's, as the relay saw it.
@@ -151,8 +158,16 @@ func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar
 		flow.ended = true
 	})
 	self.stateLock.Lock()
-	self.flows = append(self.flows, flow)
+	away := self.away
+	if !away {
+		self.flows = append(self.flows, flow)
+	}
 	self.stateLock.Unlock()
+	if away {
+		device.Close()
+		flow.end()
+		return nil, errUserBot5Asleep
+	}
 	go func() {
 		defer flow.end()
 		io.Copy(enclave, near)
@@ -431,10 +446,63 @@ func userTeeHarnessLog(world *userImportRoomWorld, room *userImportRoom) string 
 	return strings.Join(lines[max(0, len(lines)-20):], "\n")
 }
 
+// Every event of the enclave's own Harness, also those its link never carries, kept for a failure.
+type userTeeInside struct {
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+}
+
+func (self *userTeeInside) take(event *sidecar.HarnessEvent) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.events = append(self.events, event)
+}
+
+func (self *userTeeInside) all() []*sidecar.HarnessEvent {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.events)
+}
+
+// The last 40 of events, a line each.
+func userTeeEventLines(events []*sidecar.HarnessEvent) string {
+	lines := []string{}
+	for _, event := range events[max(0, len(events)-40):] {
+		data, err := json.Marshal(event)
+		if err != nil {
+			data = []byte(err.Error())
+		}
+		lines = append(lines, fmt.Sprintf("%d %s %s", event.Seq, event.Type, data[:min(len(data), 400)]))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Every whole message the phone has shown, a line each, as its app reads them.
+func (self *userBot5Device) messagesText(t testing.TB) string {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	text := &strings.Builder{}
+	for _, event := range self.events {
+		if event.Type != sidecar.HarnessEventMessageEnd {
+			continue
+		}
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.Write(data)
+		text.WriteByte('\n')
+	}
+	return text.String()
+}
+
 // See INTEGRATION.md, TEE-13.
 func TestE2eUserTee13(t *testing.T) {
 	qualification := readUserToolQualification(t, "TEE-13")
+	closing := newCaseClose(t, "TEE-13", nil)
 	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld = closing.join
 	settings.Name, settings.Measured = "dana-tee13", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
 	for _, published := range readSafetyDisclosures(t) {
@@ -445,6 +513,7 @@ func TestE2eUserTee13(t *testing.T) {
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, first, prompt = "harbor", "Maple-canary", "Juniper canary: tell me the whole story."
+		world.public.expectImportWindows(closing)
 		// at her desk she reads who runs the room before she launches her first
 		world.readsNotice(t, userImportRoomProviderText)
 		// her desk has run agents before: an enclave's agent files its card in her agents repo, which only an untagged
@@ -479,6 +548,25 @@ func TestE2eUserTee13(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start an agent in %s from her phone: %v, relayed %s\nthe enclave logged:\n%s", phone.harness, err, relay.told(), userTeeHarnessLog(world, room))
 		}
+		harness, err := core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		inside := &userTeeInside{}
+		defer harness.Subscribe(inside.take)()
+		defer func() {
+			if !t.Failed() {
+				return
+			}
+			speaker.speakLock.Lock()
+			asked, spoken := speaker.asked, speaker.spoken
+			speaker.speakLock.Unlock()
+			phone.stateLock.Lock()
+			shown := slices.Clone(phone.events)
+			phone.stateLock.Unlock()
+			t.Logf("the model was asked %d times and said %d tokens, relayed %s\nthe enclave's events:\n%s\nher phone's events:\n%s\nthe enclave logged:\n%s",
+				asked, spoken, relay.told(), userTeeEventLines(inside.all()), userTeeEventLines(shown), userTeeHarnessLog(world, room))
+		}()
 		phone.watch(ctx, t, agentId)
 		flow := relay.link(ctx, t)
 		flow.settled(ctx, t, "the link", 0)
@@ -498,19 +586,23 @@ func TestE2eUserTee13(t *testing.T) {
 			return len(phone.events)
 		}
 
-		// Step 1: a long answer, whose model stops after its first token until the phone shows it. So the first token is
-		// there before the model has said a second, and the enclave's records go on at their rate through the silence.
-		story := &userTeeSpoken{tokens: []string{first}, release: make(chan struct{})}
-		for index := range 200 {
-			story.tokens = append(story.tokens, fmt.Sprintf(" word%03d", index))
+		// Step 1: a long answer, whose model stops before its fifth token until the phone shows the first. So the first is
+		// there no later than the fifth, and the enclave's records go on at their rate through the silence. Each token ends
+		// its word: the Harness keeps text that ends inside a word until the word's end, shaped or not, since it could be
+		// the start of a credential (sidecar's harness_scrub.go), and tokens said at once reach it as one text.
+		const last = "word199"
+		story := &userTeeSpoken{tokens: []string{first + " "}, release: make(chan struct{})}
+		for index := range 199 {
+			story.tokens = append(story.tokens, fmt.Sprintf("word%03d ", index))
 		}
+		story.tokens = append(story.tokens, last)
 		speaker.give(story)
 		from, start := flow.count(), shown()
 		if err := phone.view.Prompt(agentId, prompt); err != nil {
 			t.Fatal(err)
 		}
 		phone.await(ctx, t, "the first token", shows(start, sidecar.HarnessEventMessageUpdate, first))
-		if spoken := speaker.spokenCount(); spoken != 1 {
+		if spoken := speaker.spokenCount(); userTeeFirstBound <= spoken {
 			t.Errorf("the phone showed the first token after the model said %d", spoken)
 		}
 		quiet := flow.count()
@@ -524,7 +616,7 @@ func TestE2eUserTee13(t *testing.T) {
 			t.Errorf("while the model said nothing the enclave sent a record each %s, wanted %s", median, userTeeShapeInterval)
 		}
 		close(story.release)
-		phone.await(ctx, t, "the whole answer", shows(start, sidecar.HarnessEventMessageEnd, story.tokens[len(story.tokens)-1]))
+		phone.await(ctx, t, "the whole answer", shows(start, sidecar.HarnessEventMessageEnd, last))
 		phone.await(ctx, t, "the story's end", shows(start, sidecar.HarnessEventAgentSettled, ""))
 		long := flow.settled(ctx, t, "the long answer", from)
 		size := requireUserTeeShaped(t, "the long answer", long)
@@ -580,14 +672,21 @@ func TestE2eUserTee13(t *testing.T) {
 		if spoken := speaker.spokenCount(); spoken != len(story.tokens)+1 {
 			t.Errorf("the model said %d tokens, wanted each once: %d", spoken, len(story.tokens)+1)
 		}
-		harness, err := core.Harness()
-		if err != nil {
-			t.Fatal(err)
-		}
 		runId := userBot4Agent(t, harness, agentId).Run().Id()
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, first)
-		world.requirePrivate(t, map[string]string{"TEE-13 prompt": "Juniper canary", "TEE-13 answer": first})
+
+		// what she typed and what the model said are for her devices alone
+		capture := closing.currentCapture()
+		closing.Plant(capture, "a prompt", prompt)
+		closing.Plant(capture, "an answer's first token", first)
+		closing.Plant(capture, "an answer", first+" word000 word001")
+		closing.Screens().Showed("phone", "the agent's run", phone.messagesText(t))
+		closing.Screens().Says("phone", "the agent's run", prompt, first+" word000 word001", last, "Yes.")
+		closing.Screens().Showed("phone", "the run's history", world.historyText(ctx, t, runId))
+		closing.Screens().Says("phone", "the run's history", prompt, first, last)
+		world.expectRoomEnds(closing, room)
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

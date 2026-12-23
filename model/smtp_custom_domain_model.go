@@ -16,8 +16,10 @@ package model
 //	             its record written at <sel>._domainkey.<net>.<root> as the network's own are
 //	delegation   one row of kind delegated at the network's label apex names _domainkey.<domain> for each of its
 //	             verified domains (DNS-M9-02's DnsSetDelegatedZonesInTx), so dns answers a selector under a
-//	             delegated _domainkey.<domain> from the network's own key row and from no other network's. Each
-//	             publish naming a custom domain writes it in the publish's transaction, and the transaction that
+//	             delegated _domainkey.<domain> from the network's own key row and from no other network's. Showing
+//	             the records that delegate a domain writes it first (addSmtpCustomDomainDelegation), so the name
+//	             servers answer before the customer's DNS host names them and no check finds the delegation lame, and
+//	             each publish naming a custom domain writes it in the publish's transaction. The transaction that
 //	             removes or drops a verified domain withdraws the domain from it
 //	             (SmtpWithdrawCustomDomainDelegationInTx), so no delegation outlives its domain's row (§2.8 dns-1's
 //	             ttl, QD-1080), and another network that verifies the domain next is not left answering for neither
@@ -154,6 +156,27 @@ func getSmtpDelegatedCustomDomainsInTx(ctx context.Context, tx server.PgTx, root
 // path's refusal, nothing written.
 func setSmtpCustomDomainDelegationsInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id) (*DnsWriteResult, error) {
 	return DnsSetDelegatedZonesInTx(ctx, tx, root, networkId, getSmtpDelegatedCustomDomainsInTx(ctx, tx, root, networkId))
+}
+
+// Writes the network's delegated row in root to its verified domains, in a transaction of its own, before anyone is
+// shown the records that delegate one of them. A network with no label in root has no zone to answer from, and nothing
+// is written for it. A refusal of the dns write path, its root restoring or its zone suspended, is returned: name servers
+// that would not answer are no one's to delegate to.
+func addSmtpCustomDomainDelegation(ctx context.Context, root string, networkId server.Id) error {
+	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() || !server.SidecarMg6Linked() {
+		return nil
+	}
+	return dnsCatchRefusal(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			lockDnsLabelInTx(ctx, tx, networkId)
+			if getNetworkLabelInTx(ctx, tx, networkId, root) == "" {
+				return
+			}
+			if _, err := setSmtpCustomDomainDelegationsInTx(ctx, tx, root, networkId); err != nil {
+				panic(dnsWriteRefusal{err: err})
+			}
+		}, server.TxReadCommitted)
+	})
 }
 
 // Withdraws from the network's delegated row any domain no longer among its verified ones, in tx, the transaction

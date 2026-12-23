@@ -53,18 +53,34 @@ func mailDnsValues(set *dnsservice.DnsRecordSet) string {
 
 // Keep the versioned zone state and its derived targets together during a check.
 type mailDnsSnapshot struct {
-	networkId   server.Id
-	root        string
-	apex        string
-	version     int64
-	policy      *DnsZoneMailPolicy
-	targets     []*mailDnsTarget
-	records     map[dnsservice.DnsRecordKey]*dnsservice.DnsRecordSet
+	networkId server.Id
+	root      string
+	apex      string
+	version   int64
+	policy    *DnsZoneMailPolicy
+	targets   []*mailDnsTarget
+	records   map[dnsservice.DnsRecordKey]*dnsservice.DnsRecordSet
+	// when the zone first held each of records
+	createTimes map[dnsservice.DnsRecordKey]time.Time
 	delegations []string
 	selectors   map[string][]string
 	addresses   mailDnsAddresses
 	domains     []mailDnsScope
 	checks      map[mailDnsKey]*mailDnsCheck
+}
+
+// The first check of target. Its record is one that no check has read, so until the zone's negative TTL has passed since
+// the zone first held it, a cache or a name server may still say that it is not there.
+func (self *mailDnsSnapshot) firstCheck(settings *MailDnsSettings, target *mailDnsTarget, now time.Time) *mailDnsCheck {
+	check := &mailDnsCheck{domain: target.Domain, kind: target.Kind}
+	created, ok := self.createTimes[dnsservice.DnsRecordKey{Owner: target.Owner, Type: dns.StringToType[target.Type]}]
+	if ok && !now.Before(created) {
+		ttl := dnsZoneTtl()
+		check.grace(settings, created, MailDnsObservation{
+			SoaTtl: time.Duration(ttl.Ns) * time.Second, SoaMinimum: time.Duration(ttl.SoaMinimum) * time.Second,
+		})
+	}
+	return check
 }
 
 // Normalize the owner and domain before adding the question to the snapshot.
@@ -118,6 +134,7 @@ func mailDnsSnapshotInTx(ctx context.Context, tx server.PgTx, networkId server.I
 	snapshot := &mailDnsSnapshot{
 		networkId: networkId, root: root, apex: state.Apex, policy: state.MailPolicy,
 		records: map[dnsservice.DnsRecordKey]*dnsservice.DnsRecordSet{}, checks: map[mailDnsKey]*mailDnsCheck{},
+		createTimes: map[dnsservice.DnsRecordKey]time.Time{},
 	}
 	server.Raise(tx.QueryRow(ctx, `SELECT version FROM network_dns_zone WHERE root = $1 AND network_id = $2`, root, networkId).Scan(&snapshot.version))
 	stored := getDnsZoneRowsInTx(ctx, tx, root, networkId)
@@ -126,6 +143,7 @@ func mailDnsSnapshotInTx(ctx context.Context, tx server.PgTx, networkId server.I
 			continue
 		}
 		snapshot.records[row.set.Key()] = &row.set
+		snapshot.createTimes[row.set.Key()] = row.createTime
 		if row.set.Kind == dnsservice.DnsRecordKindDelegated {
 			snapshot.delegations = row.set.Rdata
 		}
@@ -274,6 +292,49 @@ func mailDnsPublicSets(interfaces []server.ServicesMailInterface) mailDnsAddress
 		router4: mailDnsCanonicalValues(router4), router6: mailDnsCanonicalValues(router6),
 		edge4: mailDnsCanonicalValues(edge4), edge6: mailDnsCanonicalValues(edge6),
 	}
+}
+
+// The address families of the platform's routers.
+type mailDnsRouterFamilies struct {
+	ipv4 bool
+	ipv6 bool
+}
+
+// Read the inventory once for a job. One that is missing or names no router
+// says nothing about either family, so both are expected.
+func (self *MailDnsJob) routerFamilies() *mailDnsRouterFamilies {
+	if self.families != nil {
+		return self.families
+	}
+	found := &mailDnsRouterFamilies{}
+	if self.Interfaces != nil {
+		for _, entry := range self.Interfaces(dnsZoneSettings().Probe.SmtpPort) {
+			found.ipv4 = found.ipv4 || entry.Router && entry.Ipv4.IsValid()
+			found.ipv6 = found.ipv6 || entry.Router && entry.Ipv6.IsValid()
+		}
+	}
+	if !found.ipv4 && !found.ipv6 {
+		found = &mailDnsRouterFamilies{ipv4: true, ipv6: true}
+	}
+	self.families = found
+	return found
+}
+
+// The edges answer a mail host's address rows from the routers alone (§12.6).
+// With no router of a family there is no such record to look for, and its
+// absence is neither the edges' fault nor the network's. A row the zone lacks
+// is still repaired, so that a first router of the family needs no write.
+func (self *MailDnsJob) unrouted(target *mailDnsTarget) bool {
+	if target.Kind == "custom" || target.Private || target.Want != "" || target.repairKind != "" {
+		return false
+	}
+	switch target.Type {
+	case "A":
+		return !self.routerFamilies().ipv4
+	case "AAAA":
+		return !self.routerFamilies().ipv6
+	}
+	return false
 }
 
 // A verified domain and the inputs that must still agree when a check returns.

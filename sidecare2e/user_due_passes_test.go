@@ -30,6 +30,7 @@ import (
 func TestE2eUserDue26(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := newDue26StockRun(t, "DUE-26", 4)
+	closing := newDue26Close(t, "DUE-26", "the case reads the signed request on Dana's phone and her signed answer on her laptop (requireUserProg3ApprovalRequest, Decision)")
 	zone := setDue26Afternoon(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		models := due26Models()
@@ -39,19 +40,23 @@ func TestE2eUserDue26(t *testing.T) {
 		}
 		logDue26Calls(t, model)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
-		defer world.Close()
-		defer space.Close()
+		world, space := openDue26World(t, closing)
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
-		home := openDue26Home(ctx, t, world, space, model, zone)
+		home := openDue26Home(ctx, t, closing, world, space, model, zone)
+		// The shared file stays as Dana wrote it, whatever was asked and not answered.
+		closing.Effects().Did(due26Version, caseFileVersion(due26Path, 1, due26Laptop))
+		closing.Effects().Read(due26Version, func(ctx context.Context) ([]string, error) {
+			names := map[sidecar.Id]string{home.laptop.Sidecar().Identity().SidecarId: due26Laptop}
+			return caseFileVersions(ctx, home.shared, names, due26Path)
+		})
 		for _, strength := range []sidecar.HarnessStrength{sidecar.HarnessStrengthStrong, sidecar.HarnessStrengthWeak} {
 			checkDue26Questions(ctx, t, home, stock, strength)
 		}
 		if model.Remaining() != 0 {
 			t.Fatalf("%d scripted answers were never asked for", model.Remaining())
 		}
-		home.privacy.check(t)
+		closing.finish(ctx, t)
 		stock.finish()
 	})
 }
@@ -63,8 +68,8 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 	if strength == sidecar.HarnessStrengthWeak {
 		modelName, agentName = "local-small-off", "release-weak"
 	}
-	prompt := "Write the release note and tell people the date. Have it ready by 3:40 pm. The order is " + home.privacy.secret(agentName+" prompt") + "."
-	announcement := "# Release\nOut on Friday. " + home.privacy.secret(agentName+" announcement") + "\n"
+	prompt := "Write the release note and tell people the date. Have it ready by 3:40 pm. The order is " + due26Secret(home.closing, agentName+" prompt") + "."
+	announcement := "# Release\nOut on Friday. " + due26Secret(home.closing, agentName+" announcement") + "\n"
 	plan := func(state string) map[string]any {
 		return map[string]any{
 			"goal": "Write the release note", "done": "The release note parses", "first_pass": []string{"note"},
@@ -272,7 +277,28 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 	if terminal != nil {
 		terminal.awaitText(ctx, t, due26Ready)
 		terminal.quit(ctx, t)
+		due26Showed(home.closing, due26Laptop, due26TerminalView, terminal.text(), "Which release?", due26Ready)
 	}
+
+	// Of all the run asked, the two real choices reached her, once each.
+	run.show(t, home.closing, due26Laptop, due26GoOn, due26Noted, "Which release?", "Where else should the date go?", due26Ready)
+	due26Showed(home.closing, due26Phone, due26CardView, approval.Text, due26Path)
+	phoneQuestions := run.phoneQuestions(t)
+	for _, question := range phoneQuestions {
+		due26Showed(home.closing, due26Phone, due26RunView, question.Questions[0].Question, question.Questions[0].Question)
+	}
+	if len(phoneQuestions) != 2 {
+		t.Errorf("her phone carried %d questions, wanted the two real ones", len(phoneQuestions))
+	}
+	for _, question := range []string{"Which release?", "Where else should the date go?"} {
+		home.closing.Effects().Did(due26Question, agentName+": "+question)
+	}
+	for _, event := range run.seen {
+		if event.Type == sidecar.HarnessEventQuestion {
+			home.asked = append(home.asked, agentName+": "+event.Question().Questions[0].Question)
+		}
+	}
+	home.closing.Effects().Read(due26Question, func(context.Context) ([]string, error) { return home.asked, nil })
 }
 
 // DUE-27. The first pass waits for the tests done names, as they stood when the
@@ -280,14 +306,16 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 // time, the agent may cut scope or ask Dana for more, and a check is neither.
 func TestE2eUserDue27(t *testing.T) {
 	requireUserSdkFixture(t)
+	requireDue27Go(t)
 	stock := newDue26StockRun(t, "DUE-27", 1)
+	closing := newDue26Close(t, "DUE-27", due27Record)
 	zone := setDue26Afternoon(t)
-	runDue27Build(t, zone, func(ctx context.Context, t testing.TB, build *due27Build, secret string) {
+	runDue27Build(t, closing, zone, func(ctx context.Context, t testing.TB, build *due27Build, secret string) {
 		code := due27Code(secret)
 		checkDue27Gate(ctx, t, build, stock, code)
 		checkDue27Scope(ctx, t, build, code)
 	}, func(secret string) map[string]string {
-		return map[string]string{"login.py": due27Code(secret), "test_login.py": due27Tests}
+		return map[string]string{"go.mod": due27Module("login"), "login.go": due27Code(secret), "login_test.go": due27Tests}
 	})
 	stock.finish()
 }
@@ -297,13 +325,15 @@ func TestE2eUserDue27(t *testing.T) {
 // checked, and the last checked state is the delivery.
 func TestE2eUserDue28(t *testing.T) {
 	requireUserSdkFixture(t)
+	requireDue27Go(t)
 	stock := newDue26StockRun(t, "DUE-28", 1)
+	closing := newDue26Close(t, "DUE-28", due27Record)
 	zone := setDue26Afternoon(t)
-	runDue27Build(t, zone, func(ctx context.Context, t testing.TB, build *due27Build, secret string) {
+	runDue27Build(t, closing, zone, func(ctx context.Context, t testing.TB, build *due27Build, secret string) {
 		checkDue28Slices(ctx, t, build, stock, secret)
-		checkDue28Snapshot(ctx, t, build, zone)
+		checkDue28Snapshot(ctx, t, build)
 	}, func(secret string) map[string]string {
-		return map[string]string{"handler.py": due28Handler(secret, nil), "test_handler.py": due28Tests()}
+		return map[string]string{"go.mod": due27Module("handler"), "handler.go": due28Handler(secret, nil), "handler_test.go": due28Tests()}
 	})
 	stock.finish()
 }
@@ -315,6 +345,7 @@ func TestE2eUserDue28(t *testing.T) {
 func TestE2eUserDue29(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := newDue26StockRun(t, "DUE-29", 1)
+	closing := newDue26Close(t, "DUE-29", "the case is the bench's report and what her app and her terminal show of it, and nobody decides anything in the network's log")
 	zone := setDue26Afternoon(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		for _, asked := range harnessbench.GoingOnQuestions() {
@@ -331,7 +362,7 @@ func TestE2eUserDue29(t *testing.T) {
 		checkDue29Steady(t, rushed, 50, 100)
 		checkDue29Hasty(t, hasty, steady)
 		checkDue29Estimates(t, steady, rushed)
-		checkDue29Release(t, stock, zone, hasty.clock(t), steady.clock(t))
+		checkDue29Release(t, closing, stock, zone, hasty.clock(t), steady.clock(t))
 		stock.finish()
 	})
 }
@@ -390,16 +421,12 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			// The rushed model does the steady one's work, and no arm of a
-			// comparison carries an estimate, so it needs none of its own.
-			if measured[index], failures[index] = bench.measure(ctx); failures[index] == nil && index != 1 {
+			if measured[index], failures[index] = bench.measure(ctx); failures[index] == nil {
 				arms[index], failures[index] = bench.compare(ctx, measured[index].report)
 			}
 		}()
 	}
 	wait.Wait()
-	// Its report, with half the estimates, is decided on the steady one's arms.
-	arms[1] = arms[0]
 	for index, err := range failures {
 		if err == nil {
 			err = measured[index].decide(ctx, arms[index])
@@ -407,7 +434,8 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		if err != nil {
 			t.Fatalf("measure %s after %d runs: %v", models[index].name, benches[index].count.Load(), err)
 		}
-		t.Logf("%s's deadline tasks took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
+		t.Logf("%s's deadline tasks took %d runs in %s, and its settings %d more", models[index].name, measured[index].runs,
+			measured[index].took.Round(time.Second), benches[index].count.Load()-int64(measured[index].runs))
 	}
 	return measured[0], measured[1], measured[2]
 }
@@ -557,7 +585,7 @@ func checkDue29Estimates(t testing.TB, steady, rushed *due29Measured) {
 
 // What the bench admitted ships in the models' own rows. Dana reads it in her
 // app and her terminal, and each model sees the clock it was set to see.
-func checkDue29Release(t testing.TB, stock *due26StockRun, zone, hastyClock, steadyClock string) {
+func checkDue29Release(t testing.TB, closing *caseClose, stock *due26StockRun, zone, hastyClock, steadyClock string) {
 	t.Helper()
 	models := due26Models()
 	models[1].HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: due29MeasuredOn, DeadlineClock: hastyClock}
@@ -570,12 +598,9 @@ func checkDue29Release(t testing.TB, stock *due26StockRun, zone, hastyClock, ste
 	}
 	logDue26Calls(t, model)
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-	world, space := newUserSdkWorld(t)
-	defer world.Close()
-	defer space.Close()
+	world, _ := openDue26World(t, closing)
 	ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
 	defer cancel()
-	privacy := openDue26Privacy(t, world)
 	network, err := world.AddNetwork(ctx, "dana-clocks", 1, func(_ string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
 	})
@@ -611,27 +636,36 @@ func checkDue29Release(t testing.TB, stock *due26StockRun, zone, hastyClock, ste
 	if row := shown["local-small-off"]; row == nil || *row != *models[1].HarnessSettings || shown["local-steady-off"] != nil || len(shown) < 2 {
 		t.Fatalf("the app shows the models' settings as %+v: %.2000s", shown, catalog)
 	}
+	due26Showed(closing, due26Laptop, due29ModelView, catalog, "local-small-off", due29MeasuredOn)
 	output, err := desk.terminal.command(ctx, desk.terminal.executable, "models", "--local").CombinedOutput()
 	if line := "settings measured " + due29MeasuredOn + ": deadline_clock=phase"; err != nil || strings.Count(string(output), "deadline_clock=") != 1 || !strings.Contains(string(output), line) {
 		t.Fatalf("ur models did not show %q once: %v (%s)", line, err, output)
 	}
+	due26Showed(closing, due26Laptop, due26TerminalView, string(output), "deadline_clock=phase")
 	stock.moment(ctx, t, world, vault, userBot5VaultPath)
 
 	for _, shows := range []struct {
 		name      string
 		countdown bool
 	}{{"local-steady-off", true}, {"local-small-off", false}} {
-		checkDue29Clock(ctx, t, desk, model, shows.name, shows.countdown, privacy.secret(shows.name+" prompt"))
+		checkDue29Clock(ctx, t, closing, desk, model, shows.name, shows.countdown, due26Secret(closing, shows.name+" prompt"))
 	}
 	if model.Remaining() != 0 {
 		t.Fatalf("%d scripted answers were never asked for", model.Remaining())
 	}
-	privacy.check(t)
+	closing.Effects().Read(due29Agent, func(context.Context) ([]string, error) {
+		names := []string{}
+		for _, agent := range desk.harness.Agents() {
+			names = append(names, agent.Name())
+		}
+		return names, nil
+	})
+	closing.finish(ctx, t)
 }
 
 // One real run, whose model is told the phase, and the time only where the
 // countdown was left on.
-func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine *computetest.ScriptedModel, modelName string, countdown bool, secret string) {
+func checkDue29Clock(ctx context.Context, t testing.TB, closing *caseClose, desk *due26Desk, engine *computetest.ScriptedModel, modelName string, countdown bool, secret string) {
 	t.Helper()
 	step := due27Step{id: "note", title: "Write the note", state: "doing", makes: []string{"note.json"}, estimate: 5}
 	finished := step
@@ -650,8 +684,9 @@ func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine 
 	if err != nil {
 		t.Fatalf("open the agent in the app: %v", err)
 	}
+	closing.Effects().Did(due29Agent, "clock-"+modelName)
 	agent := userBotFileAgent(t, desk.laptop.Sidecar(), id)
-	defer agent.Close()
+	userVariantCleanup(t, func() { agent.Close() })
 	events, stop := watchUserBotFileEvents(ctx, desk.view)
 	defer stop()
 	run := &due26Run{agent: agent, id: id, run: agent.Run().Id().String(), events: events}
@@ -666,6 +701,7 @@ func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine 
 			t.Errorf("%s was told a countdown at call %d: %t, wanted %t", modelName, index, told, countdown && index > 0)
 		}
 	}
+	run.show(t, closing, due26Laptop, secret, "The note is ready.")
 }
 
 // DUE-30. A local model shared by the first pass and three agents doing later
@@ -676,18 +712,16 @@ func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine 
 func TestE2eUserDue30(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := newDue26StockRun(t, "DUE-30", 2)
+	closing := newDue26Close(t, "DUE-30", "the case is the order and the pace of the engine's calls, and nobody decides anything in the network's log")
 	zone := setDue26Afternoon(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		desktop := newDue30Engine(t, []string{"docs", "notes", "changes"}, "any",
 			"main/plan", "main/launch", "main/wait", "docs/draft", "notes/draft", "changes/draft")
 		phoneEngine := newDue30Engine(t, []string{"manual", "credits", "history"}, "all", "main/plan", "main/launch", "main/wait")
 		sidecar.UseInferReleaseManifestForTest(t, desktop.Manifest())
-		world, space := newUserSdkWorld(t)
-		defer world.Close()
-		defer space.Close()
+		world, space := openDue26World(t, closing)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		privacy := openDue26Privacy(t, world)
 		host := &due30Host{engine: desktop, total: 64 << 30}
 		network, err := world.AddNetwork(ctx, "dana-local-model", 1, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
@@ -701,7 +735,7 @@ func TestE2eUserDue30(t *testing.T) {
 		}
 		laptop := network.Owner()
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
-		defer phone.close(t)
+		userVariantCleanup(t, func() { phone.close(t) })
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		vaultId, err := createWorldMemberVault(ctx, network)
 		if err != nil {
@@ -718,7 +752,8 @@ func TestE2eUserDue30(t *testing.T) {
 		}
 
 		desk := openDue26Desk(ctx, t, laptop, desktop, zone)
-		checkDue30Desktop(ctx, t, desk, desktop, host, due30Ask+" The order is "+privacy.secret("desktop prompt")+".", outage)
+		requireDue30Model(t, desk.app)
+		checkDue30Desktop(ctx, t, closing, desk, desktop, host, due30Ask+" The order is "+due26Secret(closing, "desktop prompt")+".", outage)
 
 		if err := core.SetInferLocalEngine(phoneEngine); err != nil {
 			t.Fatal(err)
@@ -733,10 +768,32 @@ func TestE2eUserDue30(t *testing.T) {
 		}
 		host = &due30Host{engine: phoneEngine, total: 12 << 30}
 		sidecar.UseHarnessPhoneHostForTest(t, harness, host)
-		checkDue30Phone(ctx, t, core, view, phoneEngine, host, due30Ask+" The order is "+privacy.secret("phone prompt")+".", outage)
-		privacy.check(t)
+		requireDue30Model(t, phone.app)
+		checkDue30Phone(ctx, t, closing, core, view, phoneEngine, host, due30Ask+" The order is "+due26Secret(closing, "phone prompt")+".", outage)
+		closing.Effects().Read(due30Answer, func(context.Context) ([]string, error) {
+			return append(desktop.answered(due26Laptop), phoneEngine.answered(due26Phone)...), nil
+		})
+		closing.finish(ctx, t)
 		stock.finish()
 	})
+}
+
+// Requires the app to offer the model Dana picks, as one this device serves itself.
+func requireDue30Model(t testing.TB, app *sdk.Sidecar) {
+	t.Helper()
+	catalog, err := app.Models().Catalog()
+	if err != nil {
+		t.Fatalf("read the models in the app: %v", err)
+	}
+	var listing sidecar.InferModelsListing
+	if err := json.Unmarshal([]byte(catalog), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool {
+		return entry.Name == due30Model && entry.Kind == sidecar.InferCatalogKindLocal && entry.Unavailable == ""
+	}) {
+		t.Fatalf("the app offers no %s of its own: %.2000s", due30Model, catalog)
+	}
 }
 
 // One run whose three later agents share the entry agent's model.
@@ -760,9 +817,9 @@ func openDue30Run(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view
 		t.Fatal(err)
 	}
 	agent := userBotFileAgent(t, core, id)
-	t.Cleanup(func() { agent.Close() })
+	userVariantCleanup(t, func() { agent.Close() })
 	events, stop := watchUserBotFileEvents(ctx, view)
-	t.Cleanup(stop)
+	userVariantCleanup(t, stop)
 	// What each tool answered explains a call that came when none should.
 	logDue26Answers(t, harness, name)
 	t.Cleanup(func() {
@@ -934,7 +991,7 @@ func due30Sharing(calls []due30Call, at time.Time) int {
 }
 
 // The desktop's engine takes a second call without slowing the first.
-func checkDue30Desktop(ctx context.Context, t testing.TB, desk *due26Desk, engine *due30Engine, host *due30Host, ask string, outage func()) {
+func checkDue30Desktop(ctx context.Context, t testing.TB, closing *caseClose, desk *due26Desk, engine *due30Engine, host *due30Host, ask string, outage func()) {
 	t.Helper()
 	run := openDue30Run(ctx, t, desk.laptop.Sidecar(), desk.view, "main", engine, host)
 	terminal := openDue26Terminal(ctx, t, desk.terminal, "main")
@@ -988,10 +1045,13 @@ func checkDue30Desktop(ctx context.Context, t testing.TB, desk *due26Desk, engin
 	run.finish(ctx, t)
 	terminal.awaitText(ctx, t, due30Done)
 	terminal.quit(ctx, t)
+	due26Showed(closing, due26Laptop, due26TerminalView, terminal.text(), due30Done)
+	run.events.show(t, closing, due26Laptop, ask, due30Done)
+	engine.agreed(closing, due26Laptop)
 }
 
 // A phone's engine runs one call at a time.
-func checkDue30Phone(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view *sdk.SidecarHarness, engine *due30Engine, host *due30Host, ask string, outage func()) {
+func checkDue30Phone(ctx context.Context, t testing.TB, closing *caseClose, core *sidecar.Sidecar, view *sdk.SidecarHarness, engine *due30Engine, host *due30Host, ask string, outage func()) {
 	t.Helper()
 	run := openDue30Run(ctx, t, core, view, "pocket", engine, host)
 	if err := view.Prompt(run.events.id, ask); err != nil {
@@ -1029,4 +1089,6 @@ func checkDue30Phone(ctx context.Context, t testing.TB, core *sidecar.Sidecar, v
 	if drafts != len(engine.later) || reviews != drafts {
 		t.Errorf("the phone ran %d later drafts and %d reviews: %v", drafts, reviews, keys)
 	}
+	run.events.show(t, closing, due26Phone, ask, due30Done)
+	engine.agreed(closing, due26Phone)
 }

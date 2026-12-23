@@ -20,14 +20,16 @@ import (
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
-// MAIL-4's daily recipient quota and reset time, through the hosted edge and the app's send result.
-func TestE2eUserMail4DailyQuota(t *testing.T) {
-	runUserMailDailyQuota(t, nil)
-}
-
 // The daily limit is Pro's one recipient, or with upgrade Community's one, which upgrade then lifts to Pro's two by
 // buying the plan of the network name.
 func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string)) {
+	runUserMailDailyQuotaWith(t, nil, upgrade, nil)
+}
+
+// runUserMailDailyQuota held to closing, with a step of the case's own once the day's limit is reached. Nil has none of
+// either.
+func runUserMailDailyQuotaWith(t *testing.T, closing *caseClose, upgrade func(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, name string),
+	reached func(t testing.TB, world *World)) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		envelopeHeld := make(chan struct{})
 		verifier := sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{
@@ -48,6 +50,9 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 			tier = model.NetworkTierFree
 		}
 		worldSettings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier { return verifier }
+		if closing != nil {
+			joinUserMailWorld(closing, worldSettings)
+		}
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		setupCtx, cancel := world.StepContext(t.Context(), 9*time.Minute)
@@ -192,10 +197,11 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 			t.Fatalf("the private sending network did not start with a fresh day: %+v", start.Today)
 		}
 		shop := world.dnssec.sender
+		text := "Please send a copy of the rehearsal booking. " + world.T3().Net().Capture().CanaryText("the text of Dana's message")
 		submit := func(localPart string, subject string) *sidecar.DaemonMailSendReply {
 			t.Helper()
 			draft := &sidecar.DaemonMailDraftParams{From: alias.Address, To: []string{shop.Address(localPart)}, Subject: subject,
-				Text: "Please send a copy of the rehearsal booking."}
+				Text: text}
 			pending := &sidecar.DaemonMailSendReply{}
 			if err := control.Call(ctx, sidecar.DaemonMethodMailSend, draft, false, pending); err != nil ||
 				pending.ApprovalId == nil || pending.SendId != nil || pending.SentCopy {
@@ -248,6 +254,9 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 				t.Fatalf("waiting for the edge to debit the accepted recipient: %+v (%v)", before.Today, ctx.Err())
 			case <-time.After(settings.Mail.RetryInterval):
 			}
+		}
+		if reached != nil {
+			reached(t, world)
 		}
 		connections := mx.Connections()
 		second := submit("records", "Second rehearsal booking receipt")
@@ -320,6 +329,19 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 						heldRows, err := findRows(blockedMessageId)
 						if err != nil || len(heldRows) != 0 {
 							t.Fatalf("the quota-held message had %d SMTP attempt records after shutdown: %v", len(heldRows), err)
+						}
+						if closing != nil {
+							sentCopy, err := world.AwaitMailMessage(ctx, owner, ownerMail, "Second rehearsal booking receipt", nil, settings.Mail)
+							if err != nil {
+								t.Fatalf("Dana's own copy of the message that waits: %v", err)
+							}
+							closing.Screens().Showed("Dana's laptop", "the message that waits", sentCopy.Read.Text)
+							closing.Screens().Says("Dana's laptop", "the message that waits", "Please send a copy of the rehearsal booking.")
+							closing.Effects().Did(userMail4TakenEffect, userMailTakenKey("Rehearsal booking receipt", shop.Domain()))
+							closing.Effects().Read(userMail4TakenEffect, userMailTaken(mx))
+							expectUserMailSent(closing, network.T3Network, mx)
+							closing.leaveOut("the case reads each request and decision from the record as it is made", sidecartest.CaseCheckRecord)
+							closing.finish(ctx, t)
 						}
 						t.Logf("The app held the second approved recipient until the next UTC reset at %s", resetAt.Format(time.RFC3339))
 						return

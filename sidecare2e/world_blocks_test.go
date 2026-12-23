@@ -177,6 +177,11 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
 		settings.Usage.WindowTimeout = window
 	}
+	if bound := self.settings.EvsTimeBound; 0 < bound {
+		settings.Evs.PushTimeBound, settings.Evs.SealTimeBound = bound, max(bound, settings.Evs.SealTimeBound)
+		// a resolver holds a statement past the time a push of it is still taken
+		settings.Evs.ResolveStatementLife = max(settings.Evs.ResolveStatementLife, settings.Evs.SealTimeBound+5*time.Minute)
+	}
 	if drain := self.settings.EvsPurgeDrainTimeout; 0 < drain {
 		settings.Purger = evsservice.DefaultPurgerSettings()
 		settings.Purger.DrainTimeout = drain
@@ -195,7 +200,7 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
 	}
-	if recorder := self.settings.EvsUsage; recorder != nil {
+	if recorder := self.evsUsage; recorder != nil {
 		deps.Quota = recorder.Quota(quota)
 		deps.TransferRecorder = recorder
 	}
@@ -600,6 +605,10 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 		StatusListener: listeners.status,
 		SmtpListener:   listeners.direct[worldSmtpPort],
 		LanListener:    listeners.direct[worldMxLanPort],
+	}
+	if self.settings.DirectMxDial != nil {
+		deps.DirectMxStore = model.NewMxDirectMxStore(mxEdge.RouteRootDomainName, source)
+		deps.DirectMxDial, deps.DirectMx = self.settings.DirectMxDial, self.settings.DirectMx
 	}
 	if self.settings.MailWakeHold > 0 {
 		resolver, err := server.NewSidecarIdentityClientsResolver(&server.SidecarIdentityClientsResolverArgs{

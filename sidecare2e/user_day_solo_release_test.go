@@ -23,8 +23,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,15 +57,15 @@ func configureUserDay1Release(settings *WorldSettings) {
 }
 
 // Dana's two devices are owners of one ordinary hosted Team.
-func newUserDay1ReleaseTeam(ctx context.Context, t testing.TB, stack *dnsCertsStack) *WorldTeam {
+func newUserDay1ReleaseTeam(ctx context.Context, t testing.TB, stack *dnsCertsStack, compute *userDay1Compute) *WorldTeam {
 	t.Helper()
 	world := stack.World
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "dana-release"
 	settings.Tags = nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000
-	settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) {
-		settings.UserRoot = userStoreLabelRoot
+	settings.OwnerDeviceSettings = func(name string, settings *sidecar.SidecarSettings) {
+		compute.deviceSettings(name, settings)
 		settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
 	}
 	team, err := world.AddTeamNetwork(ctx, settings)
@@ -77,7 +79,7 @@ func newUserDay1ReleaseTeam(ctx context.Context, t testing.TB, stack *dnsCertsSt
 		t.Fatal(err)
 	}
 	policy := `{"evidenceDefault":["device"],"grants":[` + defaultWorldSmokeMailSettings().AclGrants[0] +
-		`],"requests":[{"src":["autogroup:member"],"dst":["dns:refresh","sock:tls/443/refresh"],` +
+		`,{"src":["autogroup:member"],"dst":["compute:search"],"allow":["query"]}],"requests":[{"src":["autogroup:member"],"dst":["dns:refresh","sock:tls/443/refresh"],` +
 		`"allow":["publish","listen"],"maxExpiry":"24h","approver":["autogroup:self"],"evidence":["device"]}]}`
 	if _, err := world.SaveAclPolicy(ctx, team.WorldNetwork, team.WorldNetwork.Owner(), policy); err != nil {
 		t.Fatal(err)
@@ -132,23 +134,29 @@ func enrollUserDay1ReleaseReader(ctx context.Context, t testing.TB, world *World
 }
 
 // The new workstation's member-only app follows the link received by a
-// separately enrolled Team member.
+// separately enrolled Team member. The desktop's approval gate serves the night too.
 func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsStack, team *WorldTeam, desktop *sidecart3.T3Device,
 	member *WorldTeamMember, cleo *sidecart3.T3Device, checkout *userStoreGitDevice, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
-	vaultId sidecar.Id, commit, period, mailCanary string) *userDay1ReleaseDigest {
+	vaultId sidecar.Id, commit, period, mailCanary string, screens *sidecartest.CaseScreens) (*userDay1ReleaseDigest, *sidecar.ApprovalGate) {
 	t.Helper()
 	world := stack.World
 	if key, err := desktop.Follower().Client().WaitFor(ctx, cleo.Follower().Client().Pin().GetVersion()); err != nil || key == nil {
 		t.Fatalf("the desktop did not see Cleo's signed admission: %v", err)
 	}
 
+	// who the app was told to expect, once its address is published: until then it lets nobody in
+	var visitor atomic.Pointer[userWebRoomVisitor]
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/refresh" {
 			http.NotFound(w, request)
 			return
 		}
-		if _, err := request.Cookie("__Host-ur-session"); err == nil || request.Header.Get("Authorization") != "" {
+		if _, err := request.Cookie("__Host-ur-session"); err == nil {
 			http.Error(w, "unexpected browser credentials on the app", http.StatusBadRequest)
+			return
+		}
+		if !visitor.Load().admitted(request, time.Now()) {
+			http.Error(w, "the desktop's front names no signed-in Cleo", http.StatusUnauthorized)
 			return
 		}
 		command := exec.CommandContext(request.Context(), "/bin/sh", userDayAppPath)
@@ -173,24 +181,33 @@ func completeUserDay1Release(ctx context.Context, t testing.TB, stack *dnsCertsS
 	if err := world.AwaitSockets(ctx, desktop, stack.settings.Tls); err != nil {
 		t.Fatal(err)
 	}
-	component, closePublisher := prepareUserDay1Publisher(ctx, t, world, desktop, "")
+	// a daemon's state directory is private to its account, which the visitor key's delivery checks
+	state := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(state, "tls", desktop.Sidecar().Identity().NetworkId.String())
+	component, closePublisher := prepareUserDay1Publisher(ctx, t, world, desktop, directory)
 	defer closePublisher()
-	publication, approvalId, leaf := publishUserDay1App(ctx, t, stack, team.WorldNetwork, desktop, component, phone, writer, phoneRecord, gate, vaultId,
-		strings.TrimPrefix(origin.URL, "http://"))
+	target := strings.TrimPrefix(origin.URL, "http://")
+	publication, approvalId, leaf := publishUserDay1App(ctx, t, stack, team.WorldNetwork, desktop, component, phone, writer, phoneRecord, gate, vaultId, target)
+	visitor.Store(&userWebRoomVisitor{team: team, userId: member.UserId, service: &sidecar.TlsVisitorService{
+		Directory: directory, Name: publication.Name, LocalAddress: target, Origin: publication.Url,
+	}})
 	defer func() {
 		if err := desktop.Sidecar().UnpublishTls(ctx, userDay1PublishHost, 443, sidecar.SidecarActConfirmed); err != nil {
 			t.Errorf("close the daily publish: %v", err)
 		}
 	}()
 	link := publication.Url + "/refresh"
-	receiptId, sentId, receivedLink := mailUserDay1Release(ctx, t, world, desktop, cleo, phone, writer, gate, vaultId, link, mailCanary)
+	receiptId, sentId, receivedLink := mailUserDay1Release(ctx, t, world, desktop, cleo, phone, writer, gate, vaultId, link, mailCanary, screens)
 	verifyUserDay1MemberVisit(ctx, t, stack, desktop, member, leaf, receivedLink, commit, period)
 	leafHash := sha256.Sum256(leaf.Raw)
 	t.Log("Cleo received the published link in the hosted mailbox and authenticated to the reviewed app over the real TLS edge")
 	return &userDay1ReleaseDigest{
 		Url: link, PublishApproval: approvalId.String(), PublishGrant: hex.EncodeToString(publication.GrantId),
 		Certificate: hex.EncodeToString(leafHash[:]), MailboxEntry: receiptId.String(), SentCopy: sentId.String(),
-	}
+	}, gate
 }
 
 // Installs and removes the stock desktop TLS component and its effect lookup together.
@@ -564,7 +581,7 @@ func createUserDay1SenderAlias(ctx context.Context, t testing.TB, client *sideca
 // Checks both the local sender's accepted copy and the other member's
 // independently verified mailbox. The same-network delivery uses no SMTP queue.
 func mailUserDay1Release(ctx context.Context, t testing.TB, world *World, desktop, cleo *sidecart3.T3Device, phone *sdk.Sidecar,
-	writer *sidecar.SidecarRecord, gate *sidecar.ApprovalGate, vaultId sidecar.Id, link, canary string) (sidecar.Id, sidecar.Id, string) {
+	writer *sidecar.SidecarRecord, gate *sidecar.ApprovalGate, vaultId sidecar.Id, link, canary string, screens *sidecartest.CaseScreens) (sidecar.Id, sidecar.Id, string) {
 	t.Helper()
 	settings := DefaultWorldMailSettings()
 	fromMail, err := world.StartMail(ctx, desktop, false, settings)
@@ -707,6 +724,8 @@ func mailUserDay1Release(ctx context.Context, t testing.TB, world *World, deskto
 	if err != nil || id == (sidecar.Id{}) {
 		t.Fatal("the received link lacked a verified mailbox entry ID")
 	}
+	screens.Showed("Cleo", "the mailed release", received.Read.Text)
+	screens.Says("Cleo", "the mailed release", link)
 	line, _, _ := strings.Cut(received.Read.Text, "\n")
 	receivedLink, ok := strings.CutPrefix(line, "Open the private release ")
 	if !ok || receivedLink != link {
@@ -820,7 +839,7 @@ func verifyUserDay1MemberVisit(ctx context.Context, t testing.TB, stack *dnsCert
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 256))
 	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("X-Release-Commit") != commit || string(body) != period+"\n" {
-		t.Fatalf("the Team member did not receive the reviewed checkout's exact output: status %d, %v", response.StatusCode, err)
+		t.Fatalf("the Team member did not receive the reviewed checkout's exact output: status %d, %q, %v", response.StatusCode, body, err)
 	}
 }
 
@@ -884,38 +903,4 @@ func installUserDay1Issuer(t testing.TB) func() {
 	}
 	keys = append(keys, oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetId))
 	return oauth.Testing_SetSignerKeys(keys...)
-}
-
-// The fixture launches one due callback after the other device proves the
-// digest absent, then that device verifies its only signed path version.
-func fileUserDay1NightDigest(ctx context.Context, t testing.TB, reader *sidecar.EvsRepo, writerId sidecar.Id, file func() *sidecar.EvsWriteResult) {
-	t.Helper()
-	night := time.Date(2026, time.November, 2, 21, 0, 0, 0, time.UTC)
-	clock := sidecartest.NewFakeClock(night.Add(-time.Minute))
-	var wrote *sidecar.EvsWriteResult
-	stop := clock.AfterFuncAt(night, func() {
-		if wrote != nil || !clock.Now().Equal(night) {
-			t.Fatal("the nightly digest ran outside its single due occurrence")
-		}
-		wrote = file()
-	})
-	defer stop()
-	clock.Advance(30 * time.Second)
-	if _, err := reader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userDayDigestPath, MaxByteCount: 4096, Fresh: true}, io.Discard); !errors.Is(err, sidecar.ErrEvsPathAbsent) || wrote != nil {
-		t.Fatalf("the independent phone saw a digest before its due occurrence: %v", err)
-	}
-	clock.AdvanceTo(night)
-	clock.Advance(time.Minute)
-	if wrote == nil {
-		t.Fatal("the nightly occurrence never filed its digest")
-	}
-	history, err := reader.History(ctx, &sidecar.EvsReadArgs{Path: userDayDigestPath, Fresh: true})
-	if err != nil || history == nil || !history.Whole || len(history.Versions) != 1 {
-		t.Fatalf("the independent phone did not verify exactly one signed digest version: %v", err)
-	}
-	version := history.Versions[0]
-	if version.SignerSidecarId != writerId || version.PushId != wrote.PushId || version.Version != wrote.PathVersion || version.CommitVersion != wrote.Version {
-		t.Fatal("the sole signed digest version did not come from the desktop's due callback")
-	}
-	t.Log("the phone verified one signed digest from the due callback after the daytime release and purchase")
 }

@@ -14,7 +14,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -188,11 +187,13 @@ func (self *directComputeWorld) keptDirectCall(caller *directComputeCaller, coun
 	return calls[count-1]
 }
 
-// Witnesses the ordered disclosure, hold, signed request and receipt handoff.
+// The person's confirmation, the hold, the signed request, and the charge the
+// device's own keeper brings back from the broker with the receipt.
 func TestComputeDirectCallAcknowledgedHeldSignedSettled(t *testing.T) {
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		caller := world.addCallers(ctx, "direct-ack", 1)[0]
+		settled := world.attachSettledCaller(ctx, world.addCallers(ctx, "direct-ack", 1)[0])
+		caller := settled.directComputeCaller
 		disclosure, err := caller.Disclosures.View(directFixtureDisclosure, "en")
 		if err != nil || disclosure.Summary == "" || len(disclosure.Exposed) == 0 || len(disclosure.Private) == 0 {
 			t.Fatalf("fixture disclosure's full text unavailable: %+v, %v", disclosure, err)
@@ -220,30 +221,32 @@ func TestComputeDirectCallAcknowledgedHeldSignedSettled(t *testing.T) {
 			providerCalls[0].Hotkey != world.signer.key.Hotkey() || providerCalls[0].DeclaredModel != directFixtureModelPart {
 			t.Fatalf("provider did not accept one signed zero-retention call: %+v", providerCalls)
 		}
+		digest, err := world.flightHash(ctx, providerCalls[0].Nonce)
+		if err != nil || !bytes.Equal(digest, providerCalls[0].BodySha256) {
+			t.Fatalf("the broker did not keep the uploaded body's digest while the call ran: %v", err)
+		}
+		// Only the receipt can settle the call while the provider answers no lookup.
+		world.provider.SetLookupsFailing(true)
 		stall.Release()
 		answer := finishDirectCall(t, ctx, result)
 		if answer.err != nil || answer.text != directFixtureAnswer || answer.usage == nil ||
-			answer.usage.InputTokens != 70 || answer.usage.OutputTokens != 20 {
-			t.Fatalf("client response did not match scripted provider usage: %+v", answer)
+			answer.usage.InputTokens != 70 || answer.usage.OutputTokens != 20 || answer.usage.ChargeNanoUsd != directFixtureCharge {
+			t.Fatalf("client response did not match scripted provider usage and its price: %+v", answer)
 		}
 		call := world.keptDirectCall(caller, 1)
 		hold, ok := world.ledger.hold(call.OpKey)
 		if !ok || hold.HoldNanoUsd != directFixtureHold || hold.CostliestNanoUsd != directFixtureReserve {
 			t.Fatalf("the broker priced the hold and reservation as %+v", hold)
 		}
-		digest, err := world.flightHash(ctx, call.Nonce)
-		if err != nil || !bytes.Equal(digest, providerCalls[0].BodySha256) || !bytes.Equal(digest, call.BodySha256) {
-			t.Fatalf("the authorization, upload and settlement did not agree on the body digest: %v", err)
+		if !bytes.Equal(digest, call.BodySha256) {
+			t.Fatal("the authorization and the settlement did not agree on the body digest")
 		}
-		first := world.settleReceipt(ctx, call)
-		repeat := world.settleReceipt(ctx, call)
-		if first.State != computeledger.ComputeSettleSettled || repeat.State != computeledger.ComputeSettleRepeat ||
-			first.Outcome.Units.InputTokens != 70 || first.Outcome.Units.OutputTokens != 20 {
-			t.Fatalf("receipt delivery and replay returned %+v and %+v", first, repeat)
-		}
+		world.requireSettledCharge(settled, call, directFixtureCharge, directFixtureModelPart)
 		if digest, err := world.flightHash(ctx, call.Nonce); err != nil || len(digest) != 0 {
 			t.Fatalf("settlement still holds the short-lived body digest: %v", err)
 		}
+		world.repeatDirectSettlement(ctx, settled, call, directFixtureCharge)
+		world.provider.SetLookupsFailing(false)
 		world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
 		balance, err := world.client(caller.device).Balance(ctx)
 		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-directFixtureCharge {
@@ -259,117 +262,297 @@ func TestComputeDirectCallAcknowledgedHeldSignedSettled(t *testing.T) {
 	})
 }
 
-// Exercises the adapter's three real lookup replies and the broker's retry
-// decision under each. The test settlement handoff consumes the finished one.
-func TestComputeDirectLookupStates(t *testing.T) {
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
-		caller := world.addCallers(ctx, "direct-lookup", 1)[0]
-		world.confirmDirect(ctx, caller)
-		for index, state := range []struct {
-			lookup computetest.FakeInferenceLookup
-			want   computeservice.ComputeUsageState
-		}{
-			{lookup: computetest.FakeInferenceLookupUnknown, want: computeservice.ComputeUsageUnknown},
-			{lookup: computetest.FakeInferenceLookupInProgress, want: computeservice.ComputeUsageInProgress},
-			{lookup: computetest.FakeInferenceLookupFinished, want: computeservice.ComputeUsageFinished},
-		} {
-			turn := directFixtureTurn()
-			turn.Lookup = state.lookup
-			if state.lookup == computetest.FakeInferenceLookupUnknown {
-				turn.Deltas = append(turn.Deltas, "This answer is cut before the final delta.")
-				turn.CutAfterDeltas = 1
-			}
-			world.provider.Script(turn)
-			answer := callDirect(ctx, caller, directFixtureRequest())
-			if state.lookup == computetest.FakeInferenceLookupUnknown {
-				requireDirectInferError(t, answer.err, sidecar.InferErrorEngineFailed, "")
-			} else if answer.err != nil {
-				t.Fatal(answer.err)
-			}
-			call := world.keptDirectCall(caller, index+1)
-			usage, err := world.directUsage(ctx, call)
-			if err != nil || usage.State != state.want {
-				t.Fatalf("lookup for %s: %+v, %v", state.lookup, usage, err)
-			}
-			_, err = world.retryDirectAuthorization(ctx, caller, call, call.RequestId)
-			requireDirectBrokerError(t, err, computeservice.ComputeRefusalHeld, computeservice.ComputeDirectHeldWindow)
-			world.clock.Advance(world.settings.Broker.DirectProviderWindow + time.Minute)
+// A turn whose stream breaks after the first of its deltas, with no receipt.
+func directCutTurn(lookup computetest.FakeInferenceLookup) *computetest.FakeInferenceTurn {
+	turn := directFixtureTurn()
+	turn.Deltas = append(turn.Deltas, "This answer is cut before the final delta.")
+	turn.CutAfterDeltas = 1
+	turn.Lookup = lookup
+	return turn
+}
 
-			retry, err := world.retryDirectAuthorization(ctx, caller, call, call.RequestId)
-			networkId := caller.device.Sidecar().Identity().NetworkId
-			switch state.lookup {
-			case computetest.FakeInferenceLookupUnknown:
-				if err != nil {
-					t.Fatal(err)
-				}
-				op, err := computemodel.ComputeOpGet(world.env, ctx, networkId, call.OpKey)
-				if err != nil || op.State != computemodel.ComputeOpStateVoid {
-					t.Fatalf("unknown lookup did not release the original operation: %+v, %v", op, err)
-				}
-				newOpKey, err := sidecar.IdFromBytes(retry.GetOpKey())
-				if err != nil || newOpKey == call.OpKey {
-					t.Fatalf("unknown retry did not get a fresh operation: %v", err)
-				}
-				if _, err := world.ledger.Release(ctx, networkId, newOpKey); err != nil {
-					t.Fatal(err)
-				}
-			case computetest.FakeInferenceLookupInProgress:
-				requireDirectBrokerError(t, err, computeservice.ComputeRefusalInvalid, computeservice.ComputeDirectInvalidServed)
-				world.heldDirect(ctx, caller, directFixtureHold)
-				if _, err := world.ledger.Release(ctx, networkId, call.OpKey); err != nil {
-					t.Fatal(err)
-				}
-			case computetest.FakeInferenceLookupFinished:
-				requireDirectBrokerError(t, err, computeservice.ComputeRefusalInvalid, computeservice.ComputeDirectInvalidServed)
-				world.heldDirect(ctx, caller, directFixtureHold)
-				if settled := world.settleDirectUsage(ctx, call, usage); settled.State != computeledger.ComputeSettleSettled {
-					t.Fatalf("a finished usage lookup did not settle: %+v", settled)
-				}
-				world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
-			}
-			world.heldDirect(ctx, caller, 0)
+// Runs the minute job on a taskworker whose clock reads at.
+func (self *directComputeWorld) settleJobAt(ctx context.Context, at time.Time) {
+	self.t.Helper()
+	if err := self.settleJobAhead(at.Sub(self.computeLedgerWorld.clock.Now())).Run(ctx); err != nil {
+		self.t.Fatalf("run the settlement job: %v", err)
+	}
+}
+
+// Requires the operation's state in the ledger.
+func (self *directComputeWorld) requireDirectOp(ctx context.Context, networkId sidecar.Id, opKey sidecar.Id, state computemodel.ComputeOpState) {
+	self.t.Helper()
+	op, err := computemodel.ComputeOpGet(self.env, ctx, networkId, opKey)
+	if err != nil || op == nil || op.State != state {
+		self.t.Fatalf("the operation reads %+v, %v, want state %v", op, err, state)
+	}
+}
+
+// The network's one operation still open, as a call under way has it.
+func (self *directComputeWorld) openDirectOp(ctx context.Context, networkId sidecar.Id) *computemodel.ComputeOp {
+	self.t.Helper()
+	self.ledger.stateLock.Lock()
+	opKeys := []sidecar.Id{}
+	for opKey, hold := range self.ledger.holds {
+		if hold.NetworkId == networkId {
+			opKeys = append(opKeys, opKey)
+		}
+	}
+	self.ledger.stateLock.Unlock()
+	open := []*computemodel.ComputeOp{}
+	for _, opKey := range opKeys {
+		op, err := computemodel.ComputeOpGet(self.env, ctx, networkId, opKey)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		if op.State == computemodel.ComputeOpStateOpen {
+			open = append(open, op)
+		}
+	}
+	if len(open) != 1 {
+		self.t.Fatalf("the network has %d open operations, want one", len(open))
+	}
+	return open[0]
+}
+
+// Requires that the device was shown the settled call's charge and the model that served it.
+func (self *directComputeWorld) requireSettledCharge(caller *directSettledCaller, call *sidecar.InferDirectCall, chargeNanoUsd uint64, servedModelId string) {
+	self.t.Helper()
+	charge := caller.events.charge(call.OpKey)
+	if charge == nil || charge.Usage == nil || charge.Usage.ChargeNanoUsd != chargeNanoUsd || charge.ServedModelId != servedModelId {
+		self.t.Fatalf("the device was shown %+v, want %d for %s", charge, chargeNanoUsd, servedModelId)
+	}
+	if kept := caller.events.keeper.Kept(); len(kept) != 0 {
+		self.t.Fatalf("the device still keeps %d settled calls", len(kept))
+	}
+}
+
+// Sends the settled call's material again, which answers the same charge.
+func (self *directComputeWorld) repeatDirectSettlement(ctx context.Context, caller *directSettledCaller, call *sidecar.InferDirectCall, chargeNanoUsd int64) {
+	self.t.Helper()
+	answer, err := caller.route.Settle(ctx, directSettleRequest(call))
+	if err != nil || answer.GetState() != protocol.InferSettleState_INFER_SETTLE_STATE_SETTLED || answer.GetChargeNanoUsd() != chargeNanoUsd {
+		self.t.Fatalf("the repeated settlement answered %+v, %v, want the same %d", answer, err, chargeNanoUsd)
+	}
+}
+
+// The provider's three usage lookups, through the settlement job and the
+// broker's retry decision. Unknown ends the hold at no charge a minute after
+// the window, in progress keeps it, and finished charges the usage once.
+func TestComputeDirectLookupStates(t *testing.T) {
+	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
+		t := world.t
+		callers := world.addCallers(ctx, "direct-lookup", 2)
+		settled := world.attachSettledCaller(ctx, callers[0])
+		caller, lost := settled.directComputeCaller, callers[1]
+		world.confirmDirect(ctx, caller)
+		world.confirmDirect(ctx, lost)
+		networkId := settled.networkId()
+		broker := world.settings.Broker
+		nonceTime := func(nonce int64) time.Time { return time.Unix(0, nonce) }
+		served := func(call *sidecar.InferDirectCall, requestId sidecar.Id) {
+			t.Helper()
+			_, err := world.retryDirectAuthorization(ctx, caller, call, requestId)
+			requireDirectBrokerError(t, err, computeservice.ComputeRefusalInvalid, computeservice.ComputeDirectInvalidServed)
+		}
+
+		// Unknown, ended by the job.
+		world.provider.Script(directCutTurn(computetest.FakeInferenceLookupUnknown))
+		requireDirectInferError(t, callDirect(ctx, caller, directFixtureRequest()).err, sidecar.InferErrorEngineFailed, "")
+		unknown := world.keptDirectCall(caller, 1)
+		_, err := world.retryDirectAuthorization(ctx, caller, unknown, unknown.RequestId)
+		requireDirectBrokerError(t, err, computeservice.ComputeRefusalHeld, computeservice.ComputeDirectHeldWindow)
+		release := nonceTime(unknown.Nonce).Add(broker.DirectProviderWindow + broker.DirectUnknownGrace)
+		world.settleJobAt(ctx, release.Add(-time.Nanosecond))
+		world.requireDirectOp(ctx, networkId, unknown.OpKey, computemodel.ComputeOpStateOpen)
+		world.heldDirect(ctx, caller, directFixtureHold)
+		world.settleJobAt(ctx, release)
+		world.requireDirectOp(ctx, networkId, unknown.OpKey, computemodel.ComputeOpStateVoid)
+		world.heldDirect(ctx, caller, 0)
+		if digest, err := world.flightHash(ctx, unknown.Nonce); err != nil || len(digest) != 0 {
+			t.Fatalf("a released call still holds its body digest: %v", err)
+		}
+
+		// Unknown, ended by the request's own retry, whose fresh operation the provider never saw.
+		world.provider.Script(directCutTurn(computetest.FakeInferenceLookupUnknown))
+		requireDirectInferError(t, callDirect(ctx, caller, directFixtureRequest()).err, sidecar.InferErrorEngineFailed, "")
+		retried := world.keptDirectCall(caller, 2)
+		world.computeLedgerWorld.clock.Advance(broker.DirectProviderWindow + broker.DirectUnknownGrace)
+		retry, err := world.retryDirectAuthorization(ctx, caller, retried, retried.RequestId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.requireDirectOp(ctx, networkId, retried.OpKey, computemodel.ComputeOpStateVoid)
+		fresh := world.openDirectOp(ctx, networkId)
+		if freshOpKey, err := sidecar.IdFromBytes(retry.GetOpKey()); err != nil || freshOpKey != fresh.OpKey || freshOpKey == retried.OpKey {
+			t.Fatalf("unknown retry did not get a fresh operation: %v", err)
+		}
+		world.settleJobAt(ctx, nonceTime(retry.GetHeaders().GetNonce()).Add(broker.DirectProviderWindow+broker.DirectUnknownGrace))
+		world.requireDirectOp(ctx, networkId, fresh.OpKey, computemodel.ComputeOpStateVoid)
+		world.heldDirect(ctx, caller, 0)
+		// The device asks about both cut calls again, hears that they were released, and shows no charge.
+		if err := settled.retry.AwaitTimers(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		settled.retry.Advance(caller.device.Settings.Infer.DirectSettleRetryInterval)
+		if err := settled.events.keeper.AwaitKept(ctx, 0); err != nil {
+			t.Fatalf("the device still keeps %d released calls: %v", len(settled.events.keeper.Kept()), err)
+		}
+		if settled.events.charge(unknown.OpKey) != nil || settled.events.charge(retried.OpKey) != nil {
+			t.Fatal("a released call showed the person a charge")
+		}
+
+		// In progress: the hold outlives the window and the hash's life, until the answer ends and its receipt settles it.
+		stall := computetest.NewScriptedStall(1)
+		defer stall.Release()
+		turn := directFixtureTurn()
+		turn.Stall = stall
+		world.provider.Script(turn)
+		result := startDirectCall(t, ctx, caller, directFixtureRequest(), stall)
+		providerCalls := world.provider.Calls()
+		runningNonce := providerCalls[len(providerCalls)-1].Nonce
+		running := world.openDirectOp(ctx, networkId)
+		world.settleJobAt(ctx, nonceTime(runningNonce).Add(broker.DirectProviderWindow+broker.DirectUnknownGrace))
+		world.requireDirectOp(ctx, networkId, running.OpKey, computemodel.ComputeOpStateOpen)
+		world.computeLedgerWorld.clock.Advance(broker.DirectProviderWindow + broker.DirectUnknownGrace)
+		served(&sidecar.InferDirectCall{
+			CatalogVersion: unknown.CatalogVersion, Name: unknown.Name, BodySha256: providerCalls[len(providerCalls)-1].BodySha256,
+		}, running.SubjectRef)
+		world.settleJobAt(ctx, nonceTime(runningNonce).Add(broker.DirectHashTtl))
+		world.requireDirectOp(ctx, networkId, running.OpKey, computemodel.ComputeOpStateOpen)
+		world.heldDirect(ctx, caller, directFixtureHold)
+		stall.Release()
+		if answer := finishDirectCall(t, ctx, result); answer.err != nil || answer.usage == nil || answer.usage.ChargeNanoUsd != directFixtureCharge {
+			t.Fatalf("the answer that was in progress ended as %+v", answer)
+		}
+		call := world.keptDirectCall(caller, 3)
+		if call.OpKey != running.OpKey {
+			t.Fatal("the device kept another operation than the one in progress")
+		}
+		world.requireSettledCharge(settled, call, directFixtureCharge, directFixtureModelPart)
+		world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
+
+		// Finished: a device that never returns its receipt, settled from the provider's usage.
+		world.provider.Script(directFixtureTurn())
+		if answer := callDirect(ctx, lost, directFixtureRequest()); answer.err != nil {
+			t.Fatal(answer.err)
+		}
+		finished := world.keptDirectCall(lost, 1)
+		usage, err := world.directUsage(ctx, finished)
+		if err != nil || usage.State != computeservice.ComputeUsageFinished {
+			t.Fatalf("lookup of the finished call: %+v, %v", usage, err)
+		}
+		window := nonceTime(finished.Nonce).Add(broker.DirectProviderWindow)
+		world.settleJobAt(ctx, window.Add(-time.Nanosecond))
+		world.requireDirectOp(ctx, networkId, finished.OpKey, computemodel.ComputeOpStateOpen)
+		world.computeLedgerWorld.clock.Advance(broker.DirectProviderWindow + broker.DirectUnknownGrace)
+		served(finished, finished.RequestId)
+		world.heldDirect(ctx, lost, directFixtureHold)
+		for range 2 {
+			world.settleJobAt(ctx, window.Add(broker.DirectUnknownGrace))
+		}
+		op, err := computemodel.ComputeOpGet(world.env, ctx, networkId, finished.OpKey)
+		if err != nil || op.State != computemodel.ComputeOpStateSettled || op.Outcome == nil ||
+			op.Outcome.Units.InputTokens != 70 || op.Outcome.Units.OutputTokens != 20 {
+			t.Fatalf("a finished usage lookup did not settle its counts: %+v, %v", op, err)
+		}
+		world.checkDirectSettlement(ctx, lost, finished, directFixtureCharge, 0, 1)
+		balance, err := world.client(lost.device).Balance(ctx)
+		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-2*directFixtureCharge {
+			t.Fatalf("two charged and three released operations left %+v, %v", balance, err)
 		}
 	})
 }
 
-// The provider-wide lookup gate blocks new signatures while a charge remains
-// unresolved. The pending fixture releases it exactly at its expiry.
+// While the provider's lookups fail, its calls stay held and nothing new is
+// signed to it for anyone. A call whose lookup answers again is charged once,
+// and one no lookup ever answers is released at no charge within its 24 hours.
 func TestComputeDirectPendingWhileTheLookupFails(t *testing.T) {
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		caller := world.addCallers(ctx, "direct-pending", 1)[0]
+		callers := world.addCallers(ctx, "direct-pending", 2)
+		settled := world.attachSettledCaller(ctx, callers[0])
+		caller, lost := settled.directComputeCaller, callers[1]
 		world.confirmDirect(ctx, caller)
-		turn := directFixtureTurn()
-		turn.Deltas = append(turn.Deltas, "This answer is cut before the final delta.")
-		turn.CutAfterDeltas = 1
-		world.provider.Script(turn)
+		world.confirmDirect(ctx, lost)
+		bystander := world.addSettledCallers(ctx, "direct-pending-bystander", 1)[0]
+		networkId := settled.networkId()
+		broker := world.settings.Broker
+
+		// One call was cut and its lookup never answers. The other ended, and its device never returned the receipt.
+		world.provider.Script(directCutTurn(computetest.FakeInferenceLookupFailing))
 		requireDirectInferError(t, callDirect(ctx, caller, directFixtureRequest()).err, sidecar.InferErrorEngineFailed, "")
-		call := world.keptDirectCall(caller, 1)
+		unanswered := world.keptDirectCall(caller, 1)
+		world.provider.Script(directFixtureTurn())
+		if answer := callDirect(ctx, lost, directFixtureRequest()); answer.err != nil {
+			t.Fatal(answer.err)
+		}
+		recovered := world.keptDirectCall(lost, 1)
+		world.awaitProviderEnd(ctx, recovered.Nonce)
+
 		world.provider.SetLookupsFailing(true)
-		world.clock.Advance(world.settings.Broker.DirectProviderWindow)
-		_, err := world.retryDirectAuthorization(ctx, caller, call, call.RequestId)
-		requireDirectBrokerError(t, err, computeservice.ComputeRefusalCapacity, computeservice.ComputeDirectCapacityLookup)
-		signed := world.signer.sign.Load()
-		_, err = world.retryDirectAuthorization(ctx, caller, call, sidecar.NewId())
-		requireDirectBrokerError(t, err, computeservice.ComputeRefusalCapacity, computeservice.ComputeDirectCapacityLookup)
-		if world.signer.sign.Load() != signed || len(world.provider.Calls()) != 1 {
-			t.Fatal("the refused new call was sent to the provider")
+		pendingAt := time.Unix(0, recovered.Nonce).Add(broker.DirectProviderWindow + broker.DirectUnknownGrace)
+		world.settleJobAt(ctx, pendingAt)
+		world.requireDirectOp(ctx, networkId, unanswered.OpKey, computemodel.ComputeOpStateOpen)
+		world.requireDirectOp(ctx, networkId, recovered.OpKey, computemodel.ComputeOpStateOpen)
+		world.heldDirect(ctx, caller, 2*directFixtureHold)
+
+		signed, accepted := world.signer.sign.Load(), len(world.provider.Calls())
+		for _, refused := range []*directComputeCaller{caller, bystander.directComputeCaller} {
+			_, err := world.retryDirectAuthorization(ctx, refused, unanswered, sidecar.NewId())
+			requireDirectBrokerError(t, err, computeservice.ComputeRefusalCapacity, computeservice.ComputeDirectCapacityLookup)
+			requireDirectInferError(t, callDirect(ctx, refused, directFixtureRequest()).err, sidecar.InferErrorCapacity, "")
 		}
-		expiry := time.Unix(0, call.Nonce).Add(24 * time.Hour)
-		if err := world.retireUnanswered(ctx, call, expiry.Add(-time.Nanosecond)); err != nil {
-			t.Fatal(err)
+		if world.signer.sign.Load() != signed || len(world.provider.Calls()) != accepted {
+			t.Fatal("a call was signed or sent to a provider whose lookups fail")
 		}
+		world.heldDirect(ctx, bystander.directComputeCaller, 0)
+
+		world.provider.SetLookupsFailing(false)
+		for range 2 {
+			world.settleJobAt(ctx, pendingAt)
+		}
+		world.requireDirectOp(ctx, networkId, unanswered.OpKey, computemodel.ComputeOpStateOpen)
+		world.checkPendingSettlement(ctx, lost, recovered, directFixtureHold)
+
+		// The bound is the world's clock, which the broker, the ledger and the job read.
+		world.redis.followsClock.Store(true)
+		expiry := time.Unix(0, unanswered.Nonce).Add(broker.DirectPendingMaxAge - broker.DirectSettleRetryAfter)
+		world.computeLedgerWorld.clock.AdvanceTo(expiry.Add(-time.Nanosecond))
+		world.settleJobAt(ctx, world.computeLedgerWorld.clock.Now())
+		world.requireDirectOp(ctx, networkId, unanswered.OpKey, computemodel.ComputeOpStateOpen)
 		world.heldDirect(ctx, caller, directFixtureHold)
-		if err := world.retireUnanswered(ctx, call, expiry); err != nil {
+		world.computeLedgerWorld.clock.AdvanceTo(expiry)
+		world.settleJobAt(ctx, expiry)
+		world.requireDirectOp(ctx, networkId, unanswered.OpKey, computemodel.ComputeOpStateVoid)
+		world.heldDirect(ctx, caller, 0)
+		if err := settled.retry.AwaitTimers(ctx, 1); err != nil {
 			t.Fatal(err)
 		}
-		world.heldDirect(ctx, caller, 0)
+		settled.retry.Advance(caller.device.Settings.Infer.DirectSettleRetryInterval)
+		if err := settled.events.keeper.AwaitKept(ctx, 0); err != nil {
+			t.Fatalf("the device still keeps the released call: %v", err)
+		}
+		if settled.events.charge(unanswered.OpKey) != nil {
+			t.Fatal("the released call showed the person a charge")
+		}
+		world.book(ctx, networkId, 0)
 		balance, err := world.client(caller.device).Balance(ctx)
-		if err != nil || balance.BalanceNanoUsd != directFixtureFunding {
-			t.Fatalf("expired operation was charged: %+v, %v", balance, err)
+		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-directFixtureCharge {
+			t.Fatalf("the expired operation was charged: %+v, %v", balance, err)
 		}
 	})
+}
+
+// Requires one booked charge for call while the network keeps held.
+func (self *directComputeWorld) checkPendingSettlement(ctx context.Context, caller *directComputeCaller, call *sidecar.InferDirectCall, held int64) {
+	self.t.Helper()
+	self.book(ctx, caller.device.Sidecar().Identity().NetworkId, 1)
+	charge := self.chargesByOperation(ctx, caller.device)[call.OpKey]
+	if charge == nil || charge.SubjectRef != call.RequestId || charge.AmountNanoUsd != directFixtureCharge {
+		self.t.Fatalf("the pending call was charged as %+v", charge)
+	}
+	self.heldDirect(ctx, caller, held)
 }
 
 func requireDirectBrokerError(t testing.TB, err error, code computeservice.ComputeRefusalCode, reason string) {
@@ -380,14 +563,14 @@ func requireDirectBrokerError(t testing.TB, err error, code computeservice.Compu
 	}
 }
 
-// A mismatched model is paid and reported once. Only an overrun can
-// pause a provider. Two substitutions within their reservations leave it usable.
+// The broker charges a mismatched model's whole price and flags it once. Only
+// an overrun can pause a provider. Two substitutions within their reservations
+// leave it usable.
 func TestComputeDirectMismatchFlagged(t *testing.T) {
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		caller := world.addCallers(ctx, "direct-mismatch", 1)[0]
-		world.confirmDirect(ctx, caller)
-		networkId := caller.device.Sidecar().Identity().NetworkId
+		settled := world.addSettledCallers(ctx, "direct-mismatch", 1)[0]
+		caller := settled.directComputeCaller
 		for sequence := 1; sequence <= 2; sequence++ {
 			turn := directFixtureTurn()
 			turn.ServedModel = directFixtureOther
@@ -398,10 +581,10 @@ func TestComputeDirectMismatchFlagged(t *testing.T) {
 			if len(reports) != sequence || reports[sequence-1].RequestId != call.RequestId || reports[sequence-1].ServedModelId != directFixtureOther {
 				t.Fatalf("device recorded the wrong receipt mismatch: %+v", reports)
 			}
-			world.settleReceipt(ctx, call)
-			world.settleReceipt(ctx, call)
+			world.requireSettledCharge(settled, call, directFixtureCharge*2, directFixtureOther)
+			world.repeatDirectSettlement(ctx, settled, call, directFixtureCharge*2)
 			world.checkDirectSettlement(ctx, caller, call, directFixtureCharge*2, 0, 1)
-			if got := world.ledger.mismatchCount(networkId); got != sequence {
+			if got := world.ledger.mismatchCount(settled.networkId()); got != sequence {
 				t.Fatalf("network has %d unique mismatches, want %d", got, sequence)
 			}
 		}
@@ -412,7 +595,10 @@ func TestComputeDirectMismatchFlagged(t *testing.T) {
 		if calls := world.provider.Calls(); len(calls) != 3 {
 			t.Fatalf("only %d calls reached the provider", len(calls))
 		}
-		world.settleReceipt(ctx, world.keptDirectCall(caller, 3))
+		world.requireSettledCharge(settled, world.keptDirectCall(caller, 3), directFixtureCharge, directFixtureModelPart)
+		if got := world.ledger.mismatchCount(settled.networkId()); got != 2 {
+			t.Fatalf("the declared model's call left %d mismatches, want 2", got)
+		}
 		if status, catalog := world.catalog(ctx, caller.device, worldBlockComputeLedger); status != http.StatusOK || catalog.GetVersion() != 1 {
 			t.Fatalf("the mismatch gate affected catalog: %d", status)
 		}
@@ -420,36 +606,46 @@ func TestComputeDirectMismatchFlagged(t *testing.T) {
 	})
 }
 
-// A receipt arriving after midnight retains the original operation's start
-// day in the ledger and the device's charge view.
+// A call that starts before midnight and ends after it keeps the original
+// operation's start day in the ledger and the device's charge view.
 func TestComputeDirectSettlementAfterUtcDayRollover(t *testing.T) {
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		caller := world.addCallers(ctx, "direct-utc-day", 1)[0]
-		world.confirmDirect(ctx, caller)
-		world.provider.Script(directFixtureTurn())
-		if reply := callDirect(ctx, caller, directFixtureRequest()); reply.err != nil {
-			t.Fatal(reply.err)
+		settled := world.addSettledCallers(ctx, "direct-utc-day", 1)[0]
+		caller := settled.directComputeCaller
+		world.redis.followsClock.Store(true)
+		clock := world.computeLedgerWorld.clock
+		// The broker's clock also runs by the real seconds a call takes, so the call starts well before midnight.
+		const beforeMidnight = 10 * time.Minute
+		nextDay := clock.Now().UTC().Add(beforeMidnight).Truncate(24*time.Hour).AddDate(0, 0, 1)
+		clock.AdvanceTo(nextDay.Add(-beforeMidnight))
+
+		stall := computetest.NewScriptedStall(1)
+		defer stall.Release()
+		turn := directFixtureTurn()
+		turn.Stall = stall
+		world.provider.Script(turn)
+		result := startDirectCall(t, ctx, caller, directFixtureRequest(), stall)
+		open := world.openDirectOp(ctx, settled.networkId())
+		if !open.StartTime.Before(nextDay) {
+			t.Fatalf("the call started at %s, not before %s", open.StartTime, nextDay)
+		}
+		clock.AdvanceTo(nextDay)
+		stall.Release()
+		if answer := finishDirectCall(t, ctx, result); answer.err != nil {
+			t.Fatal(answer.err)
 		}
 		call := world.keptDirectCall(caller, 1)
-		networkId := caller.device.Sidecar().Identity().NetworkId
-		open, err := computemodel.ComputeOpGet(world.env, ctx, networkId, call.OpKey)
-		if err != nil || open.State != computemodel.ComputeOpStateOpen {
-			t.Fatalf("the provider returned before a ledger operation was committed: %+v, %v", open, err)
-		}
-		startDay := open.StartTime.UTC().Truncate(24 * time.Hour)
-		nextDay := startDay.AddDate(0, 0, 1)
-		world.computeLedgerWorld.clock.AdvanceTo(nextDay)
-		settled := world.settleReceipt(ctx, call)
-		if settled.State != computeledger.ComputeSettleSettled || !settled.Outcome.SettleTime.Equal(nextDay) {
-			t.Fatalf("the delayed receipt did not settle on the next UTC day: %+v", settled)
+		world.requireSettledCharge(settled, call, directFixtureCharge, directFixtureModelPart)
+		op, err := computemodel.ComputeOpGet(world.env, ctx, settled.networkId(), call.OpKey)
+		if err != nil || op.OpKey != open.OpKey || op.State != computemodel.ComputeOpStateSettled || op.Outcome == nil ||
+			!op.StartTime.Equal(open.StartTime) || op.Outcome.SettleTime.Before(nextDay) {
+			t.Fatalf("the delayed receipt did not settle on the next UTC day: %+v, %v", op, err)
 		}
 		world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
-		charges, err := world.client(caller.device).Charges(ctx, "")
-		if err != nil || len(charges.Charges) != 1 ||
-			!charges.Charges[0].Charge.StartTime.Equal(open.StartTime) ||
-			!charges.Charges[0].Charge.SettleTime.Equal(nextDay) {
-			t.Fatalf("booked charge did not keep the operation's original day: %+v, %v", charges, err)
+		charge := world.chargesByOperation(ctx, caller.device)[call.OpKey]
+		if charge == nil || !charge.StartTime.Equal(open.StartTime) || !charge.SettleTime.Equal(op.Outcome.SettleTime) {
+			t.Fatalf("booked charge did not keep the operation's original day: %+v", charge)
 		}
 	})
 }

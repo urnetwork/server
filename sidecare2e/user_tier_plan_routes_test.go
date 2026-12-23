@@ -189,7 +189,8 @@ func runUserTier22Routes(t testing.TB, closing *caseClose, run *userTierStorageQ
 	if err := worldEndQuotaProBalance(ctx, pro.world.network.NetworkId, now.Add(-20*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := model.ApplyNetworkDowngrades(ctx, now, nil); err != nil || result != (model.ApplyNetworkDowngradesResult{LookedCount: 1}) {
+	// the pass looks at both his networks, whose signed policies it reads, and finds nothing to do for either
+	if result, err := model.ApplyNetworkDowngrades(ctx, now, nil); err != nil || result != (model.ApplyNetworkDowngradesResult{LookedCount: 2}) {
 		t.Fatalf("apply Sam's step down to Community: %+v, %v", result, err)
 	}
 	pro.checkTier(t, ctx, model.NetworkTierFree)

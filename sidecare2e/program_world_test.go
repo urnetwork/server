@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,12 +34,28 @@ type programWorld struct {
 	core *sidecar.Sidecar
 	// Every event of the desktop's Harness the tests read, in order.
 	events chan *sidecar.HarnessEvent
+	// How the desktop's scheduled runs ended, in words no view shows, for a failure's text.
+	endsLock sync.Mutex
+	ends     []string
+}
+
+// Hears how a scheduled run ended.
+func (self *programWorld) ended(notice sidecar.ProgramScheduleNotice) {
+	self.endsLock.Lock()
+	defer self.endsLock.Unlock()
+	self.ends = append(self.ends, fmt.Sprintf("schedule %v reported %q: %v", notice.ScheduleId, notice.Result.Outcome, notice.Err))
 }
 
 // Runs body on a programs world of its own.
 func withProgramWorld(t *testing.T, body func(testing.TB, context.Context, *programWorld)) {
 	t.Helper()
-	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+	withProgramWorldOf(t, nil, body)
+}
+
+// The same world with what one case adds to it.
+func withProgramWorldOf(t *testing.T, setup *userReviewSetup, body func(testing.TB, context.Context, *programWorld)) {
+	t.Helper()
+	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
 			world := &programWorld{userReviewDesk: desk, core: mail.mailbox.Reader.Sidecar(), events: make(chan *sidecar.HarnessEvent, 1024)}
 			defer desk.harness.Subscribe(func(event *sidecar.HarnessEvent) {
@@ -58,8 +75,14 @@ func withProgramWorld(t *testing.T, body func(testing.TB, context.Context, *prog
 // A program of one agent on this device, saved to the member's vault as the person's own.
 func (self *programWorld) save(ctx context.Context, t testing.TB, name string, tools []string, instructions string) (*sidecar.Program, *sidecar.RecordEntryRef) {
 	t.Helper()
+	return self.saveFor(ctx, t, irevWorker, name, tools, instructions)
+}
+
+// The same, its agent on model.
+func (self *programWorld) saveFor(ctx context.Context, t testing.TB, model, name string, tools []string, instructions string) (*sidecar.Program, *sidecar.RecordEntryRef) {
+	t.Helper()
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "A synthetic program", Entry: name, Trusted: true,
-		Agents: []sidecar.ProgramAgent{{Role: "Writer", Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: irevWorker,
+		Agents: []sidecar.ProgramAgent{{Role: "Writer", Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: model,
 			Instructions: instructions, Tools: tools, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}}}
 	return program, self.put(ctx, t, program, nil)
 }
@@ -133,7 +156,13 @@ func (self *programWorld) turns(t testing.TB, turns ...*computetest.ScriptedTurn
 // A mail_send of one of the member's own aliases to another.
 func (self *programWorld) send(t testing.TB, id, to, subject, text string) *computetest.ScriptedToolCall {
 	t.Helper()
-	args, err := json.Marshal(map[string]any{"from_alias": self.sender, "to": []string{to}, "subject": subject, "text": text})
+	return self.sendTo(t, id, []string{to}, subject, text)
+}
+
+// A mail_send of one of the member's own aliases to each of to.
+func (self *programWorld) sendTo(t testing.TB, id string, to []string, subject, text string) *computetest.ScriptedToolCall {
+	t.Helper()
+	args, err := json.Marshal(map[string]any{"from_alias": self.sender, "to": to, "subject": subject, "text": text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,6 +249,9 @@ func (self *programWorld) standing() string {
 	for i, call := range self.model.Calls() {
 		words = append(words, fmt.Sprintf("model call %d of %s ended with %v", i+1, call.Name, call.Err))
 	}
+	self.endsLock.Lock()
+	defer self.endsLock.Unlock()
+	words = append(words, self.ends...)
 	return strings.Join(words, "; ")
 }
 
@@ -249,7 +281,9 @@ func (self *programWorld) awaitTool(ctx context.Context, t testing.TB, callId st
 	var id string
 	var isError bool
 	if !event.Decode("toolCallId", &id) || !event.Decode("isError", &isError) || id != callId || isError != failed {
-		t.Fatalf("tool %s ended with error %v, want %s with %v", id, isError, callId, failed)
+		var answer json.RawMessage
+		event.Decode("result", &answer)
+		t.Fatalf("tool %s ended with error %v, want %s with %v: %s", id, isError, callId, failed, answer)
 	}
 }
 
@@ -330,6 +364,18 @@ func (self *programWorld) requirePaused(ctx context.Context, t testing.TB, parke
 		if !strings.Contains(shown.Text, word) {
 			t.Fatalf("the phone's notice does not name %q: %s", word, shown.Text)
 		}
+	}
+}
+
+// The pause limit passes with nobody's decision, which ends the parked call unrun.
+func (self *programWorld) expirePause(ctx context.Context, t testing.TB, parked *sidecar.HarnessParkedCall) {
+	t.Helper()
+	self.calendar.expire(ctx, t, parked.Expires)
+	resumed := self.await(ctx, t, "the pause limit to end the parked call", func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallResumed
+	})
+	if call := resumed.ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedExpired {
+		t.Fatalf("the pause limit ended the parked call as %+v; %s", call, self.standing())
 	}
 }
 

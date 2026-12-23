@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/sidecarhost"
 )
@@ -46,9 +47,16 @@ func main() {
 	if _, err := core.SetProcessEnv("compute", sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: true})); err != nil {
 		panic(err)
 	}
+	// the newest verified compute policy, followed while sidecar.yml's compute gate is enabled (§5.4, QD-1882). Until a
+	// pass confirms one, and with no TEE installation given, no TEE model is listed or served
+	policy, stopPolicy, err := controller.FollowComputePolicy(ctx, nil)
+	if err != nil {
+		panic(err)
+	}
+	defer stopPolicy()
 	// the block's own stores for the rest; what server has no implementation of yet keeps it not ready (computehost's
 	// header)
-	if err := computehost.RunHost(ctx, computehost.DefaultHostSettings(), nil, *port); err != nil {
+	if err := computehost.RunHost(ctx, computehost.DefaultHostSettings(), &computehost.HostDeps{Policy: policy.Policy}, *port); err != nil {
 		panic(err)
 	}
 }

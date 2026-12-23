@@ -438,9 +438,13 @@ func tierReserveDevices(named map[string]*sidecar.Sidecar) map[sidecar.Id]string
 	return names
 }
 
-// One version of a file that device wrote.
-func tierReserveFile(repo *sidecar.EvsRepo, path, device string, body []byte) *caseRepoFile {
-	return &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: device, byteCount: len(body)}}}
+// A file and each version of it that device wrote, by its bytes, oldest first.
+func tierReserveFile(repo *sidecar.EvsRepo, path, device string, byteCounts ...int) *caseRepoFile {
+	file := &caseRepoFile{repo: repo, path: path}
+	for _, byteCount := range byteCounts {
+		file.versions = append(file.versions, &caseFileWrite{deviceName: device, byteCount: byteCount})
+	}
+	return file
 }
 
 // Opens a stored file on a device.

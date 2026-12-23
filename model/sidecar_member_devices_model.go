@@ -48,6 +48,8 @@ type SidecarMemberDevice struct {
 	MemberId server.Id
 	// The client of its newest binding.
 	ClientId server.Id
+	// The invite it joined the team by, nil for none.
+	InviteId *server.Id
 }
 
 // Whose devices a listing reads.
@@ -57,6 +59,8 @@ type SidecarMemberDevicesOf struct {
 	EveryMember bool
 	// A team's Owners' and Admins' beside MemberId's own.
 	Admins bool
+	// Those that joined the team by an invite, beside MemberId's own.
+	Invited bool
 }
 
 // The newest lasting, untagged devices bound in networkId for the members of names, at most ReadDeviceCount, newest
@@ -75,6 +79,13 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 		)`
 		args = append(args, string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin))
 	}
+	inviteId, invited := "NULL::uuid", "false"
+	if server.SidecarInviteJoinLinked() {
+		inviteId = "sidecar_identity.invite_id"
+		if of.Invited {
+			invited = "sidecar_identity.invite_id IS NOT NULL"
+		}
+	}
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
@@ -83,7 +94,8 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 					SELECT
 						sidecar_identity.sidecar_id,
 						COALESCE(holder.member_id, holder.owner_user_id),
-						binding.client_id
+						binding.client_id,
+						`+inviteId+`
 					FROM sidecar_identity
 					INNER JOIN LATERAL (
 						SELECT client_id FROM sidecar_identity_binding
@@ -104,7 +116,7 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 						NOT holder.ephemeral AND
 						(holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL) AND
 						COALESCE(holder.member_id, holder.owner_user_id) IS NOT NULL AND
-						($4 OR COALESCE(holder.member_id, holder.owner_user_id) = $5 OR `+admins+`)
+						($4 OR COALESCE(holder.member_id, holder.owner_user_id) = $5 OR `+admins+` OR `+invited+`)
 					ORDER BY sidecar_identity.create_time DESC, sidecar_identity.sidecar_id
 					LIMIT $6
 				`,
@@ -113,7 +125,7 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					device := &SidecarMemberDevice{}
-					server.Raise(result.Scan(&device.SidecarId, &device.MemberId, &device.ClientId))
+					server.Raise(result.Scan(&device.SidecarId, &device.MemberId, &device.ClientId, &device.InviteId))
 					devices = append(devices, device)
 				}
 			})

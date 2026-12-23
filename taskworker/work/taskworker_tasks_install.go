@@ -13,6 +13,9 @@ package work
 //	breakers         §21.5's outside measures: <root> and the sending addresses from smtpedge.yml, Postmaster Tools
 //	                 and SNDS from their vault files, and the listing over this host's copy of the feed mirror; each
 //	                 missing one stays unknown and holds the breakers (InstallMailBreakerSources; QD-1069)
+//	compute policy   the newest verified compute policy, which compute_provider_prices lists models by, while
+//	                 sidecar.yml's compute gate is enabled (controller.InstallComputePolicy); api's route set names the
+//	                 same part
 //	certs            certs' order, renewal and revocation chains: the engine with its DNS client, ACME client and
 //	                 hint writer, while sidecar.yml's certs switch is on and its files are there; otherwise each chain
 //	                 runs empty passes (InstallTlsCertChains; QD-846)
@@ -47,6 +50,7 @@ func TaskworkerTasksInstallParts(args *TaskworkerTasksInstallArgs) []controller.
 		{Name: InstallPartMailBreakerSources, Install: func(context.Context) func() {
 			return InstallMailBreakerSources(&MailBreakerSourcesArgs{FeedDirectory: feedDirectory})
 		}},
+		controller.ComputePolicyInstallPart(),
 		{Name: InstallPartTlsCertChains, Install: InstallTlsCertChains},
 	})
 }

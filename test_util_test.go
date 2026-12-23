@@ -684,7 +684,8 @@ func TestDefaultTestEnvReleaseFailFastMarksTheAssertion(t *testing.T) {
 		if !regexp.MustCompile(`(?m)^\x0f    test_util_test\.go:\d+: fixture assertion failure\x0e$`).Match(output) {
 			t.Errorf("%s did not mark its own line as the error: %q", mode, output)
 		}
-		if !regexp.MustCompile(`(?m)^    test_util_test\.go:\d+: fixture closed$`).Match(output) {
+		// A fatal assertion's goroutine is ending as its defers log, so Go names panic.go for their line.
+		if !regexp.MustCompile(`(?m)^    \w+\.go:\d+: fixture closed$`).Match(output) {
 			t.Errorf("%s marked a fixture's line, or lost it: %q", mode, output)
 		}
 	}

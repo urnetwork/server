@@ -22,7 +22,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -151,35 +150,28 @@ func (self *userImportRoomWorld) gotUsage(t testing.TB) (reached map[string]uint
 // As userToolWorld's, for a person with enclaves.
 func (self *userImportRoomWorld) requirePrivate(t testing.TB, values map[string]string) {
 	t.Helper()
-	self.expectKeptAuthKeys(t)
+	self.expectEnrollmentKeys(t)
+	requireCaseAuthKeys(t.Context(), t, self.T3().Net().Capture())
 	self.userToolWorld.requirePrivate(t, values)
 }
 
-// Where the auth key an incarnation enrolls by may stand: in api's answer that mints it and the enrollment that spends
-// it, and, as the answer of a one-command admin token's use, which api keeps so that a retry gets the same one (DESIGN
-// §7.8), in that one table, where it must admit nobody by now, its use spent or its time over.
-func (self *userImportRoomWorld) expectKeptAuthKeys(t testing.TB) {
+// Where the auth key an incarnation enrolls by may stand beside the answer api keeps of its mint, which every case's close
+// holds to a spent one (case_close_auth_key_test.go): in api's answer that mints it and the enrollment that spends it.
+func (self *userImportRoomWorld) expectEnrollmentKeys(t testing.TB) {
 	t.Helper()
 	capture := self.T3().Net().Capture()
 	if err := errors.Join(
 		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
 		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
-		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"),
-		capture.ExpectCredential("auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"),
 	); err != nil {
 		t.Fatal(err)
 	}
-	kept, live := 0, 0
-	server.Db(t.Context(), func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(t.Context(), `
-			SELECT count(*), count(*) FILTER (WHERE auth_key.use_count < auth_key.max_uses AND $1 < auth_key.expire_time)
-			FROM admin_token_use
-			INNER JOIN network_auth_key AS auth_key
-				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
-		`, server.NowUtc()).Scan(&kept, &live))
-	})
-	if kept == 0 || live != 0 {
-		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device", kept, live)
+	kept, err := caseKeptAuthKeyCount(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if (kept == 0) != self.settings.EnrollsNone {
+		t.Errorf("api keeps the answers of %d auth keys", kept)
 	}
 }
 

@@ -290,6 +290,77 @@ func TestAppleTierCreditedOnceByReportOrNotification(t *testing.T) {
 	})
 }
 
+// Enrolls the sidecar an app runs under a child of its device's client, as it is bound at its first run.
+func (self *testComputeStoreEnv) appSidecar(networkId server.Id, deviceClientId server.Id) server.Id {
+	sidecarId, clientId := server.NewId(), server.NewId()
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_client (client_id, network_id, active) VALUES ($1, $2, true)`, deviceClientId, networkId))
+		server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_client (client_id, network_id, active, source_client_id) VALUES ($1, $2, true, $3)`, clientId, networkId, deviceClientId))
+		server.RaisePgResult(tx.Exec(self.ctx, `
+			INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+			VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
+		`, sidecarId, networkId, make([]byte, 32), server.NowUtc()))
+		server.RaisePgResult(tx.Exec(self.ctx, `
+			INSERT INTO sidecar_identity_binding (sidecar_id, generation, client_id, client_public_key, signatures, create_time)
+			VALUES ($1, 1, $2, $3, $4, $5)
+		`, sidecarId, clientId, make([]byte, 32), []byte("signatures"), server.NowUtc()))
+	})
+	return sidecarId
+}
+
+// Whether the network's tier names want as the device that reported its purchase, nil for none.
+func (self *testComputeStoreEnv) reportedBy(networkId server.Id, want *server.Id) bool {
+	tier := self.tier(networkId)
+	return tier != nil && (tier.StoreSidecarId == nil) == (want == nil) && (want == nil || *tier.StoreSidecarId == *want)
+}
+
+// The app whose report the store's purchase came with is the device its plan is changed on (§48.6, TIER-2): the first
+// report's, whichever of it and the notification credits the period, kept through a renewal and an upgrade. The
+// network's own credential names no device, and another network's report none of this one's.
+func TestAppleTierNamesTheAppThatReportedIt(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		apple, _ := newTestComputeAppleStore(store)
+		networkId := store.network()
+		phoneClientId, tabletClientId, bareClientId := server.NewId(), server.NewId(), server.NewId()
+		phoneId := store.appSidecar(networkId, phoneClientId)
+		store.appSidecar(networkId, tabletClientId)
+		first := server.NowUtc()
+		bought := (&testAppleTransaction{transactionId: "2000000000000201", productId: testComputeMini, networkId: &networkId, purchase: first}).claims()
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", bought)); err != nil || !processed {
+			tb.Fatalf("the notification: %t %v", processed, err)
+		}
+		report := func(reporter server.Id, clientId *server.Id, claims map[string]any, status string) {
+			tb.Helper()
+			clientSession := session.Testing_CreateClientSession(store.ctx, &session.ByJwt{NetworkId: reporter, UserId: server.NewId(), ClientId: clientId})
+			if result, err := apple.VerifyReport(clientSession, claims); err != nil || result.Status != status {
+				tb.Fatalf("the report: %+v %v, want %s", result, err, status)
+			}
+		}
+		report(networkId, nil, bought, VerifyPurchaseStatusAlreadyCredited)
+		report(networkId, &bareClientId, bought, VerifyPurchaseStatusAlreadyCredited)
+		other, otherClientId := store.network(), server.NewId()
+		store.appSidecar(other, otherClientId)
+		report(other, &otherClientId, bought, VerifyPurchaseStatusWrongNetwork)
+		if !store.reportedBy(networkId, nil) {
+			tb.Fatalf("no app of the network reported it, and the tier is %+v", store.tier(networkId))
+		}
+		report(networkId, &phoneClientId, bought, VerifyPurchaseStatusAlreadyCredited)
+		report(networkId, &tabletClientId, bought, VerifyPurchaseStatusAlreadyCredited)
+		if !store.reportedBy(networkId, &phoneId) {
+			tb.Fatalf("the phone reported it first, and the tier is %+v", store.tier(networkId))
+		}
+		renewed := (&testAppleTransaction{transactionId: "2000000000000202", originalId: "2000000000000201", productId: testComputeMini,
+			networkId: &networkId, purchase: first.AddDate(0, 1, 0), reason: "RENEWAL"}).claims()
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("DID_RENEW", "", renewed)); err != nil || !processed {
+			tb.Fatalf("the renewal: %t %v", processed, err)
+		}
+		if tier := store.tier(networkId); !store.reportedBy(networkId, &phoneId) || !tier.PeriodStart.After(first) {
+			tb.Fatalf("after the renewal the tier is %+v", tier)
+		}
+	})
+}
+
 // A subscription's SUBSCRIBED and each DID_RENEW grant a month under their own transaction ids, each once; a replay and
 // the app's report of a credited month add nothing, and nothing is keyed by the original transaction id. A billing
 // retry credits nothing until the recovered renewal, which grants its month once. Each grant reads the catalog at its

@@ -52655,10 +52655,12 @@ The metrics:
   `urnetwork_compute_canary_gap_ratio{provider}`,
   `urnetwork_compute_margin_ratio{provider}` and
   `urnetwork_compute_direct_worst_case_nano_usd{provider}`.
+- `urnetwork_compute_models_unavailable{provider}`: the provider's listed
+  models that take no new work, too few instances serving them.
 - `urnetwork_compute_cache_day_page{model}` is 1 for a model whose closed UTC day triggered a fleet cache alarm, otherwise 0.
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
   `compute_chain_stopped`, `compute_chain_watch_unreadable`, `compute_chain_stop_delivery`,
-  `gamma_unknown_spend`, `search_payer_transfer`, `search_nonce_unknown`,
+  `gamma_unknown_spend`, `compute_provider_uncredited`, `search_payer_transfer`, `search_nonce_unknown`,
   `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
 
 The broker's own route metrics (`urnetwork_compute_requests_total`,
@@ -52699,6 +52701,13 @@ Classes:
 - `compute-provider-balance-low` **PAGE** when a gamma balance covers under 3 days, a manual account covers under 5 days, the provider balance check exhausts its reads, or Chutes cannot cover a hold. Check `sidecarctl compute payout status`. Use `sidecarctl compute treasury topup` to reach 7 days for gamma. Fund a manual account to 14 days under the agreed terms and record each payment once with `sidecarctl compute payout record`. Chutes USDC requires the separate K-112 approval. A failed hold starts no transfer.
 - `compute-chain-stopped` **PAGE** when a payment stop stands, the isolated signer has not acknowledged the decision, or the hourly count check cannot read a wallet after its configured attempts. An unreadable chain alone leaves the operator decision unchanged. Read `sidecarctl compute chains status`, compare the finalized counts with recorded transactions, and investigate the signer's own stop independently. Two different operators must sign the same incident to resume payments.
 - `compute-gamma-unknown-spend` **PAGE** retains the legacy `gamma_unknown_spend` alarm for an unexplained finalized gamma wallet movement. Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure. The current hourly wallet check pages through `compute-chain-stopped`.
+- `compute-provider-uncredited` **PAGE** in each hour that a gamma payment
+  stands uncredited 48 hours after it was paid (DESIGN-COMPUTE §10.9). Its
+  provider is suspended: `sidecarctl compute payout status` lists the payment
+  first. Raise it with the provider. Mark the payment with `sidecarctl
+  compute payout record <env> <provider> --method=gamma --ref=<spend>
+  --credited`, at `--credited-usd=0` where it is written off, then resume the
+  provider with `sidecarctl compute provider resume`.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.
@@ -52707,6 +52716,12 @@ Classes:
   under 5% for a week.
 - `compute-direct-worst-case-rise` **PAGE**: a direct provider's costliest
   worst case above its value an hour before.
+- `compute-model-instances-low` **PAGE** while a listed TEE model runs on fewer
+  than 2 of its provider's instances (DESIGN-COMPUTE §4.3's E7).
+  `compute_provider_prices`' log names the model. It stays listed, unavailable
+  with that reason, and takes no new work; the provider's other models do. Ask
+  the provider for more instances: the first hourly read that counts 2 lists it
+  again and closes the page.
 - `compute-providers-unobservable` (visibility).
 
 ### 33.3 Compute policy

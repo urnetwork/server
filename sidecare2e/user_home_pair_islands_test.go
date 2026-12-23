@@ -381,6 +381,7 @@ func TestE2eUserHome2(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone", laptop.Binding.SidecarId: laptop.Name},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt",
 				versions: []*caseFileWrite{{"phone", len(note)}}}},
+			draws:      map[string]int64{sidecar.QuotaMeterMx: int64(2 * len(letter))},
 			statements: []string{"repo_create by phone", "sidecar_admit by phone", "sidecar_revoke by phone"},
 		})
 		closing.finish(ctx, t)
@@ -504,8 +505,9 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 		terminal, pairing, _ = islands.offer(ctx, t)
 		islands.confirm(ctx, t, pairing, true)
 		terminal.Answer("no")
-		if words := terminal.Finish(); !strings.Contains(words, "cancelled on both devices") {
-			t.Errorf("the laptop's no says %q", words)
+		// a no is answered as the refusal it is (§5.4's Confirm), and `ur` ends with an error
+		if words, err := terminal.End(); err == nil || !strings.Contains(words, "STORAGE_PAIR_MISMATCH") || !strings.Contains(words, "cancelled on both devices") {
+			t.Errorf("the laptop's no says %q, %v", words, err)
 		}
 		islands.awaitRow(ctx, t, "the laptop's no on the phone", func(row *sdk.SidecarPairing) bool {
 			return row == nil || row.State == sidecar.IslandPairingEnded
@@ -550,7 +552,8 @@ func TestE2eUserHome2NothingAdmitted(t *testing.T) {
 		})
 		closing.Screens().Says("phone", "note", note)
 		closing.expect(&caseNetwork{
-			network: world.Network, client: core.ConfigFollower().Client(), community: true,
+			// the two islands spoke through a relay to show Sam a number
+			network: world.Network, client: core.ConfigFollower().Client(), community: true, reached: true,
 			deviceNames: map[sidecar.Id]string{islands.phoneId: "phone"},
 			files:       []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{{"phone", len(note)}}}},
 			statements:  []string{"repo_create by phone"},
@@ -582,9 +585,4 @@ func TestE2eUserHome2PhoneOpensService(t *testing.T) {
 func TestE2eUserHome2PhoneTalksToAgent(t *testing.T) {
 	t.Skip("a phone finds no harness of a paired laptop yet: a remote harness is listed from the device's own store (sidecar/harness_remote_roster.go), and " +
 		"no harness file reads a paired island's peers or admits one, while sdk/sidecar_remote_harnesses_paired.go reads a roster over a desktop's own daemon")
-}
-
-// HOME-2's "a browser is not offered pairing".
-func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
-	t.Skip("a browser holds no Community island yet, so none can be left out of the list: the page's Worker becomes a member device with a store of its own in M13a (DESIGN.md §18, D-SDK-36 and D-SDK-40)")
 }

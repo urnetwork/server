@@ -285,6 +285,11 @@ type dueOptions struct {
 	Configure func(*sidecar.SidecarSettings)
 	// How long the case waits for one step. Zero is the fixture's own time.
 	StepWait time.Duration
+	// Makes the network Dana's laptop owns, its devices adjusted, and gives the credential her phone signs in with. Nil is
+	// a personal network of hers.
+	Network func(ctx context.Context, t testing.TB, world *World, adjust func(*sidecar.SidecarSettings)) (*WorldNetwork, string)
+	// The shared close the case ends with (INTEGRATION.md 10.3), made before its world. Nil for a case with none.
+	Close *caseClose
 }
 
 // The manifest's models: a strong worker, a strong one whose estimates run a
@@ -349,6 +354,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		clock := newDueClock()
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			if options.Close != nil {
+				options.Close.join(settings)
+			}
 			if options.Wake {
 				settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			}
@@ -381,12 +389,18 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 				options.Configure(core)
 			}
 		}
-		network, err := world.AddNetwork(ctx, "dana-due", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
-			t.Fatalf("enable Dana's hosted record vault: %v", err)
+		var network *WorldNetwork
+		var root string
+		if options.Network != nil {
+			network, root = options.Network(ctx, t, world, adjust)
+		} else {
+			if network, err = world.AddNetwork(ctx, "dana-due", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+				t.Fatalf("enable Dana's hosted record vault: %v", err)
+			}
+			root = session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 		}
 		laptop := network.Owner()
 		var build *sidecart3.T3Device
@@ -394,13 +408,13 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 		if options.Build {
 			build, container = addDueBuild(ctx, t, network, adjust)
 		}
-		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 		openPhone := func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings, adjust)
 			if err != nil {
 				t.Fatalf("open Dana's phone on the test clock: %v", err)
 			}
+			hearCaseApp(t, app)
 			return app
 		}
 		phone := openUserSdkPhoneWithApp(ctx, t, space, root, openPhone, sdk.SidecarComponentEvs)
@@ -443,6 +457,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			t.Errorf("the run left %d of its scripted answers unused", left)
 		}
 		privacy.check(t, world)
+		if options.Close != nil {
+			options.Close.finish(ctx, t)
+		}
 		if qualification != nil {
 			qualification.completed = true
 		}

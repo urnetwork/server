@@ -394,10 +394,12 @@ func TestE2eUserNotice3(t *testing.T) {
 			campaign.happened(reader, model.EventConnectDay, cohortDay.AddDate(0, 0, -40))
 			cohort[reader] = planned
 		}
-		if result := campaign.scan(cohortDay); result.Opened[relaunch] != len(cohort)+1 {
-			t.Fatalf("the relaunch opened %v for %d readers", result.Opened, len(cohort)+1)
-		}
-		start(sam, samArm)
+		campaign.beforeToday(sam, func() {
+			if result := campaign.scan(cohortDay); result.Opened[relaunch] != len(cohort)+1 {
+				t.Fatalf("the relaunch opened %v for %d readers", result.Opened, len(cohort)+1)
+			}
+			start(sam, samArm)
+		})
 		quiet := (*noticeReader)(nil)
 		quietAt := time.Time{}
 		for reader, planned := range cohort {

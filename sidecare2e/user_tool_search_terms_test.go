@@ -32,16 +32,20 @@ import (
 	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // A TOOL-1 companion for the native desktop SDK's human terms action and its effect at the broker. The daemon uses
 // the ordinary confirm methods and the enrolled owner's core. No provider dispatch, disclosure or settlement runs.
 func TestE2eUserTool1TermsAdmission(t *testing.T) {
 	requireLoopbackOnly(t, "TOOL-1 Terms admission")
+	qualification := qualifyUserReview(t, "TOOL-1 terms admission", 2)
+	closing := newCaseClose(t, "TOOL-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, "")
+		closing.join(settings)
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
@@ -155,10 +159,12 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		digest := sha256.Sum256([]byte(token))
 		authHash := base64.RawURLEncoding.EncodeToString(digest[:])
 		client := world.apiClient()
+		searches := []sidecar.Id{}
 		authorize := func(phase string, wantSigning bool) {
 			t.Helper()
 			before := broker.signCalls.Load()
 			requestID := sidecar.NewId()
+			searches = append(searches, requestID)
 			opKey, _, err := computeledger.ComputeOpKeyForSearch(world.settings, networkID, requestID, 1, world.clock.Now())
 			if err != nil {
 				t.Fatal(err)
@@ -217,6 +223,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the Owner's terms through the SDK: %v", err)
 			}
+			closing.Screens().Showed(userToolLaptop, "terms", body)
 			view := &sidecar.ComputeTerms{}
 			if err := json.Unmarshal([]byte(body), view); err != nil {
 				t.Fatalf("decode the native SDK's terms view: %v", err)
@@ -264,6 +271,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			if err == nil || err.Error() != "compute refused: "+code {
 				t.Fatalf("the SDK should name refusal %s for clause version %d: %v", code, version, err)
 			}
+			closing.Screens().Showed(userToolLaptop, "a refused acceptance", err.Error())
 		}
 
 		unpublished := readTerms()
@@ -280,6 +288,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		shown = read(second, nil).WebSearchClause.Version
 		authorize("after the refused stale first acceptance", false)
 
+		qualification.checkpoint(t, world.World)
 		receipt := accept(shown)
 		read(second, receipt)
 		authorize("after acceptance of the shown revision", true)
@@ -290,6 +299,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		// A stale submission does not create, upgrade or erase that receipt.
 		shown = read(third, receipt).WebSearchClause.Version
 		authorize("under the retained accepted revision", true)
+		qualification.checkpoint(t, world.World)
 		world.clock.Advance(time.Second)
 		read(third, accept(shown))
 		authorize("after acceptance of the new revision", true)
@@ -303,6 +313,27 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			t.Fatal("the broker attempted a provider call")
 		}
 		t.Log("native SDK Owner receipts verified, no usable authorization or provider dispatch, no balance debit")
+
+		// The clause is URnetwork's own text and the one device types nothing, so what must stay home is where its app
+		// and its daemon meet.
+		closing.Plant(world.T3().Net().Capture(), "a path on the device", directory)
+		closing.settings.Privacy.UnshownKindReasons["a path on the device"] = "no view of the app names its daemon's socket"
+		closing.Screens().Says(userToolLaptop, "terms", first.Text[:len("First synthetic web search clause.")], "Revised after the Owner has an acceptance receipt.")
+		closing.Screens().Says(userToolLaptop, "a refused acceptance", sidecar.ComputeRefusalTermsUnpublished, sidecar.ComputeRefusalTermsChanged)
+		name := network.Name
+		ledger := closing.Ledgers().Add("compute", "nanodollars", func(ctx context.Context) (*sidecartest.CaseLedgerState, error) {
+			return userToolComputeState(ctx, owner, name, 25*computeLedgerCredit)
+		})
+		for _, search := range searches {
+			ledger.MovesNothing(userToolChargeCause(sidecar.ComputeChargeKindWebSearch, search), name)
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: device.Follower().Client(), draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			deviceNames: map[sidecar.Id]string{identity.SidecarId: userToolLaptop},
+			unwritten:   "the Owner's one device accepts a clause, which the compute ledger keeps and no signed log",
+		})
+		qualification.finish(t)
+		closing.finish(ctx, t)
 	})
 }
 

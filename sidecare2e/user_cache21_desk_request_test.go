@@ -22,9 +22,13 @@ type cache21DeskRoute struct {
 	api       sidecar.InferApiForm
 	part      string
 	low, high string
-	cache     *computetest.FakePrefixCache
-	script    func(answers ...*cache21DeskAnswer) error
-	remaining func() int
+	// What its record names the route its calls take.
+	recorded string
+	// Micro-USD per million tokens of input; none on a plan.
+	inputPrice int64
+	cache      *computetest.FakePrefixCache
+	script     func(answers ...*cache21DeskAnswer) error
+	remaining  func() int
 }
 
 // What a conversation's message or item says of a change of effort in it, where it is one.
@@ -89,6 +93,34 @@ func (self *cache21DeskRequest) fixed() map[string]json.RawMessage {
 	return fixed
 }
 
+// The settings no run sends, so a provider's own default stands for each and nothing can change it mid-run: a service
+// tier, an output schema, a verbosity, parallel tool calls and how images are read. Answers those the request holds.
+func (self *cache21DeskRequest) unsent(t testing.TB) []string {
+	t.Helper()
+	held := []string{}
+	for _, name := range []string{"service_tier", "response_format", "output_format", "text", "verbosity", "parallel_tool_calls", "modalities", "media_resolution"} {
+		if _, ok := self.members[name]; ok {
+			held = append(held, name)
+		}
+	}
+	var config map[string]json.RawMessage
+	if raw, ok := self.members["output_config"]; ok {
+		if err := json.Unmarshal(raw, &config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := config["format"]; ok {
+		held = append(held, "output_config.format")
+	}
+	var choice map[string]json.RawMessage
+	if json.Unmarshal(self.members["tool_choice"], &choice) == nil {
+		if _, ok := choice["disable_parallel_tool_use"]; ok {
+			held = append(held, "tool_choice.disable_parallel_tool_use")
+		}
+	}
+	return held
+}
+
 // The role and text of the first message, which holds the head on Responses and Chat Completions.
 func (self *cache21DeskRequest) head(t testing.TB) (string, string) {
 	t.Helper()
@@ -114,6 +146,35 @@ func (self *cache21DeskRequest) head(t testing.TB) (string, string) {
 		text += part.Text
 	}
 	return head.Role, text
+}
+
+// The tokens of the part of the request every agent of its run shares, as cache counts them and without a marker's
+// bytes: the system text, and the tools where they come before it.
+func (self *cache21DeskRequest) headTokens(cache *computetest.FakePrefixCache) int64 {
+	settings, head := cache.Settings(), 0
+	if settings.Form == computetest.FakePrefixCacheChatCompletions {
+		head = len(self.input[0])
+	} else {
+		var tools []json.RawMessage
+		if json.Unmarshal(self.members["tools"], &tools) == nil {
+			for _, tool := range tools {
+				head += len(tool)
+			}
+		}
+		if settings.Form == computetest.FakePrefixCacheResponses {
+			head += len(self.input[0])
+		} else {
+			var system []struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(self.members["system"], &system) == nil {
+				for _, block := range system {
+					head += len(block.Text)
+				}
+			}
+		}
+	}
+	return int64(head / settings.TokenByteCount)
 }
 
 // The input map of each tool call in the conversation, by the call's id, as sent.

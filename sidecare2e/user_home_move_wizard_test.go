@@ -90,11 +90,10 @@ func TestE2eUserHome4(t *testing.T) {
 			run.AddFaults(1)
 		}
 
+		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas"))
 		for device, app := range map[string]*sdk.Sidecar{"phone": phone, "laptop": openHomeDesktop(ctx, t, laptop)} {
-			awaitPassiveVaultT3(t, ctx, "the "+device+"'s migration bar", func(ctx context.Context) (bool, error) {
-				return home3Bar(ctx, t, app).Kind == "waiting", nil
-			})
-			bar, status, migrations := home3Bar(ctx, t, app), homeStorageStatus(ctx, t, app), home4Migrations(ctx, t, app)
+			bar := awaitHome3Waiting(ctx, t, app, device)
+			status, migrations := homeStorageStatus(ctx, t, app), home4Migrations(ctx, t, app)
 			if migrations.Len() != 1 {
 				t.Errorf("the %s lists %d migrations", device, migrations.Len())
 				continue
@@ -104,8 +103,7 @@ func TestE2eUserHome4(t *testing.T) {
 				migration.DestinationId == nil || migration.DestinationId.String() != nas.Binding.SidecarId.String() || migration.MovedByteCount != 0 {
 				t.Errorf("the %s's wizard reads %+v", device, migration)
 			}
-			if migration.Repos.Len() != 1 || migration.Repos.Get(0).RepoId == nil || migration.Repos.Get(0).RepoId.String() != repoIds[device].String() ||
-				migration.Repos.Get(0).Finished {
+			if !home3Waits(migration, repoIds[device]) {
 				t.Errorf("the %s's wizard lists %d repos, not its one", device, migration.Repos.Len())
 			}
 			if bar.RepoCount != int64(migration.Repos.Len()) || bar.ByteCount != migration.ByteCount || bar.DestinationName != migration.DestinationName {

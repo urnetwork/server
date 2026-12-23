@@ -135,14 +135,13 @@ func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userT
 		ana := team.Owner.Devices()[0]
 		oidc := newUserTeamIdp(t, world)
 		oidc.connectProvider(ctx, t, team)
-		// The current API exposes the IdP but has no setter for the SSO-required
-		// preference. Set only this fixture team's preference before its sign-ins.
-		server.Tx(ctx, func(tx server.PgTx) {
-			result := server.RaisePgResult(tx.Exec(ctx, "UPDATE network_team SET sso_required=true WHERE network_id=$1", team.NetworkId))
-			if result.RowsAffected() != 1 {
-				t.Fatal("the fixture's SSO preference did not name exactly one team")
-			}
-		})
+		oidc.signInOwner(t, ctx, team)
+		var required model.NetworkSsoRequiredResult
+		userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/sso-required", team.Owner.Root,
+			&model.NetworkSsoRequiredArgs{Required: true}, http.StatusOK, &required)
+		if required.Error != nil || !required.SsoRequired || !required.Changed {
+			t.Fatalf("Ana could not require her team's IdP: %v", required.Error)
+		}
 
 		dee, err := world.NewPerson(ctx, "dee")
 		if err != nil {
@@ -679,6 +678,12 @@ func (self *userTeamIdp) registerProvider(ctx context.Context, t testing.TB, tea
 func (self *userTeamIdp) connectProvider(ctx context.Context, t testing.TB, team *WorldTeam) {
 	t.Helper()
 	self.registerProvider(ctx, t, team)
+	self.verifyDomain(ctx, t, team)
+}
+
+// The domain whose people the sign-in page sends to the team's provider.
+func (self *userTeamIdp) verifyDomain(ctx context.Context, t testing.TB, team *WorldTeam) {
+	t.Helper()
 	var challenge model.NetworkDomainResult
 	input := &model.NetworkDomainArgs{Domain: userTeamIdpStaffDomain}
 	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/domain-add", team.Owner.Root, input, http.StatusOK, &challenge)
@@ -750,6 +755,45 @@ func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *
 	if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, person.UserId); held == nil || !held.Pending || held.MemberId != row.MemberId {
 		t.Fatalf("%s's returning session changed the pending membership", person.Name)
 	}
+}
+
+// The Owner's own first sign-in through the provider, which links her subject to
+// the membership she has.
+func (self *userTeamIdp) signInOwner(t testing.TB, ctx context.Context, team *WorldTeam) {
+	t.Helper()
+	owner := team.Owner
+	if err := self.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "owner", Subject: "synthetic-owner-subject", Email: owner.Email}); err != nil {
+		t.Fatal(err)
+	}
+	signedIn := self.signIn(t, ctx, "owner", owner.PersonalRoot)
+	if !signedIn.Linked {
+		t.Fatalf("the Owner's own sign-in did not link her IdP subject: %v", signedIn.Error)
+	}
+	self.assertCredential(t, ctx, team, owner, signedIn)
+}
+
+// The admission a pending person waits for (DESIGN.md 7.6): Ana's device invites the email the provider verified, the
+// person accepts it, Ana signs the membership, and the person's next sign-in reaches the team.
+func (self *userTeamIdp) admitPending(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, person *WorldPerson) (*WorldTeamMember, *WorldTeamInvite) {
+	t.Helper()
+	invite, err := team.Invite(ctx, team.Owner, ana, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := team.Accept(ctx, person, invite)
+	if err != nil {
+		t.Fatalf("%s, whom the provider signed in, accepts the invitation: %v", person.Name, err)
+	}
+	if _, err := team.AdmitMember(ctx, ana, member); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.AwaitServerRole(ctx, member, model.NetworkMemberRoleMember); err != nil {
+		t.Fatal(err)
+	}
+	active := self.signIn(t, ctx, person.Name, "")
+	self.assertCredential(t, ctx, team, member, active)
+	member.Root = "Bearer " + active.ByJwt
+	return member, invite
 }
 
 // The JIT pending row is witnessed separately. An ordinary accepted invite

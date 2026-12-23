@@ -360,6 +360,12 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		return nil, fmt.Errorf("%w: a Community network's %s is its local store's, outside a downgrade's grace", ErrInvalidTarget, audience)
 	}
 	community := local && !hostedAudience
+	// §19.10's authority step takes only networks whose log api writes and hosted copies in a grace. A Community
+	// network has no log here that could resume, so re-seed mode would hold its sockets, dns, certs and mail tokens
+	// for as long as the restore of the others runs
+	if community {
+		reseed = false
+	}
 	if reseed {
 		// re-seed mode ends for a network when its resume base lands (§7.9's
 		// site loss; QD-724), while reseed stays the switch that allows it at
@@ -374,8 +380,7 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 	switch {
 	case reseed:
 		// §7.8's re-seed mode (§19.10): only a source that mints its admin
-		// scopes answers, and every other request is restore_required, a
-		// Community network's too
+		// scopes answers, and every other request is restore_required
 		reseedSource, ok := currentExchangeScopeSource().(ExchangeReseedScopeSource)
 		if !ok {
 			return nil, fmt.Errorf("%w: a restore holds the exchange", ErrRestoreRequired)

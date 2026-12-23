@@ -20,14 +20,32 @@ import (
 
 	"github.com/urnetwork/connect"
 	connectprotocol "github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // How long each wait of the case may take.
 const merge1StepTimeout = 30 * time.Second
 
+// The close of a case that runs no service and shows nobody a screen: how long it took, what it left in the process and
+// what a failure replays from. The case makes it before anything else, and calls the function it answers last.
+func closeMerge1(t *testing.T, caseId string) (finish func()) {
+	t.Helper()
+	closing := newCaseClose(t, caseId, nil)
+	closing.leaveOut("the case runs no service, so nothing is stored, charged, signed or logged",
+		sidecartest.CaseCheckMetadata, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckSurprises)
+	closing.leaveOut("the case itself reads and counts whatever crosses, in the step that sends it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckPrivacy)
+	closing.leaveOut("the case opens no app and runs no command", sidecartest.CaseCheckScreen)
+	return func() {
+		t.Helper()
+		closing.TurnOn(sidecartest.CaseCheckLeftovers, sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
+		closing.CheckWorld(t.Context())
+	}
+}
+
 // See the file's comment.
 func TestE2eUserMerge1(t *testing.T) {
 	reportUserCase(t, "MERGE-1", "default")
+	finish := closeMerge1(t, "MERGE-1")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 	for _, mode := range []connect.P2pDataPlaneMode{connect.P2pDataPlaneModeLegacyOnly, connect.P2pDataPlaneModeFastOnly} {
@@ -38,7 +56,11 @@ func TestE2eUserMerge1(t *testing.T) {
 	for _, delivery := range []*merge1Delivery{
 		{name: "an unchanged session", expose: true, delivered: true, keyed: true},
 		{name: "a session that is no longer current", expose: true, delivered: true, change: func(manager *connect.EncryptionSessionManager, peerId connect.Id) int {
+			sealed := merge1Sealed(manager, peerId)
 			manager.Testing_DropSessions(peerId)
+			if !sealed || merge1Sealed(manager, peerId) {
+				return 0
+			}
 			return 1
 		}},
 		{name: "a client that exposes no key", delivered: true},
@@ -61,6 +83,17 @@ func TestE2eUserMerge1(t *testing.T) {
 	} {
 		checkMerge1Delivery(ctx, t, delivery)
 	}
+	finish()
+}
+
+// Whether the manager holds a session with peerId that has sealed.
+func merge1Sealed(manager *connect.EncryptionSessionManager, peerId connect.Id) bool {
+	for _, state := range manager.PeerEncryptionStates() {
+		if state.PeerId == peerId {
+			return state.Sealed
+		}
+	}
+	return false
 }
 
 // What connect gives a test to end a session's proof, or its peer's key history, at a moment of its choice. No peer can
@@ -335,6 +368,9 @@ type merge1Arrival struct {
 // The frame that waits is far longer than any other of the case, so the carrier tells it by its length.
 const merge1WaitingByteCount = 4 * 1024
 
+// Words enough of the frame that waits to know it by on the wire, where a sealed frame shows none of them.
+var merge1WaitingWords = strings.Repeat("w", 32)
+
 // Delivers one waiting frame of an admitted peer after the change delivery makes, and checks what its Peer carries.
 func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Delivery) {
 	t.Helper()
@@ -391,8 +427,9 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 
 	fromPeer, toReceiver := make(chan []byte), make(chan []byte)
 	fromReceiver, toPeer := make(chan []byte), make(chan []byte)
-	waiting := make(chan struct{}, 32)
-	carry := func(from chan []byte, to chan []byte, destinationId connect.Id, passed chan struct{}) {
+	// each long frame the carrier passed on, and whether it could read it
+	waiting := make(chan bool, 32)
+	carry := func(from chan []byte, to chan []byte, destinationId connect.Id, passed chan bool) {
 		for {
 			select {
 			case wire := <-from:
@@ -401,7 +438,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 					connect.MessagePoolReturn(wire)
 					continue
 				}
-				long := merge1WaitingByteCount <= len(wire)
+				long, readable := merge1WaitingByteCount <= len(wire), bytes.Contains(wire, []byte(merge1WaitingWords))
 				select {
 				case to <- wire:
 				case <-ctx.Done():
@@ -409,7 +446,7 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 					return
 				}
 				if long && passed != nil {
-					passed <- struct{}{}
+					passed <- readable
 				}
 			case <-ctx.Done():
 				return
@@ -476,7 +513,11 @@ func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Deli
 	} else {
 		send(content)
 		select {
-		case <-waiting:
+		case readable := <-waiting:
+			// so it is the session that opens it, whatever key its delivery then carries
+			if readable {
+				t.Errorf("%s: the waiting frame crossed unsealed", delivery.name)
+			}
 		case <-time.After(merge1StepTimeout):
 			t.Fatalf("%s: the next frame was not sent", delivery.name)
 		}

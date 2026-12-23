@@ -186,10 +186,11 @@ func (self *QuotaApiOverLimit) OverLimit() (*sidecar.QuotaOverLimit, error) {
 	return &sidecar.QuotaOverLimit{StorageNetworkIdRefusals: storage, SpentNetworkIdRefusals: spent, GraceNetworks: graces}, nil
 }
 
-// Whether kind is one of §20.7's grace kinds, or "" while the market has not given it.
+// Whether kind is one of §20.7's grace kinds, Pro's plan change among them (QD-1933), or "" while the market has not
+// given it. One kind refused here refuses the whole list, and a block that never loaded it never gets ready.
 func quotaApiGraceKindValid(kind string) bool {
 	switch kind {
-	case "", sidecar.QuotaGraceKindLapse, sidecar.QuotaGraceKindChosen:
+	case "", sidecar.QuotaGraceKindLapse, sidecar.QuotaGraceKindChosen, sidecar.StorageGraceKindChange:
 		return true
 	}
 	return false

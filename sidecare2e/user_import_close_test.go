@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,7 +101,7 @@ func (self *userImportRoomWorld) talks(ctx context.Context, t testing.TB, closin
 	t.Helper()
 	capture := closing.currentCapture()
 	typed, answer := "What can you do here? "+capture.CanaryText("command Dana typed"), "Read: "+capture.CanaryText("import's answer")
-	room.model.says(answer)
+	room.answers(answer)
 	runId := self.says(ctx, t, room, typed)
 	for _, text := range []string{typed, answer} {
 		self.requireHistory(ctx, t, runId, text)
@@ -138,7 +139,13 @@ func (self *userImportRoomWorld) getWithFault(ctx context.Context, t testing.TB,
 				return false, step.Err()
 			}
 			rows := *decodeUserImport[[]*sidecar.ProgramImportProgress](t, "the page of "+name, raw, nil)
-			return len(rows) == 1 && rows[0].Phase == "ready", nil
+			if len(rows) != 1 || rows[0].Phase != "ready" {
+				return false, nil
+			}
+			// the Get's last step, after which a terminal would say ready: the room is bound to run the import's turns
+			return slices.ContainsFunc(self.everyRoom(), func(room *userImportRoom) bool {
+				return room.holds(func() bool { return room.claim.EnclaveId.String() == rows[0].Reference.Enclave && room.runtime != nil })
+			}), nil
 		})
 		if err := terminal.command.Wait(); err == nil {
 			t.Fatalf("the terminal outlived the fault:\n%s", terminal.screen())

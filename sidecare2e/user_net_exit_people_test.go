@@ -47,7 +47,7 @@ func newNet7Home(ctx context.Context, t testing.TB, world *userVariantWorld, clo
 		fmt.Sprintf(`{ "src": ["autogroup:member"], "dst": ["autogroup:internet"], "via": ["sidecar:%s"], "allow": ["route"] }`, self.exit.Binding.SidecarId),
 	}), self.exit, self.laptop)
 	for _, native := range []*userVariantNative{self.exit, self.laptop} {
-		awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+		self.awaitListing(ctx, t, native, "(enforcing_doc)", "  block      100.")
 	}
 	// The Team's policy names the exit, so Ana's server becomes one by her command alone.
 	words, err := self.exit.run(ctx, "bridge", "expose", "0.0.0.0/0")
@@ -56,8 +56,16 @@ func newNet7Home(ctx context.Context, t testing.TB, world *userVariantWorld, clo
 		t.Fatalf("make Ana's server an exit: %v %q\n%s", err, words, self.exit.recentLogs())
 	}
 	self.rule = exposed[1]
-	awaitUserNetListing(ctx, t, self.laptop, []string{self.rule})
+	self.awaitListing(ctx, t, self.laptop, self.rule)
 	return self
+}
+
+// Waits until `ur bridge` on native says every part, for a step's time and not the case's.
+func (self *net7Home) awaitListing(ctx context.Context, t testing.TB, native *userVariantNative, parts ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, self.team.settings.StepTimeout)
+	defer cancel()
+	awaitUserNetListing(ctx, t, native, parts)
 }
 
 // Dana sets her laptop's egress on its terminal and approves it on her phone, whose card says what changes.
@@ -106,7 +114,7 @@ func TestE2eUserNet7(t *testing.T) {
 		if words, err := laptop.run(ctx, "bridge", "egress", "exit", "--require-default-egress"); err == nil || strings.Contains(words, "approval pending") {
 			t.Fatalf("a shell with no person set the egress: %v %q", err, words)
 		}
-		awaitUserNetListing(ctx, t, laptop, []string{"  egress     auto"})
+		home.awaitListing(ctx, t, laptop, "  egress     auto")
 
 		// 1. Dana turns it on through the exit. The services lose one call of her laptop's.
 		var fault *userVariantFaultRun
@@ -130,26 +138,26 @@ func TestE2eUserNet7(t *testing.T) {
 			}
 			run.AddFaults(acted)
 		}
-		awaitUserNetListing(ctx, t, laptop, []string{"  egress     exits"})
+		home.awaitListing(ctx, t, laptop, "  egress     exits")
 		closing.Screens().Showed("laptop", "tun", home.requireLocked(ctx, t, "with the exit up"))
 
 		// The exit stops and returns, and the laptop changes networks. The lock is the network's word, not the exit's.
 		home.exit.Stop()
 		home.requireLocked(ctx, t, "with the exit down")
 		home.exit.Start(ctx, t)
-		awaitUserNetListing(ctx, t, home.exit, []string{home.rule})
+		home.awaitListing(ctx, t, home.exit, home.rule)
 		world.Ingress.SetOffline(laptop.Name, true)
 		home.requireLocked(ctx, t, "with the laptop off its network")
 		world.Ingress.SetOffline(laptop.Name, false)
 		home.requireLocked(ctx, t, "with the laptop on another network")
-		awaitUserNetListing(ctx, t, laptop, []string{"  egress     exits", home.rule})
+		home.awaitListing(ctx, t, laptop, "  egress     exits", home.rule)
 
 		// Dana lifts it, by the same two acts, and `ur tun` takes her choice again.
 		words = home.setEgress(ctx, t, "auto", false, "reach the internet through public egress again")
 		if !strings.Contains(words, "egress     auto") || strings.Contains(words, "required") {
 			t.Fatalf("the laptop's egress: %q", words)
 		}
-		awaitUserNetListing(ctx, t, laptop, []string{"  egress     auto"})
+		home.awaitListing(ctx, t, laptop, "  egress     auto")
 		words, err := laptop.run(ctx, "tun", "--default-egress=off")
 		if strings.Contains(words, net7Lock) || err != nil && !strings.Contains(words, net7NoTun) {
 			t.Fatalf("once the requirement is lifted ur tun --default-egress=off answers %v %q", err, words)
@@ -191,7 +199,7 @@ func TestE2eUserNet7Tun(t *testing.T) {
 		defer cancel()
 		home := newNet7Home(ctx, t, world, closing)
 		home.setEgress(ctx, t, "exit", true, "and require its devices to keep default egress on")
-		awaitUserNetListing(ctx, t, home.laptop, []string{"  egress     exits"})
+		home.awaitListing(ctx, t, home.laptop, "  egress     exits")
 		if words, err := home.laptop.run(ctx, "tun"); err != nil || !strings.Contains(words, net7LockLine) {
 			t.Fatalf("ur tun: %v %q\n%s", err, words, home.laptop.recentLogs())
 		}

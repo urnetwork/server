@@ -38,6 +38,24 @@ func TestUserVariantMailWorldGivesAnAddress(t *testing.T) {
 		if address := makeUserStart1Address(ctx, t, world.Phone.app, "dana"); address == "" {
 			t.Fatal("Dana has no address")
 		}
+		// the world serves her zone under the root her phone's host table names, where api's label read files her
+		// network too, so the phone keeps one row of it, from which a start with no network spells her address
+		hosts, err := sidecar.SidecarHostListV1()
+		if err != nil {
+			t.Fatal(err)
+		}
+		core := world.Phone.app.Core()
+		names, err := core.Dns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		zone, err := names.Zone(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if private := core.PrivateNameZones(); !slices.Equal(private, []string{zone.Label + "." + hosts.UserRoot}) {
+			t.Fatalf("the phone's names answer under %q, with her zone at %s.%s", private, zone.Label, zone.Root)
+		}
 	})
 }
 

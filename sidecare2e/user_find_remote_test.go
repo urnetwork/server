@@ -23,8 +23,8 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// FIND-2's hosted search opens a signed archived file through the member's own indexer.
-func TestE2eUserFind2(t *testing.T) {
+// FIND-2's hosted search opens a signed archived file through the member's own indexer, with a cut of EVS on the way.
+func TestE2eUserFind2Archive(t *testing.T) {
 	requireUserFindHosted(t)
 	const (
 		beforeIndexer = "before hosting the designated indexer"
@@ -184,7 +184,7 @@ func TestE2eUserFind2(t *testing.T) {
 		}
 		cutEvsAt(beforeIndexer)
 
-		stopIndexer := hostUserFindIndexer(ctx, t, network, owner, repoId, recentPath)
+		stopIndexer := hostUserFindIndexer(ctx, t, sidecar.Id(network.NetworkId), owner, repoId, recentPath)
 		defer stopIndexer()
 		ownerFollower := owner.Follower()
 		if err := owner.Sidecar().DesignateIndexer(ctx, protocol.IndexerScope_INDEXER_SCOPE_NETWORK,
@@ -307,7 +307,7 @@ func checkUserFindEvsAvailability(ctx context.Context, t testing.TB, world *Worl
 }
 
 // Opens the indexer's verified snapshots and registers the stock daemon search service.
-func hostUserFindIndexer(ctx context.Context, t testing.TB, network *WorldNetwork, device *sidecart3.T3Device,
+func hostUserFindIndexer(ctx context.Context, t testing.TB, networkId sidecar.Id, device *sidecart3.T3Device,
 	repoId sidecar.Id, recentPath string) func() {
 	t.Helper()
 	running := device.Sidecar()
@@ -354,7 +354,6 @@ func hostUserFindIndexer(ctx context.Context, t testing.TB, network *WorldNetwor
 		}
 	})
 	t.Cleanup(closeDaemon)
-	networkId := sidecar.Id(network.NetworkId)
 	if err := daemon.AddSidecar(networkId, running); err != nil {
 		t.Fatal(err)
 	}

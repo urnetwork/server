@@ -678,7 +678,7 @@ func TestE2eUserPick15(t *testing.T) {
 		// Also: the projections file names the model that projected, its prices and their source, and where each success rate
 		// comes from.
 		release := reader.release
-		if release.Version == "" || release.Analysis != userPickSource || release.PriceSource == "" || release.PriceDate != userPickPriceDate || len(release.Models) == 0 {
+		if release.Version == "" || release.Analysis != userPickAnalysis || release.PriceSource == "" || release.PriceDate != userPickPriceDate || len(release.Models) == 0 {
 			t.Errorf("the projections file says of itself %q, %q, prices of %q from %q", release.Version, release.Analysis, release.PriceDate, release.PriceSource)
 		}
 		for _, model := range release.Models {

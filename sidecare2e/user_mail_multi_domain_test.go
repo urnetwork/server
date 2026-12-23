@@ -18,6 +18,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/http"
 	"net/mail"
@@ -44,6 +45,7 @@ func TestE2eUserMail4(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newCaseClose(t, "MAIL-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const daneDomain = "studio-mail.example"
 		const stsDomain = "print-mail.example"
@@ -123,6 +125,7 @@ func TestE2eUserMail4(t *testing.T) {
 				firstEnvelope.Do(func() { proofReached <- messageId })
 			}}
 		}
+		joinUserMailWorld(closing, worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 9*time.Minute)
@@ -326,8 +329,10 @@ func TestE2eUserMail4(t *testing.T) {
 			}
 			return queued
 		}
+		capture := world.T3().Net().Capture()
+		orderText := "Please confirm the rehearsal order. " + capture.CanaryText("the text of Dana's message")
 		draft := func(subject, recipient string) *sidecar.MailSendArgs {
-			return &sidecar.MailSendArgs{From: alias.Address, To: []string{recipient}, Subject: subject, Text: "Please confirm the rehearsal order."}
+			return &sidecar.MailSendArgs{From: alias.Address, To: []string{recipient}, Subject: subject, Text: orderText}
 		}
 		sendDraft := func(args *sidecar.MailSendArgs) *sidecar.MailSendResult {
 			return queue(args.Subject, args.To, func(ctx context.Context) (*sidecar.MailSendResult, error) { return ownerMail.Send(ctx, args) })
@@ -457,7 +462,10 @@ func TestE2eUserMail4(t *testing.T) {
 		checkUserMail4VerifiedEnvelope(t, resumedVerifier, sidecar.MailOutboxMessageId(initial.SendId, senderDomain), daneDomain, sidecar.SmtpModeBdat, 1)
 		firstWire := checkUserMail4Transaction(ctx, t, world, dane.Transactions(), 1, first.To, first.Subject, alias.Address, senderDomain,
 			sidecar.MailOutboxMessageId(initial.SendId, senderDomain), sidecar.SmtpModeBdat)
-		firstBody, err := io.ReadAll(firstWire.Body)
+		if encoding := firstWire.Header.Get("Content-Transfer-Encoding"); encoding != "quoted-printable" {
+			t.Fatalf("the first MX copy's text is encoded as %q", encoding)
+		}
+		firstBody, err := io.ReadAll(quotedprintable.NewReader(firstWire.Body))
 		if err != nil || strings.TrimSpace(string(firstBody)) != first.Text {
 			t.Fatalf("the first MX copy did not carry the approved text: %v", err)
 		}
@@ -537,7 +545,9 @@ func TestE2eUserMail4(t *testing.T) {
 		const subject = "Rehearsal plan with attachment"
 		sendId := sidecar.Id(sidecar.NewEvsRandomToken())
 		messageId := sidecar.MailOutboxMessageId(sendId, senderDomain)
-		attachment := bytes.Repeat([]byte("Rehearsal room layout and cue sheet.\n"), 256)
+		const attachedFile = "a file Dana attached"
+		attachment := append([]byte(capture.CanaryText(attachedFile)+"\n"), bytes.Repeat([]byte("Rehearsal room layout and cue sheet.\n"), 256)...)
+		closing.settings.Privacy.UnshownKindReasons[attachedFile] = "a message shows its file's name and size, and the case reads the file at the recipients' servers"
 		raw := userMail4MimeMessage(t, alias.Address, recipients, subject, messageId, attachment)
 		effectKey := sha256.Sum256(raw)
 		price, err := sender.Sender.Check(ctx, &sidecar.SmtpOutboundMessage{
@@ -646,6 +656,8 @@ func TestE2eUserMail4(t *testing.T) {
 				t.Fatalf("the delivery notice for %s had a different mailbox, recipient or trust level", failure.recipient)
 			}
 			checkUserMail4DeliveryNotice(ctx, t, inbox, message, reportingDomain, failure)
+			closing.Screens().Showed("Dana's laptop", dsnSubject, body)
+			closing.Screens().Says("Dana's laptop", dsnSubject, failure.explanation, failure.recipient)
 		}
 		t.Log("Dana read both delivery notices once in her inbox, with the exact recipients, original Message-IDs and machine statuses")
 		if len(dane.Transactions()) != 2 || len(sts.Transactions()) != 1 || len(loose.Transactions()) != 2 {
@@ -658,6 +670,24 @@ func TestE2eUserMail4(t *testing.T) {
 				}
 			}
 		}
+
+		sentCopy, err := world.AwaitMailMessage(ctx, owner, ownerMail, first.Subject, nil, settings.Mail)
+		if err != nil {
+			t.Fatalf("Dana's own copy of her first message: %v", err)
+		}
+		closing.Screens().Showed("Dana's laptop", first.Subject, sentCopy.Read.Text)
+		closing.Screens().Says("Dana's laptop", first.Subject, "Please confirm the rehearsal order.")
+		effects := closing.Effects()
+		for _, key := range []string{
+			userMailTakenKey(first.Subject, daneDomain), userMailTakenKey(stsWarm.Subject, stsDomain), userMailTakenKey(looseWarm.Subject, looseDomain),
+			userMailTakenKey(subject, daneDomain), userMailTakenKey(subject, looseDomain),
+		} {
+			effects.Did(userMail4TakenEffect, key)
+		}
+		effects.Read(userMail4TakenEffect, userMailTaken(dane, sts, loose))
+		expectUserMailSent(closing, network.T3Network, dane, sts, loose)
+		closing.leaveOut("the case reads each request, decision and spend from the record as it is made", sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
 	})
 }
 

@@ -150,6 +150,48 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarMailObservationMigrationVersion(); got != head+offset {
 		t.Fatalf("mail observation marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarInviteJoinMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the invite join follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := CodeMigrationVersion(sidecarInviteJoinMigrationId); got != head+offset {
+		t.Fatalf("invite join marker at %d, want %d", got, head+offset)
+	}
+	for _, migration := range sidecarTeamSeatMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the team seat follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := SidecarTeamSeatMigrationVersion(); got != head+offset {
+		t.Fatalf("team seat marker at %d, want %d", got, head+offset)
+	}
+	for _, migration := range sidecarMemberInviteMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the member invite follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := CodeMigrationVersion(sidecarMemberInviteMigrationId); got != head+offset {
+		t.Fatalf("member invite marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -159,7 +201,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
 		SidecarMailDnsLinked, SidecarMailPolicyLinked, SidecarMailObservationLinked,
-		SidecarMgF1Linked,
+		SidecarMgF1Linked, SidecarInviteJoinLinked, SidecarTeamSeatLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -199,6 +241,15 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("mail observation", sidecarMailObservationMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("invite join", sidecarInviteJoinMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("team seat", sidecarTeamSeatMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("member invite", sidecarMemberInviteMigrations()) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("MG-F1", sidecarMgF1Migrations()) {
@@ -642,6 +693,8 @@ var sidecarMg1ColumnRows = map[string][2]string{
 	"sidecar_identity.status":              {"api-5", "status"},
 	"sidecar_identity.create_time":         {"api-5", "create and revoke times"},
 	"sidecar_identity.revoke_time":         {"api-5", "create and revoke times"},
+	"sidecar_identity.invite_id":           {"api-5", "the id of the invite it joins"},
+	"sidecar_identity.invite_join_mac":     {"api-5", "MAC"},
 
 	"sidecar_identity_binding.sidecar_id":        {"api-5", "append-only bindings"},
 	"sidecar_identity_binding.generation":        {"api-5", "generation"},
@@ -911,13 +964,14 @@ func TestSidecarMg5TlsSignInMigrationsAreAdditive(t *testing.T) {
 	}
 }
 
-// CODESTYLE's migration rules for MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace): three nullable
+// CODESTYLE's migration rules for MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace): four nullable
 // columns on network_quota_state, each with its lock wait bounded, changing nothing the running release uses.
 func TestSidecarMg2GraceWarningPartIsAdditive(t *testing.T) {
 	want := []*regexp.Regexp{
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_lead_days integer NULL\s*$`),
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_warned_time timestamp NULL\s*$`),
 		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL\s*$`),
+		regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_reason varchar\(16\) NULL\s*$`),
 	}
 	migrations := sidecarMg2GraceWarningMigrations()
 	if len(migrations) != len(want) {

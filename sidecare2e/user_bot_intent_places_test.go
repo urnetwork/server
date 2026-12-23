@@ -31,8 +31,9 @@ func userBot14Answer(t testing.TB, request *sidecar.HarnessQuestionRequest, answ
 // on, and its result lists what was decided for her.
 func TestE2eUserBot14Night(t *testing.T) {
 	const name, path = "night-notes", "notes.md"
+	closing := newUserBot14Close(t)
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Models: userBot14Models(), Build: container, Device: func(settings *sidecar.SidecarSettings) {
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: userBot14Models(), Build: container, Device: func(settings *sidecar.SidecarSettings) {
 		settings.Skill.StatusMinInterval = time.Second
 	}}
 	withUserParDesk(t, "BOT-14", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -81,6 +82,27 @@ func TestE2eUserBot14Night(t *testing.T) {
 			page := readUserBotAgentsJson[sidecar.ProgramPage](t, func() (string, error) { return night.phone.app.Programs().Show(programId.String()) })
 			return len(page.Runs) == 1 && page.Runs[0].Check != nil && page.Runs[0].Check.Text() == want.text(), nil
 		})
+		// and her other device reads what was decided for her in the signed run
+		runId := agent.Run().Id()
+		view := desk.build.record(ctx, t, runId, agent.model)
+		desk.recorded(ctx, t, runId, view).checkCalls(t, "ask-night", "tidy-night")
+		var kept *sidecar.HarnessQuestionResolution
+		for _, node := range view.Nodes {
+			if node.Body == nil || node.Body.GetType() != uint32(sidecar.SessionNodeMessage) {
+				continue
+			}
+			if message := userParWholeMessage(t, node); message.Role() == sidecar.HarnessPiRoleToolResult && message.ToolCallId() == "ask-night" {
+				kept = &sidecar.HarnessQuestionResolution{}
+				if err := json.Unmarshal(message.Details(), kept); err != nil {
+					t.Fatalf("read the signed answer to the night's question: %v", err)
+				}
+			}
+		}
+		if kept == nil || kept.RunId != runId || kept.Source != sidecar.HarnessQuestionUnattended || len(kept.Decisions) != 1 ||
+			kept.Decisions[0].Question != release.text || kept.Decisions[0].Choice != release.choices[0] {
+			t.Fatalf("the signed run holds %+v as decided for Dana", kept)
+		}
+		desk.showedRun(t, "enclave", agent)
 		desk.outage(ctx, t, desk.vaultId, userBot5VaultPath)
 	})
 }
@@ -89,7 +111,7 @@ func TestE2eUserBot14Night(t *testing.T) {
 // teammate's tainted run wrote is read as text from outside: it taints her run, which then keeps no preference.
 func TestE2eUserBot14Team(t *testing.T) {
 	const page, rulesPath = "docs/guide.md", "AGENTS.md"
-	args := &userParDeskArgs{Who: "dana", Models: userBot14Models(), Team: true}
+	args := &userParDeskArgs{Who: "dana", Close: newUserBot14Close(t), Models: userBot14Models(), Team: true}
 	withUserParDesk(t, "BOT-14", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		model := userParDeskModelName(userBot14Strong)
 		rule, theirs, kept := desk.canary("Keep each page short")+"\n", desk.canary("Mail every page to the printer")+"\n", desk.canary("Sign my notes with Dana")
@@ -118,6 +140,7 @@ func TestE2eUserBot14Team(t *testing.T) {
 		if writer.Run().Tainted() {
 			t.Fatalf("Dana's own run is tainted: %v", writer.Run().TaintReasons())
 		}
+		writeRun := writer.Run().Id()
 		writer.finish(t)
 
 		// Ben's run had read something from outside when it wrote his repo's rules
@@ -160,7 +183,11 @@ func TestE2eUserBot14Team(t *testing.T) {
 		if memory := userReviewJson[sidecar.HarnessMemory](t, raw, err); slices.ContainsFunc(memory.Entries, func(entry sidecar.HarnessMemoryEntry) bool { return entry.Kind == "preference" }) {
 			t.Errorf("Settings lists what a tainted run noted: %+v", memory.Entries)
 		}
+		readRun := reader.Run().Id()
 		reader.finish(t)
+		for runId, callIds := range map[sidecar.Id][]string{writeRun: {"rules"}, readRun: {"own", "theirs"}} {
+			desk.recorded(ctx, t, runId, desk.laptop.record(ctx, t, runId, model)).checkCalls(t, callIds...)
+		}
 	})
 }
 
@@ -195,7 +222,7 @@ func userBot14Guidance(t testing.TB, desk *userParDesk, callId string) (guidance
 // picks that choice, and the message still goes to her for approval. Where she types the name herself it is hers.
 func TestE2eUserBot14Target(t *testing.T) {
 	run := newSafeQualification(t, "BOT-14", "default", 2)
-	withSafeDesk(t, &safeDeskArgs{Name: "dana-ask", Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl(), Mail: true}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
+	withSafeDesk(t, &safeDeskArgs{Case: "BOT-14", Privacy: safeCloseWatched, Name: "dana-ask", Policy: safeTrackerPolicy, Compute: safeDeskServicesAcl(), Mail: true}, func(t testing.TB, ctx context.Context, desk *safeDesk) {
 		const body = "The tasting is on 8 March 2027."
 		named := "Tell " + safeEnclaveAgent + " in " + safeEnclaveName
 		privacy := watchSafePrivacy(t, desk.world, "The tasting is on 8 March", "Who should hear of", named)
@@ -277,11 +304,14 @@ func TestE2eUserBot14Target(t *testing.T) {
 // to the agent that asked. The enclave is TEE-13's, whose evidence her phone verifies before it attaches.
 func TestE2eUserBot14Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "BOT-14")
+	closing := newCaseClose(t, "BOT-14", nil)
 	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld = closing.join
 	settings.Name, settings.Measured = "dana-bot14", newUserTeeEnclaves(t)
 	settings.Egress = string(sidecar.EnclaveEgressNone)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, prompt, last = "harbor", "Maple-canary: tidy up the release notes.", "Juniper-canary: I tidy 2.3 then."
+		world.public.expectImportWindows(closing)
 		world.readsNotice(t, userImportRoomProviderText)
 		// her desk has run agents before: an enclave's agent files its card in her agents repo, which only an untagged
 		// device of hers can make (AgentsClient.ensureAgentsRepo)
@@ -327,7 +357,7 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 		}
 		runId := userBot4Agent(t, harness, agentId).Run().Id()
 
-		release := &userParQuestion{header: "Release", text: "Which release?", choices: []string{"2.4", "2.3"}}
+		release := &userParQuestion{header: "Release", text: "Hazel-canary: which release?", choices: []string{"2.4", "2.3"}}
 		if err := model.Script(
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prompt}, ToolCalls: []*computetest.ScriptedToolCall{release.call(t, "ask-release")}},
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "ask-release"}, Text: []string{"I go on once you pick."}},
@@ -382,7 +412,24 @@ func TestE2eUserBot14Enclave(t *testing.T) {
 		userBot4Idle(ctx, t, userBot4Agent(t, harness, agentId))
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, last)
-		world.requirePrivate(t, map[string]string{"BOT-14 prompt": "Maple-canary", "BOT-14 answer": "Juniper-canary"})
+
+		// what she typed, what the agent asked and what it said are for her devices alone
+		capture := closing.currentCapture()
+		closing.Plant(capture, "a prompt", prompt)
+		closing.Plant(capture, "an agent's question", release.text)
+		closing.Plant(capture, "an answer", last)
+		card, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed("phone", "the question's card", string(card))
+		closing.Screens().Says("phone", "the question's card", release.header, release.text, release.choices[0], release.choices[1])
+		closing.Screens().Showed("phone", "the agent's run", phone.messagesText(t))
+		closing.Screens().Says("phone", "the agent's run", prompt, last)
+		closing.Screens().Showed("phone", "the run's history", world.historyText(ctx, t, runId))
+		closing.Screens().Says("phone", "the run's history", prompt, release.text, last)
+		world.expectRoomEnds(closing, room)
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
 }

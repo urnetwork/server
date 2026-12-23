@@ -36,6 +36,7 @@ func (self *userPar12Console) awaitPainted(ctx context.Context, t testing.TB, wh
 		frame, changed := self.frame, self.changed
 		self.stateLock.Unlock()
 		if holds(frame) {
+			open6Showed(open6Laptop, open6TerminalShown, frame)
 			return frame
 		}
 		select {
@@ -72,6 +73,7 @@ func (self *userPar12Console) awaitPrompt(ctx context.Context, t testing.TB, dra
 func (self *userPar12Console) awaitSaid(ctx context.Context, t testing.TB, line string) {
 	t.Helper()
 	self.await(ctx, t, line, func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds(line) })
+	open6Showed(open6Laptop, open6TerminalShown, line)
 }
 
 // Enters /open at an empty prompt and waits for the file's card, which it answers.

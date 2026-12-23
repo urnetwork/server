@@ -53,6 +53,10 @@ const (
 // three branches and verifies every acknowledged push. A separate device
 // rebuilds the same Git object graph after ordinary disagreements and outages.
 func TestE2eUserStore5(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserStore5Swarm(t, newUserVariantRun(t, "STORE-5", userVariantStore))
+		return
+	}
 	qualification := readUserStore5Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })

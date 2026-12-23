@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -26,31 +24,23 @@ import (
 const updOlderStatement = "refused: ur.io sent an older release statement than one already seen"
 
 // UPD-1. The daemon finds 0.4.3 at the minute it drew; Dana reads one preview, answers y and types her password; and
-// everything that starts ur, a Claude Code session among them, carries on through the switch. Sam's daemon on the same
-// computer takes the release at its own idle minute.
+// everything that starts ur, a Claude Code session among them, carries on through the switch, with none of the session's
+// events missing from her record. Sam's daemon on the same computer takes the release at its own idle minute.
 func TestE2eUserUpd1(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-1", "default")
+	closing := newCaseClose(t, "UPD-1", nil)
 	kit := newReleaseKit(t, 124)
 	old := kit.promote(t, updMake(t, kit, kit.pair(t, 1), updRelease2, nil, nil))
 	next := updMake(t, kit, kit.pair(t, 1), updRelease3, nil, nil)
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		privacy.Capture.AddSecret("dana's password", []byte(updPassword))
-		vault, err := world.Owner.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &world.Owner.MemberId, Confirmed: true,
-		})
-		if err != nil {
-			tb.Fatal(err)
-		}
-		on := updSetUp(ctx, tb, world, "debian", &computer.Args{
-			Others: []string{"sam"}, Sudo: computer.SudoPassword, Password: updPassword, ClockMoves: true,
-		}, "claude")
+	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
+		world.privacy.Capture.AddSecret("dana's password", []byte(updPassword))
+		on := updComputer(ctx, tb, world, &computer.Args{Others: []string{"sam"}, Sudo: computer.SudoPassword, Password: updPassword, ClockMoves: true}, "claude")
+		// she has Claude Code stop where a hook of its session goes unrecorded, as a Team's record_required does, and her
+		// yes makes the vault its sessions are recorded in
+		installs := on.Do(ctx, tb, 0, "ur", "install", "--yes", "--record-required", "claude")
+		updSays(tb, "ur install", installs, "recorded in your network's vault, which your yes makes if you have none")
+		updSaysNot(tb, "ur install", installs, "your vault is not made yet")
+		record := world.Record(ctx, tb, on)
 
 		// 1. the daily check, at the minute the daemon drew: her clock moves to just before it
 		kit.promote(t, next)
@@ -106,8 +96,8 @@ func TestE2eUserUpd1(t *testing.T) {
 		updAs(ctx, tb, on, "sam", 0, "ur", "install-daemon")
 
 		// 4, first half. a Claude Code session calls ur's tools
-		session := openUpdSession(ctx, tb, on)
-		updSays(tb, "evs_repos before the switch", session.Call(ctx, tb, "evs_repos"), vault.RepoId().String())
+		session := openUpdSession(ctx, tb, on, "List my repos "+world.privacy.Canary("what Dana asked Claude Code"))
+		updSays(tb, "evs_repos before the switch", session.Call(ctx, tb, "evs_repos"), record.VaultId.String())
 		own := updStable(tb, on)
 		daemons := map[string]string{"": updService(on, "", "pid"), "sam": updService(on, "sam", "pid")}
 
@@ -158,10 +148,10 @@ func TestE2eUserUpd1(t *testing.T) {
 			tb.Errorf("the update touched what names ur: %q", changes)
 		}
 
-		// 4, second half. the session goes on through the old daemon
+		// 4, second half. the session goes on through the old daemon, whose hooks are the new release's from here on
 		waits := "daemon:     the daemon runs " + updRelease2 + "; ur is " + updRelease3 + ": it restarts when idle\n"
 		updSays(tb, "dana's ur status", on.Do(ctx, tb, 0, "ur", "status"), waits)
-		updSays(tb, "evs_repos after the switch", session.Call(ctx, tb, "evs_repos"), vault.RepoId().String())
+		updSays(tb, "evs_repos after the switch", session.Call(ctx, tb, "evs_repos"), record.VaultId.String())
 
 		// also: sam's status says when his daemon takes it, and it does at its own idle minute, while Dana's sees the new
 		// release too and waits for her session to end
@@ -179,6 +169,8 @@ func TestE2eUserUpd1(t *testing.T) {
 		}
 		quiet = on.Now()
 		session.Close(ctx, tb)
+		hooks := updHooks(2)
+		session.RequireTaken(tb, hooks)
 		updIdleRestart(ctx, tb, on, "", daemons[""], quiet)
 		// her services judge a request by its date
 		if err := on.SetClockOffset(0); err != nil {
@@ -190,10 +182,16 @@ func TestE2eUserUpd1(t *testing.T) {
 		updSays(tb, "ur status after the restart", status, "version:    "+updRelease3+"\n")
 		updSaysNot(tb, "ur status after the restart", status, " is out", "it restarts when idle")
 		updSays(tb, "sam's ur status after the restart", updAs(ctx, tb, on, "sam", 0, "ur", "status"), "version:    "+updRelease3+"\n")
+		if changes := userOffChanges(own, updStable(tb, on)); len(changes) != 0 {
+			tb.Errorf("the daemon's new release touched what names ur: %q", changes)
+		}
+		// her record has the session whole, though its first hooks were one release's and its last the other's
+		session.AwaitRecorded(ctx, tb, record, hooks, "ur/evs_repos", "ur/evs_repos")
+		world.Ran(&inst1Script{SessionId: session.id, Prompt: session.prompt})
+		updShown(closing, on, updScreen, screen, "ur is "+updRelease3+" now.")
+		updShown(closing, on, "ur status after the restart", status, "version:    "+updRelease3)
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
 
@@ -201,6 +199,7 @@ func TestE2eUserUpd1(t *testing.T) {
 // archive changed after the first check fails the second. What ur.io publishes as its keys is never read.
 func TestE2eUserUpd2(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-2", "default")
+	closing := newCaseClose(t, "UPD-2", nil)
 	kit := newReleaseKit(t, 121)
 	pair, attacker := kit.pair(t, 1), kit.pair(t, 3)
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
@@ -220,15 +219,8 @@ func TestE2eUserUpd2(t *testing.T) {
 	stub := computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3})
 	refusals = append(refusals, &refusal{what: "the published keys replaced", release: updMake(t, kit, attacker, updRelease3, stub, nil), words: "signed by release keys this ur can't reach from its own"})
 	good := updMake(t, kit, pair, updRelease3, nil, nil)
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := updSetUp(ctx, tb, world, "debian", &computer.Args{})
+	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
+		on := updComputer(ctx, tb, world, &computer.Args{})
 		asked := len(kit.Site.Requests())
 		daemon := updService(on, "", "pid")
 		installed := userOffFiles(tb, on, "/usr/local", nil)
@@ -244,6 +236,7 @@ func TestE2eUserUpd2(t *testing.T) {
 			screen := on.At(ctx, tb, 1, []string{"ur", "update"})
 			tb.Logf("%s:\n%s", test.what, screen)
 			updSays(tb, test.what, screen, test.words)
+			updShown(closing, on, updScreen+", "+test.what, screen, test.words)
 			updSaysNot(tb, test.what, screen, userOffNoQuestion, "sudo")
 			if ran := on.Ran(execs, func(exec *computer.Exec) bool {
 				return exec.Root || slices.Contains([]string{"sudo", "tar"}, path.Base(exec.Path)) || strings.HasPrefix(exec.Path, updFolder+updRelease3) || strings.HasPrefix(exec.Path, on.Home()+"/.cache")
@@ -310,7 +303,10 @@ func TestE2eUserUpd2(t *testing.T) {
 		on.RequireLive(tb)
 
 		// only the breaks were refused: the same release, whole, is taken, whatever ur.io publishes as its keys
-		updSays(tb, "the whole release", on.At(ctx, tb, 0, []string{"ur", "update"}, yes), "ur is "+updRelease3+" now.")
+		updShown(closing, on, updScreen+", a changed copy", screen, "nothing in use changed")
+		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, yes)
+		updSays(tb, "the whole release", screen, "ur is "+updRelease3+" now.")
+		updShown(closing, on, updScreen+", the whole release", screen, "ur is "+updRelease3+" now.")
 		updRuns(ctx, tb, on, updRelease3)
 		updKeeps(tb, on, updRelease2, updRelease3)
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
@@ -324,8 +320,6 @@ func TestE2eUserUpd2(t *testing.T) {
 		if err := kit.Site.CheckAnonymous(asked, "dana", on.Binding.SidecarId.String()); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
 
@@ -333,6 +327,7 @@ func TestE2eUserUpd2(t *testing.T) {
 // its expiry still moves ur forward and is named; and a wrong clock is named by the api's time.
 func TestE2eUserUpd3(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-3", "default")
+	closing := newCaseClose(t, "UPD-3", nil)
 	kit := newReleaseKit(t, 122)
 	pair := kit.pair(t, 1)
 	const day = 24 * time.Hour
@@ -350,14 +345,7 @@ func TestE2eUserUpd3(t *testing.T) {
 	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-104*day, -39*day))
 	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-102*day, -41*day-time.Hour))
 	newest := updMake(t, kit, pair, updRelease5, nil, signed(-101*day, -41*day))
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, first, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+	runUpd(t, run, closing, kit, first, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -42 * day, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
@@ -425,12 +413,13 @@ func TestE2eUserUpd3(t *testing.T) {
 		}
 		updSays(tb, "the preview past the expiry", preview.Notes, expired)
 		updSays(tb, "the end", screen, "ur is "+updRelease5+" now.")
+		updShown(closing, on, updScreen+" past the expiry", screen, expired, "ur is "+updRelease5+" now.")
 		updRuns(ctx, tb, on, updRelease5)
 
 		// 4. with a wrong clock ur judges by the api's time, which her daemon has once it is signed in
 		updRestart(ctx, tb, on)
 		world.release = newest
-		updSignIn(ctx, tb, on)
+		updJoin(ctx, tb, world, on)
 		behind := func(count int) string { return fmt.Sprintf("This computer's clock is %d days behind", count) }
 		const (
 			ahead    = "This computer's clock is 5 days ahead of the api's time, so ur judges by the api's time."
@@ -441,6 +430,7 @@ func TestE2eUserUpd3(t *testing.T) {
 			clock(offset)
 			status := on.Do(ctx, tb, 0, "ur", "status")
 			updSays(tb, "ur status "+what, status, words...)
+			updShown(closing, on, "ur status "+what, status, words...)
 			updSaysNot(tb, "ur status "+what, status, append(not, " is out")...)
 			// no statement moves ur back, for dana, who has seen a newer one, or for sam, who has not
 			latest := kit.Site.Latest()
@@ -472,8 +462,6 @@ func TestE2eUserUpd3(t *testing.T) {
 		}
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
 
@@ -482,21 +470,15 @@ func TestE2eUserUpd3(t *testing.T) {
 // release that is whole.
 func TestE2eUserUpd4(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-4", "default")
+	closing := newCaseClose(t, "UPD-4", nil)
 	kit := newReleaseKit(t, 123)
 	pair := kit.pair(t, 1)
 	first := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
 	bad := updMake(t, kit, pair, updRelease3, computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3, ExitsAtStart: true}), nil)
 	good := updMake(t, kit, pair, updRelease4, nil, nil)
 	later := updMake(t, kit, pair, updRelease5, nil, nil)
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, first, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := updSetUp(ctx, tb, world, "debian", &computer.Args{})
+	runUpd(t, run, closing, kit, first, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
+		on := updComputer(ctx, tb, world, &computer.Args{})
 		// a session of hers keeps the daemon on its release while the link moves there and back
 		busy, err := on.dial(ctx)
 		if err != nil {
@@ -521,16 +503,47 @@ func TestE2eUserUpd4(t *testing.T) {
 		left := func(name string) string {
 			return "first, " + name + ", left by an update that did not finish or was rolled back, is removed"
 		}
+		// the next update after a cut names all it cleans, does that first, and finishes
+		finish := func(what string, leftovers ...string) {
+			tb.Helper()
+			screen, preview := update(updRelease2, updRelease4, 0)
+			for i, name := range leftovers {
+				updSays(tb, "the preview after "+what, preview.Text, left(name))
+				if preview.Steps[i] != "rm -rf "+name {
+					tb.Errorf("the update after %s runs %q as step %d, want %s removed", what, preview.Steps[i], i+1, name)
+				}
+			}
+			updSays(tb, "the end", screen, "ur is "+updRelease4+" now. "+updRelease2+" is kept: ur update --rollback goes back to it.")
+			updShown(closing, on, updScreen+" after "+what, screen, "ur is "+updRelease4+" now.")
+			updRuns(ctx, tb, on, updRelease4)
+			updKeeps(tb, on, updRelease2, updRelease4)
+		}
+		rollback := func() {
+			tb.Helper()
+			steps := len(on.RootSteps())
+			screen := on.At(ctx, tb, 0, []string{"ur", "update", "--rollback"}, userOffAnswer{Asked: "Roll ur " + updRelease4 + " back to " + updRelease2 + "?", Typed: "y"})
+			updSays(tb, "the rollback", screen, "ur is "+updRelease2+" again.")
+			ran := on.RootSteps()[steps:]
+			if len(ran) == 0 {
+				tb.Error("the rollback ran no step of root's")
+			}
+			for _, step := range ran {
+				updSays(tb, "the rollback's preview", screen, "    sudo "+step+"\n")
+			}
+			updRuns(ctx, tb, on, updRelease2)
+			updKeeps(tb, on, updRelease2, updRelease4)
+		}
 
 		// 1. 0.4.3 exits at its start
 		kit.promote(t, bad)
 		screen, _ := update(updRelease2, updRelease3, 1)
+		updShown(closing, on, updScreen+" to a bad release", screen, "so ur went back to "+updRelease2+" at once")
 		updSays(tb, "a bad release", screen, "ur "+updRelease3+" failed its self-test", updLink+" --version failed", "so ur went back to "+updRelease2+" at once")
 		updRuns(ctx, tb, on, updRelease2)
 		updKeeps(tb, on, updRelease2)
 		watch.Named(tb, updRelease2, updRelease3, updRelease2)
 
-		// 2. 0.4.4, killed after the copy and after the unpack
+		// 2. 0.4.4, killed after the copy, and, from 0.4.2 once more, after the unpack
 		kit.promote(t, good)
 		folder, incoming := updFolder+updRelease4, updIncoming(updRelease4)
 		updCut(ctx, tb, on, updRelease2, updRelease4, func(argv []string) bool { return argv[0] == "install" && argv[len(argv)-1] == folder })
@@ -538,12 +551,10 @@ func TestE2eUserUpd4(t *testing.T) {
 		if !on.Exists(incoming) || on.Exists(folder) {
 			tb.Fatal("the first cut was not between the copy and the unpack")
 		}
-		screen = updCut(ctx, tb, on, updRelease2, updRelease4, func(argv []string) bool { return argv[0] == "ln" })
-		preview := updPreviewOf(tb, screen, updRelease2, updRelease4)
-		updSays(tb, "the preview after the first cut", preview.Text, left(incoming))
-		if preview.Steps[0] != "rm -rf "+incoming {
-			tb.Errorf("the update after a cut starts with %q", preview.Steps[0])
-		}
+		finish("the first cut", incoming)
+		watch.Named(tb, updRelease2, updRelease4)
+		rollback()
+		updCut(ctx, tb, on, updRelease2, updRelease4, func(argv []string) bool { return argv[0] == "ln" })
 		updRuns(ctx, tb, on, updRelease2)
 		if !on.Exists(incoming) || !on.Exists(folder+"/ur") {
 			tb.Fatal("the second cut was not between the unpack and the link")
@@ -553,33 +564,16 @@ func TestE2eUserUpd4(t *testing.T) {
 		}
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
-		screen, preview = update(updRelease2, updRelease4, 0)
-		updSays(tb, "the preview after the second cut", preview.Text, left(incoming), left(folder))
-		if want := []string{"rm -rf " + incoming, "rm -rf " + folder}; !slices.Equal(preview.Steps[:2], want) {
-			tb.Errorf("the update after a cut starts with %q, want %q", preview.Steps[:2], want)
-		}
-		updSays(tb, "the end", screen, "ur is "+updRelease4+" now. "+updRelease2+" is kept: ur update --rollback goes back to it.")
-		updRuns(ctx, tb, on, updRelease4)
-		updKeeps(tb, on, updRelease2, updRelease4)
-		watch.Named(tb, updRelease2, updRelease4)
+		finish("the second cut", incoming, folder)
+		watch.Named(tb, updRelease4, updRelease2, updRelease4)
 		if err := busy.Close(); err != nil {
 			tb.Error(err)
 		}
 
 		// 3. back to 0.4.2, and 0.4.4 again
-		steps := len(on.RootSteps())
-		screen = on.At(ctx, tb, 0, []string{"ur", "update", "--rollback"}, userOffAnswer{Asked: "Roll ur " + updRelease4 + " back to " + updRelease2 + "?", Typed: "y"})
-		updSays(tb, "the rollback", screen, "ur is "+updRelease2+" again.")
-		for _, step := range on.RootSteps()[steps:] {
-			updSays(tb, "the rollback's preview", screen, "    sudo "+step+"\n")
-		}
-		updRuns(ctx, tb, on, updRelease2)
-		updKeeps(tb, on, updRelease2, updRelease4)
+		rollback()
 		updSays(tb, "the check after the rollback", on.Do(ctx, tb, 2, "ur", "update", "--check"), "ur "+updRelease4+" is out (this is "+updRelease2+")")
-		_, preview = update(updRelease2, updRelease4, 0)
-		updSays(tb, "the preview after the rollback", preview.Text, left(folder))
-		updRuns(ctx, tb, on, updRelease4)
-		updKeeps(tb, on, updRelease2, updRelease4)
+		finish("the rollback", folder)
 		watch.Named(tb, updRelease4, updRelease2, updRelease4)
 
 		// also: the disk fills while 0.4.5 unpacks, and then there is room
@@ -591,6 +585,7 @@ func TestE2eUserUpd4(t *testing.T) {
 		}
 		screen, _ = update(updRelease4, updRelease5, 1)
 		updSays(tb, "a full disk", screen, "No space left on device", "nothing in use changed")
+		updShown(closing, on, updScreen+" on a full disk", screen, "No space left on device", "nothing in use changed")
 		if changes := userOffChanges(installed, userOffFiles(tb, on, "/usr/local", nil)); full.Acted() == 0 || len(changes) != 0 {
 			tb.Errorf("the disk was full %d times, and what is installed changed: %q", full.Acted(), changes)
 		}
@@ -605,8 +600,6 @@ func TestE2eUserUpd4(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
 

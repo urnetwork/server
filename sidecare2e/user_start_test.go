@@ -26,6 +26,17 @@ func TestE2eUserStart1(t *testing.T) {
 	runUserStart1(t, newUserVariantRun(t, "START-1", userVariantHosted, userVariantIsland))
 }
 
+// START-2 as Dana lives it: on hosted her phone is the network's first device (user_start_laptop_test.go), and on store
+// her NAS holds the network (user_start_store_test.go).
+func TestE2eUserStart2(t *testing.T) {
+	run := newUserVariantRun(t, "START-2", userVariantHosted, userVariantStore)
+	if run.Variant == userVariantStore {
+		runUserStart2Store(t, run)
+		return
+	}
+	runUserStart2Hosted(t, run)
+}
+
 // The only signup substitute is delivery of the live verification message.
 type userStart1SignupMailbox struct {
 	networkName string

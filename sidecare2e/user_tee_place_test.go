@@ -138,9 +138,14 @@ func (self *userTeeWorld) askBroker(ctx context.Context, device *sidecart3.T3Dev
 func TestE2eUserTee4(t *testing.T) {
 	// a place every residency here would admit, were a seller's word enough
 	const region = "Germany"
-	const own = "residency requires a verified custodian"
+	const own, team = "residency requires a verified custodian", "residency requires a current supported projection"
 	const floor = `{"allow":["EU/EEA"]}`
-	runUserTeeCase(t, 4, &userTeeWorldArgs{Instances: userTeeMachinesIn(4, region), Region: region, FirstTokenP95: 2 * time.Second}, func(ctx context.Context, world *userTeeWorld) {
+	runUserTeeCase(t, 4, &userTeeWorldArgs{Instances: userTeeMachinesIn(4, region), Region: region, FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, "no step turns on her record: a refused run sends nothing (requireRefused), and TEE-3 reads the holder each served call is recorded with")
+		// each refusal names the residency it met
+		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: filed.", "Filed too.", string(sidecar.InferErrorModelRefused), team,
+			string(sidecar.InferErrorTeeUnverified), own)
+	}}, func(ctx context.Context, world *userTeeWorld) {
 		dana, sam := world.addTeamPerson(ctx, "user-tee-4-dana")
 		world.saveCompute(ctx, dana, sam, `{"anonymous_eu":true}`)
 		agent := dana.newAgent("filing", userTeeModel, sidecar.HarnessHedgeOff)
@@ -156,7 +161,6 @@ func TestE2eUserTee4(t *testing.T) {
 		}
 		world.saveCompute(ctx, dana, sam, `{"anonymous_eu":true,"residency":`+floor+`}`)
 		dana.requireResidency("", floor)
-		const team = "residency requires a current supported projection"
 		agent.requireRefused(ctx, "File the next one.", sidecar.InferErrorModelRefused, team)
 		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, team)
 		dana.requireInferRefused(ctx, directFixtureModel, sidecar.InferErrorModelRefused, team)
@@ -291,8 +295,13 @@ func TestE2eUserTee4CustodyEvidence(t *testing.T) {
 func TestE2eUserTee5(t *testing.T) {
 	const subject = "Directions to the workshop"
 	const private, protected = "anonymous_private is off for this private run", "anonymous_eu has no verified exception for this network"
-	runUserTeeCase(t, 5, &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, Mail: true}, func(ctx context.Context, world *userTeeWorld) {
+	runUserTeeCase(t, 5, &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, Mail: true, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, userTeeRecorded)
+		// each refusal names the switch that would admit it
+		closing.Screens().Says(userTeeLaptop, userTeeView, subject, string(sidecar.InferErrorTeeUnverified), private, protected, "One message, with directions.")
+	}}, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-5-dana")
+		plantUserTee("mail subject", subject)
 		dana.receiveMail(ctx, subject, "Cedar canary: the west entrance opens at nine.")
 
 		// A run that has read nothing of hers goes at once.
@@ -333,6 +342,11 @@ func TestE2eUserTee5(t *testing.T) {
 		plain.requireServed(ctx, "And now?", "Ready.", userTeeRegion)
 
 		world.requireScriptSpent(0)
+		dana.requireTeepRefusalsRecorded(ctx, inbox.runId)
+		berlin.requireTeepRefusalsRecorded(ctx, plain.runId)
+		for _, call := range world.requireServedRecorded(ctx, dana, berlin) {
+			requireUserTeeAnonymousHolder(world.t, "the record", call.body.GetAttestation(), userTeeRegion)
+		}
 		world.requireLedger(ctx, directFixtureFunding, dana, berlin)
 		world.requirePrivate(map[string]string{"TEE-5 mail": "Cedar canary"})
 	})

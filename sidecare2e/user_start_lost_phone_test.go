@@ -29,8 +29,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Uses the same enrolled-device fixture as the native confirmation test.
-func TestE2eUserStart4(t *testing.T) {
+// What a removal does to the keys and records behind the app, on the same enrolled-device fixture as the native
+// confirmation test. TestE2eUserStart4 is Dana's own journey.
+func TestE2eUserStart4RemovesTheGeneration(t *testing.T) {
 	runUserHostedRevoke(t, true)
 }
 

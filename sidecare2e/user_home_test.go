@@ -37,7 +37,7 @@ const home9MailSocketName = "smtp/25/mx"
 // Sam reads an external message on the laptop's IMAP service and sends it back
 // from the paired SDK. The originating MTA keeps later mail while the laptop's
 // receiver is stopped. Sam reopens it, then moves the live receiving role to a NAS.
-func TestE2eUserHome9(t *testing.T) {
+func TestE2eUserHome9SharedMailbox(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mxDialer := make(chan *sidecar.SocketEdgeDialer, 1)

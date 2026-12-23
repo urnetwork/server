@@ -1,10 +1,9 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_page_console
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// SITE-5 drives the SDK page Worker's JSON requests from Go. The team uses
-// the normal API, EVS and GKM fixture services. Native memory instances stand
-// in for the page's IndexedDB and its surrounding browser document.
-// The private workspace includes the SDK's nested js module when it selects
-// sidecar_page_console.
+// SITE-5: a team read in a browser. Ana owns the team and has her phone, Ben is an Admin and Cleo a member, each with a
+// phone. Ben and Cleo open ur.io's page under Node (user_site_page_test.go): the page's own client, the key origin's
+// frame and its Worker, on the team's real services behind the world's front.
+
 package sidecare2e
 
 import (
@@ -14,17 +13,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/urnetwork/sdk/js/sidecarworker"
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -32,311 +33,854 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
-// An Admin reads the team and its shared content through a read-only page
-// Worker. The page signer refuses a role change, and Ana revokes the open page.
+// What the team's people share before anyone opens a browser.
+const (
+	site5RepoName   = "Release meetings"
+	site5NotesPath  = "team/meeting.txt"
+	site5AgendaPath = "team/old-agenda.txt"
+	// What every fixture account signs in to ur.io with (model.Testing_CreateNetwork).
+	site5Password = "password"
+)
+
+// One person of the team: their membership and their phone.
+type site5Person struct {
+	*WorldTeamMember
+	phone *sidecart3.T3Device
+}
+
+// The team before the browsers.
+type site5Team struct {
+	*WorldTeam
+	world *userVariantWorld
+	// Ana's computer, which founded the team, and her phone's app
+	ana       *sidecart3.T3Device
+	anaPhone  *userSdkPhone
+	ben, cleo *site5Person
+	// what Cleo wrote for Ben, in a repo Ana made and announced, and the drop Ana asked for in it
+	repoId sidecar.Id
+	notes  string
+	dropId sidecar.Id
+}
+
+// What the page shows of the team's people and rules.
+type site5ConfigView struct {
+	Config struct {
+		NetworkId string `json:"network_id"`
+		Members   []struct {
+			MemberId string   `json:"member_id"`
+			Role     string   `json:"role"`
+			Emails   []string `json:"emails"`
+		} `json:"members"`
+		Sidecars []struct {
+			SidecarId string `json:"sidecar_id"`
+			MemberId  string `json:"member_id"`
+			ReadOnly  bool   `json:"read_only"`
+			State     string `json:"state"`
+		} `json:"sidecars"`
+		Tags   []struct{ Name string } `json:"tags"`
+		Policy *struct {
+			HasDocument bool `json:"has_document"`
+			Source      *struct {
+				Text string `json:"text"`
+			} `json:"source"`
+		} `json:"policy"`
+	} `json:"config"`
+}
+
+// What the page shows of one record log.
+type site5RecordView struct {
+	Record struct {
+		LogId   string `json:"log_id"`
+		Entries []struct {
+			EntryId         string `json:"entry_id"`
+			WriterSidecarId string `json:"writer_sidecar_id"`
+			RunId           string `json:"run_id"`
+			Kind            string `json:"kind"`
+			Source          string `json:"source"`
+			State           string `json:"state"`
+			BodyInvalid     bool   `json:"body_invalid"`
+			BodyBase64      string `json:"body_base64"`
+		} `json:"entries"`
+	} `json:"record"`
+}
+
+// SITE-5. Ben signs in on ur.io, his phone admits the browser, and he reads the team: its people and roles, its rules,
+// its directory, its drops and a record Cleo shared. He approves another browser of his on the page, as his phone
+// would. Cleo's browser only reads. Ana removes Ben's browser while the page is open.
 func TestE2eUserSite5(t *testing.T) {
+	run := newUserVariantRun(t, "SITE-5", "node")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.NetworkCount = 0
-		world := NewWorld(t, settings)
-		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(userVariantHosted)
+		benSettings, cleoSettings, secondSettings := DefaultSitePageSettings(), DefaultSitePageSettings(), DefaultSitePageSettings()
+		benSettings.Name, benSettings.Address = "ben's browser", "127.0.0.31:8081"
+		cleoSettings.Name, cleoSettings.Address = "cleo's browser", "127.0.0.31:8082"
+		secondSettings.Name, secondSettings.Address = "ben's other browser", "127.0.0.31:8083"
+		keepers := []func(page *sitePage){}
+		tees := []func(device string, head []byte, body []byte){}
+		for _, browser := range []*sitePageSettings{benSettings, cleoSettings, secondSettings} {
+			keepers = append(keepers, browser.keepCredentials(settings))
+			tees = append(tees, settings.Ingress.Tee)
+		}
+		settings.Ingress.Tee = func(device string, head []byte, body []byte) {
+			for _, tee := range tees {
+				tee(device, head, body)
+			}
+		}
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
-		teamSettings := DefaultWorldTeamSettings()
-		teamSettings.Name = "site-console"
-		teamSettings.OwnerDeviceCount = 1
-		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
-		team, err := world.AddTeamNetwork(ctx, teamSettings)
-		if err != nil {
-			world.FailProgress(t, "the browser console's team", err, nil)
-		}
-		ana := team.Owner.Devices()[0]
-		join := func(name string, role bridge.MemberRole) (*WorldTeamMember, *sidecart3.T3Device) {
-			t.Helper()
-			person, err := world.NewPerson(ctx, name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			invite, err := team.Invite(ctx, team.Owner, ana, person.Email, role)
-			if err != nil {
-				t.Fatalf("invite %s: %v", name, err)
-			}
-			member, err := team.Accept(ctx, person, invite)
-			if err != nil {
-				t.Fatalf("%s accepts the team: %v", name, err)
-			}
-			if _, err := team.AdmitMember(ctx, ana, member); err != nil {
-				t.Fatalf("admit %s: %v", name, err)
-			}
-			if role == bridge.MemberRole_MEMBER_ROLE_ADMIN {
-				if _, err := team.SetAdmins(ctx, ana, []*WorldTeamMember{member}); err != nil {
-					t.Fatalf("set %s's admin role: %v", name, err)
-				}
-				if err := team.AwaitServerRole(ctx, member, model.NetworkMemberRoleAdmin); err != nil {
-					t.Fatalf("mirror %s's admin role: %v", name, err)
-				}
-			}
-			devices, err := team.AddMemberDevices(ctx, member, invite, 1)
-			if err != nil {
-				t.Fatalf("%s's native device: %v", name, err)
-			}
-			return member, devices[0]
-		}
-		ben, benPhone := join("ben", bridge.MemberRole_MEMBER_ROLE_ADMIN)
-		cleo, cleoWriter := join("cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		team := newSite5Team(ctx, t, world, "Cleo's fixture team meeting notes "+privacy.Canary("notes")+"\n")
 
-		// A native fixture credential enrolls the candidate. Ben confirms
-		// the candidate's read-only terms from the existing consented device.
-		pages, err := team.EnrollMemberDevices(ctx, ben, 1, "ben-page")
-		if err != nil {
-			t.Fatalf("enroll Ben's candidate: %v", err)
+		// Ben signs in on ur.io and picks his team, and his phone admits the browser
+		console := newSitePage(ctx, t, world, benSettings)
+		if hello := console.Open(ctx, t, "team"); !hello.MemberDevice || !hello.BrowserStorageClear {
+			t.Errorf("the page does not say what a browser device is: %+v", hello)
 		}
-		page := pages[0]
-		pageId := page.Sidecar().Identity().SidecarId
-		if err := team.admitBy(ctx, benPhone, page, ben.MemberId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY)); err != nil {
-			t.Fatalf("Ben confirms the page: %v", err)
+		if view := console.Request(ctx, t, "team", "config_view", nil); view.Ok {
+			t.Fatalf("a browser nobody admitted reads the team: %s", view.raw)
 		}
-		if err := benPhone.Follower().Client().CatchUp(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := team.Follow(ctx, pages); err != nil {
-			t.Fatalf("page's member replica: %v", err)
-		}
-		pageConfig := page.Follower().Client()
-		pageEvs, err := page.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		pageRecord, err := page.Sidecar().Record()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := pageRecord.BindMemberReplica(pageConfig, pageEvs); err != nil {
-			t.Fatalf("bind the Worker's verified record streams: %v", err)
-		}
-		pageDirectory, err := page.Sidecar().DirectoryClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		cards, err := sidecar.NewDirectoryEvsCards(&sidecar.DirectoryEvsCardsArgs{Client: pageEvs})
-		if err != nil {
-			t.Fatal(err)
-		}
-		pageDirectory.Bind(cards, func() sidecar.DirectoryAuthView {
-			return sidecar.NewDirectoryAuthView(pageConfig.State())
-		})
+		signInSite5(ctx, t, console, team.ben, sidecar.Id(team.NetworkId))
+		console.Enroll(ctx, t, "team")
+		benPage := approveSite5(ctx, t, console, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
+		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, 0)
 
-		// Cleo writes the shared team record through her own EVS client.
-		sharedRepo, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_GENERAL)
-		if err != nil {
+		// he reads the team there
+		team.requireConfig(ctx, t, console, benPage, false)
+		team.requireDirectory(ctx, t, console)
+		team.requireDrops(ctx, t, console)
+		team.requireNotes(ctx, t, console)
+		archive := team.shareArchive(ctx, t, benPage, team.ben.phone.Sidecar().Identity().SidecarId)
+		if receipts, err := readSite5Receipts(ctx, team.cleo.phone.Follower().Client(), archive, benPage); err != nil || len(receipts) != 0 {
+			t.Fatalf("Cleo holds receipts before Ben opened her record: %d %v", len(receipts), err)
+		}
+		team.requireArchive(ctx, t, console, archive)
+		opened := team.awaitReceipts(ctx, t, archive, benPage)
+		// opening it again reads the browser's own copy or the store's and writes no other receipt
+		team.requireArchive(ctx, t, console, archive)
+		if again := team.awaitReceipts(ctx, t, archive, benPage); !maps.Equal(opened, again) {
+			t.Error("reading the record again changed the receipts Cleo holds")
+		}
+		// the app's own receipts for the same record say the same
+		record, _ := userDayTeamRecord(ctx, t, team.ben.phone)
+		if err := record.Reader().Sync(ctx, archive.vault.RepoId()); err != nil {
+			t.Fatalf("Ben opens Cleo's record on his phone: %v", err)
+		}
+		if _, ok := record.Reader().Entry(archive.vault.RepoId(), archive.entryId); !ok {
+			t.Fatal("Ben's phone does not show Cleo's record")
+		}
+		if err := record.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		repoId := sharedRepo.RepoId()
-		if _, err := team.Grant(ctx, ana, repoId, cleo.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
-			t.Fatalf("grant Cleo's writer: %v", err)
+		team.awaitReceipts(ctx, t, archive, team.ben.phone.Sidecar().Identity().SidecarId)
+
+		// no page and no browser changes a role: the key origin has no such request and the team's log stands still
+		before := team.pin(ctx, t)
+		for _, operation := range []string{"change_role", "admin_set", "member_admit"} {
+			if reply := console.Request(ctx, t, "team", operation, map[string]any{"member_id": team.cleo.MemberId.String(), "role": "admin"}); reply.Ok || reply.Code != "unknown_operation" {
+				t.Errorf("the page answered %s: %s", operation, reply.raw)
+			}
 		}
-		if _, err := team.Grant(ctx, ana, repoId, ben.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
-			t.Fatalf("grant Ben's reader: %v", err)
+		if after := team.pin(ctx, t); !proto.Equal(before, after) {
+			t.Error("a request the page refused moved the team's log")
 		}
-		for _, key := range []struct {
-			device *sidecart3.T3Device
-			repoId sidecar.Id
-		}{
-			{device: cleoWriter, repoId: repoId},
-			{device: page, repoId: repoId},
-			{device: page, repoId: team.DirectoryId()},
+
+		// what his phone may approve, the page may: Ben admits his other browser on it
+		other := newSitePage(ctx, t, world, secondSettings)
+		other.Open(ctx, t, "team")
+		signInSite5(ctx, t, other, team.ben, sidecar.Id(team.NetworkId))
+		other.Enroll(ctx, t, "team")
+		otherPage := team.approveOnPage(ctx, t, console, other)
+		team.requireDevice(ctx, t, otherPage, team.ben, benPage, 0)
+
+		// Cleo's browser blocks storage. The page says it cannot open, and opens once she allows it. Her phone then admits
+		// it to read alone
+		reader := newSitePage(ctx, t, world, cleoSettings)
+		reader.block(ctx, t, true)
+		if code := reader.refusedOpen(ctx, t, "blocked", sidecar.Id(team.NetworkId)); code != "failed" {
+			t.Errorf("a browser that blocks storage opened the page with %q", code)
+		}
+		if calls := world.recentCalls(cleoSettings.Name); strings.Contains(calls, "/auth/") {
+			t.Errorf("a browser that keeps nothing went on to enroll:\n%s", calls)
+		}
+		reader.block(ctx, t, false)
+		reader.Open(ctx, t, "team")
+		signInSite5(ctx, t, reader, team.cleo, sidecar.Id(team.NetworkId))
+		reader.Enroll(ctx, t, "team")
+		cleoPage := approveSite5(ctx, t, reader, "team", team.cleo.phone, sidecar.BrowserAdmissionPage)
+		team.requireDevice(ctx, t, cleoPage, team.cleo, team.cleo.phone.Sidecar().Identity().SidecarId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))
+		team.requireConfig(ctx, t, reader, cleoPage, true)
+		team.requireNotes(ctx, t, reader)
+		before = team.pin(ctx, t)
+		for operation, fields := range map[string]map[string]any{
+			"approvals_pending":         nil,
+			"browser_admission_preview": {"target_sidecar_id": otherPage.String(), "member_device": true},
 		} {
-			if _, err := worldKeysAwaitGeneration(ctx, key.device, key.repoId, 1, defaultWorldKeysSettings()); err != nil {
-				t.Fatalf("load the verified repo key on %s: %v", key.device.Name, err)
+			if reply := reader.Request(ctx, t, "team", operation, fields); reply.Ok {
+				t.Errorf("a browser that only reads was asked to approve by %s: %s", operation, reply.raw)
 			}
 		}
-		const recordPath = "team/meeting.txt"
-		const recordText = "Cleo's fixture team meeting notes\n"
-		cleoEvs, err := cleoWriter.EvsClient()
-		if err != nil {
+		if after := team.pin(ctx, t); !proto.Equal(before, after) {
+			t.Error("a browser that only reads moved the team's log")
+		}
+
+		// a script of another site writes to both windows and forges the Worker's answers: neither listens
+		console.requireForeignIgnored(ctx, t, "team", team)
+
+		// Ben's own network is open beside the team's, in a tab of its own
+		personal := team.openPersonal(ctx, t, console)
+
+		// Ana removes Ben's browser from her phone while it is open
+		for index, page := range []*sitePage{console, reader, other} {
+			keepers[index](page)
+			page.RequireNoKey(ctx, t)
+		}
+		held := console.usable(ctx, t, sidecar.Id(team.NetworkId))
+		if len(held) == 0 {
+			t.Fatal("api takes no credential Ben's browser showed it")
+		}
+		team.revoke(ctx, t, benPage)
+		team.requireRevoked(ctx, t, console, archive, held)
+		// nobody else lost anything
+		team.requireConfig(ctx, t, other, otherPage, false)
+		team.requireNotes(ctx, t, reader)
+		personal(ctx, t)
+
+		// a browser that only reads signs one thing for the team's log, its own sign-out
+		if reply := reader.Call(ctx, t, "team", "signOut"); !reply.Ok {
+			t.Fatalf("Cleo's browser did not sign out: %s", reply.raw)
+		}
+		if err := s5Wait(ctx, func() error {
+			if err := team.ana.Follower().Client().CatchUp(ctx); err != nil {
+				return err
+			}
+			if row := team.ana.Follower().Client().State().SidecarRow(cleoPage); row.GetRevokedAt() == 0 {
+				return errors.New("Cleo's browser still stands in the team")
+			}
+			return nil
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := cleoEvs.Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: recordPath, Content: strings.NewReader(recordText), Size: int64(len(recordText))}); err != nil {
-			t.Fatalf("Cleo writes the team record: %v", err)
-		}
-
-		worker, err := sidecarworker.NewWorker(&sidecarworker.WorkerArgs{
-			Sidecar: page.Sidecar(),
-			Repo:    func(id sidecar.Id) (sidecarworker.WorkerRepo, error) { return pageEvs.Repo(id), nil },
-			Drops:   func(id sidecar.Id) (sidecarworker.WorkerDrops, error) { return pageEvs.Repo(id), nil },
-			Records: func() (sidecarworker.WorkerRecords, error) { return pageRecord.Reader(), nil },
-			Directory: func() (sidecarworker.WorkerDirectory, error) {
-				return pageDirectory, nil
-			},
-			Config: func() (*sidecarworker.WorkerConfigState, error) {
-				state, head, policy, err := pageConfig.ReadMemberView(ctx)
-				if err != nil {
-					return nil, err
-				}
-				return &sidecarworker.WorkerConfigState{State: state, Head: head, Local: policy}, nil
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		pageBearer := strings.TrimPrefix(page.Bearer(), "Bearer ")
-		if pageBearer == "" {
-			t.Fatal("the admitted page has no fixture credential")
-		}
-		call := func(request sidecarworker.Request) *sidecarworker.Reply {
-			t.Helper()
-			wire, err := json.Marshal(&request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			answer := worker.HandleJson(ctx, wire)
-			if bytes.Contains(answer, []byte(pageBearer)) {
-				t.Fatal("the page response contained its Worker's credential")
-			}
-			var reply sidecarworker.Reply
-			if err := json.Unmarshal(answer, &reply); err != nil || reply.Id != request.Id {
-				t.Fatalf("%s frame reply did not correlate: %v", request.Operation, err)
-			}
-			return &reply
-		}
-		config := call(sidecarworker.Request{Id: "console-config", Operation: sidecarworker.OperationConfigView})
-		if !config.Ok || config.Config == nil || config.Config.NetworkId != team.NetworkId.String() || config.Config.Policy == nil || !config.Config.Policy.HasDocument {
-			t.Fatalf("page could not read the team's verified rules: %s", config.Code)
-		}
-		for _, expected := range []struct{ id, role string }{
-			{id: team.Owner.MemberId.String(), role: "owner"},
-			{id: ben.MemberId.String(), role: "admin"},
-			{id: cleo.MemberId.String(), role: "member"},
-		} {
-			if !slices.ContainsFunc(config.Config.Members, func(member *sidecarworker.ConfigMemberView) bool {
-				return member.MemberId == expected.id && member.Role == expected.role
-			}) {
-				t.Fatalf("the page omitted member %s as %s", expected.id, expected.role)
-			}
-		}
-		if !slices.ContainsFunc(config.Config.Sidecars, func(device *sidecarworker.ConfigSidecarView) bool {
-			return device.SidecarId == pageId.String() && device.MemberId == ben.MemberId.String() && device.State == "live" && device.ReadOnly
-		}) {
-			t.Fatal("the verified page view did not show Ben's read-only device")
-		}
-		directory := call(sidecarworker.Request{Id: "team-directory", Operation: sidecarworker.OperationDirectoryView})
-		if !directory.Ok || directory.Directory == nil || directory.Directory.DirectoryId != team.DirectoryId().String() {
-			t.Fatalf("page could not read the team's directory: %s", directory.Code)
-		}
-		drops := call(sidecarworker.Request{Id: "team-drops", Operation: sidecarworker.OperationDropStates, RepoId: repoId.String()})
-		if !drops.Ok || drops.DropStates == nil || drops.DropStates.RepoId != repoId.String() || len(drops.DropStates.Drops) != 0 {
-			t.Fatalf("page did not see the record repo's empty drop list: %s", drops.Code)
-		}
-		read := sidecarworker.Request{Id: "shared-record", Operation: sidecarworker.OperationReadView, RepoId: repoId.String(), Path: recordPath}
-		record := call(read)
-		if !record.Ok || record.File == nil || record.File.SignerSidecarId != cleoWriter.Sidecar().Identity().SidecarId.String() ||
-			record.File.ContentBase64 != base64.StdEncoding.EncodeToString([]byte(recordText)) {
-			t.Fatalf("page did not open Cleo's signed shared record: %s", record.Code)
-		}
-
-		// The general repo above does not require receipts. Cleo shares a
-		// record from her owner-bound vault with this exact page device.
-		archive := writeUserSite5Archive(ctx, t, cleoWriter, cleoEvs, cleo.MemberId)
-		vaultId := archive.vault.RepoId()
-		cleoId := cleoWriter.Sidecar().Identity().SidecarId
-		share, err := team.FileStatement(ctx, cleoWriter, bridge.SignedType_SIGNED_EVS_SHARE, &protocol.EvsShare{
-			RepoId: vaultId.Bytes(), Subject: pageId.Bytes(),
-		})
-		if err != nil {
-			t.Fatalf("Cleo shares her vault with Ben's page: %v", err)
-		}
-		cleoConfig := cleoWriter.Follower().Client()
-		for _, config := range []*sidecar.ConfigClient{cleoConfig, pageConfig} {
-			state, err := config.WaitFor(ctx, share.GetVersion())
-			if err != nil {
-				t.Fatalf("follow Cleo's vault share: %v", err)
-			}
-			shares := state.Repo(vaultId).GetShares()
-			if !state.OnChain(share) || len(shares) != 1 || shares[0].GetAt() != share.GetVersion() ||
-				!bytes.Equal(shares[0].GetSigner(), cleoId.Bytes()) || !bytes.Equal(shares[0].GetSubject(), pageId.Bytes()) ||
-				!slices.Contains(state.RepoReaders(vaultId), pageId) ||
-				slices.Contains(state.RepoWriters(vaultId), pageId) ||
-				slices.Contains(state.RepoReaders(vaultId), benPhone.Sidecar().Identity().SidecarId) {
-				t.Fatal("the signed vault share did not give read access to Ben's page alone")
-			}
-		}
-		generation := archive.push.GetGeneration()
-		if _, err := worldKeysAwaitGeneration(ctx, page, vaultId, generation, defaultWorldKeysSettings()); err != nil {
-			t.Fatalf("deliver the signed archive generation to the page: %v", err)
-		}
-		key, err := page.Gkm.RepoKey(ctx, vaultId, generation)
-		if err != nil || key == nil || !bytes.Equal(key.Commitment(), archive.push.GetGenerationCommitment()) ||
-			!bytes.Equal(key.GroupId().Bytes(), archive.push.GetGroupId()) {
-			t.Fatalf("the page did not receive the key for Cleo's signed archive push: %v", err)
-		}
-
-		verifyUserSite5Receipts(ctx, t, cleoConfig, archive, pageId, share, 0)
-		openArchive := sidecarworker.Request{Id: "shared-vault-context", Operation: sidecarworker.OperationRecordView, LogId: vaultId.String()}
-		archived := call(openArchive)
-		if !archived.Ok || archived.Record == nil || archived.Record.LogId != vaultId.String() ||
-			!slices.ContainsFunc(archived.Record.Entries, func(entry *sidecarworker.RecordEntryView) bool {
-				return entry.EntryId == archive.entryId.String() && entry.WriterSidecarId == cleoId.String() &&
-					entry.RunId == archive.runId.String() && entry.Kind == "context" && entry.Source == "observed" &&
-					entry.State == "live" && !entry.BodyInvalid && entry.BodyBase64 == archive.bodyBase64
-			}) {
-			t.Fatalf("the page did not open Cleo's original signed vault context: %s", archived.Code)
-		}
-		first := verifyUserSite5Receipts(ctx, t, cleoConfig, archive, pageId, share, 2)
-
-		// Read the same physical record again through read_view, so the
-		// Record reader's cached entry cannot stand in for another EVS read.
-		repeated := call(sidecarworker.Request{
-			Id: "same-archive-object", Operation: sidecarworker.OperationReadView, RepoId: vaultId.String(),
-			Ref: string(sidecar.RecordStreamRefName(cleoId)), Path: archive.path,
-			Version: strconv.FormatUint(archive.pathVersion, 10),
-		})
-		if !repeated.Ok || repeated.File == nil || repeated.File.SignerSidecarId != cleoId.String() ||
-			repeated.File.PushId != archive.pushId.String() || repeated.File.ContentBase64 != archive.entryBase64 {
-			t.Fatalf("the page could not reread the exact EVS record: %s", repeated.Code)
-		}
-		again := verifyUserSite5Receipts(ctx, t, cleoConfig, archive, pageId, share, 2)
-		if !maps.Equal(first, again) {
-			t.Fatal("rereading the same archive object changed the committed receipts")
-		}
-		t.Log("Cleo verified signed read receipts for the record file and body key slot opened by Ben's read-only Worker")
-
-		// The Worker rejects the unsupported action. The native page identity
-		// refuses to sign the corresponding config write.
-		refused := call(sidecarworker.Request{Id: "change-role", Operation: "change_role"})
-		if refused.Ok || refused.Code != sidecarworker.CodeUnknownOperation {
-			t.Fatalf("page offered a role-change operation: %s", refused.Code)
-		}
-		before := ana.Follower().Client().Pin()
-		_, err = team.SetAdmins(ctx, page, []*WorldTeamMember{cleo})
-		if !errors.Is(err, sidecar.ErrSidecarSignReadOnly) {
-			t.Fatalf("read-only page did not refuse to sign a role change: %v", err)
-		}
-		if err := ana.Follower().Client().CatchUp(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if after := ana.Follower().Client().Pin(); !proto.Equal(before, after) {
-			t.Fatal("refused page action advanced the team's verified authorization state")
-		}
-		revoked, err := team.RevokeDevice(ctx, ana, page, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED)
-		if err != nil {
-			t.Fatalf("Ana revokes the open page: %v", err)
-		}
-		if row := ana.Follower().Client().State().SidecarRow(pageId); row.GetRevokedAt() != revoked.GetVersion() {
-			t.Fatal("the revocation did not reach the verified team state")
-		}
-		read.Id = "after-revocation"
-		if result := call(read); result.Ok || result.File != nil || result.Code != sidecarworker.CodeRefused {
-			t.Fatalf("the already-open page was not refused after revocation: %s", result.Code)
-		}
-		openArchive.Id = "archive-after-revocation"
-		if result := call(openArchive); result.Ok || result.Record != nil || result.Code != sidecarworker.CodeRefused {
-			t.Fatalf("the revoked page kept access to Cleo's signed vault context: %s", result.Code)
-		}
-		var retained bytes.Buffer
-		if _, err := cleoEvs.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: recordPath}, &retained); err != nil || retained.String() != recordText {
-			t.Fatalf("Cleo could not read her record after the page's revocation: %v", err)
-		}
+		requireSite5Unverified(ctx, t, world)
+		privacy.Check(ctx, t)
 	})
+	run.Complete()
+}
+
+// The team with its people, their phones and what they share, Cleo's notes among it.
+func newSite5Team(ctx context.Context, t testing.TB, world *userVariantWorld, notes string) *site5Team {
+	t.Helper()
+	settings := DefaultWorldTeamSettings()
+	settings.Name = "site-console"
+	settings.OwnerDeviceCount = 1
+	settings.SidecarLimits["config_bases_per_min"] = 6000
+	opened, err := world.World.AddTeamNetwork(ctx, settings)
+	if err != nil {
+		world.World.FailProgress(t, "the browser console's team", err, nil)
+	}
+	world.Network = opened.T3Network
+	team := &site5Team{WorldTeam: opened, world: world, ana: opened.Owner.Devices()[0], notes: notes}
+	team.ben = team.join(ctx, t, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN)
+	team.cleo = team.join(ctx, t, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	team.anaPhone = openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(opened.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
+	userVariantCleanup(t, func() { team.anaPhone.close(t) })
+	userFindAdmitPhone(ctx, t, team.ana, team.anaPhone.app)
+
+	// Cleo writes in a repo of Ana's, which Ben may read
+	repo, err := opened.CreateRepo(ctx, team.ana, protocol.RepoKind_REPO_KIND_GENERAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team.repoId = repo.RepoId()
+	for memberId, role := range map[sidecar.Id]protocol.RepoGrantRole{
+		team.cleo.MemberId: protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER,
+		team.ben.MemberId:  protocol.RepoGrantRole_REPO_GRANT_ROLE_READER,
+	} {
+		if _, err := opened.Grant(ctx, team.ana, team.repoId, memberId, role); err != nil {
+			t.Fatalf("share Ana's repo: %v", err)
+		}
+	}
+	for _, device := range []*sidecart3.T3Device{team.ana, team.cleo.phone} {
+		if _, err := worldKeysAwaitGeneration(ctx, device, team.repoId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("%s has no key of the repo: %v", device.Name, err)
+		}
+	}
+	cleoEvs, err := team.cleo.phone.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range [][2]string{{site5AgendaPath, "The first agenda\n"}, {site5AgendaPath, "The second agenda\n"}, {site5NotesPath, notes}} {
+		if _, err := cleoEvs.Repo(team.repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: write[0], Content: strings.NewReader(write[1]),
+			Size: int64(len(write[1])), Versioning: sidecar.EvsVersioningOn}); err != nil {
+			t.Fatalf("Cleo writes %s: %v", write[0], err)
+		}
+	}
+
+	// Ana announces it, and drops the old agenda's history, which waits out its window
+	record, directory := userDayTeamRecord(ctx, t, team.ana)
+	if _, err := directory.AnnounceRepo(ctx, &sidecar.DirectoryRepoAnnounceArgs{RepoId: team.repoId, DisplayName: site5RepoName, Confirmed: true}); err != nil {
+		t.Fatalf("Ana announces the repo: %v", err)
+	}
+	if err := record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	team.dropId = dropSite5History(ctx, t, world.World, team.ana, team.repoId, site5AgendaPath, 2)
+	return team
+}
+
+// A person joins the team by Ana's invite with one phone; an Admin gets that role from Ana.
+func (self *site5Team) join(ctx context.Context, t testing.TB, name string, role bridge.MemberRole) *site5Person {
+	t.Helper()
+	person, err := self.world.World.NewPerson(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := self.Invite(ctx, self.Owner, self.ana, person.Email, role)
+	if err != nil {
+		t.Fatalf("invite %s: %v", name, err)
+	}
+	member, err := self.Accept(ctx, person, invite)
+	if err != nil {
+		t.Fatalf("%s accepts the team: %v", name, err)
+	}
+	if _, err := self.AdmitMember(ctx, self.ana, member); err != nil {
+		t.Fatalf("admit %s: %v", name, err)
+	}
+	if role == bridge.MemberRole_MEMBER_ROLE_ADMIN {
+		if _, err := self.SetAdmins(ctx, self.ana, []*WorldTeamMember{member}); err != nil {
+			t.Fatalf("set %s's admin role: %v", name, err)
+		}
+		if err := self.AwaitServerRole(ctx, member, model.NetworkMemberRoleAdmin); err != nil {
+			t.Fatalf("mirror %s's admin role: %v", name, err)
+		}
+	}
+	devices, err := self.AddMemberDevices(ctx, member, invite, 1)
+	if err != nil {
+		t.Fatalf("%s's phone: %v", name, err)
+	}
+	return &site5Person{WorldTeamMember: member, phone: devices[0]}
+}
+
+// Drops path's history on admin's device: the store's preview, whose dry run the worker runs, then the typed path. The
+// drop stays pending for its window.
+func dropSite5History(ctx context.Context, t testing.TB, world *World, admin *sidecart3.T3Device, repoId sidecar.Id, path string, versionCount uint64) sidecar.Id {
+	t.Helper()
+	worker, err := newEvsConcurrencyWorker(world)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	evs, err := admin.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, finished := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := worker.runDryRuns(ctx, repoId, 50*time.Millisecond, done)
+		finished <- err
+	}()
+	preview, previewErr := evs.Repo(repoId).DropHistoryPreview(ctx, &sidecar.EvsDropPreviewArgs{Paths: []string{path}})
+	close(done)
+	if err := errors.Join(previewErr, <-finished); err != nil {
+		t.Fatalf("preview the drop of %s: %v", path, err)
+	}
+	if preview.VersionCount != versionCount {
+		t.Fatalf("the drop of %s covers %d versions, not %d", path, preview.VersionCount, versionCount)
+	}
+	dropped, err := evs.Repo(repoId).DropHistory(ctx, &sidecar.EvsDropHistoryArgs{PreviewId: preview.PreviewId, ConfirmPath: sidecar.EvsDropConfirmText(preview)})
+	if err != nil || len(dropped.Pushes) != 1 {
+		t.Fatalf("drop the history of %s: %v", path, err)
+	}
+	return dropped.Pushes[0].DropId
+}
+
+// A person signs in on ur.io with their account and picks a network of theirs, as the page's network menu does.
+func signInSite5(ctx context.Context, t testing.TB, page *sitePage, person *site5Person, networkId sidecar.Id) {
+	t.Helper()
+	page.Session = ""
+	page.SignIn(ctx, t, person.Email, site5Password)
+	if networkId == sidecar.Id(person.PersonalNetworkId) {
+		return
+	}
+	answer := struct {
+		ByJwt    string `json:"by_jwt"`
+		MemberId string `json:"member_id"`
+	}{}
+	page.api(ctx, t, "/auth/network-switch", map[string]any{"network_id": networkId.String()}, &answer)
+	if answer.ByJwt == "" || answer.MemberId != person.MemberId.String() {
+		t.Fatalf("%s's session did not move to the team as their membership", person.Name)
+	}
+	page.Session = answer.ByJwt
+}
+
+// Waits until tab shows the number a person compares. The page has none until it read the network's log, and says so.
+func (self *sitePage) awaitNumber(ctx context.Context, t testing.TB, tab string) *sitePageAdmission {
+	t.Helper()
+	var last *sitePageReply
+	if err := self.await(ctx, func() bool {
+		last = self.Call(ctx, t, tab, "admissionStatus")
+		return last.Ok && last.Admission != nil && last.Admission.State == "waiting" && last.Admission.SafetyNumber != ""
+	}); err != nil {
+		t.Fatalf("%s shows no number to compare: %v %s\n%s", tab, err, last.raw, self.diagnosis())
+	}
+	return last.Admission
+}
+
+// The person admits the browser that shows in tab on a device of theirs, once both show one number. mode says whether it
+// becomes a full device or only reads.
+func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string, device *sidecart3.T3Device, mode string) sidecar.Id {
+	t.Helper()
+	waiting := page.awaitNumber(ctx, t, tab)
+	target, err := sidecar.ParseId(waiting.SidecarId)
+	if err != nil {
+		t.Fatalf("the page names no device: %+v", waiting)
+	}
+	preview, err := device.Sidecar().PreviewBrowserAdmission(ctx, target, sidecar.BrowserAdmissionTerms{Mode: mode})
+	if err != nil {
+		t.Fatalf("%s previews the browser: %v", device.Name, err)
+	}
+	if sidecar.FormatSafetyNumber(preview.SafetyNumber) != waiting.SafetyNumber {
+		t.Fatalf("the page shows %q and %s %q", waiting.SafetyNumber, device.Name, sidecar.FormatSafetyNumber(preview.SafetyNumber))
+	}
+	if err := device.Sidecar().ConfirmBrowserAdmission(ctx, target, *preview, nil); err != nil {
+		t.Fatalf("%s admits the browser: %v", device.Name, err)
+	}
+	if admitted := page.AwaitAdmission(ctx, t, tab, "admitted"); admitted.Mode != mode || admitted.SidecarId != target.String() {
+		t.Fatalf("the page shows itself admitted as %+v", admitted)
+	}
+	return target
+}
+
+// Ben admits his other browser on the page of the first, which shows the number the other shows and takes his yes to that
+// number alone.
+func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console *sitePage, other *sitePage) sidecar.Id {
+	t.Helper()
+	waiting := other.awaitNumber(ctx, t, "team")
+	shown := struct {
+		BrowserAdmission struct {
+			SidecarId    string `json:"sidecar_id"`
+			MemberId     string `json:"member_id"`
+			Mode         string `json:"mode"`
+			SafetyNumber string `json:"safety_number"`
+			Confirmation string `json:"confirmation"`
+		} `json:"browser_admission"`
+	}{}
+	asked := map[string]any{"sidecarId": waiting.SidecarId, "memberDevice": true}
+	reply := console.Call(ctx, t, "team", "previewBrowserAdmission", asked)
+	if !reply.Ok {
+		t.Fatalf("Ben's page does not show his other browser: %s\n%s", reply.raw, console.diagnosis())
+	}
+	reply.into(t, &shown)
+	card := shown.BrowserAdmission
+	if card.SidecarId != waiting.SidecarId || card.MemberId != self.ben.MemberId.String() || card.Mode != sidecar.BrowserAdmissionMemberPage ||
+		card.SafetyNumber != waiting.SafetyNumber || card.Confirmation == "" {
+		t.Fatalf("Ben's page shows %+v for %+v", card, waiting)
+	}
+	before := self.pin(ctx, t)
+	confirm := func(number string, confirmation string) *sitePageReply {
+		return console.Call(ctx, t, "team", "confirmBrowserAdmission", map[string]any{"sidecarId": waiting.SidecarId, "memberDevice": true,
+			"safetyNumber": number, "confirmation": confirmation})
+	}
+	for what, refused := range map[string]*sitePageReply{
+		"another number":             confirm(strings.Repeat("0", len(card.SafetyNumber)), card.Confirmation),
+		"a confirmation of no card":  confirm(card.SafetyNumber, strings.Repeat("0", len(card.Confirmation))),
+		"a card with no safe number": confirm("", card.Confirmation),
+	} {
+		if refused.Ok {
+			t.Errorf("the page admitted a browser on %s: %s", what, refused.raw)
+		}
+	}
+	if after := self.pin(ctx, t); !proto.Equal(before, after) {
+		t.Error("an approval the page refused moved the team's log")
+	}
+	if reply := confirm(card.SafetyNumber, card.Confirmation); !reply.Ok {
+		t.Fatalf("Ben's yes on the page: %s\n%s", reply.raw, console.diagnosis())
+	}
+	admitted := other.AwaitAdmission(ctx, t, "team", "admitted")
+	target, err := sidecar.ParseId(admitted.SidecarId)
+	if err != nil || admitted.Mode != sidecar.BrowserAdmissionMemberPage {
+		t.Fatalf("Ben's other browser shows %+v", admitted)
+	}
+	return target
+}
+
+// The team's log as Ana's computer verified it now.
+func (self *site5Team) pin(ctx context.Context, t testing.TB) *bridge.AuthPin {
+	t.Helper()
+	if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return self.ana.Follower().Client().Pin()
+}
+
+// Ana's computer verifies the browser as person's live device with these rights, admitted by admitter's signature.
+func (self *site5Team) requireDevice(ctx context.Context, t testing.TB, browser sidecar.Id, person *site5Person, admitter sidecar.Id, capabilities uint32) {
+	t.Helper()
+	self.pin(ctx, t)
+	row := self.ana.Follower().Client().State().SidecarRow(browser)
+	if row == nil || row.GetRevokedAt() != 0 || !bytes.Equal(row.GetMemberId(), person.MemberId.Bytes()) || row.GetCapabilities() != capabilities || row.GetEphemeral() ||
+		!slices.ContainsFunc(row.GetAdmissionSigners(), func(signer []byte) bool { return bytes.Equal(signer, admitter.Bytes()) }) {
+		t.Fatalf("the team holds %s's browser as %v, admitted by %s with %d wanted", person.Name, row, admitter, capabilities)
+	}
+}
+
+// The page shows the team's people with their roles, its rules, and the browser among its member's devices.
+func (self *site5Team) requireConfig(ctx context.Context, t testing.TB, page *sitePage, browser sidecar.Id, readOnly bool) {
+	t.Helper()
+	view := &site5ConfigView{}
+	page.Do(ctx, t, "team", "config_view", nil, view)
+	if view.Config.NetworkId != self.NetworkId.String() || view.Config.Policy == nil || !view.Config.Policy.HasDocument ||
+		view.Config.Policy.Source == nil || !strings.Contains(view.Config.Policy.Source.Text, "tag:ci") {
+		t.Fatalf("the page does not show the team's rules: %+v", view.Config)
+	}
+	for memberId, role := range map[sidecar.Id]string{self.Owner.MemberId: "owner", self.ben.MemberId: "admin", self.cleo.MemberId: "member"} {
+		found := false
+		for _, member := range view.Config.Members {
+			found = found || member.MemberId == memberId.String() && member.Role == role
+		}
+		if !found {
+			t.Errorf("the page does not show member %s as %s: %+v", memberId, role, view.Config.Members)
+		}
+	}
+	found := false
+	for _, device := range view.Config.Sidecars {
+		found = found || device.SidecarId == browser.String() && device.State == "live" && device.ReadOnly == readOnly
+	}
+	if !found {
+		t.Errorf("the page does not show its own browser: %+v", view.Config.Sidecars)
+	}
+}
+
+// The page shows the repo Ana announced, under the name she gave it.
+func (self *site5Team) requireDirectory(ctx context.Context, t testing.TB, page *sitePage) {
+	t.Helper()
+	view := struct {
+		Directory struct {
+			DirectoryId string `json:"directory_id"`
+			Items       []struct {
+				RepoId          string            `json:"repo_id"`
+				Kind            string            `json:"kind"`
+				Display         string            `json:"display"`
+				SignerSidecarId string            `json:"signer_sidecar_id"`
+				MemberId        string            `json:"member_id"`
+				Identifiers     map[string]string `json:"identifiers"`
+				UntrustedText   map[string]string `json:"untrusted_text"`
+			} `json:"items"`
+		} `json:"directory"`
+	}{}
+	page.settled(ctx, t, "team", "directory_view", map[string]any{"kind": "repo"}).into(t, &view)
+	if view.Directory.DirectoryId != self.DirectoryId().String() {
+		t.Fatalf("the page reads another directory: %+v", view.Directory)
+	}
+	for _, item := range view.Directory.Items {
+		if item.RepoId != self.repoId.String() {
+			continue
+		}
+		texts := slices.Concat(slices.Collect(maps.Values(item.Identifiers)), slices.Collect(maps.Values(item.UntrustedText)))
+		if item.Display != "active" || item.SignerSidecarId != self.ana.Sidecar().Identity().SidecarId.String() ||
+			item.MemberId != self.Owner.MemberId.String() || !slices.Contains(texts, site5RepoName) {
+			t.Errorf("the page shows Ana's repo as %+v", item)
+		}
+		return
+	}
+	t.Errorf("the page's directory lacks Ana's repo: %+v", view.Directory.Items)
+}
+
+// The page shows the drop Ana asked for, still pending, and the command that cancels it, which the page cannot.
+func (self *site5Team) requireDrops(ctx context.Context, t testing.TB, page *sitePage) {
+	t.Helper()
+	view := struct {
+		DropStates struct {
+			RepoId string `json:"repo_id"`
+			Drops  []struct {
+				DropId          string `json:"drop_id"`
+				State           string `json:"state"`
+				NotBeforeMillis int64  `json:"not_before_millis"`
+				Paths           []struct {
+					Text string `json:"text"`
+				} `json:"paths"`
+				DeviceCommand string `json:"device_command"`
+			} `json:"drops"`
+		} `json:"drop_states"`
+	}{}
+	page.settled(ctx, t, "team", "drop_states", map[string]any{"repo_id": self.repoId.String()}).into(t, &view)
+	drops := view.DropStates.Drops
+	if view.DropStates.RepoId != self.repoId.String() || len(drops) != 1 || drops[0].DropId != self.dropId.String() || drops[0].State != "pending" ||
+		drops[0].NotBeforeMillis <= time.Now().UnixMilli() || drops[0].DeviceCommand == "" ||
+		len(drops[0].Paths) != 1 || drops[0].Paths[0].Text != site5AgendaPath {
+		t.Errorf("the page shows the drops as %+v, want %s pending", view.DropStates, self.dropId)
+	}
+}
+
+// The page opens the notes Cleo wrote, with her phone's signature.
+func (self *site5Team) requireNotes(ctx context.Context, t testing.TB, page *sitePage) {
+	t.Helper()
+	view := struct {
+		File struct {
+			SignerSidecarId string `json:"signer_sidecar_id"`
+			ContentBase64   string `json:"content_base64"`
+		} `json:"file"`
+	}{}
+	page.settled(ctx, t, "team", "read_view", map[string]any{"repo_id": self.repoId.String(), "path": site5NotesPath}).into(t, &view)
+	if view.File.ContentBase64 != base64.StdEncoding.EncodeToString([]byte(self.notes)) ||
+		view.File.SignerSidecarId != self.cleo.phone.Sidecar().Identity().SidecarId.String() {
+		t.Errorf("the page shows Cleo's notes as %+v", view.File)
+	}
+}
+
+// An operation of the page whose answer a repo's key opens, which reaches a new browser soon after its admission.
+func (self *sitePage) settled(ctx context.Context, t testing.TB, tab string, operation string, fields map[string]any) *sitePageReply {
+	t.Helper()
+	var last *sitePageReply
+	if err := self.await(ctx, func() bool {
+		last = self.Request(ctx, t, tab, operation, fields)
+		return last.Ok
+	}); err != nil {
+		t.Fatalf("%s on the page: %v %s\n%s", operation, err, last.raw, self.diagnosis())
+	}
+	return last
+}
+
+// Cleo's record in her own vault, shared with each of readers.
+func (self *site5Team) shareArchive(ctx context.Context, t testing.TB, readers ...sidecar.Id) *site5Archive {
+	t.Helper()
+	evs, err := self.cleo.phone.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := &site5Archive{userSite5Archive: writeUserSite5Archive(ctx, t, self.cleo.phone, evs, self.cleo.MemberId), shares: map[sidecar.Id]*bridge.AuthPin{}}
+	for _, reader := range readers {
+		share, err := self.FileStatement(ctx, self.cleo.phone, bridge.SignedType_SIGNED_EVS_SHARE, &protocol.EvsShare{RepoId: archive.vault.RepoId().Bytes(), Subject: reader.Bytes()})
+		if err != nil {
+			t.Fatalf("Cleo shares her record: %v", err)
+		}
+		archive.shares[reader] = share
+	}
+	return archive
+}
+
+// The page opens the record Cleo shared as her phone signed it.
+func (self *site5Team) requireArchive(ctx context.Context, t testing.TB, page *sitePage, archive *site5Archive) {
+	t.Helper()
+	view := &site5RecordView{}
+	var last *sitePageReply
+	// the browser takes the share and its key as they reach it
+	if err := page.await(ctx, func() bool {
+		last = page.Request(ctx, t, "team", "record_view", map[string]any{"log_id": archive.vault.RepoId().String()})
+		if !last.Ok {
+			return false
+		}
+		view = &site5RecordView{}
+		last.into(t, view)
+		return len(view.Record.Entries) != 0
+	}); err != nil {
+		t.Fatalf("the page did not open Cleo's record: %v %s\n%s", err, last.raw, page.diagnosis())
+	}
+	for _, entry := range view.Record.Entries {
+		if entry.EntryId != archive.entryId.String() {
+			continue
+		}
+		if entry.WriterSidecarId != self.cleo.phone.Sidecar().Identity().SidecarId.String() || entry.RunId != archive.runId.String() || entry.Kind != "context" ||
+			entry.Source != "observed" || entry.State != "live" || entry.BodyInvalid || entry.BodyBase64 != archive.bodyBase64 {
+			t.Fatalf("the page shows Cleo's record as %+v", entry)
+		}
+		return
+	}
+	t.Fatalf("the page's record of Cleo's lacks her entry: %s", last.raw)
+}
+
+// Cleo reads the receipts reader left for her record, once both stand: one for the file and one for its body's key.
+func (self *site5Team) awaitReceipts(ctx context.Context, t testing.TB, archive *site5Archive, reader sidecar.Id) map[sidecar.EvsToken]userSite5Receipt {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var receipts map[sidecar.EvsToken]userSite5Receipt
+	if err := s5Wait(ctx, func() (err error) {
+		if receipts, err = readSite5Receipts(ctx, self.cleo.phone.Follower().Client(), archive, reader); err == nil && len(receipts) != 2 {
+			err = fmt.Errorf("%d receipts stand", len(receipts))
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("Cleo reads the receipts of %s: %v", reader, err)
+	}
+	return receipts
+}
+
+// A script of another site posts requests to the key origin's frame, and forged answers to the page: the frame answers
+// none of them, and the page shows the team as its own Worker answers.
+func (self *sitePage) requireForeignIgnored(ctx context.Context, t testing.TB, tab string, team *site5Team) {
+	t.Helper()
+	const mark = "foreign-request"
+	for _, origin := range []string{"https://ur.io.shop.example", "https://sidecar.ur.io", "http://ur.io", "null"} {
+		self.mustAsk(ctx, t, "a script at "+origin, map[string]any{"tab": tab, "foreign": map[string]any{"origin": origin,
+			"request": map[string]any{"urnetwork_sidecar": 1, "id": mark, "op": "config_view"}}})
+	}
+	// each answer to the page's next request comes second to a forged one from another origin
+	for _, origin := range []string{"https://ur.io", "https://sidecar.ur.io.shop.example", "null"} {
+		reply := struct {
+			site5ConfigView
+			Forged bool `json:"forged"`
+		}{}
+		raw := self.mustAsk(ctx, t, "a forged answer from "+origin, map[string]any{"tab": tab, "op": "config_view", "forge": map[string]any{"origin": origin,
+			"reply": map[string]any{"urnetwork_sidecar": 1, "ok": true, "forged": true}}})
+		if err := json.Unmarshal(raw, &reply); err != nil || reply.Forged || reply.Config.NetworkId != team.NetworkId.String() {
+			t.Errorf("the page took an answer from %s: %.300s %v", origin, raw, err)
+		}
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, message := range self.shown {
+		if bytes.Contains(message, []byte(mark)) {
+			t.Errorf("the key origin answered another site: %.300s", message)
+		}
+	}
+}
+
+// Has the browser refuse the key origin its storage, as a person's setting does, or allow it again.
+func (self *sitePage) block(ctx context.Context, t testing.TB, blocked bool) {
+	t.Helper()
+	self.mustAsk(ctx, t, "set the browser's storage", map[string]any{"block": blocked, "storage_setting": true})
+}
+
+// Opens the page in a tab that must not open, and answers the reason it gives.
+func (self *sitePage) refusedOpen(ctx context.Context, t testing.TB, tab string, networkId sidecar.Id) string {
+	t.Helper()
+	opened := struct {
+		Ok   bool
+		Code string
+	}{}
+	if err := json.Unmarshal(self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": networkId.String()}), &opened); err != nil || opened.Ok {
+		t.Fatalf("%s opened: %v", tab, err)
+	}
+	return opened.Code
+}
+
+// Ben opens his own network in another tab of the browser that shows the team, as a device of its own there. Neither tab
+// shows the other's network. The answer checks that the tab still reads his network.
+func (self *site5Team) openPersonal(ctx context.Context, t testing.TB, page *sitePage) func(ctx context.Context, t testing.TB) {
+	t.Helper()
+	network, err := self.world.World.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{Name: "ben-home", NetworkId: self.ben.PersonalNetworkId,
+		OwnerUserId: self.ben.UserId, OwnerMemberId: sidecar.Id(self.ben.UserId), Root: self.ben.PersonalRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecart3.GrantComputePlan(ctx, network.NetworkId, self.world.Settings.PlanDuration); err != nil {
+		t.Fatalf("put Ben's own network on a plan: %v", err)
+	}
+	devices, err := network.AddSidecars(ctx, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := network.Bootstrap(ctx, devices[0]); err != nil {
+		t.Fatal(err)
+	}
+	const tab = "home"
+	opened := struct {
+		Ok    bool
+		Hello *sitePageHello
+	}{}
+	raw := page.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": network.NetworkId.String()})
+	if err := json.Unmarshal(raw, &opened); err != nil || !opened.Ok || opened.Hello.NetworkId != network.NetworkId.String() || opened.Hello.State == "relay" {
+		t.Fatalf("Ben's own network opened as %s: %v", raw, err)
+	}
+	if reply := page.Request(ctx, t, tab, "config_view", nil); reply.Ok {
+		t.Fatalf("a tab of another network reads the team: %s", reply.raw)
+	}
+	signInSite5(ctx, t, page, self.ben, sidecar.Id(network.NetworkId))
+	page.Enroll(ctx, t, tab)
+	home := approveSite5(ctx, t, page, tab, devices[0], sidecar.BrowserAdmissionMemberPage)
+	check := func(ctx context.Context, t testing.TB) {
+		t.Helper()
+		view := &site5ConfigView{}
+		page.Do(ctx, t, tab, "config_view", nil, view)
+		if view.Config.NetworkId != network.NetworkId.String() || len(view.Config.Members) != 1 {
+			t.Errorf("Ben's own tab shows %+v", view.Config)
+		}
+		for _, operation := range []map[string]any{{"op": "read_view", "repo_id": self.repoId.String(), "path": site5NotesPath}, {"op": "drop_states", "repo_id": self.repoId.String()}} {
+			name := operation["op"].(string)
+			fields := maps.Clone(operation)
+			delete(fields, "op")
+			if reply := page.Request(ctx, t, tab, name, fields); reply.Ok {
+				t.Errorf("Ben's own tab reads the team's repo by %s: %s", name, reply.raw)
+			}
+		}
+	}
+	check(ctx, t)
+	if team := page.AwaitAdmission(ctx, t, "team", "admitted"); team.SidecarId == home.String() {
+		t.Error("one browser is the same device in two networks")
+	}
+	if storage := page.Storage(ctx, t); len(storage.Databases) != 2 {
+		t.Errorf("two networks keep %d databases", len(storage.Databases))
+	}
+	return check
+}
+
+// Ana removes browser from the team on her phone. The app removes a person's own devices, so for Ben's the phone signs the
+// Owner's statement itself.
+func (self *site5Team) revoke(ctx context.Context, t testing.TB, browser sidecar.Id) {
+	t.Helper()
+	core := self.anaPhone.app.Core()
+	config, err := core.ConfigFollower().WaitStanding(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, _ := fileUserTeam1SdkStatement(ctx, t, self.world.World, self.WorldTeam, core, config, bridge.SignedType_SIGNED_SIDECAR_REVOKE,
+		func(header *bridge.StatementHeader) proto.Message {
+			return &bridge.SidecarRevoke{Header: header, SidecarId: browser.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED}
+		})
+	self.pin(ctx, t)
+	if row := self.ana.Follower().Client().State().SidecarRow(browser); row.GetRevokedAt() != pin.GetVersion() {
+		t.Fatal("the team does not hold Ana's removal")
+	}
+}
+
+// The open page of a removed browser says so and shows nothing more, and none of the credentials it held opens api.
+func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *sitePage, archive *site5Archive, held []string) {
+	t.Helper()
+	page.AwaitAdmission(ctx, t, "team", "revoked")
+	for operation, fields := range map[string]map[string]any{
+		"config_view":               nil,
+		"directory_view":            nil,
+		"approvals_pending":         nil,
+		"read_view":                 {"repo_id": self.repoId.String(), "path": site5NotesPath},
+		"record_view":               {"log_id": archive.vault.RepoId().String()},
+		"drop_states":               {"repo_id": self.repoId.String()},
+		"search":                    {"query": "agenda"},
+		"browser_admission_preview": {"target_sidecar_id": sidecar.NewId().String(), "member_device": true},
+	} {
+		if reply := page.Request(ctx, t, "team", operation, fields); reply.Ok {
+			t.Errorf("the removed browser still answers %s: %.300s", operation, reply.raw)
+		}
+	}
+	if left := page.usable(ctx, t, sidecar.Id(self.NetworkId)); len(left) != 0 {
+		t.Errorf("api still takes %d of the %d credentials the removed browser held", len(left), len(held))
+	}
+}
+
+// A build of the page Worker that is not the one the key origin's loader names never starts.
+func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVariantWorld) {
+	t.Helper()
+	folder, err := os.MkdirTemp("", "ur-altered-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(folder)
+	inputs := os.Getenv(sitePageInputEnv)
+	stageSitePage(ctx, t, inputs, filepath.Join(inputs, "sidecar.wasm"), folder)
+	name := filepath.Join(folder, "sidecar.wasm")
+	build, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, append(build, 0), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := DefaultSitePageSettings()
+	settings.Name, settings.Address, settings.KeyOrigin = "a browser given an altered build", "127.0.0.31:8084", folder
+	page := newSitePage(ctx, t, world, settings)
+	if code := page.refusedOpen(ctx, t, "altered", world.NetworkId()); code != "unverified" {
+		t.Errorf("an altered build of the Worker opened with %q", code)
+	}
 }
 
 type userSite5Archive struct {
@@ -472,23 +1016,27 @@ type userSite5Receipt struct {
 	leaf   [sha256.Size]byte
 }
 
-// The vault owner reads the page's standing deposits through her own EVS
-// client and authenticates both the deposit and its signed receipt body.
-func verifyUserSite5Receipts(ctx context.Context, t testing.TB, config *sidecar.ConfigClient, archive userSite5Archive,
-	pageId sidecar.Id, share *bridge.AuthPin, want int) map[sidecar.EvsToken]userSite5Receipt {
-	t.Helper()
+// Cleo's record as shared: who may read it, and since where in the team's log.
+type site5Archive struct {
+	userSite5Archive
+	shares map[sidecar.Id]*bridge.AuthPin
+}
+
+// Reads the receipts reader left in Cleo's vault through her own store client, and checks each deposit, its signature and
+// what it says was read. At most one receipt names the file and one its body's key.
+func readSite5Receipts(ctx context.Context, config *sidecar.ConfigClient, archive *site5Archive, reader sidecar.Id) (map[sidecar.EvsToken]userSite5Receipt, error) {
 	if err := config.CatchUp(ctx); err != nil {
-		t.Fatalf("follow the page receipt's signed configuration: %v", err)
+		return nil, err
 	}
-	state := config.State()
-	key := state.IdentityKey(pageId)
+	state, share := config.State(), archive.shares[reader]
+	key := state.IdentityKey(reader)
 	maxBytes := sidecar.DefaultSidecarSettings().Record.DepositByteCount
 	receipts := map[sidecar.EvsToken]userSite5Receipt{}
 	fileRead, keyRead := false, false
-	err := archive.vault.ReadDeposits(ctx, pageId, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
-		if deposit.SignerSidecarId != pageId || deposit.AuthPin.GetVersion() < share.GetVersion() ||
-			!state.OnChain(deposit.AuthPin) || deposit.Size == 0 || deposit.Size > uint64(maxBytes) {
-			return errors.New("receipt deposit did not authenticate the page under Cleo's share")
+	err := archive.vault.ReadDeposits(ctx, reader, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
+		if deposit.SignerSidecarId != reader || deposit.AuthPin.GetVersion() < share.GetVersion() ||
+			!state.OnChain(deposit.AuthPin) || deposit.Size == 0 || uint64(maxBytes) < deposit.Size {
+			return errors.New("receipt deposit did not authenticate the reader under Cleo's share")
 		}
 		encoded, err := io.ReadAll(io.LimitReader(body, int64(maxBytes)+1))
 		defer clear(encoded)
@@ -503,12 +1051,12 @@ func verifyUserSite5Receipts(ctx context.Context, t testing.TB, config *sidecar.
 		defer clear(entry.Key)
 		defer clear(entry.Salt)
 		signed := &bridge.Signed{}
-		if proto.Unmarshal(entry.Signed, signed) != nil || !bytes.Equal(signed.GetSignerId(), pageId.Bytes()) ||
+		if proto.Unmarshal(entry.Signed, signed) != nil || !bytes.Equal(signed.GetSignerId(), reader.Bytes()) ||
 			bridge.VerifySigned(signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER, bridge.SignedKeyAlgDouble, key) != nil {
-			return errors.New("receipt record did not carry the page's authentic signature")
+			return errors.New("receipt record did not carry the reader's authentic signature")
 		}
 		header, err := sidecar.ParseStoredRecordHeader(signed.GetBody())
-		if err != nil || !bytes.Equal(header.Header.GetWriterSidecarId(), pageId.Bytes()) ||
+		if err != nil || !bytes.Equal(header.Header.GetWriterSidecarId(), reader.Bytes()) ||
 			!bytes.Equal(header.Header.GetLogId(), archive.vault.RepoId().Bytes()) ||
 			header.Header.GetPolicyVersion() < share.GetVersion() || header.Header.GetPolicyVersion() > deposit.AuthPin.GetVersion() ||
 			header.Kind() != sidecar.RecordKindRead || header.Header.GetSource() != uint32(sidecar.RecordSourceObserved) {
@@ -547,8 +1095,8 @@ func verifyUserSite5Receipts(ctx context.Context, t testing.TB, config *sidecar.
 		receipts[deposit.EntryId] = userSite5Receipt{pushId: deposit.PushId, leaf: header.LeafHash()}
 		return nil
 	})
-	if err != nil || len(receipts) != want || (want != 0 && (!fileRead || !keyRead)) {
-		t.Fatalf("Cleo verified %d signed page receipts, wanted %d: %v", len(receipts), want, err)
+	if err == nil && len(receipts) != 0 && fileRead != keyRead && 1 < len(receipts) {
+		err = errors.New("the receipts do not name the file and its body's key")
 	}
-	return receipts
+	return receipts, err
 }

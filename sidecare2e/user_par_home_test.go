@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -19,13 +20,9 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-// The address of this machine where the laptop's process finds every service the
-// store is reached through. The case's own devices use the front's.
-const userPar11HomeAddress = "127.0.0.2"
-
 // Opens Sam's NAS, laptop and phone, runs PAR-11 on them and checks that no
 // service of the network's own holds any of it.
-func runUserPar11Home(t *testing.T, qualification *userParQualification) {
+func runUserPar11Home(t *testing.T, closing *parWaitCase) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -62,15 +59,14 @@ func runUserPar11Home(t *testing.T, qualification *userParQualification) {
 		rig := newUserPar11Rig(ctx, t, home.World, laptop, home.Phone, vaultId)
 		// a device looks for a holder it did not find again after half a minute and then a minute (§9.9)
 		rig.landing = par15StoreRedial
-		relay := newUserPar11Relay(t, home.Ingress.address)
-		rig.link, rig.input.Hosts, rig.input.StoreAtHome = relay, map[string]string{}, true
-		for host, service := range home.Ingress.services {
-			// signing in and the network's policy are no part of the store
-			rig.input.Hosts[host] = userPar11HomeAddress
-			if service == "api" || service == "auth" {
-				rig.input.Hosts[host] = "127.0.0.1"
-			}
+		// a device reaches another's store over its own connection to the platform and no other way
+		platform, err := url.Parse(home.World.T3().Exchange().PlatformUrl())
+		if err != nil {
+			t.Fatal(err)
 		}
+		relay := newUserPar11Relay(t, platform.Host)
+		platform.Host = relay.address
+		rig.link, rig.input.PlatformUrl, rig.input.StoreAtHome = relay, platform.String(), true
 		rig.checkPrivate = func(t testing.TB, private []string) {
 			for _, text := range private {
 				privacy.Capture.AddSecret(text, []byte(text))
@@ -81,20 +77,22 @@ func runUserPar11Home(t *testing.T, qualification *userParQualification) {
 				t.Errorf("api holds a log to %d, and the hosted store took %d requests of a network its NAS keeps", tip, len(held))
 			}
 		}
-		qualification.outage = func(t testing.TB) {
+		closing.qualification.outage = func(t testing.TB) {
 			home.Nas.Stop()
 			home.Nas.Start(ctx, t)
 			home.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
-		runUserPar11(ctx, t, rig, qualification)
+		runUserPar11(ctx, t, rig, closing)
 	})
 }
 
-// userPar11Relay carries the laptop's connections to the front. Cut, it drops
+// userPar11Relay carries the laptop's connections to the platform. Cut, it drops
 // those it has and every new one; slowed, it holds each part of what comes back
 // for the delay, in order.
 type userPar11Relay struct {
-	front string
+	// where the laptop connects, and what for
+	address string
+	front   string
 
 	stateLock sync.Mutex
 	conns     map[net.Conn]bool
@@ -107,15 +105,11 @@ type userPar11Relay struct {
 
 func newUserPar11Relay(t testing.TB, front string) *userPar11Relay {
 	t.Helper()
-	_, port, err := net.SplitHostPort(front)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp4", net.JoinHostPort(userPar11HomeAddress, port))
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("open the laptop's link: %v", err)
 	}
-	relay := &userPar11Relay{front: front, conns: map[net.Conn]bool{}, restored: make(chan struct{})}
+	relay := &userPar11Relay{address: listener.Addr().String(), front: front, conns: map[net.Conn]bool{}, restored: make(chan struct{})}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

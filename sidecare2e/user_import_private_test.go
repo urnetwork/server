@@ -291,7 +291,7 @@ func TestE2eUserImp21(t *testing.T) {
 		before := laptop.open(t, ctx, userFlClaude, "before-the-import", userFlClaude)
 		before.prompt(t, "What is on my list today?")
 
-		room := world.get(ctx, t, userImportPrivateName, pack.Repo, "--harness", userFlClaude, "--name="+userImportPrivateName,
+		room := world.getWithFault(ctx, t, qualification, userImportPrivateName, pack.Repo, "--harness", userFlClaude, "--name="+userImportPrivateName,
 			"--on="+userImportPrivatePlugin+"/hooks/hooks.json", "--on="+userImportPrivatePlugin+"/.mcp.json:clock")
 		if runs := readUserImportRuns(t, world); !maps.Equal(runs, started) {
 			t.Fatalf("the pack's scripts ran %v after Get, want its hook and its server once in the import's container", runs)
@@ -335,6 +335,28 @@ func TestE2eUserImp21(t *testing.T) {
 		closing.Screens().Showed("laptop", "the import's page", shown)
 		closing.Screens().Says("laptop", "the import's page", userImportPrivateName, pack.Repo)
 		requireNoPackText(t, "the import's page", strings.ReplaceAll(shown, pack.Repo, ""), pack, lines[:3])
+
+		// her phone, which she approved it on and which lists it, was shown no more
+		card := world.takeCards(t, userImportCreateCard)[0]
+		if !strings.Contains(card.Text, pack.Repo) {
+			t.Fatalf("the import's approval names no source:\n%s", card.Text)
+		}
+		requireNoPackText(t, "the import's approval", strings.ReplaceAll(card.Text, pack.Repo, ""), pack, lines[:3])
+		listed := ""
+		awaitPassiveVaultT3(t, ctx, "Dana's phone to list the import", func(context.Context) (bool, error) {
+			row := userImportListed(t, world.phone.app, userImportPrivateName)
+			if row == nil || row.Removed {
+				return false, nil
+			}
+			var err error
+			listed, err = world.phone.app.Programs().List("{}")
+			return err == nil, err
+		})
+		requireNoPackText(t, "the phone's list", strings.ReplaceAll(listed, pack.Repo, ""), pack, lines[:3])
+		closing.Screens().Showed("phone", "the import's approval", card.Text)
+		closing.Screens().Says("phone", "the import's approval", userImportPrivateName, pack.Repo)
+		closing.Screens().Showed("phone", "the list of programs", listed)
+		closing.Screens().Says("phone", "the list of programs", userImportPrivateName)
 
 		// 2. her Harness lists no skill of the pack and reads none, and neither does her attached Claude Code
 		agent := world.desk.newAgent(ctx, "planner", sidecar.HarnessToolSkillRead)
@@ -384,12 +406,12 @@ func TestE2eUserImp21(t *testing.T) {
 			t.Fatalf("open Claude Code in build1: %v", err)
 		}
 		build.keepSession(session)
-		listed, err := session.call(&userFlHarnessCall{Op: "skills"})
+		skillsOf, err := session.call(&userFlHarnessCall{Op: "skills"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(listed.Skills) == 0 || slices.ContainsFunc(listed.Skills, func(name string) bool { return slices.Contains(skills, name) }) {
-			t.Fatalf("build1's Claude Code lists %v", listed.Skills)
+		if len(skillsOf.Skills) == 0 || slices.ContainsFunc(skillsOf.Skills, func(name string) bool { return slices.Contains(skills, name) }) {
+			t.Fatalf("build1's Claude Code lists %v", skillsOf.Skills)
 		}
 		if _, err := session.call(&userFlHarnessCall{Op: "prompt", Text: "Build the page."}); err != nil {
 			t.Fatal(err)
@@ -405,13 +427,13 @@ func TestE2eUserImp21(t *testing.T) {
 		if found := findUserImportPack(t, room.root, pack, skills); len(found) == 0 {
 			t.Fatal("the import's container holds none of the pack's files")
 		}
-		listed, err = room.turn(ctx, &userFlHarnessCall{Op: "skills"})
+		skillsOf, err = room.turn(ctx, &userFlHarnessCall{Op: "skills"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range skills {
-			if !slices.Contains(listed.Skills, name) {
-				t.Fatalf("the import's Claude Code lists %v, without %s", listed.Skills, name)
+			if !slices.Contains(skillsOf.Skills, name) {
+				t.Fatalf("the import's Claude Code lists %v, without %s", skillsOf.Skills, name)
 			}
 			reply, err := room.turn(ctx, &userFlHarnessCall{Op: "skill", Text: name})
 			if err != nil {

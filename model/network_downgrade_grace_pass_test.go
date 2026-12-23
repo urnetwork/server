@@ -127,6 +127,31 @@ func TestDowngradeGraceKindSetOnceAndChosenMovesEnd(t *testing.T) {
 	})
 }
 
+// A network whose Pro change period stood when its Pro ended gets the fall's own kind and end in the first pass after
+// it: a cancellation's is not shown as a lapse until the next hour's.
+func TestDowngradeGraceFallInAChangePeriodReadsTheReasonAtOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		networkId, downgradeTime := testingFallenNetwork(t, ctx)
+		changed := downgradeTime.Add(-10 * testGraceDay)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_quota_state SET grace_kind = $2, grace_end_time = $3, grace_change_time = $4 WHERE network_id = $1
+			`, networkId, NetworkDowngradeGraceKindChange, changed.Add(90*testGraceDay), changed))
+		})
+		connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).kind, NetworkDowngradeGraceKindChange)
+
+		deps := &testingGraceDeps{reason: DowngradeGraceEndReasonCustomerCancel, mode: server.SidecarDowngradeGraceObserve}
+		step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+		connect.AssertEqual(t, step.started, 1)
+		connect.AssertEqual(t, deps.reads, 1)
+		row := testingGraceRow(t, ctx, networkId)
+		connect.AssertEqual(t, row.kind, NetworkDowngradeGraceKindChosen)
+		connect.AssertEqual(t, row.endTime.Equal(downgradeTime.Add(30*testGraceDay)), true)
+	})
+}
+
 // Every reason but customer_cancel is a lapse, and with no reason within KindReadMax the kind is a lapse and the end
 // stays the lapse's.
 func TestDowngradeGraceUnknownReadsAsLapse(t *testing.T) {

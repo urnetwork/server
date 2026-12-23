@@ -44,7 +44,7 @@ func TestE2eUserHome7PrivateProStorageHandoff(t *testing.T) {
 
 // Preserves acknowledged history through a graceful hosted interruption and
 // continues the signed file from the phone after the source disks hand off.
-func TestE2eUserHome7(t *testing.T) {
+func TestE2eUserHome7InterruptedHandoff(t *testing.T) {
 	runUserHomeUpgrade(t, true)
 }
 

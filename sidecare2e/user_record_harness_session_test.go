@@ -177,6 +177,8 @@ func rec6Harnesses() []*rec6Harness {
 				output:    "tool_response",
 				askMember: "decision", askValue: "ask",
 			},
+			// its hooks give a call no id, and ur's reads and outward calls are recorded from them alone
+			gaps: []string{"no_tool_id"},
 		},
 		{
 			name: "copilot", program: "copilot", client: mcpclient.Implementation{Name: "github-copilot-cli", Version: "1.4.2"},
@@ -195,8 +197,8 @@ func rec6Harnesses() []*rec6Harness {
 				output:     "toolResult",
 				askMember:  "permissionDecision", askValue: "ask",
 			},
-			// its hooks name no transcript, so its run says one is missing
-			gaps: []string{"missed_event"},
+			// its hooks name no transcript, so its run says one is missing, and give a call no id
+			gaps: []string{"missed_event", "no_tool_id"},
 		},
 	}
 }
@@ -226,6 +228,8 @@ const (
 	rec6OpCall   = "call"
 	rec6OpShell  = "shell"
 	rec6OpEnd    = "end"
+	// ATTACH-1's (user_attach_evidence_test.go)
+	rec6OpTell = "tell"
 )
 
 type rec6Move struct {
@@ -252,6 +256,9 @@ type rec6Reply struct {
 	Asked string `json:"asked,omitempty"`
 	// The server's answer, absent where the person declined.
 	Result json.RawMessage `json:"result,omitempty"`
+	// What the hooks of a told event printed for the harness, and what they said was wrong with it.
+	Printed   []string `json:"printed,omitempty"`
+	Complaint string   `json:"complaint,omitempty"`
 }
 
 // A test binary started under a harness's name with a session is that harness, before the testing package reads a flag.
@@ -575,6 +582,9 @@ func (self *rec6Session) move(ctx context.Context, move *rec6Move, reply *rec6Re
 		return self.callTool(ctx, move, reply)
 	case rec6OpShell:
 		return self.runShell(ctx, move.Text)
+	case rec6OpTell:
+		self.tell(ctx, move, reply)
+		return nil
 	case rec6OpEnd:
 		if err := self.keep("assistant", "Done."); err != nil {
 			return err

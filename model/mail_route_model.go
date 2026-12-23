@@ -6,9 +6,14 @@ package model
 //
 //   - <net> is the SNI's routable part (MailRouteName): a network's label or
 //     its alias, which mx.<net>.<root> names, or a Team scope's <scope>.<net>,
-//     which mx.<scope>.<net>.<root> names. A custom MX host's keys are named by
-//     the same function and written by nothing yet: they wait on §12.8's
-//     custom-host rows, so they route nothing.
+//     which mx.<scope>.<net>.<root> names. A strict-mode MX host at the
+//     customer's own domain (§12.8) is keyed by its full name.
+//   - A strict-mode MX host routes to the network's own receivers while its
+//     network_dns_custom_host row is active and the network's mx is not
+//     withheld. The customer's DNS points it at the routers whatever the
+//     network's own mx names, so a direct MX leaves it as it is. The mapping's
+//     route (AddDnsCustomHost) projects it at once; an unmapped host's key is
+//     renewed by nothing and expires.
 //   - A Team scope's names (MAIL-M8-09; owner decisions 40, 58) route to host
 //     mx.<scope>, its receivers smtp/25/mx.<scope>'s alone, for each scope the
 //     network's signed projection lists (DnsScopeLabelSource, the one source
@@ -257,6 +262,16 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 		}
 		slices.Sort(scopes)
 
+		// the network's strict-mode MX hosts under the root
+		customHosts := []string{}
+		if dnsCustomHostLinked() {
+			for _, row := range getNetworkDnsCustomHostsInTx(ctx, tx, networkId) {
+				if row.Root == root && row.StrictMx() && row.State == sidecar.DnsCustomHostStateActive {
+					customHosts = append(customHosts, row.Host)
+				}
+			}
+		}
+
 		// what routes nothing: every name the network's labels and scopes name
 		for _, row := range labels {
 			change.removed = append(change.removed, row.label)
@@ -264,6 +279,7 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 				change.removed = append(change.removed, scope+"."+row.label)
 			}
 		}
+		change.removed = append(change.removed, customHosts...)
 		if getMailNetworkInQuerier(ctx, tx, networkId) == nil {
 			return
 		}
@@ -366,6 +382,21 @@ func readMailRouteChange(ctx context.Context, networkId server.Id, root string, 
 					route.Flags |= MailRouteFlagAlias
 				}
 				change.routes[name] = route
+			}
+		}
+		for _, host := range customHosts {
+			if networkLabel == "" || slices.ContainsFunc(withheld, func(owner string) bool {
+				return dnsOwnerAtOrBelow(mailRouteHost+"."+networkLabel+"."+root, owner)
+			}) {
+				change.removed = append(change.removed, host)
+				continue
+			}
+			change.routes[host] = &MailRoute{
+				NetworkId:          networkId,
+				Label:              networkLabel,
+				Host:               mailRouteHost,
+				Flags:              MailRouteFlagCustomHost,
+				ReceiverSidecarIds: receiverSidecarIds,
 			}
 		}
 	}, pgx.ReadOnly, pgx.RepeatableRead)

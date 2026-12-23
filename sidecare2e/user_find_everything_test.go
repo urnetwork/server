@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -31,6 +32,8 @@ const (
 	// How long a claim filed on one device may take to be found on another: the record's push and the index's round,
 	// which a hint starts within Search.HintCoalesce, a minute.
 	userFindIndexBound = 90 * time.Second
+	// longer than the pause between two calls of one round of an app's
+	userFindStill = 2 * time.Second
 )
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
@@ -43,6 +46,17 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		journey := &userFind1Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
 		journey.searchEverything(ctx, t)
 		journey.searchBlind(ctx, t)
+		world.loseStore(ctx, t, journey.docs, func() {
+			// the phone's own index answers with the store away
+			listed := []string{}
+			for _, item := range journey.shown(ctx, t, "harbor", 50) {
+				listed = append(listed, item.name)
+			}
+			if slices.Sort(listed); !slices.Equal(listed, journey.scan("harbor")) {
+				t.Fatalf("with its store away the phone's search shows %q, the scan %q", listed, journey.scan("harbor"))
+			}
+		})
+		journey.moveIndex(ctx, t)
 		session, end := openUserBot3LaptopMcp(ctx, t, world.Laptop.s5NativeUr)
 		defer end()
 		claim := journey.findAgents(ctx, t, session)
@@ -120,9 +134,7 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 	self.docs.write(ctx, t, "notes/tide.md", "Tide tables for the spring.\n")
 	self.code.write(ctx, t, "src/master.go", "package port\n\n// HarborMaster counts the boats.\nfunc HarborMaster() int { return 3 }\n")
 	address := makeUserStart1Address(ctx, t, self.Phone.app, "dana")
-	if words, err := self.Laptop.run(ctx, "mail", "enable"); err != nil {
-		t.Fatalf("ur mail enable on the laptop: %v\n%s", err, words)
-	}
+	enableUserFindMail(ctx, t, self.Laptop)
 	body := "The fee for the harbors rises in May, says " + self.privacy.Canary("message") + ".\n"
 	self.mail = map[string]string{userFindMailTitle: body}
 	to := sdk.NewStringList()
@@ -205,21 +217,79 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 	t.Fatalf("the phone's inbox does not hold %q", item.name)
 }
 
-// Two searches with different words over one state ask the store the same, which is nothing about either.
+// Two searches with different words over one state ask the store the same, which is nothing about either. The apps' own
+// work, as an open agent session's claim every 30 seconds, moves that state and asks the store beside a search. A pair
+// counts only between two still moments, and with no call left over once the second search has answered.
 func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 	t.Helper()
+	calls := func() []userVariantCall { return self.Ingress.Calls(userVariantPhone, "evs", "") }
 	trace := func(query string) []string {
-		before := len(self.Ingress.Calls(userVariantPhone, "evs", ""))
+		before := len(calls())
 		self.shown(ctx, t, query, 50)
 		requests := []string{}
-		for _, call := range self.Ingress.Calls(userVariantPhone, "evs", "")[before:] {
+		for _, call := range calls()[before:] {
 			requests = append(requests, call.Method+" "+call.Path)
 		}
 		return requests
 	}
-	first, second := trace("harbor master"), trace("tide")
-	if !slices.Equal(first, second) {
-		t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
+	for {
+		self.awaitStill(ctx, t, calls)
+		first, second := trace("harbor master"), trace("tide")
+		asked := len(calls())
+		if self.awaitStill(ctx, t, calls); len(calls()) != asked {
+			// work that went on past the pair ran beside it
+			continue
+		}
+		if !slices.Equal(first, second) {
+			t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
+		}
+		return
+	}
+}
+
+// Waits until the apps have asked the store nothing for userFindStill.
+func (self *userFind1Journey) awaitStill(ctx context.Context, t testing.TB, calls func() []userVariantCall) {
+	t.Helper()
+	count, since := -1, time.Now()
+	if err := s5Wait(ctx, func() error {
+		if now := len(calls()); now != count {
+			count, since = now, time.Now()
+		}
+		if time.Since(since) < userFindStill {
+			return errors.New("the apps still ask for something")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("wait for the apps to rest: %v", err)
+	}
+}
+
+// The laptop saves a file while a search of the phone's is open between two pages. The index's files are others now, so
+// the next page says that the search ended, and a new one shows every file as it is.
+func (self *userFind1Journey) moveIndex(ctx context.Context, t testing.TB) {
+	t.Helper()
+	repoIds := sdk.NewIdList()
+	repoIds.Add(self.docs.sdkId)
+	pages, handle := startUserFindSearch(ctx, self.phone.app.GetSearch(), &sdk.SidecarSearchQuery{
+		Text: "harbor", RepoIds: repoIds, PageSize: 1, Remote: sdk.SidecarSearchRemoteOff,
+	})
+	defer handle.Cancel()
+	if first := awaitUserFindPage(ctx, t, pages, 1); first.done || first.hits.Len() != 1 || first.progress.Code != "" {
+		t.Fatalf("the phone's first page of one is %+v with %d hits", first.progress, first.hits.Len())
+	}
+	self.docs.write(ctx, t, "notes/boathouse.md", "The harbor boathouse is new.\n")
+	self.docs.awaitWord(ctx, t, self.phone, "boathouse")
+	handle.More(1)
+	if stale := awaitUserFindPage(ctx, t, pages, 1); !stale.done || stale.hits.Len() != 0 || stale.progress.Code != sdk.SidecarSearchCodeExpired {
+		t.Fatalf("the search open across the index's change went on: %+v with %d hits", stale.progress, stale.hits.Len())
+	}
+	listed := []string{}
+	for _, item := range self.shown(ctx, t, "harbor", 1) {
+		listed = append(listed, item.name)
+	}
+	slices.Sort(listed)
+	if want := self.scan("harbor"); !slices.Equal(listed, want) {
+		t.Fatalf("after the index moved the phone shows %q, the scan %q", listed, want)
 	}
 }
 
@@ -437,9 +507,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
 		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
 	}
-	if output, err := self.Laptop.run(ctx, "evs", "index", self.code.id.String(), "off"); err != nil {
-		t.Fatalf("ur evs index off: %v\n%s", err, output)
-	}
+	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.code.id.String(), "off").Finish()
 	excluded := func(coverage []*sidecar.SearchToolCoverage) bool {
 		return slices.ContainsFunc(coverage, func(row *sidecar.SearchToolCoverage) bool {
 			return row.RepoId == self.code.id.String() && row.State == sidecar.SearchExcludedIndexOff

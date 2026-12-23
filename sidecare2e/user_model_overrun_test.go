@@ -38,7 +38,11 @@ const (
 // device's own compute client, retrying often because the clock is the world's.
 func (self *directComputeCaller) settleOnDevice(t testing.TB, ctx context.Context, world *directComputeWorld) *sidecar.InferDirectSettlementKeeper {
 	t.Helper()
-	return settleUserDirectOnDevice(t, ctx, world, self.device.Settings.Infer, self.Broker, self.keeps)
+	settings := self.inferSettings
+	if settings == nil {
+		settings = self.device.Settings.Infer
+	}
+	return settleUserDirectOnDevice(t, ctx, world, settings, self.Broker, self.keeps)
 }
 
 func settleUserDirectOnDevice(t testing.TB, ctx context.Context, world *directComputeWorld, infer *sidecar.InferSettings,

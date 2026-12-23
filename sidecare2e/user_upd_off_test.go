@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -25,6 +26,9 @@ const (
 	// The whole days Dana's checks are off alone, and then everyone's.
 	upd9DayCount    = 7
 	upd9AllDayCount = 3
+	// The day after which her computer is looked for on her phone. The services keep the machine's time while the
+	// computer's passes, so its sign-in, seven days long, is not renewed and ends with the seventh.
+	upd9LiveDay = 5
 )
 
 // Nil once each of a person's daemons has opened their update state's lock since the writes at from, as every look at
@@ -47,6 +51,7 @@ func upd9Looked(t testing.TB, on *userOffComputer, person *upd8Person, from int)
 // the file gone and hers on again, a check comes within the day.
 func TestE2eUserUpd9(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-9", "default")
+	closing := newCaseClose(t, "UPD-9", nil)
 	kit := newReleaseKit(t, 129)
 	pair := kit.pair(t, 1)
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
@@ -54,14 +59,7 @@ func TestE2eUserUpd9(t *testing.T) {
 	next := updMake(t, kit, pair, updRelease3, computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3}), nil)
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Ingress.CertificateLifetime = 2 * upd8DayCount * upd8Day
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+	runUpd(t, run, closing, kit, old, settings, func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		dana := &upd8Person{id: 1000, instances: []string{"default", "work"}, made: map[int]int{}}
 		// his daemon's requests come through a proxy of the site's, so each is known for his
 		sam := &upd8Person{name: "sam", id: 1001, instances: []string{"default"}, proxied: true, made: map[int]int{}}
@@ -70,7 +68,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		updInstall(ctx, tb, on, computer.SudoFree)
 		clock, installed := &upd8Clock{}, len(kit.Site.Requests())
 		clock.moved(on)
-		updSignIn(ctx, tb, on)
+		updJoin(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		proxy, err := kit.Site.Proxy("127.0.0.1:0")
 		if err != nil {
@@ -117,6 +115,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		kit.promote(t, next)
 		words := on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 		updSays(tb, "ur update --daily off", words, "ur no longer checks for updates by itself. ur update still checks when you run it.\n")
+		userDocShowed(on, "ur update --daily off", words, "ur no longer checks for updates by itself.")
 		off, start, before, hers := len(kit.Site.Requests()), on.Now(), len(sam.due), kept(dana)
 		for day := range upd9DayCount {
 			end := start.Add(time.Duration(day+1) * upd8Day)
@@ -124,6 +123,14 @@ func TestE2eUserUpd9(t *testing.T) {
 			writes := len(on.Writes())
 			updPass(ctx, tb, on, max(0, end.Sub(on.Now())), func() error { return upd9Looked(tb, on, dana, writes) })
 			clock.moved(on)
+			if day+1 == upd9LiveDay {
+				updUnlock(ctx, tb, on)
+				func() {
+					ctx, cancel := userOffStep(ctx)
+					defer cancel()
+					on.AwaitListed(ctx, tb, true)
+				}()
+			}
 		}
 		for _, request := range kit.Site.RequestsSince(off) {
 			if !request.Proxied {
@@ -187,12 +194,13 @@ func TestE2eUserUpd9(t *testing.T) {
 		asked := len(kit.Site.Requests())
 		words = on.Do(ctx, tb, 2, "ur", "update", "--check")
 		updSays(tb, "Dana's ur update --check", words, "ur "+updRelease3+" is out (this is "+updRelease2+")")
+		userDocShowed(on, "ur update --check", words, "ur "+updRelease3+" is out (this is "+updRelease2+")")
 		if own, others := checks(asked, false), checks(asked, true); len(own) != 1 || len(others) != 0 {
 			tb.Errorf("her check read latest.json %d times, and sam's daemon %d times", len(own), len(others))
 		}
 
-		// also: the file gone and hers on again, a check of hers comes within the day. The computer was left alone for days, so
-		// its keychain is locked, and ur knows her for the person still
+		// also: the file gone and hers on again, a check of hers comes within the day. The computer was left alone for days, and
+		// ur knows her for the person still
 		if err := os.Remove(on.Host(upd9Administrators)); err != nil {
 			tb.Fatal(err)
 		}
@@ -209,17 +217,10 @@ func TestE2eUserUpd9(t *testing.T) {
 		if err := kit.Site.CheckAnonymous(installed, "dana", "sam", "debian", on.Binding.SidecarId.String(), on.Binding.ClientId.String()); err != nil {
 			tb.Error(err)
 		}
-		// her clock right again, the computer is still hers once she opens its keychain
-		if err := on.SetClockOffset(0); err != nil {
-			tb.Fatal(err)
-		}
-		updUnlock(ctx, tb, on)
-		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
+		tb.Logf("the end of Dana's daemon's log:\n%s", dana.service(on, "default", "log"))
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }

@@ -432,6 +432,10 @@ func checkUserStore1Availability(ctx context.Context, t testing.TB, world *World
 // STORE-2's hosted app path. Two app devices save files, keep the second draft
 // after a same-path refusal, and restore an older signed version.
 func TestE2eUserStore2(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserStore2Folder(t, newUserVariantRun(t, "STORE-2", userVariantStore))
+		return
+	}
 	requireUserSdkFixture(t)
 	stock := userStore2StockRunFor(t)
 	if stock != nil {
@@ -718,10 +722,13 @@ func (self *userStore2StockRun) report(t *testing.T) {
 }
 
 // Dana already has a paid network at the start of both scenarios.
-func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices int) *WorldNetwork {
+func userStoreNetwork(ctx context.Context, t testing.TB, world *World, devices int, adjust ...func(*sidecar.SidecarSettings)) *WorldNetwork {
 	t.Helper()
 	network, err := world.AddNetwork(ctx, "dana", devices, func(_ string, settings *sidecar.SidecarSettings) {
 		settings.UserRoot = userStoreLabelRoot
+		for _, change := range adjust {
+			change(settings)
+		}
 	})
 	if err != nil {
 		t.Fatalf("open Dana's existing network: %v", err)
@@ -863,6 +870,7 @@ type userStoreEvsOrigin struct {
 	leased  chan userStoreLease
 	gate    atomic.Pointer[userStoreWriteGate]
 	watch   atomic.Pointer[userStorePushWatch]
+	hints   atomic.Pointer[userStoreHintLog]
 }
 
 // Add observation to the existing route without replacing the hosted service.
@@ -907,6 +915,10 @@ func (self *userStoreEvsOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		if watch := self.watch.Load(); watch != nil && r.URL.Path == watch.path {
 			self.serveWatchedPush(w, r, watch)
+			return
+		}
+		if hints := self.hints.Load(); hints != nil && r.URL.Path == hints.path {
+			hints.serve(self.lb, w, r)
 			return
 		}
 	}
@@ -1334,7 +1346,12 @@ func openUserStoreGitDeviceNamed(ctx context.Context, t testing.TB, device *side
 // Fetch the existing network's label from the real API into the device's table.
 func userStoreDeviceLabel(ctx context.Context, t testing.TB, device *sidecart3.T3Device) string {
 	t.Helper()
-	running := device.Sidecar()
+	return userStoreCoreLabel(ctx, t, device.Sidecar())
+}
+
+// The same for the core of an app.
+func userStoreCoreLabel(ctx context.Context, t testing.TB, running *sidecar.Sidecar) string {
+	t.Helper()
 	remove, err := running.AddComponent(running.NewNetworkLabelRefreshComponent(&sidecar.NetworkLabelRefreshSettings{
 		RetryInterval: time.Second, RetryMaxInterval: 2 * time.Second,
 	}))

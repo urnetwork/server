@@ -25,12 +25,15 @@ import (
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
 const (
-	notice8Phone = "Dana's phone"
+	notice8Phone    = "Dana's phone"
+	notice8NotePath = "harbour.txt"
+	notice8Note     = "the harbour key hangs behind the blue lantern"
 	// what the device role reports while it forwards nothing (§17.8)
 	notice8Legacy = "legacy"
 )
@@ -300,6 +303,8 @@ func TestE2eUserNotice8(t *testing.T) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  bridge: {enabled: true}")
 			closing.join(settings)
 		})
+		// api keeps one long poll for its process, which the phone's component starts and no world ends
+		defer controller.Testing_CloseSidecarSyncLongPoll()
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
@@ -371,6 +376,18 @@ func TestE2eUserNotice8(t *testing.T) {
 		}
 		screens.Showed(notice8Phone, "its areas", text)
 		screens.Says(notice8Phone, "its areas", notice8Areas...)
+		// the open app is a whole one: Dana saves a note in it and reads it back
+		repoId := userStoreCreateRepo(ctx, t, network, phone.app.GetEvs(), "notes")
+		userStoreCatchUp(ctx, t, phone.userSdkPhone)
+		s12SdkResult(ctx, t, "save a note", func(callback sdk.SidecarResultCallback) {
+			phone.app.GetEvs().Write(repoId, notice8NotePath, []byte(notice8Note), "", callback)
+		})
+		note := userFindRead(ctx, t, phone.app.GetEvs(), repoId, notice8NotePath, 0)
+		if string(note.Data) != notice8Note {
+			t.Errorf("the open app shows another note than Dana saved: %d bytes", len(note.Data))
+		}
+		screens.Showed(notice8Phone, "her note", string(note.Data))
+		screens.Says(notice8Phone, "her note", notice8Note)
 		phone.app.SetForwardingDevice(phone.device)
 		callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 		phone.app.ConfirmForwardingSetup(phone.networkId, callback)
@@ -429,10 +446,26 @@ func TestE2eUserNotice8(t *testing.T) {
 		t.Log("The gate closed the app and left forwarding running. The SDK's switch alone turned it off.")
 		qualification.checkpoint(t, world)
 
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "note", notice8Note)
+		coreRepoId, err := sidecar.ParseId(repoId.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := worldKeysAwaitGeneration(ctx, laptop, coreRepoId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatal(err)
+		}
+		laptopEvs, err := laptop.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: laptop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop", phoneId: notice8Phone},
-			statements:  []string{"sidecar_admit by laptop", "delegation by " + notice8Phone},
+			files: []*caseRepoFile{{repo: laptopEvs.Repo(coreRepoId), path: notice8NotePath, versions: []*caseFileWrite{
+				{deviceName: notice8Phone, byteCount: len(notice8Note)},
+			}}},
+			statements: []string{"sidecar_admit by laptop", "repo_create by " + notice8Phone, "repo_grant by laptop", "delegation by " + notice8Phone},
 		})
 		closing.finish(ctx, t)
 		qualification.finish(t)

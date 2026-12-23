@@ -245,6 +245,12 @@ var pageClasses = []pageClass{
 		action:         computeGammaUnknownSpendAction,
 	},
 	{
+		class:          "compute-provider-uncredited",
+		row:            "a gamma payment uncredited 48 hours after it was paid",
+		firstMilestone: "M12",
+		action:         computeProviderUncreditedAction,
+	},
+	{
 		class:          "compute-policy-expiring",
 		row:            "the compute policy within 14 days of its not_after",
 		firstMilestone: "M12",
@@ -346,6 +352,12 @@ var pageClasses = []pageClass{
 		row:            "a direct compute provider's costliest worst case rising",
 		firstMilestone: "M12",
 		action:         "compute_provider_prices' exposure rule: hold the provider out of direct at the next sitting if the rise outruns the holds",
+	},
+	{
+		class:          "compute-model-instances-low",
+		row:            "a listed TEE model marked `unavailable` for too few instances",
+		firstMilestone: "M12",
+		action:         computeModelInstancesAction,
 	},
 	{
 		class:          "compute-op-stale",

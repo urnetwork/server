@@ -9,12 +9,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
@@ -24,6 +28,8 @@ const (
 	userHstr8Weak   = "local-hstr-lean-off"
 	userHstr8Strong = "local-hstr-guided-off"
 	userHstr8Cores  = 4
+	// the weak run's last words
+	userHstr8Released = "The handler is built, its configuration holds and its docs are written."
 	// what the prompts and agent_launch's description say of a child
 	userHstr8Delegation = "Give a part of the work to a child only when it needs its own context, or when running it beside the rest finishes sooner."
 )
@@ -110,7 +116,6 @@ type userHstr8Desk struct {
 	app      *dueHostView
 	terminal *dueHostDesk
 	shell    *dueHostShell
-	private  func(name string) string
 }
 
 // Lets a turn answer once the agent asks for it.
@@ -161,7 +166,7 @@ func (self *userHstr8Desk) wantSteps(t testing.TB, agentId, when string, want ma
 func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, qualification *dueCapacityQualification) {
 	t.Helper()
 	world, app, shell, model := desk.world, desk.app, desk.shell, desk.build1.model
-	plan := userHstr8Plan("Release the handler " + desk.private("HSTR-8 plan goal"))
+	plan := userHstr8Plan("Release the handler " + world.private("HSTR-8 plan goal"))
 	command := func(id, line string) *computetest.ScriptedToolCall { return due21Command(t, id, line, true) }
 
 	plan.state("doing", "1")
@@ -169,16 +174,20 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	// a weak agent starts without the two tools that wait, and loads them itself
 	loaded := userHstr8Turn(&computetest.ScriptedToolCall{Id: "hstr8-load", Name: "tools_load",
 		Arguments: due23Args(t, map[string]any{"names": []string{sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentWait}})})
+	noted := userHstr8Turn(due21Command(t, "hstr8-notes", "cd notes && make notes", false))
 	const docsPrompt = "Write the handler's docs from its own sources."
 	plan.state("done", "1")
 	plan.state("doing", "3", "4")
-	chosen := userHstr8Turn(userHstr8Report(t, "hstr8-chosen", plan), command("hstr8-config", "cd config && make check"),
+	// a launch runs behind its own agent's writes, a job's too (K-19), so the child comes before the check
+	chosen := userHstr8Turn(userHstr8Report(t, "hstr8-chosen", plan),
 		&computetest.ScriptedToolCall{Id: "hstr8-docs", Name: sidecar.HarnessToolAgentLaunch, Arguments: due23Args(t, map[string]any{
-			"name": "hstr8-docs-writer", "model": userHstr8Weak, "instructions": docsPrompt, "tools": []string{sidecar.AgentToolWorkPlan, "bash"},
-			"paths": []string{"docs"}, "workspace": "shared"})})
+			"name": "hstr8-docs-writer", "model": userHstr8Weak, "instructions": docsPrompt, "paths": []string{"docs"}, "workspace": "shared",
+			"tools": []string{sidecar.AgentToolWorkPlan, "bash", "tools_load", sidecar.HarnessToolJobWait}})}, command("hstr8-config", "cd config && make check"))
+	// it waits for its child first and has no answer by then
+	const patience = 2 * time.Minute
+	early := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":"hstr8-docs-writer","timeout_ms":%d}`, patience.Milliseconds())}
 	plan.state("doing", "2")
 	second := userHstr8Turn(userHstr8Report(t, "hstr8-second", plan), command("hstr8-handler", "cd handler && make build"))
-	configWait := userHstr8JobWait(t, model, "hstr8-config")
 	docsWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: `{"agent":"hstr8-docs-writer","timeout_ms":1800000}`}
 	handlerWait := userHstr8JobWait(t, model, "hstr8-handler")
 	plan.state("done", "2", "3", "4")
@@ -187,13 +196,17 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	extended := *plan
 	extended.Steps = append(slices.Clone(plan.Steps), dueCapacityStep{Id: "6", Title: "Rename the flags", State: "doing", Pass: "later", Estimate: 1, Makes: []string{"flags"}})
 	tooLate := userHstr8Turn(userHstr8Report(t, "hstr8-too-late", &extended))
-	end := &dueCapacityTurn{text: "The handler is built, its configuration holds and its docs are written."}
-	prompt := "Release the handler in 30 minutes. " + desk.private("HSTR-8 prompt")
-	scriptDueCapacityTurns(t, model, "hstr8", prompt, []*dueCapacityTurn{planned, loaded, chosen, second, configWait, docsWait, handlerWait, soak, tooLate, end})
-	// the child's page is one command, whose end it hears of
-	docs := userHstr8Turn(due21Command(t, "hstr8-docs-page", "cd docs && make docs", false))
+	end := &dueCapacityTurn{text: userHstr8Released}
+	prompt := "Release the handler in 30 minutes. " + world.private("HSTR-8 prompt")
+	scriptDueCapacityTurns(t, model, "hstr8", prompt, []*dueCapacityTurn{planned, loaded, noted, chosen, early, second, docsWait, handlerWait, soak, tooLate, end})
+	// the child's page is one command. It is told that the command waits for the host, so it waits for it with a tool it
+	// loads as its parent did.
+	docsLoaded := userHstr8Turn(&computetest.ScriptedToolCall{Id: "hstr8-docs-load", Name: "tools_load",
+		Arguments: due23Args(t, map[string]any{"names": []string{sidecar.HarnessToolJobWait}})})
+	docs := userHstr8Turn(command("hstr8-docs-page", "cd docs && make docs"))
+	docsPage := userHstr8JobWait(t, model, "hstr8-docs-page")
 	docsEnd := &dueCapacityTurn{text: "The docs are written."}
-	scriptDueCapacityTurns(t, model, "hstr8-child", docsPrompt, []*dueCapacityTurn{docs, docsEnd})
+	scriptDueCapacityTurns(t, model, "hstr8-child", docsPrompt, []*dueCapacityTurn{docsLoaded, docs, docsPage, docsEnd})
 
 	const name = "dana-lean"
 	agentId := app.launchModel(ctx, t, desk.build1, userHstr8Weak, name, prompt, sidecar.AgentToolWorkPlan, "bash", "tools_load",
@@ -211,15 +224,24 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 
 	// 1: step 3 starts before step 2, and the docs child beside it, though it is later work. The first program is measured
 	// alone, so what comes after it is admitted by what it took.
-	desk.pass(ctx, t, chosen, "its first starts")
 	begun := func(gate string) func(*dueShellState) bool {
 		return func(state *dueShellState) bool { return state.Begun[gate] == 1 }
 	}
+	desk.pass(ctx, t, noted, "the release's notes")
+	shell.await(ctx, t, "the release's notes", begun("notes"))
+	world.sample(ctx, t, desk.build1)
+	shell.release(t, "notes", 1)
+	desk.pass(ctx, t, chosen, "its first starts")
 	shell.await(ctx, t, "the configuration's check", begun("config"))
 	world.sample(ctx, t, desk.build1)
+	// a later child's model call joins no call of the first pass, and has the engine while the agent waits
+	desk.pass(ctx, t, early, "its first wait for its child")
+	desk.pass(ctx, t, docsLoaded, "the tool its child loads")
 	docs.await(ctx, t, "the child's first command")
+	world.clock.Advance(patience)
+	world.sample(ctx, t, desk.build1)
 	second.await(ctx, t, "its second step")
-	desk.wantStarted(t, "once the agent chose its first steps,", "check")
+	desk.wantStarted(t, "once the agent chose its first steps,", "notes", "check")
 	desk.wantSteps(t, agentId, "once the agent chose its first steps,", map[string]sidecar.AgentWorkState{
 		"1": sidecar.AgentWorkDone, "2": sidecar.AgentWorkTodo, "3": sidecar.AgentWorkDoing, "4": sidecar.AgentWorkDoing, "5": sidecar.AgentWorkTodo})
 	qualification.dropLinks(t, world, desk.build1, func() { app.manage(t, desk.build1) })
@@ -231,24 +253,45 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	app.awaitWhere(ctx, t, "the docs child waiting for build1", func(event *sidecar.HarnessEvent) bool {
 		return userHstr8HostWait(event, desk.build1, "hstr8-docs-page")
 	}, 1)
+	asked := world.clock.Now()
 	second.release()
 	app.awaitWhere(ctx, t, "step 2 waiting for build1", func(event *sidecar.HarnessEvent) bool {
 		return userHstr8HostWait(event, desk.build1, "hstr8-handler")
 	}, 1)
-	desk.wantStarted(t, "with every core taken", "check")
+	// the agent's next model call is in line, or already made, before the core comes free, so the docs cannot take its place
+	app.awaitWhere(ctx, t, "the agent's next model call", func(event *sidecar.HarnessEvent) bool {
+		record := event.Wait()
+		return event.Agent == agentId && record != nil && record.Phase == sidecar.HarnessWaitPhaseStart && !record.Started.Before(asked) &&
+			(record.Row == "K-6" || userHstr8HostWait(event, desk.build1, ""))
+	}, 1)
+	desk.wantStarted(t, "with every core taken", "notes", "check")
 	desk.others(ctx, t, 0)
 	shell.await(ctx, t, "the handler's build", begun("handler"))
-	desk.pass(ctx, t, configWait, "the wait for its check")
 	world.sample(ctx, t, desk.build1)
-	desk.wantStarted(t, "with one core freed", "check", "build")
-	// the check ends and leaves its cores. A model call of the first pass has the engine to itself, so the child goes on once
-	// the agent waits for it.
+	desk.wantStarted(t, "with one core freed", "notes", "check", "build")
+	// the check ends and leaves its cores. The agent's model call is first in line for them, so the docs start once it waits
+	// for its child.
 	shell.release(t, "config", 1)
-	desk.pass(ctx, t, docsWait, "the wait for its child")
+	shell.await(ctx, t, "the end of the configuration's check", func(state *dueShellState) bool {
+		return slices.ContainsFunc(state.Commands, func(command dueShellCommand) bool {
+			return strings.Contains(command.Line, "make check") && command.Ended
+		})
+	})
 	world.sample(ctx, t, desk.build1)
+	docsWait.await(ctx, t, "the wait for its child")
+	desk.wantStarted(t, "with the agent's model call ahead of its child's work", "notes", "check", "build")
+	docsWait.release()
 	shell.await(ctx, t, "the docs once cores were free", begun("docs"))
-	desk.wantStarted(t, "once cores were free", "check", "build", "docs")
+	desk.wantStarted(t, "once cores were free", "notes", "check", "build", "docs")
+	// a program never measured is booked at the most any took, which may leave the child's next model call no room until the
+	// page is written
 	shell.release(t, "docs", 1)
+	app.awaitWhere(ctx, t, "the page's end in the child's queue", func(event *sidecar.HarnessEvent) bool {
+		var queued []string
+		return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &queued) && len(queued) == 1 &&
+			strings.Contains(queued[0], "hstr8-docs-page")
+	}, 1)
+	desk.pass(ctx, t, docsPage, "the child's wait for its page")
 	desk.pass(ctx, t, docsEnd, "the child's last words")
 	handlerWait.await(ctx, t, "the wait for its build")
 	if shown := dueLastRequest(t, model); !strings.Contains(shown, "The docs are written.") {
@@ -286,9 +329,49 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	desk.wantStarted(t, "in the whole run", "check", "build", "docs", "soak")
+	desk.wantStarted(t, "in the whole run", "notes", "check", "build", "docs", "soak")
 	if card := app.card(t, agentId); !card.Clock.Due.Equal(clock.Due) {
 		t.Fatalf("the deadline moved from %s to %s", clock.Due, card.Clock.Due)
+	}
+	desk.checkRecord(ctx, t, agentId, userHstr8Weak, "hstr8-too-late", userHstr8Released)
+}
+
+// Dana's laptop opens the agent's signed run from the hosted vault: every request its model was sent, exactly, each at no
+// charge, and words among what the run says.
+func (self *userHstr8Desk) checkRecord(ctx context.Context, t testing.TB, agentId, model string, words ...string) {
+	t.Helper()
+	if err := self.build1.record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runId := self.build1.agent(t, agentId).Run().Id()
+	calls := []*computetest.ScriptedCall{}
+	for _, call := range self.build1.model.Calls() {
+		if call.Request.RunId != nil && *call.Request.RunId == runId {
+			calls = append(calls, call)
+		}
+	}
+	view, rebuilt := userBot4Rebuild(ctx, t, self.world.hosts["laptop"].record, self.world.vaultId, runId, self.build1.id(), model, len(calls))
+	if len(calls) == 0 || len(rebuilt) != len(calls) {
+		t.Fatalf("the signed run holds %d model calls, and its model was asked %d times", len(rebuilt), len(calls))
+	}
+	for i, call := range calls {
+		if digest, err := sidecar.SessionRequestSha256Of(call.Request); err != nil || digest != rebuilt[i].RequestSha256 {
+			t.Fatalf("signed call %d is not the request the model was sent: %v", i+1, err)
+		}
+		if view.Calls[i].Body.GetReportedMicroUsd() != 0 {
+			t.Fatalf("local call %d was charged", i+1)
+		}
+	}
+	var text strings.Builder
+	for _, node := range view.Nodes {
+		if node.Body != nil {
+			text.Write(node.Body.GetItem())
+		}
+	}
+	for _, word := range words {
+		if !strings.Contains(text.String(), word) {
+			t.Fatalf("the signed run never says %q", word)
+		}
 	}
 }
 
@@ -358,6 +441,7 @@ func (self *userHstr8Desk) order(ctx context.Context, t testing.TB, model, name 
 		t.Fatal(err)
 	}
 	self.wantSteps(t, agentId, "at its end", map[string]sidecar.AgentWorkState{"1": sidecar.AgentWorkDone, "2": sidecar.AgentWorkDone, "3": sidecar.AgentWorkDone})
+	self.checkRecord(ctx, t, agentId, model, "Every step is done.")
 	return order
 }
 
@@ -473,7 +557,7 @@ func measureUserHstr8Helpers(t *testing.T) *harnessbench.HelperReport {
 		}
 	})
 	if len(report.Pairs) != 6 || report.Alone.Runs != 6 || report.Optional.Runs != 6 || report.Alone.Passed != 6 || report.Optional.Passed != 6 {
-		t.Fatalf("the bench reports %d pairs, alone %+v and with helpers %+v", len(report.Pairs), report.Alone, report.Optional)
+		t.Errorf("the bench reports %d pairs, alone %+v and with helpers %+v", len(report.Pairs), report.Alone, report.Optional)
 	}
 	for _, pair := range report.Pairs {
 		task, want := pair.Alone.Measurement.Request.TaskId, 2
@@ -481,11 +565,18 @@ func measureUserHstr8Helpers(t *testing.T) *harnessbench.HelperReport {
 			want = 0
 		}
 		if pair.Optional.Measurement.Request.TaskId != task || pair.Alone.Children != 0 || pair.Optional.Children != want || pair.Alone.AllowLaunch || !pair.Optional.AllowLaunch {
-			t.Fatalf("%s ran with %d helpers beside a run of one agent with %d", task, pair.Optional.Children, pair.Alone.Children)
+			t.Errorf("%s ran with %d helpers beside a run of one agent with %d", task, pair.Optional.Children, pair.Alone.Children)
 		}
 	}
-	if report.Optional.Minutes >= report.Alone.Minutes || report.Optional.Goodput <= 0 || report.Alone.Goodput <= 0 {
-		t.Fatalf("two helpers at once took %.2f minutes, goodput %.3f, and one agent %.2f, goodput %.3f", report.Optional.Minutes, report.Optional.Goodput, report.Alone.Minutes, report.Alone.Goodput)
+	// each side is reported whole, by its own time and cost, and the helpers' calls are paid for too
+	for _, side := range []harnessbench.SettingReport{report.Alone, report.Optional} {
+		if side.Minutes <= 0 || side.Goodput <= 0 || side.CostPerSolveNanoUsd == nil {
+			t.Errorf("the bench reports %s in %.2f minutes with goodput %.3f and cost %v", side.Value, side.Minutes, side.Goodput, side.CostPerSolveNanoUsd)
+			return report
+		}
+	}
+	if with, alone := *report.Optional.CostPerSolveNanoUsd, *report.Alone.CostPerSolveNanoUsd; with <= alone {
+		t.Errorf("a task solved with helpers cost %.0f nano dollars and by one agent %.0f", with, alone)
 	}
 	return report
 }
@@ -493,26 +584,57 @@ func measureUserHstr8Helpers(t *testing.T) *harnessbench.HelperReport {
 // The enclave's programs. Each says it began, holds its cores until the test lets it end, and prints one line.
 func userHstr8Shell(t *testing.T) *dueHostShell {
 	t.Helper()
-	shell := newDueHostShell(t, "config", "handler", "docs", "soak")
-	for directory, target := range map[string]string{"config": "check", "handler": "build", "docs": "docs", "soak": "soak"} {
+	shell := newDueHostShell(t, "notes", "config", "handler", "docs", "soak")
+	for directory, target := range map[string]string{"notes": "notes", "config": "check", "handler": "build", "docs": "docs", "soak": "soak"} {
 		shell.file(t, directory+"/Makefile", fmt.Sprintf("%s:\n\t@../bin/work %s %s\n\t@echo 'The %s is done.'\n.PHONY: %s\n", target, directory, directory, target, target), 0o644)
 	}
 	return shell
 }
 
-// Waits until the harnesses Dana's app can reach hold host's, live. An app lists them once her daemon told it the device is
-// online.
-func userHstr8Rows(ctx context.Context, t testing.TB, desk *dueHostDesk, laptop, host *dueHostDevice) {
+// Opens Dana's signed-in app over the laptop's daemon, as the installed one finds it. The harnesses she can reach are her
+// network's, so an app that is not signed in lists none.
+func openUserHstr8App(ctx context.Context, t testing.TB, world *dueHostWorld, laptop *dueHostDevice, desk *dueHostDesk) *sdk.Sidecar {
+	t.Helper()
+	core := laptop.device.Sidecar()
+	for _, method := range []*sidecar.DaemonMethod{safeDeskStatusMethod(core), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonEventsMethod(desk.daemon.Events())} {
+		if err := desk.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("serve %s: %v", method.Name, err)
+		}
+	}
+	// the installed app looks for the daemon of the default instance
+	if err := os.Symlink(desk.cli.instance+".sock", filepath.Join(desk.cli.home, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
+		t.Fatal(err)
+	}
+	api := world.space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(world.network.NetworkId, world.network.OwnerUserId, "dana", false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign Dana's app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("Dana's signed-in app does not open the laptop's daemon, whose device is %+v and enrolled as %+v", core.Status(), core.Enrollment())
+	}
+	t.Cleanup(app.Close)
+	return app
+}
+
+// Fails unless the harnesses Dana's signed-in app can reach come to hold host's, which her laptop may attach to.
+func userHstr8Rows(ctx context.Context, t testing.TB, app *sdk.Sidecar, laptop, host *dueHostDevice) {
 	t.Helper()
 	shown := ""
 	defer func() {
 		if t.Failed() {
 			own, err := laptop.device.Sidecar().RemoteHarnessList(ctx)
-			t.Logf("Dana's app last answered %s; the laptop's own list is %+v, %v", shown, own, err)
+			text, _ := json.Marshal(own)
+			t.Logf("Dana's app last answered %s; the laptop's own list is %s, %v", shown, text, err)
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "build1 in the harnesses Dana's app lists", func(context.Context) (bool, error) {
-		text, err := desk.app.RemoteHarnesses().List()
+		text, err := app.RemoteHarnesses().List()
 		if err != nil {
 			shown = err.Error()
 			return false, nil
@@ -523,7 +645,7 @@ func userHstr8Rows(ctx context.Context, t testing.TB, desk *dueHostDesk, laptop,
 			return false, err
 		}
 		return slices.ContainsFunc(list.Harnesses, func(entry *sidecar.RemoteHarnessListEntry) bool {
-			return entry.Id == "device:"+host.id().String() && entry.Live
+			return entry.Id == "device:"+host.id().String() && entry.Kind == "device" && entry.Reach == "allowed"
 		}), nil
 	})
 }

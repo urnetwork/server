@@ -4,7 +4,9 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -27,6 +29,11 @@ type userFlDocument struct {
 	// What a hit says found it, and how the search covered the file's repo.
 	source string
 	state  string
+	// The laptop that made it, whose own search finds it too.
+	laptop *userFlDevice
+	// Whether a hit comes from the signed index, which alone lets its document key past the check a result gets for
+	// credentials (QD-2160).
+	indexed bool
 }
 
 // The laptop, which runs the relay, writes the file in a repo of its own, and
@@ -82,7 +89,7 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 		})
 	}
 	return &userFlDocument{
-		source: source, state: state,
+		source: source, state: state, laptop: laptop, indexed: indexed,
 		networkId: self.networkId, repoId: repoId, signerId: signerId, text: text, write: write,
 		read: &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
 		search: &userFlToolCall{name: "search", args: map[string]any{
@@ -92,7 +99,7 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 }
 
 // A credential refusal, a miss, an incomplete index or a hit for another ref all fail the positive control.
-func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
+func (self *userFlDocument) check(t testing.TB, ctx context.Context, session *userFlSession) {
 	t.Helper()
 	var read struct {
 		Trust mcp.McpTrust
@@ -106,9 +113,18 @@ func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
 	if read.Trust != mcp.McpTrustOwn || read.Data.Content != self.text || read.Data.Version != self.write.PathVersion || read.Data.SignerId != self.signerId.String() {
 		t.Fatal("the enrolled device's signed file is missing")
 	}
+	if !self.indexed && self.screened(t, ctx) {
+		self.searchRefused(t, session)
+		return
+	}
 	var search struct{ Data sidecar.SearchToolResult }
 	session.toolAnswer(t, self.search, &search)
-	result := &search.Data
+	self.checkHit(t, &search.Data)
+}
+
+// Checks that a search found the file alone, at the version the laptop signed.
+func (self *userFlDocument) checkHit(t testing.TB, result *sidecar.SearchToolResult) {
+	t.Helper()
 	if !result.Status.Complete || result.Status.TooBroad || len(result.Hits) != 1 {
 		t.Fatalf("the search yielded %d hits of the file, %+v, over %s", len(result.Hits), result.Status, userFlCoverage(result))
 	}
@@ -127,6 +143,55 @@ func (self *userFlDocument) check(t testing.TB, session *userFlSession) {
 	t.Fatalf("the delivered search hit had no matching coverage: %s", userFlCoverage(result))
 }
 
+// Whether the check a tool's result gets for credentials takes this file's
+// document key for one. The laptop runs the session's own search beside it,
+// which finds the file, and nothing else in the answer may look like a
+// credential. A key is random hex, so most files' keys do and a few do not.
+func (self *userFlDocument) screened(t testing.TB, ctx context.Context) bool {
+	t.Helper()
+	tools, err := self.laptop.Sidecar().SearchTools()
+	if err != nil {
+		t.Fatalf("open the laptop's search: %v", err)
+	}
+	data, err := json.Marshal(self.search.args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := &sidecar.SearchToolArgs{}
+	if err := json.Unmarshal(data, args); err != nil {
+		t.Fatal(err)
+	}
+	result, err := tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, args)
+	if err != nil {
+		t.Fatalf("the laptop's own search: %v", err)
+	}
+	self.checkHit(t, result)
+	answer, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matcher, key := sidecar.NewSecretMatcher(nil, nil), result.Hits[0].Doc.Key
+	if rest := bytes.Replace(answer, []byte(key), []byte(strings.Repeat("0", len(key))), 1); matcher.Matches(rest) {
+		t.Fatalf("the search's answer holds what reads as a credential beside its document key: %+v", matcher.Match(rest))
+	}
+	match := matcher.Match(answer)
+	if match != nil && match.Class != "high-entropy" {
+		t.Fatalf("the document key reads as %s", match.Class)
+	}
+	t.Logf("a session's search is refused for its hit's document key: %t", match != nil)
+	return match != nil
+}
+
+// The refusal of a hit whose document key nothing proves. Once such a hit
+// reaches a session this fails, and FL-4 can run whole on a store.
+func (self *userFlDocument) searchRefused(t testing.TB, session *userFlSession) {
+	t.Helper()
+	reply := session.tool(t, self.search.name, self.search.args)
+	if len(reply.Result) != 0 && string(reply.Result) != "null" || !strings.Contains(reply.Refusal, "the result holds a credential or a token, so it is not returned") {
+		t.Fatalf("the search of a store with no signed index now answers %s with %q %s: run TestE2eUserFl4 whole on it", session.binary, reply.Refusal, reply.Result)
+	}
+}
+
 // How a search covered each repo, for a failure to explain itself.
 func userFlCoverage(result *sidecar.SearchToolResult) string {
 	rows := []string{}
@@ -139,7 +204,10 @@ func userFlCoverage(result *sidecar.SearchToolResult) string {
 }
 
 // The ordinary W grant still works without a gateway handle. Verify the
-// committed push on the person's other device.
+// committed push on the person's other device. Where another device holds the
+// store, a write made behind a change that still waits for the holder (the
+// session's own record, here) is queued under a queue_id, and has its version
+// once it is delivered (D-MCP-36).
 func (self *userFlPlace) checkWrite(t testing.TB, ctx context.Context, session *userFlSession) {
 	t.Helper()
 	repoId := self.share(t, ctx)
@@ -147,21 +215,43 @@ func (self *userFlPlace) checkWrite(t testing.TB, ctx context.Context, session *
 	const text = "The rehearsal starts just after noon."
 	var wrote struct {
 		Data struct {
-			Status  string
-			Version uint64
-			PushId  string `json:"push_id"`
+			Status     string
+			Version    uint64
+			PushId     string `json:"push_id"`
+			QueueId    string `json:"queue_id"`
+			QueueCount int    `json:"queue_count"`
 		}
 	}
 	session.toolAnswer(t, &userFlToolCall{name: "evs_write", args: map[string]any{
 		"repo": repoId.String(), "path": path, "content": text, "base_version": 0,
 	}}, &wrote)
-	pushId, err := sidecar.ParseId(wrote.Data.PushId)
-	if err != nil || pushId == (sidecar.Id{}) || wrote.Data.Status != "written" || wrote.Data.Version != 1 {
-		t.Fatal("the read floor interfered with an authorized independent write")
+	id, laptop := wrote.Data.PushId, self.member.devices[0]
+	queued := laptop.t3 == nil && wrote.Data.Status == "queued" && wrote.Data.PushId == "" && wrote.Data.Version == 0 && 0 < wrote.Data.QueueCount
+	if queued {
+		id = wrote.Data.QueueId
 	}
+	changeId, err := sidecar.ParseId(id)
+	if err != nil || changeId == (sidecar.Id{}) || !queued && (wrote.Data.Status != "written" || wrote.Data.Version != 1) {
+		t.Fatalf("the read floor interfered with an authorized independent write: %+v", wrote.Data)
+	}
+	signerId := laptop.Sidecar().Identity().SidecarId
+	reader := self.member.devices[1].Sidecar().EvsClient().Repo(repoId)
 	var body strings.Builder
-	info, err := self.member.devices[1].Sidecar().EvsClient().Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
-	if err != nil || info == nil || info.PushId != pushId || info.Version != wrote.Data.Version || body.String() != text {
-		t.Fatalf("verify the independent write: %v", err)
+	var info *sidecar.EvsFileInfo
+	read := func() error {
+		body.Reset()
+		info, err = reader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
+		return err
+	}
+	if queued {
+		userRecoveryWait(ctx, t, "the queued write on the other device", func() (bool, error) {
+			err := read()
+			return err == nil, err
+		})
+	} else if err := read(); err != nil {
+		t.Fatalf("read the independent write: %v", err)
+	}
+	if info == nil || !queued && info.PushId != changeId || info.Version != 1 || info.SignerSidecarId != signerId || body.String() != text {
+		t.Fatalf("the other device reads another write: %+v, %q", info, body.String())
 	}
 }

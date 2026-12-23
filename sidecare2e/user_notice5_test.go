@@ -257,19 +257,25 @@ func awaitNoticeTunnelRise(t testing.TB, ctx context.Context, earlier map[string
 	t.Helper()
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
-	for {
+	read := func() map[string]float64 {
 		rise := map[string]float64{}
 		for key, value := range readNoticeTunnelMetrics(t) {
 			if value != earlier[key] {
 				rise[key] = value - earlier[key]
 			}
 		}
+		return rise
+	}
+	for {
+		rise := read()
 		open := 0.0
 		for _, kind := range []string{"evidence", "setup"} {
 			open += rise[noticeTunnelOpened+" kind="+kind] - rise[noticeTunnelSeconds+" kind="+kind+" count"]
 		}
 		if open == 0 {
-			return rise
+			// one read gathers the families one after another, and a tunnel's seconds are counted last: the next read has the
+			// bytes that the first may have passed just before they were counted
+			return read()
 		}
 		select {
 		case <-tick.C:

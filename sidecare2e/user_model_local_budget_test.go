@@ -100,6 +100,9 @@ func TestE2eUserModel1PastBudgets(t *testing.T) {
 		if asked := chat.await(ctx, t, sidecar.HarnessEventUiRequest); asked.Method != sidecar.HarnessUiDisclosure {
 			t.Fatalf("the first remote call did not wait for the disclosure: %s", asked.line)
 		}
+		if view := phone.disclosure(t); view.Acknowledged != 0 || len(view.Exposed) == 0 {
+			t.Fatalf("the app's text for the provider: %+v", view)
+		}
 		if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
 			t.Fatal(err)
 		}

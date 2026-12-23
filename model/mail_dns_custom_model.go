@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
@@ -432,6 +434,12 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 		}
 	}
 	delegate := slices.Contains(groups, "delegate")
+	if delegate {
+		// a transaction of its own: the label's lock comes before the domain row's and the zone's, which the next one takes
+		if err := addSmtpCustomDomainDelegation(ctx, root, networkId); err != nil {
+			return nil, err
+		}
+	}
 	pending := false
 	now := server.NowUtc()
 	err = dnsCatchRefusal(func() {
@@ -684,22 +692,9 @@ func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, 
 				// Reverification never revives observations from an older claim.
 				// The new owner gets only its own current observations.
 				current := getNetworkDomainWithQuery(ctx, tx, entry.networkId, entry.domain, true)
-				label := getNetworkLabelInTx(ctx, tx, entry.networkId, root)
-				if label != "" && (current == nil || current.VerifyTime == nil) {
-					lockDnsZoneInTx(ctx, tx, root, entry.networkId)
-					for _, row := range mailDnsRows(ctx, tx, entry.networkId) {
-						if row.domain != entry.domain || row.departTime == nil || row.departTime.After(cutoff) ||
-							row.Owner != "_dmarc."+dns.Fqdn(entry.domain) || row.Type != "CNAME" {
-							continue
-						}
-						token, ok := strings.CutSuffix(row.Want, "._dmarc."+label+"."+root)
-						if !ok || len(token) != 26 || strings.Contains(token, ".") {
-							continue
-						}
-						key := dnsservice.DnsRecordKey{Owner: row.Want, Type: dns.TypeTXT}
-						if _, err := reconcileDnsSystemRowsInTx(ctx, tx, root, entry.networkId, []dnsservice.DnsRecordKey{key}, nil); err != nil {
-							panic(dnsWriteRefusal{err: err})
-						}
+				if current == nil || current.VerifyTime == nil {
+					if err := withdrawDepartedDmarcInTx(ctx, tx, root, entry.networkId, entry.domain, cutoff); err != nil {
+						panic(dnsWriteRefusal{err: err})
 					}
 				}
 				tag := server.RaisePgResult(tx.Exec(ctx, `
@@ -709,4 +704,65 @@ func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, 
 			}, server.TxReadCommitted)
 		}
 	})
+}
+
+// Takes the managed policies that the network's rows of domain name out of its zone, in tx, for the rows that departed
+// by cutoff. Only the network's own token owners go, through the zone's journal.
+func withdrawDepartedDmarcInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, domain string, cutoff time.Time) error {
+	label := getNetworkLabelInTx(ctx, tx, networkId, root)
+	if label == "" {
+		return nil
+	}
+	lockDnsZoneInTx(ctx, tx, root, networkId)
+	for _, row := range mailDnsRows(ctx, tx, networkId) {
+		if row.domain != domain || row.departTime == nil || row.departTime.After(cutoff) ||
+			row.Owner != "_dmarc."+dns.Fqdn(domain) || row.Type != "CNAME" {
+			continue
+		}
+		token, ok := strings.CutSuffix(row.Want, "._dmarc."+label+"."+root)
+		if !ok || len(token) != 26 || strings.Contains(token, ".") {
+			continue
+		}
+		key := dnsservice.DnsRecordKey{Owner: row.Want, Type: dns.TypeTXT}
+		if _, err := reconcileDnsSystemRowsInTx(ctx, tx, root, networkId, []dnsservice.DnsRecordKey{key}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Ends, in the transaction that verifies domain for the network, the managed policy a former network still answers for
+// it: that record would set the new owner's policy, and send the reports on its mail to the old one. It goes ahead of
+// any change there to the custom hosts' map, since a zone write takes its zone's lock before dns_root's. A former zone
+// that takes no write now, suspended or its root restoring, keeps the record until its 90 days end, and the domain is
+// verified all the same.
+func clearMovedDmarcInTx(ctx context.Context, tx server.PgTx, networkId server.Id, domain string) {
+	root := DnsUserRoot()
+	if root == "" || !server.SidecarMailDnsLinked() {
+		return
+	}
+	root = dnsLabelRoot(root)
+	type former struct {
+		networkId  server.Id
+		departTime time.Time
+	}
+	var formers []former
+	result, err := tx.Query(ctx, `
+		SELECT network_id, max(depart_time) FROM mail_dns_check
+		WHERE domain = $1 AND network_id <> $2 AND kind = 'custom' AND depart_time IS NOT NULL
+		GROUP BY network_id ORDER BY network_id
+	`, domain, networkId)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var entry former
+			server.Raise(result.Scan(&entry.networkId, &entry.departTime))
+			formers = append(formers, entry)
+		}
+	})
+	for _, entry := range formers {
+		if err := withdrawDepartedDmarcInTx(ctx, tx, root, entry.networkId, domain, entry.departTime); err != nil &&
+			!errors.Is(err, ErrDnsZoneSuspended) && !errors.Is(err, dnsservice.ErrDnsRestoring) {
+			glog.Errorf("[mail]%s managed policy of a domain that moved not withdrawn: %v\n", entry.networkId, err)
+		}
+	}
 }

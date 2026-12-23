@@ -18,6 +18,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,18 +130,14 @@ func (self *userBw13Inbox) deliver(ctx context.Context, t testing.TB, month int,
 		grouped := newBw13Issue(self.group, self.groupAddress, fmt.Sprintf("Family recipes %d of month %d", index+1, month))
 		deliveries = append(deliveries, grouped)
 	}
-	if err := deliverBwMail(ctx, self.bw.World, self.bw.Dns, self.bw.settings.Sender, deliveries...); err != nil {
-		t.Fatal(err)
-	}
+	self.bw.mail13(ctx, t, self.bw.Dns, deliveries...)
 
 	// the category's list has the category's own domain to write to
 	deliveries = nil
 	for index := range userBw13CardCount {
 		deliveries = append(deliveries, newBw13Issue(self.category, self.categoryAddress, fmt.Sprintf("Reader weekly %d of month %d", index+1, month)))
 	}
-	if err := deliverBwMail(ctx, self.bw.World, self.categoryDns, self.bw.settings.Sender, deliveries...); err != nil {
-		t.Fatal(err)
-	}
+	self.bw.mail13(ctx, t, self.categoryDns, deliveries...)
 	return spam, own
 }
 
@@ -313,8 +310,11 @@ func TestE2eUserBw13(t *testing.T) {
 	const month = 30 * 24 * time.Hour
 	var clock *sidecartest.CaseClock
 	runBwCase(t, "BW-13", func(settings *bwHomeSettings) {
+		// her laptop sends her answer to Robin
+		bw9Sends(settings, &atomic.Bool{}).ready.Store(true)
 		clock = moveBw13Mail(settings, 200*24*time.Hour)
-		settings.Blocks = append(slices.Clone(settings.Blocks), WorldBlockSmtpedge)
+		// two months of mail, near a hundred messages, which both her devices file
+		settings.Timeout, settings.Mail.Timeout = 9*time.Minute, 4*time.Minute
 	}, func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop, screens := bw.Handset, bw.Receiver, bw.closing.Screens()
 		inbox := newUserBw13Inbox(t, bw)
@@ -340,6 +340,7 @@ func TestE2eUserBw13(t *testing.T) {
 		bw.await(ctx, t, "Robin's server to have her answer", func() error {
 			for _, transaction := range bw.World.dnssec.sender.Mx().Transactions() {
 				if slices.Contains(transaction.Recipients, "<"+robin+">") {
+					bw.draws[sidecar.QuotaMeterSmtp] = int64(len(transaction.Message))
 					return nil
 				}
 			}
@@ -373,13 +374,14 @@ func TestE2eUserBw13(t *testing.T) {
 		inbox.review(ctx, t, "without her contacts", withVera)
 		phone.Mail(ctx, t).SetContactAddresses(contacts)
 
-		// The rest of the sixty days, a month at a time.
-		for index, colleagueCount := range []int{userBw13ColleagueCount, userBw13CardCount} {
-			stepBw13Mail(ctx, t, clock, clock.Now().Add(month))
-			spam, own := inbox.deliver(ctx, t, index+2, colleagueCount)
-			inbox.receive(ctx, t, index+2, spam, own)
-			inbox.review(ctx, t, fmt.Sprintf("after %d days", 30*(index+1)), inbox.keys())
-		}
+		// The rest of the sixty days: the second month's mail, and what the wizard makes of it when the first month's is
+		// out of its window of sixty days, and with it all that Dana ever wrote to Robin.
+		stepBw13Mail(ctx, t, clock, clock.Now().Add(month))
+		spam, own = inbox.deliver(ctx, t, 2, userBw13ColleagueCount)
+		inbox.receive(ctx, t, 2, spam, own)
+		inbox.review(ctx, t, "after 30 days", inbox.keys())
+		stepBw13Mail(ctx, t, clock, clock.Now().Add(month))
+		inbox.review(ctx, t, "after 60 days", inbox.keys())
 		if count := phone.ToReview(ctx, t); count != fmt.Sprint(len(inbox.keys())) {
 			t.Errorf("the phone has %s senders to review, not %d", count, len(inbox.keys()))
 		}

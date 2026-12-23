@@ -1,9 +1,10 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,8 +19,10 @@ import (
 // calendar settings view, which requires neither the provider nor the app's not-yet-built SetLink discovery.
 func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := qualifyUserReview(t, "TOOL-3 saved links", 2)
+	closing := newCaseClose(t, "TOOL-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
@@ -38,6 +41,7 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "both devices' format-2 admission", func(context.Context) (bool, error) {
 			return owner.Sidecar().EvsClient().Format2Admitted() && reader.EvsClient().Format2Admitted(), nil
 		})
+		qualification.checkpoint(t, world)
 		store, err := owner.Sidecar().CalendarLinkStore()
 		if err != nil {
 			t.Fatal(err)
@@ -59,6 +63,7 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("save the fixture read-only feed in EVS: %v", err)
 		}
+		qualification.checkpoint(t, world)
 		if err := reader.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -86,5 +91,44 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		}
 		userCalendarAssertNoPassword(t, []byte(got))
 		t.Log("the enrolled phone listed both independently signed settings links, detected the read-only feed and default, and returned only display fields")
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "a calendar's host", "feeds.invalid")
+		for name, value := range map[string]string{
+			"the app password": userCalendarPassword, "the feed's address": "private-feed-key", "the calendar's address": "private-collection",
+			"the calendar's account": "sam-private-account",
+		} {
+			capture.Forbid(name, []byte(value))
+		}
+		screens := closing.Screens()
+		screens.Showed(userToolPhone, "calendar settings", got)
+		screens.Says(userToolPhone, "calendar settings", `"label":"holidays"`, `"writable":false`, `"label":"personal"`)
+		for _, label := range []string{"holidays", "personal"} {
+			closing.Effects().Did("calendar link", label)
+		}
+		closing.Effects().Read("calendar link", func(context.Context) ([]string, error) {
+			shown, err := phone.app.Calendar().Links()
+			if err != nil {
+				return nil, err
+			}
+			links := []*sidecar.CalendarLinkView{}
+			if err := json.Unmarshal([]byte(shown), &links); err != nil {
+				return nil, err
+			}
+			labels := []string{}
+			for _, link := range links {
+				labels = append(labels, link.Label)
+			}
+			return labels, nil
+		})
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(), draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			deviceNames: map[sidecar.Id]string{owner.Sidecar().Identity().SidecarId: userToolLaptop, reader.Identity().SidecarId: userToolPhone},
+			statements: []string{
+				"sidecar_admit by " + userToolLaptop, "repo_create(secret) by " + userToolLaptop, "repo_create(secret) by " + userToolLaptop,
+			},
+		})
+		qualification.finish(t)
+		closing.finish(ctx, t)
 	})
 }

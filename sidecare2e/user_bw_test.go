@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -250,8 +251,16 @@ func TestE2eUserBw1(t *testing.T) {
 		phone.Mark(ctx, t, map[string]any{"seen": true}, firsts[:userBw1FirstOpened]...)
 
 		// 1. Nothing asks her to clean up: no approval, no badge, no record. Mail tools counts the first dozen.
-		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-			t.Errorf("the phone asks for %d answers before she opened anything", pending.Len())
+		pending := phone.app.GetApprovals().GetPending()
+		if pending == nil {
+			t.Fatal("the phone could not read what it asks her")
+		}
+		for index := range pending.Len() {
+			// what she is told of her own devices is no question about her mail, and the address she made as her home
+			// opened keeps its request, which her tap stood for and no signed answer closed
+			if ask := pending.Get(index); ask.Kind == sdk.SidecarApprovalKindRequest && ask.Action != "alias_create" {
+				t.Errorf("before she opened anything the phone asks her about %s: %q", ask.Action, ask.Text)
+			}
 		}
 		badges, err := phone.app.Badges()
 		shown := map[string]json.RawMessage{}
@@ -308,7 +317,16 @@ func TestE2eUserBw1(t *testing.T) {
 			t.Errorf("a card whose button says Blocks only took an unsubscribe")
 		}
 
-		// 3. She leaves at card 9. Nothing has left her devices, and nobody's mail is refused.
+		// 3. She leaves at card 9. Nothing has left her devices, and nobody's mail is refused. The laptop may still be at
+		// a first handshake with the phone that is gone, which it gives up in a minute.
+		clients := map[*bwApp]string{}
+		for _, device := range []*bwApp{phone, laptop} {
+			clients[device] = regexp.QuoteMeta(device.app.Core().Identity().ClientId.String())
+		}
+		if err := bw.closing.Surprises().Expect("the laptop began a session with the phone as she closed its app", sidecartest.CaseSurpriseError,
+			`\] \[tls\]`+clients[laptop]+` client c=false `+clients[phone]+` completeHandshake failed: tls handshake timeout after 1m0s$`, 0, 2); err != nil {
+			t.Fatal(err)
+		}
 		phone.Stop(ctx, t)
 		bw.Chaos(t)
 		userBw1RequireOpen(ctx, t, bw, servers, choices)
@@ -533,6 +551,9 @@ func TestE2eUserBw1TwoDevices(t *testing.T) {
 		if err := deliverBwMail(ctx, bw.World, bw.Dns, bw.settings.Sender, deliveries...); err != nil {
 			t.Fatal(err)
 		}
+		for _, delivery := range deliveries {
+			bw.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
+		}
 		devices := []*bwApp{bw.Handset, bw.Receiver}
 		for _, device := range devices {
 			device.AwaitMessages(ctx, t, len(deliveries), 0)
@@ -669,6 +690,9 @@ func userBw2Block(ctx context.Context, t testing.TB, bw *bwCase) {
 	if err := deliverBwMail(ctx, bw.World, bw.Dns, bw.settings.Sender, deliveries...); err != nil {
 		t.Fatal(err)
 	}
+	for _, delivery := range deliveries {
+		bw.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
+	}
 	laptop.AwaitMessages(ctx, t, len(deliveries), 0)
 	laptop.Mark(ctx, t, map[string]any{"verdict": "spam"}, slices.DeleteFunc(laptop.Messages(ctx, t, "inbox"), func(message *sidecar.MailInboxMessage) bool {
 		return !slices.Contains(offerSubjects, message.Subject)
@@ -679,6 +703,7 @@ func userBw2Block(ctx context.Context, t testing.TB, bw *bwCase) {
 		t.Fatalf("the wizard shows %+v, not the spam domain alone", cards)
 	}
 	bw.closing.Screens().Showed("laptop", "cleanup", userBw1CardText(cards[0]))
+	bw.closing.Screens().Says("laptop", "cleanup", offers.Name, "Blocks only")
 	laptop.Decide(ctx, t, cards[0].Key, "block")
 	laptop.Done(ctx, t)
 	if key := laptop.BlockSenderOf(ctx, t, shopSubject, "block"); key != "address:"+shop.Address("deals") {
@@ -785,6 +810,19 @@ func TestE2eUserBw2ReceiverRestart(t *testing.T) {
 		}
 		userBw2RequireNeutral(t, bw, from, replies[0])
 
+		// The laptop draws new provide keys at each start, so it refuses the contract that a service's client still
+		// holds for the run before, and ends that one sequence. The client opens another, as the retry below shows.
+		receiver := regexp.QuoteMeta(bw.Receiver.app.Core().Identity().ClientId.String())
+		for _, end := range []string{
+			`exit contract verification failed \(Service\)$`,
+			`ack could not register contracts = Contract verification failed\.$`,
+			`exit could not receive ack = Contract verification failed\.$`,
+		} {
+			if err := bw.closing.Surprises().Expect("the restarted laptop refuses a contract made for its last run",
+				sidecartest.CaseSurpriseError, `\] \[r\]`+receiver+`<-`+caseRedisId+` s\([0-9a-f-]+\) `+end, 0, 4); err != nil {
+				t.Fatal(err)
+			}
+		}
 		bw.Receiver.Stop(ctx, t)
 		if err := open.Abandon(); err == nil {
 			t.Error("the session outlived the laptop's app")
@@ -835,9 +873,13 @@ func TestE2eUserBw2FiveThousand(t *testing.T) {
 			addresses = append(addresses, crowd.Address(fmt.Sprintf("sender-%04d", index)))
 		}
 		bw.closing.Plant(bw.World.T3().Net().Capture(), "blocked address", addresses[0])
-		if err := laptop.Mail(ctx, t).AddAddressBlocksForTest(ctx, addresses); err != nil {
+		look := laptop.holdMailPass(ctx, t)
+		defer look()
+		began := time.Now()
+		if err := laptop.Mail(ctx, t).AddAddressBlocksForTest(ctx, addresses, 250); err != nil {
 			t.Fatalf("fill Dana's block set: %v", err)
 		}
+		t.Logf("%d blocks were filed in %s", len(addresses), time.Since(began))
 		history := laptop.History(ctx, t)
 		if history.Count != blockMaxCount || history.Entries.Len() != blockMaxCount {
 			t.Fatalf("the history lists %d blocks of %d entries, not %d", history.Count, history.Entries.Len(), blockMaxCount)
@@ -850,6 +892,7 @@ func TestE2eUserBw2FiveThousand(t *testing.T) {
 		if history.Oldest == nil || history.Oldest.Len() == 0 {
 			t.Error("a full block set names no oldest block to undo")
 		}
+		look()
 		bw.AwaitRefused(ctx, t, addresses[len(addresses)-1])
 
 		mta := bw.dial(ctx, t, 0)

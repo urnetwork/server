@@ -88,9 +88,9 @@ func (self *attach14Case) close() {
 // See the file's comment.
 func TestE2eUserAttach14(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "ATTACH-14", nil)
 	executable := buildUserGatewayUr(t)
 	qualification := qualifyUserReview(t, "ATTACH-14", 2)
-	closing := newCaseClose(t, "ATTACH-14", nil)
 	closing.leaveOut("the case buys and sends nothing", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads the network's log around each step: one base for the pushed policy and none for a hide or a label", sidecartest.CaseCheckRecord)
 	stores := t.TempDir()
@@ -124,6 +124,7 @@ func TestE2eUserAttach14(t *testing.T) {
 		world := NewItBridgeWorld(t, settings)
 		defer world.world.Close()
 		defer world.Close()
+		closing.Plant(world.world.T3().Net().Capture(), "port label", attach14Site)
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
 
@@ -735,7 +736,9 @@ func attach14Listed(role *device.Bridge) []uint16 {
 
 // One connection from the phone to a service on the laptop.
 type attach14Flow struct {
-	conn    net.Conn
+	conn net.Conn
+	// where it went, which a connection that ended no longer says
+	target  netip.AddrPort
 	reader  *bufio.Reader
 	service *itBridgeService
 }
@@ -745,12 +748,13 @@ func (self *attach14Case) openFlow(t testing.TB, ctx context.Context, port uint1
 	t.Helper()
 	step, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	conn, err := self.phone.peer.currentWire().DialTcp(step, netip.AddrPortFrom(self.address, port))
+	target := netip.AddrPortFrom(self.address, port)
+	conn, err := self.phone.peer.currentWire().DialTcp(step, target)
 	if err != nil {
 		self.world.FailProgress(t, fmt.Sprintf("the phone opens the laptop's port %d", port), err, nil)
 	}
 	t.Cleanup(func() { conn.Close() })
-	flow := &attach14Flow{conn: conn, reader: bufio.NewReaderSize(conn, 4096), service: self.services[port]}
+	flow := &attach14Flow{conn: conn, target: target, reader: bufio.NewReaderSize(conn, 4096), service: self.services[port]}
 	flow.requireEcho(t, self.world)
 	return flow
 }
@@ -761,7 +765,7 @@ func (self *attach14Flow) echo(world *ItBridgeWorld, timeout time.Duration) erro
 	if err := self.conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
-	if _, err := self.conn.Write(itBridgeRequest("phone", nonce, self.conn.RemoteAddr().String())); err != nil {
+	if _, err := self.conn.Write(itBridgeRequest("phone", nonce, self.target.String())); err != nil {
 		return err
 	}
 	line, err := self.reader.ReadString('\n')

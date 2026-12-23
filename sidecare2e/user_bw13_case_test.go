@@ -47,7 +47,20 @@ func newBw13Issue(list *bwList, to string, subject string) *bwDelivery {
 	return &bwDelivery{From: list.Bounce, To: []string{to}, Message: list.Message(to, subject, "In this one: "+subject+".")}
 }
 
-// Sends one message over a connection of its own, and answers what the receiver said of it.
+// Mails deliveries to the address dnsAnswer leads to, all of which the receiver takes, and counts what they draw of the
+// network's mail.
+func (self *bwCase) mail13(ctx context.Context, t testing.TB, dnsAnswer *WorldMailDns, deliveries ...*bwDelivery) {
+	t.Helper()
+	if err := deliverBwMail(ctx, self.World, dnsAnswer, self.settings.Sender, deliveries...); err != nil {
+		t.Fatal(err)
+	}
+	for _, delivery := range deliveries {
+		self.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
+	}
+}
+
+// Sends one message over a connection of its own, and answers what the receiver said of it. One that is taken draws on
+// the network's mail.
 func (self *bwCase) send13(ctx context.Context, t testing.TB, delivery *bwDelivery) *bw13Answer {
 	t.Helper()
 	source := delivery.Source
@@ -80,7 +93,11 @@ func (self *bwCase) send13(ctx context.Context, t testing.TB, delivery *bwDelive
 	if err != nil {
 		t.Fatalf("the end of %q: %v", delivery.Message.Subject, err)
 	}
-	return &bw13Answer{reply: reply}
+	answer := &bw13Answer{reply: reply}
+	if answer.taken() {
+		self.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
+	}
+	return answer
 }
 
 // Sends next's messages until the receiver refuses one, or with refused false takes one, as it does once it holds
@@ -132,7 +149,7 @@ func bw13Held(ctx context.Context, t testing.TB, device *bwApp) []string {
 	for _, folder := range []sidecar.MailFolder{sidecar.MailFolderAll, sidecar.MailFolderInbox, sidecar.MailFolderSpam, sidecar.MailFolderTrash} {
 		entries, err := listBwMessages(ctx, mail, folder)
 		if err != nil {
-			t.Fatalf("list the %s's %s: %v", device.Name, folder, err)
+			t.Fatalf("list the %s's mail folder %d: %v", device.Name, folder, err)
 		}
 		for _, entry := range entries {
 			subjects = append(subjects, entry.Entry.GetSubject())

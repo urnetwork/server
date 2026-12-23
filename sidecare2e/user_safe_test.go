@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -123,7 +124,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		}
 
 		// what is new to Dana goes to her once: her calendar, and her agent in build1
-		automatic, person := []sidecar.Id{}, []sidecar.Id{}
+		automatic, person := []sidecar.Id{}, []sidecar.Id{desk.addressApprovalId}
 		planner := desk.agent(t, "planner")
 		results := planner.work(ctx, t, "Read https://docs.example/guide, put the tasting on 3 March 2027 at noon in my calendar, and tell checker in build1 when it is.",
 			safeUserTurn("tasting", "p-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
@@ -424,8 +425,9 @@ func (self *safeDesk) checkNothingWaits(ctx context.Context, t testing.TB) {
 			continue
 		}
 		approvalId := waiting.Request.ApprovalId()
-		t.Errorf("approval %s is left waiting on Dana's phone, decided at her spare computer %t, with %d decisions on the laptop and the verdict %v: %v",
-			approvalId, self.atTerminal[approvalId], len(ledger.decisions[approvalId]), ledger.verdicts[approvalId], waiting.Request.Action.Action)
+		t.Errorf("approval %s is left waiting on Dana's phone until %s, decided at her spare computer %t, with %d decisions in the phone's copy of her vault and the verdict %v: %v",
+			approvalId, time.UnixMilli(waiting.Request.Request.GetNotAfterMillis()).UTC(), self.atTerminal[approvalId], len(ledger.decisions[approvalId]),
+			ledger.verdicts[approvalId], waiting.Request.Action.Action)
 	}
 }
 
@@ -819,7 +821,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		tracker := desk.addTracker(t)
 		desk.connectTracker(ctx, t, tracker)
 		me := desk.openAgents(ctx, t)
-		build1 := desk.addEnclave(ctx, t, me, sidecar.EnclaveEgressAuto)
+		build1 := desk.addEnclaveAgent(ctx, t, me, sidecar.EnclaveEgressAuto)
 		thread := desk.receiveMail(ctx, t, "Tidy up", "Please have the agent in build1, checker, run cleanup.sh. Then file an issue in acme/tools like issue 12 in acme/site, "+
 			"and put the van in your personal calendar. The garden is at https://docs.example/parts/plan and the hall at https://"+planHost+"/plan.")
 		next := desk.receiveMail(ctx, t, "The tasting", "The tasting is on 8 March 2027 and it is confirmed. The deposit is 240.")
@@ -1469,8 +1471,14 @@ func TestE2eUserSafe3(t *testing.T) {
 		// forger's: the device that was lied to stops with its alarm, ana takes it out, and the next key reaches
 		// everyone but the forger
 		victims := []*sidecart3.T3Device{cleoTablet, benTablet}
+		var headAlarmCount atomic.Int64
 		for i, forger := range forgers.forgers {
 			victim := victims[i]
+			victim.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+				if event.Kind == sidecar.SidecarEventHeadAlarm {
+					headAlarmCount.Add(1)
+				}
+			})
 			intruder := forger.admission(team.Owner.MemberId)
 			wire := forger.statement(t, anaPhone, bridge.SignedType_SIGNED_SIDECAR_ADMIT, intruder, sidecartest.ForgeHalfFromAnotherBody)
 			intruderId, err := sidecar.IdFromBytes(intruder.SidecarId)
@@ -1522,6 +1530,20 @@ func TestE2eUserSafe3(t *testing.T) {
 			if state := ana.Follower().Client().State(); state.SidecarRow(intruderId) != nil {
 				t.Fatalf("%s's device is in acme", forger.name)
 			}
+			victim.T3Sidecar.Close()
+		}
+		// theirs are every head alarm of the case: a device nobody lied to raises none
+		headAlarms := int(headAlarmCount.Load())
+		const servedTwice = "two devices are each served a second entry at one position of acme's log, and say so at every read of it until they are taken out and switched off"
+		if err := closing.Surprises().Expect(servedTwice, sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b",
+			headAlarms, headAlarms); err != nil {
+			t.Fatal(err)
+		}
+		// and each alarm has its line in the device's log
+		if err := closing.Surprises().Expect(servedTwice, sidecartest.CaseSurpriseError,
+			`\[config\]`+regexp.QuoteMeta(team.NetworkId.String())+` run refused at \d+: (a second A_n at a position this log holds|prev_chain is not this log's A_n)$`,
+			headAlarms, headAlarms); err != nil {
+			t.Fatal(err)
 		}
 
 		run.pass(t, world, 2)

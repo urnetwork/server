@@ -256,6 +256,33 @@ func (self *noticeCampaign) happened(reader *noticeReader, name string, at time.
 	}
 }
 
+// Runs do as on a day before the reader's network connected in this case: the connection path has put today's event
+// on record, which the campaign's clock has not reached. The event is back when do returns.
+func (self *noticeCampaign) beforeToday(reader *noticeReader, do func()) {
+	self.t.Helper()
+	today := server.NowUtc().Truncate(24 * time.Hour)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for last := model.NetworkLastConnectDay(self.ctx, reader.networkId); last == nil || last.Before(today); last = model.NetworkLastConnectDay(self.ctx, reader.networkId) {
+		select {
+		case <-self.ctx.Done():
+			self.t.Fatalf("%s connected, and no connection of today is on record", reader.email)
+		case <-ticker.C:
+		}
+	}
+	move := func(from string, to string) {
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_onboarding_event SET name = $3 WHERE network_id = $1 AND name = $2 AND $4 <= at`,
+				reader.networkId, from, to, today))
+		})
+	}
+	// a name no event of the server's has
+	const aside = "notice.connect.later"
+	move(model.EventConnectDay, aside)
+	defer move(aside, model.EventConnectDay)
+	do()
+}
+
 // The nightly scan, at now.
 func (self *noticeCampaign) scan(now time.Time) *controller.ReengagementScanResult {
 	self.t.Helper()

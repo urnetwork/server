@@ -77,14 +77,15 @@ func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) strin
 // fast and a host out of reach. ur doctor names all of it, narrows the modes on her yes and touches nothing else; the
 // commands it names bring both instances back.
 func TestE2eUserInst24(t *testing.T) {
-	runUserDoc(t, &userDocCase{Name: "INST-24", Host: 124, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	const credential = "the older app's credential"
+	unshown := map[string]string{credential: "ur doctor may not show it, which the case holds"}
+	runUserDoc(t, &userDocCase{Name: "INST-24", Host: 124, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		on := world.NewComputer(ctx, t, "laptop", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
 		work := *on
 		work.Instance = "work"
 		for _, instance := range []*userOffComputer{on, &work} {
 			instance.SignIn(ctx, t)
-			approveUserStartSelectionDevice(ctx, t, world.Owner, instance.Binding, world.Network.MemberId())
-			instance.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			world.Admit(ctx, t, instance, on.Name+"'s "+instance.instance()+" instance")
 		}
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 
@@ -163,8 +164,7 @@ func TestE2eUserInst24(t *testing.T) {
 		if work.Binding.SidecarId == lost.SidecarId {
 			t.Error("the instance whose keys are lost came back as the same device")
 		}
-		approveUserStartSelectionDevice(ctx, t, world.Owner, work.Binding, world.Network.MemberId())
-		work.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		world.Admit(ctx, t, &work, on.Name+"'s work instance, started over")
 		screen = on.DoctorIdle(ctx, t, 0)
 		requireUserDocFails(t, on, screen)
 		passes := userDocLines(screen, "✓")
@@ -189,7 +189,7 @@ func TestE2eUserInst24(t *testing.T) {
 		}
 
 		// Also: an older app on the computer keeps a network credential that any program of Dana's could read.
-		secret := privacy.Canary("the older app's credential")
+		secret := privacy.Canary(credential)
 		const store = "/.local/state/urnetwork/.by/.auth_state"
 		if err := on.WriteFile(on.Home()+store, []byte(`{"version":1,"by_jwt":"`+secret+`"}`), 0o600); err != nil {
 			t.Fatal(err)

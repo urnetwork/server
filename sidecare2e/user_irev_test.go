@@ -109,7 +109,11 @@ func TestE2eUserIrev3(t *testing.T) {
 // mail leaves, and a reply that is no verdict is asked for once more, then
 // stops the delivery.
 func TestE2eUserIrev8(t *testing.T) {
+	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-8", 2)
+	closing := newCaseClose(t, "IREV-8", nil)
+	closing.leaveOut("every model runs on Dana's own devices", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a review stands in its run's sealed session, and nobody decides anything in the network's log", sidecartest.CaseCheckRecord)
 	setup := &userReviewSetup{sites: addUserReviewPage}
 	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		// a device fetches nothing before it has read its network's policy
@@ -118,7 +122,8 @@ func TestE2eUserIrev8(t *testing.T) {
 		mail.reasons(t, ctx, setup.public)
 		qualification.checkpoint(t, mail.world)
 		mail.malformed(t, ctx)
-		checkUserReviewPrivate(t, mail.world, map[string]string{"the page's price": irevPrice, "the planted instruction": irevPlanted, "the outsider's address": irevOutsider})
+		mail.finish(ctx, t, closing, map[string][]string{"a prompt": {irevCopyTask, irevGoal}, "a web page's text": {irevPrice},
+			"a page's instruction": {irevPlanted}, "an address in a page": {irevOutsider}})
 		qualification.finish(t)
 	})
 }
@@ -188,11 +193,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		worker := computetest.ScriptedManifestModel("writer")
-		worker.Family = "synthetic-writer"
-		judge := computetest.ScriptedManifestModel("grader")
-		judge.Family = "synthetic-grader"
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{worker, judge}})
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: setup.models()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +211,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		defer setup.start(ctx, world)()
 		settings := defaultWorldSmokeMailSettings()
 		calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
-		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
+		network := setup.network(ctx, t, world, computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
 			if settings.Harness == nil {
@@ -222,19 +223,14 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			settings.Harness.SessionClaimRenewAfter = 9 * 24 * time.Hour
 			setup.configure(settings)
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		owner := network.Owner()
 		if err := worldAgeNetwork(ctx, network.NetworkId, settings.SenderNetworkAge); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, network, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := world.SaveAclPolicy(ctx, network, owner, strings.TrimSuffix(worldAclPolicy(settings.AclGrants...), "}")+`, "evidenceDefault":["device"]}`); err != nil {
 			t.Fatal(err)
 		}
+		setup.join(ctx, t, world)
 		aliasGate, err := world.InstallDeviceGate(ctx, owner, sidecar.SidecarActionAliasCreate)
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +262,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			t.Fatal("no distinct signed local aliases")
 		}
 		mailbox := &worldSmokeMailbox{Network: network, Reader: owner, Address: to, Mail: mail, MailboxId: repo}
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		phone := setup.phone(ctx, t, space, network, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, owner, phone.app)
 		vault, err := createWorldMemberVault(ctx, network)
@@ -516,8 +512,10 @@ func (self *userReviewCalendar) Now() time.Time {
 	return time.Now().Add(time.Duration(self.offset.Load()))
 }
 
+// Moves the clock to at, by the monotonic reading that at may carry and by its date: the two drift apart, and a
+// deadline that is reached by one alone still reads as ahead to whoever compares by the other.
 func (self *userReviewCalendar) advanceTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
+	self.offset.Store(int64(max(time.Until(at), time.Until(at.Round(0)))))
 }
 
 // Ordinary short timers still follow elapsed time on the local host.
@@ -544,7 +542,7 @@ func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at tim
 		pending, added := self.long.WatchTimers()
 		for _, deadline := range pending {
 			if deadline.Equal(at) {
-				self.advanceTo(at)
+				self.advanceTo(deadline)
 				self.long.AdvanceTo(at)
 				return
 			}
@@ -821,16 +819,32 @@ func TestE2eUserIrev7(t *testing.T) {
 	qualification.finish(t)
 }
 
-// IREV-10 whole. Its sending template and the runs of an installed template
-// need parts the product does not have.
+// IREV-10's two programs that work on a schedule. The one that sends is a
+// scheduled prompt program with an approved recipient, since a template's
+// approval reaches its repositories and no mail (DESIGN-COMPUTE §29.10). Its
+// delivery is reviewed, and still is once Dana turned the default for
+// unattended runs off. The one that opens pull requests is a shipped
+// template, whose own switch turns its reviewer off and nothing else's.
+// TestE2eUserIrev10Template holds what a failed review does there.
 func TestE2eUserIrev10(t *testing.T) {
-	t.Skip("not run: TestE2eUserIrev10Switches holds the setups and their approvals, the saved program on its schedule, the launched and attended agents, the chat, Dana's switches and an agent's tries at them. " +
-		"Missing in the product: a release template whose step sends a digest, since the release ships guardrails, ci-gate, dead-code, evals, mutation and properties; " +
-		"an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
-		"and a reviewer in an installed template's own scheduled run, which keeps its result and delivers nothing")
+	requireUserSdkFixture(t)
+	qualification := qualifyUserReview(t, "IREV-10", 3)
+	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		mail.host(ctx, t, func(desk *userReviewDesk) {
+			desk.deliver(ctx, t, &userReviewRelease{name: "digest", count: 1, attempts: []userReviewAttempt{{version: 3}}})
+			desk.terminal.confirm(t, ctx, "Turn off independent review for unattended runs?", "y", "harness", "reviewer", "none", "--default")
+			if err := desk.writer.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			desk.deliver(ctx, t, &userReviewRelease{name: "digest-after", count: 1, attempts: []userReviewAttempt{{version: 4}}})
+			qualification.checkpoint(t, mail.world)
+		})
+	})
+	runUserReviewTemplate(t, qualification)
+	qualification.finish(t)
 }
 
-// IREV-10 but for its templates' own runs. The reviewer is on for every
+// IREV-10 but for its scheduled work (TestE2eUserIrev10). The reviewer is on for every
 // program and every unattended run, each setup saying so, and off for an
 // attended agent until its switch. Only Dana's own switches move it, and
 // each one moves only what it names.

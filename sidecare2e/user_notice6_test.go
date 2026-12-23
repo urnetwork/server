@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -38,8 +39,14 @@ var notice6AccountTables = []string{"compute_account", "compute_charge_total", "
 // A closed account's three rows and the daily rows that keep them.
 var notice6Tables = append(slices.Clone(notice6AccountTables), "compute_charge_day")
 
-// What Postgres answers for the case's own interruption.
-const notice6Interrupted = "P0001"
+const (
+	// what Postgres answers for the case's own interruption
+	notice6Interrupted = "P0001"
+	// the note each account keeps, which no service may read
+	notice6NotePath = "kiln.txt"
+	notice6Note     = "The kiln is lit again on Thursday, after the glaze has dried."
+	notice6Screen   = "Ana's laptop"
+)
 
 // One person with an account of their own and a device on it.
 type notice6Account struct {
@@ -53,7 +60,7 @@ type notice6World struct {
 	*computeLedgerWorld
 }
 
-// Signs a person up, enrolls their device and buys ten credits.
+// Signs a person up, enrolls their device, saves a note on it and buys ten credits.
 func (self *notice6World) addAccount(ctx context.Context, t testing.TB, name string) *notice6Account {
 	t.Helper()
 	person, err := self.NewPerson(ctx, "notice6-"+name)
@@ -67,11 +74,24 @@ func (self *notice6World) addAccount(ctx context.Context, t testing.TB, name str
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the device keeps its log in the hosted store, as one from before the free tier's move does, and no plan stays
+	if err := worldNameHostedStore(ctx, person.PersonalNetworkId, true); err != nil {
+		t.Fatal(err)
+	}
 	devices, err := network.AddSidecars(ctx, 1, self.configureDevice)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := network.Bootstrap(ctx, devices[0]); err != nil {
+		t.Fatal(err)
+	}
+	notes, err := network.CreateRepo(ctx, devices[0], protocol.RepoKind_REPO_KIND_GENERAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeUserLife4File(ctx, t, notes, notice6NotePath, notice6Note, false)
+	readUserLife4File(ctx, t, notes, notice6NotePath, notice6Note)
+	if err := worldNameHostedStore(ctx, person.PersonalNetworkId, false); err != nil {
 		t.Fatal(err)
 	}
 	self.awaitApiProjection(ctx, devices[0])
@@ -261,7 +281,6 @@ func TestE2eUserNotice6(t *testing.T) {
 	closing.leaveOut("the case counts each kept and removed row by its table", sidecartest.CaseCheckOnce)
 	closing.leaveOut("the case moves the ledger's clock and reads each account's own totals", sidecartest.CaseCheckMoney)
 	closing.leaveOut("a deleted account's signed log goes with it", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the ledger's daily pass has no screen", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := &notice6World{computeLedgerWorld: newComputeLedgerWorld(t)}
 		defer world.Close()
@@ -290,6 +309,9 @@ func TestE2eUserNotice6(t *testing.T) {
 		ana, hal := world.addAccount(ctx, t, "ana"), world.addAccount(ctx, t, "hal")
 		ida, cyd := world.addAccount(ctx, t, "ida"), world.addAccount(ctx, t, "cyd")
 		accounts := []*notice6Account{ana, hal, ida, cyd}
+		closing.Screens().Showed(notice6Screen, "her note", notice6Note)
+		closing.Screens().Says(notice6Screen, "her note", notice6Note)
+		closing.Plant(world.T3().Net().Capture(), "note", notice6Note)
 		networkIds := []sidecar.Id{}
 		for _, account := range accounts {
 			networkIds = append(networkIds, account.networkId)

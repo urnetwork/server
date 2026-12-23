@@ -2,7 +2,7 @@
 
 // START-5, recovering with the 12 words after every device is lost (INTEGRATION.md): the whole journey in the app, the
 // thief's recovery that Dana's laptop shows and she vetoes there, a log forked under a recovering phone, a team where
-// the recovery key is one signature of two, and an island. The hosted log runs on the world's shared clock, which the
+// the recovery key is one signature of two. An island's is user_start_recovery_island_test.go. The hosted log runs on the world's shared clock, which the
 // 72 hour window passes on.
 
 package sidecare2e
@@ -116,13 +116,9 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 		// On a chaos run one of the stores she recovers from goes away and comes back, where the seed says.
 		cut := func(at uint64, block string) {
 			t.Helper()
-			if !run.Chaos || run.Seed%3 != at {
-				return
+			if run.Seed%3 == at {
+				cutUserStart(t, run, world, block)
 			}
-			if err := world.Restart(block); err != nil {
-				t.Fatalf("restart the %s: %v", block, err)
-			}
-			run.AddFaults(1)
 		}
 
 		// a new phone, signed in with her password alone
@@ -227,7 +223,8 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 			deviceNames[id] = name
 		}
 		closing.expect(&caseNetwork{
-			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames,
+			// the mail edge's stream reached the mail receiver
+			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames, reached: true,
 			draws: map[string]int64{sidecar.QuotaMeterMx: int64(len(subject + body))},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(data.repoId), path: userRecoveryPath,
 				versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(userRecoveryFile)}}}},
@@ -241,9 +238,22 @@ func runUserStart5Hosted(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// On a chaos run a service the case is about to read from goes away and comes back, which is one fault.
+func cutUserStart(t testing.TB, run *userVariantRun, world *World, block string) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if err := world.Restart(block); err != nil {
+		t.Fatalf("restart the %s: %v", block, err)
+	}
+	run.AddFaults(1)
+}
+
 // A thief has Dana's password and the paper her words were on. The recovery he starts shows on her laptop, where she
 // vetoes it and makes a new code for a compromise. His admits nothing, the old words are dead, and the new ones work.
 func TestE2eUserStart5Thief(t *testing.T) {
+	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -292,7 +302,8 @@ func TestE2eUserStart5Thief(t *testing.T) {
 			window, held := config.State().RecoveryWindow(stolen.StatementId)
 			return held && window.ClosedAt != 0, nil
 		})
-		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, thiefId.String()) {
+		// his phone still asks to join, as any phone that signs in does, and has no answer
+		if listed, err := laptop.run(ctx, "approve"); err != nil || strings.Contains(listed, shown.approvalId) {
 			t.Errorf("the laptop still lists the vetoed recovery: %v %q", err, listed)
 		}
 
@@ -325,6 +336,7 @@ func TestE2eUserStart5Thief(t *testing.T) {
 		enrollUserSdkPhone(ctx, t, replacement)
 		awaitUserRecoveryJoining(ctx, t, replacement.app.Core())
 		replacementId := replacement.app.Core().Identity().SidecarId
+		cutUserStart(t, run, world.World, WorldBlockGkm)
 		pending := submitUserStart5RecoveryInput(ctx, t, capture, replacement.app, fresh)
 		deadline := requireUserStart5Pending(t, pending, memberId, clock.Now())
 		if deadline.Before(stolenDeadline) {
@@ -366,12 +378,14 @@ func TestE2eUserStart5Thief(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
 // While Dana's new phone waits out its window, an api somebody took over shows it another history than the network's.
 // The phone stops with its alarm, and stays stopped when the true log is back and the window has passed.
 func TestE2eUserStart5ForkedLog(t *testing.T) {
+	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -398,6 +412,10 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 		expectUserStart5Alarms(t, closing, "Dana's laptop, which lies in a drawer", 1, 1)
 		if err := closing.Surprises().Expect("the phone was shown two histories of one network", sidecartest.CaseSurpriseAlarm,
 			"^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := closing.Surprises().Expect("the phone logs which entry of the other history it refused", sidecartest.CaseSurpriseError,
+			regexp.QuoteMeta("[config]"+network.NetworkId.String())+" run refused at \\d+: a second A_n at a position this log holds$", 0, 2); err != nil {
 			t.Fatal(err)
 		}
 
@@ -436,6 +454,7 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 		}
 
 		// the true log again, and the window passes
+		cutUserStart(t, run, world, WorldBlockGkm)
 		clock.advanceTo(deadline)
 		if active := activateUserRecovery(ctx, t, network.NetworkId, pending.StatementId); active.N == nil {
 			t.Fatalf("the window ended and the recovery did not activate: %+v", active)
@@ -463,6 +482,7 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 			statements:  []string{"recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner},
 		})
 		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -470,6 +490,7 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 // the words are one signature, and not before the window has passed. Ben has Ana's from the first day, and is admitted
 // when it ends. Cleo has nobody's, and is admitted only once Ana signs too.
 func TestE2eUserStart5Team(t *testing.T) {
+	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -591,6 +612,7 @@ func TestE2eUserStart5Team(t *testing.T) {
 		}
 		assertUserRecoveryHeld(t, cleo.phone.app.Core())
 		activateUserStart5(ctx, t, clock, team.NetworkId, ben.pending.StatementId)
+		cutUserStart(t, run, world, WorldBlockGkm)
 		anchorUserStart5(ctx, t, capture, ben.phone.app, ben.words)
 		if !standing(ben) || standing(cleo) {
 			t.Fatalf("after the window Ben stands %t and Cleo %t", standing(ben), standing(cleo))
@@ -622,58 +644,6 @@ func TestE2eUserStart5Team(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
-	})
-}
-
-// Dana's phone is her island: it holds her only store. She exports it to a disk, loses the phone, and brings it back
-// with the words. The export is hers to make today. No act of the product restores one yet, so the case ends where
-// Import says so.
-func runUserStart5Island(t *testing.T, run *userVariantRun) {
-	t.Helper()
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultUserVariantSettings(userVariantIsland)
-		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), caseBound("START-5"))
-		defer cancel()
-		phone := world.Phone
-		words := readUserStart5PrivateBindingInput(ctx, t, phone.app)
-		defer clear(words)
-		const note = "Dana's note on her own island"
-		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().CreateRepo("general", "Notes", false, callback)
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		userVariantResult(ctx, t, "write a note", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().Write(repoId, "note.txt", []byte(note), "", callback)
-		})
-		disk := t.TempDir()
-		userVariantResult(ctx, t, "export the island", func(callback sdk.SidecarResultCallback) { phone.app.Storage().Export(disk, callback) })
-		if err := phone.app.CloseAndWait(ctx); err != nil {
-			t.Fatalf("lose the phone: %v", err)
-		}
-
-		next := world.newApp(ctx, t)
-		enrollUserSdkPhone(ctx, t, next)
-		callback, answers := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-		next.app.Storage().Import(disk, callback)
-		select {
-		case answer := <-answers:
-			if answer.Error != nil || answer.Result == nil {
-				t.Fatalf("import the export on the new phone: %v", answer.Error)
-			}
-			if !answer.Result.Ok {
-				t.Skipf("START-5 on an island needs the act that restores an export into a new device's store, which storage_recover.go names as incomplete: Storage.Import answers %s, %q",
-					answer.Result.Code, answer.Result.Message)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-		anchorUserStart5(ctx, t, world.World.T3().Net().Capture(), next.app, words)
-		if file := userFindRead(ctx, t, next.app.GetEvs(), repoId, "note.txt", 0); string(file.Data) != note {
-			t.Fatal("the recovered island's note is not Dana's")
-		}
 		run.Complete()
 	})
 }

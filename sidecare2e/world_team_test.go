@@ -87,6 +87,12 @@ type WorldTeamSettings struct {
 	RoleMirrorPollInterval time.Duration
 	// How long a tagged admission lives, its not_after from its filing: 30 days, inside §7.8's 90.
 	TaggedAdmissionLife time.Duration
+	// The team has no directory until the test files it with fileDirectory: a team whose logs do not exist yet keeps
+	// recording, each member in their own vault (RECORD.md's D-RECORD-4).
+	LateDirectory bool
+	// Makes the team of the person's own network, on the team tier: a case whose person does both in the app. nil posts
+	// team-create and grants the tier (World.createTeam).
+	Create func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error)
 }
 
 func DefaultWorldTeamSettings() *WorldTeamSettings {
@@ -167,6 +173,8 @@ type WorldTeamMember struct {
 	Role bridge.MemberRole
 	// "Bearer <jwt>" for the team, naming the member, as POST /auth/network-switch mints one
 	Root string
+	// The join found every paid seat taken and waits, reaching nothing, until one is bought or freed (§20.9).
+	WaitingForSeat bool
 
 	stateLock sync.Mutex
 	devices   []*sidecart3.T3Device
@@ -197,6 +205,8 @@ type WorldTeamInvite struct {
 	Link string
 	// The device that made the fragment, which admits the invitee's first device.
 	Inviter *sidecart3.T3Device
+	// Every paid seat is taken, so the person will wait for one more (§20.9).
+	SeatsFull bool
 
 	invite *sidecar.MemberInvite
 }
@@ -296,20 +306,17 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 	if err != nil {
 		return nil, err
 	}
-	created := &model.CreateNetworkTeamResult{}
-	status, answer, err := self.t3.Api().Call(ctx, http.MethodPost, "/network/team-create", ownerPerson.PersonalRoot, &model.CreateNetworkTeamArgs{
-		NetworkName: worldTeamNetworkName(settings.Name),
-	})
+	create := settings.Create
+	if create == nil {
+		create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
+			return self.createTeam(ctx, person, networkName, settings.GrantPeriod)
+		}
+	}
+	created, err := create(ctx, ownerPerson, worldTeamNetworkName(settings.Name))
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK || json.Unmarshal(answer, created) != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
-		return nil, fmt.Errorf("POST /network/team-create: %d %s", status, strings.TrimSpace(string(answer)))
-	}
 	teamNetworkId := *created.NetworkId
-	if err := worldGrantTeamTier(ctx, teamNetworkId, settings.GrantPeriod); err != nil {
-		return nil, fmt.Errorf("the team tier: %w", err)
-	}
 	owner := &WorldTeamMember{
 		WorldPerson: ownerPerson,
 		MemberId:    sidecar.Id(*created.MemberId),
@@ -365,10 +372,30 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 			return nil, fmt.Errorf("%s's first ACL document: %w", settings.Name, err)
 		}
 	}
-	if err := team.fileDirectory(ctx, clients[0]); err != nil {
-		return nil, err
+	if !settings.LateDirectory {
+		if err := team.fileDirectory(ctx, clients[0]); err != nil {
+			return nil, err
+		}
 	}
 	return team, nil
+}
+
+// person's own network converted into a team through api's route, and granted the team tier for period.
+func (self *World) createTeam(ctx context.Context, person *WorldPerson, networkName string, period time.Duration) (*model.CreateNetworkTeamResult, error) {
+	created := &model.CreateNetworkTeamResult{}
+	status, answer, err := self.t3.Api().Call(ctx, http.MethodPost, "/network/team-create", person.PersonalRoot, &model.CreateNetworkTeamArgs{
+		NetworkName: networkName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK || json.Unmarshal(answer, created) != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
+		return nil, fmt.Errorf("POST /network/team-create: %d %s", status, strings.TrimSpace(string(answer)))
+	}
+	if err := worldGrantTeamTier(ctx, *created.NetworkId, period); err != nil {
+		return nil, fmt.Errorf("the team tier: %w", err)
+	}
+	return created, nil
 }
 
 // The bootstrapping Owner's device files the team directory's RepoCreate past base 1 and creates the repo, as ur
@@ -493,6 +520,8 @@ func (self *WorldTeam) Invite(ctx context.Context, inviter *WorldTeamMember, dev
 		Link:     link,
 		Inviter:  device,
 		invite:   invite,
+
+		SeatsFull: result.SeatsFull,
 	}, nil
 }
 
@@ -521,6 +550,8 @@ func (self *WorldTeam) Accept(ctx context.Context, person *WorldPerson, invite *
 		MemberId:    sidecar.Id(*result.MemberId),
 		Role:        invite.Role,
 		Root:        worldTeamCredential(self.NetworkId, self.networkName, person.UserId, *result.MemberId),
+
+		WaitingForSeat: result.WaitingForSeat,
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

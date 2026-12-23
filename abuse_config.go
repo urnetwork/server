@@ -415,7 +415,8 @@ func loadAbuseConfig(previous *AbuseConfig) (config *AbuseConfig) {
 	return
 }
 
-// A read and when it was taken.
+// A read and when it was taken. With no config it is no read: what forget
+// leaves.
 type abuseConfigRead struct {
 	config   *AbuseConfig
 	readTime time.Time
@@ -446,21 +447,29 @@ func newAbuseConfigReader(settings *AbuseConfigSettings) *abuseConfigReader {
 func (self *abuseConfigReader) get() *AbuseConfig {
 	now := self.now()
 	read := self.latest.Load()
-	if read != nil && now.Sub(read.readTime) < self.settings.RereadInterval {
+	held := read != nil && read.config != nil
+	if held && now.Sub(read.readTime) < self.settings.RereadInterval {
 		return read.config
 	}
 	if self.rereading.CompareAndSwap(false, true) {
 		defer self.rereading.Store(false)
-	} else if read != nil {
+	} else if held {
 		return read.config
 	}
 	var previous *AbuseConfig
-	if read != nil {
+	if held {
 		previous = read.config
 	}
 	config := self.load(previous)
-	self.latest.Store(&abuseConfigRead{config: config, readTime: now})
+	// a read that forget or another first read overtook is answered and not kept
+	self.latest.CompareAndSwap(read, &abuseConfigRead{config: config, readTime: now})
 	return config
+}
+
+// Forgets every read, one still under way included: its file may be the one
+// before a test's push.
+func (self *abuseConfigReader) forget() {
+	self.latest.Store(&abuseConfigRead{})
 }
 
 // The process's reader. The file is the process's, so it has one owner per
@@ -476,9 +485,9 @@ func GetAbuseConfig() *AbuseConfig {
 // at once, and the pop forgets it as quickly.
 func Testing_PushAbuseConfig(yaml string) func() {
 	pop := Config.PushSimpleResource(abuseConfigResourceName, []byte(yaml))
-	defaultAbuseConfigReader.latest.Store(nil)
+	defaultAbuseConfigReader.forget()
 	return func() {
 		pop()
-		defaultAbuseConfigReader.latest.Store(nil)
+		defaultAbuseConfigReader.forget()
 	}
 }

@@ -57,6 +57,10 @@ func (self *life7Network) addPhone(ctx context.Context, t testing.TB, world *Wor
 	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(ctx, self.network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
 	}
+	// a repo older than the phone: the laptop hands the phone its key once it is let in
+	awaitPassiveVaultT3(t, ctx, name+"'s key for the reports", func(context.Context) (bool, error) {
+		return device.app.Core().GkmRepoKeyHeld(self.repoId), nil
+	})
 	phone := openLife7Phone(ctx, t, world, device, name, platform)
 	phone.lease(ctx, t, self.repoId, "reports")
 	return phone
@@ -149,7 +153,12 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			network.phone.rest(ctx, t)
 		}
 		bodies := map[*life7Network]string{home: "The stove is mended.", work: "The workshop starts at nine."}
-		files, done := map[*life7Network]*sidecar.EvsFileInfo{}, make(chan func(), len(networks))
+		type written struct {
+			network *life7Network
+			file    *sidecar.EvsFileInfo
+			err     error
+		}
+		files, done := map[*life7Network]*sidecar.EvsFileInfo{}, make(chan written, len(networks))
 		for _, network := range networks {
 			evs, err := network.network.Owner().EvsClient()
 			if err != nil {
@@ -157,16 +166,15 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			}
 			go func() {
 				file, err := life7Write(ctx, evs.Repo(network.repoId), bodies[network])
-				done <- func() {
-					if err != nil {
-						t.Fatalf("write %s's report: %v", network.name, err)
-					}
-					files[network] = file
-				}
+				done <- written{network: network, file: file, err: err}
 			}()
 		}
 		for range networks {
-			(<-done)()
+			report := <-done
+			if report.err != nil {
+				t.Fatalf("write %s's report: %v", report.network.name, report.err)
+			}
+			files[report.network] = report.file
 		}
 		for _, network := range networks {
 			network.phone.wantReport(ctx, t, network.repoId, files[network], pushservice.WakeSettledSent, 1)
@@ -220,7 +228,8 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 }
 
 // Sam's iPhone runs three hours fast and the Android phone three hours slow, as after a flight with the time set by
-// hand.
+// hand. Each still learns of a report and shows it. What it signs meanwhile evs refuses (§11.8: a statement's time is
+// within ten minutes of evs's), and takes once Sam has set the clock right.
 func TestE2eUserLife7WrongClock(t *testing.T) {
 	reportUserCase(t, "LIFE-7", "default")
 	requireUserSdkFixture(t)
@@ -238,9 +247,10 @@ func TestE2eUserLife7WrongClock(t *testing.T) {
 		sender := startLife7Sender(ctx, t, world, nil, phones...)
 		defer sender.Close()
 		clock := sidecartest.NewCaseClock(nil, nil)
+		wrong := []*sidecartest.CaseClock{clock.Skewed(iphone.name, 3*time.Hour), clock.Skewed(android.name, -3*time.Hour)}
 		for index, phone := range phones {
 			phone.rest(ctx, t)
-			phone.device.setClock(clock.Skewed(phone.name, []time.Duration{3 * time.Hour, -3 * time.Hour}[index]))
+			phone.device.setClock(wrong[index])
 		}
 
 		const body = "The workshop starts at nine."
@@ -248,18 +258,32 @@ func TestE2eUserLife7WrongClock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, phone := range phones {
+		for index, phone := range phones {
 			phone.countFromHere(ctx, t)
 			file := network.report(ctx, t, body)
 			phone.wantReport(ctx, t, network.repoId, file, pushservice.WakeSettledSent, 1)
 			phone.reopen(ctx, t)
 			network.shows(ctx, t, phone, body, file)
 
-			// what Sam writes back is kept, and the laptop reads it as the phone's
-			answer := "Read on " + phone.name + "."
-			written, err := life7Write(ctx, phone.phone.app.Core().EvsClient().Repo(network.repoId), answer)
+			// Sam writes back. A write from a fast clock is sent again until evs's clock is there. One from a slow clock
+			// is refused, once the phone has signed it anew PushRebuildCount times, a second apart.
+			answer, reports := "Read on "+phone.name+".", phone.phone.app.Core().EvsClient().Repo(network.repoId)
+			attempt, stop := context.WithTimeout(ctx, 30*time.Second)
+			_, err := life7Write(attempt, reports, answer)
+			stop()
+			if stale := sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_TIME_STALE); err == nil || stale != (phone == android) {
+				t.Errorf("evs answered %s, whose clock is wrong, with %v", phone.name, err)
+			}
+			var kept bytes.Buffer
+			if head, err := evs.Repo(network.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: life7ReportPath, Fresh: true}, &kept); err != nil || head.PushId != file.PushId || kept.String() != body {
+				t.Fatalf("the laptop reads %q after %s's refused answer: %v", kept.String(), phone.name, err)
+			}
+
+			// Sam sets the clock right and writes it again, and the laptop reads it as the phone's
+			wrong[index].SetSkew(0)
+			written, err := life7Write(ctx, reports, answer)
 			if err != nil {
-				t.Fatalf("answer from %s, whose clock is wrong: %v", phone.name, err)
+				t.Fatalf("answer from %s, whose clock is right again: %v", phone.name, err)
 			}
 			userTeam1AwaitReadable(ctx, t, evs.Repo(network.repoId), life7ReportPath, written.Version)
 			var read bytes.Buffer

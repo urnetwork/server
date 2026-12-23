@@ -1,14 +1,14 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The real signed agent and native review budget gate on the hosted test
-// network. The device's daily tally is supplied by a private fixture. No
-// historic payments, broker settlements or hardware claims are inferred.
+// network. A private fixture supplies what the day spent before the run; the
+// device counts the run's own charges. No historic payments, broker
+// settlements or hardware claims are inferred.
 package sidecare2e
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -77,10 +77,10 @@ func spendReviewFixture(ledger *sidecar.BudgetLedger, day *sidecar.ComputeBudget
 // The most one call can cost at the published prices.
 const irevCallMost = 150_000_000
 
-// Carries the calls of one agent, and counts them on its day as the device's
-// paid path does: each holds its most before it is sent, and is settled at its
-// charge. The reviewer's two checks are held before the first of them, so what
-// the worker finds left is without the thirty cents, and it spends the rest.
+// Carries the calls of one agent, and reads what its day has left as each is
+// sent. The device counts what a call was charged before the next. The
+// reviewer's two checks are held before the first, so what the worker finds
+// left is without the thirty cents, and it spends the rest.
 type userReviewBudgetPath struct {
 	backend *userBot8ScriptedTeePath
 	ledger  *sidecar.BudgetLedger
@@ -108,19 +108,7 @@ func (self *userReviewBudgetPath) Infer(ctx context.Context, call *sidecar.Infer
 		if room != left {
 			return fmt.Errorf("the worker's call %d found %d left, want %d beside the two held checks", index+1, room, left)
 		}
-		id := sidecar.NewId()
-		if err := self.ledger.Hold(id, []*sidecar.ComputeBudget{self.day}, irevCallMost); err != nil {
-			return err
-		}
-		// settled once its charge is known, before the run hears of it and calls again
-		var settled error
-		err := self.backend.Infer(ctx, call, func(event *sidecar.InferEvent) {
-			if event.Kind == sidecar.InferEventUsage {
-				settled = self.ledger.Settle(id, self.charges[index])
-			}
-			emit(event)
-		})
-		return errors.Join(err, settled)
+		return self.backend.Infer(ctx, call, emit)
 	}
 	if index != len(self.charges) {
 		return fmt.Errorf("extra model dispatch %d", index+1)

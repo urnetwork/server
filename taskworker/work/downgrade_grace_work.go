@@ -67,17 +67,16 @@ func scheduleDowngradeGracePass(clientSession *session.ClientSession, tx server.
 }
 
 // The pass's dependencies in this process: the market's reason through the controller, the mode from sidecar.yml,
-// and no deletion job yet. storage-grace-delete builds the job; until it lands, a network at its end in mode on
-// stays overdue (urnetwork_downgrade_grace_overdue{reason="queue"}) and nothing is deleted.
+// and the deletion job's start, queued in the pass's transaction (taskworker/downgrade_grace_jobs.go). In a process
+// that does not link the job, a network at its end in mode on stays overdue
+// (urnetwork_downgrade_grace_overdue{reason="queue"}) and nothing is deleted.
 func downgradeGraceDeps() *model.DowngradeGraceDeps {
 	return &model.DowngradeGraceDeps{
 		ReadEndReason: controller.ReadNetworkFallEndReasonString,
 		Mode: func() server.SidecarDowngradeGraceMode {
 			return server.CurrentSidecarConfig().DowngradeGraceMode()
 		},
-		QueueDelete: func(ctx context.Context, tx server.PgTx, networkId server.Id, grace *model.NetworkDowngradeGrace) error {
-			return model.ErrDowngradeGraceDeleteUnavailable
-		},
+		QueueDelete: model.QueueDowngradeGraceDelete,
 	}
 }
 

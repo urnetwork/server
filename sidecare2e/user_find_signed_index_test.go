@@ -19,7 +19,8 @@ import (
 // FIND-1's file index moves while a phone holds a page. An ordinary overwrite,
 // not an erasure or cache drop, changes the signed state of its local search.
 func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
-	requireUserFindHosted(t)
+	run := newUserVariantRun(t, "FIND-1", userVariantHosted)
+	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
@@ -256,6 +257,9 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		checkHit(listed[0], replacement)
 		checkHit(listed[1], control)
 
+		// the phone's own index answers with evs away
+		loseUserFindEvs(t, world, run, func() { expect(newWord, replacement) })
+
 		// Enrollment (GKM ReaderKey) and the repo's signed reads (EVS) exercised
 		// the actual observers. Their heads include all HTTP header fields.
 		traffic := privacy.RequestLog("")
@@ -269,5 +273,6 @@ func TestE2eUserFind1SignedIndexMoves(t *testing.T) {
 		}
 		t.Logf("the enrolled phone moved from signed index v%d to v%d, expired its old page and opened the exact new and unchanged files",
 			originalPin.Version, replacementPin.Version)
+		run.Complete()
 	})
 }

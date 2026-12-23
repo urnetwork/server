@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // NOTICE-10 (QD-1725, QD-1762): what a person accepts about support is the whole text the policy's signers published, at
-// its version. The first version names the company that sorts the messages, in the line above the composer too. The second
-// replaces it whole, with the company named in the same policy's list alone, and stops the next message until accepted.
+// its version. The first version names the company that sorts the messages. The second replaces it whole, with the company
+// named in the same policy's list alone, and stops the next message until accepted.
 
 package sidecare2e
 
@@ -35,7 +35,8 @@ const (
 // and has an AI agent's help.
 var notice10Readers = []string{"a person runs and reviews support every day", "is copied on every message", "an AI agent helping sort and answer"}
 
-// The authored first version, as the release signs it, and the second in QD-1762's words, both over the one company.
+// The authored first version and the second in QD-1762's words, both over the one company. The first opens with the
+// sentence agents' readers are approved with, the one summary a recorded route takes; its own summary is held here.
 func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFlSupportRoute) {
 	t.Helper()
 	disclosures := readSafetyDisclosures(t)
@@ -48,9 +49,9 @@ func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFl
 	authored, words := disclosures[i], disclosures[i].English()
 	first = &userFlSupportRoute{
 		version: authored.Version, revision: authored.Revision, company: notice10Company,
-		summary: words.Summary, exposed: words.Exposed, private: words.Private,
+		summary: userFlTriageReads, exposed: append([]string{words.Summary}, words.Exposed...), private: words.Private,
 	}
-	if first.version != 1 || !strings.Contains(first.summary, notice10Company) || !strings.Contains(strings.Join(first.exposed, "\n"), notice10Company) {
+	if first.version != 1 || !strings.Contains(words.Summary, notice10Company) || !strings.Contains(strings.Join(words.Exposed, "\n"), notice10Company) {
 		t.Fatalf("the authored first version does not name %s in its summary and its list: %+v", notice10Company, first)
 	}
 	_, second = userDec7Notices()
@@ -133,16 +134,15 @@ func TestE2eUserNotice10(t *testing.T) {
 		if err := cleo.phone.app.AckDisclosureShown(sidecar.SupportDisclosureId, int64(first.version), int64(first.revision), ""); !errors.Is(err, sidecar.ErrDisclosureChanged) {
 			t.Errorf("a tap that names no text answered %v, want ErrDisclosureChanged", err)
 		}
-		// The line above the composer is the summary, company and all. Reading it is not accepting the notice.
+		// The line above the composer is the summary. Reading it is not accepting the notice.
 		requireLine("before she accepted anything", first)
-		screens.Says(notice10Phone, notice10Line, notice10Company)
 		refuse("with the line above the composer read", "", notice10First)
 		if err := cleo.laptop.check.Require(ctx, sidecar.SupportDisclosureId, "en"); err == nil {
 			t.Error("reading the line on the phone accepted the notice for her laptop")
 		}
 		whole := cleo.requireUserDec7Notice(t, first, 0, false)
 		screens.Showed(notice10Phone, "the first notice", whole)
-		screens.Says(notice10Phone, "the first notice", append(slices.Clone(first.exposed), first.private...)...)
+		screens.Says(notice10Phone, "the first notice", slices.Concat([]string{notice10Company}, first.exposed, first.private)...)
 		requireNotice10Company(t, cleo)
 
 		cleo.acknowledge(t, ctx, first.summary)

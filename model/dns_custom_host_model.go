@@ -55,6 +55,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/socketsservice"
 
@@ -323,6 +324,13 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	if err != nil {
 		return nil, dnsRecordsApiError(err)
 	}
+	if (&DnsCustomHostRow{Owner: owner}).StrictMx() && mailRouteLinked() {
+		// the routers take mail for the host from here on
+		if _, err := ProjectMailRoutes(ctx, request.NetworkId, root); err != nil {
+			// the pass writes it within its round
+			glog.Warningf("[mail]the route of a custom MX host mapped just now waits for the pass: %v\n", err)
+		}
+	}
 	return answer, nil
 }
 
@@ -387,8 +395,13 @@ func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now tim
 	if installed := tlsLiveNamesSource.Load(); installed != nil {
 		live = *installed
 	}
+	settings := GetNetworkLogLocalSettings()
+	if settings.Unknown {
+		// a count without a Community network's names would let it take more than its own
+		return 0, ErrTlsPublishedNamesUnavailable
+	}
 	// Only abuse scanning adds program-page leases to a hosted projection.
-	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, GetNetworkLogLocalSettings().CommunityLocal, false)
+	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, settings.CommunityLocal, false)
 	if err != nil {
 		return 0, err
 	}

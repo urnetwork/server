@@ -154,17 +154,22 @@ func (self *directComputeWorld) restartBroker(ctx context.Context) {
 
 // Holds amount in the ledger as agentId's TEE call from Dana's laptop, against lines.
 func (self *userPay4Devices) hold(ctx context.Context, agentId sidecar.Id, amount int64) *computeledger.ComputeHoldAnswer {
+	self.t.Helper()
+	return self.holdAgent(ctx, self.laptop.device.Sidecar().Identity(), self.laptop.device.MemberId, agentId, amount)
+}
+
+// Asks the ledger for amount, for an agent on a member's device.
+func (self *directComputeWorld) holdAgent(ctx context.Context, identity *sidecar.SidecarIdentity, memberId, agentId sidecar.Id, amount int64) *computeledger.ComputeHoldAnswer {
 	t := self.t
 	t.Helper()
-	identity := self.laptop.device.Sidecar().Identity()
-	subjects := &computeledger.ComputeBudgetSubjects{NetworkId: self.networkId, Kind: computemodel.ComputeChargeKindInference,
-		SidecarId: identity.SidecarId, AgentId: &agentId, MemberId: &self.laptop.device.MemberId}
+	subjects := &computeledger.ComputeBudgetSubjects{NetworkId: identity.NetworkId, Kind: computemodel.ComputeChargeKindInference,
+		SidecarId: identity.SidecarId, AgentId: &agentId, MemberId: &memberId}
 	lines, err := self.ledger.budgets(ctx, subjects)
 	if err != nil {
 		t.Fatal(err)
 	}
 	answer, err := computeledger.ComputeHold(self.env, ctx, self.computeLedgerWorld.settings, &computeledger.ComputeHoldRequest{
-		NetworkId: self.networkId, SidecarId: identity.SidecarId, MemberId: &self.laptop.device.MemberId, AgentId: &agentId,
+		NetworkId: identity.NetworkId, SidecarId: identity.SidecarId, MemberId: &memberId, AgentId: &agentId,
 		SubjectRef: sidecar.NewId(), Provider: 1, HoldNanoUsd: amount, ReserveNanoUsd: amount,
 		Kind: computemodel.ComputeChargeKindInference, Path: computemodel.ComputeHoldPathTee, Lines: lines, Budgets: self.ledger.budgets,
 	})
@@ -176,14 +181,20 @@ func (self *userPay4Devices) hold(ctx context.Context, agentId sidecar.Id, amoun
 
 // Charges agentId's earlier work of the day.
 func (self *userPay4Devices) spend(ctx context.Context, agentId sidecar.Id, amount int64) {
+	self.t.Helper()
+	self.spendAgent(ctx, self.laptop.device.Sidecar().Identity(), self.laptop.device.MemberId, agentId, amount)
+}
+
+// Charges the earlier work of the day of an agent on a member's device.
+func (self *directComputeWorld) spendAgent(ctx context.Context, identity *sidecar.SidecarIdentity, memberId, agentId sidecar.Id, amount int64) {
 	t := self.t
 	t.Helper()
-	hold := self.hold(ctx, agentId, amount)
+	hold := self.holdAgent(ctx, identity, memberId, agentId, amount)
 	if !hold.Admitted {
 		t.Fatalf("the agent's earlier work was refused: %+v", hold.Refusal)
 	}
 	if err := self.reportInference(ctx, &computeledger.ComputeSettleRequest{
-		NetworkId: self.networkId, OpKey: hold.OpKey, Path: computemodel.ComputeHoldPathTee, Budgets: self.ledger.budgets,
+		NetworkId: identity.NetworkId, OpKey: hold.OpKey, Path: computemodel.ComputeHoldPathTee, Budgets: self.ledger.budgets,
 		Outcome: &computeledger.ComputeOutcome{
 			Units:         computemodel.ComputeUnits{InputTokens: 100, OutputTokens: 20},
 			AmountNanoUsd: amount, CostNanoUsd: amount / 2, EndTime: hold.StartTime, SettleTime: hold.StartTime,
@@ -231,9 +242,14 @@ func (self *userPay4Devices) raisedDay(ctx context.Context, subjectId sidecar.Id
 
 // The registered agent a run is billed to, as the phone verifies its card.
 func (self *userPay4Devices) billingAgent(ctx context.Context, agent sidecar.HarnessAgent) sidecar.Id {
-	t := self.t
+	self.t.Helper()
+	return userPay4AgentId(ctx, self.t, self.laptop.device.Sidecar(), agent)
+}
+
+// The id an agent of core's Harness is registered under.
+func userPay4AgentId(ctx context.Context, t testing.TB, core *sidecar.Sidecar, agent sidecar.HarnessAgent) sidecar.Id {
 	t.Helper()
-	client, err := self.laptop.device.Sidecar().AgentsClient()
+	client, err := core.AgentsClient()
 	if err != nil {
 		t.Fatal(err)
 	}

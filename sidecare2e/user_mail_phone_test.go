@@ -15,7 +15,9 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -29,9 +31,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	executable := buildUserGatewayUr(t)
 	qualification := newUserVariantRun(t, "MAIL-1", string(userVariantHosted))
 	closing := newCaseClose(t, "MAIL-1", nil)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserMailSdkWorld(t, closing, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
@@ -39,7 +41,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		})
 		defer world.Close()
 		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		cut := &userMailCut{run: qualification, world: world, points: 3, blocks: []string{WorldBlockMxedge, WorldBlockEvs, WorldBlockSockets}}
 
@@ -51,6 +53,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 			sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		// a receiver opens only behind an approval gate, which no app installs yet
+		_, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+		defer func() { ungate() }()
 		awaitUserMailReceiver(ctx, t, phone.app)
 		coverage := awaitUserMailApp(ctx, t, phone.app).GetReceiverCoverage()
 		if coverage != sdk.SidecarReceiverCoverageForegroundOnly {
@@ -67,7 +72,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 
 		route := home.route(ctx, t, phone.app.Core(), home.domain)
 		identity := phone.app.Core().Identity()
-		vendor := sidecartest.NewFakeWakeVendor(sdk.SidecarPushPlatformApns, world.T3().Host().ClockOrReal())
+		vendor := newCaseWakeVendor(world, sdk.SidecarPushPlatformApns)
 		token := "fixture-mail1-apns-" + sidecar.NewId().String()
 		s12SdkResult(ctx, t, "register the phone for wakes", func(callback sdk.SidecarResultCallback) {
 			phone.app.SetPushToken(sdk.SidecarPushPlatformApns, token, callback)
@@ -80,9 +85,11 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		cut.point(t)
 
 		// Every device sleeps: the app is away, and the laptop's mail only ever read.
+		ungate()
 		if err := phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatal(err)
 		}
+		awaitUserMailListenerLapsed(ctx, t, world, home, route)
 		wakes := startUserMailWakeSender(ctx, t, world, vendor)
 		defer wakes.Close()
 
@@ -90,7 +97,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		capture := world.T3().Net().Capture()
 		const subject = "Your table is ready"
 		body := "Table nine is ready now. " + capture.CanaryText("a message to a sleeping phone")
-		from := sender.Address("host-" + capture.CanaryText("a sender's address")[:20])
+		from := sender.Address("host-" + capture.CanaryText("a sender's address"))
 		closing.Plant(capture, "the sender's address", from)
 		message, err := sender.Message(ctx, worldSenderAligned, from, home.address, subject, "table@"+sender.Domain(), body)
 		if err != nil {
@@ -100,6 +107,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		sending.SenderAddress, sending.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
 		sending.DeliveryTimeout = time.Minute
 		delivery := &WorldMailDelivery{Dns: route, From: from, To: []string{home.address}, Message: message}
+		before := offlineMailWakeCounters()
 		attempt := make(chan error, 1)
 		go func() { attempt <- world.DeliverMail(ctx, delivery, &sending) }()
 
@@ -111,9 +119,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 					wake = submission
 				}
 			case err := <-attempt:
-				t.Fatalf("the sender's session ended before the phone was woken: %v", err)
+				t.Fatalf("the sender's session ended before the phone was woken: %v\n%s", err, userMailWakeState(ctx, world, identity, before, wakes))
 			case <-ctx.Done():
-				t.Fatalf("the sleeping phone was not woken: %v", ctx.Err())
+				t.Fatalf("the sleeping phone was not woken: %v\n%s", ctx.Err(), userMailWakeState(context.WithoutCancel(ctx), world, identity, before, wakes))
 			}
 		}
 		if want := fmt.Sprintf(`{"aps":{"content-available":1},"t":"mail","v":%d}`, wake.Payload.Version); wake.Token != token || string(wake.Body) != want {
@@ -124,6 +132,12 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		phone.app = openPhone(t, phone)
 		s12SdkResult(ctx, t, "open Sam's app after the wake", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		// online comes before the app has read its configuration again, which the gate stands on
+		userRecoveryWait(ctx, t, "the reopened app to follow Sam's configuration", func() (bool, error) {
+			follower := phone.app.Core().ConfigFollower()
+			return follower != nil && follower.Client() != nil && follower.AclEngine() != nil, nil
+		})
+		_, ungate = gateUserDecPhone(ctx, t, phone.app.Core())
 		if err := <-attempt; err != nil {
 			if !offlineMailStartTlsRefused(err) {
 				t.Fatalf("the held session failed past STARTTLS: %v", err)
@@ -186,21 +200,28 @@ func TestE2eUserMail1Phone(t *testing.T) {
 			t.Error(err)
 		}
 
-		effects.Read(userMail1ListEffect, func(ctx context.Context) ([]string, error) {
-			page, err := laptopMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderAll, Limit: mailSettings.ListEntryCount})
-			if err != nil {
-				return nil, err
-			}
-			ids := []string{}
-			for _, entry := range page.Entries {
-				ids = append(ids, entry.Entry.GetMessageId())
-			}
-			return ids, nil
-		})
+		// the last move put the message in the trash, where it still lies once
+		effects.Read(userMail1ListEffect, userMailHeld(laptopMail))
 		closing.leaveOut("the case reads the message, its marks and the agent's run on each device in the step that made them", sidecartest.CaseCheckRecord)
 		closing.leaveOut("the message is a few hundred bytes; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
 		closing.finish(ctx, t)
 		qualification.Complete()
+	})
+}
+
+// Waits until sockets lists no receiver at the route: a closed app's lease outlives it (§9.5), and until that ends the MX
+// offers the sender's session to an app that is gone rather than holding it for the one it wakes.
+func awaitUserMailListenerLapsed(ctx context.Context, t testing.TB, world *World, home *userMailHome, dns *WorldMailDns) {
+	t.Helper()
+	route, err := model.GetMailRoute(ctx, model.MailRouteName(world.HostsSettings().DnsRoot, dns.MxHost))
+	if err != nil || route == nil || route.NetworkId != home.network.NetworkId {
+		t.Fatalf("Sam's projected mail route: %+v, %v", route, err)
+	}
+	name := (&mxedgeservice.MailRoute{Host: route.Host}).SocketName()
+	store := model.NewSocketStore(nil, nil)
+	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the closed app's receiver to leave the listeners", func(ctx context.Context) (bool, error) {
+		listeners, err := store.ListListeners(ctx, connect.Id(route.NetworkId), []byte(name))
+		return err == nil && len(listeners) == 0, err
 	})
 }
 
@@ -260,6 +281,29 @@ func moveUserMailRow(ctx context.Context, t testing.TB, inbox *sdk.SidecarMailIn
 		left, err := onLaptop(ctx, move.from)
 		return err == nil && left == nil, nil
 	})
+}
+
+// Where a wake that never came stopped: what mxedge held and hinted since before, whether the phone still has its token
+// and hints, and what the push sender did.
+func userMailWakeState(ctx context.Context, world *World, identity *sidecar.SidecarIdentity, before map[string]float64, wakes *pushservice.WakeSender) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	counts := offlineMailWakeCounters()
+	for key, count := range counts {
+		if counts[key] = count - before[key]; counts[key] == 0 {
+			delete(counts, key)
+		}
+	}
+	redis, clientId := world.T3().Host().Redis, connect.Id(identity.ClientId)
+	_, hasToken, tokenErr := redis.Get(ctx, pushservice.HintTokenKey(clientId))
+	topics := []string{}
+	hints, hintErr := redis.StreamRange(ctx, pushservice.HintStreamKey(clientId), "", 100)
+	for _, raw := range hints {
+		if hint, err := pushservice.ParseHintEntry(raw); err == nil {
+			topics = append(topics, hint.Topic)
+		}
+	}
+	return fmt.Sprintf("mxedge and push %v; the phone's token stands: %t (%v), its hints: %q (%v); the push sender: %+v", counts, hasToken, tokenErr, topics, hintErr, wakes.Stats())
 }
 
 // The push sender, which reaches a stand-in for the phone maker's push service alone.

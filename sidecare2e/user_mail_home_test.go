@@ -15,6 +15,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -34,6 +35,8 @@ type userMailHome struct {
 	root       string
 	components []string
 	admit      func(ctx context.Context, t testing.TB, phone *userSdkPhone)
+	// The laptop indexes the mail it takes in, as an app does by itself, so Sam can search it.
+	searches bool
 	// What the case's close asks of a network that keeps its own store. Nil for a hosted one.
 	kept func(ctx context.Context, t testing.TB, closing *caseClose)
 }
@@ -213,6 +216,12 @@ func (self *userMailHome) route(ctx context.Context, t testing.TB, core *sidecar
 // Sends one message to address as the shop's own server does, and tries again as that server would.
 func (self *userMailHome) deliver(ctx context.Context, t testing.TB, route *WorldMailDns, local, address, subject, messageId, body string) {
 	t.Helper()
+	self.deliverDuring(ctx, t, route, local, address, subject, messageId, body, nil)
+}
+
+// As deliver, with what happens once the receiver has taken the envelope and before it has the message. Nil is nothing.
+func (self *userMailHome) deliverDuring(ctx context.Context, t testing.TB, route *WorldMailDns, local, address, subject, messageId, body string, during func() error) {
+	t.Helper()
 	sender := self.world.dnssec.sender
 	from := sender.Address(local)
 	message, err := sender.Message(ctx, worldSenderAligned, from, address, subject, messageId, body)
@@ -221,7 +230,7 @@ func (self *userMailHome) deliver(ctx context.Context, t testing.TB, route *Worl
 	}
 	source := *self.settings
 	source.SenderAddress, source.SenderHelo = sender.Source(worldSenderAligned), sender.settings.MtaHost
-	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message}, &source)
+	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message, AfterRcpt: during}, &source)
 }
 
 // A new phone of Sam's, admitted from his laptop, on which he turned on approvals by his face. The answer ends the
@@ -231,7 +240,16 @@ func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, component
 	face := newUserHumanAuthenticator(t)
 	phone := openUserSdkPhoneWithApp(ctx, t, self.space, self.root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = face
-		return openUserSdkApp(t, phone)
+		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings,
+			func(settings *sidecar.SidecarSettings) {
+				// the phone indexes what it writes to a store that takes storage format 2
+				settings.Storage.Format2 = self.searches
+			})
+		if err != nil {
+			t.Fatalf("open the SDK app: %v", err)
+		}
+		hearCaseApp(t, app)
+		return app
 	}, slices.Concat(components, self.components)...)
 	opened := false
 	defer func() {
@@ -241,12 +259,40 @@ func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, component
 	}()
 	self.admit(ctx, t, phone)
 	awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
+	awaitUserMailKeys(ctx, t, phone.app.Core())
 	_, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
 	(&userHumanWorld{phone: phone, owner: self.laptop, person: face}).registerPresence(ctx, t)
 	opened = true
 	return phone, func() {
 		ungate()
 		phone.close(t)
+	}
+}
+
+// Waits until a device just admitted holds the keys of its person's mail, which another of their devices sends it. Until
+// then its app answers that the mail is not there yet.
+func awaitUserMailKeys(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	sidecarId := core.Identity().SidecarId
+	acl, err := core.ConfigFollower().VerifiedState().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, repoId := range acl.RepoIds() {
+		kind := acl.Repo(repoId).GetKind()
+		if kind != protocol.RepoKind_REPO_KIND_MAILCFG && kind != protocol.RepoKind_REPO_KIND_MAILBOX {
+			continue
+		}
+		count++
+		userRecoveryWait(ctx, t, "the new device's key to a repo of "+kind.String(), func() (bool, error) {
+			// a ref's name is sealed, so deriving it takes the repo's key
+			_, err := core.EvsClient().Repo(repoId).RefIdOf(ctx, sidecar.RecordStreamRefName(sidecarId))
+			return err == nil, err
+		})
+	}
+	if count < 2 {
+		t.Fatalf("the new device's configuration names %d mail repos", count)
 	}
 }
 
@@ -447,11 +493,11 @@ func approveUserMailBook(ctx context.Context, t testing.TB, sam *casePerson, dev
 	t.Helper()
 	held := userMailBook(t, act)
 	if held.Ok || held.ApprovalId == "" || held.Address != "" {
-		t.Fatalf("the %s's act did not wait for the person: %+v", device, held)
+		t.Fatalf("the act on %s did not wait for the person: %+v", device, held)
 	}
 	sam.approve(ctx, t, device, app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{reads}})
 	var done *userMailBookAnswer
-	userRecoveryWait(ctx, t, "the approved act on the "+device, func() (bool, error) {
+	userRecoveryWait(ctx, t, "the approved act on "+device, func() (bool, error) {
 		done = userMailBook(t, act)
 		if !done.Ok && done.ApprovalId != held.ApprovalId {
 			t.Fatalf("the approved act answered %+v", done)
@@ -549,12 +595,11 @@ func newUserMailSdkWorld(t testing.TB, closing *caseClose, adjust func(*WorldSet
 	t.Helper()
 	return newUserSdkWorld(t, func(settings *WorldSettings) {
 		settings.Blocks = userMailWorldBlocks()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 		if adjust != nil {
 			adjust(settings)
 		}
-		closing.join(settings)
+		joinUserMailWorld(closing, settings)
 	})
 }
 
@@ -592,9 +637,3 @@ func (self *userMailCut) point(t testing.TB) {
 
 // How long the owner's decision keeps a rotated address.
 const userMailRotationKeep = 30 * 24 * time.Hour
-
-// What the close leaves out in the MAIL cases whose steps already read it.
-func leaveOutUserMailReads(closing *caseClose) {
-	closing.leaveOut("each step reads the message, the entry or the record on the device that made it and on another", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the messages are a few hundred bytes each; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
-}

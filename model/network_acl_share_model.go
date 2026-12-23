@@ -149,7 +149,7 @@ func CreateNetworkAclInvite(
 	if err := checkNetworkBridgeShareTable(targetTable, targetTableVersion); err != nil {
 		return nil, err
 	}
-	if err := checkNetworkBridgeShareOutbound(ctx, networkId); err != nil {
+	if err := awaitNetworkBridgeShareOutbound(ctx, networkId, DefaultNetworkBridgeShareSettings()); err != nil {
 		return nil, err
 	}
 	invite := &NetworkAclInvite{
@@ -285,7 +285,7 @@ func ClaimNetworkAclInvite(ctx context.Context, invitedNetworkId server.Id, code
 		return nil, err
 	}
 	// a share is X's outbound share wherever Y binds it: §21.7's standing again
-	if err := checkNetworkBridgeShareOutbound(ctx, invite.NetworkId); err != nil {
+	if err := awaitNetworkBridgeShareOutbound(ctx, invite.NetworkId, DefaultNetworkBridgeShareSettings()); err != nil {
 		return nil, err
 	}
 

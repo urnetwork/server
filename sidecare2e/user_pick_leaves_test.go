@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,6 +156,8 @@ type userPick14Request struct {
 	service, method, path string
 	// the names of its headers, sorted
 	headers []string
+	// the header that tells the broker of a model call, beside the sealed envelope it relays unread
+	call string
 }
 
 func (self userPick14Request) String() string {
@@ -180,8 +183,11 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 			}
 			request := userPick14Request{service: service, method: method, path: path}
 			for _, line := range lines[1:] {
-				name, _, _ := strings.Cut(line, ":")
+				name, value, _ := strings.Cut(line, ":")
 				request.headers = append(request.headers, name)
+				if name == "Ur-Compute-Infer" {
+					request.call = strings.TrimSpace(value)
+				}
 			}
 			slices.Sort(request.headers)
 			requests = append(requests, request)
@@ -221,6 +227,43 @@ func userPick14Broker(requests []userPick14Request) []string {
 	}
 	slices.Sort(shapes)
 	return shapes
+}
+
+// All that a run told the broker in the clear of the calls it prepared and made, in no order, without what is random in
+// each: its ids, its nonce and the instance it took.
+func userPick14Told(t testing.TB, prepares []*protocol.InferPrepareRequest, requests []userPick14Request) []string {
+	t.Helper()
+	told := []string{}
+	tell := func(message proto.Message, agentId []byte) {
+		if unknown := message.ProtoReflect().GetUnknown(); len(unknown) != 0 {
+			t.Errorf("a call tells the broker what it has no field for: %x", unknown)
+		}
+		told = append(told, fmt.Sprintf("%s %v, by an agent's id of %d bytes", message.ProtoReflect().Descriptor().Name(), message, len(agentId)))
+	}
+	for _, prepare := range prepares {
+		agentId := prepare.GetAgentId()
+		prepare = proto.CloneOf(prepare)
+		prepare.RequestId, prepare.AgentId = nil, nil
+		tell(prepare, agentId)
+	}
+	for _, request := range requests {
+		if request.call == "" {
+			continue
+		}
+		header := &protocol.ComputeInferHeader{}
+		encoded, err := base64.RawURLEncoding.DecodeString(request.call)
+		if err == nil {
+			err = proto.Unmarshal(encoded, header)
+		}
+		if err != nil {
+			t.Fatalf("read what a call tells the broker: %v", err)
+		}
+		agentId := header.GetAgentId()
+		header.InstanceId, header.E2ENonce, header.RequestId, header.AgentId = "", "", nil, nil
+		tell(header, agentId)
+	}
+	slices.Sort(told)
+	return told
 }
 
 // The tag every row of the picker shows is worked out on the device, from its release and the signed policy. No service
@@ -284,9 +327,40 @@ func TestE2eUserPick14(t *testing.T) {
 			t.Errorf("looking through the picker asked the services for %v", requests)
 		}
 
-		// Her three picks are each a push to her vault, and nothing else is asked of any service.
+		// Her three picks are each a push to her vault, and nothing else is asked of any service. A push of her vault first
+		// asks gkm about the vault's key, and a device without a token for it asks api for one: another setting that she
+		// keeps beside her picks shows those requests, and a pick makes no other.
 		picked := map[sidecar.PickerTask]string{sidecar.PickerFiles: userPickQwen, sidecar.PickerHardBug: pair, sidecar.PickerQuickFix: userPickGemma26b}
 		vaultPath := "/evs/v1/repos/" + fmt.Sprintf("%x", team.vault.Bytes()) + "/"
+		inVault := func(request userPick14Request) bool {
+			return request.service == WorldBlockEvs && strings.HasPrefix(request.path, vaultPath)
+		}
+		pushed := func(what string) []userPick14Request {
+			t.Helper()
+			requests := []userPick14Request{}
+			userRecoveryWait(ctx, t, what+" in the vault", func() (bool, error) {
+				requests = append(requests, ingress.since(t)...)
+				return slices.ContainsFunc(requests, func(request userPick14Request) bool {
+					return inVault(request) && request.method == http.MethodPost && request.path == vaultPath+"push"
+				}), nil
+			})
+			return requests
+		}
+		if err := desktop.app.Models().SetSettings(`{"mcp_mail":false}`); err != nil {
+			t.Fatalf("keep another setting: %v", err)
+		}
+		anyPush := map[string]bool{}
+		for _, request := range pushed("another setting") {
+			switch userPick14Id.ReplaceAllString(request.String(), "{id}") {
+			case WorldBlockGkm + " GET /gkm/groups/{id}/gen", "api POST /oauth/token":
+				anyPush[request.String()] = true
+			default:
+				if !inVault(request) {
+					t.Errorf("a push of the vault asked the services for %s", request)
+				}
+			}
+		}
+		ingress.settle(t, ctx)
 		for _, task := range sidecar.PickerTasks() {
 			if picked[task] == "" {
 				continue
@@ -294,15 +368,8 @@ func TestE2eUserPick14(t *testing.T) {
 			if err := desktop.pick(task, desktop.picker(t, task, false).Entry(picked[task])); err != nil {
 				t.Fatalf("pick %s for %s: %v", picked[task], task.Label(), err)
 			}
-			requests := []userPick14Request{}
-			userRecoveryWait(ctx, t, "the pick for "+task.Label()+" in the vault", func() (bool, error) {
-				requests = append(requests, ingress.since(t)...)
-				return slices.ContainsFunc(requests, func(request userPick14Request) bool {
-					return request.service == WorldBlockEvs && request.method == http.MethodPost && request.path == vaultPath+"push"
-				}), nil
-			})
-			for _, request := range requests {
-				if request.service != WorldBlockEvs || !strings.HasPrefix(request.path, vaultPath) {
+			for _, request := range pushed("the pick for " + task.Label()) {
+				if !inVault(request) && !anyPush[request.String()] {
 					t.Errorf("the pick for %s asked the services for %s", task.Label(), request)
 				}
 			}
@@ -316,7 +383,7 @@ func TestE2eUserPick14(t *testing.T) {
 		// Step 2: a run on the Files pick, between two that name the model themselves in a run of no type. The first of them
 		// opens the evidence each later call has at hand.
 		called := userPickQwen + " " + sidecar.RecordModelCallRouteTee
-		shapes := [][]string{}
+		shapes, told := [][]string{}, [][]string{}
 		for index, run := range []struct {
 			name, model string
 			task        sidecar.PickerTask
@@ -329,24 +396,38 @@ func TestE2eUserPick14(t *testing.T) {
 			if calls := world.tee.chutes.Calls(); len(calls) != index+1 {
 				t.Fatalf("after %s Chutes has %d calls", run.name, len(calls))
 			}
-			shapes = append(shapes, userPick14Broker(ingress.since(t)))
-			named := 0
-			for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, worldBlockComputeLedger+" request body")[prepared:] {
-				request := &protocol.InferPrepareRequest{}
-				if proto.Unmarshal(body, request) != nil || request.GetModel() != userPickTeeQwen {
-					continue
+			// A run prepares its call, and as the answer ends the call that may follow (D-CACHE-21), each by the name of the
+			// model at its effort. A request is kept as its handler ends, which may be a moment after the run has its answer.
+			prepares := func() []*protocol.InferPrepareRequest {
+				named := []*protocol.InferPrepareRequest{}
+				for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, worldBlockComputeLedger+" request body")[prepared:] {
+					request := &protocol.InferPrepareRequest{}
+					if proto.Unmarshal(body, request) == nil && request.GetModel() == userPickQwen {
+						named = append(named, request)
+					}
 				}
-				named++
-				if len(request.ProtoReflect().GetUnknown()) != 0 {
-					t.Errorf("%s's prepare holds fields the broker does not know: %x", run.name, request.ProtoReflect().GetUnknown())
-				}
+				return named
 			}
-			if named != 1 {
-				t.Errorf("%s prepared %d calls on %s", run.name, named, userPickTeeQwen)
+			requests := []userPick14Request{}
+			userRecoveryWait(ctx, t, "the broker to have relayed "+run.name+"'s call and prepared the next", func() (bool, error) {
+				named := len(prepares())
+				requests = append(requests, ingress.since(t)...)
+				return 2 <= named && slices.ContainsFunc(requests, func(request userPick14Request) bool {
+					return request.service == worldBlockComputeLedger && strings.HasSuffix(request.path, "/v1/infer")
+				}), fmt.Errorf("it prepared %d calls on %s and was asked for %v", named, userPickQwen, requests)
+			})
+			shapes = append(shapes, userPick14Broker(requests))
+			named := prepares()
+			if len(named) != 2 {
+				t.Errorf("%s prepared %d calls on %s, want its own and the next", run.name, len(named), userPickQwen)
 			}
+			told = append(told, userPick14Told(t, named, requests))
 		}
 		if len(shapes[1]) == 0 || !slices.Equal(shapes[1], shapes[2]) {
 			t.Errorf("a picked run asked the broker for\n%s\nwhere a run that names its model asks for\n%s", strings.Join(shapes[2], "\n"), strings.Join(shapes[1], "\n"))
+		}
+		if len(told[1]) != 3 || !slices.Equal(told[1], told[2]) {
+			t.Errorf("a picked run told the broker\n%s\nwhere a run that names its model tells it of its two prepares and its call\n%s", strings.Join(told[2], "\n"), strings.Join(told[1], "\n"))
 		}
 		networkId := desktop.device.Sidecar().Identity().NetworkId
 		world.bookNetworks(ctx, networkId)
@@ -370,21 +451,38 @@ func TestE2eUserPick14(t *testing.T) {
 			t.Errorf("the bench ran %d times more", *runs-benched)
 		}
 
-		// Also: Ana reads her Team's record, which has Dana's calls and none of her picks. Dana's vault is not hers to read.
+		// Also: Ana reads her Team's record, which has what each of Dana's runs cost and none of her picks. The calls
+		// themselves are in Dana's vault alone (RECORD.md 6.3), which is not Ana's to read.
 		world.checkCalls(t, ctx, closing, phone.device, team.vault, called, called, called)
-		calls := 0
-		for _, entry := range team.entries(t, ctx, desktop.device.T3Device) {
-			if entry.Header.Kind() == sidecar.RecordKindModelCall {
-				calls++
+		record, err := desktop.device.Sidecar().Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entries []*sidecar.RecordReadEntry
+		userRecoveryWait(ctx, t, "what Dana's three runs cost in the Team's record", func() (bool, error) {
+			if err := record.Flush(ctx); err != nil {
+				return false, err
 			}
+			entries = team.entries(t, ctx, desktop.device.T3Device)
+			kinds, costs := map[sidecar.RecordKind]int{}, map[string]bool{}
+			for _, entry := range entries {
+				kinds[entry.Header.Kind()]++
+				cost := &protocol.RunCostBody{}
+				if entry.Header.Kind() != sidecar.RecordKindCost || proto.Unmarshal(entry.Body, cost) != nil || len(cost.GetUsage()) != 1 {
+					continue
+				}
+				if usage := cost.GetUsage()[0]; usage.GetModel() == userPickQwen && usage.GetCalls() == 1 {
+					costs[string(entry.Header.Header.GetRunId())] = true
+				}
+			}
+			return len(costs) == 3, fmt.Errorf("it holds %v, with one call on %s in %d runs", kinds, userPickQwen, len(costs))
+		})
+		for _, entry := range entries {
 			for _, secret := range []string{pair, userPickGemma26b, string(sidecar.PickerHardBug), string(sidecar.PickerQuickFix), userPickProjected} {
 				if bytes.Contains(entry.Body, []byte(secret)) || bytes.Contains(entry.SignedBytes, []byte(secret)) {
 					t.Errorf("a %s entry of the Team's record holds %q", entry.Header.Kind(), secret)
 				}
 			}
-		}
-		if calls < 3 {
-			t.Errorf("the Team's record has %d of Dana's calls", calls)
 		}
 		admin, err := team.admin.EvsClient()
 		if err != nil {

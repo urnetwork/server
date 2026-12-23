@@ -54,6 +54,7 @@ type life4Store struct {
 // stays whole.
 func runUserLife4Store(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newLife4Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		defer server.Vault.PushSimpleResource("stripe.yml", []byte("api:\n  token: "+userLife4CloseStripeToken+"\n"))()
 		privacy := newUserVariantPrivacy(t)
@@ -168,6 +169,15 @@ func runUserLife4Store(t *testing.T, run *userVariantRun) {
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, before)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, after)
 		privacy.Check(ctx, t)
+
+		for path, text := range journey.texts {
+			closing.Screens().Showed(nas.Name, path, text)
+			closing.Screens().Says(nas.Name, path, strings.TrimSpace(text))
+		}
+		closing.Screens().Showed(nas.Name, "status", status.State+" "+status.Reason)
+		closing.Screens().Says(nas.Name, "status", string(sidecar.SidecarStateUnenrolled))
+		closing.keepsItsOwnStore(world.Network, sidecarIds, sidecar.Id(repoId.Bytes()))
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }

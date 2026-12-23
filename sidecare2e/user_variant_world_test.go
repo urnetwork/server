@@ -20,6 +20,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -42,9 +43,11 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -63,6 +66,11 @@ type userVariantSettings struct {
 	// The components of the phone's app, sockets always among them on Community, and how it opens, nil for openUserSdkApp.
 	PhoneComponents []string
 	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
+	// The settings of the device each app opened from now on runs on, nil for the defaults.
+	PhoneDevice func(t testing.TB) *sdk.DeviceLocalSettings
+	// Each app keeps the sign-in it was opened with beside its device's own token, as the shipped apps do: with it alone
+	// an app lists the account's devices. False leaves the apps with their device's token.
+	KeepsSignIn bool
 	// The world's blocks and further changes to its settings, the origins and the network's store aside.
 	Blocks    []string
 	Configure []func(settings *WorldSettings)
@@ -79,6 +87,19 @@ type userVariantSettings struct {
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
+	// The folder a `ur` device's own lies in, by the device's name, for a case that fills one device's disk. A device
+	// it does not name has the temp folder.
+	NativeParents map[string]string
+	// The first port of a `ur` device's local services, by the device's name, for a case that reaches one device's while
+	// another's are up: the devices share the container's one loopback, and with it ur's own ports.
+	FirstPorts map[string]int
+	// The `ur` devices whose daemon may not ask the kernel for its clock's state, as a service under systemd's
+	// ProtectClock may not. The container's kernel runs no time daemon and calls its clock unsynchronized, for which a
+	// store a device holds deletes nothing. A daemon that may not ask watches the clock for steps alone.
+	ClockGuarded []string
+	// The `ur` devices whose daemon logs each collection of its memory, and what lived past it, as Go's runtime words it,
+	// for a case that holds what a daemon keeps in memory while it works.
+	CollectorTraced []string
 }
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
@@ -169,6 +190,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
 	}
 	requireLoopbackOnly(t, "the variant world")
+	// api's one long poll of the process, which a phone reads its hints by while its tunnel is down
+	userVariantCleanup(t, controller.Testing_CloseSidecarSyncLongPoll)
 
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -191,6 +214,11 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	worldSettings.CaseClose = caseCloseRunning.Load()
+	// one root for the networks' names, the one the devices' host table names, as production has: a zone answered under
+	// another leaves each device a second row of its own network, and a start with no network then knows no address
+	worldSettings.Hosts.DnsRoot = client.UserRoot + "."
+	worldSettings.Hosts.TlsEdgeRoot, worldSettings.Hosts.MxRouteRoot = client.UserRoot, client.UserRoot
+	worldSettings.Hosts.MxPlatformRoot, worldSettings.Hosts.SmtpRoot = client.UserRoot, client.UserRoot
 	for _, configure := range settings.Configure {
 		configure(worldSettings)
 	}
@@ -216,6 +244,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
+	// as an app's space has one: a phone's VPN component keeps its posture there
+	sdk.SetNetworkSpaceStorageForTest(t, space, t.TempDir())
 	userVariantCleanup(t, space.Close)
 	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
 }
@@ -341,11 +371,17 @@ func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
 
+// One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
+// digits.
+var userVariantNumberGroup = regexp.MustCompile(`(?:^|\s)([0-9]{5})\b`)
+
 // The 60 digits a screen shows in their twelve groups.
 func userVariantNumber(t testing.TB, screen string) string {
 	t.Helper()
-	groups := regexp.MustCompile(`\b[0-9]{5}\b`).FindAllString(screen, -1)
-	number := strings.Join(groups, "")
+	number, groups := "", userVariantNumberGroup.FindAllStringSubmatch(screen, -1)
+	for _, group := range groups {
+		number += group[1]
+	}
 	if len(groups) != 12 || !strings.Contains(strings.ReplaceAll(screen, "\r", ""), sidecar.FormatSafetyNumber(number)) {
 		t.Fatalf("the screen shows no safety number: %q", screen)
 	}
@@ -375,32 +411,55 @@ func (self *userVariantWorld) AddPhone(ctx context.Context, t testing.TB) *userS
 	return phone
 }
 
+// Has the case's close look through what the apps log, which is where this process does: a case whose every device is an
+// app has no other device's log.
+func (self *userVariantWorld) hearAppsLog(t testing.TB) {
+	t.Helper()
+	closing := caseCloseRunning.Load()
+	if closing == nil {
+		return
+	}
+	self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+		log, err := closing.readServiceLog()
+		if err != nil {
+			t.Errorf("read the apps' log: %v", err)
+			return nil
+		}
+		return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
+	})
+}
+
 func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdkPhone {
 	t.Helper()
 	openApp := self.Settings.OpenApp
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
-	if closing := caseCloseRunning.Load(); closing != nil && self.Phone == nil {
-		// the apps log where this process does, so a case whose only device is a phone has its log looked through too
-		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
-			log, err := closing.readServiceLog()
-			if err != nil {
-				t.Errorf("read the apps' log: %v", err)
-				return nil
-			}
-			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
-		})
+	if self.Phone == nil {
+		self.hearAppsLog(t)
 	}
 	components := slices.Clone(self.Settings.PhoneComponents)
 	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
 		// the shipped app always runs sockets, through which it finds and reaches a store on another device
 		components = append(components, sdk.SidecarComponentSockets)
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	deviceSettings := sdk.DefaultDeviceLocalSettings()
+	if self.Settings.PhoneDevice != nil {
+		deviceSettings = self.Settings.PhoneDevice(t)
+	}
+	if self.Settings.KeepsSignIn {
+		// signing the device in puts back what the Api held before, and its device then keeps that beside its own token
+		self.Space.GetApi().SetByJwt(self.Credential)
+	}
+	device := signInUserSdkDeviceWith(ctx, t, self.Space, self.Credential, deviceSettings)
+	phone := newUserSdkPhoneOn(ctx, t, self.Space, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() { closing.readHeldStores("the phone", phone.settings.StateDir) })
+	}
 	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
@@ -426,7 +485,17 @@ func (self *userVariantWorld) StandPhone(ctx context.Context, t testing.TB) {
 func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	core := phone.app.Core()
-	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
+	// an app just opened has no follower until its replica starts
+	var follower *sidecar.SidecarConfigFollower
+	if err := s5Wait(ctx, func() error {
+		if follower = core.ConfigFollower(); follower == nil {
+			return errors.New("the phone follows no configuration")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := follower.WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)
 	}
 	if want := self.mode(); core.StorageMode() != want {
@@ -517,7 +586,7 @@ func (self *userVariantWorld) openNative(ctx context.Context, t testing.TB, name
 // terminal. LoginNative or OpenLaptop's own key enrolls it. The front's log and faults know it by name.
 func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name string) *userVariantNative {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ur-variant-")
+	dir, err := os.MkdirTemp(self.Settings.NativeParents[name], "ur-variant-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,6 +597,8 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
+	native.profile.firstPort, native.profile.clockGuarded = self.Settings.FirstPorts[name], slices.Contains(self.Settings.ClockGuarded, name)
+	native.profile.collectorTraced = slices.Contains(self.Settings.CollectorTraced, name)
 	if caseCloseRunning.Load() != nil {
 		// what the device's daemon logs is looked through with the rest of the case, and may hold no word of Dana's either
 		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
@@ -535,6 +606,10 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 				return os.Open(native.profile.log)
 			}}}
 		})
+	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// after the daemon's end below and before its folder's above
+		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, dir) })
 	}
 	native.Start(ctx, t)
 	userVariantCleanup(t, func() { native.close() })
@@ -707,20 +782,26 @@ func (self *userVariantNative) recentLogs() string {
 	return strings.Join(lines, "\n")
 }
 
-// The last lines its daemon logged, for a failure's message.
+// The last lines its daemon logged, or where it crashed, for a failure's message.
 func (self *userVariantNative) recentLog() string {
 	kept, err := os.ReadFile(self.profile.log)
 	if err != nil {
 		return err.Error()
 	}
 	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
+	// a crash says what it is at its head, above every goroutine's stack
+	if crash := slices.IndexFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ")
+	}); 0 <= crash {
+		return strings.Join(lines[max(0, crash-20):min(len(lines), crash+60)], "\n")
+	}
 	return strings.Join(lines[max(0, len(lines)-60):], "\n")
 }
 
 // The device's control socket, as its own `ur` command dials it.
 func (self *userVariantNative) dial(ctx context.Context) (*sidecar.DaemonClient, error) {
 	return sidecar.DialDaemon(ctx, filepath.Join(self.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
+		UrLocal: 1, Version: cmp.Or(self.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
 	})
 }
 
@@ -990,10 +1071,22 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		if err := os.WriteFile(path, policy, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pushing := native.Terminal(ctx, t, "acl", "push", path)
-		pushing.Await("[y/N] ")
-		pushing.Answer("yes")
-		words := pushing.Finish()
+		words := ""
+		for {
+			pushing := native.Terminal(ctx, t, "acl", "push", path)
+			pushing.Await("[y/N] ")
+			pushing.Answer("yes")
+			said, err := pushing.End()
+			if err != nil && strings.Contains(said, "Run the ACL preview again") && ctx.Err() == nil {
+				// a statement of another of her devices came between the preview and her yes, and she does as it says
+				continue
+			}
+			if err != nil {
+				t.Fatalf("ur acl push on the %s: %v %q\n%s", native.Name, err, said, native.recentLogs())
+			}
+			words = said
+			break
+		}
 		saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
 		if saved == nil {
 			t.Fatalf("ur acl push on the %s saved no policy: %q", native.Name, words)
@@ -1012,11 +1105,34 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		return pin.GetVersion()
 	}
 	core := self.Phone.app.Core()
-	plan, err := core.PlanAclPolicy(ctx, policy)
-	if err != nil {
-		t.Fatalf("preview Dana's policy: %v", err)
-	}
-	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	// api takes one base a minute, and the phone's genesis may have been this minute's
+	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		for {
+			plan, err := core.PlanAclPolicy(ctx, policy)
+			if err != nil {
+				err = fmt.Errorf("preview: %w", err)
+			}
+			var pin *bridge.AuthPin
+			if err == nil {
+				pin, err = core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+			}
+			if errors.Is(err, sidecar.ErrStorageServiceClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+				// a device just made the network's store closes its island's service and opens the network's: what it asked
+				// meanwhile is cut off, and she saves again
+				select {
+				case <-ctx.Done():
+					return nil, errors.Join(err, ctx.Err())
+				case <-time.After(userMailReopenInterval):
+				}
+				continue
+			}
+			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
+				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
+				continue
+			}
+			return pin, err
+		}
+	})
 	if err != nil {
 		t.Fatalf("save Dana's policy: %v", err)
 	}

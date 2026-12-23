@@ -69,6 +69,7 @@ type web6NamesWorld struct {
 	world    *World
 	settings *web6NamesSettings
 	run      *userVariantRun
+	closing  *caseClose
 	// Dana, whose names the case is about, and Kai, a stranger who wants them.
 	dana *web6Publisher
 	kai  *web6Publisher
@@ -89,8 +90,7 @@ type web6Publisher struct {
 // A host is suspended and comes back, an alias is released for good, and a lost name is reclaimed.
 func TestE2eUserWeb6Names(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-6", userVariantHosted)
-	closing := newCaseClose(t, "WEB-6", nil)
-	closing.leaveOut("a zone's records, its answers and staff's actions carry no metered byte", sidecartest.CaseCheckMoney)
+	closing := newCaseClose(t, "WEB-6", defaultPebbleCaseCloseSettings("WEB-6"))
 	closing.leaveOut("the zone's edits are no statements of the network's log: the case reads the journal and the admin events of each", sidecartest.CaseCheckRecord)
 	closing.leaveOut("Dana's console is the API, whose answers the case reads in the step that changes them", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -104,10 +104,7 @@ func TestE2eUserWeb6Names(t *testing.T) {
 		closing.join(worldSettings)
 		stack := newDnsCertsStackForWorld(t, certs, worldSettings)
 		defer stack.World.Close()
-		// the DNS API checks the bearers of the edge, of the certs worker and of the monitor
-		if err := stack.World.T3().Net().Capture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
-			t.Fatal(err)
-		}
+		web6ExpectCredentials(t, stack.World)
 		ctx, cancel := stack.World.StepContext(t.Context(), settings.CaseTimeout)
 		defer cancel()
 		root := strings.TrimSuffix(stack.Keys.root, ".")
@@ -118,9 +115,13 @@ func TestE2eUserWeb6Names(t *testing.T) {
 		mailbox := &lifeReportMailbox{}
 		defer controller.SetAbuseRecordMailer(mailbox)()
 
-		self := &web6NamesWorld{stack: stack, world: stack.World, settings: settings, run: run}
+		self := &web6NamesWorld{stack: stack, world: stack.World, settings: settings, run: run, closing: closing}
 		self.addPublishers(ctx, t)
-		closing.Effects().Read(web6RecordEffect, self.landedRecords)
+		closing.Effects().Read(web6RecordEffect, func(ctx context.Context) ([]string, error) {
+			return web6WrittenRecords(ctx, self.world, self.dana.credential, self.kai.credential)
+		})
+		// a visitor opened each publisher's service
+		web6Ledger(closing, 1, self.dana.network, self.kai.network)
 		self.suspendAndRestoreHost(ctx, t, closing, staff)
 		self.releaseAlias(ctx, t)
 		self.reclaimLostName(ctx, t)
@@ -147,8 +148,7 @@ func (self *web6NamesWorld) addPublishers(ctx context.Context, t testing.TB) {
 		if err := self.world.VerifyNetwork(ctx, network, true, nil); err != nil {
 			t.Fatal(err)
 		}
-		grants := worldAclPolicy(certs.DnsAclGrant, certs.TlsAclGrant(time.Now().Add(certs.TlsGrantLife)))
-		if _, err := self.world.SaveAclPolicy(ctx, network, network.Owner(), grants); err != nil {
+		if err := web6SavePolicy(ctx, self.world, self.closing, network, worldAclPolicy(certs.DnsAclGrant, certs.TlsAclGrant(time.Now().Add(certs.TlsGrantLife)))); err != nil {
 			self.world.FailProgress(t, "save "+name+"'s DNS and TLS grants", err, nil)
 		}
 		zone := userWebDnsZone(t, ctx, self.world, network)
@@ -175,31 +175,6 @@ func (self *web6NamesWorld) addPublishers(ctx context.Context, t testing.TB) {
 		})
 	}
 	self.dana, self.kai = publishers[0], publishers[1]
-}
-
-// Every RRset a person of either network holds in its zone, as its console lists them.
-func (self *web6NamesWorld) landedRecords(ctx context.Context) ([]string, error) {
-	landed := []string{}
-	for _, publisher := range []*web6Publisher{self.dana, self.kai} {
-		status, raw, err := self.world.T3().Api().Call(ctx, http.MethodGet, sidecar.NetworkDnsPath, publisher.credential, nil)
-		if err != nil || status != http.StatusOK {
-			return nil, fmt.Errorf("read %s's zone: HTTP %d, %v", publisher.network.Name, status, err)
-		}
-		zone := &sidecar.NetworkDns{}
-		if err := json.Unmarshal(raw, zone); err != nil {
-			return nil, err
-		}
-		for _, set := range zone.RecordSets {
-			if set.Kind == string(dnsservice.DnsRecordKindUser) {
-				landed = append(landed, web6RecordKey(set.Name, set.Type))
-			}
-		}
-	}
-	return landed, nil
-}
-
-func web6RecordKey(name string, recordType string) string {
-	return dns.CanonicalName(name) + " " + recordType
 }
 
 // One question to the edge until its answer holds as many records of its own type as want, and the verified answer.
@@ -281,7 +256,7 @@ func (self *web6NamesWorld) suspendAndRestoreHost(ctx context.Context, t testing
 			self.awaitAnswer(ctx, t, host, rrType, 0)
 		}
 		// signed, and naming nothing but the host asked
-		userWebDnsCheckDenial(t, ctx, self.world, self.stack.Keys, host, self.stack.settings.Dns)
+		userWebDnsCheckNoData(t, ctx, self.world, self.stack.Keys, host, dns.TypeTXT, self.stack.settings.Dns)
 		userWebDnsReadRecords(t, ctx, self.world, self.stack.Keys, records[1:], self.stack.settings.Dns)
 		t.Logf("%s, %s answers nothing and %s its MX", when, host, other)
 	}
@@ -355,6 +330,7 @@ func (self *web6NamesWorld) releaseAlias(ctx context.Context, t testing.TB) {
 	if again.State != sidecar.DnsAliasStateRetiring || again.TombstoneTime == nil || !again.TombstoneTime.Equal(*released.TombstoneTime) {
 		t.Fatalf("a second release of %s answered %+v, not the first's end %v", full, again, released.TombstoneTime)
 	}
+	t.Logf("released, %s lets no authority issue for it, and neither Dana nor Kai may claim it, its end standing at %v", full, released.TombstoneTime)
 }
 
 // The database is one restored from before Dana's label: the replay of the certificate log finds the name again, held
@@ -440,6 +416,7 @@ func (self *web6NamesWorld) reclaimLostName(ctx context.Context, t testing.TB) {
 			t.Errorf("Dana's admin events hold %d of %s, want %d", actions[action], action, want)
 		}
 	}
+	t.Logf("lost with its database, %s was refused to Kai twice and is Dana's again by her certificate's key, with her records and her visitors", name)
 }
 
 // network's name as its account holds it.
@@ -626,7 +603,7 @@ func TestE2eUserWeb6ZoneWatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		desktop := network.Owner()
-		if _, err := world.SaveAclPolicy(ctx, network, desktop, worldAclPolicy(mail.AclGrants...)); err != nil {
+		if err := web6SavePolicy(ctx, world, closing, network, worldAclPolicy(mail.AclGrants...)); err != nil {
 			world.FailProgress(t, "save the mail grants", err, nil)
 		}
 		if _, err := world.InstallApprovalGate(ctx, desktop); err != nil {
@@ -698,6 +675,7 @@ func TestE2eUserWeb6ZoneWatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the zone answers an MX nobody set, with no alarm: %v", err)
 		}
+		t.Logf("the zone answers an MX nobody set, and the desktop raised %v after %d quiet passes", watch.heard()[before:], settings.QuietPassCount)
 		if shown := web6ZoneRecord(ctx, t, world, network, apex, "MX"); !slices.Equal(shown.Values, []string{"10 mx.elsewhere.example."}) {
 			t.Fatalf("the console shows %v beside the forged MX", shown.Values)
 		}
@@ -714,6 +692,7 @@ func TestE2eUserWeb6ZoneWatch(t *testing.T) {
 		watch.resolvers[1].offline.Store(false)
 		watch.awaitPasses(ctx, t, 1)
 		quiet("with the network's own MX back")
+		t.Logf("with the network's own MX back, %d passes raised nothing", settings.QuietPassCount)
 		closing.finish(ctx, t)
 		run.Complete()
 	})

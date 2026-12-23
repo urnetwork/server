@@ -58,9 +58,7 @@ func TestE2eUserBw15(t *testing.T) {
 			return newBw13Issue(list, bw.Address, fmt.Sprintf("Kettle news %d", index))
 		}
 
-		if err := deliverBwMail(ctx, bw.World, bw.Dns, bw.settings.Sender, letter("Lunch on Friday?"), issue(1), issue(2), issue(3)); err != nil {
-			t.Fatal(err)
-		}
+		bw.mail13(ctx, t, bw.Dns, letter("Lunch on Friday?"), issue(1), issue(2), issue(3))
 		letters := awaitBw13Subjects(ctx, t, phone, "inbox", "Lunch on Friday?")
 		issues := awaitBw13Subjects(ctx, t, phone, "inbox", "Kettle news 1", "Kettle news 2", "Kettle news 3")
 
@@ -100,7 +98,6 @@ func TestE2eUserBw15(t *testing.T) {
 
 		// 2. Sam's next message is refused at RCPT, before a byte of it leaves their server, and that server's bounce
 		// brings them the reply.
-		deposited := bw.deposits(ctx, t)
 		next := letter(refused)
 		answer := bw.send13(ctx, t, next)
 		if !answer.atEnvelope {
@@ -152,17 +149,28 @@ func TestE2eUserBw15(t *testing.T) {
 		}
 		userBw2RequireNeutral(t, bw, list.Id, listAnswer.reply)
 
-		// What was refused is in no folder on either device, and in no store: only what was taken made a deposit.
-		if after := bw.deposits(ctx, t); after != deposited+1+len(passed) {
-			t.Errorf("%d messages were taken since the block and %d deposits made", 1+len(passed), after-deposited)
-		}
+		// What was refused is in no folder on either device, and in no store: no deposit waits to be filed, and each
+		// device holds the messages that were taken and nothing else.
+		bw.await(ctx, t, "every deposit to be filed", func() error {
+			if standing := bw.deposits(ctx, t); standing != 0 {
+				return fmt.Errorf("%d wait", standing)
+			}
+			return nil
+		})
+		taken := slices.Sorted(slices.Values(append([]string{
+			"Lunch on Friday?", "Kettle news 1", "Kettle news 2", "Kettle news 3", "Or on Saturday?", "The other Sam",
+		}, passed...)))
 		awaitBw13Subjects(ctx, t, phone, "inbox", append([]string{"The other Sam", "Or on Saturday?"}, passed...)...)
 		for _, device := range []*bwApp{phone, laptop} {
-			held := bw13Held(ctx, t, device)
-			for _, subject := range []string{refused, forwarded.Message.Subject, fmt.Sprintf("Kettle news %d", 4+len(passed))} {
-				if slices.Contains(held, subject) {
-					t.Errorf("the %s holds %q, which was refused", device.Name, subject)
+			held := []string{}
+			bw.await(ctx, t, "the messages that were taken on the "+device.Name, func() error {
+				if held = slices.Compact(slices.Sorted(slices.Values(bw13Held(ctx, t, device)))); len(held) < len(taken) {
+					return fmt.Errorf("it holds %d of %d", len(held), len(taken))
 				}
+				return nil
+			})
+			if !slices.Equal(held, taken) {
+				t.Errorf("the %s holds %q, not what was taken, %q", device.Name, held, taken)
 			}
 		}
 		if sent, err := listBwMessages(ctx, laptop.Mail(ctx, t), sidecar.MailFolderSent); err != nil || len(sent) != 0 {

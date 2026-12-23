@@ -41,7 +41,7 @@ func (self *computeT3Direct) checkOverrunView(memberId *operator.Id, want int) {
 			self.t3.t.Fatalf("items %d counts %v sums %v", len(items), counts, sums)
 		}
 		for _, item := range items {
-			if item.BindingBudget != "agent_day" || item.AmountNanoUsd != computeT3Usd(4) || item.OverrunNanoUsd != computeT3Usd(1) || item.AgentId == nil || item.DeclaredId != self.catalogId || item.CatalogId != "engy-glm-5.2-pro" {
+			if item.BindingBudget != "agent_day" || item.AmountNanoUsd != computeT3Usd(4) || item.OverrunNanoUsd != computeT3Usd(1) || item.AgentId == nil || item.MemberId == nil || *item.MemberId != self.memberId || item.DeclaredId != self.catalogId || item.CatalogId != "engy-glm-5.2-pro" {
 				self.t3.t.Fatalf("overrun %+v", item)
 			}
 		}

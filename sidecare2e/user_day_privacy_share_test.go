@@ -18,31 +18,55 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Publishes one real file link and redeems it via another device's native daemon and verified socket stream.
+// shareUserDay3Cores between two devices of the world.
 func shareUserDay3File(ctx context.Context, t testing.TB, world *World, phone, laptop *sidecart3.T3Device, name string, content []byte) {
+	t.Helper()
+	shareUserDay3Cores(ctx, t, world, phone.Sidecar(), laptop.Sidecar(), name, content)
+}
+
+// Waits until the core's sockets answer a name, whatever they answer.
+func awaitUserDay3Sockets(ctx context.Context, core *sidecar.Sidecar, settings *WorldTlsSettings) error {
+	return s5Wait(ctx, func() error {
+		conn, err := core.Dial(ctx, settings.ProbeName, nil)
+		if err == nil {
+			conn.Close()
+		}
+		if errors.Is(err, sidecar.ErrSocketUnavailable) {
+			return err
+		}
+		return nil
+	})
+}
+
+// Publishes one real file link and redeems it via another device's native daemon and verified socket stream.
+func shareUserDay3Cores(ctx context.Context, t testing.TB, world *World, phone, laptop *sidecar.Sidecar, name string, content []byte) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	publisher, recipient := phone.Sidecar().Identity(), laptop.Sidecar().Identity()
+	publisher, recipient := phone.Identity(), laptop.Identity()
 	if publisher == nil || recipient == nil || publisher.NetworkId != recipient.NetworkId ||
 		publisher.SidecarId == recipient.SidecarId || publisher.ClientId == recipient.ClientId {
 		t.Fatal("the share needs two independently enrolled devices on Sam's network")
 	}
 	ready := DefaultWorldTlsSettings()
 	ready.ProbeName = "day3-share-readiness"
-	for _, device := range []*sidecart3.T3Device{phone, laptop} {
-		if err := world.AwaitSockets(ctx, device, ready); err != nil {
+	for _, core := range []*sidecar.Sidecar{phone, laptop} {
+		if err := awaitUserDay3Sockets(ctx, core, ready); err != nil {
 			t.Fatalf("wait for the native file share's socket path: %v", err)
 		}
 	}
-	zone, err := worldDeviceZone(ctx, phone)
+	dnsClient, err := phone.Dns()
 	if err != nil {
 		t.Fatal(err)
 	}
+	zone, err := dnsClient.Zone(ctx)
+	if err != nil || zone.Apex() == "" {
+		t.Fatalf("the publisher's zone: %+v, %v", zone, err)
+	}
 	clock := sidecartest.NewFakeClock(time.Now().Truncate(time.Millisecond))
-	phoneDaemon, closePhone := startUserShareDaemon(ctx, t, phone, world.HostsSettings().DnsRoot, clock, false)
+	phoneDaemon, closePhone := startUserShareDaemonOver(ctx, t, phone, world.HostsSettings().DnsRoot, clock, false)
 	defer closePhone()
-	laptopDaemon, closeLaptop := startUserShareDaemon(ctx, t, laptop, world.HostsSettings().DnsRoot, nil, false)
+	laptopDaemon, closeLaptop := startUserShareDaemonOver(ctx, t, laptop, world.HostsSettings().DnsRoot, nil, false)
 	defer closeLaptop()
 	path := filepath.Join(phoneDaemon.dir, name)
 	if err := os.WriteFile(path, content, 0o600); err != nil {

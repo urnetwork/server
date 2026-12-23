@@ -2,7 +2,8 @@
 
 // MERGE-2 (QD-1522): a peer makes several attempts at one session, and their records reach the receiver late and out of
 // order. The peer here speaks the handshake itself, so the test holds each record until its moment: a proof whose
-// attempt was never answered, and an attempt older than the one in flight, before and after that one ends.
+// attempt was never answered, and an attempt older than the one in flight, before and after that one ends. Once it has
+// ended the older one opens, and becomes the live epoch by its own proof alone.
 
 package sidecare2e
 
@@ -37,6 +38,7 @@ const merge2StepTimeout = 30 * time.Second
 // See the file's comment.
 func TestE2eUserMerge2(t *testing.T) {
 	reportUserCase(t, "MERGE-2", "default")
+	finish := closeMerge1(t, "MERGE-2")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	peer := newMerge2Peer(ctx, t)
@@ -93,13 +95,22 @@ func TestE2eUserMerge2(t *testing.T) {
 
 	// with the current attempt ended, the older one opens, and the live epoch serves until it is proved
 	peer.send(ctx, t, peer.control(connectprotocol.EncryptedControlType_EncryptedControlHandshake, older.hello, older.epochId))
-	peer.awaitAnswer(ctx, t, older.epochId, connectprotocol.EncryptedControlType_EncryptedControlHandshake)
+	flight = peer.awaitAnswer(ctx, t, older.epochId, connectprotocol.EncryptedControlType_EncryptedControlHandshake)
 	if !bytes.Equal(peer.exporter(t, current.epochId), live) {
 		t.Error("an attempt with no proof replaced the live epoch")
 	}
 	if state := peer.state(); state == nil || !state.Sealed {
 		t.Errorf("the receiver no longer holds a sealed session: %+v", state)
 	}
+	peer.complete(ctx, t, older, flight)
+	peer.settle(ctx, t, "after the older attempt's handshake")
+	if !bytes.Equal(peer.exporter(t, current.epochId), live) {
+		t.Error("a handshake with no proof replaced the live epoch")
+	}
+	peer.send(ctx, t, peer.control(connectprotocol.EncryptedControlType_EncryptedControlIdentityProof, peer.prove(t, older), older.epochId))
+	peer.awaitAnswer(ctx, t, older.epochId, connectprotocol.EncryptedControlType_EncryptedControlIdentityProof)
+	peer.awaitLive(ctx, t, older)
+	finish()
 }
 
 // One attempt of the peer at the session.
@@ -258,7 +269,7 @@ func (self *merge2Peer) complete(ctx context.Context, t testing.TB, attempt *mer
 		select {
 		case err := <-attempt.done:
 			if err != nil {
-				t.Fatalf("the current attempt's handshake: %v", err)
+				t.Fatalf("the attempt's handshake: %v", err)
 			}
 			for 0 < len(attempt.wire.writes) {
 				self.send(ctx, t, self.control(connectprotocol.EncryptedControlType_EncryptedControlHandshake, <-attempt.wire.writes, attempt.epochId))
@@ -270,7 +281,7 @@ func (self *merge2Peer) complete(ctx context.Context, t testing.TB, attempt *mer
 		case records := <-attempt.wire.writes:
 			self.send(ctx, t, self.control(connectprotocol.EncryptedControlType_EncryptedControlHandshake, records, attempt.epochId))
 		case <-ctx.Done():
-			t.Fatal("the current attempt's handshake did not end")
+			t.Fatal("the attempt's handshake did not end")
 		}
 	}
 }
@@ -407,6 +418,33 @@ func (self *merge2Peer) awaitSealed(ctx context.Context, t testing.TB) {
 		case <-look.C:
 		case <-timeout:
 			t.Fatalf("the current attempt never sealed the session: %+v", self.state())
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+// Waits until the attempt's epoch is the receiver's live one, with the secret the peer's own end has.
+func (self *merge2Peer) awaitLive(ctx context.Context, t testing.TB, attempt *merge2Attempt) {
+	t.Helper()
+	own, err := attempt.exporter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.After(merge2StepTimeout)
+	look := time.NewTicker(10 * time.Millisecond)
+	defer look.Stop()
+	for {
+		live, err := self.receiver.SessionExporterForEpoch(self.peerId, attempt.epochId, "merge-2", nil, 32)
+		if err == nil && bytes.Equal(live, own) {
+			return
+		}
+		select {
+		case wire := <-self.toPeer:
+			self.take(t, wire)
+		case <-look.C:
+		case <-timeout:
+			t.Fatalf("the proved attempt is not the receiver's live epoch: %v", err)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}

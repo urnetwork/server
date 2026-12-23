@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -54,6 +55,8 @@ type userToolServices struct {
 	// the employer's issuer's clock, which a case steps past an access token's life; the others keep real time, so a
 	// device still takes the ID token of a sign-in there
 	employerClock *directFixtureClock
+	// Google's and Microsoft's clock, real time until a case steps it past what an unused sign-in lives
+	providerClock *directFixtureClock
 	google        *computetest.FakeOauthIssuer
 	microsoft     *computetest.FakeOauthIssuer
 	employer      *computetest.FakeOauthIssuer
@@ -81,9 +84,9 @@ func userToolServiceIssuers() []string {
 
 func startUserToolServices(t testing.TB, public *userPublicNet) *userToolServices {
 	t.Helper()
-	self := &userToolServices{t: t, public: public, employerClock: &directFixtureClock{}}
-	self.google = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerGoogle, Clock: sidecar.RealClock{}}, "203.0.113.80")
-	self.microsoft = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerMicrosoft, Clock: sidecar.RealClock{}}, "203.0.113.90")
+	self := &userToolServices{t: t, public: public, employerClock: &directFixtureClock{}, providerClock: &directFixtureClock{}}
+	self.google = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerGoogle, Clock: self.providerClock}, "203.0.113.80")
+	self.microsoft = self.startIssuer(&computetest.FakeOauthIssuerArgs{Mode: computetest.FakeOauthIssuerMicrosoft, Clock: self.providerClock}, "203.0.113.90")
 	self.employer = self.startIssuer(&computetest.FakeOauthIssuerArgs{
 		Mode: computetest.FakeOauthIssuerStrict, Host: userToolEmployerHost, Realm: userToolEmployerRealm, Clock: self.employerClock,
 	}, "203.0.113.100")
@@ -206,20 +209,39 @@ func (self *userToolServices) install(ctx context.Context, core *sidecar.Sidecar
 
 func (self *userToolServices) googleDefinition() *sidecar.ServiceDefinition {
 	self.t.Helper()
-	desktop, ok := self.google.Client(computetest.FakeOauthPlatformDesktop)
-	if !ok {
-		self.t.Fatal("the fake Google registers no desktop client")
+	clients := map[computetest.FakeOauthPlatform]*computetest.FakeOauthClientArgs{}
+	for _, platform := range []computetest.FakeOauthPlatform{
+		computetest.FakeOauthPlatformDesktop, computetest.FakeOauthPlatformIos, computetest.FakeOauthPlatformAndroid,
+	} {
+		client, ok := self.google.Client(platform)
+		if !ok {
+			self.t.Fatalf("the fake Google registers no %s client", platform)
+		}
+		clients[platform] = client
 	}
+	iosScheme, _, _ := strings.Cut(clients[computetest.FakeOauthPlatformIos].RedirectUris[0], ":")
 	return &sidecar.ServiceDefinition{
 		Id: "google", Name: "Google",
 		Issuer: &sidecar.ServiceIssuer{
 			Url: self.google.Issuer(), Discovery: sidecar.ServiceDiscoveryOidc, IssAlso: []string{computetest.FakeGoogleAccountsHost},
 		},
 		Hosts: self.google.Hosts(),
-		Clients: []*sidecar.ServiceDefinitionClient{{
-			Platform: sidecar.ServicePlatformDesktop, ClientId: desktop.Id,
-			Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectLoopback, Path: "/cb/google"},
-		}},
+		Clients: []*sidecar.ServiceDefinitionClient{
+			{
+				Platform: sidecar.ServicePlatformDesktop, ClientId: clients[computetest.FakeOauthPlatformDesktop].Id,
+				Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectLoopback, Path: "/cb/google"},
+			},
+			{
+				Platform: sidecar.ServicePlatformIos, ClientId: clients[computetest.FakeOauthPlatformIos].Id,
+				Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectIosCallback, Path: "/cb/google", Scheme: iosScheme},
+			},
+			// Google gives an Android app no redirect at all (CO-35)
+			{
+				Platform: sidecar.ServicePlatformAndroid, ClientId: clients[computetest.FakeOauthPlatformAndroid].Id,
+				Redirect:   &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectAndroidAuthorization},
+				Revocation: sidecar.ServiceRevocationAndroidRevokeAccess,
+			},
+		},
 		Binding: sidecar.ServiceBindingPerPlatform, Offline: &sidecar.ServiceOffline{Kind: sidecar.ServiceOfflineImplicit},
 		Identity: &sidecar.ServiceIdentity{Scopes: []string{"openid", "email"}, Claim: "email"},
 		Features: []*sidecar.ServiceFeature{
@@ -261,10 +283,22 @@ func (self *userToolServices) microsoftDefinition() *sidecar.ServiceDefinition {
 			Url: self.microsoft.Issuer(), Discovery: sidecar.ServiceDiscoveryOidc, IssTemplate: self.microsoft.IssuerTemplate(),
 		},
 		Hosts: self.microsoft.Hosts(),
-		Clients: []*sidecar.ServiceDefinitionClient{{
-			Platform: sidecar.ServicePlatformDesktop, ClientId: client.Id,
-			Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectLoopback, Path: "/cb/microsoft"},
-		}},
+		Clients: []*sidecar.ServiceDefinitionClient{
+			{
+				Platform: sidecar.ServicePlatformDesktop, ClientId: client.Id,
+				Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectLoopback, Path: "/cb/microsoft"},
+			},
+			{
+				Platform: sidecar.ServicePlatformIos, ClientId: client.Id,
+				Redirect: &sidecar.ServiceRedirect{Kind: sidecar.ServiceRedirectIosCallback, Path: "/cb/microsoft", Scheme: "example.urnetwork"},
+			},
+			{
+				Platform: sidecar.ServicePlatformAndroid, ClientId: client.Id,
+				Redirect: &sidecar.ServiceRedirect{
+					Kind: sidecar.ServiceRedirectAndroidAppLink, Host: "oauth.ur.example", Path: "/cb/microsoft", Scheme: "example.urnetwork.android",
+				},
+			},
+		},
 		Binding: sidecar.ServiceBindingPerClient, Offline: &sidecar.ServiceOffline{Kind: sidecar.ServiceOfflineScope, Scope: "offline_access"},
 		Identity: &sidecar.ServiceIdentity{Scopes: []string{"openid", "profile"}, Claim: "preferred_username"},
 		Features: []*sidecar.ServiceFeature{
@@ -327,6 +361,10 @@ type userToolBrowser struct {
 	stateLock sync.Mutex
 	consent   *computetest.FakeOauthConsent
 	redirects []*computetest.FakeOauthRedirect
+	// a phone's or a tablet's, whose system hands a sign-in's redirect to the app that opened the page
+	handheld bool
+	// the pages a replacement sent the person to first, where they removed the app
+	removedAt []string
 }
 
 func (self *userToolServices) browser(consent *computetest.FakeOauthConsent) *userToolBrowser {
@@ -356,28 +394,107 @@ func (self *userToolBrowser) visit(ctx context.Context, address string) (*comput
 			defer self.stateLock.Unlock()
 			self.redirects = append(self.redirects, redirect)
 		}()
+		if self.handheld {
+			return redirect, nil, nil
+		}
 		delivery, err := issuer.Deliver(ctx, redirect)
 		return redirect, delivery, err
 	}
 	return nil, nil, fmt.Errorf("no issuer serves %s", parsed.Hostname())
 }
 
-// See sdk.SidecarConnectHost: the app opens the page here. The loopback takes
-// the redirect, so there is no callback to hand back.
+// See sdk.SidecarConnectHost: the app opens the page here, once the person has
+// removed the app at each page the request sends them to first. A desktop's
+// loopback takes the redirect, so there is no callback to hand back; a phone's
+// system captured it.
 func (self *userToolBrowser) Open(requestJson string) (string, error) {
 	var request struct {
-		Url string `json:"url"`
+		Url   string                           `json:"url"`
+		Pages []*sidecar.ServiceRevocationPage `json:"pages"`
 	}
 	if err := json.Unmarshal([]byte(requestJson), &request); err != nil {
 		return "", err
 	}
-	_, _, err := self.visit(self.services.t.Context(), request.Url)
-	return "", err
+	for _, page := range request.Pages {
+		if err := self.removeApp(page.Url); err != nil {
+			return "", err
+		}
+	}
+	redirect, _, err := self.visit(self.services.t.Context(), request.Url)
+	if err != nil || !self.handheld {
+		return "", err
+	}
+	return redirect.Url, nil
 }
 
-// See sdk.SidecarConnectHost: no Play services here.
-func (self *userToolBrowser) Authorize(string) (string, error) {
-	return `{"error":"declined"}`, nil
+// Removes the app at a provider's own page, which ends what the person granted
+// it, as a provider that ends no single token has them do.
+func (self *userToolBrowser) removeApp(page string) error {
+	parsed, err := url.Parse(page)
+	if err != nil {
+		return err
+	}
+	for _, issuer := range self.services.issuers() {
+		if !slices.Contains(issuer.Hosts(), parsed.Hostname()) {
+			continue
+		}
+		for _, grant := range issuer.Grants() {
+			if grant.User == self.consent.User && !grant.Ended {
+				if err := issuer.EndGrant(grant.RefreshToken); err != nil {
+					return err
+				}
+			}
+		}
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.removedAt = append(self.removedAt, page)
+		return nil
+	}
+	return fmt.Errorf("no issuer serves %s", parsed.Hostname())
+}
+
+// See sdk.SidecarConnectHost: an Android phone's AuthorizationClient, for the
+// account the person has on it. Any other device has no Play services.
+func (self *userToolBrowser) Authorize(requestJson string) (string, error) {
+	const declined = `{"error":"declined"}`
+	if !self.handheld {
+		return declined, nil
+	}
+	var request struct {
+		Account     string   `json:"account"`
+		Scopes      []string `json:"scopes"`
+		Interactive bool     `json:"interactive"`
+		Revoke      bool     `json:"revoke"`
+	}
+	if err := json.Unmarshal([]byte(requestJson), &request); err != nil {
+		return "", err
+	}
+	google, user := self.services.google, self.consent.User
+	if request.Account != "" && request.Account != user+"@oauth.example" {
+		return `{"error":"account_missing"}`, nil
+	}
+	if request.Revoke {
+		// revokeAccess() of an account that granted this app nothing ends nothing
+		if err := google.RevokeAndroidAccess(user); err != nil && !errors.Is(err, computetest.ErrFakeOauthUnknown) {
+			return "", err
+		}
+		return `{}`, nil
+	}
+	answer, err := google.AuthorizeAndroid(&computetest.FakeGoogleAndroidRequest{User: user, Scopes: request.Scopes, Consent: request.Interactive})
+	if err != nil {
+		return "", err
+	}
+	if !answer.Granted {
+		if answer.ConsentShown && !request.Interactive {
+			return `{"error":"consent_required"}`, nil
+		}
+		return declined, nil
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"access_token": answer.AccessToken, "scopes": answer.Scopes,
+		"expires_in_seconds": int64(answer.ExpiresAt.Sub(self.services.providerClock.Now()) / time.Second),
+	})
+	return string(encoded), err
 }
 
 // Runs a sign-in at the desk's terminal to its end: each question answered,

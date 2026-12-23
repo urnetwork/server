@@ -82,6 +82,8 @@ func withScope7Desk(t *testing.T, closing *caseClose, run func(context.Context, 
 				}
 				// the case moves the laptop's clock by hours while its sessions stay open
 				settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 24*time.Hour, 24*time.Hour
+				// and a read under way as it moves has not waited those hours for the store
+				settings.Harness.SessionClaimTimeout = 24 * time.Hour
 			}
 		}
 		devices := team.join(t, ctx, compute, "dana", "dana-laptop", "dana-phone")
@@ -261,7 +263,7 @@ func TestE2eUserScope7(t *testing.T) {
 		desk.offered(ctx, t)
 
 		// A release where the hook of all six passed.
-		sidecar.OpenAttachedReleaseForTest(t, userPar12Commit, userPar12Hooks(userBot6Harnesses)...)
+		sidecar.OpenAttachedLaunchReleaseForTest(t, userPar12Commit, userPar12Hooks(userBot6Harnesses)...)
 		for _, binary := range scope7Later {
 			desk.refused(ctx, t, "a harness version 1 does not launch with", scope7Harness(binary), networkId, scope7Paths[binary]...)
 		}

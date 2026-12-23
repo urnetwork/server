@@ -70,10 +70,11 @@ func TestE2eUserNet6(t *testing.T) {
 			return program.name + " serves /" + viewer.name
 		}
 
-		// 1. Nothing is published before Dana has read what publishing means, nor before she has seen the first list.
+		// 1. Nothing is published before Dana has read what publishing means, nor before she has seen the first list. What
+		// the laptop keeps to her own devices it tells her phone, when it asks, from the start.
 		phone.refresh(t, ctx, laptop)
-		if row := phone.row(t, laptop); row.Waiting != "disclosure" || len(row.Entries) != 0 {
-			t.Errorf("before Dana acknowledged publishing her phone shows of the laptop %+v", row)
+		if row := phone.row(t, laptop); row.Waiting != "disclosure" || len(row.Entries) != 1 || net6OwnEntry(row, "tcp", 3002) == nil {
+			t.Errorf("before Dana acknowledged publishing her phone shows of the laptop %s", userBot4Json(t, row))
 		}
 		terminal := laptop.terminal(t, ctx)
 		transcript, err := terminal.planConverse(t, ctx, []userPlanStep{
@@ -87,9 +88,12 @@ func TestE2eUserNet6(t *testing.T) {
 				if strings.Contains(shown, fmt.Sprint(net6WirePort)) {
 					t.Errorf("the laptop's first list shows a port of the ephemeral range: %q", shown)
 				}
-				cleo.refresh(t, ctx, laptop)
-				if row := cleo.row(t, laptop); row.Waiting != "device" || len(row.Entries) != 0 {
-					t.Errorf("before Dana confirmed the laptop's first list Cleo's computer shows %+v", row)
+				row := net6AskUnconfirmed(func() *sidecar.ListenersAppDevice {
+					cleo.refresh(t, ctx, laptop)
+					return cleo.row(t, laptop)
+				})
+				if row.Waiting != "device" || len(row.Entries) != 0 {
+					t.Errorf("before Dana confirmed the laptop's first list Cleo's computer shows %s", userBot4Json(t, row))
 				}
 			}},
 		}, "listeners")

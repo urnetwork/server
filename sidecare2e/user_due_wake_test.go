@@ -13,7 +13,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/pushservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The phone with its app closed, its push token registered and its vendor watched.
@@ -31,7 +30,7 @@ func (self *dueStack) sleepPhone(ctx context.Context, t testing.TB) (*dueSleeper
 	phone := &userLifeWakePhone{
 		userRecordApprovalWake: &userRecordApprovalWake{
 			redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 64),
-			vendor: sidecartest.NewFakeWakeVendor(sdk.SidecarPushPlatformApns, host.ClockOrReal()),
+			vendor: newCaseWakeVendor(self.world, sdk.SidecarPushPlatformApns),
 		},
 		phone: self.device, platform: sdk.SidecarPushPlatformApns, sidecarId: identity.SidecarId,
 	}

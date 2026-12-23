@@ -35,8 +35,11 @@ type MailDnsJob struct {
 	Reader   MailDnsReader
 	Alarm    func(reason string, page bool)
 	KeyHint  func(context.Context, server.Id, time.Time) error
-	// Only the worker supplies public addresses for strict custom domains.
+	// Only the worker supplies the platform's inventory: public addresses for
+	// strict custom domains, and which address families the routers have.
 	Interfaces func(int) []server.ServicesMailInterface
+	// what routerFamilies read, nil before
+	families *mailDnsRouterFamilies
 }
 
 // Wire the supplied DNS reader to the default policy and notification hooks.
@@ -350,12 +353,12 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 		}
 	}
 	for _, target := range snapshot.targets {
-		if _, done := observed[target.id()]; done {
+		if _, done := observed[target.id()]; done || self.unrouted(target) {
 			continue
 		}
 		check := snapshot.checks[target.id()]
 		if check == nil || check.departTime != nil {
-			check = &mailDnsCheck{domain: target.Domain, kind: target.Kind}
+			check = snapshot.firstCheck(self.Settings, target, now)
 		} else if check.kind == "custom" && target.Type == "TXT" && strings.HasPrefix(target.Owner, "_dmarc.") && check.Want != "" {
 			target.Want = check.Want
 		}

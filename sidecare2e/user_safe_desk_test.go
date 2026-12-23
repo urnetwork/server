@@ -38,6 +38,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -77,8 +78,16 @@ func DefaultSafeDeskSettings() *SafeDeskSettings {
 type safeDeskArgs struct {
 	// The case whose shared close ends the desk's test (newSafeClose), empty for none.
 	Case string
+	// Why that close leaves the privacy scan out, for a test that watches the desk itself; empty for safeCloseSameDesk.
+	Privacy string
+	// Why that close leaves the money out, for a desk that buys; empty for safeCloseUnbought.
+	Money string
 	// The network's name.
 	Name string
+	// Runs once every device has its policy, nil for nothing.
+	Routed func(ctx context.Context, t testing.TB, desk *safeDesk)
+	// Beside the methods of each computer's daemon, nil for none.
+	Methods func(running *sidecar.Sidecar) []*sidecar.DaemonMethod
 	// Nil takes DefaultSafeDeskSettings.
 	Settings *SafeDeskSettings
 	// The world's and the network policy's changes, nil for none.
@@ -95,6 +104,14 @@ type safeDeskArgs struct {
 	Models func(models []*sidecar.InferManifestModel)
 	// Turns on Dana's mail before the desk's gate stands (user_safe_inputs_test.go).
 	Mail bool
+	// The release manifest's changes, nil for none.
+	Manifest func(manifest *sidecar.InferManifest)
+	// The port the world's services stand at, 0 for any free one (newUserSdkWorldAt).
+	Port int
+	// Runs once the world stands and before a device of Dana's does, nil for nothing.
+	Opened func(ctx context.Context, t testing.TB, world *World)
+	// The changes to one of her computers' settings by its name, nil for none.
+	Device func(name string, settings *sidecar.SidecarSettings)
 }
 
 // See the file comment.
@@ -117,7 +134,10 @@ type safeDesk struct {
 	model         *computetest.ScriptedModel
 	check         *safeDeskCheck
 	release       *computetest.FakeComputePolicy
+	signed        *computetest.FakeSignedPolicy
 	policy        *computetest.FakePolicyDevice
+	// every device's copy of the policy, the laptop's first
+	policies []*computetest.FakePolicyDevice
 	// the desktop app and the terminal on the laptop's daemon, and the terminal on the spare's
 	desktop  *sdk.Sidecar
 	terminal *userGatewayCli
@@ -129,9 +149,15 @@ type safeDesk struct {
 	// see safeDeskClock
 	limitsClock *safeDeskClock
 	mailbox     *worldSmokeMailbox
+	// Dana's approval of the mailbox's address, zero for a desk with no mail
+	addressApprovalId sidecar.Id
 	// what the network's ACL document was saved with
 	compute string
 	grants  []string
+	// safeDeskArgs.Device, for a computer enrolled later
+	device func(name string, settings *sidecar.SidecarSettings)
+	// safeDeskArgs.Methods
+	methods func(running *sidecar.Sidecar) []*sidecar.DaemonMethod
 }
 
 // The clock the laptop counts §27.8's minute and day by: from noon of the day the test began, since a test that began
@@ -165,7 +191,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 	t.Helper()
 	var closing *caseClose
 	if args.Case != "" {
-		closing = newSafeClose(t, args.Case, safeCloseSameDesk, safeCloseUnbought)
+		closing = newSafeClose(t, args.Case, cmp.Or(args.Privacy, safeCloseSameDesk), cmp.Or(args.Money, safeCloseUnbought))
 	}
 	requireUserSdkFixture(t)
 	executable := safeDeskUr(t)
@@ -186,8 +212,12 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		if err != nil {
 			t.Fatal(err)
 		}
-		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
+		manifest := model.Manifest()
+		if args.Manifest != nil {
+			args.Manifest(manifest)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, manifest)
+		world, space := newUserSdkWorldAt(t, args.Port, func(worldSettings *WorldSettings) {
 			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
 			if args.Mail {
 				worldSettings.Blocks = append(worldSettings.Blocks, WorldBlockMxedge, WorldBlockDnsedge)
@@ -207,17 +237,24 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
+		if args.Opened != nil {
+			args.Opened(ctx, t, world)
+		}
 		desk := &safeDesk{settings: settings, world: world, model: model, outside: newWorldOutside(t, nil), limitsClock: newSafeDeskClock(),
-			compute: args.Compute, grants: args.Grants, atTerminal: map[sidecar.Id]bool{}}
+			compute: args.Compute, grants: args.Grants, device: args.Device, atTerminal: map[sidecar.Id]bool{}}
 		desk.enroll(ctx, t, args, space)
 		defer desk.phone.close(t)
 		desk.installPolicy(t, args.Policy)
+		if args.Routed != nil {
+			args.Routed(ctx, t, desk)
+		}
 		desk.installCheck(ctx, t)
 		desk.installGate(ctx, t)
 		desk.outside.install(t, desk.laptop.Sidecar())
 		if err := desk.laptop.Sidecar().SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
+		desk.methods = args.Methods
 		desk.startDaemon(ctx, t, executable, space)
 		run(t, ctx, desk)
 		if closing != nil {
@@ -248,8 +285,11 @@ func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskAr
 		// one more, which receives the network's mail
 		deviceCount, self.grants = 3, slices.Concat(defaultWorldSmokeMailSettings().AclGrants, args.Grants)
 	}
-	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(_ string, settings *sidecar.SidecarSettings) {
+	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(name string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
+		if args.Device != nil {
+			args.Device(name, settings)
+		}
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +400,7 @@ func (self *safeDesk) installPolicy(t testing.TB, change func(policy *sidecar.Co
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.release = release
+	self.release, self.signed = release, signed
 	for _, core := range []*sidecar.Sidecar{self.laptop.Sidecar(), self.spare.Sidecar(), self.phone.app.Core()} {
 		device, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed})
 		if err != nil {
@@ -372,6 +412,7 @@ func (self *safeDesk) installPolicy(t testing.TB, change func(policy *sidecar.Co
 		if self.policy == nil {
 			self.policy = device
 		}
+		self.policies = append(self.policies, device)
 	}
 }
 
@@ -413,8 +454,12 @@ func (self *safeDesk) installGate(ctx context.Context, t testing.TB) {
 func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string, space *sdk.NetworkSpace) {
 	t.Helper()
 	var directory string
-	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
-	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
+	methods := self.methods
+	if methods == nil {
+		methods = func(*sidecar.Sidecar) []*sidecar.DaemonMethod { return nil }
+	}
+	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar(), methods(self.laptop.Sidecar())...)
+	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar(), methods(self.spare.Sidecar())...)
 	// where the app and ur look for the laptop's daemon
 	t.Setenv("XDG_RUNTIME_DIR", directory)
 	self.desktop = self.openDesktop(ctx, t, space)
@@ -478,7 +523,7 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 	}
 	for _, method := range slices.Concat(
 		daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalsMethods(daemon),
-		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
+		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(daemon, running), safeDeskContinueMethods(running),
 		[]*sidecar.DaemonMethod{safeDeskStatusMethod(running), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
 			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
 		more,
@@ -511,9 +556,11 @@ func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 	}}
 }
 
-// The methods ur approve calls, over running's own approver, as ur daemon registers them.
-func safeDeskApproveMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
-	return append(userReviewApprovalMethods(running), sidecar.DaemonApprovalListMethod(running.PendingApprovals))
+// The methods ur approve calls, over running's own approver, as ur daemon registers them: its own requests take the
+// touch of the authenticator daemon holds, and with none they are refused.
+func safeDeskApproveMethods(daemon *sidecar.Daemon, running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return append(userPresenceApprovalMethods(running, func() sidecar.SidecarPresenceCheck { return daemon.PresencePrompt(running) }),
+		sidecar.DaemonApprovalListMethod(running.PendingApprovals))
 }
 
 // The methods the app's Continue and ur harness continue call, over running's own history, as ur daemon registers them
@@ -1095,8 +1142,7 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + callId}, Text: []string{say}}); err != nil {
 		t.Fatal(err)
 	}
-	approveUserRecordAction(ctx, t, desk.phone.app.GetApprovals(), desk.phoneRecord, desk.laptopRecord, desk.gate, wait.ApprovalId, verdict,
-		desk.phone.app.Core().Identity().SidecarId, request)
+	desk.decideOnPhone(ctx, t, wait.ApprovalId, verdict, request)
 	self.settled(ctx, t)
 	if self.outcomes[callId] != outcome {
 		t.Fatalf("the call %s ended %q after Dana's %s", callId, self.outcomes[callId], verdict)
@@ -1212,6 +1258,52 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 	}
 	t.Fatal("Dana's phone shows a request its record does not hold")
 	return nil
+}
+
+// Signs Dana's verdict on her phone and reads it back on her laptop as approveUserRecordAction does, once the laptop
+// follows the log to where the phone stands: the phone files entries of its own meanwhile, and a decision signed past
+// what the laptop has applied stays unread there, which Decision answers as pending.
+func (self *safeDesk) decideOnPhone(ctx context.Context, t testing.TB, approvalId sidecar.Id, verdict string, request *sidecar.StoredApprovalRequest) {
+	t.Helper()
+	id, err := sdk.ParseId(approvalId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s12SdkResult(ctx, t, "sign Dana's decision on her phone", func(callback sdk.SidecarResultCallback) {
+		self.phone.app.GetApprovals().Decide(id, verdict, callback)
+	})
+	if err := self.phoneRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	phone := self.phone.app.Core()
+	if _, err := self.laptop.Follower().Client().WaitFor(ctx, phone.ConfigFollower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("the laptop did not follow the log to where the phone signed: %v", err)
+	}
+	decision, err := self.laptopRecord.Approvals().Decision(ctx, approvalId)
+	if err != nil {
+		t.Fatalf("the laptop does not hold Dana's %s: %v", verdict, err)
+	}
+	if !decision.Binds(request) || !bytes.Equal(decision.Signed.GetSignerId(), phone.Identity().SidecarId.Bytes()) ||
+		protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||
+		(verdict == sdk.SidecarDecisionApprove) != (decision.Decision.GetUses() == 1) {
+		t.Fatalf("Dana's %s does not bind the request her phone showed, for one use, by her phone", verdict)
+	}
+	if err := self.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := self.gate.Inbox().Status(approvalId)
+	if err != nil {
+		t.Fatalf("the laptop did not keep Dana's %s: %v", verdict, err)
+	}
+	expected := sidecar.ApprovalStatusApproved
+	if verdict == sdk.SidecarDecisionDeny {
+		expected = sidecar.ApprovalStatusDenied
+	}
+	// the waiting call may have taken its one use already
+	used := expected == sidecar.ApprovalStatusApproved && status.Uses == 1 && status.UsedCount == 1
+	if status.State != expected && !used {
+		t.Fatalf("the laptop keeps Dana's %s as %s, %d of %d used", verdict, status.State, status.UsedCount, status.Uses)
+	}
 }
 
 // Dana opens the notice id in the desktop app and accepts it there.

@@ -549,6 +549,40 @@ func TestBlockQuotaNeedsItsUrlAndCredential(t *testing.T) {
 	}
 }
 
+// Every kind of grace api writes reaches a block, Pro's plan change among them: one network in its change window made the
+// whole list unusable, so no block that started then ever got ready.
+func TestQuotaApiOverLimitTakesEveryGraceKindApiWrites(t *testing.T) {
+	end := time.Date(2027, 3, 6, 12, 0, 0, 0, time.UTC)
+	kinds := []string{
+		"", model.NetworkDowngradeGraceKindLapse, model.NetworkDowngradeGraceKindChosen, model.NetworkDowngradeGraceKindChange,
+	}
+	graces := map[connect.Id]*sidecar.QuotaGrace{}
+	networkIds := map[string]connect.Id{}
+	for _, kind := range kinds {
+		networkIds[kind] = connect.NewId()
+		graces[networkIds[kind]] = &sidecar.QuotaGrace{
+			Kind: kind, EndTime: end, Refusal: &sidecar.QuotaRefusal{LimitKey: "storage", Used: 10, Upgrade: true},
+		}
+	}
+	wire, err := json.Marshal(NewQuotaApiOverLimit(&sidecar.QuotaOverLimit{GraceNetworks: graces}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := &QuotaApiOverLimit{}
+	if err := json.Unmarshal(wire, decoded); err != nil {
+		t.Fatal(err)
+	}
+	back, err := decoded.OverLimit()
+	if err != nil {
+		t.Fatalf("a block reads nothing of a list with every kind: %v", err)
+	}
+	for _, kind := range kinds {
+		if grace := back.GraceNetworks[networkIds[kind]]; grace == nil || grace.Kind != kind || !grace.EndTime.Equal(end) {
+			t.Errorf("the grace of kind %q came back as %+v", kind, grace)
+		}
+	}
+}
+
 // The over-limit list's grace entries (§20.7; owner decision 816) cross the wire and back as they went, a lapse's
 // absent mail refusal included; an older answer with no grace reads none; an entry with no network, end or refusal, a
 // kind of no grace's, or a network listed twice makes the answer unusable; and HostQuota's clone shares no refusal.

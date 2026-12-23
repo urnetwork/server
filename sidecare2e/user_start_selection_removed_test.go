@@ -11,14 +11,8 @@ import "testing"
 func TestE2eUserStart7Revoked(t *testing.T) {
 	run := newUserVariantRun(t, "START-7", userVariantHosted)
 	runUserStartSelection(t, userStart7Removed, nil, func(world *World) {
-		if !run.Chaos {
-			return
-		}
-		// on a chaos run the vault host goes away and comes back while the laptop is off
-		if err := world.Restart(WorldBlockEvs); err != nil {
-			t.Fatalf("restart the vault host: %v", err)
-		}
-		run.AddFaults(1)
+		// while the laptop is off
+		cutUserStart(t, run, world, WorldBlockEvs)
 	})
 	run.Complete()
 }

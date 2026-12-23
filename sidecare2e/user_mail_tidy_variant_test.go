@@ -9,7 +9,7 @@
 // The assistant is an agent on the laptop, over a scripted local model. The network's policy decides for a newsletter
 // request and a calendar write that a person is asked, so both wait on the phone.
 //
-// Not here, and TestE2eUserMail6ModelAndReport says why: a model the person picks for spam, and a spam report.
+// Not here, and TestE2eUserMail6Model says why: a model the person picks for spam.
 
 package sidecare2e
 
@@ -97,6 +97,12 @@ func runUserMail6(t *testing.T) {
 	home := &userMail6Home{Leaving: &userMail6Leaving{}}
 	home.bwCase = newBwCase(t, "MAIL-6")
 	home.inHome(t, func(settings *bwHomeSettings) {
+		// the build lists the scripted model, which the laptop runs once addEvent starts Sam's assistant
+		scripted, err := computetest.NewScriptedModel(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, scripted.Manifest())
 		home.Privacy = newUserVariantPrivacy(t)
 		// before anything in the process reads the system's roots
 		home.Outside = newWorldOutside(t, nil)
@@ -123,9 +129,12 @@ func runUserMail6(t *testing.T) {
 		home.leaveCategoryAlone(ctx, t)
 		home.addEvent(ctx, t, invitation)
 		home.takeBack(ctx, t)
+		home.reportSpam(ctx, t)
 
-		if taken := reports.all(); len(taken) != 0 {
-			t.Errorf("the spam was reported with no one asked: %v", taken)
+		// a send reads its network's standing first, which reports nothing
+		taken := slices.DeleteFunc(reports.all(), func(route string) bool { return route == "GET /abuse/status" })
+		if len(taken) != 0 {
+			t.Errorf("URnetwork was told of spam it did not carry: %v", taken)
 		}
 		if after := userDecAbuseCaseCount(ctx); after != cases {
 			t.Errorf("the spam opened %d cases", after-cases)
@@ -152,6 +161,13 @@ func (self *userMail6Home) allowOutside(ctx context.Context, t testing.TB) {
 	route := fmt.Sprintf(`{"enabled": true, "egress": "exits", "exit": %q}`, worldOutsideExit)
 	policy := strings.Replace(implicit, grants, fmt.Sprintf(`{ "tagOwners": {%q: ["autogroup:admin"]}, "compute": {"fetch": %s, "calendar": %s}, "grants": [`,
 		worldOutsideExit, route, route)+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1)
+	if self.run.Variant != userVariantHosted {
+		// a device just opened reads its network's log first, and until then has no policy to start from
+		userRecoveryWait(ctx, t, "the receiver to read the network's settings", func() (bool, error) {
+			_, err := self.Receiver.app.Core().PlanAclPolicy(ctx, []byte(policy))
+			return err == nil, err
+		})
+	}
 	// on Community the device that holds the log saves the policy, which the variant world knows as its phone
 	phone := self.Phone
 	self.Phone = self.Receiver.userSdkPhone
@@ -226,6 +242,8 @@ func (self *userMail6Home) linkCalendar(ctx context.Context, t testing.TB) {
 	if err := calendars.SetLink(encode()); err != nil {
 		t.Fatalf("save the calendar's link on the phone: %v", err)
 	}
+	// the phone keeps the calendar's password
+	self.statements = append(self.statements, "repo_create(secret) by phone")
 	for _, capture := range []func(kind string, value []byte){self.Privacy.Capture.AddSecret, self.closing.currentCapture().AddSecret} {
 		capture("calendar password", []byte(userCalendarPassword))
 	}
@@ -434,12 +452,29 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 	if message.BurnerLabel != made.Label || message.Spam {
 		t.Errorf("the category's mail stands at %q as spam %t", message.BurnerLabel, message.Spam)
 	}
-	before := len(self.Leaving.taken())
+	// what the phone asks Sam. The addresses he made stand there still: his tap for those is this world's
+	// (bwOwnActs), which files no decision
+	asked := func() []string {
+		items, pending := []string{}, self.Handset.app.GetApprovals().GetPending()
+		for i := 0; pending != nil && i < pending.Len(); i++ {
+			item := pending.Get(i)
+			items = append(items, item.Kind+" "+item.ApprovalId.String())
+			if item.Action == "mail_unsubscribe" {
+				t.Errorf("a request to leave a list waits for Sam: %s", item.Text)
+			}
+		}
+		slices.Sort(items)
+		return items
+	}
+	before, waiting := len(self.Leaving.taken()), asked()
 	if refused := self.tapUnsubscribe(t, message); refused.Ok || refused.Code != "MAIL_UNSUBSCRIBE_SCOPE" {
 		t.Errorf("Unsubscribe on a category's mail answered %+v (%s %s)", refused.Unsubscribe, refused.Code, refused.Message)
 	}
-	if pending := self.Handset.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-		t.Errorf("the refused tap left %d requests for Sam", pending.Len())
+	if refused := self.tapReport(t, self.Receiver, self.message(ctx, t, self.Receiver, "all", newest), true); refused.Ok || refused.Code != "MAIL_REPORT_SCOPE" {
+		t.Errorf("Report spam on a category's mail was answered %+v", refused)
+	}
+	if after := asked(); !slices.Equal(after, waiting) {
+		t.Errorf("the refused taps left the phone asking Sam %v, not %v", after, waiting)
 	}
 	if after := len(self.Leaving.taken()); after != before {
 		t.Errorf("the refused tap sent %d requests", after-before)
@@ -454,6 +489,8 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	prize := self.message(ctx, t, self.Handset, "spam", userMail6Prize)
 	prepareUserBotFileRecord(ctx, t, self.Handset.app.Core())
 	record := prepareUserBotFileRecord(ctx, t, self.Receiver.app.Core())
+	// Sam's own addresses are made, so the laptop's gate stands with no tap of this world's before it, as an agent needs
+	self.Receiver.app.Core().InstallGate(self.Receiver.stock)
 	station := openUserToolHandheld(t, self.Receiver.app)
 	for _, name := range station.harness.Tools().Names(sidecar.HarnessProfileLocal) {
 		for _, word := range []string{"spam", "unsubscribe", "verdict"} {
@@ -464,6 +501,8 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	}
 	guest := self.Domains.Get(t, userMail6Friends).Address("linus")
 	agent := station.openAgent("secretary", userTool3Tools...)
+	// the repos an agent's registration makes
+	self.statements = append(self.statements, "repo_create(agents) by laptop", "repo_create(agent) by laptop")
 	read := func(name string, message *sidecar.MailInboxMessage) *computetest.ScriptedToolCall {
 		return userToolScriptedCall(t, "read-"+name, sidecar.HarnessToolMailRead, map[string]any{"id": message.Id})
 	}
@@ -511,6 +550,19 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	}
 	if notices := self.Calendar.Notices(); len(notices) != 1 || notices[0].To != guest {
 		t.Errorf("the calendar mailed %d people, not the one guest: %+v", len(notices), notices)
+	}
+	// the written event's card names who approved it, and where
+	next := from
+	shown := station.events.await(ctx, t, "the added event's card", &next, func(event *sidecar.HarnessEvent) bool { return event.Type == "calendar_event" })
+	written := &struct {
+		State          string `json:"state"`
+		Approver       string `json:"approver"`
+		ApproverDevice string `json:"approver_device"`
+		Automatic      bool   `json:"automatic"`
+	}{}
+	if !shown.Decode("card", written) || written.State != "written" || written.Approver != self.Network.MemberId().String() ||
+		written.ApproverDevice != self.Handset.sidecarId.String() || written.Automatic {
+		t.Errorf("the added event's card reads %s, not approved by Sam on the phone %s", shown.Field("card"), self.Handset.sidecarId)
 	}
 	station.model.check(t)
 
@@ -562,26 +614,129 @@ func (self *userMail6Home) takeBack(ctx context.Context, t testing.TB) {
 	}
 }
 
+// What one of Burner's spam report calls answers.
+type userMail6Report struct {
+	Ok     bool                          `json:"ok"`
+	Code   string                        `json:"code"`
+	Report *sidecar.MailSpamReportResult `json:"report"`
+}
+
+// Taps Report spam on the device that takes Sam's mail.
+func (self *userMail6Home) tapReport(t testing.TB, device *bwApp, message *sidecar.MailInboxMessage, noticeSeen bool) *userMail6Report {
+	t.Helper()
+	answer, err := device.app.GetMail().Inbox().ReportSpam(message.Id, noticeSeen)
+	report := &userMail6Report{}
+	if err != nil || json.Unmarshal([]byte(answer), report) != nil || report.Ok != (report.Report != nil) {
+		t.Fatalf("Report spam on %q on the %s was answered %q: %v", message.Subject, device.Name, answer, err)
+	}
+	return report
+}
+
+// Sam reports spam, on the device that takes his mail. The first tap shows him the notice. URnetwork carried none of it
+// and is told of none of it, and the sender's provider hears of it only with his switch for that on, and then only once
+// he said yes to that one report. What each destination takes is DEC-4's: TestE2eUserDec4SpamReport and
+// TestE2eUserDec4ProviderReport.
+func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const reminder = "A last reminder about your prize"
+	inbox := self.Receiver.app.GetMail().Inbox()
+	requireSettings := func(what string, want *sidecar.MailSpamReportPreference) {
+		t.Helper()
+		answer, err := inbox.SpamReportSettings()
+		shown := &struct {
+			Settings *sidecar.MailSpamReportPreference `json:"settings"`
+		}{}
+		if err != nil || json.Unmarshal([]byte(answer), shown) != nil || shown.Settings == nil || *shown.Settings != *want {
+			t.Fatalf("%s the report switches read %s, not %+v: %v", what, answer, want, err)
+		}
+	}
+	requireReportOn := func(device *bwApp, what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
+		t.Helper()
+		answered := self.tapReport(t, device, message, noticeSeen)
+		if answered.Report == nil || answered.Report.Network != network || answered.Report.Provider != provider {
+			t.Fatalf("%s was answered %s %+v, not %s and %s", what, answered.Code, answered.Report, network, provider)
+		}
+		return answered.Report
+	}
+	requireReport := func(what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
+		t.Helper()
+		return requireReportOn(self.Receiver, what, message, noticeSeen, network, provider)
+	}
+	prizes, service := self.Domains.Get(t, userMail6Prizes), self.Domains.Get(t, userMail6Lists)
+	taken := len(self.World.dnssec.sender.Mx().Transactions())
+
+	// the shop's reminder goes out through a mail service, which signs it as its own
+	if err := deliverBwMail(ctx, self.World, self.Dns, self.settings.Sender, &bwDelivery{
+		From: prizes.Address("winner"), To: []string{self.Address}, Message: &bwMessage{
+			From: prizes.Address("winner"), To: self.Address, Subject: reminder, Body: "Your prize waits until Sunday.", Signer: service,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	message := self.message(ctx, t, self.Receiver, "all", reminder)
+	settings := &sidecar.MailSpamReportPreference{ToNetwork: true, Notice: sidecar.MailSpamReportNotice}
+	requireSettings("before the first report", settings)
+	told := requireReport("the first report", message, false, sidecar.MailSpamReportStateNotice, sidecar.MailSpamReportStateOff)
+	if told.Notice != sidecar.MailSpamReportNotice {
+		t.Errorf("the first report shows the notice %q", told.Notice)
+	}
+	requireReport("the report after the notice", message, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStateOff)
+	settings.NoticeSeen = true
+	requireSettings("after the notice", settings)
+
+	// and on Sam's phone, which reads the same mailbox
+	requireReportOn(self.Handset, "the phone's report", message, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStateOff)
+
+	if answer, err := inbox.SetSpamReportSettings(`{"to_provider":true}`); err != nil || !strings.Contains(answer, `"ok":true`) {
+		t.Fatalf("turn reports to providers on: %s, %v", answer, err)
+	}
+	settings.ToProvider = true
+	requireSettings("with reports to providers on", settings)
+	// nobody signed the forged one, so nothing says whose servers sent it
+	forged := self.message(ctx, t, self.Receiver, "spam", userMail6Prize)
+	requireReport("the forged message's report", forged, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStateNoProvider)
+	asked := requireReport("the report to the provider", message, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStatePending)
+	declined := self.Sam.decline(ctx, t, "phone", self.Handset.app, &casePersonCard{
+		Kind: sdk.SidecarApprovalKindRequest, Action: "mail_send", Reads: []string{service.Address("abuse")},
+	})
+	if asked.ApprovalId == nil || declined.ApprovalId.String() != asked.ApprovalId.String() {
+		t.Errorf("Sam declined %s, not the request %v of his report", declined.ApprovalId, asked.ApprovalId)
+	}
+	userRecoveryWait(ctx, t, "the laptop to read Sam's no to the report", func() (bool, error) {
+		answered := self.tapReport(t, self.Receiver, message, true).Report
+		return answered != nil && answered.Provider == sidecar.MailSpamReportStateRefused, fmt.Errorf("the report is %+v", answered)
+	})
+	if after := len(self.World.dnssec.sender.Mx().Transactions()); after != taken {
+		t.Errorf("the reports Sam did not approve mailed a provider %d times", after-taken)
+	}
+}
+
 // Holds the close to the journey, beside what Block Wizard's own close says of the devices.
 func (self *userMail6Home) finish(ctx context.Context, t testing.TB, letter string) {
 	t.Helper()
+	// what outside senders sent, which the network's edge took in on either
+	self.draws[sidecar.QuotaMeterMx] = int64(len(letter))
 	if self.run.Variant != userVariantHosted {
-		if calls := append(self.Ingress.Calls("", "evs", ""), self.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
-			t.Errorf("a Community network's mail went to the hosted services: %+v", calls)
-		}
-		if tip := self.HostedTip(ctx, t); tip != 0 {
-			t.Errorf("api holds a log to %d", tip)
-		}
-		if tier := model.NetworkTierOfFresh(ctx, self.Network.NetworkId); tier != model.NetworkTierFree {
-			t.Errorf("Sam's network is on %s, not Community", tier)
-		}
+		requireUserMailCommunity(ctx, t, self.bwCase)
 	} else {
-		self.draws[sidecar.QuotaMeterMx] = int64(len(letter))
 		self.draws[sidecar.QuotaMeterEvs] = int64(len(letter))
 	}
 	self.Privacy.Check(ctx, t)
 	if self.Handset.app.Core().StorageMode() != self.mode() {
 		t.Errorf("the phone's storage is %s", self.Handset.app.Core().StorageMode())
 	}
-	self.statements = append(self.statements, "repo_create(secret) by phone")
+}
+
+// Holds a case's network to Community: its mail asked nothing of the hosted stores, and api holds no log of it.
+func requireUserMailCommunity(ctx context.Context, t testing.TB, bw *bwCase) {
+	t.Helper()
+	if calls := append(bw.Ingress.Calls("", "evs", ""), bw.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+		t.Errorf("a Community network's mail went to the hosted services: %+v", calls)
+	}
+	if tip := bw.HostedTip(ctx, t); tip != 0 {
+		t.Errorf("api holds a log to %d", tip)
+	}
+	if tier := model.NetworkTierOfFresh(ctx, bw.Network.NetworkId); tier != model.NetworkTierFree {
+		t.Errorf("the network is on %s, not Community", tier)
+	}
 }

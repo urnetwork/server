@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -302,7 +303,10 @@ func (self *userTeepDesk) bill(ctx context.Context) {
 		requestIds := []operator.Id{}
 		if err := db.Db(ctx, func(conn operator.DbConn) error {
 			requestIds = requestIds[:0]
-			rows, err := conn.Query(ctx, `SELECT subject_ref FROM compute_op WHERE op_key = $1`, operator.Id(opKey))
+			// booking moves an operation's row to the charge of the same id
+			rows, err := conn.Query(ctx, `
+				SELECT subject_ref FROM compute_op WHERE op_key = $1
+				UNION SELECT subject_ref FROM compute_charge WHERE charge_id = $1`, operator.Id(opKey))
 			if err != nil {
 				return err
 			}
@@ -565,6 +569,11 @@ func runUserTeep6(t *testing.T) {
 		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
 		dana := world.addPerson(ctx, "user-teep-6-dana")
+		// her call to the other seller leaves by an exit of her network and reaches its host before it asks the broker
+		exit := &directFixtureEgress{provider: world.provider, exitId: sidecar.NewId()}
+		if err := dana.running.InstallServiceEgressForTest(exit, world.provider.RootCAs()); err != nil {
+			t.Fatal(err)
+		}
 		quote, err := authority.Quote(ctx, userTeeModelId, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -678,6 +687,10 @@ func runUserTeep6(t *testing.T) {
 
 		// Step 5: the chain stop pauses this provider's calls as every paid model's, and the operator's transfers with
 		// them, until two operators clear it.
+		// the app shows her what the other seller sees before it takes her word
+		if shown, err := dana.app.Disclosures(); err != nil || !strings.Contains(shown, strconv.Quote(directFixtureDisclosure)) {
+			t.Fatalf("the app's disclosures do not hold %s: %v", directFixtureDisclosure, err)
+		}
 		if err := dana.app.AckDisclosure(directFixtureDisclosure); err != nil {
 			t.Fatal(err)
 		}

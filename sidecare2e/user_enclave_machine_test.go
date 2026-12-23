@@ -11,10 +11,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,11 +88,14 @@ func (self *userEncOutside) git(ctx context.Context, t testing.TB, dir string, a
 // second one and for its removal. She pays for each second either ran, once.
 func TestE2eUserEnc1(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
+	closing := newCaseClose(t, "ENC-1", nil)
 	settings := newUserEncSettings("dana-enc1")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.ConfigureWorld = closing.join
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	settings.ChargeInterval, settings.ProviderHourNanoUsd = time.Second, 30_000_000_000
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, second, exit = "atlas-bench", "night-bench", "kitchen"
+		world.public.expectImportWindows(closing)
 		desk, rooms, meter := world.desk, world.enclaves.rooms, newUserImportMeter(t, world.userImportRoomWorld)
 		// the bot tab's first run, which opens the repo her agents share: an enclave may not (DESIGN-COMPUTE §20.4)
 		world.registerAgents(ctx, t)
@@ -107,6 +112,7 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		room, shown := world.create(ctx, t, name, false, "--egress=auto")
 		target := room.at()
+		world.expectRoomEnds(closing, room)
 		for _, words := range []string{sidecar.EnclaveCathedralBadge, "$36.00 an hour", "No month reserved.", "incarnation 1 started"} {
 			if !strings.Contains(shown, words) {
 				t.Errorf("the create does not say %q:\n%s", words, shown)
@@ -124,6 +130,7 @@ func TestE2eUserEnc1(t *testing.T) {
 				t.Errorf("the provider read the enclave's %s", label)
 			}
 		}
+		userEncShowed(closing, "phone", "the create's card", card.Text, map[string]string{"enclave's name on its card": name})
 		world.requireHostKey(ctx, t, room)
 		// her desk shows it running at its price, in the app and the terminal, and her phone lists it too
 		if card := world.awaitShown(ctx, t, name, "running"); card.Badge != sidecar.EnclaveCathedralBadge || card.HourNanoUsd != world.enclaves.hourNanoUsd() || card.Egress != "auto" {
@@ -131,6 +138,8 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		if printed := desk.mustRun(ctx, "enclave", "ls"); !strings.Contains(printed, name) || !strings.Contains(printed, "incarnation 1, running") {
 			t.Errorf("ur enclave ls prints\n%s", printed)
+		} else {
+			userEncShowed(closing, "laptop", "ur enclave ls", printed, map[string]string{"enclave's name": name})
 		}
 		if card := userEncCards(t, world.phone.app)[name]; card == nil || card.EnclaveId != target.EnclaveId || card.Provider != sidecar.EnclaveProviderCathedral {
 			t.Errorf("the phone lists %+v", card)
@@ -257,8 +266,8 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		world.sponsor.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		<-room.room.done
-		if row := world.sponsor.row(ctx, target.SidecarId); row.GetRevokedAt() == 0 || room.room.state() != "deleted" || !room.room.endedFirst {
-			t.Errorf("the stopped room is %s, ended first %t, its device revoked at %d", room.room.state(), room.room.endedFirst, row.GetRevokedAt())
+		if row := world.sponsor.row(ctx, target.SidecarId); row.GetRevokedAt() == 0 || room.room.state() != "deleted" || !room.room.revokedFirst {
+			t.Errorf("the stopped room is %s, revoked first %t, its device revoked at %d", room.room.state(), room.room.revokedFirst, row.GetRevokedAt())
 		}
 		if card := world.awaitShown(ctx, t, name, "stopped"); card.Incarnation != 1 {
 			t.Errorf("the stopped enclave shows as %+v", card)
@@ -271,6 +280,7 @@ func TestE2eUserEnc1(t *testing.T) {
 			t.Fatalf("start the enclave: %v\n%s\n%s", started.err, started.output, rooms.describe())
 		}
 		again := world.ownRoom(ctx, t, name, world.running(ctx, t, name))
+		world.expectRoomEnds(closing, again)
 		if next := again.at(); next.EnclaveId != target.EnclaveId || next.Incarnation != 2 || next.SidecarId == target.SidecarId || again.room.key == room.room.key {
 			t.Fatalf("the start gave %+v after %+v", next, target)
 		}
@@ -287,7 +297,8 @@ func TestE2eUserEnc1(t *testing.T) {
 			parDeskCalls(&computetest.ScriptedMatch{UserText: ask}, parDeskCall(t, "root", "ssh_exec", map[string]any{"host": name, "command": "id", "user": "root"})),
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "root"}, parDeskCall(t, "create", "enclave_create",
 				map[string]any{"name": second, "shape": enclaveWorldShape, "provider": sidecar.EnclaveProviderCathedral})),
-			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "create"}, parDeskCall(t, "list", "enclave_list", map[string]any{})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "create"}, "It waits for you."),
+			parDeskCalls(&computetest.ScriptedMatch{UserText: "Your call create"}, parDeskCall(t, "list", "enclave_list", map[string]any{})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "list"}, done),
 		)...)
 		asked := desk.prompt(ctx, scout, ask)
@@ -299,18 +310,22 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		world.makeOwn(func() {
 			asked = world.decide(ctx, scout, asked.parked[0], sdk.SidecarDecisionApprove, func(item *sdk.SidecarApprovalItem, request *userToolAsked) {
-				if request.action.GetKind() != uint32(sidecar.SidecarActionEnclaveCreate) || request.action.GetEnclave().GetName() != second || !strings.Contains(item.Text, second) {
+				if request.action.GetKind() != uint32(sidecar.SidecarActionEnclaveCreate) || request.action.GetEnclave().GetName() != "" || !strings.Contains(item.Text, second) {
 					t.Errorf("the agent's create asked for %+v:\n%s", request.action, item.Text)
 				}
+				userEncShowed(closing, "phone", "the agent's request", item.Text, map[string]string{"second enclave's name": second})
 			})
 		})
-		if created := asked.call(t, "create"); created.failed || asked.answer != done || !strings.Contains(asked.call(t, "list").text, second) {
-			t.Fatalf("the agent's machine: %s, and then %q\n%s", created.text, asked.answer, rooms.describe())
+		if told := userEncPromptOf(desk.model.ScriptedModel, "Your call create"); !strings.Contains(told, "it was approved and ran") || asked.answer != done ||
+			!strings.Contains(asked.call(t, "list").text, second) {
+			t.Fatalf("the agent's machine: it was told %q, and then said %q\n%s", told, asked.answer, rooms.describe())
 		}
 		night := world.ownRoom(ctx, t, second, world.running(ctx, t, second))
+		world.expectRoomEnds(closing, night)
 		desk.script(userToolPlanned(t,
 			parDeskCalls(&computetest.ScriptedMatch{UserText: clear}, parDeskCall(t, "delete", "enclave_delete", map[string]any{"name": second})),
-			parDeskText(&computetest.ScriptedMatch{ToolCallId: "delete"}, cleared),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "delete"}, "That waits for you too."),
+			parDeskText(&computetest.ScriptedMatch{UserText: "Your call delete"}, cleared),
 		)...)
 		asked = desk.prompt(ctx, scout, clear)
 		if len(asked.parked) != 1 || night.room.state() != "running" {
@@ -321,8 +336,8 @@ func TestE2eUserEnc1(t *testing.T) {
 				t.Errorf("the agent's removal asked for %+v:\n%s", request.action, item.Text)
 			}
 		})
-		if removed := asked.call(t, "delete"); removed.failed || asked.answer != cleared {
-			t.Fatalf("the agent's removal: %s, and then %q", removed.text, asked.answer)
+		if told := userEncPromptOf(desk.model.ScriptedModel, "Your call delete"); !strings.Contains(told, "it was approved and ran") || asked.answer != cleared {
+			t.Fatalf("the agent's removal: it was told %q, and then said %q", told, asked.answer)
 		}
 		world.requireGone(ctx, t, night)
 
@@ -342,6 +357,12 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 		if head := outside.git(ctx, t, outside.repo, "rev-parse", "main"); head != lines[1] || !strings.Contains(outside.git(ctx, t, outside.repo, "show", "main:parser.txt"), canary) {
 			t.Errorf("the repo holds %s, and the agent pushed %s", head, lines[1])
+		}
+
+		// Her commands and her agents' all went over the rooms' own SSH. Cathedral's exec channel, which the disclosure she
+		// read names as a risk, is never used, so it has no disclosure of its own to show (DESIGN-COMPUTE §11.3).
+		if others := rooms.otherCalls(); len(others) != 0 {
+			t.Errorf("the provider was asked for %v", others)
 		}
 
 		// Every second of each machine is charged once, and none after its end.
@@ -375,7 +396,8 @@ func TestE2eUserEnc1(t *testing.T) {
 			qualification.AddFaults(1)
 		}
 		world.requireHistory(ctx, t, runId, canary)
-		world.requirePrivate(t, map[string]string{"ENC-1 prompt": "Marigold canary", "ENC-1 file": "tansy canary", "ENC-1 enclave name": name, "ENC-1 second name": second})
+		userEncShowed(closing, "phone", "the agent's history", world.historyText(ctx, t, runId), map[string]string{"prompt": "Marigold canary", "line of her file": "tansy canary"})
+		world.finishClose(ctx, t, closing, room, again, night)
 		qualification.Complete()
 	})
 }
@@ -403,14 +425,18 @@ func (self *userEncWorld) requireHostKey(ctx context.Context, t testing.TB, room
 // times at most.
 func TestE2eUserEnc1BadProviders(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
+	closing := newCaseClose(t, "ENC-1", nil)
 	settings := newUserEncSettings("dana-enc1-bad")
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 8*time.Minute
+	settings.EnrollsNone = true
 	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
 		broker.Enclave.AttestingTimeout = 20 * time.Second
 	}
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name = "doomed-bench"
-		desk, rooms := world.desk, world.enclaves.rooms
+		world.public.expectImportWindows(closing)
+		desk, rooms, made := world.desk, world.enclaves.rooms, []*userImportRoom{}
 		create := []string{"enclave", "create", name, "--shape=" + enclaveWorldShape, "--provider=" + sidecar.EnclaveProviderCathedral}
 		approve := userFlAnswer{question: "Request approval for this launch?", reply: "y"}
 		tries := sidecar.DefaultEnclaveSettings().TryMaxCount
@@ -430,11 +456,12 @@ func TestE2eUserEnc1BadProviders(t *testing.T) {
 			if failed.err == nil || strings.Contains(failed.output, " started") {
 				t.Fatalf("try %d ran a bad provider's machine: %v\n%s", try, failed.err, failed.output)
 			}
-			if made := len(rooms.all()); made != try {
-				t.Fatalf("try %d brought the rooms to %d\n%s", try, made, failed.output)
+			if count := len(rooms.all()); count != try {
+				t.Fatalf("try %d brought the rooms to %d\n%s", try, count, failed.output)
 			}
 			file, room := world.file(ctx, t, name), rooms.all()[try-1]
 			target := sidecar.EnclaveLifecycleTarget{EnclaveId: file.EnclaveId, Incarnation: uint64(try)}
+			made = append(made, world.madeRoom(room, target))
 			world.sponsor.awaitState(ctx, file.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_FAILED)
 			awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the failed machine to be destroyed", func(step context.Context) (bool, error) {
 				return room.state() == "deleted", step.Err()
@@ -457,7 +484,8 @@ func TestE2eUserEnc1BadProviders(t *testing.T) {
 			t.Errorf("start %d ended with %v after %d rooms and %d cards\n%s", tries+1, refused.err, len(rooms.all()), cards, refused.output)
 		}
 		world.requireBadEvidenceRefused(ctx, t, world.file(ctx, t, name))
-		world.requirePrivate(t, map[string]string{"ENC-1 failed enclave": name})
+		userEncShowed(closing, "laptop", "ur enclave ls", desk.mustRun(ctx, "enclave", "ls"), map[string]string{"failed enclave's name": name})
+		world.finishClose(ctx, t, closing, made...)
 		qualification.Complete()
 	})
 }
@@ -591,10 +619,13 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 // sees no other.
 func TestE2eUserEnc1TwoPeople(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
+	closing := newCaseClose(t, "ENC-1", nil)
 	settings := newUserEncSettings("dana-enc1-two")
+	settings.ConfigureWorld = closing.join
 	settings.Timeout = 7 * time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name = "atlas-bench"
+		world.public.expectImportWindows(closing)
 		erin := world.addOwner(ctx, t, "erin-enc1")
 		defer erin.phone.close(t)
 		people := []*userEncWorld{world, erin}
@@ -610,14 +641,18 @@ func TestE2eUserEnc1TwoPeople(t *testing.T) {
 			}
 		})
 		userEncRestartVaults(t, world.World, qualification)
-		seen := map[sidecar.Id]bool{}
+		seen, made := map[sidecar.Id]bool{}, []*userImportRoom{}
 		for index, person := range people {
 			if shown[index].err != nil {
 				t.Fatalf("create %d of the two at once: %v\n%s\n%s", index+1, shown[index].err, shown[index].output, world.enclaves.rooms.describe())
 			}
 			room := world.ownRoom(ctx, t, name, person.running(ctx, t, name))
 			target := room.at()
+			made = append(made, room)
+			world.expectRoomEnds(closing, room)
 			person.requireHostKey(ctx, t, room)
+			laptop := []string{"Dana's laptop", "Erin's laptop"}[index]
+			userEncShowed(closing, laptop, "ur enclave ls", person.desk.mustRun(ctx, "enclave", "ls"), map[string]string{"enclave's name on " + laptop: name})
 			cards := userEncCards(t, person.desk.app)
 			if len(cards) != 1 || cards[name] == nil || cards[name].EnclaveId != target.EnclaveId || cards[name].State != "running" || seen[target.EnclaveId] {
 				t.Errorf("person %d sees %+v, and runs %+v", index+1, cards[name], target)
@@ -628,10 +663,10 @@ func TestE2eUserEnc1TwoPeople(t *testing.T) {
 				t.Errorf("the other person's network lists person %d's machine", index+1)
 			}
 		}
-		if made := len(world.enclaves.rooms.all()); made != 2 {
-			t.Errorf("two creates made %d rooms", made)
+		if count := len(world.enclaves.rooms.all()); count != 2 {
+			t.Errorf("two creates made %d rooms", count)
 		}
-		world.requirePrivate(t, map[string]string{"ENC-1 shared name": name})
+		world.finishClose(ctx, t, closing, made...)
 		qualification.Complete()
 	})
 }
@@ -649,13 +684,16 @@ func (self *userEncWorld) addOwner(ctx context.Context, t testing.TB, name strin
 // it stood: its machine ends, and her next start provisions another from the beginning (QD-1669, QD-1670).
 func TestE2eUserEnc1PhoneDies(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
+	closing := newCaseClose(t, "ENC-1", nil)
 	settings := newUserEncSettings("dana-enc1-phone")
+	settings.ConfigureWorld = closing.join
 	settings.Timeout = 7 * time.Minute
 	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
 		broker.Enclave.AttestingTimeout = 20 * time.Second
 	}
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name = "atlas-bench"
+		world.public.expectImportWindows(closing)
 		approve := userFlAnswer{question: "Request approval for this launch?", reply: "y"}
 		between := func(run func(context.Context) error) {
 			world.sponsor.stateLock.Lock()
@@ -674,6 +712,7 @@ func TestE2eUserEnc1PhoneDies(t *testing.T) {
 			t.Fatalf("the create her desk left ended with %v\n%s", ended.err, ended.output)
 		}
 		file, first := world.file(ctx, t, name), world.enclaves.rooms.all()[0]
+		leftRoom := world.madeRoom(first, sidecar.EnclaveLifecycleTarget{EnclaveId: file.EnclaveId, Incarnation: 1})
 		world.sponsor.awaitState(ctx, file.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_FAILED)
 		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the left machine to be destroyed", func(step context.Context) (bool, error) {
 			return first.state() == "deleted", step.Err()
@@ -696,21 +735,93 @@ func TestE2eUserEnc1PhoneDies(t *testing.T) {
 		if target := room.at(); target.Incarnation != 2 || target.EnclaveId != file.EnclaveId || room.room.key == first.key || len(world.enclaves.rooms.all()) != 2 {
 			t.Errorf("the finished create is %+v, of %d rooms", target, len(world.enclaves.rooms.all()))
 		}
+		world.expectRoomEnds(closing, room)
 		userEncRestartVaults(t, world.World, qualification)
 		world.requireHostKey(ctx, t, room)
 		world.awaitShown(ctx, t, name, "running")
+		userEncShowed(closing, "laptop", "ur enclave ls", world.desk.mustRun(ctx, "enclave", "ls"), map[string]string{"enclave's name": name})
+		world.finishClose(ctx, t, closing, leftRoom, room)
 		qualification.Complete()
 	})
 }
 
-// Dana maps a port of her agent's container to her desktop.
+// Step 1's listener. Her agents' service in the container reaches no device until Dana maps it from her desktop's app
+// and approves on her phone. That desktop publishes nothing of its own until she read what publishing means and
+// confirmed its first list, and it publishes the enclave's never. The container and root's route are SCOPE-5's
+// stand-ins (user_scope5_map_test.go).
 func TestE2eUserEnc1MapsListener(t *testing.T) {
-	t.Skip("not run: no release maps a listener of an enclave. DaemonListenersArgs.RootSession (sidecar/listeners_daemon.go), the sponsor's root " +
-		"session that `ur bridge expose` runs over, is nil in ur daemon until SSH-M14-05 gives one, so Map answers ErrListenersMapUnavailable")
-}
+	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
+	closing := newCaseClose(t, "ENC-1", nil)
+	settings := newUserEncSettings("dana-enc1-listener")
+	settings.ConfigureWorld = closing.join
+	listens := func(device *sidecar.SidecarSettings) {
+		device.Listeners = sidecar.DefaultListenersSettings()
+		device.Listeners.PublishDelay, device.Listeners.PublishMinInterval = 100*time.Millisecond, time.Second
+		device.Listeners.AskMinInterval, device.Listeners.AcknowledgmentRecheckInterval = 100*time.Millisecond, time.Second
+	}
+	settings.Timeout, settings.Computer, settings.Guest = 8*time.Minute, listens, listens
+	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
+		const name, publish = "atlas-bench", "Publish this device's list to the network?"
+		desk := world.desk
+		world.public.expectImportWindows(closing)
+		room, _ := world.create(ctx, t, name, false)
+		world.expectRoomEnds(closing, room)
+		userEncShowed(closing, "phone", "the create's card", world.takeCards(t, userImportCreateCard)[0].Text, map[string]string{"enclave's name on its card": name})
+		world.requireHostKey(ctx, t, room)
+		par15RegisterSsh(t, ctx, desk.core)
+		device := room.at().SidecarId
+		relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: desk.core.Identity().SidecarId, enclave: device}
+		desk.core.UseEnclaveSshDialForTest(t, relay.dial)
 
-// Cathedral's exec channel shows a disclosure of its own before it is used.
-func TestE2eUserEnc1CathedralExec(t *testing.T) {
-	t.Skip("not run: no release runs a person's or an agent's command over Cathedral's exec channel. sidecar/ssh_enclave_evidence.go refuses a " +
-		"Cathedral room, whose rooms give no session evidence yet, and the policy names no disclosure of the exec channel's to show first")
+		service, err := net.Listen("tcp4", "0.0.0.0:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer service.Close()
+		port := uint16(service.Addr().(*net.TCPAddr).Port)
+		enclave := &userScope5Enclave{userEncWorld: world, closing: closing, room: room, core: room.room.guest.Sidecar()}
+		end := enclave.serve(ctx, t, port)
+
+		// Her desktop's first list waits for her: what publishing means, and then the list itself.
+		laptop := openUserScope5Desktop(t, "laptop", desk)
+		laptop.lists(ctx, t, laptop.id)
+		laptop.requireWithheld(t, protocol.ListenersWithheld_LISTENERS_WITHHELD_DISCLOSURE)
+		confirmed := laptop.cli.converse(ctx, []userFlAnswer{
+			{question: "listeners:publish", until: "for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment}, {question: publish, reply: "y"},
+		}, "listeners")
+		shown, _, asked := strings.Cut(confirmed.output, publish)
+		if confirmed.err != nil || !asked || !strings.Contains(shown, ":"+strconv.Itoa(int(laptop.port))) {
+			t.Fatalf("the laptop's first list: %v\n%s", confirmed.err, confirmed.output)
+		}
+		laptop.awaitLists(ctx, t, "its own service", laptop.id, func(listed *sidecar.ListenersAppDevice) bool {
+			return listed.Withheld == nil && slices.ContainsFunc(listed.Entries, func(entry *sidecar.ListenersAppEntry) bool { return entry.Port == uint32(laptop.port) })
+		})
+
+		// The agents' service is offered to her there, and it stands once her phone approved, not before.
+		awaitPassiveVaultT3(t, ctx, "the container's service in Dana's list", func(step context.Context) (bool, error) {
+			return userScope5Offered(enclave.listed(step, t), port), nil
+		})
+		if before := enclave.mapped(ctx, t); len(before) != 0 {
+			t.Errorf("the enclave maps %v before she asked", before)
+		}
+		if err := enclave.mapIt(ctx, t, port, sdk.SidecarDecisionApprove); err != nil {
+			t.Fatalf("map port %d: %v\n%s", port, err, strings.Join(room.system.rootRuns(), "\n"))
+		}
+		awaitPassiveVaultT3(t, ctx, "the map in the network's ledger", func(step context.Context) (bool, error) {
+			return slices.Equal(enclave.mapped(step, t), []uint16{port}), nil
+		})
+		if ran := room.system.rootRuns(); len(ran) != 1 || !strings.Contains(ran[0], "ur bridge expose ") {
+			t.Errorf("root ran %q, wanted her one map", ran)
+		}
+
+		end()
+		userEncRestartVaults(t, world.World, qualification)
+		if removed := desk.cli.converse(ctx, []userFlAnswer{{question: "Request approval to remove " + name, reply: "y"}}, "enclave", "rm", name); removed.err != nil {
+			t.Fatalf("remove %s: %v\n%s", name, removed.err, removed.output)
+		}
+		world.takeCards(t, userImportDeleteCard)
+		world.requireGone(ctx, t, room)
+		world.finishClose(ctx, t, closing, room)
+		qualification.Complete()
+	})
 }

@@ -32,6 +32,8 @@ type userStart7Side struct {
 	name string
 	// another device of hers in it, which stands through the case
 	reader *sidecart3.T3Device
+	// the device that writes the notes there
+	writer *sidecart3.T3Device
 	// the laptop's own identity in it
 	binding   *sidecar.SidecarIdentityBinding
 	networkId server.Id
@@ -475,6 +477,10 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 	if _, err := desk.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Cleo's work device removes the laptop: %v", err)
 	}
+	// acme writes on with the key its devices make once the laptop is gone
+	if _, err := worldKeysAwaitGeneration(ctx, work.writer, work.repo.RepoId(), work.key.Generation()+1, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("acme's key after the laptop's removal: %v", err)
+	}
 	const away = "Acme's notes once the laptop was gone workplacefeldspar\n"
 	writeUserStartSelectionRepo(ctx, t, work.repo, work.path, away)
 	cut()
@@ -496,7 +502,8 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 		}
 		return ""
 	}
-	const removed = "revoked (signed)"
+	// the laptop's client at acme went with it, so no token of its own reads the removal in the log: acme refuses it
+	const removed = "unenrolled (refused)"
 	screen := ""
 	if err := s5Wait(wait, func() error {
 		networks, err := readUserStartSelectionNetworks(wait, restarted)
@@ -514,7 +521,7 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 	}); err != nil {
 		t.Errorf("the daemon does not say that acme removed the laptop: %v", err)
 	}
-	if own := line(screen, personal); strings.Contains(own, "revoked") {
+	if own := line(screen, personal); strings.Contains(own, "unenrolled") {
 		t.Errorf("ur status says of her own network %q", own)
 	}
 	closing.Screens().Showed("Cleo's laptop", "status", screen)

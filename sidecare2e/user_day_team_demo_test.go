@@ -31,7 +31,14 @@ const userDayTeamDemoPath = "/demo"
 // the ordinary Connect contract gate for the partner link.
 func newUserDayTeamDemoWorld(t testing.TB) *computeLedgerWorld {
 	t.Helper()
+	return newUserDayTeamClosedWorld(t, nil)
+}
+
+// newUserDayTeamDemoWorld with the case's close joined, nil for none.
+func newUserDayTeamClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
+	t.Helper()
 	settings := DefaultWorldSettings()
+	settings.CaseClose = closing
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockDns}
 	settings.AclContractGate = true
 	settings.ProSidecarLimits["config_bases_per_min"] = 6000

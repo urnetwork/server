@@ -297,6 +297,25 @@ func (self *userTool3) events() map[string]*sidecar.CalendarEvent {
 	return events
 }
 
+// The titles of every event Sam's CalDAV calendar holds, for the shared close.
+func (self *userTool3) titles() []string {
+	titles := []string{}
+	objects, err := self.services.calendar.CaldavObjects(userTool3Account, userTool3Label)
+	if err != nil {
+		return []string{"the provider answered " + err.Error()}
+	}
+	for _, object := range objects {
+		read, err := sidecar.CalendarParseIcs([]byte(object.Ics), &sidecar.CalendarParseArgs{Caps: self.caps(), Zone: self.days.first.Location()})
+		if err != nil {
+			return []string{"an object read " + err.Error()}
+		}
+		for _, event := range read.Events {
+			titles = append(titles, event.Title)
+		}
+	}
+	return titles
+}
+
 func (self *userTool3) caps() *sidecar.CalendarIcsCaps {
 	settings := sidecar.DefaultCalendarSettings()
 	return sidecar.NewCalendarIcsCaps(settings, settings.InvitationMaxByteCount, settings.InvitationEventMaxCount)
@@ -493,6 +512,9 @@ func (self *userToolWorld) approveEvents(ctx context.Context, item *sdk.SidecarA
 		protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE || !slices.Equal(signed, events) {
 		t.Fatalf("the phone signed events %v, want %v", signed, events)
 	}
+	if self.desk.decided != nil {
+		self.desk.decided(request.ApprovalId())
+	}
 	if err := self.desk.gate.Inbox().Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -509,12 +531,12 @@ type userToolMail struct {
 }
 
 // Turns on the mail of a network whose last computer receives it. The first
-// message stands in the mailbox already.
-func openUserToolMail(ctx context.Context, t testing.TB, world *computeLedgerWorld, network *WorldNetwork) *userToolMail {
+// message stands in the mailbox already. The network's policy is mail's and grants.
+func openUserToolMail(ctx context.Context, t testing.TB, world *computeLedgerWorld, network *WorldNetwork, grants ...string) *userToolMail {
 	t.Helper()
 	smoke := defaultWorldSmokeSettings()
 	smoke.Mail.Alias = "inbox"
-	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(smoke.Mail.AclGrants...)); err != nil {
+	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(slices.Concat(smoke.Mail.AclGrants, grants)...)); err != nil {
 		t.Fatal(err)
 	}
 	world.awaitApiProjection(ctx, network.Owner())

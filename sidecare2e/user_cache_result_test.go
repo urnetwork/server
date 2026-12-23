@@ -165,7 +165,7 @@ exit 1
 		}
 
 		// Her other device verifies the calls as they were made and holds the whole log.
-		run := desk.recordedRun(ctx, agent.Run().Id(), 3)
+		run := desk.recordedRun(ctx, agent.Run().Id(), sidecar.RecordModelCallRouteDirect, 3)
 		if recorded := desk.recordedResult(run, "tests"); recorded != whole {
 			t.Fatalf("the record holds %d bytes of the command's result, wanted %d", len(recorded), len(whole))
 		}

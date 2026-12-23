@@ -161,13 +161,20 @@ func merge11NoAnswer(ctx context.Context, t testing.TB, world *mergeTlsWorld, pa
 		return nil, &sidecar.SubprotocolError{Code: protocol.ErrorCode_ERR_UNAVAILABLE}
 	})
 	browser.reconnect()
+	unavailable := mergeTlsBinds(t, "")
 	merge11RequireUnavailable(t, "the paid site with no edge", browser.visit(ctx, t, paid.origin+"/"))
 	paid.service.requireNone(t, "while the edge bound nothing")
 	requireMergeTlsServed(t, "the asking site with no edge", browser.visit(ctx, t, tips.origin+"/"))
 	if request := tips.service.only(t, "with no edge"); request.visitor == nil || request.visitor.Charge != "none" {
 		t.Fatalf("the asking site was told %+v", request.visitor)
 	}
-	restore()
+	// each site asked once, and the edge itself answered neither
+	if count := restore(); count != 2 {
+		t.Errorf("the fronts asked an edge that did not answer %d times, want 2", count)
+	}
+	if count := mergeTlsBinds(t, "") - unavailable; count != 0 {
+		t.Errorf("the edge answered %d binds as itself while it was unavailable", count)
+	}
 
 	for _, status := range []protocol.TlsChargeBindStatus{99, protocol.TlsChargeBindStatus_TLS_CHARGE_BIND_STATUS_UNSPECIFIED} {
 		restore := world.mount.answerBinds(t, func() ([]byte, error) {
@@ -175,12 +182,27 @@ func merge11NoAnswer(ctx context.Context, t testing.TB, world *mergeTlsWorld, pa
 		})
 		for _, site := range []*mergeTlsSite{paid, tips} {
 			browser.reconnect()
+			reset := mergeTlsCounter(t, "urnetwork_tlsedge_stream_ends_total", "reason", "listener_reset")
 			if answer, err := browser.send(ctx, http.MethodGet, site.origin+"/", mergeTlsNavigation("none")); err == nil {
 				t.Fatalf("%s answered %d to a bind status %d no version knows", site.host, answer.StatusCode, status)
 			}
 			site.service.requireNone(t, "after a bind status no version knows")
+			// the front reset the connection it asked about
+			waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err := dnsCertsRetry(waitCtx, 100*time.Millisecond, func() error {
+				if count := mergeTlsCounter(t, "urnetwork_tlsedge_stream_ends_total", "reason", "listener_reset") - reset; count < 1 {
+					return errors.New("the front has not reset the connection")
+				}
+				return nil
+			})
+			cancel()
+			if err != nil {
+				t.Fatalf("%s after a bind status %d: %v", site.host, status, err)
+			}
 		}
-		restore()
+		if count := restore(); count != 2 {
+			t.Errorf("the edge answered %d binds with status %d, want 2", count, status)
+		}
 	}
 	browser.reconnect()
 	requireMergeTlsServed(t, "the paid site with its edge again", browser.visit(ctx, t, paid.origin+"/"))
@@ -201,6 +223,8 @@ func merge11EmptyBalance(ctx context.Context, t testing.TB, world *mergeTlsWorld
 		t.Fatalf("an empty balance: status %d\n%s", answer.StatusCode, answer.body)
 	}
 	paid.service.requireNone(t, "for an empty balance")
+	world.closing.Screens().Showed("Cleo's browser", "the site she cannot pay for", string(answer.body))
+	world.closing.Screens().SaysError("Cleo's browser", "the site she cannot pay for", "Right now it is empty", "Top up your data balance")
 	now := server.NowUtc()
 	if err := model.AddBasicTransferBalance(ctx, cleo.networkId, 1<<40, now, now.Add(24*time.Hour)); err != nil {
 		t.Fatal(err)

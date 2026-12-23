@@ -61,23 +61,36 @@ func (self *userCacheFormsModel) writeNanoUsd() (int64, int64) {
 	return prices[0], prices[1]
 }
 
-// What a call of the seller's counts costs its network: each token at the catalog's price of what became of it, rounded
-// up to the nano-USD once a call (DESIGN-COMPUTE §50.11).
-func (self *userCacheFormsModel) charge(usage *computetest.FakeInferenceUsage) userCacheFormsCharge {
+// The seller's own counts of a call, its writes by lifetime.
+func (self *userCacheFormsModel) units(usage *computetest.FakeInferenceUsage) sidecar.ComputeUnits {
 	units := sidecar.ComputeUnits{InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens), CachedTokens: int64(usage.CachedInputTokens)}
 	if 0 < len(self.cache.Lifetimes) {
 		// a provider that caches by itself reports no write and bills it as input
 		units.CacheWriteTokens = int64(usage.CacheWriteTokens + usage.CacheLongWriteTokens)
-		if self.api != sidecar.InferApiResponses {
-			// Responses' usage names no lifetime, so nobody is charged the longer one's price (TestE2eUserCache10LongerWrites)
-			units.CacheWriteLongTokens = int64(usage.CacheLongWriteTokens)
-		}
+		units.CacheWriteLongTokens = int64(usage.CacheLongWriteTokens)
 	}
+	return units
+}
+
+// What units cost: each token at the catalog's price of what became of it, rounded up to the nano-USD once a call
+// (DESIGN-COMPUTE §50.11).
+func (self *userCacheFormsModel) priceNanoUsd(units sidecar.ComputeUnits) int64 {
 	short, long := self.writeNanoUsd()
 	price := (units.InputTokens-units.CachedTokens-units.CacheWriteTokens+units.OutputTokens)*userCacheFormsInputNanoUsd +
 		units.CachedTokens*userCacheFormsCachedNano + (units.CacheWriteTokens-units.CacheWriteLongTokens)*short + units.CacheWriteLongTokens*long
+	return (price + 999_999) / 1_000_000
+}
+
+// What a call of the seller's counts is charged its network.
+func (self *userCacheFormsModel) charge(usage *computetest.FakeInferenceUsage) userCacheFormsCharge {
+	units := self.units(usage)
+	if self.api == sidecar.InferApiResponses {
+		// Responses' usage names no lifetime, so its longer writes are charged as the shorter ones: less than the seller
+		// bills for them (TestE2eUserCache10LongerWrites)
+		units.CacheWriteLongTokens = 0
+	}
 	// a charge names the model without the effort it was asked at
-	return userCacheFormsCharge{catalogId: strings.TrimSuffix(self.name(), "-off"), units: units, amountNanoUsd: (price + 999_999) / 1_000_000}
+	return userCacheFormsCharge{catalogId: strings.TrimSuffix(self.name(), "-off"), units: units, amountNanoUsd: self.priceNanoUsd(units)}
 }
 
 // One line of a person's charges.
@@ -245,8 +258,9 @@ func (self *userCacheFormsWorld) cut(ctx context.Context, at string, people ...*
 	}
 }
 
-// Books what every person's calls came to, then holds each network to its person's alone: a charge a call, of the
-// seller's own counts at the catalog's prices, the balance down by their sum to the nano-USD and nothing left held.
+// Books what every person's calls came to, then holds the seller's bill to its own counts at the catalog's prices, and
+// each network to its person's calls alone: one charge for each (userCacheFormsModel.charge), the balance down by their
+// sum to the nano-USD and nothing left held.
 func (self *userCacheFormsWorld) checkCharges(ctx context.Context, calls map[*userCacheFormsDevice][]*computetest.FakeInferenceCall) {
 	t := self.t
 	t.Helper()
@@ -263,10 +277,11 @@ func (self *userCacheFormsWorld) checkCharges(ctx context.Context, calls map[*us
 	for person, made := range calls {
 		total, billed := int64(0), map[userCacheFormsCharge]int{}
 		for _, call := range made {
-			charge := self.seller.models[call.DeclaredModel].charge(call.Usage)
+			model := self.seller.models[call.DeclaredModel]
+			charge, units := model.charge(call.Usage), model.units(call.Usage)
 			// the seller bills in micro-USD, rounded up
-			if over := call.ChargeMicro*1000 - charge.amountNanoUsd; call.State != computetest.FakeInferenceCallFinished || over < 0 || 1000 <= over {
-				t.Errorf("a call to %s ended as %s and the seller billed %d micro-USD for %+v", call.DeclaredModel, call.State, call.ChargeMicro, charge)
+			if over := call.ChargeMicro*1000 - model.priceNanoUsd(units); call.State != computetest.FakeInferenceCallFinished || over < 0 || 1000 <= over {
+				t.Errorf("a call to %s ended as %s and the seller billed %d micro-USD for %+v", call.DeclaredModel, call.State, call.ChargeMicro, units)
 			}
 			billed[charge]++
 			total += charge.amountNanoUsd
@@ -305,6 +320,7 @@ func (self *userCacheFormsWorld) requirePrivate(closing *caseClose, needles map[
 // which reads what the laptop signs.
 type userCacheFormsDevice struct {
 	*directComputeCaller
+	other   *directComputeCaller
 	harness *sidecar.Harness
 	view    *sdk.SidecarHarness
 	screen  *userTeeEvents
@@ -359,7 +375,7 @@ func newUserCacheFormsDevice(t testing.TB, ctx context.Context, world *userCache
 	}
 	screen := newUserTeeEvents(t)
 	t.Cleanup(view.AddListener(screen).Close)
-	return &userCacheFormsDevice{directComputeCaller: caller, harness: harness, view: view, screen: screen, record: record, witness: witness}
+	return &userCacheFormsDevice{directComputeCaller: caller, other: callers[1], harness: harness, view: view, screen: screen, record: record, witness: witness}
 }
 
 // Requires Dana's other device to rebuild count signed calls of the laptop's (requireUserCacheRecord).

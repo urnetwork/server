@@ -112,21 +112,24 @@ func (self *sitePage) Remote(ctx context.Context, t testing.TB, tab string, oper
 }
 
 func TestE2eUserSite3Desktop(t *testing.T) {
+	run := newUserVariantRun(t, "SITE-3", "node")
 	binary := os.Getenv(userSite3DeskBinaryEnv)
 	if binary == "" {
 		t.Skipf("not run: requires a ur whose local model a case scripts via %s (testdata/native_model/build.sh)", userSite3DeskBinaryEnv)
 	}
 	requireUserSdkFixture(t)
+	closing := newUserSite3Close(t)
 	t.Setenv(nativePublicTlsBinaryEnv, binary)
-	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite3Desktop(t) })
+	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite3Desktop(t, run, closing) })
+	run.Complete()
 }
 
-func runUserSite3Desktop(t testing.TB) {
+func runUserSite3Desktop(t testing.TB, run *userVariantRun, closing *caseClose) {
 	desk, err := computetest.NewScriptedModel(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, ctx, pageSettings, privacy := openUserSite3(t)
+	self, ctx, pageSettings := openUserSite3(t, run, closing)
 	laptop := self.Laptop
 
 	// the laptop's daemon again, with its model
@@ -145,6 +148,12 @@ func runUserSite3Desktop(t testing.TB) {
 	laptop.env = laptop.profile.env
 	laptop.Start(ctx, t)
 	laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+
+	// Sam gives the laptop an address of the network, at which their other devices find it.
+	block := awaitNet1Address(ctx, t, laptop, "the network's block", func(shown *net1Address) bool { return shown.Block.IsValid() }).Block
+	if words, err := laptop.run(ctx, "tun", "ip", net1AddressAt(block, 0x0533).String()); err != nil {
+		t.Fatalf("the laptop claims an address: %v %q\n%s", err, words, laptop.recentLogs())
+	}
 
 	self.openPage(ctx, t, pageSettings)
 	target := "device:" + laptop.Binding.SidecarId.String()
@@ -172,7 +181,8 @@ func runUserSite3Desktop(t testing.TB) {
 		t.Fatalf("the page's key is not filed: %s", self.page.diagnosis())
 	}
 
-	// The laptop's bot begins, and Sam finds it from the browser.
+	// The laptop's bot begins, and Sam finds it from the browser, whose first word to the store after this may be lost.
+	undisturb := disturbSite(t, run, self.userVariantWorld, pageSettings.Name, "evs")
 	stall := computetest.NewScriptedStall(1)
 	if err := desk.Script(
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userSite3DeskAsk}, Text: []string{userSite3DeskAnswer, " I look for a train."}, Stall: stall},
@@ -235,6 +245,11 @@ func runUserSite3Desktop(t testing.TB) {
 		t.Fatalf("the page does not hear the steered bot: %v\n%s\n%s", err, bytes.Join(rawSiteEvents(heard), []byte("\n")), laptop.recentLogs())
 	}
 	terminal.Await(userSite3DeskSteered)
+	undisturb()
+	closing.Screens().Showed("browser", "the laptop's bot", string(bytes.Join(rawSiteEvents(heard), []byte("\n"))))
+	closing.Screens().Says("browser", "the laptop's bot", userSite3DeskSteered)
+	closing.Screens().Showed(userVariantLaptop, "the bot's terminal", terminal.screen())
+	closing.Screens().Says(userVariantLaptop, "the bot's terminal", userSite3DeskSteered)
 	if left := desk.Remaining(); left != 0 {
 		t.Errorf("the laptop's bot left %d turns", left)
 	}
@@ -262,9 +277,11 @@ func runUserSite3Desktop(t testing.TB) {
 	terminal.Answer("/quit")
 	terminal.End()
 
-	privacy.Capture.Forbid("Sam's ask on the laptop", []byte(userSite3DeskAsk))
-	privacy.Capture.Forbid("Sam's steering", []byte(userSite3DeskSteer))
-	privacy.Check(ctx, t)
+	capture := closing.currentCapture()
+	closing.Plant(capture, "what Sam asked", userSite3DeskAsk)
+	closing.Plant(capture, "what Sam asked", userSite3DeskSteer)
+	self.finish(ctx, t, "bridge_address by laptop", "sidecar_admit by laptop", "key_register by browser", "key_register by laptop", "key_register by browser",
+		"repo_create(agents) by laptop", "repo_create(agent) by laptop", "sidecar_revoke by laptop")
 }
 
 func rawSiteEvents(events []json.RawMessage) [][]byte {

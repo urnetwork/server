@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -105,12 +106,9 @@ func runMerge6For(t *testing.T, qualification *userReviewQualification, body fun
 		closing.join(worldSettings)
 		configureComputeLedgerWorld(worldSettings, "")
 		stack := newDnsCertsStackForWorld(t, settings, worldSettings)
-		// each bearer in the head of a request to the server that checks it: api's certs routes take a service token, and
-		// the dns API the keys of the edge, of the certs worker and of the monitor
-		for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {
-			if err := stack.World.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
-				t.Fatal(err)
-			}
+		// the dns API checks the keys of the edge, of the certs worker and of the monitor, each in a request's head
+		if err := stack.World.T3().Net().Capture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+			t.Fatal(err)
 		}
 		world := &merge6World{
 			computeLedgerWorld: attachComputeLedgerWorld(t, stack.World), closing: closing, stack: stack, registrars: merge6Registrars{},
@@ -293,16 +291,31 @@ func (self *merge6World) holdOneRepo(ctx context.Context, t testing.TB, team *me
 	return caseId
 }
 
-// The Owner's confirmed deletion of her Team, as her app asks for it.
+// One request for the Owner's confirmed deletion of her Team, as her app sends it. The app sends it again by itself
+// while its outcome is unknown.
 func (self *merge6World) deleteTeam(ctx context.Context, t testing.TB, team *merge6Team) (int, *controller.NetworkRemoveResult) {
 	t.Helper()
 	return self.deleteTeamBy(ctx, t, team, team.Owner, team.networkName)
 }
 
-// The deletion of team as member confirms it, by the name member confirms.
-func (self *merge6World) deleteTeamBy(ctx context.Context, t testing.TB, team *merge6Team, member *WorldTeamMember, confirmedName string) (int, *controller.NetworkRemoveResult) {
+// The Owner deletes her Team in her app, which shows her no refusal.
+func (self *merge6World) deleteTeamInApp(ctx context.Context, t testing.TB, team *merge6Team) {
 	t.Helper()
-	// no Team of this case ever had a subscription, which is what the private Stripe answers
+	apiOrigin, err := url.Parse(self.T3().Api().Settings().ApiOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	space := home2PairNetworkSpace(t, self.World, apiOrigin)
+	defer space.Close()
+	defer self.answerNoSubscription(t, team)()
+	if result := deleteUserTeam9(ctx, t, space, team.WorldTeam, team.Owner); result.Error != nil {
+		t.Fatalf("%s's app says of the deletion: %s", team.Name, result.Error.Message)
+	}
+}
+
+// Has Stripe answer that team has no subscription, as no Team of these cases ever had, until the answered function runs.
+func (self *merge6World) answerNoSubscription(t testing.TB, team *merge6Team) (restore func()) {
+	t.Helper()
 	stripe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/v1/subscriptions/search" ||
 			request.URL.Query().Get("query") != fmt.Sprintf("metadata['network_id']:'%s'", team.NetworkId) {
@@ -313,13 +326,24 @@ func (self *merge6World) deleteTeamBy(ctx context.Context, t testing.TB, team *m
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"object":"search_result","data":[],"has_more":false}`)
 	}))
-	defer stripe.Close()
-	defer server.Vault.PushSimpleResource("stripe.yml", []byte("api:\n  token: sk_test_merge6_no_subscription\n"))()
+	popVault := server.Vault.PushSimpleResource("stripe.yml", []byte("api:\n  token: sk_test_merge6_no_subscription\n"))
 	restoreOrigin, err := controller.Testing_UseLoopbackStripeOrigin(stripe.URL)
 	if err != nil {
+		popVault()
+		stripe.Close()
 		t.Fatal(err)
 	}
-	defer restoreOrigin()
+	return func() {
+		restoreOrigin()
+		popVault()
+		stripe.Close()
+	}
+}
+
+// The deletion of team as member confirms it, by the name member confirms.
+func (self *merge6World) deleteTeamBy(ctx context.Context, t testing.TB, team *merge6Team, member *WorldTeamMember, confirmedName string) (int, *controller.NetworkRemoveResult) {
+	t.Helper()
+	defer self.answerNoSubscription(t, team)()
 	status, body, err := self.T3().Api().Call(ctx, http.MethodPost, "/network/team-delete", member.Root, &model.DeleteNetworkTeamArgs{
 		NetworkId: team.NetworkId, NetworkName: confirmedName, MemberId: server.Id(member.MemberId),
 	})
@@ -352,6 +376,18 @@ func (self *merge6World) rollup(ctx context.Context, t testing.TB) {
 	if passed, err := computeledger.ComputeRollupDay(self.env, ctx, self.settings, nil); err != nil || passed.Cursor.Phase != computeledger.ComputeRollupPhaseDone || len(passed.Mismatches) != 0 {
 		t.Fatalf("the ledger's daily pass: %+v, %v", passed, err)
 	}
+}
+
+// What makes the ledger's daily pass wait with a closed account, beside a hold: the days of charges it has not pruned,
+// and the operations still open or settled but not yet done with.
+func merge6Unfinished(ctx context.Context, networkId sidecar.Id) (dayCount int, opCount int) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT (SELECT count(*) FROM compute_charge_day WHERE network_id = $1),
+				(SELECT count(*) FROM compute_op WHERE network_id = $1 AND state IN ($2, $3))
+		`, server.Id(networkId), int16(computemodel.ComputeOpStateOpen), int16(computemodel.ComputeOpStateSettled)).Scan(&dayCount, &opCount))
+	})
+	return dayCount, opCount
 }
 
 // networkId's rows in every table of the case, as JSON. The monitor stamps a host's ready_time by itself.
@@ -457,9 +493,9 @@ func TestE2eUserMerge6(t *testing.T) {
 			t.Fatalf("the custom-host map before the deletion holds %v", hostsBefore)
 		}
 
-		status, result := world.deleteTeam(ctx, t, ana)
-		if status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, ana.NetworkId) {
-			t.Fatalf("Ana could not delete her Team: %d %+v", status, result)
+		world.deleteTeamInApp(ctx, t, ana)
+		if !model.IsNetworkDeleted(ctx, ana.NetworkId) {
+			t.Fatal("Ana's app says her Team is deleted, and it is not")
 		}
 		qualification.checkpoint(t, world.World)
 
@@ -490,7 +526,10 @@ func TestE2eUserMerge6(t *testing.T) {
 		awaitQuotaDowngradeTlsRefusal(t, ctx, world.World, ana.host, dnsCertsSpkiSha256(ana.site.leaf), []byte(world.stack.settings.TlsRequest), world.stack.settings.Tls)
 		t.Log("Ana's Team is gone: the hold has the copies, her site answers no visitor and her closed account stands.")
 
-		// no day of Ana's is left and nothing of hers is open, so the hold alone keeps her account
+		// the hold alone keeps her account
+		if dayCount, opCount := merge6Unfinished(ctx, anaId); dayCount != 0 || opCount != 0 {
+			t.Fatalf("Ana's closed account has %d days of charges and %d operations left, which would keep it by themselves", dayCount, opCount)
+		}
 		world.rollup(ctx, t)
 		if held := merge6Rows(ctx, anaId); !slices.Equal(held["compute_account"], anaAfter["compute_account"]) ||
 			!slices.Equal(held["compute_charge_total"], anaAfter["compute_charge_total"]) ||
@@ -526,11 +565,16 @@ func TestE2eUserMerge6Interrupted(t *testing.T) {
 		anaBefore, beaBefore := merge6Rows(ctx, anaId), merge6Rows(ctx, beaId)
 		versionBefore, hostsBefore := world.hostMap(ctx, t)
 
-		// deferred to the commit, on a row the deletion takes among its last
+		// deferred to the commit, on a row the deletion takes among its last. No rollback takes back what a sequence
+		// counted, so it says how many commits were refused.
 		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `CREATE SEQUENCE merge6_refused_commits`))
 			server.RaisePgResult(tx.Exec(ctx, `
 				CREATE FUNCTION merge6_refuse_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-				BEGIN RAISE EXCEPTION 'the case refuses this commit' USING ERRCODE = 'P0001'; END $$
+				BEGIN
+					PERFORM nextval('merge6_refused_commits');
+					RAISE EXCEPTION 'the case refuses this commit' USING ERRCODE = 'P0001';
+				END $$
 			`))
 			server.RaisePgResult(tx.Exec(ctx, `
 				CREATE CONSTRAINT TRIGGER merge6_refuse_commit AFTER DELETE ON compute_direct_mismatch
@@ -539,6 +583,13 @@ func TestE2eUserMerge6Interrupted(t *testing.T) {
 		})
 		if status, result := world.deleteTeam(ctx, t, ana); status == http.StatusOK || model.IsNetworkDeleted(ctx, ana.NetworkId) {
 			t.Fatalf("a deletion whose commit failed answered %d %+v", status, result)
+		}
+		refusedCount := int64(0)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM merge6_refused_commits`).Scan(&refusedCount))
+		})
+		if refusedCount != 1 {
+			t.Fatalf("the case refused %d commits of the deletion, want one", refusedCount)
 		}
 		if state := world.accountState(ctx, t, anaId); state != computemodel.ComputeAccountStateClosed {
 			t.Fatalf("the compute account was %s when the commit failed, want closed", state)
@@ -568,6 +619,8 @@ func TestE2eUserMerge6Interrupted(t *testing.T) {
 
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `DROP TRIGGER merge6_refuse_commit ON compute_direct_mismatch`))
+			server.RaisePgResult(tx.Exec(ctx, `DROP FUNCTION merge6_refuse_commit()`))
+			server.RaisePgResult(tx.Exec(ctx, `DROP SEQUENCE merge6_refused_commits`))
 		})
 		status, result := world.deleteTeam(ctx, t, ana)
 		if status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, ana.NetworkId) {

@@ -65,9 +65,7 @@ func openUserMail7Home(t testing.TB, run *userVariantRun, closing *caseClose, pr
 	ctx, cancel := home.World.StepContext(t.Context(), 2*time.Minute)
 	defer cancel()
 	home.Address = makeUserStart1Address(ctx, t, home.Phone.app, "dana")
-	if words, err := home.Laptop.run(ctx, "mail", "enable"); err != nil || !strings.Contains(words, "mail is on for the network") {
-		t.Fatalf("ur mail enable on the laptop: %v\n%s", err, words)
-	}
+	enableUserMailOnLaptop(ctx, t, home.Laptop)
 	return home
 }
 
@@ -206,6 +204,15 @@ func userMail7Row(subject string, seen bool, flagged bool) string {
 	return subject
 }
 
+// Waits until the letters Dana wrote to herself are in the folders an app opens, as the ingest brings them in a moment
+// after each send.
+func (self *userMail7Home) awaitMail(ctx context.Context, t testing.TB, subjects ...string) {
+	t.Helper()
+	app := self.open(ctx, t, "Apple Mail", userMail7AppleTag)
+	self.agree(ctx, t, "once Dana's letters are in", map[string][]string{"INBOX": subjects, "Sent": subjects}, app)
+	app.do("LOGOUT")
+}
+
 // Waits until the phone and each mail app show want in every folder, the same messages once each with the same marks,
 // and the same count of unread ones. want names no empty folder.
 func (self *userMail7Home) agree(ctx context.Context, t testing.TB, step string, want map[string][]string, apps ...*userMail7App) {
@@ -227,7 +234,11 @@ func (self *userMail7Home) agree(ctx context.Context, t testing.TB, step string,
 				problems = append(problems, fmt.Errorf("the phone's %s shows %q, not %q", folder, rows, wanted))
 			}
 			for _, app := range apps {
-				rows, counted := app.rows(folder)
+				rows, counted, messageCount := app.rows(folder)
+				if messageCount != len(rows) {
+					// a message may arrive between the count and the list, and the next look counts it
+					problems = append(problems, fmt.Errorf("%s: %s counts %d messages and lists %d", app.name, folder, messageCount, len(rows)))
+				}
 				if !slices.Equal(rows, wanted) || counted != unread {
 					problems = append(problems, fmt.Errorf("%s's %s shows %q with %d unread, not %q with %d", app.name, folder, rows, counted, wanted, unread))
 				}
@@ -289,7 +300,11 @@ func (self *userMail7Home) unreadOnPhone() (int, error) {
 			return each.Unread, nil
 		}
 	}
-	return 0, fmt.Errorf("the phone counts no unread mail of %s: %s", self.Address, answer)
+	// an address with no unread mail is not listed
+	if !state.Complete {
+		return 0, fmt.Errorf("the phone counted a part of the inbox alone: %s", answer)
+	}
+	return 0, nil
 }
 
 // One connection of a stock mail app to the laptop's IMAP. It writes the commands its app writes, with its app's tags,
@@ -436,15 +451,21 @@ func (self *userMail7App) signIn(password string) (string, error) {
 func (self *userMail7Home) open(ctx context.Context, t testing.TB, name string, tag func(count int) string) *userMail7App {
 	t.Helper()
 	app := openUserMail7App(ctx, t, name, self.Imap, tag)
-	capabilities := strings.Join(app.do("CAPABILITY"), "")
-	for _, want := range []string{"IMAP4rev1", "AUTH=PLAIN", "UIDPLUS", "MOVE"} {
-		if !strings.Contains(capabilities, want) {
-			t.Errorf("%s is offered no %s: %q", name, want, capabilities)
+	// an app asks before it signs in and again after, when the server names what it offers a mailbox
+	offers := func(wants ...string) {
+		t.Helper()
+		capabilities := strings.Join(app.do("CAPABILITY"), "")
+		for _, want := range wants {
+			if !strings.Contains(capabilities, want) {
+				t.Errorf("%s is offered no %s: %q", name, want, capabilities)
+			}
 		}
 	}
+	offers("IMAP4rev1", "AUTH=PLAIN")
 	if status, err := app.signIn(self.Password); err != nil || !strings.HasPrefix(status, "OK") {
 		t.Fatalf("%s signs in: %q %v", name, status, err)
 	}
+	offers("IMAP4rev1", "UIDPLUS", "MOVE")
 	return app
 }
 
@@ -457,8 +478,9 @@ var (
 	userMail7Folded  = regexp.MustCompile(`\r\n[ \t]+`)
 )
 
-// A folder as the app shows it once it opened it again: each message's row, sorted, and how many STATUS counts unread.
-func (self *userMail7App) rows(folder string) ([]string, int) {
+// A folder as the app shows it once it opened it again: each message's row, sorted, and how many unread messages, and
+// messages in all, STATUS counted just before.
+func (self *userMail7App) rows(folder string) (rows []string, unreadCount int, messageCount int) {
 	self.t.Helper()
 	counts := map[string]int{}
 	// the items and their order are Thunderbird's
@@ -466,7 +488,6 @@ func (self *userMail7App) rows(folder string) ([]string, int) {
 		counts[count[1]], _ = strconv.Atoi(count[2])
 	}
 	self.do(fmt.Sprintf(`SELECT %q`, folder))
-	rows := []string{}
 	for _, line := range self.do(`UID FETCH 1:* (FLAGS BODY.PEEK[HEADER.FIELDS (Subject)])`) {
 		fetched := userMail7Fetched.FindStringSubmatch(line)
 		if fetched == nil {
@@ -478,10 +499,7 @@ func (self *userMail7App) rows(folder string) ([]string, int) {
 		}
 		rows = append(rows, userMail7Row(userMail7Folded.ReplaceAllString(subject[1], " "), strings.Contains(flags[1], `\Seen`), strings.Contains(flags[1], `\Flagged`)))
 	}
-	if counts["MESSAGES"] != len(rows) {
-		self.t.Errorf("%s: %s counts %d messages and lists %d", self.name, folder, counts["MESSAGES"], len(rows))
-	}
-	return slices.Sorted(slices.Values(rows)), counts["UNSEEN"]
+	return slices.Sorted(slices.Values(rows)), counts["UNSEEN"], counts["MESSAGES"]
 }
 
 // Opens folder and answers its UIDVALIDITY.
@@ -592,6 +610,24 @@ func (self *userMail7Home) message(app string, from string, to string, subject s
 	return worldMailMessageBytes(from, to, subject, strings.ToLower(strings.ReplaceAll(subject+" "+app, " ", "-"))+"@laptop.example", body)
 }
 
+// Turns the network's mail on at the terminal of a laptop that just joined it, with its person's yes. The laptop answers
+// that it has nothing to work on until it has read the network's settings and keys, so its person types the command
+// again.
+func enableUserMailOnLaptop(ctx context.Context, t testing.TB, laptop *userVariantNative) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "ur mail enable on a laptop that just joined", func() (bool, error) {
+		terminal := laptop.Terminal(ctx, t, "mail", "enable")
+		terminal.Await("Turn mail on for your network?")
+		terminal.Await("[y/N] ")
+		terminal.Answer("yes")
+		words, err := terminal.End()
+		if err != nil && !strings.Contains(words, "nothing to work on yet") || err == nil && !strings.Contains(words, "mail is on for the network") {
+			t.Fatalf("ur mail enable: %v\n%s", err, words)
+		}
+		return err == nil, err
+	})
+}
+
 // The code of an SMTP refusal, 0 for none.
 func userMail7Code(err error) int {
 	if refusal, ok := errors.AsType[*textproto.Error](err); ok {
@@ -629,6 +665,7 @@ func runUserMail7(t *testing.T) {
 			home.send(ctx, t, subject, "A note to myself about "+subject+".")
 		}
 		home.makeCredential(ctx, t)
+		home.awaitMail(ctx, t, boat, dinner, choir, receipts)
 
 		// Apple Mail's first sync, as its connection log reads
 		apple := home.open(ctx, t, "Apple Mail", userMail7AppleTag)
@@ -796,21 +833,24 @@ func runUserMail7(t *testing.T) {
 	})
 }
 
-// The credential opens sending as Dana alone: neither a stranger's From nor an address nobody here has.
+// The credential opens sending from Dana's network alone, whose names are hers to give (D-ACL-12): neither as the dana
+// of the network next door nor as somebody at a domain outside, and not to a name nobody here has.
 func requireUserMail7SendsAsDanaAlone(ctx context.Context, t testing.TB, home *userMail7Home) {
 	t.Helper()
 	_, domain, _ := strings.Cut(home.Address, "@")
+	_, root, _ := strings.Cut(domain, ".")
 	client, err := home.submission(ctx, t, home.Password)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	stranger := "stranger@" + domain
-	if err := submitMailAppMessage(t, client, stranger, home.Address, home.message("Apple Mail", stranger, home.Address, "Not Dana", "Hello.")); userMail7Code(err) != 553 {
-		t.Errorf("a message from %s: %v", stranger, err)
-	}
-	if err := client.Reset(); err != nil {
-		t.Fatal(err)
+	for _, stranger := range []string{"dana@next-door." + root, "stranger@tuning-shop.example"} {
+		if err := submitMailAppMessage(t, client, stranger, home.Address, home.message("Apple Mail", stranger, home.Address, "Not Dana", "Hello.")); userMail7Code(err) != 553 {
+			t.Errorf("a message from %s: %v", stranger, err)
+		}
+		if err := client.Reset(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := errors.Join(client.Mail(home.Address), client.Rcpt("nobody@"+domain)); userMail7Code(err) != 550 {
 		t.Errorf("a message to nobody: %v", err)
@@ -921,7 +961,8 @@ func finishUserMail7(ctx context.Context, t testing.TB, run *userVariantRun, hom
 		network: home.Network, client: home.Phone.app.Core().ConfigFollower().Client(), community: community,
 		deviceNames: map[sidecar.Id]string{phoneId: "phone", home.Laptop.Binding.SidecarId: "laptop"},
 	}
-	mailRepos := []string{"key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone", "repo_create(vault) by phone"}
+	// the shared close knows the vault the phone makes by itself, wherever it lands among these
+	mailRepos := []string{"key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone"}
 	if community {
 		expected.deviceNames[home.Nas.Binding.SidecarId] = "nas"
 		expected.statements = append([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas"}, mailRepos...)
@@ -931,9 +972,39 @@ func finishUserMail7(ctx context.Context, t testing.TB, run *userVariantRun, hom
 		// the least a mailbox of a few short messages draws; what they weigh sealed is the store's own
 		expected.draws = map[string]int64{sidecar.QuotaMeterEvs: 1}
 	}
+	if home.laptopIsMailboxAdmin(ctx, t, expected.client) {
+		expected.statements = append(expected.statements, "repo_admin by laptop")
+	}
 	home.Closing.expect(expected)
 	home.Closing.finish(ctx, t)
 	run.Complete()
+}
+
+// Whether `ur mail enable` made the laptop an admin of the mailbox the phone made, so that no erasure waits for the
+// phone (DESIGN 15.7): it does where the mailbox's key has reached the laptop by then.
+func (self *userMail7Home) laptopIsMailboxAdmin(ctx context.Context, t testing.TB, client *sidecar.ConfigClient) bool {
+	t.Helper()
+	mail, err := self.Phone.app.Core().Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliases, err := mail.Aliases(ctx)
+	if err != nil {
+		t.Fatalf("the phone lists Dana's addresses: %v", err)
+	}
+	for _, alias := range aliases {
+		if alias.Address != self.Address {
+			continue
+		}
+		for _, admin := range client.State().Repo(alias.MailboxRepoId).GetAdmins() {
+			if bytes.Equal(admin.GetSidecarId(), self.Laptop.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin) {
+				return true
+			}
+		}
+		return false
+	}
+	t.Fatalf("the phone lists no address of Dana's among %d", len(aliases))
+	return false
 }
 
 // The guesses of MAIL-7's Also case, by what each may cost: a mail server that answers a guess at once would take a
@@ -956,6 +1027,7 @@ func runUserMail7WrongPasswords(t *testing.T) {
 		body := privacy.Canary("message Dana's mail app reads")
 		home.send(ctx, t, subject, body)
 		home.makeCredential(ctx, t)
+		home.awaitMail(ctx, t, subject)
 
 		// every guess begins alike, so one look finds any of them in a log
 		guess := strings.Repeat("guessed-", 4)
@@ -1001,7 +1073,7 @@ func runUserMail7WrongPasswords(t *testing.T) {
 		for guessesRun := true; guessesRun; {
 			start := time.Now()
 			apple := home.open(ctx, t, "Apple Mail", userMail7AppleTag)
-			rows, _ := apple.rows("INBOX")
+			rows, _, _ := apple.rows("INBOX")
 			if !slices.Equal(rows, []string{subject}) {
 				t.Fatalf("Dana's app shows %q beside the guesses", rows)
 			}

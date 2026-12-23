@@ -19,7 +19,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -62,6 +61,8 @@ func newDue21Shell(t *testing.T, gates ...string) *due21Shell {
 	}
 	t.Setenv("TMPDIR", disk)
 	shell := &due21Shell{dueHostShell: newDueHostShell(t, gates...)}
+	// A check is let go before it begins again, so it may be over by then.
+	shell.lateBegins = true
 	t.Setenv("TMPDIR", memory)
 	shell.file(t, "bin/go", "#!/bin/bash\nexec \"$(dirname \"$0\")/work\" go go\n", 0o755)
 	shell.file(t, "app/Makefile", "build:\n\t@../bin/work build build\nwire:\n\t@../bin/work wire wire\n.PHONY: build wire\n", 0o644)
@@ -236,11 +237,12 @@ func (self *due21Case) pass(ctx context.Context, t testing.TB, turn *dueCapacity
 // take cores back from that work, and when the build ends the step starts at
 // once.
 //
-// Nothing starts a wider test or a competing attempt by itself in the middle
-// of a run, so the case is not complete. See the skip at its end.
+// TestE2eUserDue21Attempts holds the first pass's whole test and the competing
+// attempts that idle cores start in the middle of a run.
 func TestE2eUserDue21(t *testing.T) {
 	const suites, docs = 4, 20
 	qualification := readDueCapacityQualification(t, "DUE-21")
+	closing := newDueCaseClose(t, "DUE-21")
 	shell := newDue21Shell(t, "go", "build", "wire", "link", "suite", "docs")
 	for i := range suites {
 		shell.file(t, fmt.Sprintf("suite/%02d/Makefile", i), fmt.Sprintf("test:\n\t@../../bin/work suite suite-%02d\n.PHONY: test\n", i), 0o644)
@@ -253,6 +255,7 @@ func TestE2eUserDue21(t *testing.T) {
 	const goBuild, build, wire, link = "go build ./app", "cd app && make build", "cd app && make wire", "cd link && make link"
 
 	settings := defaultDueHostWorldSettings("dana-due21")
+	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
 	settings.ContextWindow = 1 << 20
@@ -269,13 +272,7 @@ func TestE2eUserDue21(t *testing.T) {
 		}
 	}
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
+		private := world.private
 		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
 		shell.measuredBy(build1.host, func(line string) dueShellUse {
 			switch {
@@ -306,6 +303,7 @@ func TestE2eUserDue21(t *testing.T) {
 		seat := newDueHostView(t, "build1", desk.app)
 		seat.registerKey(t)
 		seat.openSessions(ctx, t, world.hosts["build2"], world.hosts["build3"])
+		seat.forgetTasks(t)
 		self := &due21Case{world: world, build1: build1, app: app, shell: shell}
 
 		plan := &dueCapacityPlan{Goal: "Ship the wired app " + private("DUE-21 plan goal"), Done: "The app is wired and its suites pass", FirstPass: []string{"app"}, Deadline: "4 hours",
@@ -339,10 +337,8 @@ func TestE2eUserDue21(t *testing.T) {
 		checks := due21Jobs(t, "due21-first", firstPass...)
 		checksWait := self.wait(t, checks)
 		helperWait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: `{"agent":"docs-helper","timeout_ms":1800000}`}
-		linked := due21Jobs(t, "due21-link", link)
-		linkedWait := self.wait(t, linked)
 		end := &dueCapacityTurn{text: "The app is wired and its suites pass."}
-		turns := slices.Concat([]*dueCapacityTurn{planned}, alone, []*dueCapacityTurn{warmed, warmedWait, launch, early, checks, checksWait, helperWait, linked, linkedWait, end})
+		turns := slices.Concat([]*dueCapacityTurn{planned}, alone, []*dueCapacityTurn{warmed, warmedWait, launch, early, checks, checksWait, helperWait, end})
 		prompt := "Wire the app and check it. " + private("DUE-21 prompt")
 		scriptDueCapacityTurns(t, build1.model, "due21", prompt, turns)
 		pages := due21Jobs(t, "due21-docs", later...)
@@ -481,8 +477,24 @@ func TestE2eUserDue21(t *testing.T) {
 			}
 		}
 
+		end.await(ctx, t, "its last words")
+		end.release()
+		if err := agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+
 		// Step 4. Work that is ready waits for memory while five of build1's cores
-		// are idle, and the meter of Dana's terminal says so.
+		// are idle, and the meter of Dana's terminal says so. A run that has read a
+		// command's output may no longer ask her other hosts for their load
+		// (QD-2069), so this is the first command of an agent of its own.
+		linkPlan := duePlanTurn(t, "Link the app", "The app is linked", "Link the app", 20)
+		linked := due21Jobs(t, "due21-link", link)
+		linkedWait, linkedEnd := self.wait(t, linked), &dueCapacityTurn{text: "The app is linked."}
+		linker := []*dueCapacityTurn{linkPlan, linked, linkedWait, linkedEnd}
+		const linkPrompt = "Link the app."
+		scriptDueCapacityTurns(t, build1.model, "due21-linker", linkPrompt, linker)
+		linking := build1.agent(t, app.launch(ctx, t, build1, "dana-link", linkPrompt, sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait))
+		self.pass(ctx, t, linkPlan, "the plan of the link")
 		linked.await(ctx, t, "a link that needs memory")
 		load(world.hosts["build2"], func(sample *sidecar.HarnessHostSample) { sample.Load = .6 })
 		load(world.hosts["build3"], func(sample *sidecar.HarnessHostSample) { sample.Load = .5425 })
@@ -493,7 +505,7 @@ func TestE2eUserDue21(t *testing.T) {
 		app.awaitWhere(ctx, t, "the link waiting for build1's memory", func(event *sidecar.HarnessEvent) bool {
 			return dueHostWait(event, "host "+build1.id().String()+": memory") && event.Wait().CallId == linked.calls[0].Id
 		}, 1)
-		console := desk.console(ctx, t, "dana-wire")
+		console := desk.console(ctx, t, "dana-link")
 		world.sample(ctx, t, build1)
 		console.await(ctx, t, "the idle cores on its meter", func(shown string) bool {
 			return strings.Contains(shown, "CPU 61% on 3 hosts · 5 cores idle with work ready")
@@ -502,17 +514,17 @@ func TestE2eUserDue21(t *testing.T) {
 		load(build1, func(sample *sidecar.HarnessHostSample) { sample.Load, sample.Available = 0, 60*due21Gib })
 		shell.release(t, "link", 1)
 		self.pass(ctx, t, linkedWait, "the wait for the link")
-		end.await(ctx, t, "its last words")
-		end.release()
-		if err := agent.WaitForIdle(ctx); err != nil {
+		self.pass(ctx, t, linkedEnd, "the link's last words")
+		if err := linking.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
 
 		// Also: nobody found that this model gains from attempts, so the only
-		// agent beside Dana's is the helper it launched. No call thought longer.
+		// agent beside Dana's two is the helper one launched. No call thought
+		// longer.
 		calls := slices.DeleteFunc(build1.model.Calls(), func(call *computetest.ScriptedCall) bool { return *call.Request.RunId != agent.Run().Id() })
-		if len(calls) != len(turns) || len(build1.model.Calls()) != len(turns)+len(helper) {
-			t.Fatalf("build1's model answered %d calls, %d of them Dana's agent's, want %d and %d", len(build1.model.Calls()), len(calls), len(turns)+len(helper), len(turns))
+		if all := len(turns) + len(helper) + len(linker); len(calls) != len(turns) || len(build1.model.Calls()) != all {
+			t.Fatalf("build1's model answered %d calls, %d of them those of Dana's first agent, want %d and %d", len(build1.model.Calls()), len(calls), all, len(turns))
 		}
 		for i, call := range build1.model.Calls() {
 			if call.Effort != calls[0].Effort {
@@ -523,13 +535,10 @@ func TestE2eUserDue21(t *testing.T) {
 		if build1.model.Remaining() != 0 {
 			t.Fatalf("%d of build1's scripted answers were never asked for", build1.model.Remaining())
 		}
-		world.checkPrivacy(t, authorization)
+		app.says(t, closing, prompt, "The app is wired and its suites pass.")
+		world.finish(ctx, t)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		t.Skip("DUE-21 is not complete: the Harness starts no wider test and no competing attempt of its own when cores fall idle in the middle of a run " +
-			"(parallelAttempts in harness_attempts.go runs only when a prompt starts), so there are no attempts here for the checks to decide between. " +
-			"The key wait, the order of the first pass's checks, later work and cache warming, the start at the build's end, the preempted later check and the meter passed above.")
-	}
 }
 
 // Wait until count of the turn's commands were shown waiting for build1's CPU.

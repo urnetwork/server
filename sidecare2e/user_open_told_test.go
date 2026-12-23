@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,46 +36,54 @@ func (self *userParStack) personChanges(ctx context.Context, t testing.TB, path 
 	t.Helper()
 	var changes []*open8Change
 	awaitPassiveVaultT3(t, ctx, "the person's changes of "+path+" in her vault", func(ctx context.Context) (bool, error) {
-		if err := self.writer.Flush(ctx); err != nil {
-			return false, err
-		}
-		if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
-			return false, err
-		}
-		entries, _ := self.phoneRecord.Reader().EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindChange, sidecar.RecordKindBlob)
-		changes = nil
-		blobs := map[sidecar.Id]*protocol.BlobBody{}
-		for _, entry := range entries {
-			if entry.Kind() == sidecar.RecordKindBlob {
-				blob := &protocol.BlobBody{}
-				if err := proto.Unmarshal(entry.Body, blob); err != nil {
-					return false, err
-				}
-				blobs[entry.EntryId] = blob
-				continue
-			}
-			body := &protocol.ChangeBody{}
-			if err := proto.Unmarshal(entry.Body, body); err != nil {
-				return false, err
-			}
-			for _, changed := range body.GetPaths() {
-				if changed.GetPath() != path || changed.GetAttribution() != open8Person {
-					continue
-				}
-				blobId, _ := sidecar.IdFromBytes(changed.GetBlobEntryId())
-				header := entry.Header.Header
-				if header.GetRunId() != nil || sidecar.RecordSource(header.GetSource()) != sidecar.RecordSourceApprover || body.GetPathCount() != 1 {
-					t.Errorf("the person's change is filed as %+v", header)
-				}
-				changes = append(changes, &open8Change{path: changed, blob: blobs[blobId]})
-			}
-		}
-		return count <= len(changes), nil
+		every, err := self.everyPersonChange(ctx, t)
+		changes = slices.DeleteFunc(every, func(change *open8Change) bool { return change.path.GetPath() != path })
+		return count <= len(changes), err
 	})
 	if len(changes) != count {
 		t.Errorf("the vault holds %d changes of %s by the person, want %d", len(changes), path, count)
 	}
 	return changes
+}
+
+// The person's own changes of every path in her vault, the oldest first, as her phone reads them.
+func (self *userParStack) everyPersonChange(ctx context.Context, t testing.TB) ([]*open8Change, error) {
+	t.Helper()
+	if err := errors.Join(self.writer.Flush(ctx), self.phoneRecord.Flush(ctx)); err != nil {
+		return nil, err
+	}
+	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+		return nil, err
+	}
+	entries, _ := self.phoneRecord.Reader().EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindChange, sidecar.RecordKindBlob)
+	changes := []*open8Change{}
+	blobs := map[sidecar.Id]*protocol.BlobBody{}
+	for _, entry := range entries {
+		if entry.Kind() == sidecar.RecordKindBlob {
+			blob := &protocol.BlobBody{}
+			if err := proto.Unmarshal(entry.Body, blob); err != nil {
+				return nil, err
+			}
+			blobs[entry.EntryId] = blob
+			continue
+		}
+		body := &protocol.ChangeBody{}
+		if err := proto.Unmarshal(entry.Body, body); err != nil {
+			return nil, err
+		}
+		for _, changed := range body.GetPaths() {
+			if changed.GetAttribution() != open8Person {
+				continue
+			}
+			blobId, _ := sidecar.IdFromBytes(changed.GetBlobEntryId())
+			header := entry.Header.Header
+			if header.GetRunId() != nil || sidecar.RecordSource(header.GetSource()) != sidecar.RecordSourceApprover || body.GetPathCount() != 1 {
+				t.Errorf("the person's change is filed as %+v", header)
+			}
+			changes = append(changes, &open8Change{path: changed, blob: blobs[blobId]})
+		}
+	}
+	return changes, nil
 }
 
 // ChangedPath.attribution's person (RECORD.md section 6.4).
@@ -138,9 +148,32 @@ func (self *userParStack) sessionEdits(ctx context.Context, t testing.TB, runId 
 // Has the agent read the notes in a turn of its own, and waits until it has nothing more to do.
 func (self *userParStack) readNotes(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, prompt, holds string) {
 	t.Helper()
-	callId := "read-" + strconv.Itoa(len(self.model.answered())) + "-" + agent.Name()
-	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
-		Arguments: string(userProgramJson(t, map[string]string{"repo": notes.repo.RepoId().String(), "path": open6Path}))}))
+	callId, read := open8ReadTurn(t, self, notes, agent)
+	self.model.onText(prompt, read)
+	self.readsNotes(ctx, t, agent, prompt, callId, holds)
+}
+
+// The same for an agent on a weak model, which first loads the tool its small first set leaves out.
+func (self *userParStack) loadsAndReadsNotes(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, prompt, holds string) {
+	t.Helper()
+	callId, read := open8ReadTurn(t, self, notes, agent)
+	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "load-" + callId, Name: "tools_load",
+		Arguments: string(userProgramJson(t, map[string]any{"names": []string{sidecar.HarnessToolEvsRead}}))}))
+	self.model.onResult("load-"+callId, func(string) *computetest.ScriptedTurn { return read })
+	self.readsNotes(ctx, t, agent, prompt, callId, holds)
+}
+
+// One call of the agent's for the notes, and its id.
+func open8ReadTurn(t testing.TB, stack *userParStack, notes *open6Notes, agent sidecar.HarnessAgent) (string, *computetest.ScriptedTurn) {
+	t.Helper()
+	callId := "read-" + strconv.Itoa(len(stack.model.answered())) + "-" + agent.Name()
+	return callId, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
+		Arguments: string(userProgramJson(t, map[string]string{"repo": notes.repo.RepoId().String(), "path": open6Path}))})
+}
+
+// Prompts the agent, and checks what its scripted read answered.
+func (self *userParStack) readsNotes(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent, prompt, callId, holds string) {
+	t.Helper()
 	self.model.onResult(callId, func(result string) *computetest.ScriptedTurn {
 		if !strings.Contains(result, holds) {
 			t.Errorf("%s read %q, want %q in it", agent.Name(), result, holds)
@@ -187,6 +220,8 @@ var open7DiskNotice = regexp.MustCompile(`^` + regexp.QuoteMeta(open8Line+open6P
 
 // open7History is what a file owes at the end of a case: each of its versions, with its text and who wrote it.
 type open7History struct {
+	place *open6Case
+	notes *open6Notes
 	first uint64
 	texts []string
 	// "you" for Dana in her editor, the agent's name, or "" for a write outside both
@@ -199,6 +234,12 @@ func (self *open7History) add(version uint64, writer, text string) {
 		self.first = version
 	}
 	self.texts, self.writers = append(self.texts, text), append(self.writers, writer)
+	switch writer {
+	case "you":
+		self.notes.saved(open6Path, open6Laptop, text)
+	case open7Agent:
+		self.place.wrote(self.notes.repo, open6Path, open6Laptop, text)
+	}
 }
 
 // The newest version's number.
