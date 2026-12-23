@@ -365,6 +365,7 @@ user stack store sidecare2e TestE2eUserHome6SignedHistoryRestore
 user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7HeldStoreMovesUp tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8 tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Mail tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8OnCredits tags=sidecar_native_s5
@@ -912,6 +913,7 @@ user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserHuman1Service
 user stack default sidecare2e TestE2eUserHuman2Service
 user stack default sidecare2e TestE2eUserHuman3Service
+user stack default sidecare2e TestE2eUserHuman3ConsoleEscape
 user stack default sidecare2e TestE2eUserHuman4Service
 user stack default sidecare2e TestE2eUserHuman1UndeclaredField
 user stack default sidecare2e TestE2eUserHuman4SecretsAdd
@@ -925,8 +927,10 @@ user stack default sidecare2e TestE2eUserHuman5EnclaveExec
 user stack default sidecare2e TestE2eUserHuman6OwnShell
 user stack default sidecare2e TestE2eUserHuman6UrBash
 user stack default sidecare2e TestE2eUserHuman7Presence
+user stack default sidecare2e TestE2eUserHuman7Console
 user stack default sidecare2e TestE2eUserHuman8
 user stack default sidecare2e TestE2eUserHuman9Unattended
+user stack default sidecare2e TestE2eUserHuman9Schedule
 user stack default sidecare2e TestE2eUserHuman10Service
 user stack default sidecare2e TestE2eUserHuman10Enclave
 user stack default sidecare2e TestE2eUserTier10 tags=sidecar_native_s5
@@ -1109,6 +1113,7 @@ user stack default sidecare2e TestE2eUserScrub15Reasoning
 user stack default sidecare2e TestE2eUserScrub15Program
 user stack default sidecare2e TestE2eUserScrub16
 user stack default sidecare2e TestE2eUserScrub17
+user stack default sidecare2e TestE2eUserScrub17Coverage
 user stack default sidecare2e TestE2eUserScrub18
 user stack default sidecare2e TestE2eUserScrub18Enclave
 user stack hosted sidecare2e TestE2eUserBw13 tags=sidecar_native_s5
