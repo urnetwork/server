@@ -376,13 +376,9 @@ func userFileResult(text string) string {
 	return result
 }
 
-// The bytes evs has answered the case's devices so far.
-func (self *userFileReach) evsAnswered() int {
-	total := 0
-	for _, body := range self.closing.currentCapture().Bodies(sidecartest.PrivacyClassHandler, WorldBlockEvs+" response body") {
-		total += len(body)
-	}
-	return total
+// The bytes evs has answered the case's devices of repo so far. What they read of Dana's vault meanwhile is not in it.
+func (self *userFileReach) evsAnswered(repo *userFileRepo) int {
+	return self.closing.currentCapture().AnsweredByteCount(WorldBlockEvs, "/evs/v1/repos/"+sidecar.EvsKeyId(repo.id)+"/")
 }
 
 // An agent outside the laptop's Harness, on the shipped ur mcp. It ends with the case.

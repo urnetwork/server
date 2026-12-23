@@ -119,6 +119,8 @@ func TestE2eUserFile10(t *testing.T) {
 			}
 		},
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
+		// evs answers a device that follows Dana's vault with its whole signed history, again after each entry
+		reach.closing.currentCapture().HoldChunks()
 		reach.useModels(t, models)
 		closing, targets := reach.closing, harnessbench.DefaultFindSettings()
 		reach.keepHistory(t)
