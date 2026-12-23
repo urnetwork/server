@@ -367,14 +367,17 @@ func installUserTeeTrust(t testing.TB, seller *userTeeSeller) tls.Certificate {
 		t.Fatal(err)
 	}
 	t.Setenv("SSL_CERT_FILE", path)
-	// a device that trusts none of them lists no remote model, which reads as a refusal of the product's
+	// a device that does not trust the broker lists no remote model, which reads as a refusal of the product's
 	read, err := x509.SystemCertPool()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := seller.root(t)
-	if _, err := root.Verify(x509.VerifyOptions{Roots: read, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
-		t.Fatal("this process read the system's roots before the seller's authorities were among them: run the test in a process of its own")
+	broker, err := x509.ParseCertificate(userTeeTrust.certificate.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.Verify(x509.VerifyOptions{Roots: read, DNSName: userTeeHost}); err != nil {
+		t.Fatalf("this process read the system's roots before the broker's authority was among them, so run the test in a process of its own: %v", err)
 	}
 	return userTeeTrust.certificate
 }
