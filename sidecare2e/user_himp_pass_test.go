@@ -1005,13 +1005,19 @@ func testHimp3(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for name, policy := range map[string]*computetest.FakeSignedPolicy{"the bench's own policy": benched, "a policy changed after its signing": &altered} {
-			dana.world.tickets.Publish(policy)
+		// each is refused for whose it is, not for something it happens to lack
+		for _, foreign := range []struct {
+			name, refusal string
+			policy        *computetest.FakeSignedPolicy
+		}{
+			{name: "the bench's own policy", refusal: "certified by a key this build does not pin", policy: benched},
+			{name: "a policy changed after its signing", refusal: "the signature does not verify", policy: &altered},
+		} {
+			dana.world.tickets.Publish(foreign.policy)
 			err := dana.caller.policyDevice.Fetcher.Fetch(ctx)
-			if held := dana.caller.policyDevice.Store.Newest(); err == nil || held == nil || held.Version != released.Version {
-				t.Fatalf("Dana's ur took %s: %v", name, err)
+			if held := dana.caller.policyDevice.Store.Newest(); err == nil || !strings.Contains(err.Error(), foreign.refusal) || held == nil || held.Version != released.Version {
+				t.Fatalf("Dana's ur took %s, or refused it for something else than %q: %v", foreign.name, foreign.refusal, err)
 			}
-			t.Logf("%s: %v", name, err)
 			dana.catalog(ctx, t, row)
 		}
 		// even with a ticket of the real signer's that names its version
