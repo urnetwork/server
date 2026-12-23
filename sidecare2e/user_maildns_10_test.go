@@ -54,6 +54,7 @@ func TestE2eUserMaildns10(t *testing.T) {
 		database := newLife5Database(t)
 		defer database.close()
 		fix := newMaildnsFix(t, run, closing, nil, WorldBlockSmtpedge, WorldBlockMxedge)
+		fix.refusesContracts(t, 3)
 		defer fix.world.Close()
 		defer fix.space.Close()
 		ctx, cancel := fix.world.StepContext(t.Context(), 9*time.Minute)
