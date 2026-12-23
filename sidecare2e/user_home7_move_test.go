@@ -145,14 +145,13 @@ func TestE2eUserHome7Move(t *testing.T) {
 			run.AddFaults(1)
 		}
 		awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, "the NAS to finish the move it was cut off in", func(ctx context.Context) (bool, error) {
-			words := status(ctx)
-			if strings.Contains(words, "the newest done") {
+			state, _ := userHome5NasStatus(ctx, t, nas)
+			switch sidecar.SidecarMigrationState(state.Migration) {
+			case sidecar.SidecarMigrationDone:
 				return true, nil
-			}
-			if !strings.Contains(words, "the newest ") {
-				return false, fmt.Errorf("the NAS lost the move it was cut off in:\n%s\n%s", words, cutOff)
-			}
-			if strings.Contains(words, "the newest paused") || strings.Contains(words, "the newest pending") {
+			case sidecar.SidecarMigrationFailed:
+				return false, fmt.Errorf("the move the NAS was cut off in failed: %+v\n%s", state, cutOff)
+			case sidecar.SidecarMigrationPending, sidecar.SidecarMigrationPaused, sidecar.SidecarMigrationClashed:
 				moveFeatNative(ctx, t, nas)
 			}
 			return false, nil
