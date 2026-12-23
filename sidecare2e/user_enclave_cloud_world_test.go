@@ -96,6 +96,8 @@ type userEnc5Sam struct {
 	world   *World
 	space   *sdk.NetworkSpace
 	network *WorldNetwork
+	// his own vault, which keeps his stacks and his enclaves' settings
+	vaultId sidecar.Id
 	gcp     *sidecartest.FakeGcp
 	aws     *sidecartest.FakeAws
 	clock   *userEnc5Clock
@@ -147,11 +149,10 @@ func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *
 		t.Fatal(err)
 	}
 	sam.network = network
-	vaultId, err := createWorldMemberVault(ctx, network)
-	if err != nil {
+	if sam.vaultId, err = createWorldMemberVault(ctx, network); err != nil {
 		t.Fatal(err)
 	}
-	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
+	awaitWorldRepoKeys(t, ctx, world, network, sam.vaultId)
 	return sam
 }
 
