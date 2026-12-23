@@ -136,7 +136,8 @@ const thr9Badge = "3 questions · 4 unmerged"
 func (self *thr9Review) want() [][]string {
 	return [][]string{
 		{"waiting", "Waiting on you", thr9Hour},
-		{"repository", self.app, thr9Door, thr9BellRow, "Look over " + thr9Labels},
+		// oldest by when each was opened: the scan files a branch an hour after it first saw it
+		{"repository", self.app, thr9Door, "Look over " + thr9Labels, thr9BellRow},
 		{"repository", self.web, thr9Pond, "Look over " + thr9Map},
 		{"others", "Waiting on others", "#1: Lock the garden gate"},
 		{"closed", "Recently closed", "Look over " + thr9Note},
