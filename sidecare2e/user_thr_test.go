@@ -140,6 +140,8 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	// the question's card took the keys as it came: she leaves it unanswered, then stops the run
 	console.await(ctx, t, "the question's card", func(screen *userPar12Screen) bool { return screen.holds("› " + thr1Newer + " (recommended)") })
 	console.escape(ctx, t)
+	// the run's own repaints count as frames too, so the keys are the prompt's again only once no pill holds them
+	console.await(ctx, t, "the prompt back from the card", func(screen *userPar12Screen) bool { return screen.focused() == "" })
 	console.stop(ctx, t)
 	left := run.leftOpen(ctx, t, 1)
 	if len(left) != 1 || left[0].Kind != "question" || left[0].Title != question || left[0].Default != thr1Newer {
