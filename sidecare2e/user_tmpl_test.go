@@ -291,26 +291,6 @@ func tmplModels(t testing.TB, strength sidecar.HarnessStrength) *computetest.Scr
 	return model
 }
 
-// TMPL-16: a template measured before it ships.
-func TestE2eUserTmpl16(t *testing.T) {
-	t.Skip("TMPL-16 waits on a provider for step 3's preview: " + tmplChecksNoProvider + ". TestE2eUserTmpl16Bench holds steps 1 and 2, the gallery and the report, and that preview on a repository host of its own")
-}
-
-// TMPL-17: an update as a diff, by the person's act.
-func TestE2eUserTmpl17(t *testing.T) {
-	t.Skip("TMPL-17 waits on a provider: " + tmplChecksNoProvider + "; and on step 3's last tap: an approved update waits as a change to the checks (ProgramTemplateResult.Parked), and nothing in the product asks for that pull request or opens it. TestE2eUserTmpl17Update holds the rest on a repository host of its own, up to the pull request as it was prepared")
-}
-
-// TMPL-18: a template as an ordinary program.
-func TestE2eUserTmpl18(t *testing.T) {
-	t.Skip("TMPL-18 waits on a provider for the install it starts from and the console's preview: " + tmplChecksNoProvider + "; and on a way for a person to edit a program's instructions, which no app or command has. TestE2eUserTmpl18Program holds every step on a repository host of its own, with that edit saved in the program store")
-}
-
-// TMPL-19: templates run where a shell is.
-func TestE2eUserTmpl19(t *testing.T) {
-	t.Skip("TMPL-19 waits on a provider: " + tmplChecksNoProvider + "; on step 2, a person's Run of an installed template (QD-2149), where `ur program run` and the app's Run answer ErrProgramTemplateUnavailable in sidecar.ProgramRun.start; and on the open thread of a repository whose host the policy doesn't define. TestE2eUserTmpl19Community holds step 1 and TestE2eUserTmpl19Enclave the rest, each on a repository host of its own")
-}
-
 // TMPL-16 with the bench's fixtures and the repository host the test's own. The bench runs a repairing and a hiding
 // model on the template tasks, a do-nothing agent and each oracle, and measures Guardrails and its line. Dana's gallery
 // and previews then show only what it measured.
@@ -535,49 +515,54 @@ const (
 // more line in its instructions. It answers the version it moved from and to.
 func tmpl17Release(t testing.TB) (release fs.FS, before, after string) {
 	t.Helper()
-	release = newTemplateRelease(t, func(archives map[string]*templateArchive) {
-		guardrails := archives["guardrails"]
-		for _, check := range guardrails.checks(t) {
-			if check.Tool == "golangci-lint" {
-				before = check.Version
-			}
-		}
-		major, minor, ok := strings.Cut(before, ".")
-		if !ok {
-			t.Fatalf("golangci-lint is pinned at %q", before)
-		}
-		number, patch, _ := strings.Cut(minor, ".")
-		next, err := strconv.Atoi(number)
-		if err != nil {
-			t.Fatal(err)
-		}
-		after = fmt.Sprintf("%s.%d.%s", major, next+1, patch)
-		template := guardrails.template()
-		template["version"] = "1.1"
-		for _, row := range template["checks"].([]any) {
-			if check := row.(map[string]any); check["version"] == before {
-				check["version"] = after
-			}
-		}
-		replace := func(name, old, new string) {
-			text := string(guardrails.files[name])
-			if !strings.Contains(text, old) {
-				t.Fatalf("Guardrails' %s has no %q", name, old)
-			}
-			guardrails.files[name] = []byte(strings.ReplaceAll(text, old, new))
-		}
-		done := template["done"].(string)
-		template["done"] = done + " " + tmpl17Done
-		replace("agents/fixer.md", done, done+" "+tmpl17Done)
-		replace("install/.golangci.yml", "    - depguard\n", "    - depguard\n    - "+tmpl17Rule+"\n")
-		replace("install/.ur/guardrails/pins.json", before, after)
-	})
+	release = newTemplateRelease(t, func(archives map[string]*templateArchive) { before, after = tmpl17Edit(t, archives) })
 	return release, before, after
+}
+
+// See tmpl17Release.
+func tmpl17Edit(t testing.TB, archives map[string]*templateArchive) (before, after string) {
+	t.Helper()
+	guardrails := archives["guardrails"]
+	for _, check := range guardrails.checks(t) {
+		if check.Tool == "golangci-lint" {
+			before = check.Version
+		}
+	}
+	major, minor, ok := strings.Cut(before, ".")
+	if !ok {
+		t.Fatalf("golangci-lint is pinned at %q", before)
+	}
+	number, patch, _ := strings.Cut(minor, ".")
+	next, err := strconv.Atoi(number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after = fmt.Sprintf("%s.%d.%s", major, next+1, patch)
+	template := guardrails.template()
+	template["version"] = "1.1"
+	for _, row := range template["checks"].([]any) {
+		if check := row.(map[string]any); check["version"] == before {
+			check["version"] = after
+		}
+	}
+	replace := func(name, old, new string) {
+		text := string(guardrails.files[name])
+		if !strings.Contains(text, old) {
+			t.Fatalf("Guardrails' %s has no %q", name, old)
+		}
+		guardrails.files[name] = []byte(strings.ReplaceAll(text, old, new))
+	}
+	done := template["done"].(string)
+	template["done"] = done + " " + tmpl17Done
+	replace("agents/fixer.md", done, done+" "+tmpl17Done)
+	replace("install/.golangci.yml", "    - depguard\n", "    - depguard\n    - "+tmpl17Rule+"\n")
+	replace("install/.ur/guardrails/pins.json", before, after)
+	return before, after
 }
 
 // TMPL-17 on the test's own repository host. Dana's Guardrails 1.0 keeps running once a release ships 1.1 alone, and
 // moves by her own Update: one approval on her phone, before which the next run waits, then a pull request of the
-// checks' own files, prepared and not opened: it waits for a yes of its own, which nothing in the product asks for yet.
+// checks' own files, which this host prepares and leaves parked for a yes of its own (TestE2eUserTmpl17 opens it).
 // The copy she changed gets a proposal that holds her words, and nothing of it moves.
 func TestE2eUserTmpl17Update(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-17 update", 3)
@@ -589,10 +574,6 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		world.addRoom(ctx, t)
 		api, web := world.install(ctx, t, "guardrails", "acme/api"), world.install(ctx, t, "guardrails", "acme/web")
 		installed := world.version(ctx, t, api.Program)
-		store, err := world.laptop.core.ProgramStore()
-		if err != nil {
-			t.Fatal(err)
-		}
 		changed := tmplEdits(t, world.laptop, web.Program, tmpl17Hers)
 		if !changed.Reapprove {
 			t.Fatalf("the app does not say that acme/web's schedule waits for her: %+v", changed)
