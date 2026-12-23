@@ -162,14 +162,15 @@ Tell the front desk before you change the hours, and keep this page beside the t
 
 // SCRUB-11: Dana redacts a password with a quote and a slash that five runs hold in five forms: as she wrote it in a
 // prompt, escaped in the line an edit's details show, percent-encoded in a fetched URL, inside a log's longer base64 text and in a
-// dump's hex. Every form becomes the marker, a later run's UTF-16 and a Kubernetes secret's base64 are masked before
+// dump's hex. Every form becomes the marker, in the record on both her devices too, a later run's UTF-16 and a Kubernetes secret's base64 are masked before
 // the model reads them, and a string of one other character stays.
 func TestE2eUserScrub11(t *testing.T) {
 	const name = "studio"
-	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(name, sidecar.HarnessStrengthStrong)},
+		Device: userRedactSharing}
 	withUserParDesk(t, "SCRUB-11", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		laptop, model := desk.laptop, userParDeskModelName(name)
-		app := serveUserRedact(t, laptop)
+		app := shareUserRedact(t, laptop)
 		mark := desk.stores.CanaryText("the studio's password")
 		forms := newUserRedactForms(t, mark[:14]+`"harbor/`+mark[14:22]+"4")
 		for _, capture := range []func(string, []byte){desk.stores.Forbid, desk.unreadable.Forbid} {
@@ -234,12 +235,10 @@ func TestE2eUserScrub11(t *testing.T) {
 
 		// 1. what ur counts is what another device reads in the signed record, and one of each form is there
 		recorded := forms.recorded(ctx, t, desk.reader, desk.vaultId)
-		recordCount, otherCount := recorded[""], recorded[""]
+		otherCount := recorded[""]
 		delete(recorded, "")
 		for form, agent := range runs {
-			count := recorded[agent.redactRunId().String()]
-			recordCount += count
-			if count == 0 {
+			if recorded[agent.redactRunId().String()] == 0 {
 				t.Errorf("no entry of the run holds the password %s", form)
 			}
 			if shown := userRedactTerminal(ctx, t, laptop.cli, "harness", "show", agent.redactRunId().String()); len(forms.in(shown)) == 0 {
@@ -249,6 +248,8 @@ func TestE2eUserScrub11(t *testing.T) {
 		if len(recorded) != len(runs) {
 			t.Fatalf("the password is in %d runs, want the %d it was put in", len(recorded), len(runs))
 		}
+		signed := forms.held(ctx, t, laptop.writer, desk.vaultId)
+		confirmUserScrub(t, desk)
 		output := userRedactValue(ctx, t, laptop.cli, forms.value)
 		// a run is one place however many of its entries hold it, and an entry of no run is one of its own (37.12)
 		if want := fmt.Sprintf("Found in %d places: %d runs, %d other records.", len(runs)+otherCount, len(runs), otherCount); !strings.Contains(output, want) {
@@ -291,12 +292,15 @@ func TestE2eUserScrub11(t *testing.T) {
 			forms.checkMasked(t, "the later run's "+id+" in the app", userParCallOf(t, shown, 0, id).text)
 		}
 		userBot4Flush(ctx, t, laptop.writer)
-		sealedCount := 0
-		for _, count := range forms.recorded(ctx, t, desk.reader, desk.vaultId) {
-			sealedCount += count
+		// 1. each form is the marker in the record too, on both devices, under the header its writer signed, and the later
+		// run sealed none
+		entryId := listed.Entries[0].Id
+		if progress := awaitUserRedactProgress(ctx, t, app, "the laptop", entryId, func(progress *sidecar.RedactionProgress) bool { return progress.Done }); progress.Text() != userRedactDone(len(signed), 2) {
+			t.Errorf("the app says %q of the redaction, want %q", progress.Text(), userRedactDone(len(signed), 2))
 		}
-		if sealedCount != recordCount {
-			t.Errorf("%d entries hold the password after the later run, want the %d sealed before it was redacted", sealedCount, recordCount)
+		marker := userRedactMarker + listed.Entries[0].Rule + ":" + entryId[:8] + "]"
+		for where, record := range map[string]*sidecar.SidecarRecord{"the laptop": laptop.writer, "the second device": desk.reader} {
+			forms.checkReplaced(ctx, t, where, record, desk.vaultId, signed, marker)
 		}
 		desk.outage(ctx, t, desk.repo(ctx, t, map[string]string{"stairs.md": desk.canary("the stairs' timetable") + "\n"}), "stairs.md")
 		for _, agent := range []*userParAgent{later, written, details, fetched, logged, dumped} {
@@ -524,6 +528,21 @@ func TestE2eUserScrub13(t *testing.T) {
 			t.Errorf("ur redactions does not say the desktop is checking:\n%s", shown)
 		}
 		listed := rescanned(desktop, app)
+
+		// 1. a run on the new release says in its Coverage which rules read it
+		after := userRedactReads(ctx, t, desktop, "after", model, "after.txt", "the panels are quiet\n")
+		after.finish(t)
+		userBot4Flush(ctx, t, desktop.writer)
+		versions := []uint32{}
+		for _, entry := range userRedactEntries(ctx, t, laptop.writer.Reader(), desk.vaultId) {
+			coverage := &protocol.Coverage{}
+			if entry.Kind() == sidecar.RecordKindCoverage && proto.Unmarshal(entry.Opened, coverage) == nil && bytes.Equal(coverage.RunId, after.redactRunId().Bytes()) {
+				versions = append(versions, coverage.RulesVersion)
+			}
+		}
+		if len(versions) == 0 || slices.ContainsFunc(versions, func(version uint32) bool { return version != sidecar.ScrubRulesVersion }) {
+			t.Errorf("the desktop's run after the release was read under the rules' versions %v, want %d", versions, sidecar.ScrubRulesVersion)
+		}
 
 		// 2. one question for the access key, whichever run is met first, naming the others
 		entries := map[string]*sidecar.RedactionEntry{}

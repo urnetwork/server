@@ -856,6 +856,9 @@ func TestE2eUserScrub12(t *testing.T) {
 		if len(decided.EntryIds) != 1 || len(forms.in(raw)) != 0 {
 			t.Fatalf("the phone redacted %s", raw)
 		}
+		if decided.Unreached != userRedactOutside {
+			t.Errorf("the phone's result names %q as out of reach, want %q", decided.Unreached, userRedactOutside)
+		}
 		for _, window := range []*userPar12Console{first, second} {
 			window.await(ctx, t, "the marker in the token's place", func(screen *userPar12Screen) bool { return screen.holds(endingLine + userRedactMarker) })
 			window.redactPage(ctx, t, "\x1b[5~", openingLine+userRedactMarker)
