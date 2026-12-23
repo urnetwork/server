@@ -527,6 +527,7 @@ user stack default sidecare2e TestE2eUserFile2
 user stack default sidecare2e TestE2eUserFile3
 user stack default sidecare2e TestE2eUserFile4
 user stack default sidecare2e TestE2eUserFile5
+user stack default sidecare2e TestE2eUserFile5PhoneRename
 user stack default sidecare2e TestE2eUserFile5Search
 user stack default sidecare2e TestE2eUserModel10Probe
 user stack default sidecare2e TestE2eUserTool1

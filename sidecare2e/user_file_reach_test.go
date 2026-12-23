@@ -141,6 +141,14 @@ func userFileRemote(t testing.TB, core *sidecar.Sidecar, client *sidecar.EvsClie
 	return remote.Url
 }
 
+// What the phone calls a file of the repo, by the label its app has read.
+func (self *userFileReach) phoneUrl(ctx context.Context, t testing.TB, repo *userFileRepo, path string) string {
+	t.Helper()
+	core := self.phone.app.Core()
+	awaitUserFilePhoneLabel(ctx, t, core)
+	return userFileRemote(t, core, core.EvsClient(), repo.id) + "/" + path
+}
+
 // Waits for the label a phone's app reads from api at its first client generation: from then on it names each repo by it,
 // and by the network's id before.
 func awaitUserFilePhoneLabel(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
