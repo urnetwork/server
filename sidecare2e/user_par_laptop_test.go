@@ -552,6 +552,7 @@ func (self *userParDesk) finishClose(ctx context.Context, t testing.TB) {
 	}
 	for _, agent := range self.agents {
 		self.showed(t, agent)
+		agent.closeFeed()
 	}
 	if self.build != nil {
 		self.showedFiles(t, "enclave", "the container's files", self.build.container.root)
@@ -637,6 +638,9 @@ func (self *userParDesk) read(ctx context.Context, t testing.TB, repoId sidecar.
 	if err != nil || info == nil {
 		t.Fatalf("the second device could not read %s: %v", path, err)
 	}
+	if self.closing != nil {
+		self.closing.Screens().Showed("second device", path, body.String())
+	}
 	return userParFile{info: info, body: body.String()}
 }
 
@@ -664,9 +668,6 @@ func (self *userParDesk) outage(ctx context.Context, t testing.TB, repoId sideca
 	before := self.read(ctx, t, repoId, path)
 	if before.info == nil {
 		t.Fatalf("the outage needs %s", path)
-	}
-	if self.closing != nil {
-		self.closing.Screens().Showed("second device", path, before.body)
 	}
 	block := self.world.Block(WorldBlockEvs)
 	runCount := block.RunCount()
