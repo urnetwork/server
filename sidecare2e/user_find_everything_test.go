@@ -273,11 +273,11 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 	}
 	count := func() int { return len(calls()) }
 	for {
-		awaitUserFindStill(ctx, t, count)
+		awaitUserFindStill(ctx, t, userFindStill, count)
 		expired := self.expiredCount
 		first, second := trace("harbor master"), trace("tide")
 		asked := count()
-		if awaitUserFindStill(ctx, t, count); count() != asked || self.expiredCount != expired {
+		if awaitUserFindStill(ctx, t, userFindStill, count); count() != asked || self.expiredCount != expired {
 			// work that went on past the pair ran beside it, or moved what it searched
 			continue
 		}
@@ -561,12 +561,9 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 }
 
 // Dana turns a repo's index off at her terminal. A search leaves the repo out and says so; one that names it scans what
-// the device holds of it.
+// the device holds of the ref's newest version, which the push that turned the index off moved.
 func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
-	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
-		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
-	}
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.code.id.String(), "off").Finish()
 	excluded := func(coverage []*sidecar.SearchToolCoverage) bool {
 		return slices.ContainsFunc(coverage, func(row *sidecar.SearchToolCoverage) bool {
@@ -585,6 +582,9 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 		return nil
 	}); err != nil {
 		t.Fatalf("a search of the network after the index went off: %v", err)
+	}
+	if output, err := self.Laptop.run(ctx, "rg", "-l", "HarborMaster", self.code.url); err != nil {
+		t.Fatalf("read the code on the laptop: %v\n%s", err, output)
 	}
 	var named sidecar.SearchToolResult
 	readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "harbormaster", "repos": []string{self.code.id.String()}}, &named)

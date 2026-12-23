@@ -745,15 +745,15 @@ func (self *userFindVaultAuthority) VaultCreator(sidecarId sidecar.Id, memberId 
 // Longer than the pause between two calls of one round of an app's.
 const userFindStill = 2 * time.Second
 
-// Waits until count has stood for userFindStill: the app's own work, which its person asked nothing of, is at rest.
-func awaitUserFindStill(ctx context.Context, t testing.TB, count func() int) {
+// Waits until count has stood for still: the devices' own work, which their person asked nothing of, is at rest.
+func awaitUserFindStill(ctx context.Context, t testing.TB, still time.Duration, count func() int) {
 	t.Helper()
 	last, since := -1, time.Time{}
 	awaitPassiveVaultT3(t, ctx, "the app's own requests to end", func(context.Context) (bool, error) {
 		if now := count(); now != last {
 			last, since = now, time.Now()
 		}
-		return userFindStill <= time.Since(since), nil
+		return still <= time.Since(since), nil
 	})
 }
 
