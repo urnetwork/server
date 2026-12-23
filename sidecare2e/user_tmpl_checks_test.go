@@ -222,7 +222,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		"src/lib.rs": "// " + tmplChecksCanary + "\npub fn double(value: u32) -> u32 {\n    value * 2\n}\n\n#[test]\nfn doubles() {}\n",
 	}}
 	withTmplChecksWorld(t, "dana-pins", repositories, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		request, preview := world.approve(ctx, t, "guardrails", "acme/web")
+		preview := world.preview(t, "guardrails", "acme/web")
 		index := slices.IndexFunc(preview.Checks, func(check sidecar.ProgramTemplateCheck) bool { return check.Tool == "Biome" })
 		if index < 0 {
 			t.Fatalf("Guardrails runs no Biome on acme/web: %+v", preview.Checks)
@@ -234,6 +234,7 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 
 		// the first run stops at the tampered build
 		world.host.serve(biome.Tool, biome.Version, tampered)
+		request := world.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: "acme/web"}, preview)
 		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), mismatch) {
 			t.Fatalf("a tampered Biome's install answered %s: %v", answer, err)
 		}
@@ -242,8 +243,9 @@ func TestE2eUserTmpl7Pins(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 
-		// with the lockfile's own build the same approval goes on, each tool verified before the first command
+		// with the lockfile's own build Dana installs it again, each tool verified before the first command
 		world.host.serve(biome.Tool, biome.Version, genuine)
+		request, preview = world.again(ctx, t, "guardrails", "acme/web")
 		web := world.finish(ctx, t, request, preview)
 		_, engine := world.install(ctx, t, "guardrails", "acme/engine")
 		for repository, preview := range map[string]*sidecar.ProgramTemplatePreview{"acme/web": preview, "acme/engine": engine} {
@@ -435,7 +437,7 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 		if len(world.host.asked()) != 5 || len(world.host.kept()) != 1 {
 			t.Fatal("a run with no uv still asked for a fix or kept a result")
 		}
-		// and an install's first run tells Dana why, changing nothing until uv is there
+		// and an install's first run tells Dana why, changing nothing until uv is there and she installs it again
 		request, gate := world.approve(ctx, t, "ci-gate", repository)
 		if answer, err := world.laptop.app.Programs().Install(request); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("a first run with no uv answered %s: %v", answer, err)
@@ -444,6 +446,7 @@ func TestE2eUserTmpl8Attempts(t *testing.T) {
 			t.Fatal("a run with no uv pushed something")
 		}
 		without(false)
+		request, gate = world.again(ctx, t, "ci-gate", repository)
 		world.finish(ctx, t, request, gate)
 		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": repository, "finding": "is assigned to but never used", "reason": "isn't installed in"})
 		qualification.checkpoint(t, world.World)

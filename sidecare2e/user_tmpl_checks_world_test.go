@@ -54,6 +54,8 @@ type tmplChecksWorld struct {
 	changes int
 	// The installs' pull requests that finish has taken, by repository and number.
 	merged map[string]bool
+	// The program of each template asked for, by its repository and template.
+	programs map[[2]string]sidecar.Id
 	// The repositories whose suite's tools were released.
 	suites map[string]bool
 	// What build1's schedules came to, or why one was refused, which no view says.
@@ -67,14 +69,14 @@ type tmplChecksReports struct {
 	notices   []sidecar.ProgramScheduleNotice
 	// What the installs of the test's own host came to, apart from the runs that came due.
 	installs  []sidecar.ProgramScheduleNotice
-	installed func(run sidecar.Id) bool
+	installed func(result *sidecar.ProgramScheduleResult, err error) bool
 	noticed   chan struct{}
 }
 
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if notice.Result.Outcome != "" && self.installed(notice.Result.RunId) {
+	if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
 		self.installs = append(self.installs, notice)
 	} else {
 		self.notices = append(self.notices, notice)
@@ -141,7 +143,7 @@ func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[s
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{},
+		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, programs: map[[2]string]sidecar.Id{},
 			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		for _, option := range options {
 			option(t, self)
@@ -380,6 +382,15 @@ func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *side
 	return request
 }
 
+// Installs again what stopped, once the laptop shows that it did: Dana's own word and her approval of that. The answer
+// is as approve's.
+func (self *tmplChecksWorld) again(ctx context.Context, t testing.TB, template, repository string) (string, *sidecar.ProgramTemplatePreview) {
+	t.Helper()
+	self.awaitOutcome(ctx, t, self.programs[[2]string{repository, template}], sidecar.ProgramScheduleStopped)
+	preview := self.preview(t, template, repository)
+	return self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, Again: true}, preview), preview
+}
+
 // Files the previewed install or update, which then waits on the phone.
 func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) (string, *sdk.SidecarApprovalItem) {
 	t.Helper()
@@ -391,6 +402,7 @@ func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidec
 	if err != nil {
 		t.Fatalf("the install of %s did not wait for Dana: %+v", asked.Template, waiting)
 	}
+	self.programs[[2]string{asked.Repository, asked.Template}] = waiting.Program
 	return request, self.card(ctx, t, approvalId, asked.Repository, preview.Name)
 }
 

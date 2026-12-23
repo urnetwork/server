@@ -103,9 +103,10 @@ type tmplChecksHost struct {
 	// Reads of one commit, by repository and commit.
 	trees    map[string]map[string]string
 	receipts map[sidecar.Id]*sidecar.ProgramTemplateResult
-	// Closed and replaced whenever a receipt is kept, and the runs of the schedules that were installs.
+	// The runs of the schedules that were installs, with why each stopped one did, and a channel that is closed and
+	// replaced whenever one ends.
+	installs map[sidecar.Id]string
 	received chan struct{}
-	installs map[sidecar.Id]bool
 	parked   []*sidecar.ProgramTemplateDelivery
 	commands []*tmplChecksCommand
 	runs     []*tmplChecksRun
@@ -135,7 +136,7 @@ func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *compu
 	t.Helper()
 	self := &tmplChecksHost{t: t, git: git, person: person, dir: t.TempDir(), model: tmplChecksModel,
 		pins: map[string]sidecar.ProgramSha256{}, registry: map[string][]byte{}, missing: map[string]bool{}, leaves: map[string]map[string]string{}, fixers: map[[2]string]tmplChecksFix{}, trees: map[string]map[string]string{},
-		receipts: map[sidecar.Id]*sidecar.ProgramTemplateResult{}, received: make(chan struct{}), installs: map[sidecar.Id]bool{}, wake: make(chan struct{})}
+		receipts: map[sidecar.Id]*sidecar.ProgramTemplateResult{}, received: make(chan struct{}), installs: map[sidecar.Id]string{}, wake: make(chan struct{})}
 	return self
 }
 
@@ -331,7 +332,7 @@ func (self *tmplChecksProvider) OpenTemplateInstall(ctx context.Context, checkou
 	}
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
-	self.host.installs[templateFirstRun(checkout.InstallEntryId)] = true
+	self.host.installs[templateFirstRun(checkout.InstallEntryId)] = ""
 	return &tmplChecksInstaller{tmplChecksGuest: guest}, nil
 }
 
@@ -546,16 +547,19 @@ type tmplChecksInstallView struct {
 	*tmplChecksInstaller
 }
 
-// See sidecar.ProgramTemplateInstaller. An install the enclave gave up leaves no receipt, and fails the case here.
+// See sidecar.ProgramTemplateInstaller. An install that stopped answers why, as the product's own view of one does.
 func (self *tmplChecksInstallView) Receipt(ctx context.Context) (*sidecar.ProgramTemplateResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, tmplChecksRunWait)
 	defer cancel()
 	for {
 		self.host.stateLock.Lock()
-		received := self.host.received
+		received, stopped := self.host.received, self.host.installs[templateFirstRun(self.target.InstallEntryId)]
 		self.host.stateLock.Unlock()
 		if receipt, err := self.tmplChecksInstaller.Receipt(ctx); err != nil || receipt != nil {
 			return receipt, err
+		}
+		if stopped != "" {
+			return nil, fmt.Errorf("%w: %s", sidecar.ErrProgramTemplateInstallStopped, stopped)
 		}
 		select {
 		case <-received:
@@ -565,11 +569,19 @@ func (self *tmplChecksInstallView) Receipt(ctx context.Context) (*sidecar.Progra
 	}
 }
 
-// Whether a schedule's run was an install.
-func (self *tmplChecksHost) installed(run sidecar.Id) bool {
+// Whether a schedule's ended run was an install, whose end the other devices then hear of.
+func (self *tmplChecksHost) installed(result *sidecar.ProgramScheduleResult, err error) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.installs[run]
+	if _, ok := self.installs[result.RunId]; !ok {
+		return false
+	}
+	if result.Outcome != sidecar.ProgramScheduleCompleted {
+		self.installs[result.RunId] = fmt.Sprintf("%s: %v", result.Outcome, err)
+	}
+	close(self.received)
+	self.received = make(chan struct{})
+	return true
 }
 
 func (self *tmplChecksInstaller) Prepare(ctx context.Context, files map[string]string) error {
