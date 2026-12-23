@@ -31,8 +31,6 @@ const (
 	// How long a claim filed on one device may take to be found on another: the record's push and the index's round,
 	// which a hint starts within Search.HintCoalesce, a minute.
 	userFindIndexBound = 90 * time.Second
-	// How long Dana's first files and message may take to be found on her phone, their pushes and mail included.
-	userFindFirstTimeout = 3 * time.Minute
 )
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
@@ -169,10 +167,7 @@ func (self *userFind1Journey) searchEverything(ctx context.Context, t testing.TB
 		slices.Sort(listed)
 		return listed
 	}
-	// shorter than the case, so that the last answer shows
-	first, cancel := context.WithTimeout(ctx, userFindFirstTimeout)
-	defer cancel()
-	if err := s5Wait(first, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if listed, want := names(self.shown(ctx, t, "harbo", 50)), self.scan("harbo"); !slices.Equal(listed, want) {
 			return fmt.Errorf("it shows %q, wanted %q", listed, want)
 		}
@@ -341,7 +336,7 @@ func (self *userFind1Journey) findAgents(ctx context.Context, t testing.TB, sess
 		return nil
 	}
 	var result sidecar.SearchAgentsToolResult
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		result = sidecar.SearchAgentsToolResult{}
 		readUserRecordMcp(ctx, t, session, "search_agents", map[string]any{"task": userFindTask}, &result)
 		return check(&result)
@@ -399,7 +394,7 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 		slices.Sort(listed)
 		return listed
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if listed := titles(); !slices.Equal(listed, []string{userFindClaimText, userFindNoteText}) {
 			return fmt.Errorf("it shows %q", listed)
 		}
@@ -423,7 +418,7 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		entry, found := phoneRecord.Reader().Entry(sidecar.Id(vaultId.Bytes()), claimId)
 		if !found || entry.State != sidecar.RecordEntryErased || len(entry.Body) != 0 {
 			return fmt.Errorf("the phone's record still holds the claim (found %t)", found)
@@ -455,7 +450,7 @@ func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.T
 
 	args := map[string]any{"query": "harbor", "repos": []string{self.docs.id.String()}}
 	var withheld sidecar.SearchToolResult
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		withheld = sidecar.SearchToolResult{}
 		readUserRecordMcp(ctx, t, session, "search", args, &withheld)
 		if withheld.Status.Tainted {
@@ -526,7 +521,7 @@ func (self *userFind1Journey) searchUnindexed(ctx context.Context, t testing.TB,
 	hits := func(result *sidecar.SearchToolResult) []*sidecar.SearchToolHit {
 		return slices.DeleteFunc(slices.Clone(result.Hits), func(hit *sidecar.SearchToolHit) bool { return hit.RepoId != self.code.id.String() })
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		var result sidecar.SearchToolResult
 		readUserRecordMcp(ctx, t, session, "search", map[string]any{"query": "harbormaster"}, &result)
 		if !excluded(result.Coverage) || len(hits(&result)) != 0 {

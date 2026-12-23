@@ -187,7 +187,7 @@ func (self *userFind2Journey) fillArchive(ctx context.Context, t testing.TB) {
 	}
 
 	userVariantResult(ctx, t, "sync the phone's recent index", func(callback sdk.SidecarResultCallback) { search.RunBackgroundSync(20_000, callback) })
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		for _, repoId := range []*sdk.Id{self.farm.sdkId, mailboxId} {
 			if status := search.GetStatus(repoId); status == nil || !status.IndexOn || status.AllCachedByteCount != 0 || status.AllMissingByteCount == 0 {
 				return fmt.Errorf("its index of %s shows %+v", repoId, status)
@@ -213,7 +213,7 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 		self.indexers[native.Binding.SidecarId.String()] = native
 	}
 	for id, native := range self.indexers {
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			words, err := native.run(ctx, "indexer", "ls")
 			if err != nil {
 				return err
@@ -242,7 +242,7 @@ func (self *userFind2Journey) designateIndexers(ctx context.Context, t testing.T
 		}
 	}
 	search := self.phone.app.GetSearch()
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		listed := search.GetIndexers()
 		for index := range listed.Len() {
 			indexer := listed.Get(index)
@@ -490,7 +490,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if admitted, known := evs.Format2Gate(); !admitted || !known {
 			return fmt.Errorf("acme's store was not seen to take format 2, which an index needs: admitted %t, known %t", admitted, known)
 		}
@@ -546,7 +546,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	}
 	userFindRead(ctx, t, phone.app.GetEvs(), repoId, userFindSpringPath, 0)
 	asked := len(self.opened.askedOf())
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		status := search.GetStatus(repoId)
 		if status == nil || !status.IndexOn || status.AllCachedByteCount != 0 || status.AllMissingByteCount == 0 {
 			return fmt.Errorf("its index shows %+v", status)
@@ -644,7 +644,7 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 
 		// honest: the match is verified by the device that holds its text, and the false one goes
 		var found *userFindRemote
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			if found = look(sdk.SidecarSearchScopeAll, userFindWord); found.progress.Remote != sdk.SidecarSearchRemoteStateAnswered {
 				return fmt.Errorf("it shows %s", found)
 			}

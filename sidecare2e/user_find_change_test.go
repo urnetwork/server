@@ -195,7 +195,7 @@ func (self *userFind4Journey) searchChanged(ctx context.Context, t testing.TB) {
 func (self *userFind4Journey) awaitSearched(ctx context.Context, t testing.TB, agent *userFindAgent, query string, paths ...string) {
 	t.Helper()
 	slices.Sort(paths)
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		shown, uncovered, err := self.docs.appSearch(ctx, agent, query)
 		if err != nil {
 			return err
@@ -406,7 +406,7 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	}
 	docs.erased = true
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
-		if err := s5Wait(ctx, func() error {
+		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(docs.id).ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFindPlanPath, Version: self.rolloutVersion}, io.Discard)
 			if !errors.Is(err, sidecar.ErrEvsErased) {
 				return fmt.Errorf("it answers %v", err)
@@ -436,7 +436,7 @@ func (self *userFind4Journey) searchUnindexed(ctx context.Context, t testing.TB)
 	if _, err := self.phone.core.EvsClient().Repo(docs.id).IndexSettings(ctx, &sidecar.EvsIndexSettingsArgs{Action: sidecar.EvsIndexOff}); err != nil {
 		t.Fatalf("turn the repo's index off: %v", err)
 	}
-	if err := s5Wait(ctx, func() error {
+	if err := waitUserFind(ctx, t, func() error {
 		if status := self.phone.app.GetSearch().GetStatus(docs.sdkId); status != nil && status.IndexOn {
 			return errors.New("the phone still shows the index on")
 		}
