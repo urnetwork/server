@@ -315,6 +315,8 @@ class BuildTest(unittest.TestCase):
         self.assertEqual({"UR_E2E_LAN_ADDRESS": {"value": "192.0.2.7"}}, self.build.manifest["inputs"]["TestE2eUserIrev12"])
         served = set(self.build.shard_files([lan])) - set(self.build.shard_files([plain]))
         self.assertEqual({"lan-address/192.0.2.7"}, served)
+        self.assertEqual(["--cap-add", "NET_ADMIN"], worker.network_rights(self.build.shard_files([lan])))
+        self.assertEqual([], worker.network_rights(self.build.shard_files([plain])))
         self.assertEqual("192.0.2.7\n", self.build.shard_files([lan])["lan-address/192.0.2.7"].read_text(encoding="utf-8"))
         table = self.folder / "needs.tsv"
         for value in ("192.0.2.7/24", "192.0.2.7 dev eth0", "lan"):

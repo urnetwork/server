@@ -573,6 +573,11 @@ def write_input(stream, settings, campaign, shard, files):
             archive.add(path, f"binaries/{name}", filter=lambda entry: entry if entry.issym() else readable(entry))
 
 
+def network_rights(files):
+    """What `docker run` needs for entry.sh to give loopback an address. The tests' own user holds no capability."""
+    return ["--cap-add", "NET_ADMIN"] if any(name.startswith("lan-address/") for name in files) else []
+
+
 def free_memory_percent():
     if sys.platform == "darwin":
         match = re.search(r"free percentage: ([0-9]+)%", output(["memory_pressure"]))
@@ -617,7 +622,7 @@ def run_shard(settings, campaign, index, count, stopping):
     started = time.monotonic()
     command = [
         "docker", "run", "-i", "--name", name, "--label", f"sidecar-e2e-worker={campaign['folder'].name}", "--init",
-        "--network", "none", "--memory", settings.memory, "--memory-swap", settings.memory,
+        "--network", "none", *network_rights(files), "--memory", settings.memory, "--memory-swap", settings.memory,
         "--shm-size", "512m", "--ulimit", "nofile=262144:262144", "--tmpfs", f"/data:size={settings.data_size},mode=755",
         "--tmpfs", f"/work:exec,size={settings.work_size},mode=755", "--entrypoint", "/bin/bash", campaign["image"],
         "-c", "tar -xf - -C / --no-same-owner && exec /bin/bash /work/entry.sh"]
