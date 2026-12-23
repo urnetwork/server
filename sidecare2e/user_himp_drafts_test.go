@@ -241,8 +241,10 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 				t.Errorf("a drafting session read %s %d times, not in three runs' trajectories and outputs", part.said(), runs)
 			}
 		}
+		// past the Harness's own words
+		_, shown, _ := strings.Cut(request, "Below are runs of agents")
 		for _, secret := range []string{".test.ts", "expect(", "toBe(", "fullName", "retryCount", "verdict", "success"} {
-			if strings.Contains(request, secret) {
+			if shown == "" || strings.Contains(shown, secret) {
 				t.Errorf("a drafting session read %q, a test or a result", secret)
 			}
 		}
@@ -260,7 +262,11 @@ func (self *himp7Suite) checkRooms(t testing.TB) {
 			sealed++
 		}
 		for _, message := range messages {
-			if text := fmt.Sprintf("%+v", message); strings.Contains(text, ".test.ts") || strings.Contains(text, "expect(") {
+			text, err := json.Marshal(message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(text), ".test.ts") || strings.Contains(string(text), "expect(") {
 				t.Fatalf("a model was told of a test: %s", text)
 			}
 		}
@@ -426,13 +432,15 @@ func testHimp7(t *testing.T) {
 			t.Fatalf("the report has %d drafts beside %+v", len(view.Drafts), plan)
 		}
 		twice, fixtures := view.Drafts[0], view.Drafts[1]
+		// but the lines around the change
+		changed := slices.DeleteFunc(fixtures.Change.DiffLines(), func(line string) bool { return strings.HasPrefix(line, "  ") })
 		// no detectable difference at a higher cost, by its verdict's name in DESIGN-COMPUTE 41.19
 		if twice.Report.Verdict != "costs more for nothing" || twice.Report.Scope != himp7Agents || tmpl15Points(twice.Report.Gain) != 0 || twice.Report.Low >= 0 || twice.Report.High <= 0 ||
 			twice.Report.ProposedRule != "" || twice.Pull != nil || twice.After.NanoUsdPerPass <= twice.Before.NanoUsdPerPass {
 			t.Errorf("the draft that changes nothing but cost: %+v with %+v", twice, twice.Report)
 		}
 		if fixtures.Report.Verdict != "helps" || fixtures.Report.Scope != himp7Needs || tmpl15Points(fixtures.Report.Gain) != 9 || fixtures.Report.Low <= sidecar.DefaultProgramSettings().EvalMargin ||
-			fixtures.Model != himp7DraftPick || fixtures.Pull == nil || !slices.Equal(fixtures.Change.DiffLines(), []string{"- Run `npm test` before you finish.", "+ " + strings.Split(himp7Fixtures, "\n")[2]}) {
+			fixtures.Model != himp7DraftPick || fixtures.Pull == nil || !slices.Equal(changed, []string{"- Run `npm test` before you finish.", "+ " + strings.Split(himp7Fixtures, "\n")[2]}) {
 			t.Errorf("the draft that names the fixtures: %+v with %+v", fixtures, fixtures.Report)
 		}
 
