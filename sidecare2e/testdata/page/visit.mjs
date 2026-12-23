@@ -115,11 +115,17 @@ try {
   // Sign in with Apple, whose script the web app does not run: a window of its own hands the page Apple's token, which
   // the page signs in with
   const signIn = app.page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/auth/login", { timeout: 60_000 });
+  // awaited last: a step before it that fails closes the browser, and its error is the one to show
+  signIn.catch(() => {});
   const opening = app.page.waitForEvent("popup", { timeout: 60_000 });
   await dialog.locator('[data-acceptance="login-apple"]').click();
   const apple = await opening;
   const closed = apple.waitForEvent("close", { timeout: 60_000 });
-  await apple.getByRole("button", { name: "Sign in with Apple" }).click();
+  closed.catch(() => {});
+  // the window closes itself on the sign-in, at times before the click has returned
+  await apple.getByRole("button", { name: "Sign in with Apple" }).click().catch((error) => {
+    if (!apple.isClosed()) throw error;
+  });
   await closed;
   const { auth_jwt_type, auth_jwt } = JSON.parse((await signIn).postData());
   said.app.apple = { type: auth_jwt_type, token: auth_jwt };
