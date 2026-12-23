@@ -191,7 +191,9 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 		plantUserBotWords(closing, map[string][]string{"an answer": {bot4CliAnswer, bot4SecondAnswer}})
 		expectUserBotNetwork(closing, network, []string{bot4CliAnswer, bot4SecondAnswer},
 			map[sidecar.Id]string{desk.Identity().SidecarId: "desk", binding.SidecarId: "laptop"},
-			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "sidecar_admit by desk")
+			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "sidecar_admit by desk",
+			// the laptop's own admin row of the vault, for its erasure (RECORD.md 8)
+			"repo_admin by laptop")
 		closing.finish(ctx, t)
 	})
 }

@@ -70,7 +70,12 @@ func userScope3Sent(t testing.TB, call *computetest.FakeTeeCall) []userScope3Mes
 			message.text = *sent.Content
 		}
 		if index == 0 {
-			_, message.text, _ = strings.Cut(message.text, "\n")
+			// each run's own salt, which the gateway keeps out of what it records and the Harness records
+			line, text := sidecar.InferCacheSaltCut(message.text)
+			if line == "" {
+				t.Fatalf("a request a machine opened starts with no salt: %.200q", message.text)
+			}
+			message.text = text
 		}
 		for _, toolCall := range sent.ToolCalls {
 			message.calls += fmt.Sprintf("%s %s(%s)\n", toolCall.Id, toolCall.Function.Name, toolCall.Function.Arguments)
@@ -86,7 +91,8 @@ func userScope3Rebuilt(request *sidecar.InferRequest) []userScope3Message {
 	messages := []userScope3Message{}
 	for _, recorded := range request.Messages {
 		if recorded.Role == sidecar.InferRoleSystem {
-			system = append(system, recorded.Text())
+			_, text := sidecar.InferCacheSaltCut(recorded.Text())
+			system = append(system, text)
 			continue
 		}
 		message := userScope3Message{role: string(recorded.Role), text: recorded.Text(), calls: recorded.ToolCallId}
@@ -402,6 +408,9 @@ func TestE2eUserScope3(t *testing.T) {
 			t.Errorf("the model was asked %d times for %d charges, want %d of each", calls, len(charges), session.asks+4)
 		}
 		session.show(t, closing, withheld)
+		closing.settings.Privacy.UnshownKindReasons[userScopeLetterKind("gateway")] = "Dana lets no gateway session read a code, and its session was given the letter with the code withheld"
+		closing.Screens().Showed("laptop", "the Harness's agent", agent.events.shown())
+		closing.Screens().Says("laptop", "the Harness's agent", withheld, codes["harness"])
 		closing.finish(ctx, t)
 		qualification.complete()
 	})

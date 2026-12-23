@@ -12,8 +12,9 @@ package model
 //	waits    the joins no seat was free for: the membership is there and pending, so it reaches nothing (§7.6's
 //	         state), and it is let in, oldest first, once a seat is bought or freed (SettleTeamSeatsInTx)
 //
-// A Team no market bills, one granted by hand with market manual (§20.5's Invoicing), bought no seats and is held to
-// none; so is one in a binary or an environment that sells none. A role the config repo signs is mirrored whatever
+// A Team no market ever billed, or one granted by hand with market manual (§20.5's Invoicing), is held to no number; so
+// is one in a binary or an environment that sells no seats. A Team whose every subscription lapsed holds no paid
+// seat: it keeps its people and takes no join until one is paid again. A role the config repo signs is mirrored whatever
 // the seats: a signed role is never overruled here. A Team over its seats, by such a role or by an x402 seat that
 // ended, takes no join until it buys or frees them.
 //
@@ -66,7 +67,8 @@ func DefaultTeamSeatSettings() *TeamSeatSettings {
 
 // A Team's seats at one time.
 type TeamSeats struct {
-	// Whether the Team is held to the seats it bought. False for a Team granted by hand.
+	// Whether the Team is held to the seats it bought, none after its subscriptions lapsed. False for a Team granted by
+	// hand.
 	Bounded bool
 	// The seats the paid bases include, and the further seats, paid now.
 	IncludedCount int64
@@ -181,8 +183,25 @@ func GetTeamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, network
 	`, []any{networkId, now}, &further, &furtherRenew)
 	seats.FurtherCount += further
 	seats.FurtherRenewCount += furtherRenew
-	seats.Bounded = 0 < seats.PaidCount()
+	// a Team that stopped paying is not one that never had to: else whoever waits walks in when the last period ends
+	seats.Bounded = 0 < included && (0 < seats.PaidCount() || teamSeatsLapsedWithQuery(ctx, query, networkId, now))
 	return seats
+}
+
+// Whether a Team with no seat paid now had to pay for them: a market billed it before, and no grant made by hand stands.
+func teamSeatsLapsedWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (lapsed bool) {
+	scanTeamSeatRow(ctx, query, `
+		SELECT
+			(
+				EXISTS (SELECT 1 FROM subscription_renewal WHERE network_id = $1 AND subscription_type = ANY($2::varchar[]) AND market <> $3) OR
+				EXISTS (SELECT 1 FROM team_subscription WHERE network_id = $1) OR
+				EXISTS (SELECT 1 FROM team_seat_subscription WHERE network_id = $1)
+			) AND NOT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $4 AND market = $3 AND start_time <= $5 AND $5 < end_time
+			)
+	`, []any{networkId, []string{SubscriptionTypeTeam, SubscriptionTypeTeamSeat}, SubscriptionMarketManual, SubscriptionTypeTeam, now}, &lapsed)
+	return
 }
 
 // The start a payment for seats is on file with: startTime, at the database's microsecond, or the next that no other
@@ -244,6 +263,14 @@ func addTeamSeatWaitInTx(ctx context.Context, tx server.PgTx, networkId server.I
 			admitted = team_seat_wait.admitted OR EXCLUDED.admitted,
 			inviter_user_id = COALESCE(EXCLUDED.inviter_user_id, team_seat_wait.inviter_user_id)
 	`, memberId, networkId, admitted, inviterUserId, now.UTC()))
+}
+
+// Records that nobody waits by the member's row any more: a seat was free for the invitation it accepted.
+func endTeamSeatWaitInTx(ctx context.Context, tx server.PgTx, memberId server.Id) {
+	if !server.SidecarTeamSeatLinked() {
+		return
+	}
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM team_seat_wait WHERE member_id = $1`, memberId))
 }
 
 // Notes a first IdP sign-in that finds every seat taken, so the Team's Owners and Billing admins see that it needs one
@@ -832,7 +859,8 @@ func ReconcileTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, read
 		if !lockTeamSeatsInTx(ctx, tx, reading.NetworkId) {
 			return
 		}
-		if reading.SeatsOnly && reading.Current && now.Before(reading.PeriodEndTime) {
+		// with every seat removed nothing is due, and a subscription of $0 keeps no Team
+		if reading.SeatsOnly && reading.Current && 0 < reading.Quantity && now.Before(reading.PeriodEndTime) {
 			held = holdTeamOnSeatsInTx(ctx, tx, reading.NetworkId, reading.SubscriptionId, now)
 		}
 		order := getPendingTeamSeatOrderWithQuery(ctx, tx, reading.NetworkId)

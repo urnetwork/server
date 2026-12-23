@@ -59,6 +59,9 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 	})
 }
 
+// The key under which a network's limits say that its log is its own devices' (NetworkQuotaLimits).
+const quotaLogLocalLimitKey = "log_local"
+
 // The network's effective limits as GET /sidecar/limits and Quota.Limits answer them
 // (D-QUOTA-11): its tier, then every key's limit after its network_sidecar_limit rows,
 // the sidecar_abuse: keys among them, directory_* included, so §21.7's tightening reaches
@@ -72,6 +75,8 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // Team's, the balance bounding it, and 0, no hosted quota, on Community and Pro, whose stores are local
 // islands, so a device reads hosted from a nonzero `storage` on Pro (QuotaLimits.Tier says pro for a
 // compute plan too). A grace shows on Community or during Pro's migration (QD-1933), never on credits.
+// `log_local`, 1 where a paid network's log is its own devices' (D-TEAM-38) and absent otherwise, is no limit but the
+// same kind of signal, for the gate hosts with no Postgres (AclGateCommunityTierOfQuota); no row sets it.
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 	quotaLimits := &sidecar.QuotaLimits{
@@ -88,6 +93,10 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 	hosting := networkStorageHostingOf(ctx, networkId)
 	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && !networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey) {
 		quotaLimits.Limits[quotaStorageLimitKey] = storage
+	}
+	delete(quotaLimits.Limits, quotaLogLocalLimitKey)
+	if tier != NetworkTierFree && GetNetworkLogLocalSettings().CommunityLocal && networkLogLocalOf(tier, hosting) {
+		quotaLimits.Limits[quotaLogLocalLimitKey] = 1
 	}
 	if !networkStorageOnCreditsOf(tier, hosting) {
 		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil && (tier == NetworkTierFree ||

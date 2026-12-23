@@ -204,6 +204,11 @@ func pairUserMailIslands(ctx context.Context, t testing.TB, phone, nas *sdk.Side
 	userVariantResult(ctx, t, "the number is the same, on the NAS", func(callback sdk.SidecarResultCallback) {
 		nas.Storage().Pairings().Confirm(onNas.PairingId, true, callback)
 	})
+	defer func() {
+		if t.Failed() {
+			t.Logf("the phone last listed %+v, the NAS %+v", onPhone, onNas)
+		}
+	}()
 	userRecoveryWait(ctx, t, "the pairing on both devices", func() (bool, error) {
 		onPhone, onNas = userMailPairing(ctx, t, phone, nasId), userMailPairing(ctx, t, nas, phoneId)
 		return onPhone != nil && onNas != nil && onPhone.State == sidecar.IslandPairingPaired && onNas.State == sidecar.IslandPairingPaired && onPhone.Receiver, nil
@@ -322,6 +327,9 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		cut.point(t)
 
 		pairUserMailIslands(ctx, t, phone, nas)
+		userRecoveryWait(ctx, t, "the phone's reading of the mail on the NAS", func() (bool, error) {
+			return userMailInbox(t, func() (string, error) { return inbox.List(`{"folder":"inbox"}`) }).Ok, nil
+		})
 		withholds("paired", notConsented)
 		// Sam is asked for a category, thinks again and cancels: no address is made for it, now or later.
 		canceled := userMailBook(t, func() (string, error) {
@@ -359,6 +367,7 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		closing.Screens().Says("Sam's phone", "the message with the code", made.Address, userMail2LibraryCode)
 
 		// With the NAS off, no fill, no code of its and no address made in its place.
+		expectUserMailKeeperRestart(t, closing)
 		store.stopKeeper(ctx, t)
 		userRecoveryWait(ctx, t, "the phone's word that the NAS is away", func() (bool, error) {
 			answer := userMailBook(t, func() (string, error) { return book.FillCategories(`{"max":8}`) })

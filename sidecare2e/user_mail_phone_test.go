@@ -132,6 +132,11 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		phone.app = openPhone(t, phone)
 		s12SdkResult(ctx, t, "open Sam's app after the wake", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		// online comes before the app has read its configuration again, which the gate stands on
+		userRecoveryWait(ctx, t, "the reopened app to follow Sam's configuration", func() (bool, error) {
+			follower := phone.app.Core().ConfigFollower()
+			return follower != nil && follower.Client() != nil && follower.AclEngine() != nil, nil
+		})
 		_, ungate = gateUserDecPhone(ctx, t, phone.app.Core())
 		if err := <-attempt; err != nil {
 			if !offlineMailStartTlsRefused(err) {

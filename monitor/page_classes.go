@@ -245,6 +245,12 @@ var pageClasses = []pageClass{
 		action:         computeGammaUnknownSpendAction,
 	},
 	{
+		class:          "compute-provider-uncredited",
+		row:            "a gamma payment uncredited 48 hours after it was paid",
+		firstMilestone: "M12",
+		action:         computeProviderUncreditedAction,
+	},
+	{
 		class:          "compute-policy-expiring",
 		row:            "the compute policy within 14 days of its not_after",
 		firstMilestone: "M12",

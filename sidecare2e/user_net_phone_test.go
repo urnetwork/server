@@ -149,7 +149,8 @@ func askNet1Name(ctx context.Context, dial net1Dial, resolver netip.Addr, name s
 	return answer, nil
 }
 
-// The server's name answers its address and nothing of any other type, and a name nobody has does not exist.
+// The server's name answers its address and nothing of any other type. A name nobody has is not the zone's to answer
+// (BridgeZone.Answer): it goes on to the device's own resolver, which the world has none of, so no address comes back.
 func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, zone string, address netip.Addr) {
 	t.Helper()
 	block, _ := address.Prefix(16)
@@ -175,7 +176,8 @@ func holdNet1Names(ctx context.Context, t testing.TB, dial net1Dial, zone string
 			t.Errorf("%s %s answers %v, %v, not no data", name, dns.TypeToString[queryType], answer, err)
 		}
 	}
-	if answer, err := askNet1Name(ctx, dial, resolver, "nobody."+zone, dns.TypeA); err != nil || answer.Rcode != dns.RcodeNameError {
+	if answer, err := askNet1Name(ctx, dial, resolver, "nobody."+zone, dns.TypeA); err != nil || len(answer.Answer) != 0 ||
+		answer.Rcode != dns.RcodeNameError && answer.Rcode != dns.RcodeServerFailure {
 		t.Errorf("a name nobody has answers %v, %v", answer, err)
 	}
 }

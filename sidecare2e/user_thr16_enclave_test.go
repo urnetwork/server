@@ -425,7 +425,14 @@ func (self *thr16Enclave) closes(closing *caseClose) {
 	t := self.world.t
 	t.Helper()
 	capture := closing.currentCapture()
+	// no app shows the secret, which stands in the restored file of the enclave's container alone
+	keys, err := os.ReadFile(self.path(thr16Garden + "/" + thr16GardenKeys))
+	if err != nil {
+		t.Fatal(err)
+	}
 	closing.Plant(capture, "a file's secret", self.secret)
+	closing.Screens().Showed("the enclave", "the restored file", string(keys))
+	closing.Screens().Says("the enclave", "the restored file", self.secret)
 	closing.Plant(capture, "a branch", thr16GardenWalk)
 	closing.Plant(capture, "an answer", self.last)
 	closing.Screens().Showed("phone", "the agent's run", self.phone.messagesText(t))

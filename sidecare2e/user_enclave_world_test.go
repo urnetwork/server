@@ -4,10 +4,11 @@
 // with `ur enclave` answered at the desk by the methods ur daemon registers (sidecar/cli/cmd_enclave_*.go, which is a
 // main package), and the desk's own egress acts.
 //
-// Two seams have an interface and no implementation in a release: the provision source with its egress host, and the
-// report of whether an enclave took untrusted input while offline. This world fills them, and the broker's enclave
-// authority where a case does not install the deployment's own (installDeployment), so a case over it is no evidence of
-// what it fills.
+// Two things stand in for the product's own here: the desk's provision source with its egress host, and the report of
+// whether an enclave took untrusted input while offline. The source a release ships (sidecar.EnclaveBrokerProvision) runs
+// in compute_enclaves_source_test.go and compute_enclaves_egress_test.go. The broker's enclave authority is a stand-in
+// too where a case does not install the deployment's own (installDeployment). A case over this world is no evidence of
+// any of them.
 package sidecare2e
 
 import (
@@ -391,6 +392,8 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 	methods = append(methods, userEncSettingMethods("enclave.egress_plan", "enclave.egress", core.EnclaveEgressChoices)...)
 	methods = append(methods, userEncSettingMethods("enclave.keeper_plan", "enclave.keeper", core.EnclaveKeeperSettings)...)
 	for _, method := range methods {
+		// as in ur's own daemon: a release waits for its person's approval
+		method.Long = method.Long || method.Name == "enclave.release"
 		if err := desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatalf("answer %s at the desk: %v", method.Name, err)
 		}

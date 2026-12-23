@@ -90,9 +90,13 @@ func checkUserPay6StoreTeam(ctx context.Context, world *computeLedgerStripeFixtu
 	private := startUserPay6SeatsStripe(world, networkId, forms, stripeStart, stripeEnd)
 	defer private.Close()
 	defer installUserPay6Stripe(t, private)()
-	if status, refused := callUserPay6Seats[controller.TeamCheckoutResult](ctx, t, world.World, root, http.MethodPost, "/network/team-checkout",
-		&controller.TeamCheckoutArgs{}); status != http.StatusOK || refused.Error == nil || refused.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed {
-		t.Fatalf("a second base for the store's team answered HTTP %d, %+v", status, refused)
+	// a base is on sale only while the credit line's gate is open; the store's team and the seats need no line, so the
+	// rest of the step runs with the gate as it ships, closed
+	closeGate := model.Testing_SetEscrowDrawOrder(true)
+	status, refused := callUserPay6Seats[controller.TeamCheckoutResult](ctx, t, world.World, root, http.MethodPost, "/network/team-checkout", &controller.TeamCheckoutArgs{})
+	closeGate()
+	if status != http.StatusOK || refused.Error == nil || refused.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed {
+		t.Fatalf("a second base for the store's team answered HTTP %d, %+v", status, refused.Error)
 	}
 	status, page := callUserPay6Seats[controller.TeamCheckoutResult](ctx, t, world.World, root, http.MethodPost, "/network/team-seat-checkout",
 		&controller.CheckoutTeamSeatsArgs{Seats: 2})
@@ -156,9 +160,16 @@ func startUserPay6SeatsStripe(world *computeLedgerStripeFixture, networkId serve
 			writeUserPay6Stripe(w, http.StatusConflict, map[string]any{"error": map[string]any{"type": "invalid_request_error"}})
 			return
 		}
+		// a session carries the metadata it was opened with, by which api knows a Team's
+		metadata := map[string]string{}
+		for _, name := range []string{"network_id", "team", "team_seats_only", "team_seats"} {
+			if field := "metadata[" + name + "]"; r.PostForm.Has(field) {
+				metadata[name] = r.PostForm.Get(field)
+			}
+		}
 		writeUserPay6Stripe(w, http.StatusOK, map[string]any{
 			"id": userPay6SeatsSession, "object": "checkout.session", "status": "open", "mode": "subscription", "ui_mode": "hosted",
-			"url": "https://checkout.stripe.example/c/" + userPay6SeatsSession,
+			"url": "https://checkout.stripe.example/c/" + userPay6SeatsSession, "metadata": metadata,
 		})
 	})
 	subscription := map[string]any{

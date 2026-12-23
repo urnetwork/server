@@ -121,7 +121,3 @@ func requireUserTeepBeaconNonce(t testing.TB, world *userTeeWorld, nonce string)
 	}
 	t.Fatalf("the broker's read carries %s, no fresh round's nonce", nonce)
 }
-
-func TestE2eFeatSignedPolicyBeacon(t *testing.T) {
-	runUserTeep11Beacon(t)
-}

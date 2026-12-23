@@ -51,9 +51,6 @@ func checkTmplInstallGallery(t testing.TB, surface, raw, without string) {
 			t.Fatalf("%s does not list %s", surface, want.Id)
 		}
 		row, languages := rows[0], []string{"Go", "TypeScript and JavaScript", "Python", "Rust"}
-		if want.Id == "evals" {
-			languages = []string{"Any"}
-		}
 		languages = slices.DeleteFunc(languages, func(language string) bool { return slices.Contains(row.Languages, language) })
 		if row.Id != want.Id || row.Name != want.Name || row.Summary != want.Summary || row.Version != "1.0" || row.Trigger != "weekly mon 06:00" ||
 			len(languages) != 0 || len(row.Sha256) != 2*sha256.Size {

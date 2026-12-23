@@ -340,7 +340,7 @@ func TestE2eUserTmpl15Weeks(t *testing.T) {
 	})
 }
 
-// TMPL-15's step 1, on a model Dana pays for. Eight tasks cost more than one run's $20, so build1 asks her once, on her
+// TMPL-15's step 1, on a model Dana pays for. Eight tasks cost more than one run's $10, so build1 asks her once, on her
 // phone, with the plan, the price and the smallest effect it could detect. Her no measures nothing and calls no model.
 // The next week she raises it, and the runs go on by themselves.
 func TestE2eUserTmpl15Raise(t *testing.T) {
@@ -360,7 +360,7 @@ func TestE2eUserTmpl15Raise(t *testing.T) {
 			t.Helper()
 			world.evalsMonday(ctx, t)
 			shown := world.parked(ctx, t, plan)
-			for _, says := range []string{"'s budget to $", " a run, from $20.00", "Smallest detectable effect: "} {
+			for _, says := range []string{"'s budget to $", " a run, from $10.00", "Smallest detectable effect: "} {
 				if !strings.Contains(shown.Text, says) {
 					t.Fatalf("the phone asks without %q:\n%s", says, shown.Text)
 				}

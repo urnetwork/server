@@ -48,8 +48,8 @@ func networkStorageOnCreditsSql(nowArg int) string {
 		return fmt.Sprintf(`EXISTS (
 			SELECT 1
 			FROM compute_tier tier
-			WHERE tier.network_id = state.network_id AND tier.state = ANY(ARRAY[%d, %d, %d]::smallint[]) AND $%d::timestamp IS NOT NULL
-		)`, networkStorageHostedTierStates[0], networkStorageHostedTierStates[1], networkStorageHostedTierStates[2], nowArg)
+			WHERE tier.network_id = state.network_id AND tier.state = ANY(%s) AND $%d::timestamp IS NOT NULL
+		)`, networkStorageHostedTierStatesSql(), nowArg)
 	}
 	// now is typed even where MG6 is not linked and nothing else reads it; never null, so the clause is false
 	team := fmt.Sprintf(` OR $%d::timestamp IS NULL`, nowArg)

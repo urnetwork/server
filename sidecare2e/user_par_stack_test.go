@@ -175,6 +175,8 @@ type userParModel struct {
 	stateLock sync.Mutex
 	rules     []*userParRule
 	calls     []*computetest.ScriptedCall
+	// each message a rule answers, as the case wrote it
+	texts []string
 	// what each call asked as it came, for a case that fails
 	asked []string
 }
@@ -199,6 +201,11 @@ func (self *userParModel) rule(count int, match func(*sidecar.InferCall) bool, t
 
 // One answer to the person's or another run's message that holds text.
 func (self *userParModel) onText(text string, turn *computetest.ScriptedTurn) {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.texts = append(self.texts, text)
+	}()
 	self.rule(1, func(call *sidecar.InferCall) bool {
 		return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
 			return message.Role == sidecar.InferRoleUser && strings.Contains(message.Text(), text)

@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,14 +22,21 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
+	// The agents: a Community network connects 20 devices at once (DESIGN 20.8's sidecar_clients, owner decision 786),
+	// and Dana's NAS, laptop and phone are three of them. TestE2eUserStore5's hosted run has twenty.
+	userStore5NasAgentCount = 20 - 3
 	// the machines the agents run on: the first loses its network, the second its power
 	userStore5MachineCount = 3
 	userStore5OfflineTime  = time.Minute
 	// a file whose push is stopped half way: past what a commit carries inline
 	userStore5HalfFileByteCount = 1 << 20
+	// The most the relay may carry. The case writes some ten files of userStore5HalfFileByteCount, an agent's each on its
+	// branch and on main, and every device fetches both refs from the NAS: 420 to 600 MiB in two runs, past the usual bound.
+	userStore5RelayMostByteCount = 1 << 30
 	// what another program leaves of the NAS's disk, under the 1 GiB a store keeps free
 	userStore5DiskLeftByteCount = 512 << 20
 	// how long a device that lost its store may take to find it again and send what waited
@@ -42,7 +50,9 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	closing := newCaseClose(t, "STORE-5", nil)
+	closingSettings := defaultCaseCloseSettings("STORE-5")
+	closingSettings.RelayMostByteCount = userStore5RelayMostByteCount
+	closing := newCaseClose(t, "STORE-5", closingSettings)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
@@ -55,15 +65,20 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 				author: privacy.Capture.CanaryText("commit author"), fileName: "start.txt"}}
 		swarm.open(ctx, t, privacy.Capture.CanaryText("repo name"))
 		swarm.checkpoint(ctx, t, 0)
+		swarm.logSent(t, "the clones")
 		swarm.firstRound(ctx, t)
 		swarm.checkpoint(ctx, t, 1)
+		swarm.logSent(t, "the first round")
 		swarm.disrupt(ctx, t)
 		swarm.checkpoint(ctx, t, 2)
+		swarm.logSent(t, "the lost network, the killed machine and the restart")
 		swarm.readOnPhone(ctx, t)
 		swarm.refuseOtherBranch(ctx, t)
 		swarm.fillNas(ctx, t)
+		swarm.logSent(t, "the full NAS")
 		swarm.removeWhilePushing(ctx, t)
 		mirror := swarm.export(ctx, t)
+		swarm.logSent(t, "the removed agent and the export")
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Errorf("a Community network's repo went to the hosted services: %+v", calls)
 		}
@@ -74,7 +89,7 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	})
 }
 
-// Dana's repo on her NAS and the twenty agents that work in it.
+// Dana's repo on her NAS and the agents that work in it.
 type userStore5Swarm struct {
 	*userStore1Journey
 	closing *caseClose
@@ -86,6 +101,8 @@ type userStore5Swarm struct {
 	notices *userStore5Notices
 	// main as Dana's laptop saw it last
 	mainTip string
+	// a note of the phone's own, in a repo of its own, and what it wrote
+	note *caseRepoFile
 }
 
 type userStore5Agent struct {
@@ -169,11 +186,11 @@ func (self *userStore5Notices) await(ctx context.Context, t testing.TB, refId si
 	}
 }
 
-// Twenty more devices of Dana's, the repo her phone makes for all of them, and a clone with a branch of its own on each.
+// The agents, each a device of Dana's more, the repo her phone makes for all of them, and a clone with a branch of its own on each.
 func (self *userStore5Swarm) open(ctx context.Context, t testing.TB, name string) {
 	t.Helper()
 	world, started := self.world, time.Now()
-	for index := range userStore5WorkerCount {
+	for index := range userStore5NasAgentCount {
 		native := world.AddNative(ctx, t, fmt.Sprintf("agent-%02d", index+1))
 		self.agents = append(self.agents, &userStore5Agent{index: index, native: native, id: native.Binding.SidecarId})
 	}
@@ -492,6 +509,7 @@ func (self *userStore5Swarm) disrupt(ctx context.Context, t testing.TB) {
 	}
 
 	// a push made while the NAS restarts waits on the agent's machine
+	self.expectNasRestart(t)
 	waiting := steady[0]
 	self.commit(ctx, t, waiting, 0)
 	restore := self.stopHolder(ctx, t)
@@ -514,6 +532,37 @@ func (self *userStore5Swarm) disrupt(ctx context.Context, t testing.TB) {
 	t.Logf("STORE-5 every branch was on the NAS %s after the first machine had its network again", time.Since(wentOffline.Add(userStore5OfflineTime)).Round(time.Second))
 	self.landTogether(ctx, t, slices.Concat(offline, killed, []*userStore5Agent{waiting}))
 	self.requireOnMain(ctx, t, self.agents)
+}
+
+// Logs what the devices have sent so far, all of them and the NAS alone, for the relay's bound.
+func (self *userStore5Swarm) logSent(t testing.TB, after string) {
+	t.Helper()
+	all := int64(0)
+	sent := self.world.Ingress.sentSoFar()
+	for _, byteCount := range sent {
+		all += byteCount
+	}
+	t.Logf("STORE-5 after %s the devices have sent %d bytes, the NAS %d of them", after, all, sent[self.world.Nas.Name])
+}
+
+// Says that the case restarts the NAS while every device talks to it. The run that ends gives up the handshakes it had
+// open, the next one may be sent the end of a handshake its last run began, and a device may wait its minute for a run
+// that is gone; the two then agree anew.
+func (self *userStore5Swarm) expectNasRestart(t testing.TB) {
+	t.Helper()
+	nas, deviceCount := self.world.Nas.Binding.ClientId.String(), len(self.agents)+2
+	for _, end := range [][2]string{
+		{"the NAS stops with handshakes still open",
+			`\[tls\]` + nas + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: context canceled$`},
+		{"the NAS that has just started refuses the end of a handshake its last run began",
+			`\[tls\]` + nas + ` (server|client) c=(true|false) ` + caseRedisId + ` completeHandshake failed: local error: tls: bad record MAC$`},
+		{"a device waits its minute for the run of the NAS that ended",
+			`\[tls\]` + caseRedisId + ` server c=false ` + nas + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+	} {
+		if err := self.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, deviceCount); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Dana's phone opens the newest file of each branch she follows, as that agent's.
@@ -591,13 +640,40 @@ func fillUserStoreDisk(t testing.TB, directory string, left int64) (free func())
 	return remove
 }
 
-// The NAS's disk fills: a push to main says so and does not land, an agent's own branch waits, and everything still
-// reads. With room again both land, the branch by itself.
+// One more version of the phone's note, and how the app says it went.
+func (self *userStore5Swarm) writeNote(ctx context.Context, t testing.TB, body []byte) *sdk.SidecarResult {
+	t.Helper()
+	repoId, err := sdk.ParseId(self.note.repo.RepoId().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback, result := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	self.world.Phone.app.GetEvs().Write(repoId, self.note.path, body, "", callback)
+	written := userStoreAwait(ctx, t, "write the phone's note", result)
+	if written.Ok {
+		self.note.versions = append(self.note.versions, &caseFileWrite{deviceName: userVariantPhone, byteCount: len(body)})
+	}
+	return written
+}
+
+// The NAS's disk fills: a push to main says so and does not land, an agent's own branch waits, a write on the phone is
+// refused, from which its app shows the full NAS, and everything still reads. With room again all three land, the branch
+// by itself.
 func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	t.Helper()
 	nas, screens := self.world.Nas, self.closing.Screens()
 	agent := self.agents[userStore5DiskWorkerIndex]
 	before := self.mainTip
+	noteRepoId, err := sidecar.ParseId(userVariantResult(ctx, t, "create the repo of the phone's note", func(callback sdk.SidecarResultCallback) {
+		self.world.Phone.app.GetEvs().CreateRepo("general", "notes", false, callback)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.note = &caseRepoFile{repo: self.world.Phone.app.Core().EvsClient().Repo(noteRepoId), path: "today.txt"}
+	if written := self.writeNote(ctx, t, []byte("Look at the agents' branches\n")); !written.Ok {
+		t.Fatalf("the phone's note on the NAS: %+v", written)
+	}
 	free := fillUserStoreDisk(t, filepath.Dir(nas.dir), userStore5DiskLeftByteCount)
 	status := ""
 	userRecoveryWait(ctx, t, "the full disk on the NAS", func() (bool, error) {
@@ -608,21 +684,35 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	screens.Showed(nas.Name, "storage status", status)
 	screens.Says(nas.Name, "storage status", "Storage full on ", "refused until space is freed")
 	storage := self.world.Phone.app.Storage()
-	full := func(want bool) func() (bool, error) {
-		return func() (bool, error) {
+	// the app asks a NAS it took for full again a minute later
+	awaitFull := func(want bool) {
+		t.Helper()
+		waitCtx, cancel := context.WithTimeout(ctx, userStore5ReturnLimit)
+		defer cancel()
+		if err := s5Wait(waitCtx, func() error {
 			callback, result := connect.NewBlockingApiCallback[*sdk.SidecarStorageStatus](ctx)
 			storage.Status(callback)
-			state := userStoreAwait(ctx, t, "read the storage's state", result)
-			return state != nil && state.Full == want, fmt.Errorf("the phone shows %+v", state)
+			if state := userStoreAwait(ctx, t, "read the storage's state", result); state == nil || state.Full != want {
+				return fmt.Errorf("the phone shows %+v", state)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("a NAS that is full (%t) on the phone: %v", want, err)
 		}
 	}
-	userRecoveryWait(ctx, t, "the full NAS on the phone", full(true))
+	longNote := bytes.Repeat([]byte("What the agents did today\n"), userStore5HalfFileByteCount/26)
+	if refused := self.writeNote(ctx, t, longNote); refused.Ok || refused.Code == "" {
+		t.Errorf("a full NAS took the phone's note: %+v", refused)
+	} else {
+		t.Logf("STORE-5 the phone says of a write to a full NAS: %s %s", refused.Code, refused.Message)
+	}
+	awaitFull(true)
 
 	self.commit(ctx, t, agent, userStore5HalfFileByteCount)
-	self.pushBranches(ctx, t, []*userStore5Agent{agent})
 	if err := agent.merge(ctx); err != nil {
 		t.Fatalf("a full store does not read: %v", err)
 	}
+	// main goes first: behind a branch that waits, a device's later push waits too, in the order made (DESIGN 11.11)
 	asked := time.Now()
 	output, err := agent.clone.try(ctx, "push", "origin", "HEAD:"+userStore5MainRef)
 	if err == nil || !strings.Contains(output, "storage full") {
@@ -631,6 +721,7 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	t.Logf("STORE-5 git heard of the full NAS after %s", time.Since(asked).Round(time.Millisecond))
 	screens.Showed(agent.native.Name, "push to a full NAS", output)
 	screens.SaysError(agent.native.Name, "push to a full NAS", "storage full", "ur storage status")
+	agent.clone.run(ctx, t, "push", "origin", agent.tip+":"+agent.gitRef)
 	refs := self.remoteRefs(ctx, t)
 	if refs[userStore5MainRef] != before || refs[agent.gitRef] == agent.tip {
 		t.Errorf("a full NAS took a push: main is at %s and the agent's branch at %s", refs[userStore5MainRef], refs[agent.gitRef])
@@ -645,7 +736,10 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 		output, err := nas.run(ctx, "storage", "status")
 		return err == nil && !strings.Contains(output, "Storage full on "), fmt.Errorf("%w: %s", err, output)
 	})
-	userRecoveryWait(ctx, t, "the NAS's room on the phone", full(false))
+	if written := self.writeNote(ctx, t, longNote); !written.Ok {
+		t.Errorf("the phone's note once the NAS has room: %+v", written)
+	}
+	awaitFull(false)
 	self.awaitBranches(ctx, t, []*userStore5Agent{agent})
 	if landing := agent.land(ctx); landing.err != nil {
 		t.Fatalf("the same push once the NAS has room: %v", landing.err)
@@ -814,7 +908,7 @@ func (self *userStore5Swarm) arrangeSwarmClose(ctx context.Context, t testing.TB
 	screens.Says("phone", "notes", self.agents[0].bodies[0])
 	statements := append([]string{"indexer_set by " + nas.Name}, slices.Repeat([]string{"sidecar_admit by " + nas.Name}, 2+len(self.agents))...)
 	closing.expect(&caseNetwork{
-		network: world.Network, client: core.ConfigFollower().Client(), community: true, deviceNames: deviceNames, files: files,
-		statements: append(statements, "repo_create by phone", "repo_grant by phone", "sidecar_revoke by "+laptop.Name),
+		network: world.Network, client: core.ConfigFollower().Client(), community: true, deviceNames: deviceNames, files: append(files, self.note),
+		statements: append(statements, "repo_create by phone", "repo_grant by phone", "repo_create by phone", "sidecar_revoke by "+laptop.Name),
 	})
 }

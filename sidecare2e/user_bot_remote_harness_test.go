@@ -92,10 +92,7 @@ func TestE2eUserBot5(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), desktop.MemberId)
 		if _, err := core.EvsClient().Repo(vaultId).Write(ctx, &sidecar.EvsWriteArgs{
 			Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote)),
 		}); err != nil {
@@ -334,6 +331,8 @@ func TestE2eUserBot5(t *testing.T) {
 			}
 			showUserBotOutput(closing, name, "the desktop's run", strings.Join(lines, "\n"), "Checking the note.", "Reviewing the saved note.")
 		}
+		saved := readUserBot5File(ctx, t, phone.app.Core().EvsClient().Repo(repo.RepoId()))
+		showUserBotOutput(closing, "phone", "the saved note", saved.body, strings.TrimSpace(userBot5After))
 		plantUserBotWords(closing, map[string][]string{
 			"a prompt": {userBot5Prompt, userBot5Steer, userBot5Follow}, "a file's text": {strings.TrimSpace(userBot5After)}, "an answer": {"Reviewing the saved note."},
 		})
@@ -345,7 +344,7 @@ func TestE2eUserBot5(t *testing.T) {
 					{deviceName: "desktop", byteCount: len(userBot5Before)}, {deviceName: "desktop", byteCount: len(userBot5After)}}},
 				{repo: core.EvsClient().Repo(vaultId), path: userBot5VaultPath, versions: []*caseFileWrite{{deviceName: "desktop", byteCount: len(userBot5VaultNote)}}},
 			},
-			statements: []string{"sidecar_admit by desktop", "sidecar_admit by phone", "repo_create(vault) by desktop", "repo_create by desktop", "repo_grant by desktop",
+			statements: []string{"sidecar_admit by desktop", "sidecar_admit by phone", "repo_create by desktop", "repo_grant by desktop",
 				"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone", "key_register by page"},
 		})
 		closing.finish(ctx, t)

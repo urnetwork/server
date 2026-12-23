@@ -238,8 +238,15 @@ func (self *ComputeServerNotifier) HintDevices(env operator.Env, ctx context.Con
 // Resolve each active binding against the same verified role used for the
 // charge view. Community has no role projection and receives only a wake.
 func (self *ComputeServerNotifier) HintOverrun(env operator.Env, ctx context.Context, networkId operator.Id, memberId *operator.Id) error {
-	if model.GetNetworkLogLocalSettings().CommunityLocal && model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree {
-		return self.HintDevices(env, ctx, networkId)
+	if model.GetNetworkLogLocalSettings().CommunityLocal {
+		// a network whose log is its own devices' has none here, on Pro as on Community
+		local, err := model.AclGateCommunityTier(ctx, networkId)
+		if err != nil {
+			return err
+		}
+		if local {
+			return self.HintDevices(env, ctx, networkId)
+		}
 	}
 	cache := self.projection
 	if cache == nil {

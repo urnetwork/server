@@ -55,6 +55,11 @@ func tmplAgentAttempt(t testing.TB, lead, id, command, words string) []*computet
 	}
 }
 
+// The reviewer's pass over an attempt that every check passed (§49.5). Its one message is the work, as JSON.
+func tmplAgentReviewed() []*computetest.ScriptedTurn {
+	return []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{UserText: `"evidence":{`}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}}}
+}
+
 // All that a call gave its model, message by message.
 func tmplAgentTold(call *computetest.ScriptedCall) string {
 	texts := []string{}
@@ -81,14 +86,14 @@ func TestE2eUserTmpl8(t *testing.T) {
 		qualification.checkpoint(t, world.World)
 
 		before := len(world.model.Calls())
-		if err := world.model.Script(append(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
-			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled.")...)...); err != nil {
+		if err := world.model.Script(slices.Concat(tmplAgentAttempt(t, tmplAgentFirst, "note", `sed -i 's/^func Forget/\/\/ It drops no error.\nfunc Forget/' api/user.go`, "I said what it does."),
+			tmplAgentAttempt(t, tmplAgentAgain, "repair", "sed -i '"+tmplAgentRepair+"' api/user.go", "The error of os.Remove is handled."), tmplAgentReviewed())...); err != nil {
 			t.Fatal(err)
 		}
 		world.evalsMonday(ctx, t)
 		shown := world.parked(ctx, t, "Open pull request: Guardrails, 1 fix in "+tmplInstallApi)
 		calls := world.model.Calls()[before:]
-		if len(calls) != 4 || world.model.Remaining() != 0 {
+		if len(calls) != 5 || world.model.Remaining() != 0 {
 			t.Fatalf("the run made %d calls and left %d turns", len(calls), world.model.Remaining())
 		}
 
@@ -186,8 +191,8 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 		world.allow(ctx, t, card)
 		installed := world.installed(ctx, t, request, "guardrails", tmplInstallApi, "ur/guardrails/install", 1)
 		world.merge(ctx, t, tmplInstallApi, world.installPull(t, tmplInstallApi, installed).Number, tmplChecksDana)
-		if held := userReviewCard(t, world.laptop.app, installed.Program); held.Choice != "auto" || held.Model != reviewer.Model {
-			t.Fatalf("the installed template's card names %+v", held)
+		if held := world.programReviewer(ctx, t, installed.Program); held != nil && (!held.On || held.Model != "auto") || len(approved.Agents) != 1 || approved.Agents[0].Reviewer != reviewer {
+			t.Fatalf("the installed template is reviewed by %+v, and Dana approved %+v", held, approved.Agents)
 		}
 
 		// one Monday's run: the worker's two calls, at most one check, and Dana's tap
@@ -246,13 +251,31 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 		if filed := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err); filed.State != sidecar.ProgramPageStateFiled {
 			t.Fatalf("the approved switch: %+v", filed)
 		}
-		if held := userReviewCard(t, world.laptop.app, installed.Program); *held != (sidecar.ProgramStandingReviewer{Choice: "none"}) {
-			t.Fatalf("the template's card names %+v once she turned it off", held)
+		if held := world.programReviewer(ctx, t, installed.Program); held == nil || held.On {
+			t.Fatalf("the template is reviewed by %+v once she turned it off", held)
 		}
 		monday(3, "Open pull request: Guardrails, 1 fix in "+tmplInstallApi, "sed -i '"+tmplAgentRepair+"' api/user.go", false)
 		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "finding": "is not checked", "words": "Each dropped error is handled."})
 		qualification.checkpoint(t, world.World)
 	})
+}
+
+// The reviewer that the program's newest version names, nil for the one every program begins with. A template's page
+// names none (QD-2203).
+func (self *tmplChecksWorld) programReviewer(ctx context.Context, t testing.TB, program sidecar.Id) *sidecar.HarnessReviewer {
+	t.Helper()
+	store, err := self.network.Owner().Sidecar().ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := store.Get(ctx, program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(version.Program.Agents) != 1 {
+		t.Fatalf("the template holds %d agents", len(version.Program.Agents))
+	}
+	return version.Program.Agents[0].Spec.Reviewer
 }
 
 // The schedule that a card on Dana's phone asks her to approve.

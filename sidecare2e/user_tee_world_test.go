@@ -61,6 +61,8 @@ import (
 const (
 	// Every fake's seed: constant, so the authorities the process trusts stay the same over -count.
 	userTeeSeed = "user-tee-machines"
+	// The seed of the seller that no TEE runs, whose authority a person's machine trusts too.
+	userTeeDirectSeed = "user-tee-direct"
 	// The seller, its model, the model's canonical name and the seller's own id for it.
 	userTeeSlug       = "chutes"
 	userTeeModelPart  = "testmodel"
@@ -338,7 +340,7 @@ var userTeeTrust struct {
 	roots       []byte
 }
 
-// The person's machine trusts the private ingress and the test authorities of the seller and of the hardware vendors, whose
+// The person's machine trusts the private ingress and the test authorities of the sellers and of the hardware vendors, whose
 // service she reaches inside the broker's tunnel, and nothing else is changed: the device's own TLS checks each as it would
 // the public ones.
 func installUserTeeTrust(t testing.TB, seller *userTeeSeller) tls.Certificate {
@@ -353,8 +355,12 @@ func installUserTeeTrust(t testing.TB, seller *userTeeSeller) tls.Certificate {
 		if err != nil {
 			t.Fatal(err)
 		}
+		direct, err := computetest.FakeTlsRootPem(userTeeDirectSeed, computetest.FakeTlsServiceProvider)
+		if err != nil {
+			t.Fatal(err)
+		}
 		userTeeTrust.certificate = certificate
-		userTeeTrust.roots = slices.Concat(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: seller.root(t).Raw}), vendors)
+		userTeeTrust.roots = slices.Concat(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: seller.root(t).Raw}), vendors, direct)
 	})
 	path := filepath.Join(t.TempDir(), "roots.pem")
 	if err := os.WriteFile(path, userTeeTrust.roots, 0o600); err != nil {
@@ -717,9 +723,16 @@ func newUserTeeLedger(t testing.TB, domain string, mail bool, closing *caseClose
 
 func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWorld, seller *userTeeSeller, ingress *userTeeIngress, args *userTeeWorldArgs) *userTeeWorld {
 	t.Helper()
-	direct := args.Direct
-	if direct == nil {
-		direct = &directComputeExtension{}
+	direct := &directComputeExtension{}
+	if args.Direct != nil {
+		*direct = *args.Direct
+	}
+	edit := direct.provider
+	direct.provider = func(provider *computetest.FakeInferenceProviderArgs) {
+		provider.Seed = userTeeDirectSeed
+		if edit != nil {
+			edit(provider)
+		}
 	}
 	self := &userTeeWorld{
 		directComputeWorld: newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, direct), seller: seller, args: args, ingress: ingress,
@@ -1281,7 +1294,7 @@ func (self *userTeePerson) open(ctx context.Context) {
 		}}}, nil
 	}}
 	self.cli = newUserModelPolicyCli(world.t, ctx, executable, self.running,
-		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil))...)
+		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil))...)
 	for _, line := range self.cli.env {
 		if directory, ok := strings.CutPrefix(line, "XDG_RUNTIME_DIR="); ok {
 			world.t.Setenv("XDG_RUNTIME_DIR", directory)

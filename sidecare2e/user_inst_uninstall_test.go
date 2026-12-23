@@ -121,9 +121,8 @@ func (self *userOffWorld) WriteNote(ctx context.Context, t testing.TB, privacy *
 	self.statements = append(self.statements, "repo_create by "+userOffPhone)
 }
 
-// Dana compares the safety number her computer shows with the one on her phone's card, and approves it there. Nothing
-// of the product carries a waiting device to another device yet, so the test puts it on the phone's list, with the key
-// the network's service has for it.
+// Dana compares the safety number her computer shows with the one on her phone's card, and approves it there. The phone
+// lists the computer by itself, once api names it among her devices.
 func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	// what ur login says after the line, since the address before it has a port of five digits too
@@ -131,13 +130,7 @@ func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffCo
 	if !waits {
 		t.Fatalf("the %s's ur login does not say that it waits for an approval, and by which number:\n%s", on.Name, on.SignedIn)
 	}
-	app, number := self.Phone.app, userVariantNumber(t, shown)
-	if _, err := app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{
-		SidecarId: on.Binding.SidecarId, MemberId: self.Network.MemberId(), IdentityPublicKey: on.Binding.IdentityPublicKey,
-	}); err != nil {
-		t.Fatalf("put the %s on the phone's list: %v", on.Name, err)
-	}
-	item := self.dana.approve(ctx, t, userOffPhone, app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
+	item := self.dana.approve(ctx, t, userOffPhone, self.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{userVariantNumber(t, shown)}})
 	if item.SidecarId == nil || item.SidecarId.String() != on.Binding.SidecarId.String() {
 		t.Fatalf("the card with the %s's number is another device's: %v", on.Name, item.SidecarId)
 	}
@@ -254,9 +247,9 @@ func requireUserOffOwn(t testing.TB, on *userOffComputer, files ...string) {
 func requireUserOffGone(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	for _, name := range []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur", "/usr/bin/ur",
-		"/usr/bin/git-remote-ur", "/usr/bin/git-credential-ur", "/usr/lib/ur/" + on.World.release.Version, on.Home() + "/.config/systemd/user/ur@default.service",
+		"/usr/bin/git-remote-ur", "/usr/bin/git-credential-ur", "/usr/lib/ur", on.Home() + "/.config/systemd/user/ur@default.service",
 		on.Home() + "/.config/systemd/user/ur@default.socket", on.Home() + "/.config/systemd/user/default.target.wants/ur@default.service",
-		on.Home() + "/.local/state/ur/update.json", on.Home() + "/.cache/ur/update"} {
+		on.Home() + "/.local/state/ur/update.json", on.Home() + "/.local/state/ur/update.lock", on.Home() + "/.cache/ur/update"} {
 		if on.Exists(name) {
 			t.Errorf("%s: %s is still there", on.Name, name)
 		}
@@ -295,9 +288,12 @@ func userOffChanges(before map[string]string, after map[string]string) []string 
 
 // What of <state> changes while the commands of an uninstall run.
 var (
-	// The daemon writes its log, its push versions and its bridge's posture for as long as it runs.
+	// The daemon writes its log, its push versions and its bridge's posture for as long as it runs, and, as Dana's phone
+	// writes on in her vault, how far it has read each repo (§11.9's pins) and which it is subscribed to, which it ends
+	// as it stops.
 	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
-		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$`)
+		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|record/read)(/[0-9a-f-]+)?$|` +
+		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
 	// ur uninstall retires its records of the harnesses it left.
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
 )
@@ -553,7 +549,7 @@ func userOffRemovals(on *userOffComputer, plan string) []string {
 			_, skills, _ = strings.Cut(skills, " in ")
 			folder, names, _ := strings.Cut(skills, ":")
 			for _, name := range strings.Fields(names) {
-				paths = append(paths, folder+"/"+name+"/SKILL.md")
+				paths = append(paths, folder+"/"+name)
 			}
 			continue
 		}

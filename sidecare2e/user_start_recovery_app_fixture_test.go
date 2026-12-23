@@ -192,7 +192,7 @@ func openUserStart5PasswordPhone(ctx context.Context, t testing.TB, space *sdk.N
 
 func assertUserStart5SignedGenesis(t testing.TB, core *sidecar.Sidecar, original [sha256.Size]byte) {
 	t.Helper()
-	anchor, err := core.Anchor()
+	anchor, err := core.LogAnchor()
 	if err != nil || anchor == nil || !bytes.Equal(anchor.GenesisSha256, original[:]) || !core.Admitted() || core.RecoveryAwaitingAnchor() {
 		t.Fatal("the SDK profile did not verify standing at the original signed genesis")
 	}
