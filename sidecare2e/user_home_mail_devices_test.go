@@ -651,11 +651,12 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		home.requireTaken(t, late)
 		home.answered = append(home.answered, late.Subject)
 		for _, device := range []*bwApp{laptop, desktop} {
-			home.requireCopies(t, device, late, 1)
-			home.requireCopies(t, device, first, 1)
+			// his inbox first, which an app that has just started shows once its mail is there
 			if row := home.row(t, device, userHome9Inbox, letter.Subject); !row.Flagged {
 				t.Errorf("the flag Sam set on the laptop is gone on the %s", device.Name)
 			}
+			home.requireCopies(t, device, late, 1)
+			home.requireCopies(t, device, first, 1)
 		}
 		if count := envelopes(); count > 1 {
 			t.Errorf("the store has %d envelopes of one message", count)
