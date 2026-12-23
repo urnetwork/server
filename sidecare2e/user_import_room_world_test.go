@@ -242,7 +242,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		}
 		if self.hostIssuer != nil {
 			for index, host := range self.hostIssuer.Hosts() {
-				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(140 + index)}), func(ctx context.Context) (net.Conn, error) {
+				world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(170 + index)}), func(ctx context.Context) (net.Conn, error) {
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}
