@@ -58,7 +58,8 @@ func readBw6Pushes(ctx context.Context, t testing.TB, device *bwApp, repoId side
 }
 
 // How many files pushes wrote, as evs sees them: each a path of 16-byte tokens and nothing else. depth is a file's. A
-// push whose changes do not fit in its statement tells their count there, and the token paths that cover them.
+// push whose changes do not fit in its statement tells their count there, and the token paths that cover them: a Done
+// writes the records again that Dana's choices wrote one by one, so its count is not added to theirs.
 func bw6FileCount(t testing.TB, what string, pushes []*protocol.EvsPush, depth int) int {
 	t.Helper()
 	paths, elsewhere := map[string]bool{}, 0
@@ -73,7 +74,7 @@ func bw6FileCount(t testing.TB, what string, pushes []*protocol.EvsPush, depth i
 		if push.GetChangeCount() != 0 && len(push.GetChangedPrefixes()) == 0 {
 			t.Errorf("a push of %s holds its %d changes elsewhere and covers them by no path", what, push.GetChangeCount())
 		}
-		elsewhere += int(push.GetChangeCount())
+		elsewhere = max(elsewhere, int(push.GetChangeCount()))
 		for _, prefix := range push.GetChangedPrefixes() {
 			check(prefix.GetToken())
 		}
@@ -85,7 +86,7 @@ func bw6FileCount(t testing.TB, what string, pushes []*protocol.EvsPush, depth i
 			}
 		}
 	}
-	return len(paths) + elsewhere
+	return max(len(paths), elsewhere)
 }
 
 // Dana blocks the senders of every card the wizard has, a batch a Done, and answers the keys in the order of the Dones.

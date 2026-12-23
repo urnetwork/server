@@ -101,11 +101,21 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	self.deviceNames[self.Owner.Sidecar().Identity().SidecarId] = "first device"
 	self.statements = append(self.statements, "repo_create(directory) by first device")
 
+	// The device that writes the Team's configuration turns its mail on: another of hers would make mail settings of her
+	// own scope, which no indexer of the Team may read.
+	mail, err := world.World.StartMail(ctx, self.Owner, false, home.Mail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.World.EnableMail(ctx, self.Owner, mail, home.Mail); err != nil {
+		t.Fatal(err)
+	}
+	mail.Close()
+	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(vault) by first device", "repo_create(mailbox) by first device")
+
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
 	self.Phone = self.Receiver.userSdkPhone
 	self.Receiver.takeActs(ctx, t)
-	self.Receiver.enableMail(ctx, t)
-	self.statements = append(self.statements, "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop", "repo_create(mailbox) by laptop")
 	self.Address = self.Receiver.MakeAddress(ctx, t, home.LocalPart)
 	if settings.LaptopReceives {
 		self.Receiver.awaitServing(ctx, t)
