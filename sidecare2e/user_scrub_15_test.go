@@ -147,7 +147,12 @@ func (self *userScrub15World) holding(ctx context.Context, t testing.TB, runId s
 func (self *userScrub15World) awaitListed(ctx context.Context, t testing.TB, entryId string, parts ...string) string {
 	t.Helper()
 	shown := ""
-	awaitPassiveVaultWithinT3(t, ctx, userRedactShareWait, "ur redactions to show "+strings.Join(parts, " and "), func(ctx context.Context) (bool, error) {
+	defer func() {
+		if t.Failed() {
+			t.Logf("ur redactions last showed\n%s", strings.ReplaceAll(shown, self.token, "[the token]"))
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, 2*userRedactShareWait, "ur redactions to show "+strings.Join(parts, " and "), func(ctx context.Context) (bool, error) {
 		output, err := self.laptop.run(ctx, "redactions")
 		if err != nil {
 			return false, err
@@ -164,6 +169,50 @@ func (self *userScrub15World) awaitListed(ctx context.Context, t testing.TB, ent
 		t.Errorf("ur redactions shows the token, or a list of the laptop's own:\n%s", shown)
 	}
 	return shown
+}
+
+// Has the desk seal the redaction key to the laptop, which was enrolled after the key was made and asks for it: the desk's
+// keeper looks for what her other devices ask by itself every few minutes, and here at each turn until the laptop holds it.
+func sealUserScrub15Key(ctx context.Context, t testing.TB, desk *sidecar.Sidecar, laptop sidecar.Id) {
+	t.Helper()
+	keeper, err := desk.DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultWithinT3(t, ctx, 2*userRedactShareWait, "the redaction key to be sealed to the laptop", func(ctx context.Context) (bool, error) {
+		engine, _ := desk.ConfigFollower().StandingPolicy()
+		repoIds := slices.DeleteFunc(engine.State().RepoIds(), func(repoId sidecar.Id) bool {
+			return engine.State().Repo(repoId).GetKind() != protocol.RepoKind_REPO_KIND_SECRET
+		})
+		if len(repoIds) == 0 {
+			return false, nil
+		}
+		if 1 < len(repoIds) {
+			return false, fmt.Errorf("Dana's network has %d secret repos, want the one of her redaction key", len(repoIds))
+		}
+		if _, err := keeper.SyncRepo(ctx, repoIds[0]); err != nil {
+			if churnLoadTransient(err) != "" {
+				return false, nil
+			}
+			return false, err
+		}
+		var content bytes.Buffer
+		if _, err := desk.EvsClient().Repo(repoIds[0]).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userScrub18KeyFile, Fresh: true}, &content); err != nil {
+			return false, err
+		}
+		record := struct {
+			Epochs []struct{ Value sidecar.DeviceSealedSecret }
+		}{}
+		if err := json.Unmarshal(content.Bytes(), &record); err != nil {
+			return false, err
+		}
+		for _, epoch := range record.Epochs {
+			if !slices.Contains(epoch.Value.Holders(), laptop) {
+				return false, nil
+			}
+		}
+		return len(record.Epochs) != 0, nil
+	})
 }
 
 // Dana answers Keep on her desk for the token her run asked about, so the run's next words are sealed as she wrote them.
@@ -263,6 +312,7 @@ func TestE2eUserScrub15(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("ur harness runs: %v", err)
 		}
+		sealUserScrub15Key(ctx, t, desk, binding.SidecarId)
 		scrub.awaitListed(ctx, t, entryId, "github-pat", "kept by you")
 
 		// the two copies that leave with the token in them
