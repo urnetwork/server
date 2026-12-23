@@ -32,16 +32,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// What stands between the agent's own bash in HUMAN-1 to HUMAN-4 and HUMAN-9 and a run. The runner behind it is there:
-// user_human_room_test.go runs it by ur bash and by MCP's enclave_exec, and HUMAN-5 waits on nothing more.
+// What stands between a run in build1 itself and a stand-in in its own bash. A run on the person's device reaches build1
+// by ssh_exec, ur bash or enclave_exec, which user_human_room_test.go and user_human_room_agent_test.go run.
 const userHumanEnclaveRunnerMissing = "requires a dialog for a call the enclave's own Harness makes: build1 has no person at it, and a " +
 	"stand-in's prompt stays on the device whose Harness runs the call (QD-2000), so its agent's bash with a stand-in is refused as " +
 	"unavailable (sidecar/harness_tool_bash.go, DESIGN-COMPUTE 37.16)"
-
-// HUMAN-1 asks for a command in Dana's enclave build1.
-func TestE2eUserHuman1(t *testing.T) {
-	t.Skip("HUMAN-1 " + userHumanEnclaveRunnerMissing)
-}
 
 // One service_call's arguments with a JSON body.
 func userHumanCall(t testing.TB, method, path string, body map[string]string) string {
@@ -238,11 +233,6 @@ func TestE2eUserHuman1UndeclaredField(t *testing.T) {
 	})
 }
 
-// HUMAN-2 runs commands in Dana's enclave that print what they were given.
-func TestE2eUserHuman2(t *testing.T) {
-	t.Skip("HUMAN-2 " + userHumanEnclaveRunnerMissing)
-}
-
 // The same case with a careless registry: what it prints back as written or in base64 reaches the model as a marker,
 // what it prints reversed reaches it whole, a later redact says which model read that, and the run's end keeps nothing.
 func TestE2eUserHuman2Service(t *testing.T) {
@@ -379,11 +369,6 @@ func userHumanRedactions(t testing.TB, dana *userHumanWorld) *sidecar.RedactionL
 	return listed
 }
 
-// HUMAN-3 cancels a command in Sam's enclave.
-func TestE2eUserHuman3(t *testing.T) {
-	t.Skip("HUMAN-3 " + userHumanEnclaveRunnerMissing)
-}
-
 // Escape in the console has a takeover to leave only once the console opens one.
 func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 	t.Skip("HUMAN-3 requires the console's human-only takeover (DESIGN-UI.md CN11): cli/harness_console_privacy.go draws it, " +
@@ -509,11 +494,6 @@ func requireUserHumanLabel(t testing.TB, shown *sdk.SidecarHumanInputSnapshot, l
 	if shown.Fields.Len() != 1 || shown.Fields.Get(0).Label != label {
 		t.Fatalf("the dialog asks for %+v, want %s", shown.Fields.Get(0), label)
 	}
-}
-
-// HUMAN-4 logs in from Dana's enclave.
-func TestE2eUserHuman4(t *testing.T) {
-	t.Skip("HUMAN-4 " + userHumanEnclaveRunnerMissing)
 }
 
 // The same case with requests: a value for the run fills its later calls and no other run's, a one-time code fills one

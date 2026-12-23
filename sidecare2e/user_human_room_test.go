@@ -67,7 +67,8 @@ func runUserHumanRoom(t *testing.T, name string, run func(ctx context.Context, t
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		app, computer := world.phone.app.Core(), world.network.Owner()
 		self := &userHumanRoom{userEncWorld: world, values: map[string]string{}, dana: &userHumanWorld{
-			phone: world.phone, owner: computer, vaultId: world.vaultId, person: person, record: world.phoneRecord}}
+			world: world.World, phone: world.phone, owner: computer, vaultId: world.vaultId, person: person, record: world.phoneRecord,
+			privacy: world.T3().Net().Capture()}}
 		self.dana.registerPresence(ctx, t)
 		self.dana.enrolledAsks = person.askedCount()
 		self.dialog = self.dana.openDialog(t)
