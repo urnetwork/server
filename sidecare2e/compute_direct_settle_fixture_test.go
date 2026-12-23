@@ -151,7 +151,7 @@ func (self *directComputeWorld) attachSettledCaller(ctx context.Context, caller 
 	return &directSettledCaller{
 		directComputeCaller: &directComputeCaller{
 			device: caller.device, EnrolledDirectInferTest: infer, keeps: &events.directFixtureEvents,
-			policyDevice: caller.policyDevice, egress: caller.egress,
+			policyDevice: caller.policyDevice, egress: caller.egress, network: caller.network,
 		},
 		events: events, route: route, retry: retry,
 	}
