@@ -268,13 +268,22 @@ func (self *tmplHostedWorld) closes(ctx context.Context, t testing.TB, calls int
 	self.closing.finish(ctx, t)
 }
 
-// What each request that waits on Dana's phone says.
+// What each request that waits on Dana's phone says, once it read what the runs wrote: beside an evaluation's hundreds of
+// runs that takes longer than its own look has the time for.
 func (self *tmplHostedWorld) pending(t testing.TB) []string {
 	t.Helper()
-	texts, ok := self.pendingNow()
-	if !ok {
-		t.Fatal("the phone could not read what waits")
-	}
+	var texts []string
+	awaitPassiveVaultWithinT3(t, t.Context(), tmplChecksRunWait, "the phone to read what waits", func(step context.Context) (bool, error) {
+		if err := self.answers.Reader().Sync(step, self.vault); err != nil {
+			if churnLoadTransient(err) == "" {
+				return false, err
+			}
+			return false, nil
+		}
+		var ok bool
+		texts, ok = self.pendingNow()
+		return ok, nil
+	})
 	return texts
 }
 
