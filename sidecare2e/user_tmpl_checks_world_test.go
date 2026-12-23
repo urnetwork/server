@@ -62,6 +62,8 @@ type tmplChecksWorld struct {
 	reports tmplChecksReports
 	// Dana's own connection to the git host (user_tmpl_delivery_world_test.go). Nil is none.
 	link *tmplDeliveryLink
+	// The model Dana pays for (user_tmpl_paid_world_test.go). Nil is none, and her agents have the local one alone.
+	paid *tmplPaidModel
 	// The case's shared close, which its world joins. Nil for a case that checks its end by itself.
 	closing *caseClose
 }
@@ -165,6 +167,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 			// a connection to a service is kept in versionless records, which the hosted store takes in format 2 alone
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		}
+		self.paid.prepare(settings)
 		if closing != nil {
 			closing.join(settings)
 		}
@@ -173,6 +176,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		self.World = world
+		self.paid.attach(t, self)
 		self.addRepositories(ctx, t, repositories)
 		self.host.own, self.reports.installed = own, self.host.installed
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
@@ -190,8 +194,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		if self.gate, err = world.InstallApprovalGate(ctx, laptop); err != nil {
 			t.Fatal(err)
 		}
-		userProgramHarness(t, laptop.Sidecar(), engine)
-		self.host.installOn(ctx, t, laptop.Sidecar())
+		self.equip(ctx, t, laptop.Sidecar())
 		self.laptop = newUserReviewTerminal(t, ctx, directory, "laptop", laptop.Sidecar())
 		self.phone = newUserReviewTerminal(t, ctx, directory, "phone", phone.Sidecar())
 		for _, method := range sidecar.DaemonApprovalsAppMethods() {
@@ -213,6 +216,20 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	// a run's claim is renewed every half minute, which a week's jump leaves no time for
 	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 	self.link.configure(settings)
+	self.paid.configure(settings)
+}
+
+// Gives a device its Harness with the local model, and the host. A paid model's router comes first, since the Harness
+// keeps the one it finds.
+func (self *tmplChecksWorld) equip(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	if self.paid != nil {
+		self.host.installOn(ctx, t, core)
+		userProgramHarness(t, core, self.model)
+		return
+	}
+	userProgramHarness(t, core, self.model)
+	self.host.installOn(ctx, t, core)
 }
 
 // Makes acme's repositories, with Dana its owner and Cleo a colleague who may push branches, and a CI runner that has
@@ -239,7 +256,7 @@ func (self *tmplChecksWorld) addRepositories(ctx context.Context, t testing.TB, 
 	if err := os.Symlink(node, filepath.Join(tools, "node")); err != nil {
 		t.Fatal(err)
 	}
-	self.host.link = self.link.serve(t, self.git)
+	self.host.link, self.host.paid = self.link.serve(t, self.git), self.paid
 	self.git.ScriptCi("", "", computetest.FakeGitCiShell(&computetest.FakeGitCiShellArgs{Env: append(self.host.reach(), "PATH="+tools+":/usr/local/bin:/usr/bin:/bin")}))
 	self.host.ci = tools
 }
@@ -300,8 +317,7 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	if _, err := core.AddComponent(sidecar.NewRecordComponent(record)); err != nil {
 		t.Fatalf("run %s's record: %v", tmplChecksRunner, err)
 	}
-	userProgramHarness(t, core, self.model)
-	self.host.installOn(ctx, t, core)
+	self.equip(ctx, t, core)
 	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, enclaveId, self.reports.add)
 	if err != nil {
 		t.Fatalf("host the enclave's schedules: %v", err)
@@ -318,6 +334,7 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	}
 	unsigned := release.NewPolicy(1)
 	self.link.define(release, unsigned)
+	self.paid.define(t, unsigned)
 	signed, err := release.Sign(unsigned, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +357,7 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 		t.Fatal(err)
 	}
 	self.link.reach(t, core, self.git)
+	self.paid.install(t, core, policy)
 	if self.own {
 		return
 	}

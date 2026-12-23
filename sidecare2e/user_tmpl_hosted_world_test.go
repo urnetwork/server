@@ -41,29 +41,35 @@ func withTmplHostedWorld(t *testing.T, name string, repositories map[string]map[
 func withTmplHostedClose(t *testing.T, closing *caseClose, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
 	t.Helper()
 	runTmplChecksClosed(t, closing, name, repositories, true, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		self := &tmplHostedWorld{tmplDeliveryWorld: &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}, own: newTmplOwnWorld(t, world, name)}
-		if artifact != nil {
-			self.own.artifact = artifact
-		}
-		for _, repository := range slices.Sorted(maps.Keys(repositories)) {
-			self.repositories = append(self.repositories, "acme/"+repository)
-		}
-		// Dana's repositories are of every language
-		self.own.language = ""
-		self.connect(ctx, t)
-		self.addPhone(ctx, t)
-		var err error
-		if self.roomGate, err = world.InstallApprovalGate(ctx, world.room); err != nil {
-			t.Fatal(err)
-		}
-		if self.roomRecord, err = world.room.Sidecar().Record(); err != nil {
-			t.Fatal(err)
-		}
-		defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
-		body(ctx, t, self)
+		runTmplHosted(ctx, t, world, name, repositories, artifact, body)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		world.link = newTmplDeliveryLink(t)
 	})
+}
+
+// Connects the git host in an open world, releases the tools and runs body.
+func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, name string, repositories map[string]map[string]string, artifact func(tool, version string) []byte, body func(context.Context, testing.TB, *tmplHostedWorld)) {
+	t.Helper()
+	self := &tmplHostedWorld{tmplDeliveryWorld: &tmplDeliveryWorld{tmplChecksWorld: world, shown: map[string]bool{}}, own: newTmplOwnWorld(t, world, name)}
+	if artifact != nil {
+		self.own.artifact = artifact
+	}
+	for _, repository := range slices.Sorted(maps.Keys(repositories)) {
+		self.repositories = append(self.repositories, "acme/"+repository)
+	}
+	// Dana's repositories are of every language
+	self.own.language = ""
+	self.connect(ctx, t)
+	self.addPhone(ctx, t)
+	var err error
+	if self.roomGate, err = world.InstallApprovalGate(ctx, world.room); err != nil {
+		t.Fatal(err)
+	}
+	if self.roomRecord, err = world.room.Sidecar().Record(); err != nil {
+		t.Fatal(err)
+	}
+	defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
+	body(ctx, t, self)
 }
 
 // Gives the phone what a preview of its own needs: the services' policy, the connection's token and a model.
@@ -157,6 +163,13 @@ func (self *tmplHostedWorld) installPull(t testing.TB, repository string, instal
 		self.closing.Effects().Did(tmplDelivery, repository+": "+pulls[0].Title)
 	}
 	return pulls[0]
+}
+
+// Says of these kinds of text why none of Dana's devices shows them.
+func (self *tmplHostedWorld) unshown(kinds ...string) {
+	for _, kind := range kinds {
+		self.closing.settings.Privacy.UnshownKindReasons[kind] = tmplHostedUnshown
+	}
 }
 
 // The case's last step, while Dana's devices are open. calls is how often its script asked a model, approvals is what
