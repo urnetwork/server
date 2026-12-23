@@ -344,13 +344,17 @@ func TestE2eUserImp5(t *testing.T) {
 
 		// 1. nobody asks it anything: it stops by itself, holds no machine and draws nothing more
 		target := first.at()
-		awaitUserImport(ctx, t, skills.Name+" to stop by itself", (idleMinutes+4)*time.Minute, func() bool { return world.installed(t, skills.Name).Phase == "stopped" })
+		awaitUserImport(ctx, t, skills.Name+" to stop by itself", (idleMinutes+4)*time.Minute, func() bool {
+			// the broker's word, since each look at its page reads the vault a hundred times and the close keeps every read
+			view, err := world.sponsor.view(ctx, target.EnclaveId)
+			return err == nil && view.GetState() == protocol.EnclaveState_ENCLAVE_STATE_STOPPED
+		})
 		if quiet := time.Since(quietAt); quiet < idleMinutes*time.Minute {
 			t.Errorf("the import stopped after %v", quiet)
 		}
 		stopped(first)
 		world.takeCards(t)
-		if page := world.installed(t, skills.Name); page.Live == nil || page.Live.Talk || !slices.Equal(userImportActions(page), []string{"wake"}) {
+		if page := world.installed(t, skills.Name); page.Phase != "stopped" || page.Live == nil || page.Live.Talk || !slices.Equal(userImportActions(page), []string{"wake"}) {
 			t.Errorf("the stopped import's page reads %s, %+v", page.Phase, page.Live)
 		}
 		awaitUserImportGone(ctx, t, first)
