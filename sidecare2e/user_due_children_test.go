@@ -134,7 +134,7 @@ func due11Plan(docs, tests, examples *due11Child) duePlan {
 func TestE2eUserDue11(t *testing.T) {
 	docs, tests, examples, fixtures := due11Children()
 	leadModel, models := due11Models(t, docs, tests, examples, fixtures)
-	withDueDesk(t, &dueOptions{Hour: 15, Models: models}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-11", &dueOptions{Hour: 15, Models: models}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, docs.model, tests.model, examples.model, fixtures.model)
 		leadId, lead := desk.agent(t, due11Lead, leadModel)
 		role := desk.role(leadModel)
@@ -284,6 +284,8 @@ func TestE2eUserDue11(t *testing.T) {
 			}
 			records[child.name] = record
 		}
+		desk.says(t, due26Laptop, due26RunView, word)
+		desk.says(t, due26Laptop, due26TerminalView, "due 3:45 pm")
 	})
 }
 
@@ -322,7 +324,7 @@ func TestE2eUserDue11Replan(t *testing.T) {
 	leadServed, leadModel := dueNamedModel("due11-lead", measured)
 	shortServed, shortModel := dueNamedModel("due11-short", measured)
 	longServed, longModel := dueNamedModel("due11-long", measured)
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, shortServed, longServed}}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-11", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, shortServed, longServed}}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, shortModel, longModel)
 		leadId, lead := desk.agent(t, due11Lead, leadModel)
 		role := desk.role(leadModel)
@@ -442,6 +444,7 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		}
 		desk.workspaceHolds(t, long.path, long.text)
 		desk.workspaceHolds(t, due11Guide, due11GuideText)
+		desk.says(t, due26Laptop, due26RunView, "Write the API guide in 50 minutes.", cutWhy)
 	})
 }
 

@@ -93,6 +93,7 @@ func (self *dueDesk) decide(ctx context.Context, t testing.TB, text, decision st
 	if shown.Channel != "device" || shown.ApprovalId == nil {
 		t.Fatalf("Dana's phone shows %+v", shown)
 	}
+	self.keepsText(due26Phone, due26CardView, shown.Text)
 	s12SdkResult(ctx, t, decision+" on Dana's phone", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(shown.ApprovalId, decision, callback)
 	})
@@ -243,11 +244,11 @@ func TestE2eUserDue12(t *testing.T) {
 	supportServed, supportModel := dueNamedModel("due12-support", nil)
 	var customer, support string
 	var mail *sidecar.MailClient
-	withDueDesk(t, &dueOptions{Hour: 6, Models: []*sidecar.InferManifestModel{digestServed, supportServed},
+	withDueDesk(t, closeDueCase(t, "DUE-12", &dueOptions{Hour: 6, Models: []*sidecar.InferManifestModel{digestServed, supportServed},
 		Mail: func(t testing.TB, ctx context.Context, stack *dueStack) {
 			mail, customer, support = stack.openMail(ctx, t)
 		},
-	}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.hostPrograms(ctx, t)
 		clockTime := func(day, hour, minute int) time.Time { return desk.at(float64((day*24+hour-6)*60 + minute)) }
 		digestId := desk.saveProgram(ctx, t, digestModel, &sidecar.Program{Name: due12Digest, Description: "Write this morning's digest.",
@@ -434,6 +435,9 @@ func TestE2eUserDue12(t *testing.T) {
 				t.Fatalf("the record keeps a first pass at %s, due %s", record.FirstReady, record.Due)
 			}
 		}
+		desk.says(t, due26Laptop, due26TerminalView, "Started program "+supportId.String(), "Scheduled program "+digestId.String())
+		// what she approved on her phone, once with each window
+		desk.says(t, due26Phone, due26CardView, "due 07:30", "due 07:20", "read", "write", "work_plan")
 	})
 }
 

@@ -161,7 +161,7 @@ func TestE2eUserDue15(t *testing.T) {
 	accountsModel, accountsName := dueNamedModel("due15-accounts", nil)
 	searchModel, searchName := dueNamedModel("due15-search", nil)
 	mentorModel, mentorName := dueNamedModel("due15-mentor", nil)
-	withDueDesk(t, &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{leadModel, accountsModel, searchModel, mentorModel}}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-15", &dueOptions{Hour: 9, Models: []*sidecar.InferManifestModel{leadModel, accountsModel, searchModel, mentorModel}}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		design := "# The service\n\n" + desk.privacy.word("DUE-15 design") + "\n"
 		for i, title := range []string{"Accounts", "Search", "Export", "Billing", "Imports", "Themes", "Sharing", "Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page"} {
 			design += fmt.Sprintf("\n%d. %s\n", i+1, title)
@@ -411,6 +411,7 @@ func TestE2eUserDue15(t *testing.T) {
 				t.Fatal("a request tells the agent of the buffer")
 			}
 		}
+		desk.says(t, due26Laptop, due26RunView, "Build docs/design.md. I need it done in 1 day.")
 	})
 }
 

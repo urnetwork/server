@@ -263,6 +263,10 @@ type dueStack struct {
 	qualification *dueQualification
 	// the laptop's approval gate, where a case installed one
 	gate *sidecar.ApprovalGate
+	// the shared close, nil where the case has none, and what it is handed at the end
+	closing *caseClose
+	shown   []*dueShown
+	settles bool
 }
 
 // What a case changes in its stack.
@@ -290,6 +294,9 @@ type dueOptions struct {
 	Network func(ctx context.Context, t testing.TB, world *World, adjust func(*sidecar.SidecarSettings)) (*WorldNetwork, string)
 	// The shared close the case ends with (INTEGRATION.md 10.3), made before its world. Nil for a case with none.
 	Close *caseClose
+	// set by closeDueCase, which reads the run's settings before the close
+	qualification *dueQualification
+	closesOnStack bool
 }
 
 // The manifest's models: a strong worker, a strong one whose estimates run a
@@ -318,9 +325,9 @@ func dueModels() []*sidecar.InferManifestModel {
 }
 
 // Enrolls both devices on Dana's clock and gives each the same scripted model.
-func withDueStack(t *testing.T, run func(testing.TB, context.Context, *dueStack)) {
+func withDueStack(t *testing.T, caseId string, run func(testing.TB, context.Context, *dueStack)) {
 	t.Helper()
-	withDueOptions(t, &dueOptions{}, run)
+	withDueOptions(t, closeDueCase(t, caseId, &dueOptions{}), run)
 }
 
 // The same with a case's own options. The run ends with the checks every case makes.
@@ -329,8 +336,11 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 	requireUserSdkFixture(t)
 	settings := defaultDueSettings()
 	settings.TerminalTimeout = cmp.Or(options.StepWait, settings.TerminalTimeout)
-	qualification := readDueQualification(t)
-	t.Cleanup(func() { qualification.report(t) })
+	qualification := options.qualification
+	if !options.closesOnStack {
+		qualification = readDueQualification(t)
+		t.Cleanup(func() { qualification.report(t) })
+	}
 	zone, start := dueAfternoon(time.Now(), settings.Lead)
 	if options.Hour != 0 {
 		zone, start = dueHour(t, time.Now(), settings.Lead, options.Hour)
@@ -447,7 +457,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			space: space, model: model,
 			clock: clock, start: start, vaultId: vaultId, zonePath: zonePath,
 			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()), buildRecord: buildRecord,
-			privacy: privacy, qualification: qualification})
+			privacy: privacy, qualification: qualification, closing: options.Close})
 		for _, call := range model.Calls() {
 			if call.Turn < 0 {
 				t.Errorf("a call to %s had no scripted answer:\n%s", call.Name, dueTail(call.Request))

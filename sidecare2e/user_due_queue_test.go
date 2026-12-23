@@ -379,7 +379,7 @@ func TestE2eUserDue13(t *testing.T) {
 	extraServed, extraModel := dueNamedModel("due13-extra", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", JobForegroundMs: (10 * time.Minute).Milliseconds()})
 	meter := newDue13Meter()
 	// 31 agents open in one step, each with writes of its own to her network's record
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
 		greeted, heard := len(desk.calls(extraModel)), desk.hearAll(t)
 		meter.watch(func() bool { return heard.working("survey") || heard.working("archive") })
@@ -565,6 +565,7 @@ func TestE2eUserDue13(t *testing.T) {
 		if open := desk.harness.RunWaits(lead.Run().Id()).Open; len(open) != 0 {
 			t.Fatalf("the lead's run still waits on %+v", open)
 		}
+		desk.says(t, due26Laptop, due26RunView, "Write the atlas's 36 parts")
 	})
 }
 
@@ -715,7 +716,7 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 	served.HarnessStrength, served.Measured, served.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
 	served.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", TypedTools: sidecar.HarnessSwitchOn}
 	meter := newDue13Meter()
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{served}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	withDueDesk(t, closeDueCase(t, "DUE-13", &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{served}, Configure: meter.install}), func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		heard := desk.hearAll(t)
 		id, agent := desk.agent(t, "summary-writer", model)
 		desk.due13Tree(t, "archive", 48)
@@ -805,5 +806,6 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 		}
 		desk.workspaceHolds(t, summary, "# Summary\n")
 		desk.workspaceHolds(t, appendix, "# Appendix\n")
+		desk.says(t, due26Laptop, due26RunView, "Write the summary, then its appendix")
 	})
 }
