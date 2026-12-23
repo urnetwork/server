@@ -258,7 +258,7 @@ func TestReliabilityMandatoryMarkerRepairIgnoresMaintenanceWithoutCatalog(t *tes
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE client_reliability_running_window
  SET last_recompute_block=max_block_number-$1,
- degraded_classification_write_token=gen_random_uuid(),observation_write_token=gen_random_uuid()`, ReliabilityRunningRecomputeBlocks))
+ degraded_classification_write_token=gen_random_uuid(),observation_write_token=gen_random_uuid()`, networkReliabilityRunningLookback().reanchorBlockCount))
 			}, server.TxReadCommitted, server.OptNoRetry())
 		}
 		update := func(wantWrites int64) {

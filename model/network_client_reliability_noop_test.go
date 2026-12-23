@@ -15,6 +15,7 @@ func TestReliabilityCommittedBoundsDoNotRepeatRunningMaintenance(t *testing.T) {
 		ctx := t.Context()
 		server.Tx(ctx, func(tx server.PgTx) {
 			const minBlock, maxBlock int64 = 29850000, 29850060
+			lb := reliabilityRunningLookback{lookbackIndex: 0, lookback: time.Hour, reanchorBlockCount: 240}
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO client_reliability_running(client_id,lookback_index,network_id,independent_sum,reliability_sum,observed_row_count)
     SELECT md5(i::text)::uuid,(i%4)::int,md5((i/10)::text)::uuid,10,10,10 FROM generate_series(1,100000)i`))
 			writeReliabilityRunningWindow(ctx, tx, 0, minBlock, maxBlock, maxBlock)
@@ -28,7 +29,7 @@ func TestReliabilityCommittedBoundsDoNotRepeatRunningMaintenance(t *testing.T) {
     CREATE TRIGGER reliability_noop_write AFTER INSERT OR UPDATE OR DELETE ON client_reliability_running FOR EACH STATEMENT EXECUTE FUNCTION reliability_noop_record_write()`))
 			var beforeToken, afterToken string
 			server.Raise(tx.QueryRow(ctx, `SELECT degraded_classification_write_token::text FROM client_reliability_running_window WHERE lookback_index=0`).Scan(&beforeToken))
-			updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, reliabilityRunningLookback{lookbackIndex: 0, lookback: time.Hour}, minBlock, maxBlock, true)
+			updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, lb, minBlock, maxBlock, true)
 			var writes int
 			server.Raise(tx.QueryRow(ctx, `SELECT n FROM reliability_noop_writes`).Scan(&writes))
 			server.Raise(tx.QueryRow(ctx, `SELECT degraded_classification_write_token::text FROM client_reliability_running_window WHERE lookback_index=0`).Scan(&afterToken))
@@ -40,7 +41,7 @@ func TestReliabilityCommittedBoundsDoNotRepeatRunningMaintenance(t *testing.T) {
 			for _, column := range []string{"observation_version", "degraded_classification_version"} {
 				server.RaisePgResult(tx.Exec(ctx, "UPDATE client_reliability_running_window SET "+column+"=0, degraded_classification_write_token=gen_random_uuid(), observation_write_token=gen_random_uuid() WHERE lookback_index=0"))
 				server.RaisePgResult(tx.Exec(ctx, "UPDATE reliability_noop_writes SET n=0"))
-				updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, reliabilityRunningLookback{lookbackIndex: 0, lookback: time.Hour}, minBlock, maxBlock, false)
+				updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, lb, minBlock, maxBlock, false)
 				server.Raise(tx.QueryRow(ctx, "SELECT n FROM reliability_noop_writes").Scan(&writes))
 				window := readReliabilityRunningWindow(ctx, tx, 0)
 				if writes == 0 || !reliabilityRunningObservationCurrent(window) || window.degradedClassificationVersion != reliabilityDegradedClassificationVersion {
@@ -49,15 +50,15 @@ func TestReliabilityCommittedBoundsDoNotRepeatRunningMaintenance(t *testing.T) {
 			}
 
 			// A quiet periodic re-anchor and an advancing window keep their work.
-			server.RaisePgResult(tx.Exec(ctx, "UPDATE client_reliability_running_window SET last_recompute_block=$1, degraded_classification_write_token=gen_random_uuid(), observation_write_token=gen_random_uuid() WHERE lookback_index=0", maxBlock-ReliabilityRunningRecomputeBlocks))
+			server.RaisePgResult(tx.Exec(ctx, "UPDATE client_reliability_running_window SET last_recompute_block=$1, degraded_classification_write_token=gen_random_uuid(), observation_write_token=gen_random_uuid() WHERE lookback_index=0", maxBlock-lb.reanchorBlockCount))
 			server.RaisePgResult(tx.Exec(ctx, "UPDATE reliability_noop_writes SET n=0"))
-			updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, reliabilityRunningLookback{lookbackIndex: 0, lookback: time.Hour}, minBlock, maxBlock, true)
+			updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, lb, minBlock, maxBlock, true)
 			server.Raise(tx.QueryRow(ctx, "SELECT n FROM reliability_noop_writes").Scan(&writes))
 			if writes == 0 || readReliabilityRunningWindow(ctx, tx, 0).lastRecomputeBlock != maxBlock {
 				t.Fatal("equal bounds bypassed scheduled quiet re-anchor")
 			}
 			server.RaisePgResult(tx.Exec(ctx, "UPDATE reliability_noop_writes SET n=0"))
-			updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, reliabilityRunningLookback{lookbackIndex: 0, lookback: time.Hour}, minBlock+1, maxBlock+1, true)
+			updateClientReliabilityRunningLookbackAtBoundsInTx(tx, ctx, lb, minBlock+1, maxBlock+1, true)
 			server.Raise(tx.QueryRow(ctx, "SELECT n FROM reliability_noop_writes").Scan(&writes))
 			if writes == 0 || readReliabilityRunningWindow(ctx, tx, 0).maxBlockNumber != maxBlock+1 {
 				t.Fatal("advancing window lost delta maintenance")

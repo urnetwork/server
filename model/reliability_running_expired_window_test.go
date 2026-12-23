@@ -65,7 +65,7 @@ func TestReliabilityRunningExpiredWindowDecision(t *testing.T) {
 			{name: "gap", min: 107, max: 113, rebuild: true},
 			{name: "normal_thirty_minute_cadence", min: 130, max: 136, rebuild: true},
 		} {
-			recompute, deferred := reliabilityRunningNeedsRecompute(previous, test.min, test.max, allowed)
+			recompute, deferred := reliabilityRunningNeedsRecompute(previous, test.min, test.max, 0, allowed)
 			if recompute != test.rebuild || deferred {
 				t.Errorf("%s maintenance_allowed=%t: rebuild=%t deferred=%t, want rebuild=%t",
 					test.name, allowed, recompute, deferred, test.rebuild)

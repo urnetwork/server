@@ -148,10 +148,21 @@ func testingAssertScoresEquivalent(
 	}
 }
 
+// The client windows re-anchor every four hours of blocks and the seven-day
+// network window once a day, each at its own count and only when quiet. What
+// rolling cannot repair re-anchors at once.
 func TestReliabilityRunningRecomputeCadence(t *testing.T) {
-	if got, want := time.Duration(ReliabilityRunningRecomputeBlocks)*ReliabilityBlockDuration, 4*time.Hour; got != want {
-		t.Fatalf("recompute cadence = %s, want %s", got, want)
+	for _, lb := range reliabilityRunningLookbacks() {
+		want := 4 * time.Hour
+		if lb.lookbackIndex == networkWindowLookbackIndex {
+			want = 24 * time.Hour
+		}
+		if got := time.Duration(lb.reanchorBlockCount) * ReliabilityBlockDuration; got != want {
+			t.Fatalf("lookback %d: recompute cadence = %s, want %s", lb.lookbackIndex, got, want)
+		}
 	}
+	clientBlockCount := clientReliabilityRunningLookbacks()[0].reanchorBlockCount
+	networkBlockCount := networkReliabilityRunningLookback().reanchorBlockCount
 	if got, want := reliabilityRunningMaintenanceDeferralAfter, 5*time.Minute; got != want {
 		t.Fatalf("maintenance deferral floor = %s, want %s", got, want)
 	}
@@ -175,6 +186,7 @@ func TestReliabilityRunningRecomputeCadence(t *testing.T) {
 		prev                    reliabilityRunningWindow
 		newMin                  int64
 		newMax                  int64
+		reanchorBlockCount      int64
 		periodicReanchorAllowed bool
 		recompute               bool
 		deferred                bool
@@ -182,10 +194,14 @@ func TestReliabilityRunningRecomputeCadence(t *testing.T) {
 		{name: "missing state ignores maintenance", prev: reliabilityRunningWindow{}, newMin: 1001, newMax: 2001, recompute: true},
 		{name: "classification upgrade ignores maintenance", prev: legacyClassification, newMin: 1001, newMax: 2001, recompute: true},
 		{name: "missing writer token ignores maintenance", prev: missingWriterToken, newMin: 1001, newMax: 2001, recompute: true},
-		{name: "one cycle rolls", prev: base, newMin: 1030, newMax: 2030, periodicReanchorAllowed: true},
-		{name: "just below cadence rolls", prev: base, newMin: 1000 + ReliabilityRunningRecomputeBlocks - 1, newMax: 2000 + ReliabilityRunningRecomputeBlocks - 1, periodicReanchorAllowed: true},
-		{name: "cadence boundary reanchors when quiet", prev: base, newMin: 1000 + ReliabilityRunningRecomputeBlocks, newMax: 2000 + ReliabilityRunningRecomputeBlocks, periodicReanchorAllowed: true, recompute: true},
-		{name: "cadence boundary defers during maintenance", prev: base, newMin: 1000 + ReliabilityRunningRecomputeBlocks, newMax: 2000 + ReliabilityRunningRecomputeBlocks, deferred: true},
+		{name: "one cycle rolls", prev: base, newMin: 1030, newMax: 2030, reanchorBlockCount: clientBlockCount, periodicReanchorAllowed: true},
+		{name: "just below client cadence rolls", prev: base, newMin: 1000 + clientBlockCount - 1, newMax: 2000 + clientBlockCount - 1, reanchorBlockCount: clientBlockCount, periodicReanchorAllowed: true},
+		{name: "client cadence boundary reanchors when quiet", prev: base, newMin: 1000 + clientBlockCount, newMax: 2000 + clientBlockCount, reanchorBlockCount: clientBlockCount, periodicReanchorAllowed: true, recompute: true},
+		{name: "client cadence boundary defers during maintenance", prev: base, newMin: 1000 + clientBlockCount, newMax: 2000 + clientBlockCount, reanchorBlockCount: clientBlockCount, deferred: true},
+		{name: "the network window rolls past the client cadence", prev: base, newMin: 1000 + clientBlockCount, newMax: 2000 + clientBlockCount, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true},
+		{name: "just below network cadence rolls", prev: base, newMin: 1000 + networkBlockCount - 1, newMax: 2000 + networkBlockCount - 1, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true},
+		{name: "network cadence boundary reanchors when quiet", prev: base, newMin: 1000 + networkBlockCount, newMax: 2000 + networkBlockCount, reanchorBlockCount: networkBlockCount, periodicReanchorAllowed: true, recompute: true},
+		{name: "no cadence never reanchors for age", prev: base, newMin: 1000 + networkBlockCount, newMax: 2000 + networkBlockCount, periodicReanchorAllowed: true},
 		{name: "backward max ignores maintenance", prev: base, newMin: 999, newMax: 1999, recompute: true},
 	}
 	for _, test := range tests {
@@ -194,6 +210,7 @@ func TestReliabilityRunningRecomputeCadence(t *testing.T) {
 				test.prev,
 				test.newMin,
 				test.newMax,
+				test.reanchorBlockCount,
 				test.periodicReanchorAllowed,
 			)
 			if recompute != test.recompute || deferred != test.deferred {
@@ -339,8 +356,9 @@ func TestReliabilityRunningReanchorDefersForBackupWithoutSuppressingRepair(t *te
 		degradedClassificationVersion:           reliabilityDegradedClassificationVersion,
 		degradedClassificationWriteTokenPresent: true,
 	}
-	newMin, newMax := base.minBlockNumber+ReliabilityRunningRecomputeBlocks, base.maxBlockNumber+ReliabilityRunningRecomputeBlocks
-	if recompute, deferred := reliabilityRunningNeedsRecompute(base, newMin, newMax, allowed); recompute || !deferred {
+	reanchorBlockCount := clientReliabilityRunningLookbacks()[0].reanchorBlockCount
+	newMin, newMax := base.minBlockNumber+reanchorBlockCount, base.maxBlockNumber+reanchorBlockCount
+	if recompute, deferred := reliabilityRunningNeedsRecompute(base, newMin, newMax, reanchorBlockCount, allowed); recompute || !deferred {
 		t.Fatalf("optional backup decision=(%t,%t), want (false,true)", recompute, deferred)
 	}
 	for _, mutation := range []struct {
@@ -354,17 +372,17 @@ func TestReliabilityRunningReanchorDefersForBackupWithoutSuppressingRepair(t *te
 		t.Run(mutation.name, func(t *testing.T) {
 			prev := base
 			mutation.change(&prev)
-			if recompute, deferred := reliabilityRunningNeedsRecompute(prev, newMin, newMax, allowed); !recompute || deferred {
+			if recompute, deferred := reliabilityRunningNeedsRecompute(prev, newMin, newMax, reanchorBlockCount, allowed); !recompute || deferred {
 				t.Fatalf("mandatory backup decision=(%t,%t), want (true,false)", recompute, deferred)
 			}
 		})
 	}
 	for _, bounds := range [][2]int64{{999, 2001}, {1001, 1999}} {
-		if recompute, deferred := reliabilityRunningNeedsRecompute(base, bounds[0], bounds[1], allowed); !recompute || deferred {
+		if recompute, deferred := reliabilityRunningNeedsRecompute(base, bounds[0], bounds[1], reanchorBlockCount, allowed); !recompute || deferred {
 			t.Fatalf("backwards backup decision=(%t,%t), want (true,false)", recompute, deferred)
 		}
 	}
-	if recompute, deferred := reliabilityRunningNeedsRecompute(base, newMin, newMax, true); !recompute || deferred {
+	if recompute, deferred := reliabilityRunningNeedsRecompute(base, newMin, newMax, reanchorBlockCount, true); !recompute || deferred {
 		t.Fatalf("post-backup decision=(%t,%t), want (true,false)", recompute, deferred)
 	}
 }
@@ -528,12 +546,6 @@ func TestClientReliabilityRunningRollingEquivalence(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		// Pin the production four-hour rolling horizon so this test continues to
-		// exercise the add/subtract path even if unrelated tests adjust the
-		// package variable.
-		defer func(prev int64) { ReliabilityRunningRecomputeBlocks = prev }(ReliabilityRunningRecomputeBlocks)
-		ReliabilityRunningRecomputeBlocks = int64(4 * time.Hour / ReliabilityBlockDuration)
-
 		us := &Location{
 			LocationType: LocationTypeCity,
 			City:         "us_city",
@@ -646,7 +658,7 @@ func TestClientReliabilityRunningRollingEquivalence(t *testing.T) {
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`UPDATE client_reliability_running_window SET last_recompute_block = last_recompute_block - $1`,
-				ReliabilityRunningRecomputeBlocks+1000,
+				networkReliabilityRunningLookback().reanchorBlockCount+1000,
 			))
 		})
 		UpdateClientReliabilityScoresCheckpointed(ctx, finalMaxTime)
@@ -700,9 +712,6 @@ func TestReliabilityRunningKeepsDegradedClassificationAcrossMedianFlip(t *testin
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-
-		defer func(previous int64) { ReliabilityRunningRecomputeBlocks = previous }(ReliabilityRunningRecomputeBlocks)
-		ReliabilityRunningRecomputeBlocks = int64(4 * time.Hour / ReliabilityBlockDuration)
 
 		location := &Location{
 			LocationType: LocationTypeCity,
@@ -795,7 +804,7 @@ func TestReliabilityRunningKeepsDegradedClassificationAcrossMedianFlip(t *testin
 				`UPDATE client_reliability_running_window
 				 SET last_recompute_block = last_recompute_block - $1
 				 WHERE lookback_index = 1`,
-				ReliabilityRunningRecomputeBlocks+1000,
+				networkReliabilityRunningLookback().reanchorBlockCount+1000,
 			))
 		})
 		// the checkpoint owns the optional re-anchor

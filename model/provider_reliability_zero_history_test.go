@@ -186,7 +186,7 @@ func TestReliabilityObservedZeroRollingAndExpiry(t *testing.T) {
 		assertZero()
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE client_reliability_running_window
-				SET last_recompute_block=last_recompute_block-$1`, ReliabilityRunningRecomputeBlocks+1))
+				SET last_recompute_block=last_recompute_block-$1`, networkReliabilityRunningLookback().reanchorBlockCount+1))
 		})
 		// the checkpoint owns the optional re-anchor
 		UpdateClientReliabilityScoresCheckpointed(ctx, next)
