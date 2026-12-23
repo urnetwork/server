@@ -249,7 +249,7 @@ func requireUserOffGone(ctx context.Context, t testing.TB, on *userOffComputer) 
 	for _, name := range []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur", "/usr/bin/ur",
 		"/usr/bin/git-remote-ur", "/usr/bin/git-credential-ur", "/usr/lib/ur/" + on.World.release.Version, on.Home() + "/.config/systemd/user/ur@default.service",
 		on.Home() + "/.config/systemd/user/ur@default.socket", on.Home() + "/.config/systemd/user/default.target.wants/ur@default.service",
-		on.Home() + "/.local/state/ur/update.json", on.Home() + "/.cache/ur/update"} {
+		on.Home() + "/.local/state/ur/update.json", on.Home() + "/.local/state/ur/update.lock", on.Home() + "/.cache/ur/update"} {
 		if on.Exists(name) {
 			t.Errorf("%s: %s is still there", on.Name, name)
 		}
@@ -288,9 +288,12 @@ func userOffChanges(before map[string]string, after map[string]string) []string 
 
 // What of <state> changes while the commands of an uninstall run.
 var (
-	// The daemon writes its log, its push versions and its bridge's posture for as long as it runs.
+	// The daemon writes its log, its push versions and its bridge's posture for as long as it runs, and, as Dana's phone
+	// writes on in her vault, how far it has read each repo (§11.9's pins) and which it is subscribed to, which it ends
+	// as it stops.
 	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
-		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$`)
+		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|record/read)(/[0-9a-f-]+)?$|` +
+		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
 	// ur uninstall retires its records of the harnesses it left.
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
 )
@@ -546,7 +549,7 @@ func userOffRemovals(on *userOffComputer, plan string) []string {
 			_, skills, _ = strings.Cut(skills, " in ")
 			folder, names, _ := strings.Cut(skills, ":")
 			for _, name := range strings.Fields(names) {
-				paths = append(paths, folder+"/"+name+"/SKILL.md")
+				paths = append(paths, folder+"/"+name)
 			}
 			continue
 		}
