@@ -390,7 +390,8 @@ func TestE2eUserDue1Phone(t *testing.T) {
 		stack.says(t, due26Laptop, dueCardView, "due 3:35 pm")
 		// the phone came to the run after the request, and shows each change of its clock
 		stack.says(t, due26Phone, dueCardView, "first pass in about 9 min · due 3:20 pm")
-		stack.says(t, due26Phone, due26RunView, string(sidecar.HarnessEventDeadline), name)
+		due := func(at time.Time) string { return `"due":"` + at.Local().Format("2006-01-02T15:04") }
+		stack.says(t, due26Phone, due26RunView, `"type":"`+string(sidecar.HarnessEventDeadline)+`"`, due(extended), due(later))
 	})
 }
 

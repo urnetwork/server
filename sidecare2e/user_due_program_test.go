@@ -68,7 +68,9 @@ func (self *dueDesk) urYes(ctx context.Context, t testing.TB, args ...string) st
 			if err := command.Wait(); err != nil || !errors.Is(readErr, syscall.EIO) {
 				t.Fatalf("ur %v: %v, %v\n%s", args, err, readErr, output.String())
 			}
-			return strings.ReplaceAll(output.String(), "\r\n", "\n")
+			shown := strings.ReplaceAll(output.String(), "\r\n", "\n")
+			self.keepsText(due26Laptop, due26TerminalView, shown)
+			return shown
 		}
 	}
 }
@@ -464,6 +466,7 @@ func TestE2eUserDue12(t *testing.T) {
 				t.Fatalf("the record keeps a first pass at %s, due %s", record.FirstReady, record.Due)
 			}
 		}
+		desk.says(t, due26Laptop, due26RunView, "Two mails are answered, and the bins are for tomorrow.")
 		desk.says(t, due26Laptop, due26TerminalView, "Started program "+supportId.String(), "Scheduled program "+digestId.String())
 		// what she approved on her phone, once with each window
 		desk.says(t, due26Phone, due26CardView, "due 07:30", "due 07:20", "read", "write", "work_plan")
