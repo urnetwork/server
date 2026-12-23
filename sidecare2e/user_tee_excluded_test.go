@@ -344,7 +344,8 @@ func TestE2eUserTee12(t *testing.T) {
 		world.cutAt(ctx, 1, 3, dana)
 
 		// Its commitment, in writing, passes the check, and once it is listed again the hour's run leaves it there. The fixture
-		// lists it as it did at first: no build reads a list from Chutes, whose ids the day's build has no name for.
+		// lists it as it did at first: the hour's read of Chutes' own list refuses until a capture of its answers names the
+		// fields (sidecar's computeservice/provider_chutes_catalog.go).
 		if row, err = check(true, "commitment-2027-02", now.Add(time.Hour)); err != nil || row.Status != computeservice.ComputeProviderStatusGated ||
 			row.LastGate(computeservice.ComputeProviderGateAny).PlacesCommitment != "commitment-2027-02" {
 			world.t.Fatalf("the check with the commitment left %+v, %v", row, err)
