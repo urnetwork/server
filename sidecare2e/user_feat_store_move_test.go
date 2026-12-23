@@ -157,7 +157,7 @@ func moveFeatNative(ctx context.Context, t testing.TB, native *userVariantNative
 		case <-terminal.changed:
 		case <-terminal.done:
 			if words, err := terminal.End(); err != nil && terminal.ctx.Err() != nil {
-				logFeatStacks(t, native, "storageMigrationRun", "evsservice")
+				logFeatMoveStacks(t, native)
 			} else if err != nil && strings.Contains(words, featMoveStillFreeing) {
 				return terminal.screen()
 			}
@@ -250,8 +250,8 @@ func awaitFeatStated(ctx context.Context, t testing.TB, natives []*userVariantNa
 	}
 }
 
-// Ends a daemon whose work did not end in time, and logs what its goroutines in any of the named code waited for.
-func logFeatStacks(t testing.TB, native *userVariantNative, names ...string) {
+// Ends a daemon whose move did not end in time, and logs what the move's own goroutines waited for.
+func logFeatMoveStacks(t testing.TB, native *userVariantNative) {
 	t.Helper()
 	if err := native.s5NativeUr.process.Signal(syscall.SIGQUIT); err != nil {
 		t.Logf("the %s's daemon has ended: %v", native.Name, err)
@@ -262,7 +262,7 @@ func logFeatStacks(t testing.TB, native *userVariantNative, names ...string) {
 	}
 	kept, _ := os.ReadFile(native.profile.log)
 	for _, stack := range strings.Split(string(kept), "\n\n") {
-		if strings.HasPrefix(stack, "goroutine ") && slices.ContainsFunc(names, func(name string) bool { return strings.Contains(stack, name) }) {
+		if strings.HasPrefix(stack, "goroutine ") && (strings.Contains(stack, "storageMigrationRun") || strings.Contains(stack, "evsservice")) {
 			t.Logf("%s", stack)
 		}
 	}
