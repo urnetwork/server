@@ -4,10 +4,9 @@
 // a phone, two managed laptops and a server that wait on his phone, a laptop nobody manages that carries a copy of the
 // management profile, and an enclave he sponsors.
 //
-// Two parts of the case are not built and are left out here. No role has an address range yet, so a device's address is
-// held to the team's block and to its services' /24 alone (DESIGN.md 7.5, 17.4, owner decisions 909 and 911). And a
-// pre-approved key carries no bundle, so none admits a device by itself (ErrSidecarEnrollBundle); what it may not do is
-// in user_team_enrollment_test.go.
+// One part of the case is not built and is left out here: no role has an address range yet, so a device's address is
+// held to the team's block and to its services' /24 alone (DESIGN.md 7.5, 17.4, owner decisions 909 and 911). What a
+// pre-approved key admits by itself, and when it no longer does, is in user_team_enrollment_test.go.
 package sidecare2e
 
 import (
@@ -15,8 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -315,6 +316,14 @@ func userTeam3HoldsNothing(ctx context.Context, t testing.TB, world *World, obse
 // address beside the services'.
 func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 	qualification := qualifyUserTeam(t, "TEAM-3", 1, computeBudgetChildEnv)
+	// the child has the world, and the parent nothing to close
+	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
+		closing := newCaseClose(t, "TEAM-3", nil)
+		closing.settings.Privacy.NoCanaryReason = "nobody writes anything: no agent runs in the enclave"
+		closing.leaveOut("the case launches one enclave, whose cost ENC-1 reads", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case reads who signed the admission in the network's own log", sidecartest.CaseCheckRecord)
+		closing.leaveOut("Ben launches from his laptop's core, and ENC-1 reads the enclave's screens", sidecartest.CaseCheckScreen)
+	}
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
 		settings := DefaultWorldTeamSettings()
@@ -390,6 +399,29 @@ func TestE2eUserTeam3EnclaveJoinsUnderBen(t *testing.T) {
 		if observer.State().SidecarRow(target.SidecarId).GetRevokedAt() == 0 {
 			t.Error("the enclave outlived its sponsor's membership")
 		}
+
+		closing := caseCloseRunning.Load()
+		const admitted = "enclave Ben's laptop admitted"
+		closing.Effects().Did(admitted, target.SidecarId.String())
+		closing.Effects().Read(admitted, func(context.Context) (enclaves []string, err error) {
+			state := observer.State()
+			for _, sidecarId := range state.SidecarIds() {
+				row := state.SidecarRow(sidecarId)
+				if _, ok := sidecar.ConfigRowEnclaveAdmission(row); ok && slices.ContainsFunc(row.GetAdmissionSigners(), func(signer []byte) bool { return slices.Equal(signer, laptopId.Bytes()) }) {
+					enclaves = append(enclaves, sidecarId.String())
+				}
+			}
+			return enclaves, nil
+		})
+		// the enclave enrolled by a key api made for it, which stands in the answer that made it and the request that spent it
+		capture := world.T3().Net().Capture()
+		if err := errors.Join(
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
+			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
 }
