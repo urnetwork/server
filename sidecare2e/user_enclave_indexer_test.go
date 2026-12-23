@@ -311,6 +311,31 @@ func requireUserEnc4Notice(t testing.TB, whose string, notice *sidecar.MailIndex
 	}
 }
 
+// The same as an app's inbox gives it, whole, with the words it shows.
+func requireUserEnc4AppNotice(t testing.TB, whose string, app *sdk.Sidecar, target sidecar.EnclaveLifecycleTarget, signer sidecar.Id) {
+	t.Helper()
+	var told struct {
+		Status struct {
+			IndexerNotice *struct {
+				sidecar.MailIndexerNotice
+				Text string `json:"text"`
+			} `json:"indexer_notice"`
+		} `json:"status"`
+	}
+	shown, err := app.GetMail().Inbox().Status()
+	if err != nil {
+		t.Fatalf("%s mail status: %v", whose, err)
+	}
+	if err := json.Unmarshal([]byte(shown), &told); err != nil || told.Status.IndexerNotice == nil {
+		t.Fatalf("%s inbox tells of no indexer: %s, %v", whose, shown, err)
+	}
+	notice := told.Status.IndexerNotice
+	requireUserEnc4Notice(t, whose, &notice.MailIndexerNotice, target, signer, true)
+	if !strings.Contains(notice.Text, notice.Disclosure) || !strings.Contains(notice.Text, "every member's new mail") {
+		t.Errorf("%s inbox says of the indexer %q", whose, notice.Text)
+	}
+}
+
 // Cleo turns her mail on in the app as well, which makes the phone an admin of her mailbox. Only an admin ends a grant
 // (QD-1972), and a device that joins once mail is on files its RepoAdmin nowhere else, though DESIGN 15.7 has every
 // consented device file it once seated.
@@ -726,23 +751,9 @@ func TestE2eUserEnc4Indexer(t *testing.T) {
 				t.Errorf("%s device counts %d devices as indexers beside the enclave", whose, len(devices))
 			}
 		}
-		// Cleo's app shows it, and Ana's terminal
-		var told struct {
-			Status struct {
-				IndexerNotice *struct {
-					sidecar.MailIndexerNotice
-					Text string `json:"text"`
-				} `json:"indexer_notice"`
-			} `json:"status"`
-		}
-		shown, err := phone.app.GetMail().Inbox().Status()
-		if err != nil || json.Unmarshal([]byte(shown), &told) != nil || told.Status.IndexerNotice == nil {
-			t.Fatalf("Cleo's app tells of no indexer: %s, %v", shown, err)
-		}
-		requireUserEnc4Notice(t, "Cleo's app's", &told.Status.IndexerNotice.MailIndexerNotice, target, signer, true)
-		if text := told.Status.IndexerNotice.Text; !strings.Contains(text, told.Status.IndexerNotice.Disclosure) || !strings.Contains(text, "every member's new mail") {
-			t.Errorf("Cleo's app says of the indexer %q", text)
-		}
+		// Cleo's phone shows it, and Ana's desktop app and terminal
+		requireUserEnc4AppNotice(t, "Cleo's phone's", phone.app, target, signer)
+		requireUserEnc4AppNotice(t, "Ana's desktop app's", desk.app, target, signer)
 		if printed := desk.mustRun(ctx, "mail", "status"); !strings.Contains(printed, "every member's new mail") || !strings.Contains(printed, "at "+sidecar.EnclaveProviderCathedral) ||
 			!strings.Contains(printed, signer.String()) {
 			t.Errorf("ur mail status tells Ana\n%s", printed)
