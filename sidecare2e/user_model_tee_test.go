@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -234,8 +235,13 @@ func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device 
 func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 	reportUserCase(t, "MODEL-4", "default")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "MODEL-4", nil)
+	closing.leaveOut("the case calls no model: it reads what each device would salt a call's cache with", sidecartest.CaseCheckOnce,
+		sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything in the case, whose keys are looked for all the same"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		settings.CaseClose = closing
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.KeyResyncInterval = time.Second
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
@@ -313,6 +319,7 @@ func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 				t.Fatal("cache salting created an owner-bound secret repo")
 			}
 		}
+		closing.finish(ctx, t)
 	})
 }
 

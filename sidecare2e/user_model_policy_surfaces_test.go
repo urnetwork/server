@@ -475,6 +475,7 @@ func publishUserPolicyCatalog(t testing.TB, ctx context.Context, world *directCo
 // listing drops the name, and the same chat goes on with the local model.
 func TestE2eUserModel5ProviderLeaves(t *testing.T) {
 	reportUserCase(t, "MODEL-5", "default")
+	closing := newUserModelClose(t, "MODEL-5", "the case holds Cleo's balance to her one remote answer", userModelSaved)
 	executable := buildUserGatewayUr(t)
 	const firstPrompt = "Ask the remote model for Cleo's first answer."
 	const secondPrompt = "Ask the same model again after its provider left."
@@ -515,6 +516,9 @@ func TestE2eUserModel5ProviderLeaves(t *testing.T) {
 		defer harness.UiBroker().AttachPerson(agent.Run().Id())()
 		events := make(chan *sidecar.HarnessEvent, 256)
 		defer agent.Subscribe(func(event *sidecar.HarnessEvent) { events <- event })()
+		closing.hearAgent(t, "laptop", agent)
+		closing.plant(userModelAsked, firstPrompt, secondPrompt, localPrompt)
+		closing.plant(userModelTold, directFixtureAnswer, localAnswer)
 		if err := agent.SetModel(directFixtureModel); err != nil {
 			t.Fatal(err)
 		}
@@ -565,5 +569,9 @@ func TestE2eUserModel5ProviderLeaves(t *testing.T) {
 		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-directFixtureCharge || balance.HeldNanoUsd != 0 {
 			t.Fatalf("the chat was not charged for its one remote answer alone: %+v, %v", balance, err)
 		}
+		requireUserModelRuns(ctx, t, running, agent.Run().Id())
+		closing.Screens().Says("laptop", userModelChatView, directFixtureAnswer, localAnswer)
+		closing.Screens().SaysError("laptop", userModelChatView, string(sidecar.InferErrorModelRefused), sidecar.HarnessFailureLocal)
+		closing.finish(ctx, t)
 	})
 }

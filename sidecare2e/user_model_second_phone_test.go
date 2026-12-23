@@ -19,6 +19,7 @@ import (
 // has read what the provider sees and the network has credit.
 func TestE2eUserModel1SecondPhone(t *testing.T) {
 	reportUserCase(t, "MODEL-1", "fake-engine")
+	closing := newUserModelClose(t, "MODEL-1", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
 		mirror := newUserModelMirror(ctx, t, world.World)
@@ -54,6 +55,10 @@ func TestE2eUserModel1SecondPhone(t *testing.T) {
 		}
 
 		chat := phone.chat(ctx, t, "sam-remote", directFixtureModel)
+		closing.hearChat(t, "small phone", chat.view)
+		runId := userModelRunId(t, phone.core, chat.agent)
+		closing.plant(userModelAsked, userDirectPrompt)
+		closing.plant(userModelTold, directFixtureAnswer)
 		if err := chat.view.Prompt(chat.agent, userDirectPrompt); err != nil {
 			t.Fatal(err)
 		}
@@ -100,5 +105,11 @@ func TestE2eUserModel1SecondPhone(t *testing.T) {
 		if host.loads.Load() != 0 || host.calls.Load() != 0 {
 			t.Fatal("the small phone loaded a model that does not fit it")
 		}
+		requireUserModelRuns(ctx, t, phone.core, runId)
+		closing.Screens().Showed("small phone", "the recommended model", recommended.Reason)
+		closing.Screens().Says("small phone", "the recommended model", recommended.Reason)
+		closing.Screens().SaysError("small phone", userModelChatView, string(sidecar.InferErrorInsufficientQuota), sidecar.HarnessFailureAddCredit)
+		closing.Screens().Says("small phone", userModelChatView, directFixtureAnswer)
+		closing.finish(ctx, t)
 	})
 }
