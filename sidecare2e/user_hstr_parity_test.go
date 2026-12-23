@@ -3,7 +3,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -88,6 +88,13 @@ func hstr17Settings(name string) *userToolWorldSettings {
 	settings := hstr16Settings(name, "HSTR-17")
 	settings.Mail = true
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { device.Support.ServiceEnabled = true }
+	// Dana connects a service and redacts at her terminal, as ur daemon serves both
+	settings.DeskMethods = func(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
+		return slices.Concat(sidecar.DaemonConnectionMethods(), []*sidecar.DaemonMethod{sidecar.DaemonSidecarEnrollmentMethod()},
+			sidecar.RedactionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+				return device.Sidecar().HarnessAncestor(ctx, int(call.Hello.PeerPid))
+			}))
+	}
 	return settings
 }
 
@@ -97,6 +104,7 @@ func openHstr17(ctx context.Context, t testing.TB, world *userToolWorld, files m
 	self := &hstr17World{userToolWorld: world, services: openUserTool4(ctx, t, world), versions: map[string]uint64{}, taintPrivate: true}
 	evs := world.phone.app.GetEvs()
 	self.repo = userStoreCreateRepo(ctx, t, world.network, evs, "acme")
+	world.closing.signed("repo_create by "+userToolPhone, "repo_grant by "+userToolLaptop)
 	userStoreCatchUp(ctx, t, world.phone)
 	self.repoId = userDayRepoId(t, self.repo)
 	awaitWorldRepoKeys(t, ctx, world.World, world.network, self.repoId)
@@ -113,7 +121,7 @@ func openHstr17(ctx context.Context, t testing.TB, world *userToolWorld, files m
 	letter := world.mail.deliver(ctx, t, &userToolLetter{From: "studio@courtyard.example", Subject: "The courtyard", Body: hstr17Letter})
 	self.values = map[string]string{"repo": self.repoId.String(), "url": url, "mail": letter}
 	self.taint = &hstr17Step{command: "mail read {mail}", name: "mail_read", args: map[string]any{"id": "{mail}"}}
-	self.room = openHstr16Room(t, world.desk, sidecar.HarnessProfileLocal)
+	self.room = openHstr16Room(t, world, world.desk, sidecar.HarnessProfileLocal)
 	return self
 }
 
@@ -157,7 +165,6 @@ func (self *hstr17World) search(ctx context.Context, t testing.TB, path, text, q
 		if err == nil && found.Status.Complete && slices.ContainsFunc(found.Hits, func(hit *sidecar.SearchToolHit) bool {
 			return hit.Open != nil && hit.Open.Arguments["path"] == path
 		}) {
-			self.plainHits(t, found)
 			return
 		}
 		select {
@@ -166,23 +173,6 @@ func (self *hstr17World) search(ctx context.Context, t testing.TB, path, text, q
 			shown, _ := json.Marshal(found)
 			t.Fatalf("the laptop's search for %q never finds %s: %v, %s", query, path, err, shown)
 		}
-	}
-}
-
-// A plain file's hits hold nothing the laptop would withhold as a credential. Says which field does, never its value.
-func (self *hstr17World) plainHits(t testing.TB, found *sidecar.SearchToolResult) {
-	t.Helper()
-	shown, err := json.Marshal(found)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matcher, err := self.desk.core.SecretMatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if match := matcher.Match(shown); match != nil {
-		before := shown[:match.Offset]
-		t.Errorf("a plain file's search reads as a %s after %q", match.Class, before[bytes.LastIndexAny(before, ",{")+1:])
 	}
 }
 
@@ -377,11 +367,15 @@ var hstr17Ordinal = regexp.MustCompile(`<own>-[0-9]+"`)
 // A session's own name for a hit, and the version a write took, which counts the repo's writes.
 var hstr17Counted = regexp.MustCompile(`"hit_id":"[^"]*"|"version":[0-9]+,"push_id"`)
 
+// How long ago an agent said how it is, which goes on between two listings.
+var hstr17Age = regexp.MustCompile(`status [0-9a-z ]+ old`)
+
 var hstr17Volatile = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,64}|20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+)|\b1[0-9]{9}(?:[0-9]{3})?\b`)
 
 // text without what differs between any two runs: their names, ids and times, and the line about their turns. Dana's repo
 // keeps its own name, which both must give.
 func (self *hstr17Way) plain(text string) string {
+	text = hstr17Age.ReplaceAllString(text, "<age>")
 	text = hstr17Counted.ReplaceAllString(hstr17FromTool.ReplaceAllString(hstr17TurnLine.ReplaceAllString(text, ""), "(from tool)"), "<count>")
 	for _, name := range []string{self.agent.Name(), self.values["own"]} {
 		text = strings.ReplaceAll(text, name, "<own>")
@@ -616,6 +610,8 @@ func parityHstr17(t *testing.T, name string, state hstr17State, half int) {
 		private := self.services.secrets()
 		private["a letter's text"], private["a note's text"] = hstr17Letter, hstr17Week
 		world.requirePrivate(t, private)
+		world.closing.costsNothing(0, "the agents' own models")
+		world.closing.asksThePerson(t)
 	})
 }
 

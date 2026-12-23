@@ -2,7 +2,8 @@
 
 // CACHE-20. A month's TEE charges and the seller's bill meet in compute_provider_prices, the job the taskworker runs
 // (D-CACHE-25), and a person reads what it leaves: the products page's public feed, the app's Compute().Tiers() and
-// `ur compute plan --prices`. The ledger, the catalog's store, the job's registry and the API are the real ones. The
+// `ur compute plan --prices`. The ledger, the catalog's store, the job, its registry, the follower of the signed policy
+// and the API are the real ones, installed as the api and the taskworker install them. ur.io's serving path, the
 // seller's list and its bill are stand-ins, and the month's close is the job's clock.
 
 package sidecare2e
@@ -292,45 +293,36 @@ func TestE2eUserCache20(t *testing.T) {
 			}
 		}
 
-		// The broker's jobs run on a clock that closes the month; the policy pins the seller's two models past it.
+		// The month closes on the jobs' clock. The deployment is the production one (controller.InstallComputePolicy,
+		// controller.NewComputeProviderPricesRun) over three stand-ins: ur.io's serving path, the seller and its bill.
 		jobClock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Millisecond))
-		policy := cache20Policy(t, jobClock, seller)
-		gate := func(context.Context, *sidecar.ComputePolicy, *sidecar.ComputePolicyProvider) time.Time {
-			return policy.NotAfter()
-		}
-		defer controller.InstallComputeTierPolicy(&controller.ComputeTierPolicy{
-			Policy: func() *sidecar.ComputePolicy { return policy }, TeeEligibility: gate,
-		})()
+		deployment := newCache20Deployment(t, jobClock, seller)
 		bill := computetest.NewFakeSellerBill()
 		log := sidecartest.NewPrivacyCapture()
 		log.Forbid("Dana's network", []byte(dana.NetworkId.String()))
 		log.Forbid("Sam's network", []byte(sam.NetworkId.String()))
 		log.Forbid("Dana's device", []byte(dana.Owner().Sidecar().Identity().SidecarId.String()))
 		servedReads := []time.Time{}
-		newJob := func() *computeservice.ComputeProviderPricesJob {
+		db, err := world.env.Db()
+		if err != nil {
+			t.Fatal(err)
+		}
+		providerGate, _ := computeservice.ComputeProviderGateOf(seller.ProviderId)
+		if _, err := computeservice.NewComputeProviderStore(db, computeservice.DefaultComputeProviderSettings()).RecordGate(ctx, seller.ProviderId,
+			&computeservice.ComputeProviderGateResult{Gate: providerGate, Passed: true, By: "fixture operator"}, jobClock.Now()); err != nil {
+			t.Fatal(err)
+		}
+		defer controller.Testing_UseComputeTierProviders(t, seller.ProviderId)()
+		// What a taskworker process does as it starts: its job is bound, and waits until the process has confirmed the policy.
+		start := func() func() {
 			t.Helper()
-			db, err := world.env.Db()
-			if err != nil {
-				t.Fatal(err)
-			}
-			settings := computeservice.DefaultComputeProviderSettings()
-			settings.Environment = "local"
-			settings.ProviderEnvironments[seller.ProviderId] = []string{"local"}
-			registryArgs := &computeservice.ComputeProviderRegistryArgs{
-				Settings: settings, Db: world.env.Db, Policy: func() *sidecar.ComputePolicy { return policy }, Clock: jobClock,
-			}
-			if err := computeservice.SetComputeProviderRegistryTestAdapters(registryArgs, map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{
-				seller.ProviderId: func(*computeservice.ComputeProviderArgs) (computeservice.ComputeProvider, error) { return seller, nil },
-			}); err != nil {
-				t.Fatal(err)
-			}
-			registry, err := computeservice.NewComputeProviderRegistry(registryArgs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			job, err := computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
-				Registry: registry, Db: db, Policy: func() *sidecar.ComputePolicy { return policy }, TeeEligibility: gate,
-				Clock: jobClock, Log: log.Logger("compute_provider_prices"),
+			run, err := controller.NewComputeProviderPricesRun(&controller.ComputeProviderPricesArgs{
+				Env: world.env, Clock: jobClock, Log: log.Logger("compute_provider_prices"),
+				Registry: func(args *computeservice.ComputeProviderRegistryArgs) error {
+					return computeservice.SetComputeProviderRegistryTestAdapters(args, map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{
+						seller.ProviderId: func(*computeservice.ComputeProviderArgs) (computeservice.ComputeProvider, error) { return seller, nil },
+					})
+				},
 				CachedPriceCheck: &computeservice.ComputeCachedPriceCheckArgs{
 					Bills: map[computeservice.ComputeProviderId]computeservice.ComputeSellerBill{seller.ProviderId: bill},
 					Served: func(ctx context.Context, start time.Time, end time.Time) ([]*computemodel.ComputeServedCachedTokens, error) {
@@ -342,20 +334,18 @@ func TestE2eUserCache20(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return job
+			removeJob := work.InstallComputeProviderPrices(run)
+			if _, err := work.RegisteredJob(work.ComputeJobProviderPrices).Run(ctx, nil); !errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {
+				t.Fatalf("compute_provider_prices ran before its process confirmed the policy: %v", err)
+			}
+			removePolicy := deployment.follow(ctx)
+			return func() {
+				removePolicy()
+				removeJob()
+			}
 		}
-		db, err := world.env.Db()
-		if err != nil {
-			t.Fatal(err)
-		}
-		providerGate, _ := computeservice.ComputeProviderGateOf(seller.ProviderId)
-		if _, err := computeservice.NewComputeProviderStore(db, computeservice.DefaultComputeProviderSettings()).RecordGate(ctx, seller.ProviderId,
-			&computeservice.ComputeProviderGateResult{Gate: providerGate, Passed: true, By: "fixture operator"}, jobClock.Now()); err != nil {
-			t.Fatal(err)
-		}
-		// The taskworker's own registration dispatches each hourly run over what its process installed.
-		remove := work.InstallComputeProviderPrices(newJob().Run)
-		defer func() { remove() }()
+		stop := start()
+		defer func() { stop() }()
 		runCount := int64(0)
 		hourly := func(phase string) {
 			t.Helper()
@@ -470,8 +460,9 @@ func TestE2eUserCache20(t *testing.T) {
 
 		// Later hours, a new taskworker process among them, change nothing and read no bill twice in one process.
 		if qualification.fault(2) == 1 {
-			remove()
-			remove = work.InstallComputeProviderPrices(newJob().Run)
+			stop()
+			stop = start()
+			requireCache20Row(t, "a new process", readCache20(ctx, t, world, desk), half, half.billed, month)
 			wantReads = append(wantReads, month)
 			qualification.recovered()
 		}
@@ -522,11 +513,24 @@ func cache20Charges(t testing.TB, statement *sidecar.ComputeStatementView) strin
 	return string(rows)
 }
 
-// The verified policy that pins the seller's models, as the deployment's host holds its newest one.
-func cache20Policy(t testing.TB, clock sidecar.Clock, seller *cache20Seller) *sidecar.ComputePolicy {
+// The signed policy as the deployment publishes it, on a stand-in for ur.io's serving path, which each process follows.
+type cache20Deployment struct {
+	t        testing.TB
+	clock    *sidecartest.FakeClock
+	fake     *computetest.FakeComputePolicy
+	host     *computetest.FakeTicketHost
+	settings *sidecar.AttestSettings
+}
+
+// Publishes the policy that pins the seller's two models. It outlasts the case's month.
+func newCache20Deployment(t testing.TB, clock *sidecartest.FakeClock, seller *cache20Seller) *cache20Deployment {
 	t.Helper()
 	fake, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: clock, Seed: t.Name()})
 	if err != nil {
+		t.Fatal(err)
+	}
+	self := &cache20Deployment{t: t, clock: clock, fake: fake, host: fake.NewTicketHost()}
+	if self.settings, err = fake.FollowerSettings(false); err != nil {
 		t.Fatal(err)
 	}
 	policy := fake.NewPolicy(1)
@@ -535,5 +539,39 @@ func cache20Policy(t testing.TB, clock sidecar.Clock, seller *cache20Seller) *si
 	for _, listed := range seller.models {
 		provider.Models = append(provider.Models, &sidecar.ComputePolicyModel{Model: listed.part, ProviderModelId: listed.id})
 	}
-	return computeTierVerifiedPolicy(t, fake, policy, clock.Now())
+	signed, err := fake.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.host.Publish(signed)
+	return self
+}
+
+// Follows the policy as the api and the taskworker each do, until the returned func, once a ticket the key holders sign
+// now has confirmed it. The seller passes its production gate for as long as the policy stands.
+func (self *cache20Deployment) follow(ctx context.Context) func() {
+	t := self.t
+	t.Helper()
+	batch, err := self.fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: 1, Revocation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.host.Sit(batch)
+	// an earlier process's last wait stays on the clock
+	waits := len(self.clock.PendingTimers())
+	remove := controller.InstallComputePolicy(ctx, &controller.ComputePolicyArgs{
+		Settings: self.settings, Sources: []sidecar.ComputePolicySource{self.host}, Clock: self.clock,
+		Open: func(context.Context) bool { return true },
+		TeeEligibility: func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
+			return policy.NotAfter()
+		},
+	})
+	// The follower waits on the clock only once its pass is done.
+	if err := self.clock.AwaitTimers(ctx, waits+1); err != nil {
+		t.Fatalf("the process does not follow the policy: %v", err)
+	}
+	if policy := controller.InstalledComputePolicy(); policy == nil || policy.Version != 1 {
+		t.Fatalf("the process follows the policy %+v, want version 1", policy)
+	}
+	return remove
 }

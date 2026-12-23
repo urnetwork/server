@@ -259,7 +259,7 @@ func runUserReviewTemplate(t *testing.T, qualification *userReviewQualification)
 // names none (QD-2203).
 func (self *tmplChecksWorld) programReviewer(ctx context.Context, t testing.TB, program sidecar.Id) *sidecar.HarnessReviewer {
 	t.Helper()
-	store, err := self.laptop.app.Core().ProgramStore()
+	store, err := self.network.Owner().Sidecar().ProgramStore()
 	if err != nil {
 		t.Fatal(err)
 	}

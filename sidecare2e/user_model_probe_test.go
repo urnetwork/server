@@ -358,7 +358,7 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		// Measures a probed pair and puts what the bench decided on its row.
 		decide := func(report *harnessbench.ProbeReport, provider string, changed *sidecar.ComputePolicyDirectModel) {
 			t.Helper()
-			comparison, err := measure(report, provider, "fp8")
+			comparison, err := measure(report, provider, report.Serving.Quantization)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -510,12 +510,25 @@ func TestE2eUserModel10Probe(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// A new quantization is another serving: it is probed again before it is measured again.
+		// A day later the provider serves another quantization. It is probed again before it is measured again, no sitting signs
+		// the new probe beside what was measured before it, and the measured serving is what Dana's app lists.
+		clock.Advance(24 * time.Hour)
 		if _, err := measure(passed, userModel10Dropper, "int4"); !errors.Is(err, harnessbench.ErrProbeRequired) || len(tasks.asked) != 0 {
 			t.Fatalf("the bench measured a serving nobody probed: %v after %v", err, tasks.asked)
 		}
-		if _, err := measure(probe(userModel10Dropper, "int4"), userModel10Dropper, "int4"); err != nil || len(tasks.asked) == 0 {
-			t.Fatalf("the bench did not measure the probed serving: %v", err)
+		requantized := probe(userModel10Dropper, "int4")
+		line, changed = userModel10Sitting(t, world.policy.Policy)
+		changed(userModel10Dropper).Probe = requantized.Signed()
+		if _, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
+			Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Direct: line}}); err == nil || !strings.Contains(err.Error(), "served another way") {
+			t.Fatalf("a sitting kept what was measured of the serving before: %v", err)
+		}
+		line, changed = userModel10Sitting(t, world.policy.Policy)
+		decide(requantized, userModel10Dropper, changed(userModel10Dropper))
+		plans.publishUserModel10Sitting(t, ctx, line)
+		requireMeasured(userModel10Dropper)
+		if entry := listing(userModel10Dropper); entry.Probe.Quantization != "int4" || entry.MeasuredOn != requantized.ProbedOn || entry.HarnessSettings.MeasuredOn != requantized.ProbedOn {
+			t.Fatalf("the app's model served another way: %+v with the probe %+v", entry, entry.Probe)
 		}
 
 		// No call but the probe's carries an answer's reasoning back.

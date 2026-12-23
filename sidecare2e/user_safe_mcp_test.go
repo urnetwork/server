@@ -121,8 +121,7 @@ func (self *safeMcpHarness) decide(ctx context.Context, t testing.TB, wait *safe
 	t.Helper()
 	desk := self.desk
 	request := desk.request(ctx, t, wait, true)
-	approveUserRecordAction(ctx, t, desk.phone.app.GetApprovals(), desk.phoneRecord, desk.laptopRecord, desk.gate, wait.ApprovalId, verdict,
-		desk.phone.app.Core().Identity().SidecarId, request)
+	desk.decideOnPhone(ctx, t, wait.ApprovalId, verdict, request)
 }
 
 // SAFE-1 over MCP: what Dana has let her agents do before goes on by itself where the check finds the run clean, a new

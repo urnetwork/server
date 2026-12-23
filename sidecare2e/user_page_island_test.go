@@ -47,6 +47,8 @@ type pageIslandStorage struct {
 // The chats the browser lists (app_sessions).
 type pageIslandSessions struct {
 	Runs []*pageIslandRun `json:"runs"`
+	// a search left something out
+	Incomplete bool `json:"incomplete"`
 }
 
 type pageIslandRun struct {
@@ -71,6 +73,8 @@ type pageIsland struct {
 	privacy *userVariantPrivacy
 	// what Sam asked and heard in the browser
 	asked, said string
+	// the browser's last answer about its chats, for a failure
+	listed string
 }
 
 // Sam's Community network on variant, and ur.io open and signed in on it.
@@ -124,14 +128,24 @@ func (self *pageIsland) enroll(ctx context.Context, t testing.TB, tab string, st
 	return admission
 }
 
+// What tab's storage screen shows.
 func (self *pageIsland) storage(ctx context.Context, t testing.TB, tab string) *pageIslandStorage {
+	t.Helper()
+	view := self.storageNow(ctx, t, tab)
+	if view == nil {
+		t.Fatalf("%s shows no storage\n%s", tab, self.page.diagnosis())
+	}
+	return view
+}
+
+// The same, nil while the page has none to show, as when a join replaces the store it reads.
+func (self *pageIsland) storageNow(ctx context.Context, t testing.TB, tab string) *pageIslandStorage {
 	t.Helper()
 	view := struct {
 		View *pageIslandStorage `json:"view"`
 	}{}
-	self.page.Do(ctx, t, tab, "app_storage", nil, &view)
-	if view.View == nil {
-		t.Fatalf("%s shows no storage", tab)
+	if reply := self.page.Request(ctx, t, tab, "app_storage", nil); reply.Ok {
+		reply.into(t, &view)
 	}
 	return view.View
 }
@@ -147,6 +161,7 @@ func (self *pageIsland) sessions(ctx context.Context, t testing.TB, tab string, 
 		View *pageIslandSessions `json:"view"`
 	}{}
 	reply := self.page.Request(ctx, t, tab, "app_sessions", fields)
+	self.listed = string(reply.raw)
 	if reply.Ok {
 		reply.into(t, &view)
 	}
@@ -167,24 +182,50 @@ func (self *pageIsland) chat(ctx context.Context, t testing.TB, tab string, name
 	self.page.AwaitSaid(ctx, t, tab, bot, self.said)
 	self.page.AwaitRest(ctx, t, tab, bot)
 	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
-	self.awaitRun(ctx, t, tab, bot.Run)
+	self.awaitRun(ctx, t, tab, bot.Run, "")
 	return bot.Run
 }
 
-// Waits until tab lists run as a chat that is over.
-func (self *pageIsland) awaitRun(ctx context.Context, t testing.TB, tab string, run string) {
+// Sam opens the kept chat run in tab and goes on with it: its words come out of the browser's island, and the bot's
+// model is given them.
+func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, run string) {
 	t.Helper()
-	var last *pageIslandSessions
+	next, answer := self.privacy.Capture.CanaryText("what Sam asked ur.io next"), self.privacy.Capture.CanaryText("what ur.io's bot answered next")
+	if err := self.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: next}, Text: []string{answer}}); err != nil {
+		t.Fatal(err)
+	}
+	if self.model.Saw([]byte(self.said)) {
+		t.Fatal("the model was given its own answer before the chat went on")
+	}
+	view := struct {
+		Harness *sitePageAgent `json:"harness"`
+	}{}
+	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpContinue, map[string]any{"run": run, "act": string(sidecar.SessionContinueActContinue)}, &view)
+	if view.Harness == nil || view.Harness.Agent == "" {
+		t.Fatalf("%s goes on with no chat: %+v", tab, view.Harness)
+	}
+	self.page.Prompt(ctx, t, tab, view.Harness, next)
+	self.page.AwaitSaid(ctx, t, tab, view.Harness, answer)
+	self.page.AwaitRest(ctx, t, tab, view.Harness)
+	if !self.model.Saw([]byte(self.said)) {
+		t.Fatal("the bot goes on without the words the browser kept")
+	}
+	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpClose, map[string]any{"agent": view.Harness.Agent}, nil)
+}
+
+// Waits until tab lists run as a chat that is over, or with query finds it by those words. A page just opened refuses
+// both while it still reads its island.
+func (self *pageIsland) awaitRun(ctx context.Context, t testing.TB, tab string, run string, query string) {
+	t.Helper()
 	if err := self.page.await(ctx, func() bool {
-		last = self.sessions(ctx, t, tab, "")
-		for _, entry := range last.Runs {
+		for _, entry := range self.sessions(ctx, t, tab, query).Runs {
 			if entry.Run == run && !entry.Open {
 				return true
 			}
 		}
 		return false
 	}); err != nil {
-		t.Fatalf("%s does not list the chat %s: %v %+v\n%s", tab, run, err, last, self.page.diagnosis())
+		t.Fatalf("%s does not list the chat %s for %q: %v %s\n%s", tab, run, query, err, self.listed, self.page.diagnosis())
 	}
 }
 
@@ -269,10 +310,13 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		if again := page.AwaitAdmission(ctx, t, "again", "admitted"); again.SidecarId != self.id.String() {
 			t.Errorf("the browser opened again is another device: %+v", again)
 		}
-		self.awaitRun(ctx, t, "again", chat)
-		if found := self.sessions(ctx, t, "again", self.said); !slices.ContainsFunc(found.Runs, func(entry *pageIslandRun) bool { return entry.Run == chat }) {
-			t.Errorf("the words of the kept chat find %+v", found)
+		self.awaitRun(ctx, t, "again", chat, "")
+		// a search covers the text the browser holds open, and says that it left this chat out (QD-2118)
+		if found := self.sessions(ctx, t, "again", self.said); len(found.Runs) != 0 || !found.Incomplete {
+			t.Errorf("a search before the chat is opened answers %s", self.listed)
 		}
+		self.takeUp(ctx, t, "again", chat)
+		self.awaitRun(ctx, t, "again", chat, self.said)
 		stored := self.sealedFiles(t, "files")
 		if len(stored) == 0 {
 			t.Fatal("the browser holds an island in no file")
@@ -324,6 +368,8 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		closing.Screens().Showed("browser", "the chat found again", self.asked+"\n"+self.said)
 		closing.Screens().Says("browser", "the chat found again", self.said)
 		closing.Effects().Did("chat", chat)
+		// with a limit set the browser first counts what its island holds
+		self.awaitRun(ctx, t, "again", chat, "")
 		listed := []string{}
 		for _, entry := range self.sessions(ctx, t, "again", "").Runs {
 			listed = append(listed, entry.Run)
@@ -447,8 +493,8 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self.enroll(ctx, t, "first", "admitted")
 		var alone *pageIslandStorage
 		if err := page.await(ctx, func() bool {
-			alone = self.storage(ctx, t, "first")
-			return alone.Join != nil && len(alone.Join.Numbers) != 0
+			alone = self.storageNow(ctx, t, "first")
+			return alone != nil && alone.Join != nil && len(alone.Join.Numbers) != 0
 		}); err != nil {
 			t.Fatalf("ur.io finds no store of Sam's network: %v %+v\n%s\n%s", err, alone, page.diagnosis(), world.Nas.recentLogs())
 		}
@@ -473,10 +519,10 @@ func TestE2eUserSite3Community(t *testing.T) {
 		page.AwaitAdmission(ctx, t, "first", "admitted")
 		var joined *pageIslandStorage
 		if err := page.await(ctx, func() bool {
-			joined = self.storage(ctx, t, "first")
-			return joined.Mode == string(sidecar.StorageModeNetwork) && joined.Reachable
+			joined = self.storageNow(ctx, t, "first")
+			return joined != nil && joined.Mode == string(sidecar.StorageModeNetwork) && joined.Reachable
 		}); err != nil || joined.Local || joined.Join == nil || joined.Join.Stage != string(sidecar.StorageJoinJoined) || len(joined.Join.Numbers) != 0 {
-			t.Fatalf("the joined browser's storage reads %+v: %v", joined, err)
+			t.Fatalf("the joined browser's storage reads %+v: %v\n%s", joined, err, page.diagnosis())
 		}
 
 		// its chat is the store's, where the laptop reads it, and stands with the browser gone
@@ -495,7 +541,7 @@ func TestE2eUserSite3Community(t *testing.T) {
 		}
 		page.Open(ctx, t, "again")
 		page.AwaitAdmission(ctx, t, "again", "admitted")
-		self.awaitRun(ctx, t, "again", chat)
+		self.awaitRun(ctx, t, "again", chat, "")
 		self.sealedFiles(t, "files")
 
 		// what URnetwork saw, and Sam's no to this browser

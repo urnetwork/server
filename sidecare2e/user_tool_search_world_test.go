@@ -149,6 +149,8 @@ func runUserToolSearchWorld(t *testing.T, settings *userToolWorldSettings,
 		}
 	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		// the phone holds the signed policy too, without which it shows none of its approval settings
+		search.install(ctx, world.phone.app.Core())
 		run(ctx, t, world, search)
 	})
 }
@@ -483,6 +485,13 @@ func userToolSearchPersistence(ctx context.Context) (*computeservice.ComputeRedi
 // Gives the device the signed policy its release would carry, and waits until
 // the broker knows the device.
 func (self *userToolSearch) admit(ctx context.Context, device *sidecart3.T3Device) {
+	self.t.Helper()
+	self.install(ctx, device.Sidecar())
+	self.awaitCaller(ctx, device)
+}
+
+// Gives a device the policy the case signed, as its own fetch would.
+func (self *userToolSearch) install(ctx context.Context, core *sidecar.Sidecar) {
 	t := self.t
 	t.Helper()
 	policy, err := self.policies.NewDevice(&computetest.FakePolicyDeviceArgs{
@@ -494,10 +503,9 @@ func (self *userToolSearch) admit(ctx context.Context, device *sidecart3.T3Devic
 	if err := policy.Fetcher.Fetch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := sidecar.InstallComputePolicyForTest(device.Sidecar(), policy.Store, policy.Gate); err != nil {
+	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
 		t.Fatal(err)
 	}
-	self.awaitCaller(ctx, device)
 }
 
 // Waits until the broker has read device's network as far as device has.

@@ -116,6 +116,12 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	t.Helper()
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agent(t, "release", due6ModelName("thr-strong"))
+	defer func() {
+		// what the run was asked and did is what tells why it did not go on
+		if t.Failed() {
+			t.Log(run.trace())
+		}
+	}()
 	run.seed(t, "BUILD.md", "The release build takes ten minutes.\n")
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
 	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask", question))})
@@ -1037,9 +1043,13 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	since := desk.clock.Now()
 	reads := desk.script(t, run.model, &due6Turn{text: "The build passed. The new hours can go out."})
 	reads.stall.Release()
-	files := desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
-		{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
-			"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))})
+	// a filing is this prompt's first write, so what the agent understood comes before it, as before any other
+	files := desk.script(t, run.model, &due6Turn{calls: due6Calls(
+		due6Evs(t, "plan-file", sidecar.AgentToolWorkPlan, map[string]any{"goal": "Leave the new hours to Dana", "done": "Their thread says what is left", "first_pass": []string{"file"},
+			"deadline": "in an hour", "steps": []map[string]any{{"id": "file", "title": "File the new hours", "state": "doing"}}}),
+		due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
+			{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
+				"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))})
 	files.stall.Release()
 	desk.script(t, run.model, &due6Turn{text: "The new hours wait for you in the README."}).stall.Release()
 	finish := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}

@@ -271,6 +271,10 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		if !broadcast.Person || broadcast.AgentSendToolResult == nil || broadcast.To != "*" || broadcast.Repo != hex.EncodeToString(me.AgentsRepoId[:]) {
 			t.Fatalf("Dana's broadcast: %+v", broadcast)
 		}
+		told := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
+			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, broadcast.Thread))
+		})
+		showUserBotOutput(closing, "phone", "the broadcast", userBot4Json(t, told), notice)
 		parser.awaitTurn(ctx, t, "the parser's turn on the broadcast")
 		journey.checkpoint(ctx, t, userBot3OfflineBroadcast, broadcast.Thread)
 		laptop.Start(ctx, t)

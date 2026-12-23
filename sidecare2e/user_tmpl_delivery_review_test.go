@@ -188,7 +188,7 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		// off in its settings, the same work goes to her tap unjudged. A template's page names no reviewer (QD-2203), so
 		// the version she approved is read
 		world.reviewerOff(ctx, t, installed, approved, repository, preview.Name)
-		store, err := world.laptop.app.Core().ProgramStore()
+		store, err := world.laptop.core.ProgramStore()
 		if err != nil {
 			t.Fatal(err)
 		}

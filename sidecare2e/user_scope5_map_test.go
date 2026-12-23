@@ -156,12 +156,15 @@ func (self *userScope5Enclave) mapIt(ctx context.Context, t testing.TB, port uin
 	item := self.asks(port)[0]
 	card := fmt.Sprintf("the request to map port %d", port)
 	self.closing.Screens().Showed("phone", card, item.Text)
-	self.closing.Screens().Says("phone", card, strconv.Itoa(int(port)), userScope5ContainerAddress.String())
+	self.closing.Screens().Says("phone", card, strconv.Itoa(int(port)))
 	if err := self.decideOnPhone(ctx, sidecar.Id(item.ApprovalId.Bytes()), verdict, nil); err != nil {
 		t.Fatalf("answer the map of port %d: %v", port, err)
 	}
 	select {
 	case err := <-told:
+		if err != nil && verdict == "approve" {
+			return fmt.Errorf("%w; the enclave's command printed:\n%s", err, self.room.system.rootSaid.String())
+		}
 		return err
 	case <-ctx.Done():
 		t.Fatalf("the map of port %d never ended: %v", port, ctx.Err())

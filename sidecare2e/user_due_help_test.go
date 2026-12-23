@@ -28,8 +28,9 @@ func TestE2eUserDue22Helps(t *testing.T) {
 	run := parStockRunFor(t, "DUE-22", 2)
 	closing := newParCaseClose(t, "DUE-22", "PAR-9 holds a seller's charges to its calls. This case asks what the laptop does beside one")
 	settings := defaultDueHostSettings("laptop")
-	// A volume of no stated speed holds no read back.
-	settings.BytesPerSecond = 0
+	// A volume of no stated speed holds no read back, and a helper counts what
+	// it may read against the memory that is free.
+	settings.BytesPerSecond, settings.Memory, settings.Available = 0, 4*due22AheadBytes, 3*due22AheadBytes
 	laptop := newDueHost(settings)
 	laptop.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .1 })
 	withParSellers(t, closing, 4*time.Minute, func(t testing.TB, ctx context.Context, sellers *parSellers) {
@@ -65,6 +66,9 @@ func TestE2eUserDue22Helps(t *testing.T) {
 				return event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("toolCallId", &id) && id == "due22-"+label
 			})
 			due22AwaitLowered(ctx, t, "the helper beside the "+label+" call", due22Later, 1)
+			// It reads on past the next look at the laptop.
+			read(func(*sidecar.HarnessHostSample) {})
+			due22AwaitLowered(ctx, t, "the helper beside the "+label+" call, later on", due22Later, 1)
 			during()
 			held.Release()
 			sellers.answered(ctx, t, agent, answer, parEngyModel)

@@ -131,7 +131,9 @@ func runUserMail6(t *testing.T) {
 		home.takeBack(ctx, t)
 		home.reportSpam(ctx, t)
 
-		if taken := reports.all(); len(taken) != 0 {
+		// a send reads its network's standing first, which reports nothing
+		taken := slices.DeleteFunc(reports.all(), func(route string) bool { return route == "GET /abuse/status" })
+		if len(taken) != 0 {
 			t.Errorf("URnetwork was told of spam it did not carry: %v", taken)
 		}
 		if after := userDecAbuseCaseCount(ctx); after != cases {
@@ -240,6 +242,8 @@ func (self *userMail6Home) linkCalendar(ctx context.Context, t testing.TB) {
 	if err := calendars.SetLink(encode()); err != nil {
 		t.Fatalf("save the calendar's link on the phone: %v", err)
 	}
+	// the phone keeps the calendar's password
+	self.statements = append(self.statements, "repo_create(secret) by phone")
 	for _, capture := range []func(kind string, value []byte){self.Privacy.Capture.AddSecret, self.closing.currentCapture().AddSecret} {
 		capture("calendar password", []byte(userCalendarPassword))
 	}
@@ -646,13 +650,17 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 			t.Fatalf("%s the report switches read %s, not %+v: %v", what, answer, want, err)
 		}
 	}
-	requireReport := func(what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
+	requireReportOn := func(device *bwApp, what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
 		t.Helper()
-		answered := self.tapReport(t, self.Receiver, message, noticeSeen)
+		answered := self.tapReport(t, device, message, noticeSeen)
 		if answered.Report == nil || answered.Report.Network != network || answered.Report.Provider != provider {
 			t.Fatalf("%s was answered %s %+v, not %s and %s", what, answered.Code, answered.Report, network, provider)
 		}
 		return answered.Report
+	}
+	requireReport := func(what string, message *sidecar.MailInboxMessage, noticeSeen bool, network string, provider string) *sidecar.MailSpamReportResult {
+		t.Helper()
+		return requireReportOn(self.Receiver, what, message, noticeSeen, network, provider)
 	}
 	prizes, service := self.Domains.Get(t, userMail6Prizes), self.Domains.Get(t, userMail6Lists)
 	taken := len(self.World.dnssec.sender.Mx().Transactions())
@@ -676,12 +684,8 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 	settings.NoticeSeen = true
 	requireSettings("after the notice", settings)
 
-	// a phone that reads its mail through the laptop leaves the report to it
-	if self.run.Variant != userVariantHosted {
-		if refused := self.tapReport(t, self.Handset, message, true); refused.Ok || refused.Code != "MAIL_REPORT_PAIRED" {
-			t.Errorf("a report on a paired phone was answered %+v", refused)
-		}
-	}
+	// and on Sam's phone, which reads the same mailbox
+	requireReportOn(self.Handset, "the phone's report", message, true, sidecar.MailSpamReportStateNotCarried, sidecar.MailSpamReportStateOff)
 
 	if answer, err := inbox.SetSpamReportSettings(`{"to_provider":true}`); err != nil || !strings.Contains(answer, `"ok":true`) {
 		t.Fatalf("turn reports to providers on: %s, %v", answer, err)
@@ -710,17 +714,17 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 // Holds the close to the journey, beside what Block Wizard's own close says of the devices.
 func (self *userMail6Home) finish(ctx context.Context, t testing.TB, letter string) {
 	t.Helper()
+	// what outside senders sent, which the network's edge took in on either
+	self.draws[sidecar.QuotaMeterMx] = int64(len(letter))
 	if self.run.Variant != userVariantHosted {
 		requireUserMailCommunity(ctx, t, self.bwCase)
 	} else {
-		self.draws[sidecar.QuotaMeterMx] = int64(len(letter))
 		self.draws[sidecar.QuotaMeterEvs] = int64(len(letter))
 	}
 	self.Privacy.Check(ctx, t)
 	if self.Handset.app.Core().StorageMode() != self.mode() {
 		t.Errorf("the phone's storage is %s", self.Handset.app.Core().StorageMode())
 	}
-	self.statements = append(self.statements, "repo_create(secret) by phone")
 }
 
 // Holds a case's network to Community: its mail asked nothing of the hosted stores, and api holds no log of it.
