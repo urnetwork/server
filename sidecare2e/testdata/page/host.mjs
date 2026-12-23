@@ -6,19 +6,21 @@
 //   node --liftoff-only host.mjs <the settings as JSON>
 //
 // Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), files (ur.io's
-// fileEditor.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the
-// services. Each line of stdin is one request with an id; each line of stdout answers one by its id, or tells an event,
-// a refusal of the page's policy, a console line, a message that crossed between the page and the key origin, or, where
-// settings hold test, a call of the page's local model, which a line of stdin with no id answers. With draws the key
-// origin's frame has a document it can draw in, where the person answers its private input dialog (frame_dom.mjs).
+// fileEditor.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's, whose files/ is the key origin's
+// private file system). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the services. Each line of stdin
+// is one request with an id; each line of stdout answers one by its id, or tells an event, a refusal of the page's
+// policy, a console line, a message that crossed between the page and the key origin, or, where settings hold test, a
+// call of the page's local model, which a line of stdin with no id answers. With draws the key origin's frame has a
+// document it can draw in, where the person answers its private input dialog (frame_dom.mjs).
 import {resolveObjectURL} from "node:buffer";
 import {createHash, generateKeyPairSync, randomBytes, sign} from "node:crypto";
-import {writeFileSync} from "node:fs";
+import {mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {Worker} from "node:worker_threads";
 import {browserFetch} from "./browser.mjs";
+import {DirectoryHandle, pick} from "./files.mjs";
 import {FrameDocument} from "./frame_dom.mjs";
 
 const settings = JSON.parse(process.argv[2]);
@@ -45,6 +47,7 @@ const connect = Object.values(stagedConfig.urls);
 // the person's setting refuses the key origin its storage.
 const databases = new Map();
 let storageBlocked = false;
+const privateFiles = join(settings.work, "files");
 const locks = new Map();
 let lockCount = 0;
 function nextHolder(name) {
@@ -110,7 +113,7 @@ function createWorker(threads) {
   const queued = [];
   let ready = false;
   const thread = new Worker(new URL("worker.mjs", import.meta.url), {workerData: {
-    keyOrigin: settings.key_origin, address: settings.address, connect, storageBlocked,
+    keyOrigin: settings.key_origin, address: settings.address, connect, storageBlocked, files: privateFiles,
     workerScript: pathToFileURL(join(settings.work, "worker.mjs")).href, indexedDbScript: pathToFileURL(settings.indexed_db).href,
     test: settings.test,
   }});
@@ -262,7 +265,7 @@ class Tab {
     this.navigator = this.window.navigator;
     this.outlet = new FileOutlet();
     let frame = null;
-    const contentWindow = {postMessage: (data, target) => {
+    const contentWindow = {postMessage: (data, target, ports = []) => {
       if (target !== settings.key_origin) return;
       tell({wire: {tab: name, to: "key origin", data}});
       if (this.forged) {
@@ -272,7 +275,7 @@ class Tab {
         for (const source of [{}, contentWindow]) fire(pageListeners, "message", {data: {...reply, id: data.id}, origin, source});
       }
       const copy = structuredClone(data);
-      queueMicrotask(() => fire(frameListeners, "message", {data: copy, origin: settings.page_origin, source: this.window}));
+      queueMicrotask(() => fire(frameListeners, "message", {data: copy, ports, origin: settings.page_origin, source: this.window}));
     }};
     this.window.postMessage = (data, target) => {
       if (target !== settings.page_origin) return refused("message to " + target);
@@ -364,6 +367,7 @@ async function answer(input) {
   }
   if (input.clear) {
     databases.clear();
+    rmSync(privateFiles, {recursive: true, force: true});
     return {};
   }
   if (input.fetch) {
@@ -387,6 +391,17 @@ async function answer(input) {
   if (input.files) return fileScreen(tab, input.files);
   if (input.memory) return {memory: await Promise.all(Array.from(tab.threads, memoryOf))};
   if (input.presence) return tab.client.answerPresence(input.presence, new PageEvent("click", tab.window.document));
+  if (input.export) {
+    // the storage screen's Export: into the folder the person picks, or part by part, each saved there as they click it
+    const folder = join(settings.work, input.export.into);
+    mkdirSync(folder, {recursive: true});
+    const progress = [];
+    const args = input.export.parts
+      ? {savePart: async ({name, file}) => writeFileSync(join(folder, name), Buffer.from(await file.arrayBuffer()))}
+      : {folder: new DirectoryHandle(folder)};
+    return {...await tab.client.storageExport({...args, onProgress: (told) => { progress.push(told); }}), told: progress.length};
+  }
+  if (input.import) return tab.client.storageImport(pick(join(settings.work, input.import.from), input.import.parts === true));
   if (input.call) return tab.client[input.call](...(input.args ?? []));
   if (input.foreign) {
     tab.foreign(input.foreign);

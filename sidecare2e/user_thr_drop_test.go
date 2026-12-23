@@ -80,7 +80,7 @@ func TestE2eUserThr12(t *testing.T) {
 		home.restore(ctx, t)
 		home.expire(ctx, t)
 		closing.settings.Privacy.UnshownKindReasons["Sam's notes on the cache"] = "the words are in the dropped files, and a sheet names files and shows none"
-		desk.closesThr(ctx, t, closing, map[string]string{"a repository's folder": home.app.dir, "a branch": "trip-notes"})
+		desk.closesThr(ctx, t, closing, map[string]string{"a repository's folder": home.app.dir, "a branch": "draft-notes"})
 	})
 }
 

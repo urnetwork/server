@@ -15,7 +15,6 @@ import (
 	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/protocol"
 )
 
 // Dana's NAS, which is her network's store.
@@ -162,14 +161,21 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 	})
 }
 
-// Makes Dana's vault on the store core uses, before the first change that would file it.
+// The vault of memberId, whose app core is, on the store core uses: the app makes it by itself as it opens (SITE-6,
+// DESIGN 11.12), so a case takes that one and files none beside it, which would lose to it or cost it its place.
 func makeUserPlanVault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, memberId sidecar.Id) sidecar.Id {
 	t.Helper()
-	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	return vault.RepoId()
+	vault := sidecar.Id{}
+	userRecoveryWait(ctx, t, "the app to make its member's vault", func() (bool, error) {
+		follower := core.ConfigFollower()
+		if follower == nil || follower.Client() == nil {
+			return false, errors.New("it follows no configuration yet")
+		}
+		stands := false
+		vault, stands = sidecar.NewRecordAuthView(follower.Client().State()).Vault(memberId)
+		return stands, errors.New("the configuration holds no vault of the member")
+	})
+	return vault
 }
 
 // Waits until a device reads its member's config from that vault.

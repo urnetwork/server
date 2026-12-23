@@ -194,17 +194,8 @@ func TestE2eUserMail1Phone(t *testing.T) {
 			t.Error(err)
 		}
 
-		effects.Read(userMail1ListEffect, func(ctx context.Context) ([]string, error) {
-			page, err := laptopMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderAll, Limit: mailSettings.ListEntryCount})
-			if err != nil {
-				return nil, err
-			}
-			ids := []string{}
-			for _, entry := range page.Entries {
-				ids = append(ids, entry.Entry.GetMessageId())
-			}
-			return ids, nil
-		})
+		// the last move put the message in the trash, where it still lies once
+		effects.Read(userMail1ListEffect, userMailHeld(laptopMail))
 		closing.leaveOut("the case reads the message, its marks and the agent's run on each device in the step that made them", sidecartest.CaseCheckRecord)
 		closing.leaveOut("the message is a few hundred bytes; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
 		closing.finish(ctx, t)

@@ -511,8 +511,9 @@ func TestE2eUserScope4OwnCloud(t *testing.T) {
 }
 
 // Step 1 on Google Cloud's other chip, SEV-SNP: with a signed policy and no ticket her enclaves there are made and
-// admitted by AMD's report, the Shielded VM's vTPM quote beside it and the release's signed measurements. Firmware that
-// Google did not endorse and another image are refused, and nothing is made once the policy expired.
+// admitted by AMD's report, the Shielded VM's vTPM quote beside it and the release's signed measurements, and restarted as
+// the next incarnation by the same. Firmware that Google did not endorse and another image are refused, and nothing is
+// made or restarted once the policy expired.
 func TestE2eUserScope4GoogleSnp(t *testing.T) {
 	runUserScope4OwnCloud(t, fault.Scope4GoogleSnpPolicy)
 }
