@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// How OVR-6 to OVR-10 end: in the shared close (INTEGRATION.md 10.3, case_close_test.go), which each case tells what its
+// How the overrun cases end (OVR-1 to OVR-5 by user_overrun_end_test.go too): in the shared close (INTEGRATION.md 10.3, case_close_test.go), which each case tells what its
 // networks came to. The case names every charge by hand from what its sellers were scripted to bill, so the ledger, the
 // charge rows and the case are three accounts of the same money.
 package sidecare2e
@@ -67,6 +67,11 @@ func userOvrVaultLog(names ...string) []string {
 // Their first agent makes the repo of their agents, and each agent one of its own.
 func userOvrAgentsLog(name string, count int) []string {
 	return append([]string{"repo_create(agents) by " + name + "'s laptop"}, slices.Repeat([]string{"repo_create(agent) by " + name + "'s laptop"}, count)...)
+}
+
+// openDana: her laptop adds her phone. The vault her app makes is one the close takes by itself.
+func userOvrDanaLog(agents int) []string {
+	return append([]string{"sidecar_admit by Dana's laptop"}, userOvrAgentsLog("Dana", agents)...)
 }
 
 // Ana takes count people in, each with a laptop.
@@ -225,14 +230,20 @@ func (self *userOvrWorld) end(ctx context.Context, said []string, networks ...*u
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 		})
 	}
-	for alarm, count := range alarms {
-		if err := closing.Surprises().Expect(userOvrAlarmReasons[alarm], sidecartest.CaseSurpriseAlarm,
-			fmt.Sprintf(`^urnetwork_compute_alarms_total\{kind=%s\} rose by %d$`, alarm, count), 1, 1); err != nil {
-			t.Fatal(err)
-		}
-	}
+	self.expectAlarms(alarms)
 	closing.expect(caseNetworks...)
 	closing.finish(ctx, t)
+}
+
+// The close takes the alarms the case raises on purpose, each kind as often as alarms says and no oftener.
+func (self *userOvrWorld) expectAlarms(alarms map[string]int) {
+	self.t.Helper()
+	for alarm, count := range alarms {
+		if err := self.closing.Surprises().Expect(userOvrAlarmReasons[alarm], sidecartest.CaseSurpriseAlarm,
+			fmt.Sprintf(`^urnetwork_compute_alarms_total\{kind=%s\} rose by %d$`, alarm, count), 1, 1); err != nil {
+			self.t.Fatal(err)
+		}
+	}
 }
 
 // The charges of runs calls of userOvrPast at SayGM, each by an agent with userOvrLeft of its day.

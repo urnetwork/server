@@ -226,6 +226,7 @@ func TestE2eUserTier8(t *testing.T) {
 		userFindAdmitPhone(ctx, t, sam.Owner(), phone.app)
 		world.awaitApiProjection(ctx, sam.Owner())
 		danaLaptop, miaTablet, anaLaptop := world.openLaptop(ctx, dana.Owner()), world.openLaptop(ctx, mia.Owner()), world.openLaptop(ctx, anasDevice)
+		note := world.closing.tierNote(ctx, t, team.WorldNetwork)
 		world.leaveFixturePlan(ctx, dana, sam, mia)
 
 		bearerOf := func(network *WorldNetwork) string {
@@ -559,6 +560,12 @@ func TestE2eUserTier8(t *testing.T) {
 		requireGrants("Mia's network", mia.Owner(), sidecar.ComputeMarketGooglePlay, pro.grantNanoUsd, last)
 		requireGrants("acme", anasDevice, sidecar.ComputeMarketStripe, mini.grantNanoUsd, 2)
 		checkUserPayPrivacy(t, world.World, nil)
+		word, err := phone.app.Compute().Tiers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.showed("Sam's phone", "the plan sheet", word, `"network_plan":"community"`)
+		world.closing.expect(tierDeskBuyer(dana), tierDeskPhoneBuyer(sam, phone), tierDeskBuyer(mia), tierSoloNetwork(team.WorldNetwork, note))
 	})
 }
 
