@@ -1126,12 +1126,15 @@ func thr5Close(ctx context.Context, t testing.TB, desk *due6Desk, runIds []sidec
 			return standing, nil
 		})
 	}
-	kind, laptop := "version of the notes in "+notes.String(), map[sidecar.Id]string{desk.core.Identity().SidecarId: thrCloseLaptop}
-	for version := range versionCount {
-		effects.Did(kind, caseFileVersion(due9NotesPath, version+1, thrCloseLaptop))
+	// Dana wrote the notes on her phone, and what an agent of the laptop pushed came after
+	kind := "version of the notes in " + notes.String()
+	devices := map[sidecar.Id]string{desk.core.Identity().SidecarId: thrCloseLaptop, desk.phone.core.Identity().SidecarId: thrClosePhone}
+	effects.Did(kind, caseFileVersion(due9NotesPath, 1, thrClosePhone))
+	for version := uint64(2); version <= versionCount; version += 1 {
+		effects.Did(kind, caseFileVersion(due9NotesPath, version, thrCloseLaptop))
 	}
 	effects.Read(kind, func(ctx context.Context) ([]string, error) {
-		return caseFileVersions(ctx, desk.core.EvsClient().Repo(notes), laptop, due9NotesPath)
+		return caseFileVersions(ctx, desk.core.EvsClient().Repo(notes), devices, due9NotesPath)
 	})
 }
 
@@ -1168,16 +1171,21 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	if gone == nil || gone.Id != parked.Id || gone.Outcome != sidecar.HarnessParkedWithdrawn {
 		t.Fatalf("the dropped push came to %+v", gone)
 	}
-	// the drop cancels the request itself, so a yes on the card she still has open is refused
-	if err := desk.phone.record.Flush(ctx); err != nil {
-		t.Fatalf("publish the phone's drop: %v", err)
-	}
-	if err := desk.gate.Inbox().Poll(ctx); err != nil {
-		t.Fatalf("read the phone's drop on the laptop: %v", err)
-	}
-	if _, err := desk.record.Approvals().Decision(ctx, parked.ApprovalId); !errors.Is(err, sidecar.ErrRecordApprovalCancelled) {
-		t.Errorf("the dropped push's request still stands on the laptop: %v", err)
-	}
+	// the laptop, whose call it was, cancels the request once the call is withdrawn, so a yes on the card she still has
+	// open is refused
+	awaitPassiveVaultT3(t, ctx, "the dropped push's request cancelled on the phone", func(ctx context.Context) (bool, error) {
+		if err := desk.record.Flush(ctx); err != nil {
+			return false, err
+		}
+		_, err := desk.phone.record.Approvals().Decision(ctx, parked.ApprovalId)
+		if errors.Is(err, sidecar.ErrRecordApprovalCancelled) {
+			return true, nil
+		}
+		if err == nil || errors.Is(err, sidecar.ErrRecordApprovalPending) {
+			return false, nil
+		}
+		return false, err
+	})
 	refused := make(chan bool, 1)
 	desk.phone.phone.app.GetApprovals().Decide(card.ApprovalId, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		refused <- err != nil || result == nil || !result.Ok
@@ -1234,13 +1242,16 @@ func thr5Nothing(ctx context.Context, t testing.TB, desk *due6Desk) {
 	}
 	run := desk.agent(t, "tidy", due6ModelName("thr-strong"))
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
-	desk.script(t, run.model, &due6Turn{text: "The shop opens at ten."}).stall.Release()
+	const answer = "The shop opens at ten."
+	desk.script(t, run.model, &due6Turn{text: answer}).stall.Release()
+	// THR-5's runs ask nothing, so its close finds no question filed, not of this answer either
+	desk.settings.Close.Effects().Refused(thrCloseQuestion, thrCloseKey(answer, run.agent.Run().Id()))
 	console.paste(ctx, t, "When does the shop open?")
 	if left := run.leftOpen(ctx, t, 1); len(left) != 0 {
 		t.Errorf("the run that left nothing lists %+v", left[0])
 	}
 	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
-	screen := console.await(ctx, t, "the answer", func(screen *userPar12Screen) bool { return screen.holds("The shop opens at ten.") })
+	screen := console.await(ctx, t, "the answer", func(screen *userPar12Screen) bool { return screen.holds(answer) })
 	if screen.holds("Left open") {
 		t.Errorf("the terminal says something was left:\n%s", screen)
 	}
