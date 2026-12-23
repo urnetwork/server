@@ -721,6 +721,8 @@ func (self *userFind3Journey) searchUnindexed(ctx context.Context, t testing.TB)
 	t.Helper()
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.core.id.String(), "off").Finish()
 	// the tainted run's file is held back in every search now, so the searches here leave its folder's level out
-	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") && !slices.Contains(args, "go") })
+	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") })
+	// every file a search leaves in is read now, one after the other, so the code searched is one folder of it
+	searches = append(searches, []string{"-t", "go", "-n", "parse_|Unit", "-g", "src/go/00/**"})
 	self.compare(ctx, t, self.desk, sidecar.HarnessToolRg, searches, func(args []string) string { return self.ripgrep(ctx, t, args...) })
 }
