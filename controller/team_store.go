@@ -13,9 +13,10 @@ package controller
 //	                   refund or a revocation ends what its payment gave, which a reversed refund gives back
 //
 // A period is credited once, by the App Store's transaction id or Google Play's order id, whichever message comes first
-// (model.AddTeamStorePeriod). The App Store's claims are verified against Apple's pinned roots before they come here,
-// and a Google Play purchase is read back from the Android Publisher API, so neither a report nor a push is trusted for
-// what was bought.
+// (model.AddTeamStorePeriod), and never once the store gave its money back, though the refund came first. An order
+// Google Play voided whose notice was lost is ended by the reconciler's refund leg (payment_reconcile_play_voided.go).
+// The App Store's claims are verified against Apple's pinned roots before they come here, and a Google Play purchase is
+// read back from the Android Publisher API, so neither a report nor a push is trusted for what was bought.
 //
 // The network is the one the purchase names, which the app sets to the Team's own id; one that names none is bound to
 // the network whose signed-in app reports it first, and a notice of it waits for that report. A purchase shared by an
@@ -166,6 +167,8 @@ func (self *TeamStore) report(ctx context.Context, period *model.TeamStorePeriod
 	case errors.Is(err, model.ErrPaymentNetworkNotFound):
 		computeStoreRecordUnowned(ctx, period.Market, period.PaymentId, "destination_deleted", &period.NetworkId)
 		return NewVerifyStorePurchaseInvalid(), nil
+	case errors.Is(err, model.ErrTeamStoreRefunded):
+		return NewVerifyStorePurchaseInvalid(), nil
 	case err != nil:
 		return nil, err
 	}
@@ -204,6 +207,15 @@ func (self *TeamStore) AppleNotification(ctx context.Context, notification Apple
 	if transaction.familyShared {
 		// a family member's copy names no account, and neither buys a Team nor ends the buyer's
 		return false, nil
+	}
+	if ends {
+		// before the binding is read: a report binds the purchase before it credits it, so the later of the two sees the
+		// other, and no report credits it from here on
+		var named *server.Id
+		if !transaction.unboundAccountToken {
+			named = &transaction.networkId
+		}
+		model.AddTeamStoreRefundInConn(nil, ctx, model.SubscriptionMarketApple, transaction.transactionId, named, notification.NotificationType)
 	}
 	networkId := &transaction.networkId
 	if transaction.unboundAccountToken {
@@ -246,21 +258,33 @@ func (self *TeamStore) AppleNotification(ctx context.Context, notification Apple
 		return false, nil
 	case errors.Is(err, model.ErrTeamStoreNotTeam):
 		appleRecordUnownedTransaction(ctx, notification, "network_no_team", networkId)
+	case errors.Is(err, model.ErrTeamStoreRefunded):
+		// the payment's own notice, sent again after its refund
+		return false, nil
 	}
 	return processed, err
 }
 
-// Ends what a payment gave, on file for support as a refund of Pro's is.
+// Ends what a payment gave.
 func (self *TeamStore) end(ctx context.Context, networkId server.Id, market model.SubscriptionMarket, paymentId string, reason string) error {
-	ended, err := model.EndTeamStorePayment(ctx, networkId, market, paymentId, self.now())
+	_, err := self.endInConn(nil, ctx, networkId, market, paymentId, reason)
+	return err
+}
+
+// Puts the refund of a payment on file and ends what the payment gave, on file for support as a refund of Pro's is.
+// ended is false where nothing of it stood.
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func (self *TeamStore) endInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, market model.SubscriptionMarket, paymentId string, reason string) (ended bool, returnErr error) {
+	model.AddTeamStoreRefundInConn(connOwner, ctx, market, paymentId, &networkId, reason)
+	ended, err := model.EndTeamStorePaymentInConn(connOwner, ctx, networkId, market, paymentId, self.now())
 	if errors.Is(err, model.ErrPaymentNetworkNotFound) || errors.Is(err, model.ErrTeamStoreNotTeam) {
 		// the network is gone, or was never a Team: nothing was credited
-		return nil
+		return false, nil
 	}
 	if err != nil || !ended {
-		return err
+		return false, err
 	}
-	return model.AddPaymentReconciliationEvent(ctx, &model.PaymentReconciliationEvent{
+	return true, model.AddPaymentReconciliationEventInConn(connOwner, ctx, &model.PaymentReconciliationEvent{
 		RunId:     server.NewId(),
 		Store:     string(market),
 		NetworkId: &networkId,
@@ -332,8 +356,13 @@ func (self *TeamStore) playPeriod(ctx context.Context, purchaseToken string, rep
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
 	}
 	networkId, err := self.play.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, reporter)
-	if err != nil {
+	if errors.Is(err, errComputePlayAccountId) {
 		return NewVerifyStorePurchaseInvalid(), nil
+	}
+	if err != nil {
+		// a lookup that failed says nothing of the purchase: an invalid answer would have the app finish it, and Google
+		// refund it, unacknowledged
+		return nil, err
 	}
 	if networkId == nil {
 		return nil, errors.New("team play: a subscription no account id or binding names")
@@ -342,7 +371,7 @@ func (self *TeamStore) playPeriod(ctx context.Context, purchaseToken string, rep
 		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
 	}
 	startTime, endTime, err := teamPlayPeriod(sub, months)
-	if errors.Is(err, errComputePlayAccountId) {
+	if err != nil {
 		return nil, err
 	}
 	period := &model.TeamStorePeriod{
@@ -359,11 +388,6 @@ func (self *TeamStore) playPeriod(ctx context.Context, purchaseToken string, rep
 		return verifyStatusResult(VerifyPurchaseStatusPending), err
 	}
 	result, err := self.report(ctx, period)
-	if err != nil {
-		// a lookup that failed says nothing of the purchase: an invalid answer would have the app finish it, and Google
-		// refund it, unacknowledged
-		return nil, err
-	}
 	if err != nil || result.Status != VerifyPurchaseStatusCredited && result.Status != VerifyPurchaseStatusAlreadyCredited {
 		return result, err
 	}
