@@ -33,12 +33,7 @@ func configureUserImportShares(t testing.TB, settings *WorldSettings) {
 	t.Helper()
 	// a front's issuer client reads the system roots
 	t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
-	hosts := defaultE2eHostsSettings()
-	if settings.Hosts != nil {
-		*hosts = *settings.Hosts
-	}
-	hosts.DnsRoot, hosts.TlsEdgeRoot = userStoreLabelRoot+".", userStoreLabelRoot
-	settings.Hosts = hosts
+	settings.Hosts.DnsRoot, settings.Hosts.TlsEdgeRoot = userStoreLabelRoot+".", userStoreLabelRoot
 	settings.Blocks = append(slices.DeleteFunc(slices.Clone(settings.Blocks), func(name string) bool { return name == WorldBlockDns }), WorldBlockSockets, WorldBlockTlsedge)
 	settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, "certs")
 }

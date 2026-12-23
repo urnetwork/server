@@ -191,6 +191,8 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Presence = settings.Presence
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
+		// a long case ends by its own time, and not by the world's before it
+		world.Hosts.CaseTimeout = max(world.Hosts.CaseTimeout, settings.Timeout+time.Minute)
 		if settings.Shares {
 			configureUserImportShares(t, world)
 		}
