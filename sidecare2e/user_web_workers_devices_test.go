@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,12 +25,14 @@ import (
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -212,6 +215,8 @@ type userWeb4Journey struct {
 	reports string
 	// where the laptop's forward to the queue listens
 	forward string
+	// the agent's session with the laptop's `ur mcp`, once it made its first call
+	agent *mcpclient.ClientSession
 
 	// how many jobs the laptop has given out
 	jobCount int
@@ -655,11 +660,36 @@ type userWeb4AgentSocket struct {
 	LocalPort  int    `json:"local_port"`
 }
 
+// One call of Dana's agent on the laptop, its result kept for the check that no login token is in one. The agent keeps one
+// session with the laptop's `ur mcp`, as an agent does: a request belongs to the session that filed it, and the same call
+// in another files its own.
 func (self *userWeb4Journey) callAgent(ctx context.Context, t testing.TB, tool string, arguments map[string]any, output any) {
 	t.Helper()
-	refusal, err := callUserStart2Mcp(ctx, self.world.World.T3().Net().Capture(), self.world.Laptop, tool, arguments, output)
-	if err != nil || refusal != nil {
-		t.Fatalf("the agent's %s: %v %+v\n%s", tool, err, refusal, self.world.Laptop.recentLog())
+	if self.agent == nil {
+		session, closeSession := openUserBot3LaptopMcp(ctx, t, self.world.Laptop.s5NativeUr)
+		self.agent = session
+		self.closes = append(self.closes, closeSession)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	result, err := self.agent.CallTool(callCtx, &mcpclient.CallToolParams{Name: tool, Arguments: arguments})
+	if err != nil || result.IsError {
+		t.Fatalf("the agent's %s: %v %+v\n%s", tool, err, result, self.world.Laptop.recentLog())
+	}
+	content, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.world.World.T3().Net().Capture().Add(sidecartest.PrivacyClassMcp, "MCP result of "+tool, content)
+	var envelope struct {
+		Truncated bool            `json:"truncated"`
+		Data      json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(content, &envelope); err != nil || envelope.Truncated || len(envelope.Data) == 0 {
+		t.Fatalf("the agent's %s gave no whole result: %v %s", tool, err, content)
+	}
+	if err := json.Unmarshal(envelope.Data, output); err != nil {
+		t.Fatalf("the agent's %s: %v %s", tool, err, envelope.Data)
 	}
 }
 
@@ -721,6 +751,9 @@ func (self *userWeb4Journey) agentListens(ctx context.Context, t testing.TB) {
 	if err := s5Wait(ctx, func() error {
 		*listening = userWeb4AgentSocket{}
 		self.callAgent(ctx, t, "socket_listen", arguments, listening)
+		if listening.ApprovalId != "" && listening.ApprovalId != pending.ApprovalId {
+			t.Fatalf("the agent's same listen asked Dana again: %+v after %+v", listening, pending)
+		}
 		if listening.Status != "listening" || !listening.Serving {
 			return fmt.Errorf("it answers %+v", listening)
 		}
