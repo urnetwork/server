@@ -33,6 +33,7 @@ const (
 
 func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
@@ -46,6 +47,9 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		world.desk.model.check(t)
 		world.phone.model.check(t)
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_one() {}")
+		closing.Screens().Says(userVariantLaptop, "ur rg", "fn parse_one() {}")
+		world.finish(ctx, t, closing, &userFindClose{statements: userFindStatements(run, "tree")})
 		run.Complete()
 	})
 }
@@ -130,6 +134,7 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 			t.Fatalf("ur rg %q over the sparse clone: %v (%s)", args, err, said.String())
 		}
 		printed := output.String()
+		showUserFind(userVariantLaptop, "ur rg", printed)
 		if err != nil {
 			printed += userFindNoMatch
 		}

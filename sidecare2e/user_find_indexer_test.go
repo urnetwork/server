@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -60,6 +61,7 @@ func openUserFindMeteredApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 
 func runUserFind2(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-2", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
@@ -90,6 +92,11 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 			}
 		}
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "an opened hit", userFindOldTitle)
+		closing.Screens().Says(userFindSamDevice, "an opened hit", userFindOldTitle)
+		world.finish(ctx, t, closing, &userFindClose{
+			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), statements: userFindStatements(run, "farm"),
+		})
 		run.Complete()
 	})
 }
@@ -167,8 +174,8 @@ func (self *userFind2Journey) fillArchive(ctx context.Context, t testing.TB) {
 	recentText := "Orchard rows planted in spring.\n"
 	old, recent := writeUserFindArchive(ctx, t, self.desk.core, evs, self.farm.id, self.oldText, recentText)
 	self.old = old
-	self.farm.files[userFindWinterPath], self.farm.versions[userFindWinterPath] = self.oldText, old.Version
-	self.farm.files[userFindSpringPath], self.farm.versions[userFindSpringPath] = recentText, recent.Version
+	self.farm.took(userFindDeskName, userFindWinterPath, self.oldText, old.Version)
+	self.farm.took(userFindDeskName, userFindSpringPath, recentText, recent.Version)
 
 	at := time.Now().UTC().Truncate(time.Second).Add(-userFindOldAge)
 	message := "From: Orchard supply <bills@supply.example>\r\nTo: Dana <" + address + ">\r\nSubject: " + userFindOldSubject + "\r\nDate: " + at.Format(time.RFC1123Z) +
@@ -388,6 +395,8 @@ func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	}
 	if file := userFindRead(ctx, t, self.phone.app.GetEvs(), hit.RepoId, hit.Path, hit.Version); string(file.Data) != self.oldText {
 		t.Fatalf("the phone opened the older file as %q", file.Data)
+	} else {
+		showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 	}
 
 	// the one that answered is killed, and the other answers
@@ -569,6 +578,8 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		}
 		if file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, hit.Path, hit.Version); string(file.Data) != oldText {
 			t.Fatalf("Sam's phone opened the older file as %q", file.Data)
+		} else {
+			showUserFind(userFindSamDevice, "an opened hit", string(file.Data))
 		}
 	}
 	allowed := self.opened.askedOf()[asked:]
@@ -595,6 +606,7 @@ func designateUserFindIndexer(ctx context.Context, t testing.TB, core *sidecar.S
 // Also: an indexer that holds the text of the files answers for it, then lies. Its answers are the case's.
 func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-2", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
@@ -649,6 +661,8 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		// she opens it: the text holds the word, so nobody is named, now or before the lies below
 		if file := userFindRead(ctx, t, world.phone.app.GetEvs(), farm.sdkId, userFindGatePath, 0); string(file.Data) != farm.files[userFindGatePath] {
 			t.Fatalf("the match opens as %q", file.Data)
+		} else {
+			showUserFind(userVariantPhone, "an opened hit", string(file.Data))
 		}
 		select {
 		case event := <-alarms:
@@ -693,6 +707,8 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		named(sidecar.SidecarSearchAlarmMismatch)
 		indexer.checkSizes(t)
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "an opened hit", "The orchard gate sticks")
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{farm}, statements: userFindStatements(run, "farm")})
 		run.Complete()
 	})
 }
