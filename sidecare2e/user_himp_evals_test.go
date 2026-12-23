@@ -75,13 +75,20 @@ func (self *himp7Dana) quote(model string) (sidecar.ProgramTemplateDraftQuote, e
 		ExtraNanoUsd: uint64(preview.AdditionalRuns)*self.runNanoUsd.Load() + uint64(preview.DraftSessions)*himp7SessionNanoUsd}, nil
 }
 
-// The drafts' setting on the suite's page in Dana's app.
+// The drafts' setting on the suite's page in Dana's app, which offers it once no run of the suite is under way.
 func (self *himp7Dana) setting(t testing.TB) *sidecar.ProgramTemplateDraftSettings {
 	t.Helper()
-	raw, err := self.laptop.app.Programs().Show(self.program.String())
-	page := userReviewJson[sidecar.ProgramPage](t, raw, err)
+	page := &sidecar.ProgramPage{}
+	awaitPassiveVaultWithinT3(t, t.Context(), tmplChecksRunWait, "the suite's last run to end in Dana's app", func(context.Context) (bool, error) {
+		raw, err := self.laptop.app.Programs().Show(self.program.String())
+		page = userReviewJson[sidecar.ProgramPage](t, raw, err)
+		if page.Schedule == nil {
+			return false, fmt.Errorf("the eval suite's page has no schedule: %s", raw)
+		}
+		return page.Schedule.LastOutcome != sidecar.ProgramScheduleRunning, nil
+	})
 	if page.TemplateDrafts == nil || page.TemplateDrafts.Repository != himp7Repository {
-		t.Fatalf("the eval suite's page has no setting for drafts: %s", raw)
+		t.Fatalf("the eval suite's page has no setting for drafts after a run that ended %s", page.Schedule.LastOutcome)
 	}
 	return page.TemplateDrafts
 }
