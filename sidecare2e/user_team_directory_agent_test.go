@@ -720,9 +720,17 @@ func (self *userTeam6Agents) takeNameBack(ctx context.Context, t testing.TB, ses
 		t.Fatalf("Ana's phone says %+v of a name that is hidden and not yet erased", result)
 	}
 	awaitPassiveVaultWithinT3(t, ctx, userTeam6DecideTimeout, "the name to leave the agent's listing", func(wait context.Context) (bool, error) {
-		stub := self.announcedRepo(wait, t, session)
-		return stub != nil && stub.Display == string(sidecar.DirectoryItemPrivate) && !named(stub), nil
+		return self.announcedRepo(wait, t, session) == nil, nil
 	})
+	// an agent is listed no private entry, and Ben's laptop holds the repo's id alone
+	id := self.repo.RepoId()
+	kept, err := self.ben.directory.List(&sidecar.DirectoryFilter{Kind: sidecar.DirectoryAnnouncementKindRepo, RepoId: &id, IncludePrivate: true})
+	if err != nil || len(kept) != 1 || kept[0].Display != sidecar.DirectoryItemPrivate {
+		t.Fatalf("Ben's laptop holds %+v of the repo whose name was taken back, want its id as private: %v", kept, err)
+	}
+	if text, err := proto.Marshal(kept[0].Announcement); err != nil || bytes.Contains(text, []byte(userTeam6AgentRepoName)) {
+		t.Fatalf("the private entry still holds the repo's name: %v", err)
+	}
 	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "every readable copy of the name to be erased", func(wait context.Context) (bool, error) {
 		// Ana's daemon erases at its next sync, which a listing of hers brings on
 		if _, err := self.ana.directory.List(nil); err != nil {
