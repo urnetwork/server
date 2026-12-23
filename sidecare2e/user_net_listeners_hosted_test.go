@@ -48,7 +48,7 @@ func TestE2eUserNet6(t *testing.T) {
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
-		home := newNet6Home(t, ctx, world)
+		home := newNet6Home(t, ctx, world, closing)
 		defer home.bridges.Close()
 		laptop, phone, desktop, cleo := home.laptop, home.phone, home.desktop, home.cleo
 		screens := closing.Screens()
@@ -102,6 +102,10 @@ func TestE2eUserNet6(t *testing.T) {
 		}
 		screens.Showed("Dana's laptop", "ur listeners", transcript)
 		screens.Says("Dana's laptop", "ur listeners", "dana-laptop", "3000 (node)", "this device only")
+		// The desktop publishes in its app, with no second reading of the notice.
+		if err := desktop.app.Listeners().Confirm(); err != nil {
+			t.Fatalf("Dana confirms the desktop's first list: %v", err)
+		}
 
 		row, took := phone.awaitRow(t, ctx, laptop, "the laptop's dev server", func(device *sidecar.ListenersAppDevice) bool {
 			entry := net6ShownEntry(device, "tcp", net6DevPort)
@@ -129,10 +133,7 @@ func TestE2eUserNet6(t *testing.T) {
 			t.Errorf("the phone opened %q", got)
 		}
 
-		// 2. The desktop publishes in its app, with no second reading of the notice. Its port 3000 is another address's.
-		if err := desktop.app.Listeners().Confirm(); err != nil {
-			t.Fatalf("Dana confirms the desktop's first list: %v", err)
-		}
+		// 2. The desktop's port 3000 is another address's.
 		row, _ = phone.awaitRow(t, ctx, desktop, "the desktop's dev server", func(device *sidecar.ListenersAppDevice) bool {
 			entry := net6ShownEntry(device, "tcp", net6DevPort)
 			return entry != nil && entry.Badge == "reachable"
@@ -176,18 +177,19 @@ func TestE2eUserNet6(t *testing.T) {
 			return entry != nil && entry.Desc == net6Label
 		})
 		wire := net6ShownEntry(row, "udp", net6WirePort)
-		if wire == nil || wire.Desc != "wireguard" || len(row.Entries) != 2 {
-			t.Errorf("after the labels and the hide Cleo's computer shows %+v", row.Entries)
+		if wire == nil || wire.Desc != "wireguard" || !slices.Equal(net6Ports(row), []string{"tcp/3000", "udp/51820"}) {
+			t.Errorf("after the labels and the hide Cleo's computer shows %s", userBot4Json(t, row))
 		}
 		cleo.refresh(t, ctx, laptop)
-		if row = cleo.row(t, laptop); len(row.Entries) != 2 || slices.ContainsFunc(row.Entries, net6OwnBadge) {
-			t.Errorf("Cleo's Refresh brought what only Dana's own devices see: %+v", row.Entries)
+		if row = cleo.row(t, laptop); !slices.Equal(net6Ports(row), []string{"tcp/3000", "udp/51820"}) || slices.ContainsFunc(row.Entries, net6OwnBadge) {
+			t.Errorf("Cleo's Refresh brought what only Dana's own devices see: %s", userBot4Json(t, row))
 		}
 		phone.refresh(t, ctx, laptop)
 		row = phone.row(t, laptop)
 		hidden, loopback := net6OwnEntry(row, "tcp", 3001), net6OwnEntry(row, "tcp", 3002)
-		if hidden == nil || !hidden.Hidden || loopback == nil || loopback.Badge != "this_device_only" || len(row.Entries) != 4 {
-			t.Errorf("Dana's phone shows of the laptop's own view %+v", row.Entries)
+		if hidden == nil || !hidden.Hidden || loopback == nil || loopback.Badge != "this_device_only" ||
+			!slices.Equal(net6Ports(row), []string{"tcp/3000", "tcp/3001", "tcp/3002", "udp/51820"}) {
+			t.Errorf("Dana's phone shows of the laptop's own view %s", userBot4Json(t, row))
 		}
 		screens.Showed("Dana's phone", "the laptop's list", userBot4Json(t, row))
 		screens.Says("Dana's phone", "the laptop's list", net6Label, `"badge":"this_device_only"`, `"hidden":true`)
@@ -203,6 +205,14 @@ func TestE2eUserNet6(t *testing.T) {
 			t.Errorf("Cleo opened %q", got)
 		}
 		cleo.requireAgentReads(t, ctx, laptop, "reachable")
+
+		// A server Dana starts now is on her phone within the minute. Nobody presses Refresh until it shows.
+		added := startNet6Program(t, ctx, "the laptop's second server", net6NewPort)
+		laptop.runs(added, net6NewPort)
+		addedShows := phone.watchRow(t, ctx, laptop, "the new server", func(device *sidecar.ListenersAppDevice) bool {
+			entry := net6ShownEntry(device, "tcp", net6NewPort)
+			return entry != nil && entry.Desc == "node" && entry.Badge == "reachable"
+		})
 
 		// An administrator narrows the rule to Dana's own devices: Cleo's badge and Cleo's Open change together.
 		home.saveListenersRule(t, ctx, "sidecar:"+phone.SidecarId().String(), "sidecar:"+desktop.SidecarId().String())
@@ -221,24 +231,23 @@ func TestE2eUserNet6(t *testing.T) {
 			t.Errorf("after the rule was narrowed the phone opened %q", got)
 		}
 
-		// A server Dana starts now is on her phone within the minute, with nobody pressing Refresh.
-		added := startNet6Program(t, ctx, "the laptop's second server", net6NewPort)
-		laptop.runs(added, net6NewPort)
-		_, took = phone.awaitRow(t, ctx, laptop, "the new server", func(device *sidecar.ListenersAppDevice) bool {
-			entry := net6ShownEntry(device, "tcp", net6NewPort)
-			return entry != nil && entry.Desc == "node" && entry.Badge == "reachable"
-		})
-		t.Logf("a new server showed on the phone after %v", took.Round(time.Second))
+		t.Logf("a new server showed on the phone after %v", addedShows().Round(time.Second))
+
+		// Dana shows the docs again.
+		terminal.confirm(t, ctx, "Unhide 3001?", "listeners", "unhide", "3001")
+		if words := terminal.planRun(t, ctx, "listeners", "refresh"); !strings.HasPrefix(words, "refreshed  this device") {
+			t.Errorf("ur listeners refresh said %q", words)
+		}
 
 		// 3. The dev server stops. Cleo's Refresh shows it gone, and so do the phone and the desktop's browser.
 		dev.stop()
 		cleo.refresh(t, ctx, laptop)
-		if row = cleo.row(t, laptop); net6ShownEntry(row, "tcp", net6DevPort) != nil || net6ShownEntry(row, "tcp", net6NewPort) == nil {
-			t.Errorf("after the dev server stopped Cleo's Refresh shows %+v", row.Entries)
+		if row = cleo.row(t, laptop); !slices.Equal(net6Ports(row), []string{"tcp/3001", "tcp/5173", "udp/51820"}) {
+			t.Errorf("after the dev server stopped Cleo's Refresh shows %s", userBot4Json(t, row))
 		}
 		phone.refresh(t, ctx, laptop)
 		if row = phone.row(t, laptop); net6ShownEntry(row, "tcp", net6DevPort) != nil {
-			t.Errorf("after the dev server stopped the phone's Refresh shows %+v", row.Entries)
+			t.Errorf("after the dev server stopped the phone's Refresh shows %s", userBot4Json(t, row))
 		}
 		net6Browse(t, ctx, desktop.discovery, desktop.changes, laptopPort, "")
 		phone.refused(t, ctx, "a server that had stopped", devUrl)
@@ -288,14 +297,15 @@ func TestE2eUserNet6(t *testing.T) {
 		})
 		closing.Plant(world.T3().Net().Capture(), "the label", net6Label)
 		closing.expect(&caseNetwork{
-			network: home.team.T3Network, client: phone.t3.Follower().Client(),
+			network: home.team.T3Network, client: phone.t3.Follower().Client(), reached: true,
 			deviceNames: map[sidecar.Id]string{
 				laptop.SidecarId(): "Dana's laptop", phone.SidecarId(): "Dana's phone", desktop.SidecarId(): "Dana's desktop", cleo.SidecarId(): "Cleo's computer",
 			},
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
-				"repo_create(team_directory) by Dana's laptop", "sidecar_admit by Dana's laptop", "sidecar_admit by Dana's laptop",
+				"sidecar_admit by Dana's laptop", "sidecar_admit by Dana's laptop", "repo_create(directory) by Dana's laptop",
 				"member_admit by Dana's laptop", "sidecar_admit by Dana's laptop", "repo_create(vault) by Dana's laptop",
+				"bridge_address by Dana's laptop", "bridge_address by Dana's desktop",
 			},
 		})
 		closing.finish(ctx, t)
@@ -319,7 +329,10 @@ func (self *net6Machine) requireAgentReads(t testing.TB, ctx context.Context, ho
 	}
 	entries := reply.Data.Devices[0].Entries
 	index := slices.IndexFunc(entries, func(entry *sidecar.ListenersToolEntry) bool { return strings.HasSuffix(entry.Address, ":3000") })
-	if len(entries) != 2 || index < 0 || entries[index].Badge != badge || entries[index].Description != net6Label || entries[index].DescriptionWriter != host.name {
+	kept := slices.ContainsFunc(entries, func(entry *sidecar.ListenersToolEntry) bool {
+		return strings.HasSuffix(entry.Address, ":3001") || strings.HasSuffix(entry.Address, ":3002")
+	})
+	if kept || index < 0 || entries[index].Badge != badge || entries[index].Description != net6Label || entries[index].DescriptionWriter != host.name {
 		shown, _ := json.Marshal(entries)
 		t.Errorf("Cleo's agent reads the laptop's list, which her screen shows %s, as %s", badge, shown)
 	}
