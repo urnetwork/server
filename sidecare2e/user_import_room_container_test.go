@@ -293,6 +293,9 @@ func (self *userImportRoomSystem) start(command *sidecar.EnclaveContainerCommand
 		return nil, err
 	}
 	run := &userParRun{command: strings.Join(argv, " "), process: cmd.Process.Pid, done: make(chan struct{})}
+	if user := slices.Index(command.Argv, "--setuid"); 0 <= user && user+1 < len(command.Argv) {
+		run.user = command.Argv[user+1]
+	}
 	self.userParContainer.runs = append(self.userParContainer.runs, run)
 	return &userParProcess{cmd: cmd, run: run}, nil
 }

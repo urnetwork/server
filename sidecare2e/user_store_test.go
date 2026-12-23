@@ -134,7 +134,8 @@ func TestE2eUserStore1(t *testing.T) {
 		closing.Screens().Says("phone", "repo", repoName)
 		for _, device := range network.Clients {
 			awaitPassiveVaultT3(t, ctx, "the repo's name on "+device.Name, func(context.Context) (bool, error) {
-				return device.Sidecar().StandingRepoNames()[coreRepoId] == repoName, nil
+				names, _ := device.Sidecar().StandingRepoNames()
+				return names[coreRepoId] == repoName, nil
 			})
 		}
 		url := "ur://" + laptop.label + "/" + repoName

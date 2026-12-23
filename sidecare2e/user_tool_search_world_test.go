@@ -801,7 +801,15 @@ func openUserToolSearchFile(core *sidecar.Sidecar, name string, raw []byte) (con
 	if !found {
 		return nil, true, errors.New("sealed for another network")
 	}
-	store, err := core.LocalStore().Directory("", string(raw[classAt:classAt+int(raw[classAt-1])]))
+	if path == "keychain.ur" {
+		// the network's keys alone, which no store opens
+		return nil, false, nil
+	}
+	local := core.LocalStore()
+	if scratch, found := strings.CutPrefix(path, ".scratch/"); found {
+		local, path = sidecar.ScratchStoreForTest(local), scratch
+	}
+	store, err := local.Directory("", string(raw[classAt:classAt+int(raw[classAt-1])]))
 	if err != nil {
 		return nil, true, err
 	}

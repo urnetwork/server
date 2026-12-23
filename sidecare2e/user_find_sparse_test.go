@@ -44,8 +44,8 @@ func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) {
 		journey.searchTerminal(ctx, t)
 		journey.searchPhone(ctx, t)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_one() {}")
 		closing.Screens().Says(userVariantLaptop, "ur rg", "fn parse_one() {}")

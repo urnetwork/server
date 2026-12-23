@@ -61,8 +61,8 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.erase(ctx, t)
 		journey.searchUnindexed(ctx, t)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		if run.Variant == userVariantStore {
 			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 				t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
