@@ -29,8 +29,8 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// An App Store subscription's move.
-type AppleSubscriptionMove struct {
+// A store subscription's move.
+type StorePurchaseMove struct {
 	// the network its purchases name
 	FromNetworkId server.Id
 	// the network that holds it
@@ -42,8 +42,8 @@ func GetAppleSubscriptionMoveInTx(
 	tx server.PgTx,
 	ctx context.Context,
 	originalTransactionId string,
-) *AppleSubscriptionMove {
-	move := &AppleSubscriptionMove{}
+) *StorePurchaseMove {
+	move := &StorePurchaseMove{}
 	err := tx.QueryRow(
 		ctx,
 		`

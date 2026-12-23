@@ -82,7 +82,7 @@ type appleOfferCodeBindingTx interface {
 	// CreditedNetworkId is the network the ledger credited the transaction to
 	CreditedNetworkId(transactionId string) (server.Id, bool)
 	// MovedTo is the subscription's move, nil when it never moved
-	MovedTo(originalTransactionId string) *model.AppleSubscriptionMove
+	MovedTo(originalTransactionId string) *model.StorePurchaseMove
 }
 
 type appleOfferCodeBindingResult struct {
@@ -340,7 +340,7 @@ func (self *appleOfferCodeBindingDbTx) CreditedNetworkId(transactionId string) (
 	return model.GetAppleTransactionNetworkIdInTx(self.tx, self.ctx, transactionId)
 }
 
-func (self *appleOfferCodeBindingDbTx) MovedTo(originalTransactionId string) *model.AppleSubscriptionMove {
+func (self *appleOfferCodeBindingDbTx) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
 	return model.GetAppleSubscriptionMoveInTx(self.tx, self.ctx, originalTransactionId)
 }
 

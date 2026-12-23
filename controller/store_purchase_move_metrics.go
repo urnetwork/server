@@ -14,7 +14,7 @@ var storePurchaseMoves = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "purchase_moves_total",
-	Help:      "Store purchases a restore moved to the account that made it, by market, by why the account they were on is gone (from: deleted, or unreachable_guest for a guest account that nobody can reach) and by what the move gave (credit: given, none for a period that was credited and has ended, unknown for one from before the ledger that support has to look up)",
+	Help:      "Store purchases a restore moved to the account that made it, by market, by why the account they were on is gone (from: deleted, or unreachable_guest for a guest account that nobody can reach) and by what the move gave (credit: given, none for a period that was credited and has ended, unknown for one from before the credits were kept in full, which support has to look up)",
 }, []string{"market", "from", "credit"})
 
 // What a move gave the account that made it.
@@ -30,9 +30,11 @@ const (
 func init() {
 	prometheus.MustRegister(storePurchaseMoves)
 	// every series from zero, so an increase sees each one's first count
-	for _, source := range []appleMoveSource{appleMoveSourceDeleted, appleMoveSourceUnreachableGuest} {
-		for _, credit := range []string{storeMoveCreditGiven, storeMoveCreditNone, storeMoveCreditUnknown} {
-			storePurchaseMoves.WithLabelValues(string(model.SubscriptionMarketApple), string(source), credit)
+	for _, market := range []string{model.SubscriptionMarketApple, model.SubscriptionMarketGoogle} {
+		for _, source := range []storeMoveSource{storeMoveSourceDeleted, storeMoveSourceUnreachableGuest} {
+			for _, credit := range []string{storeMoveCreditGiven, storeMoveCreditNone, storeMoveCreditUnknown} {
+				storePurchaseMoves.WithLabelValues(market, string(source), credit)
+			}
 		}
 	}
 }

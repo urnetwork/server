@@ -301,7 +301,7 @@ func TestAppleRefundReversalFollowsAMovedSubscription(t *testing.T) {
 	_, deletedNetworkId := env.addNetwork()
 	env.deleteNetwork(deletedNetworkId)
 	_, networkId := env.addNetwork()
-	env.state.moves["orig-tx-1"] = model.AppleSubscriptionMove{FromNetworkId: deletedNetworkId, ToNetworkId: networkId}
+	env.state.moves["orig-tx-1"] = model.StorePurchaseMove{FromNetworkId: deletedNetworkId, ToNetworkId: networkId}
 
 	purchase := reversalTestNow.Add(-5 * 24 * time.Hour)
 	reversalPayload := reversalTestNotification()

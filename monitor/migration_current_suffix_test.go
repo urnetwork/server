@@ -573,6 +573,14 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE gamma_payment_intent ALTER COLUMN beside_intent_ids SET DEFAULT '{}'::uuid[]`},
 		{name: "a Gamma purchase's awaited purchases required", version: server.GammaSecondPurchaseSchemaMigrationVersion(),
 			sql: `ALTER TABLE gamma_payment_intent ALTER COLUMN beside_intent_ids SET NOT NULL`},
+		// A Play purchase has one move, and one that was never credited reads null,
+		// not a time.
+		{name: "missing Play purchase moves", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
+			sql: `DROP TABLE play_purchase_move`},
+		{name: "Play purchase moved twice", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
+			sql: `ALTER TABLE play_purchase_move DROP CONSTRAINT play_purchase_move_pkey`},
+		{name: "uncredited Play purchase reads as credited", version: server.PlayPurchaseMoveSchemaMigrationVersion(),
+			sql: `ALTER TABLE play_purchase_move ALTER COLUMN credited_expiry_time SET DEFAULT now()`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.
