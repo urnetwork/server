@@ -566,6 +566,13 @@ func TestE2eUserNotice13(t *testing.T) {
 			codeSubject:  codeSubject, linkSubject: linkSubject, walkSubject: walkSubject,
 		}
 
+		// each switch she sets saves her network's settings, after which the laptop lets go of its log's older entries
+		hear := func() {
+			if err := closing.hearLog(ctx, laptop.Follower().Client()); err != nil {
+				t.Fatalf("read the network's log before a switch: %v", err)
+			}
+		}
+
 		// 1. Nobody has listed the mail on the desk, so a hit is its subject alone and goes by that. Then the agent lists
 		// it, and the entries that leaves name what the hits do not, and show how each message starts.
 		dana.checkAgent(ctx, t, "before a list", &notice13Sight{Mail: true})
@@ -583,6 +590,7 @@ func TestE2eUserNotice13(t *testing.T) {
 
 		// 2. She lets models read her sign-in mail: an agent's list then shows the link whole, and still no search finds
 		// it by its secret.
+		hear()
 		dana.set(ctx, t, `{"sign_in_mail":"allow"}`, func(key *sidecar.HarnessModelsKey) bool {
 			return key.SignInMailMode() == sidecar.HarnessSignInMailAllow
 		})
@@ -595,6 +603,7 @@ func TestE2eUserNotice13(t *testing.T) {
 		dana.checkPhone(ctx, t, "with sign-in mail allowed")
 
 		// She keeps her mail from every agent. Files are still found, and her own codes are still hers to see.
+		hear()
 		dana.set(ctx, t, `{"mcp_mail":false}`, func(key *sidecar.HarnessModelsKey) bool { return !key.McpMailOn() })
 		dana.checkAgent(ctx, t, "with mail kept from agents", &notice13Sight{})
 		refused := openNotice13Agent(ctx, t, desk)
