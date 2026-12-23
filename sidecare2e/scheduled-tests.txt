@@ -454,6 +454,7 @@ user stack hosted sidecare2e TestE2eUserMaildns12
 user stack hosted sidecare2e TestE2eUserMaildns12RefusedNs
 user stack hosted sidecare2e TestE2eUserMaildns13
 user stack hosted sidecare2e TestE2eUserMaildns14
+user stack hosted sidecare2e TestE2eUserMaildns14Guided
 user stack hosted sidecare2e TestE2eUserMaildns15
 user stack hosted sidecare2e TestE2eUserMaildns16
 user stack hosted sidecare2e TestE2eUserMaildns16Dropped
