@@ -52,7 +52,7 @@ func userImportSetupLog(page *sidecar.ProgramImportProgress) (phases []string, t
 }
 
 // Takes one action the import's page offers now, and answers the page it leaves.
-func (self *userImportRoomWorld) control(t testing.TB, name string, action string, review sidecar.ProgramSha256) *sidecar.ProgramImportProgress {
+func (self *userImportRoomWorld) takeAction(t testing.TB, name string, action string, review sidecar.ProgramSha256) *sidecar.ProgramImportProgress {
 	t.Helper()
 	raw, err := self.desk.app.Programs().ControlPack(fmt.Sprintf(`{"input":%q,"action":%q,"review":%q}`, name, action, review))
 	return decodeUserImport[sidecar.ProgramImportProgress](t, action+" of "+name, raw, err)
@@ -65,7 +65,7 @@ func (self *userImportRoomWorld) mustPress(t testing.TB, name string, action str
 	if page.Live != nil {
 		for _, offered := range page.Live.Actions {
 			if offered.Action == action {
-				return self.control(t, name, action, offered.Review)
+				return self.takeAction(t, name, action, offered.Review)
 			}
 		}
 	}
@@ -459,7 +459,7 @@ func TestE2eUserImp5(t *testing.T) {
 		if count := len(world.enclaves.rooms.all()); count != rooms || world.installed(t, docs.Name).Phase != "ready" {
 			t.Fatal("the offer stopped or started something by itself")
 		}
-		world.control(t, limited.Live.StopFirst.Input, "stop", limited.Live.StopFirst.Review)
+		world.takeAction(t, limited.Live.StopFirst.Input, "stop", limited.Live.StopFirst.Review)
 		stopped(onDocs)
 
 		// 5. the day's last start, and the one after it, which says when it can start again
