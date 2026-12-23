@@ -301,7 +301,7 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	defer cancel()
 	vm.Binding = readUserStartSelectionBinding(enrollCtx, t, vm.s5NativeUr, self.Network.NetworkId, vm.Name)
 	self.devices[vm.Binding.SidecarId], self.writers[vm.Binding.SidecarId] = vm.Name, true
-	self.selfAdmitted++
+	self.statements = append(self.statements, [2]string{"sidecar_admit", "by " + caseDelegationSigner})
 	client := self.Phone.app.Core().ConfigFollower().Client()
 	if err := s5Wait(enrollCtx, func() error {
 		if err := client.CatchUp(enrollCtx); err != nil {

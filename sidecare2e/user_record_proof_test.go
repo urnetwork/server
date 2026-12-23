@@ -1041,6 +1041,7 @@ func (self *rec5World) addRunner(ctx context.Context, t testing.TB) *sidecart3.T
 		t.Fatalf("the runner follows Ben's network: %v", err)
 	}
 	self.devices = map[sidecar.Id]string{devices[0].Sidecar().Identity().SidecarId: "runner"}
+	self.statements = append(self.statements, [2]string{"sidecar_admit", "by first device"})
 	return devices[0]
 }
 
