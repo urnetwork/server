@@ -62,8 +62,8 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		journey.withholdUntrusted(ctx, t, session)
 		journey.searchUnindexed(ctx, t, session)
 
-		world.desk.model.check(t)
-		world.phone.model.check(t)
+		world.desk.checkModel(t)
+		world.phone.checkModel(t)
 		if run.Variant == userVariantStore {
 			if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 				t.Fatalf("a Community network's search went to the hosted services: %+v", calls)
