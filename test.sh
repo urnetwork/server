@@ -311,10 +311,10 @@ while IFS= read -r d; do
         fi
         # highlight source files in this dir
         match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
-        if [[ "$d" == ./monitor ]]; then
-            source "$script_dir/local/monitor-parts.sh" || exit $?
-            if monitor_parts_apply "$@"; then
-                monitor_parts_run "$match" "$@" || exit $?
+        if [[ "$d" == ./monitor || "$d" == ./model ]]; then
+            source "$script_dir/local/test-parts.sh" || exit $?
+            if test_parts_apply "$d" "$@"; then
+                test_parts_run "$match" "$@" || exit $?
                 popd
                 continue
             fi
