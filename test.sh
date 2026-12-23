@@ -311,6 +311,14 @@ while IFS= read -r d; do
         fi
         # highlight source files in this dir
         match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
+        if [[ "$d" == ./monitor ]]; then
+            source "$script_dir/local/monitor-parts.sh" || exit $?
+            if monitor_parts_apply "$@"; then
+                monitor_parts_run "$match" "$@" || exit $?
+                popd
+                continue
+            fi
+        fi
         # go test -v "$@" | grep --color=always -e "^" -e "$match"
         GORACE="log_path=profile/race.out halt_on_error=1" "${package_launcher[@]}" go test -timeout 0 -v -race -cpuprofile profile/cpu -memprofile profile/memory "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
         pipeline_status=("${PIPESTATUS[@]}")
