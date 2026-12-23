@@ -141,6 +141,8 @@ func (self *thr15Program) scheduleToFinish(ctx context.Context, t testing.TB, re
 	// the card names the branch, where it goes and how
 	if review.Approval == nil || !strings.Contains(strings.Join(review.Approval.Lines(), "\n"), fmt.Sprintf("Finish this program’s own branch %q", self.branch)) {
 		t.Errorf("the approval of %s does not name its branch: %+v", self.name, review.Approval)
+	} else {
+		thrShowed(thrCloseLaptop, "the schedule of "+self.name, strings.Join(review.Approval.Lines(), "\n"), self.branch)
 	}
 	self.desk.approve(ctx, t, pending.ApprovalId.String())
 	file(sidecar.ProgramPageStateFiled)
@@ -329,9 +331,7 @@ func (self *thr15Program) wantMergePaused(ctx context.Context, t testing.TB, at 
 		t.Fatalf("the merge outside the approval waits as %+v", parked)
 	}
 	told := self.role.turn(t, "It stays open.")
-	if shown := self.desk.decide(ctx, t, parked.ApprovalId.String(), sdk.SidecarDecisionDeny); !strings.Contains(shown.Text, path) {
-		t.Errorf("Dana's phone shows the merge as %q", shown.Text)
-	}
+	thrShowed(thrClosePhone, "the merge that waits", self.desk.decide(ctx, t, parked.ApprovalId.String(), sdk.SidecarDecisionDeny).Text, path)
 	resumed := heard.await(ctx, t, "the end of the held merge", func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventCallResumed && event.Agent == agent.Id().String()
 	}).ParkedCall()
@@ -379,6 +379,8 @@ func TestE2eUserThr15(t *testing.T) {
 	evening.HarnessStrength, evening.Measured, evening.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
 	closing := newCaseClose(t, "THR-15", nil)
 	closing.leaveOut("the case reads who filed each thread, and its state and revision, on both devices as each night ends", sidecartest.CaseCheckRecord)
+	closing.settings.Privacy.UnshownKindReasons["the branch of nightly-links"] = "this program's branch has its own name, short enough for the line about it"
+	closing.settings.Privacy.UnshownKindReasons["the name of the programs' repository"] = "a schedule and a review name a repository in EVS by its id"
 	// her git remote names her network by its label
 	labels := func(settings *sidecar.SidecarSettings) { settings.UserRoot = userStoreLabelRoot }
 	withDueDesk(t, &dueOptions{Hour: 1, Models: served, StepWait: 90 * time.Second, Configure: labels, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
