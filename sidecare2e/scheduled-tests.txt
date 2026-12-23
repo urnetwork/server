@@ -1104,6 +1104,7 @@ user stack default sidecare2e TestE2eUserScrub15Reasoning
 user stack default sidecare2e TestE2eUserScrub15Program
 user stack default sidecare2e TestE2eUserScrub16
 user stack default sidecare2e TestE2eUserScrub17
+user stack default sidecare2e TestE2eUserScrub17Coverage
 user stack default sidecare2e TestE2eUserScrub18
 user stack default sidecare2e TestE2eUserScrub18Enclave
 user stack hosted sidecare2e TestE2eUserBw13 tags=sidecar_native_s5

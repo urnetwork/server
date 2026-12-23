@@ -153,48 +153,6 @@ func userHumanTyped(ctx context.Context, t testing.TB, window *userPar12Console,
 	window.await(ctx, t, "the masked value", func(screen *userPar12Screen) bool { return screen.prompt() == masked })
 }
 
-// What the newest Coverage of runId counts of the person's private values and inputs, as reader's copy of the vault
-// holds it. No Coverage entry of the run holds a text of private.
-func userHumanCounts(ctx context.Context, t testing.TB, writer *sidecar.SidecarRecord, reader *sidecar.RecordReader, vaultId, runId sidecar.Id, private ...string) *protocol.PrivateCounts {
-	t.Helper()
-	userBot4Flush(ctx, t, writer)
-	if err := reader.Sync(ctx, vaultId); err != nil {
-		t.Fatalf("read the run's Coverage: %v", err)
-	}
-	var newest *protocol.Coverage
-	newestSeq := uint64(0)
-	for _, entry := range reader.Entries(vaultId) {
-		header := entry.Header.Header
-		if entry.Kind() != sidecar.RecordKindCoverage || !slices.Equal(header.GetRunId(), runId.Bytes()) {
-			continue
-		}
-		body := &protocol.Coverage{}
-		if entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || proto.Unmarshal(entry.Body, body) != nil {
-			t.Fatal("a Coverage entry of the run's does not read")
-		}
-		for _, value := range private {
-			if strings.Contains(string(entry.Body), value) {
-				t.Fatalf("a Coverage entry holds %q", value)
-			}
-		}
-		if newestSeq < header.GetSeq() {
-			newest, newestSeq = body, header.GetSeq()
-		}
-	}
-	if newest == nil {
-		t.Fatal("the run has no Coverage")
-	}
-	return newest.GetPrivate()
-}
-
-// Requires that the run counts asked private inputs, of them answered and declined, and no value in a log.
-func requireUserHumanCounts(t testing.TB, counts *protocol.PrivateCounts, asked, answered, declined uint64) {
-	t.Helper()
-	if counts.GetInputsAsked() != asked || counts.GetInputsAnswered() != answered || counts.GetInputsDeclined() != declined || counts.GetValuesInLogs() != 0 {
-		t.Fatalf("the run's Coverage counts %v, want %d private inputs asked, %d answered, %d declined and no value in a log", counts, asked, answered, declined)
-	}
-}
-
 // A script that asks for one private value in a call to path, waits, and ends with after once it reads how the call
 // ended.
 func userHumanAsking(t testing.TB, prompt, callId, path, standIn, after string) []*computetest.ScriptedTurn {
@@ -272,7 +230,8 @@ func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 		}
 		sam.privacy.Add(sidecartest.PrivacyClassMcp, "the laptop's console", []byte(window.sentWhole()))
 		sam.captureAgent(t, agent)
-		requireUserHumanCounts(t, userHumanCounts(ctx, t, sam.reader, sam.reader.Reader(), sam.vaultId, userHumanRunId(agent), typed, label), 2, 0, 2)
+		awaitUserPrivateCounts(ctx, t, sam.reader, sam.reader.Reader(), sam.vaultId, userHumanRunId(agent),
+			&protocol.PrivateCounts{InputsAsked: 2, InputsDeclined: 2}, typed, label)
 		stock.pass()
 	})
 }
@@ -385,18 +344,19 @@ func TestE2eUserHuman7Console(t *testing.T) {
 			}
 		}
 		for _, run := range []struct {
-			agent              *userHumanAgent
-			answered, declined uint64
-		}{{agent: helper, answered: 1}, {agent: pushing, declined: 1}} {
+			agent  *userHumanAgent
+			counts *protocol.PrivateCounts
+		}{{agent: helper, counts: &protocol.PrivateCounts{InputsAsked: 1, InputsAnswered: 1}},
+			{agent: pushing, counts: &protocol.PrivateCounts{InputsAsked: 1, InputsDeclined: 1}}} {
 			dana.captureAgent(t, run.agent)
-			counts := userHumanCounts(ctx, t, dana.reader, dana.reader.Reader(), dana.vaultId, userHumanRunId(run.agent), password, "Registry", "Push token", userHumanRegistryHost)
-			requireUserHumanCounts(t, counts, 1, run.answered, run.declined)
+			awaitUserPrivateCounts(ctx, t, dana.reader, dana.reader.Reader(), dana.vaultId, userHumanRunId(run.agent), run.counts,
+				password, "Registry", "Push token", userHumanRegistryHost)
 			card, err := desk.harness.RunCard(ctx, run.agent.agent.Id(), userHumanRunId(run.agent))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if card.Private == nil || !proto.Equal(card.Private.Coverage(), counts) {
-				t.Fatalf("the run's card counts %+v, and its Coverage %v", card.Private, counts)
+			if !proto.Equal(card.Private.Coverage(), run.counts) {
+				t.Fatalf("the run's card counts %+v, and its Coverage %v", card.Private, run.counts)
 			}
 			run.agent.agent.Close()
 		}
@@ -528,7 +488,8 @@ func TestE2eUserHuman9Schedule(t *testing.T) {
 			t.Fatalf("the scheduled push took %d touches and left %d turns", touches, desk.model.Remaining())
 		}
 		dana.captureAgent(t, run)
-		requireUserHumanCounts(t, userHumanCounts(ctx, t, dana.reader, dana.reader.Reader(), dana.vaultId, userHumanRunId(run), password, "Registry"), 1, 1, 0)
+		awaitUserPrivateCounts(ctx, t, dana.reader, dana.reader.Reader(), dana.vaultId, userHumanRunId(run),
+			&protocol.PrivateCounts{InputsAsked: 1, InputsAnswered: 1}, password, "Registry")
 		stock.pass()
 	})
 }

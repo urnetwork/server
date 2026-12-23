@@ -1637,8 +1637,8 @@ func TestE2eUserHuman10Service(t *testing.T) {
 			}
 			// so does its Coverage, which her laptop reads with no value and no label in it, and which finds none in a log
 			answered, declined := counted["answered typed"]+counted["answered saved"], counted["declined"]
-			requireUserHumanCounts(t, userHumanCounts(ctx, t, dana.record, dana.reader.Reader(), dana.vaultId, userHumanRunId(run), private...),
-				uint64(answered+declined), uint64(answered), uint64(declined))
+			awaitUserPrivateCounts(ctx, t, dana.record, dana.reader.Reader(), dana.vaultId, userHumanRunId(run), &protocol.PrivateCounts{
+				InputsAsked: uint64(answered + declined), InputsAnswered: uint64(answered), InputsDeclined: uint64(declined)}, private...)
 		}
 
 		// everything Dana's own devices keep or show of the two runs
