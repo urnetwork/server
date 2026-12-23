@@ -37,7 +37,7 @@ const userOvrChargedText = "SayGM charged $2.00: $1.95 past build-helper's daily
 // charged the $2.00, $1.95 of it past the budget, and the next call waits for her raise. Another agent with room calls
 // on, and neither another model within its reservation nor an alias of the declared one asks her anything.
 func TestE2eUserOvr1(t *testing.T) {
-	runUserOvr(t, "OVR-1", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+	runUserOvr(t, "OVR-1", userOvrClosedSettings(), func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana := world.openDana(ctx, "dana-overrun")
 		desk, networkId, funding := dana.desk, dana.networkId, world.settings.FundingNanoUsd
@@ -194,7 +194,11 @@ func TestE2eUserOvr1(t *testing.T) {
 		// Release-notes asks for more itself, and Dana answers it with ur approve on her phone.
 		desk.close(writer)
 		dana.raiseByTool(ctx, writerId)
-		checkUserPayPrivacy(t, world.World, world.serviceLog, task, answer, next, nextAnswer, notes, notesAnswer, aliasAnswer)
+		dana.came(ctx, []string{task, answer, next, nextAnswer, notes, notesAnswer, aliasAnswer}, &userOvrCame{saygm: "in use", engy: "in use", costs: []userOvrCost{
+			{model: "engy-" + userOvrEarlier, amount: userOvrEarlierWorst, count: 5}, {model: "saygm-" + userOvrR2, amount: userOvrPastCharge, count: 1},
+			// build-helper's next call and the three that read its balance, the notes and their alias, and the four of the raise
+			{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1 + 3 + 2 + 4}, {model: "saygm-" + userOvrR2, amount: 3 * userOvrCent, count: 1},
+		}})
 	})
 }
 
@@ -283,7 +287,7 @@ func (self *userOvrDana) raiseByTool(ctx context.Context, agentId sidecar.Id) {
 // Also, the day rolls over: a budget the broker charged past its cap refuses until midnight UTC, and the new day starts
 // at zero.
 func TestE2eUserOvr1Midnight(t *testing.T) {
-	runUserOvr(t, "OVR-1", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+	runUserOvr(t, "OVR-1", userOvrClosedSettings(), func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana := world.openDana(ctx, "dana-overrun-midnight")
 		desk, networkId := dana.desk, dana.networkId
@@ -291,14 +295,15 @@ func TestE2eUserOvr1Midnight(t *testing.T) {
 		agentId := desk.billed(ctx, agent)
 		// Build-helper did today's earlier work on Dana's other computer, which her laptop does not count.
 		dana.spend(ctx, agentId, 495*userOvrCent)
+		const task, next, last = "Summarize the failing build.", "Try the build again.", "Try the build once more."
 		world.saygm.Script(userOvrPast("The linker ran out of memory."))
-		desk.prompt(agent, "Summarize the failing build.")
+		desk.prompt(agent, task)
 		desk.dismiss(ctx, agent, desk.failure(ctx, agent, userOvrSaygmFlash, sidecar.InferErrorModelRefused, ""))
 		desk.settled(ctx)
 		world.checkCounted(ctx, "after the overrun", networkId, agentId, computemodel.ComputeBudgetAgent, computemodel.ComputeBudgetPeriodDay, 695*userOvrCent, 0)
 		desk.close(agent)
 		agent = desk.open("build-helper", userOvrSaygmFlash)
-		desk.prompt(agent, "Try the build again.")
+		desk.prompt(agent, next)
 		desk.dismiss(ctx, agent, desk.failure(ctx, agent, userOvrSaygmFlash, sidecar.InferErrorInsufficientQuota, "the agent budget for the day ran out"))
 		if calls := len(world.saygm.Calls()); calls != 1 {
 			t.Fatalf("SayGM served %d calls past the spent day", calls)
@@ -308,12 +313,14 @@ func TestE2eUserOvr1Midnight(t *testing.T) {
 		world.checkCounted(ctx, "at midnight", networkId, agentId, computemodel.ComputeBudgetAgent, computemodel.ComputeBudgetPeriodDay, 0, 0)
 		const answer = "It links with more memory."
 		world.saygm.Script(userOvrAnswer(answer))
-		desk.prompt(agent, "Try the build once more.")
+		desk.prompt(agent, last)
 		desk.answered(ctx, agent, answer, userOvrSaygmFlash)
 		desk.settled(ctx)
 		world.checkCounted(ctx, "in the new day", networkId, agentId, computemodel.ComputeBudgetAgent, computemodel.ComputeBudgetPeriodDay, userOvrSmallCharge, 0)
 		desk.checkBalance(ctx, "in the new day", world.settings.FundingNanoUsd-695*userOvrCent-userOvrSmallCharge, 0)
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 0)
+		dana.came(ctx, []string{task, next, last, answer}, &userOvrCame{saygm: "in use", engy: "in use",
+			costs: append(userOvrOverrunCosts(1), userOvrCost{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1})})
 	})
 }
 
@@ -403,7 +410,7 @@ func (self *userOvrDana) checkOpen(ctx context.Context, label string, count int6
 // so $5 passes the network's budgets and its balance falls to -$1. Local work, a file and a page go on, remote calls and
 // searches wait for the top-up, and then the other agents go on two at a time.
 func TestE2eUserOvr2(t *testing.T) {
-	settings := defaultUserOvrSettings()
+	settings := userOvrClosedSettings()
 	// what the agents' earlier work leaves of it is the $5 the case starts with
 	settings.FundingNanoUsd, settings.Search = 2750*userOvrCent, true
 	runUserOvr(t, "OVR-2", settings, func(ctx context.Context, world *userOvrWorld) {
@@ -486,7 +493,9 @@ func TestE2eUserOvr2(t *testing.T) {
 		// Every charge is the network's, whole.
 		world.book(ctx, networkId, 10)
 		dana.checkOwed(ctx, len(hands))
-		checkUserPayPrivacy(t, world.World, world.serviceLog, ask, again, userOvrShelf, userOvrGuide)
+		dana.came(ctx, []string{ask, again, userOvrShelf, userOvrGuide}, &userOvrCame{saygm: "kept", engy: "in use", toppedUp: 1000 * userOvrCent, costs: []userOvrCost{
+			{model: userOvrDayWork, amount: 450 * userOvrCent, count: len(hands)}, {model: "saygm-" + userOvrR2, amount: userOvrR2Worst, count: len(hands)},
+		}})
 	})
 }
 
@@ -598,7 +607,7 @@ func (self *userOvrDana) checkOwed(ctx context.Context, agents int) {
 // Also, a TEE call and a search are never charged past their holds: each is held at the most it may cost, and a TEE
 // provider's record of more tokens than its model takes is no charge.
 func TestE2eUserOvr2Holds(t *testing.T) {
-	settings := defaultUserOvrSettings()
+	settings := userOvrClosedSettings()
 	settings.Tee, settings.Search = true, true
 	runUserOvr(t, "OVR-2", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
@@ -672,6 +681,12 @@ func TestE2eUserOvr2Holds(t *testing.T) {
 			t.Error("the broker settled a record of more tokens than the model takes")
 		}
 		desk.checkBalance(ctx, "after the record past the model's bounds", funding-hold-userPay7SearchPrice, hold)
+		corrected := world.correctRecord(ctx, 1_000, 250)
+		desk.checkBalance(ctx, "after the record was put right", funding-hold-userPay7SearchPrice-corrected, 0)
+		dana.came(ctx, []string{ask, answer, task, found}, &userOvrCame{saygm: "in use", engy: "in use", costs: []userOvrCost{
+			{model: userOvrTeeCharged, amount: hold, count: 1}, {model: userOvrTeeCharged, amount: corrected, count: 1},
+			{kind: computemodel.ComputeChargeKindWebSearch, amount: userPay7SearchPrice, count: 1},
+		}})
 	})
 }
 
@@ -680,7 +695,7 @@ func TestE2eUserOvr2Holds(t *testing.T) {
 // tagged device, member or process under a harness sees or answers the question. A second overrun adds to it, and Ben's
 // Keep using, in his console, closes it for everyone.
 func TestE2eUserOvr3(t *testing.T) {
-	runUserOvr(t, "OVR-3", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+	runUserOvr(t, "OVR-3", userOvrClosedSettings(), func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		acme := world.openTeam(ctx, "acme", &userOvrTeamSettings{Admins: true, Bystander: true, MemberPhone: true, RunnerTag: "ci"})
 		ana, ben, dee, cleo := acme.ana, acme.ben, acme.dee, acme.cleo
@@ -819,14 +834,14 @@ func TestE2eUserOvr3(t *testing.T) {
 		if shown := ana.checkPrints(ctx, nil, "status"); strings.Contains(shown, "SayGM") {
 			t.Errorf("ur status still asks Ana:\n%s", shown)
 		}
-		checkUserPayPrivacy(t, world.World, world.serviceLog, task, again, ask, said, "The linker ran out of memory.")
+		acme.came(ctx, []string{task, again, ask, said, "The linker ran out of memory."}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(2)})
 	})
 }
 
 // Also, in her own network Dana is asked, about a budget that is her own, and answers at her terminal. SayGM kept tells
 // her of its overruns once a day and never asks or pauses again (D-OVR-7).
 func TestE2eUserOvr3Personal(t *testing.T) {
-	runUserOvr(t, "OVR-3", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+	runUserOvr(t, "OVR-3", userOvrClosedSettings(), func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		dana := world.openDana(ctx, "dana-asked")
 		desk, memberId := dana.desk, dana.laptop.device.MemberId
@@ -878,7 +893,7 @@ func TestE2eUserOvr3Personal(t *testing.T) {
 				t.Errorf("%s's overrun after Keep using left the question %+v", step.agent, saygm)
 			}
 		}
-		checkUserPayPrivacy(t, world.World, world.serviceLog, task)
+		dana.came(ctx, []string{task}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(4)})
 	})
 }
 
@@ -887,7 +902,7 @@ func TestE2eUserOvr3Personal(t *testing.T) {
 // a call made before the stop settles and everything else goes on. Ana's Use again brings SayGM back, and its next
 // overrun asks again.
 func TestE2eUserOvr4(t *testing.T) {
-	settings := defaultUserOvrSettings()
+	settings := userOvrClosedSettings()
 	settings.Tee, settings.Search = true, true
 	runUserOvr(t, "OVR-4", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
@@ -975,14 +990,16 @@ func TestE2eUserOvr4(t *testing.T) {
 		if spend := userOvrDecode[sidecar.ComputeSpendView](t, "Acme's spend", answer, err); spend.AllTotal == nil || spend.AllTotal.AmountNanoUsd != spent || spend.AllTotal.RefundedNanoUsd != 0 {
 			t.Errorf("Acme's spend totals %+v, want %d with nothing refunded", spend.AllTotal, spent)
 		}
-		checkUserPayPrivacy(t, world.World, world.serviceLog, task, early, earlyAnswer, next, nextAnswer, plan, back, backAnswer, again)
+		acme.came(ctx, []string{task, early, earlyAnswer, next, nextAnswer, plan, back, backAnswer, again}, &userOvrCame{saygm: "in use", engy: "in use",
+			costs: append(append(userOvrOverrunCosts(2), others.costs...),
+				userOvrCost{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 2}, userOvrCost{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1})})
 	})
 }
 
 // Nobody answers acme's question about SayGM. Its calls go on until a second overrun, eleven days on, pauses it alone,
 // through a lost cache and a month and a half, until Ana's Keep using. A later pause ends with her Stop using.
 func TestE2eUserOvr5(t *testing.T) {
-	settings := defaultUserOvrSettings()
+	settings := userOvrClosedSettings()
 	settings.Tee, settings.Search = true, true
 	runUserOvr(t, "OVR-5", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
@@ -1104,17 +1121,22 @@ func TestE2eUserOvr5(t *testing.T) {
 		}
 		world.checkBrokerRefuses(ctx, cleo.caller, computeservice.ComputeDirectRefusedStopped)
 		ana.checkBalance(ctx, "at the end", settings.FundingNanoUsd-spent, 0)
-		checkUserPayPrivacy(t, world.World, world.serviceLog, task, going, goingAnswer, lint, next, nextAnswer, plan, pack, back, backAnswer)
+		acme.came(ctx, []string{task, going, goingAnswer, lint, next, nextAnswer, plan, pack, back, backAnswer}, &userOvrCame{saygm: "stopped", engy: "kept",
+			costs: append(append(userOvrOverrunCosts(4), others.costs...),
+				userOvrCost{model: userOvrDayWork, amount: userOvrDayWorkCharge, count: 1}, userOvrCost{model: "engy-" + userOvrR2, amount: userOvrPastCharge, count: 1},
+				userOvrCost{model: "saygm-" + userOvrR2, amount: 3 * userOvrCent, count: 1},
+				userOvrCost{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 2}, userOvrCost{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1})})
 	})
 }
 
 // Also, a second overrun on day 35, past the thirty days of the first, adds to the question and pauses nothing, and a
 // mismatch within its reservation counts toward no pause. The third, five days on, does pause.
 func TestE2eUserOvr5Window(t *testing.T) {
-	runUserOvr(t, "OVR-5", defaultUserOvrSettings(), func(ctx context.Context, world *userOvrWorld) {
+	runUserOvr(t, "OVR-5", userOvrClosedSettings(), func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
 		acme := world.openTeam(ctx, "acme-window", &userOvrTeamSettings{})
 		cleo := acme.cleo
+		const task, lengthen = "Summarize the failing build.", "Lengthen the notes."
 		first := world.computeLedgerWorld.clock.Now().UTC().Truncate(24 * time.Hour).Add(33 * time.Hour)
 		for _, step := range []struct {
 			day    int
@@ -1125,7 +1147,7 @@ func TestE2eUserOvr5Window(t *testing.T) {
 		}{{1, "build-helper", 1, 1, false}, {35, "test-runner", 2, 1, false}, {40, "lint-runner", 3, 2, true}} {
 			acme.advanceDay(ctx, first.AddDate(0, 0, step.day-1))
 			agent, _ := cleo.openWithLeft(ctx, step.agent, userOvrSaygmFlash, 5*userOvrCent)
-			cleo.overrun(ctx, agent, "Summarize the failing build.")
+			cleo.overrun(ctx, agent, task)
 			if question := acme.question(ctx, step.count, true); question.Paused != step.paused {
 				t.Errorf("on day %d the question is %+v, want it paused: %t", step.day, question, step.paused)
 			}
@@ -1140,7 +1162,7 @@ func TestE2eUserOvr5Window(t *testing.T) {
 			// another model at $0.03 stays within what a new agent's call reserves, and closes SayGM's model to its run
 			writer := cleo.open("release-notes-"+strconv.Itoa(step.day), userOvrSaygmFlash)
 			world.saygm.Script(userOvrServed("Longer notes.", userOvrR2, 500, 500))
-			cleo.prompt(writer, "Lengthen the notes.")
+			cleo.prompt(writer, lengthen)
 			cleo.dismiss(ctx, writer, cleo.failure(ctx, writer, userOvrSaygmFlash, sidecar.InferErrorModelRefused, ""))
 			cleo.settled(ctx)
 			if question := acme.question(ctx, step.count, true); question.Paused {
@@ -1150,6 +1172,8 @@ func TestE2eUserOvr5Window(t *testing.T) {
 		if served := userOvrMismatches(ctx, world, acme.networkId); served != 5 {
 			t.Errorf("%d calls were counted as served by another model, want 5", served)
 		}
+		acme.came(ctx, []string{task, lengthen}, &userOvrCame{saygm: "paused", engy: "in use",
+			costs: append(userOvrOverrunCosts(3), userOvrCost{model: "saygm-" + userOvrR2, amount: 3 * userOvrCent, count: 2})})
 	})
 }
 
