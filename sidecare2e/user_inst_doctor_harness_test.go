@@ -381,7 +381,8 @@ func TestE2eUserInst22Team(t *testing.T) {
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
-				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone", "member_admit by acme's first device", "sidecar_admit by Ben's phone",
+				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone",
+				"member_admit by acme's first device", "sidecar_admit by Ben's phone",
 			}})
 		on.Do(ctx, t, 0, "ur", "install", "--yes", "codex")
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))

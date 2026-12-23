@@ -183,6 +183,8 @@ type FeedbackEventOut struct {
 	Tier      string    `json:"tier,omitempty"`
 	ClientRef string    `json:"client_ref,omitempty"`
 	At        time.Time `json:"at"`
+	// an enumerated report's own fields, sent as a message's body is
+	Report *sidecar.SupportReportFields `json:"report,omitempty"`
 }
 
 // An attachment a message declares, as its body lists it.
@@ -1164,8 +1166,23 @@ func feedbackBodyText(body []byte) string {
 	return parsed.Text
 }
 
+// An enumerated report's own fields out of what the service keeps of it, nil for a message that is no report.
+func feedbackReportFieldsOf(report []byte) *sidecar.SupportReportFields {
+	if len(report) == 0 {
+		return nil
+	}
+	parsed := &struct {
+		Report *sidecar.SupportReportFields `json:"report"`
+	}{}
+	if err := json.Unmarshal(report, parsed); err != nil {
+		return nil
+	}
+	return parsed.Report
+}
+
 // The events of the caller's conversation past cursor, in their places' order, at most limit: with member, its
-// member's whole conversation (scope=member); else its own items' (scope=mine). A body is sent only with includeBody,
+// member's whole conversation (scope=member); else its own items' (scope=mine). A body, or an enumerated report's fields
+// in its place, is sent only with includeBody,
 // and in scope=mine only the caller's own messages' (an agent token never receives a person's body, FB section 12);
 // a note's text only with includeNote.
 func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, member bool, cursor int64, limit int, includeNote bool, includeBody bool) (events []*FeedbackEventOut, returnErr error) {
@@ -1187,6 +1204,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 					feedback_event.final,
 					feedback_event.note,
 					CASE WHEN feedback_event.event_type = $6 THEN feedback_entry.body ELSE feedback_event.body END,
+					CASE WHEN feedback_event.event_type = $6 THEN feedback_entry.report END,
 					feedback_event.by_role,
 					feedback_event.agent,
 					feedback_event.tier,
@@ -1216,7 +1234,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 				event := &FeedbackEventOut{}
 				var entryId int64
 				var fixedIn, note, agent, tier, clientRef *string
-				var body []byte
+				var body, report []byte
 				var senderSidecarId *server.Id
 				server.Raise(result.Scan(
 					&event.ThreadSeq,
@@ -1228,6 +1246,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 					&event.Final,
 					&note,
 					&body,
+					&report,
 					&event.By,
 					&agent,
 					&tier,
@@ -1255,6 +1274,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 				own := senderSidecarId != nil && *senderSidecarId == caller.SidecarId
 				if includeBody && (member || own) {
 					event.Body = feedbackBodyText(body)
+					event.Report = feedbackReportFieldsOf(report)
 				}
 				events = append(events, event)
 			}

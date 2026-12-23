@@ -87,7 +87,8 @@ func TestE2eUserScope12(t *testing.T) {
 		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("Sam's phone does not stand: %v", err)
 		}
-		awaitMemberVaultOfApp(ctx, t, "Sam's phone", phone.app)
+		// where his devices keep what waits for him
+		awaitWorldMemberVault(ctx, t, phone.app.Core().ConfigFollower(), sam.MemberId)
 		desktop := side.openNative(ctx, t, "desktop")
 		sams := *side
 		sams.Phone = phone
@@ -129,8 +130,8 @@ func TestE2eUserScope12(t *testing.T) {
 		screens.Showed(userScope12Desk, "its listeners", shown)
 		screens.Says(userScope12Desk, "its listeners", waits)
 		notes, plan := userScope12Notes(ctx, t, world.World, team, ana, sam)
-		requireUserScope12Asks(ctx, t, screens, desktop, phone, notes, plan)
-		requireUserScope12Notices(ctx, t, screens, benComputer)
+		requireUserScope12Asks(ctx, t, screens, desktop, notes, plan)
+		requireUserScope12Notices(ctx, t, screens, world.World, team, benComputer)
 
 		// 3. The later format was in no first head. Ben turns it on from his phone, which names who will pause. api lists
 		// them to a device as it comes online and then hourly, and Sam's desktop is newer than what Ben's phone last read.
@@ -196,7 +197,7 @@ func TestE2eUserScope12(t *testing.T) {
 
 		client := ana.Follower().Client()
 		closing.expect(&caseNetwork{
-			network: team.WorldNetwork.T3Network, client: client,
+			network: team.WorldNetwork.T3Network, client: client, reached: true,
 			deviceNames: map[sidecar.Id]string{
 				ana.Sidecar().Identity().SidecarId: userScope12Ana, benComputer.Sidecar().Identity().SidecarId: userScope12Ben,
 				ben.app.Core().Identity().SidecarId: userScope12Phone, phoneIdentity.SidecarId: userScope12Sam, desktop.Binding.SidecarId: userScope12Desk,
@@ -207,10 +208,9 @@ func TestE2eUserScope12(t *testing.T) {
 			},
 			statements: []string{
 				"repo_create(directory) by " + userScope12Ana, "member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana,
-				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben,
-				"repo_create(vault) by " + userScope12Phone, "member_admit by " + userScope12Ana,
-				"sidecar_admit by " + userScope12Ana, "repo_create(vault) by " + userScope12Sam, "sidecar_admit by " + userScope12Sam,
-				"repo_create by " + userScope12Ana, "repo_grant by " + userScope12Ana,
+				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben, "repo_create(vault) by " + userScope12Phone,
+				"member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana, "repo_create(vault) by " + userScope12Sam,
+				"sidecar_admit by " + userScope12Sam, "repo_create by " + userScope12Ana, "repo_grant by " + userScope12Ana,
 			},
 		})
 		qualification.finish(t)
@@ -314,7 +314,7 @@ func userScope12Notes(ctx context.Context, t testing.TB, world *World, team *Wor
 }
 
 // Sam's agent on the new desktop: it writes a plain file at once, and its own instructions only once Sam has said so.
-func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, desktop *userVariantNative, phone *userSdkPhone, notes *sidecar.EvsRepo, plan string) {
+func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, desktop *userVariantNative, notes *sidecar.EvsRepo, plan string) {
 	t.Helper()
 	written := &userRecordHarnessWriteReply{}
 	if err := s5Wait(ctx, func() error {
@@ -367,8 +367,11 @@ func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecart
 
 // What a provider sees is each person's to accept: with the release's policy on Ben's computer his app lists every
 // notice unaccepted, a use of a provider is refused by its name, and his yes to one opens that one alone.
-func requireUserScope12Notices(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, computer *sidecart3.T3Device) {
+func requireUserScope12Notices(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, world *World, team *WorldTeam, computer *sidecart3.T3Device) {
 	t.Helper()
+	// the vault Ben's phone made, whose key his computer keeps his yes with
+	vaultId := awaitWorldMemberVault(ctx, t, computer.Follower(), computer.MemberId)
+	awaitWorldRepoKeys(t, ctx, world, &WorldNetwork{T3Network: team.WorldNetwork.T3Network, Clients: []*sidecart3.T3Device{computer}}, vaultId)
 	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "scope-12", Clock: sidecar.RealClock{}})
 	if err != nil {
 		t.Fatal(err)

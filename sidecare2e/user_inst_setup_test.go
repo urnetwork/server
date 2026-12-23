@@ -6,8 +6,11 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,7 +19,9 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -27,6 +32,9 @@ const (
 	inst8StepOne  = "Step 1 of 2: ur login\r\n"
 	inst8StepTwo  = "Step 2 of 2: ur install\r\n"
 	inst10NoNames = "No terminal for the checklist: name the harnesses, or use --all --yes."
+	// step 2 on a computer with OpenCode alone
+	inst9NoHarness = inst8StepTwo + "No harness this release sets up was found.\r\n" +
+		"Also found: opencode. ur install doesn't set them up. To use ur's models in them:\r\nur gateway config opencode\r\n"
 )
 
 // Claude Code as its own installer leaves it, with Dana's settings.
@@ -51,8 +59,49 @@ func inst9Skipped(ctx context.Context, t testing.TB, world *userVariantWorld) st
 	return fmt.Sprintf("Step 1 of 2: ur login: already signed in to %s on %s; skipped\n", inst7Label(ctx, t, world), host)
 }
 
+// A new person called name, a member of team by an invitation of its Owner's first device, which admits them.
+func inst9Invited(ctx context.Context, t testing.TB, world *inst7World, team *WorldTeam, name string, role bridge.MemberRole) (*WorldTeamMember, *WorldTeamInvite) {
+	t.Helper()
+	person, err := world.World.NewPerson(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := team.Owner.Devices()[0]
+	invite, err := team.Invite(ctx, team.Owner, owner, person.Email, role)
+	if err != nil {
+		t.Fatalf("invite %s: %v", name, err)
+	}
+	t.Cleanup(invite.invite.Erase)
+	member, err := team.Accept(ctx, person, invite)
+	if err != nil {
+		t.Fatalf("%s accepts: %v", name, err)
+	}
+	if _, err := team.AdmitMember(ctx, owner, member); err != nil {
+		t.Fatalf("admit %s: %v", name, err)
+	}
+	return member, invite
+}
+
 // Sam's Team, acme, whose Admin Ben has a phone. Answers Sam's own side of the world: his session in the Team's network.
 func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam, *WorldTeamMember, *userSdkPhone, *userVariantWorld) {
+	t.Helper()
+	team, phone := inst9Team(ctx, t, world, func(root string) *userSdkPhone {
+		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, root, sdk.SidecarComponentEvs)
+		t.Cleanup(func() { phone.close(t) })
+		return phone
+	})
+	for _, member := range team.Members() {
+		if member != team.Owner {
+			// Ben's phone made it before anybody else joins
+			awaitWorldMemberVault(ctx, t, team.Owner.Devices()[0].Follower(), member.MemberId)
+		}
+	}
+	sam, _ := inst9Invited(ctx, t, world, team, "sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	return team, sam, phone, inst9Side(world, team, sam.Root)
+}
+
+// The Team acme and its Admin Ben, with a computer and the phone openPhone opens on his sign-in.
+func inst9Team(ctx context.Context, t testing.TB, world *inst7World, openPhone func(root string) *userSdkPhone) (*WorldTeam, *userSdkPhone) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "acme", 1, nil
@@ -61,45 +110,27 @@ func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := team.Owner.Devices()[0]
-	invited := func(name string, role bridge.MemberRole) (*WorldTeamMember, *WorldTeamInvite) {
-		person, err := world.World.NewPerson(ctx, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		invite, err := team.Invite(ctx, team.Owner, owner, person.Email, role)
-		if err != nil {
-			t.Fatalf("invite %s: %v", name, err)
-		}
-		t.Cleanup(invite.invite.Erase)
-		member, err := team.Accept(ctx, person, invite)
-		if err != nil {
-			t.Fatalf("%s accepts: %v", name, err)
-		}
-		if _, err := team.AdmitMember(ctx, owner, member); err != nil {
-			t.Fatalf("admit %s: %v", name, err)
-		}
-		return member, invite
-	}
-	ben, benInvite := invited("ben", bridge.MemberRole_MEMBER_ROLE_ADMIN)
+	ben, benInvite := inst9Invited(ctx, t, world, team, "ben", bridge.MemberRole_MEMBER_ROLE_ADMIN)
 	benDevices, err := team.AddMemberDevices(ctx, ben, benInvite, 1)
 	if err != nil {
 		t.Fatalf("admit Ben's computer: %v", err)
 	}
-	if _, err := team.SetAdmins(ctx, owner, []*WorldTeamMember{ben}); err != nil {
+	if _, err := team.SetAdmins(ctx, team.Owner.Devices()[0], []*WorldTeamMember{ben}); err != nil {
 		t.Fatalf("make Ben an Admin: %v", err)
 	}
 	if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(ben.Root, "Bearer "), sdk.SidecarComponentEvs)
-	t.Cleanup(func() { phone.close(t) })
+	phone := openPhone(strings.TrimPrefix(ben.Root, "Bearer "))
 	userFindAdmitPhone(ctx, t, benDevices[0], phone.app)
-	awaitMemberVaultOfApp(ctx, t, "Ben's phone", phone.app)
-	sam, _ := invited("sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	return team, phone
+}
+
+// A person's own side of the world: their session, which root signs in, in the Team's network.
+func inst9Side(world *inst7World, team *WorldTeam, root string) *userVariantWorld {
 	side := *world.userVariantWorld
-	side.Network, side.Credential, side.Phone = team.WorldNetwork.T3Network, strings.TrimPrefix(sam.Root, "Bearer "), nil
-	return team, sam, phone, &side
+	side.Network, side.Credential, side.Phone = team.WorldNetwork.T3Network, strings.TrimPrefix(root, "Bearer "), nil
+	return &side
 }
 
 // What is done already is skipped and said, and what isn't there to set up is named: neither stops ur setup.
@@ -132,9 +163,8 @@ func TestE2eUserInst9(t *testing.T) {
 		terminal.Await(inst8Intro + inst8StepOne)
 		_, number := desktop.signInWaiting(ctx, t, terminal)
 		world.signInCount += 1
-		if words, want := terminal.Finish(), inst8StepTwo+"No harness this release sets up was found.\r\n"+
-			"Also found: opencode. ur install doesn't set them up. To use ur's models in them:\r\nur gateway config opencode\r\n"; words != want {
-			t.Fatalf("with no harness to set up, step 2 says %q, not %q", words, want)
+		if words := terminal.Finish(); words != inst9NoHarness {
+			t.Fatalf("with no harness to set up, step 2 says %q, not %q", words, inst9NoHarness)
 		}
 		if changed := inst7Changed(files, desktop.harnessFiles(t)); len(changed) != 0 {
 			t.Fatalf("a setup that found nothing wrote %v", changed)
@@ -208,7 +238,8 @@ func TestE2eUserInst9(t *testing.T) {
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
-				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone", "member_admit by acme's first device", "sidecar_admit by Ben's phone",
+				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone",
+				"member_admit by acme's first device", "sidecar_admit by Ben's phone",
 			},
 		})
 
@@ -226,12 +257,166 @@ func TestE2eUserInst9(t *testing.T) {
 	})
 }
 
-// INST-9's step 2 as written: the invitation's own link in the command, which accepts it, signs Sam in to the Team
-// and puts his desktop before its Admin.
+// The Team member's half of the browser sign-in `ur setup --invite` opens (ur.io's OauthConsent.jsx): the page is signed
+// in as the invited person, in the network of their own, and holds the invitation's bearer after its address's #, where
+// no request carries it. They accept it there, and the page answers the command as their membership of the Team, which
+// it switches to for this one consent. Answers the code the page shows, and their membership's id.
+func acceptInst9Invitation(ctx context.Context, t testing.TB, world *inst7World, team *WorldTeam, desktop *inst7Laptop, person *WorldPerson, link string) (string, sidecar.Id) {
+	t.Helper()
+	address := desktop.openedAddress(ctx, t)
+	bearer, _, _ := strings.Cut(link, "#")
+	page, shown, found := strings.Cut(address, "#")
+	if !found || shown != "invite="+bearer {
+		t.Fatalf("the browser is opened on %q after the #, not on the invitation's bearer alone", shown)
+	}
+	api := world.World.T3().Api()
+	// the page first reads what is asked, as the person it finds signed in, and offers the invitation beside it
+	var asked oauth.ConsentResult
+	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/consent", person.PersonalRoot, userCommandConsentRequest(t, page), &asked)
+	if asked.AdminCommand == nil || asked.AdminCommand.Path != "/network/auth-keys" {
+		t.Fatalf("the page is asked for another command than ur login's: %+v", asked.AdminCommand)
+	}
+	accepted := &model.AcceptNetworkMemberInviteResult{}
+	site1LoginCall(t, ctx, api, http.MethodPost, "/network/member-invite-accept", person.PersonalRoot, &model.AcceptNetworkMemberInviteArgs{InviteBearer: bearer}, accepted)
+	if accepted.Error != nil || accepted.NetworkId == nil || *accepted.NetworkId != team.NetworkId || accepted.MemberId == nil {
+		t.Fatalf("%s accepts the invitation on the page: %+v", person.Name, accepted.Error)
+	}
+	switched := &controller.NetworkSwitchResult{}
+	site1LoginCall(t, ctx, api, http.MethodPost, "/auth/network-switch", person.PersonalRoot, &controller.NetworkSwitchArgs{NetworkId: team.NetworkId}, switched)
+	if switched.Error != nil || switched.ByJwt == "" || switched.MemberId == nil || *switched.MemberId != *accepted.MemberId {
+		t.Fatalf("the page's sign-in to the Team: %+v", switched.Error)
+	}
+	return answerInst7Consent(ctx, t, desktop.world, desktop.Name, page, switched.ByJwt, true), sidecar.Id(*accepted.MemberId)
+}
+
+// The request of a device that waits, once the phone's approvals list shows it by itself.
+func awaitInst9Request(ctx context.Context, t testing.TB, app *sdk.Sidecar, sidecarId sidecar.Id) *sdk.SidecarApprovalItem {
+	t.Helper()
+	var request *sdk.SidecarApprovalItem
+	userRecoveryWait(ctx, t, "the waiting desktop on the phone", func() (bool, error) {
+		pending := app.GetApprovals().GetPending()
+		for i := range pending.Len() {
+			if item := pending.Get(i); item.Kind == sdk.SidecarApprovalKindAdmission && item.SidecarId != nil && item.SidecarId.String() == sidecarId.String() {
+				request = item
+			}
+		}
+		return request != nil, fmt.Errorf("it shows %d requests, none of them the desktop's", pending.Len())
+	})
+	return request
+}
+
+// INST-9's step 2 as written: the invitation's own link in the command. Sam accepts it in the browser sign-in that
+// `ur setup --invite` opens, and his desktop signs in to the Team and proves the invitation to Ben's phone, which made
+// it, so the phone alone asks about the desktop, though nobody in the Team has heard of Sam and the Team lets each
+// member admit their own.
 func TestE2eUserInst9Invite(t *testing.T) {
-	t.Skip("not run: ur login --invite answers that joining a Team is not built yet (TEAM-M6-04), and ur setup --invite hands it the link; " +
-		"POST /network/member-invite-accept takes a session of the person's own, never the one-command admin token ur-cli holds, " +
-		"and no device sends, or checks before it admits one, the join MAC of the link's fragment (sidecar's config_invite.go)")
+	runInst7World(t, "INST-9", func(ctx context.Context, t testing.TB, world *inst7World) {
+		team, ben := inst9Team(ctx, t, world, func(root string) *userSdkPhone {
+			phone, closePhone := openUserDecTeamPhone(ctx, t, world.World, root)
+			t.Cleanup(closePhone)
+			return phone
+		})
+		owner := team.Owner.Devices()[0]
+		sam, err := world.World.NewPerson(ctx, "sam")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Ben invites Sam in the app, whose answer is the link he sends.
+		answer, err := ben.app.Team().Invite(`{"email":"` + sam.Email + `","role":"member"}`)
+		invited := &struct {
+			userDecTeamAnswer
+			Link     string `json:"link"`
+			Fragment bool   `json:"fragment"`
+		}{}
+		if err != nil || json.Unmarshal([]byte(answer), invited) != nil || !invited.Ok || !invited.Fragment {
+			t.Fatalf("Ben's phone makes no invitation link: code %q, %s, %v", invited.Code, invited.Message, err)
+		}
+		// the half after the # is Ben's phone's and Sam's desktop's: it reaches no server, in a request or in what one keeps
+		bearer, secret, found := strings.Cut(invited.Link, "#")
+		if !found || secret == "" || bearer != invited.Invite {
+			t.Fatal("the link is not the invitation's bearer with a half of its own after the #")
+		}
+		world.closing.Plant(world.closing.currentCapture(), "the invitation's half after the #", secret)
+		world.closing.Screens().Showed("Ben's phone", "the invitation", invited.Link)
+		world.closing.Screens().Says("Ben's phone", "the invitation", bearer)
+
+		// 2 and 3. Sam's new desktop, which has OpenCode alone, and his browser, signed in to his own network.
+		side := inst9Side(world, team, sam.PersonalRoot)
+		desktop := newInst7Laptop(t, side, "desktop", &computetest.FakeHomeHarness{Name: "opencode", Form: computetest.FakeHomeOnPath, Version: "1.9.0", Configured: true})
+		files := desktop.harnessFiles(t)
+		terminal := desktop.Terminal(ctx, t, "setup", "--invite", invited.Link)
+		terminal.Await(inst8Intro + inst8StepOne)
+		var memberId sidecar.Id
+		_, number := desktop.signInWaitingWith(ctx, t, terminal, func() string {
+			code, joined := acceptInst9Invitation(ctx, t, world, team, desktop, sam, invited.Link)
+			memberId = joined
+			return code
+		})
+		world.signInCount += 1
+		if words := terminal.Finish(); words != inst9NoHarness {
+			t.Fatalf("after an invited sign-in, step 2 says %q, not %q", words, inst9NoHarness)
+		}
+		if changed := inst7Changed(files, desktop.harnessFiles(t)); len(changed) != 0 {
+			t.Fatalf("a setup that found nothing wrote %v", changed)
+		}
+
+		// 4. The desktop's request reaches Ben's phone by itself. He compares the numbers and approves.
+		request := awaitInst9Request(ctx, t, ben.app, desktop.Binding.SidecarId)
+		if request.SafetyNumber != number {
+			t.Fatalf("Ben's phone shows the number %s and Sam's desktop %s", request.SafetyNumber, number)
+		}
+		world.closing.Screens().Showed("Ben's phone", "the request of Sam's desktop", request.SafetyNumber)
+		world.closing.Screens().Says("Ben's phone", "the request of Sam's desktop", number)
+		client := ben.app.Core().ConfigFollower().Client()
+		if err := client.CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if client.State().SidecarRow(desktop.Binding.SidecarId) != nil || client.State().Member(memberId) != nil {
+			t.Fatal("acme admitted Sam or his desktop with nobody's yes")
+		}
+		bens := *side
+		bens.Phone = ben
+		decideUserStart2(ctx, t, &bens, request, sdk.SidecarDecisionApprove)
+		desktop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		if err := client.CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		row, member := client.State().SidecarRow(desktop.Binding.SidecarId), client.State().Member(memberId)
+		if row == nil || member == nil {
+			t.Fatal("Ben's yes did not admit Sam and his desktop")
+		}
+		if role := member.GetRole(); role != bridge.MemberRole_MEMBER_ROLE_MEMBER || !bytes.Equal(row.GetMemberId(), memberId.Bytes()) {
+			t.Fatalf("Sam is in the Team as %s, and his desktop is member %x's, not that of the member Ben invited, %s", role, row.GetMemberId(), memberId)
+		}
+		if row.GetCapabilities()&uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED) == 0 {
+			t.Fatalf("the desktop's admission does not say that its invitation was proven: capabilities %x", row.GetCapabilities())
+		}
+		// the Owner's own computer, which did not make the invitation, asked nobody about it
+		asked, err := owner.Sidecar().PendingApprovals()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range asked {
+			if item.SidecarId != nil && *item.SidecarId == desktop.Binding.SidecarId {
+				t.Fatal("the Owner's computer asked about a desktop that Ben's invitation let in")
+			}
+		}
+
+		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", desktop.Binding.SidecarId: "Sam's desktop"}
+		for _, member := range team.Members() {
+			for _, device := range member.Devices() {
+				names[device.Sidecar().Identity().SidecarId] = map[bool]string{true: "acme's first device", false: "Ben's computer"}[member == team.Owner]
+			}
+		}
+		world.others = append(world.others, &caseNetwork{
+			network: side.Network, client: client, deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: []string{
+				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
+				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "member_admit by Ben's phone", "sidecar_admit by Ben's phone",
+			},
+		})
+	})
 }
 
 // What differs from one sign-in to the next: the address and the code.

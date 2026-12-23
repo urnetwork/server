@@ -202,10 +202,11 @@ func GetRemoveNetworkStoreSnapshot(ctx context.Context, networkId server.Id) *Re
 	return storeSnapshot
 }
 
-// Reads every App Store and Google Play supporter renewal whose window has not
-// ended, including one queued to start later (as the Stripe check reads Stripe
-// renewals). The snapshot and the check under the deletion lock read the same
-// rows, so only a renewal credited in between tells them apart.
+// Reads every App Store and Google Play renewal, Pro's and a Team's included
+// seats' (team_store_model.go), whose window has not ended, including one queued
+// to start later (as the Stripe check reads Stripe renewals). The snapshot and
+// the check under the deletion lock read the same rows, so only a renewal
+// credited in between tells them apart.
 func removeNetworkStoreRenewals(
 	ctx context.Context,
 	query server.PgCanQuery,
@@ -222,13 +223,13 @@ func removeNetworkStoreRenewals(
 			FROM subscription_renewal
 			WHERE
 				network_id = $1
-				AND subscription_type = $2
+				AND subscription_type = ANY($2::varchar[])
 				AND market IN ($3, $4)
 				AND now() < end_time
 			ORDER BY market, end_time DESC, start_time DESC
 		`,
 		networkId,
-		SubscriptionTypeSupporter,
+		[]string{SubscriptionTypeSupporter, SubscriptionTypeTeam},
 		SubscriptionMarketApple,
 		SubscriptionMarketGoogle,
 	)

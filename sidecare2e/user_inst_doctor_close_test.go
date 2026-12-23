@@ -129,7 +129,7 @@ func (self *userDocWorld) Admit(ctx context.Context, t testing.TB, on *userOffCo
 // any computer of the case, which it still reads at the end.
 func (self *userDocWorld) KeepNote(ctx context.Context, t testing.TB) {
 	t.Helper()
-	awaitMemberVaultOfApp(ctx, t, "Dana's phone", self.Phone.app)
+	awaitWorldMemberVault(ctx, t, self.Phone.app.Core().ConfigFollower(), self.Network.MemberId())
 	self.statements = append(self.statements, "repo_create(vault) by "+userDocPhone)
 	const name = "note.txt"
 	evs, text := self.Phone.app.GetEvs(), self.privacy.Canary("a note on the phone")
