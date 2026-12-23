@@ -674,13 +674,13 @@ func TestE2eUserPar12NewSession(t *testing.T) {
 		phone.awaitQueued(ctx, t, claude, following, 1, userPar12Continues)
 		const review = "Find the notes nobody reads."
 		reading := phone.start(ctx, t, map[string]any{"model": claude.model, "task": review, "read_only": true})
-		phone.awaitNew(ctx, t, claude, reading, userPar12OnlyReads)
+		phone.awaitNew(ctx, t, claude, reading, userPar12OnlyReads, true)
 		const rename = "Rename the notes by date."
 		writing := phone.start(ctx, t, map[string]any{"model": claude.model, "task": rename})
 		phone.awaitQueued(ctx, t, claude, writing, 2, userPar12SameWrite)
 		const publish = "Publish the new page."
 		building := phone.start(ctx, t, map[string]any{"model": claude.model, "task": publish, "dir": site})
-		phone.awaitNew(ctx, t, claude, building, userPar12Apart)
+		phone.awaitNew(ctx, t, claude, building, userPar12Apart, true)
 		readingSession, buildingSession := starter.await(ctx, t, reading), starter.await(ctx, t, building)
 		readingSession.requireOwn(t, claude, reading, review, notes, true)
 		buildingSession.requireOwn(t, claude, building, publish, site, false)
@@ -698,7 +698,7 @@ func TestE2eUserPar12NewSession(t *testing.T) {
 		}
 		readingSession.finish("Six of them.")
 		phone.awaitAnswer(ctx, t, claude, reading, "Six of them.")
-		phone.awaitNew(ctx, t, claude, counting, userPar12OnlyReads)
+		phone.awaitNew(ctx, t, claude, counting, userPar12OnlyReads, true)
 		countingSession := starter.await(ctx, t, counting)
 		countingSession.requireOwn(t, claude, counting, count, notes, true)
 		if err := phone.runs.Answer(string(userProgramJson(t, map[string]any{"run": building, "prompt": asked.Prompt.Id, "allow": true}))); err != nil {
@@ -717,7 +717,7 @@ func TestE2eUserPar12NewSession(t *testing.T) {
 		const sort = "Sort the notes by topic."
 		terminal := startUserPar12Command(ctx, t, desk.cli, "--model="+claude.model, "--when-busy=new", sort)
 		sorting := terminal.run(ctx, t)
-		phone.awaitNew(ctx, t, claude, sorting, userPar12Picked)
+		phone.awaitNew(ctx, t, claude, sorting, userPar12Picked, false)
 		terminal.await(ctx, t, userPar12Picked)
 		sortingSession := starter.await(ctx, t, sorting)
 		sortingSession.requireOwn(t, claude, sorting, sort, notes, false)
@@ -729,7 +729,7 @@ func TestE2eUserPar12NewSession(t *testing.T) {
 			t.Fatalf("the queued run's card offers no start in a new session: %+v", card)
 		}
 		tapped := phone.tap(ctx, t, claude, card)
-		phone.awaitNew(ctx, t, claude, tapped, userPar12Picked)
+		phone.awaitNew(ctx, t, claude, tapped, userPar12Picked, true)
 		tappedSession := starter.await(ctx, t, tapped)
 		tappedSession.requireOwn(t, claude, tapped, links, site, false)
 		// one more he stops, which ends its own session alone

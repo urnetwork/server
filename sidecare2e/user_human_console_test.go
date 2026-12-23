@@ -32,6 +32,8 @@ const (
 	userHumanSubmitHint = "Enter Submit · ↓ Cancel · Esc return"
 	// and while Cancel has them
 	userHumanCancelHint = "Enter Cancel · ↑ Submit · Esc return"
+	// how often registering her touch asks for it
+	userHumanRegisterTouches = 1
 )
 
 // userHumanDesk is Dana's laptop with ur daemon on it, her touch as its presence check, and a Harness of its own.
@@ -59,6 +61,10 @@ func (self *userHumanWorld) openDesk(ctx context.Context, t testing.TB, executab
 		t.Fatalf("register Dana's touch on her laptop: %v", err)
 	}
 	userRecoveryWait(ctx, t, "Dana's touch on her laptop", func() (bool, error) { return before < registered(), nil })
+	// a new key signs its own registration (QD-086), the one touch before any private input
+	if count := touch.AssertCount(); count != userHumanRegisterTouches {
+		t.Fatalf("registering Dana's touch asked for it %d times", count)
+	}
 
 	cli := newUserHumanCli(ctx, t, executable, self)
 	cli.daemon.SetPresenceProvider(touch)
@@ -79,6 +85,11 @@ func (self *userHumanWorld) openDesk(ctx context.Context, t testing.TB, executab
 	harness := userBot4Harness(t, core, model)
 	harness.SetHost(userBotFileWorkspace(t.TempDir()))
 	return &userHumanDesk{dana: self, core: core, cli: cli, harness: harness, model: model, touch: touch}
+}
+
+// How often the laptop has asked for her touch since it was registered, refused ones among them.
+func (self *userHumanDesk) touches() int {
+	return self.touch.AssertCount() - userHumanRegisterTouches
 }
 
 // Has the laptop's model play turns next, after the plan, and hears what its Harness tells its views from now on. The
@@ -225,8 +236,8 @@ func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 			return screen.prompt() == "> " && screen.holds("Sam declined the login.") && !screen.holds("[Needs you")
 		})
 		window.leave(ctx, t)
-		if sam.registry.total() != 0 || desk.touch.AssertCount() != 0 || desk.model.Remaining() != 0 {
-			t.Fatalf("a declined call sent %d requests after %d touches, with %d turns left", sam.registry.total(), desk.touch.AssertCount(), desk.model.Remaining())
+		if sam.registry.total() != 0 || desk.touches() != 0 || desk.model.Remaining() != 0 {
+			t.Fatalf("a declined call sent %d requests after %d touches, with %d turns left", sam.registry.total(), desk.touches(), desk.model.Remaining())
 		}
 		sam.privacy.Add(sidecartest.PrivacyClassMcp, "the laptop's console", []byte(window.sentWhole()))
 		sam.captureAgent(t, agent)
@@ -262,8 +273,8 @@ func TestE2eUserHuman7Console(t *testing.T) {
 		window.escape(ctx, t)
 		waiting := func(t testing.TB, agent *userHumanAgent, callId string, touches int) {
 			t.Helper()
-			if len(agent.parked(t, callId)) != 1 || dana.registry.total() != 0 || desk.touch.AssertCount() != touches {
-				t.Fatalf("%s went on without Dana: %d requests, %d touches", callId, dana.registry.total(), desk.touch.AssertCount())
+			if len(agent.parked(t, callId)) != 1 || dana.registry.total() != 0 || desk.touches() != touches {
+				t.Fatalf("%s went on without Dana: %d requests, %d touches", callId, dana.registry.total(), desk.touches())
 			}
 		}
 		waiting(t, helper, "login", 0)
@@ -285,7 +296,7 @@ func TestE2eUserHuman7Console(t *testing.T) {
 			t.Fatalf("the call Dana answered ended %q", outcome)
 		}
 		dana.registry.requireLast(t, "login", 1, password)
-		if touches := desk.touch.AssertCount(); touches != 2 {
+		if touches := desk.touches(); touches != 2 {
 			t.Fatalf("two Submits asked for Dana's touch %d times", touches)
 		}
 		window.await(ctx, t, "the answered run and an empty Needs you", func(screen *userPar12Screen) bool {
@@ -313,7 +324,7 @@ func TestE2eUserHuman7Console(t *testing.T) {
 			t.Fatal("the console over SSH opened a field")
 		}
 		remote.leave(ctx, t)
-		if len(pushing.parked(t, "push")) != 1 || dana.registry.total() != 1 || desk.touch.AssertCount() != 2 {
+		if len(pushing.parked(t, "push")) != 1 || dana.registry.total() != 1 || desk.touches() != 2 {
 			t.Fatal("the console over SSH moved the call")
 		}
 
@@ -331,8 +342,8 @@ func TestE2eUserHuman7Console(t *testing.T) {
 		}
 		pushing.requireHumanInput(t, "push", sidecar.HarnessHumanInputDeclined, "")
 		window.leave(ctx, t)
-		if desk.model.Remaining() != 0 || dana.registry.total() != 1 || desk.touch.AssertCount() != 2 {
-			t.Fatalf("the canceled call sent %d requests after %d touches", dana.registry.total(), desk.touch.AssertCount())
+		if desk.model.Remaining() != 0 || dana.registry.total() != 1 || desk.touches() != 2 {
+			t.Fatalf("the canceled call sent %d requests after %d touches", dana.registry.total(), desk.touches())
 		}
 		dialog.requireNone(t)
 
@@ -465,7 +476,7 @@ func TestE2eUserHuman9Schedule(t *testing.T) {
 		run.awaitParked(ctx, t, "push", "K-100")
 		run.awaitCalls(ctx, t, 2)
 		stock.outageOf(ctx, t, dana.world, desk.core, dana.vaultId, func() {
-			if len(run.parked(t, "push")) != 1 || dana.registry.total() != 0 || desk.touch.AssertCount() != 0 {
+			if len(run.parked(t, "push")) != 1 || dana.registry.total() != 0 || desk.touches() != 0 {
 				t.Fatalf("the scheduled run went on without Dana: %d requests", dana.registry.total())
 			}
 		})
@@ -484,7 +495,7 @@ func TestE2eUserHuman9Schedule(t *testing.T) {
 		window.await(ctx, t, "an empty Needs you", func(screen *userPar12Screen) bool { return screen.prompt() == "> " && !screen.holds("[Needs you") })
 		window.leave(ctx, t)
 		dana.privacy.Add(sidecartest.PrivacyClassMcp, "the laptop's console", []byte(window.sentWhole()))
-		if touches := desk.touch.AssertCount(); touches != 1 || desk.model.Remaining() != 0 {
+		if touches := desk.touches(); touches != 1 || desk.model.Remaining() != 0 {
 			t.Fatalf("the scheduled push took %d touches and left %d turns", touches, desk.model.Remaining())
 		}
 		dana.captureAgent(t, run)

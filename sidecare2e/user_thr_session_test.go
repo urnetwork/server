@@ -131,6 +131,8 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, desk.World, desk.network, registration.InboxRepoId)
+	// the person's own agent and Claude Code
+	desk.closing.registered(userToolLaptop, userToolLaptop)
 	return &thrSessions{desk: desk, laptop: thr4Laptop, open: map[string]*thrSession{}}
 }
 
@@ -163,6 +165,11 @@ func (self *thrSessions) start(ctx context.Context, t testing.TB, repository str
 		self.host = host
 	}
 	session := &thrSession{desk: self.desk, id: "claude-in-" + filepath.Base(repository), repository: repository, fullName: fullName, pulls: pulls}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the session in %s last did %q", repository, session.take())
+		}
+	})
 	self.stateLock.Lock()
 	self.open[repository] = session
 	pid := 500 + len(self.open)
