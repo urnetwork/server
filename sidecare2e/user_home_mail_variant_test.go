@@ -14,6 +14,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -932,7 +933,7 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	// the sheet draws the login's password and keeps it with the address
+	// the sheet draws the login's password and, on a device of the store, keeps it with the address
 	drawn := userMailBook(t, func() (string, error) {
 		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
 	})
@@ -945,14 +946,33 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
 		}))
 	})
-	if !saved.Ok {
-		t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
-	}
 	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
-	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
-		t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+	if self.settings.Variant == userVariantIsland {
+		// a paired phone reaches Sam's devices and holds no key of theirs, so his logins stay on the laptop (D-ACL-29):
+		// the category's stands there with the address, and the phone shows the category without it
+		const notConsented = "MAIL_NOT_CONSENTED"
+		requireUserHome9Refused(t, "a login saved on the paired phone", notConsented, saved.Code, saved.Message)
+		requireUserHome9Refused(t, "a login read on the paired phone", notConsented, entry.Code, entry.Message)
+		self.await(self.ctx, t, "the category on the paired phone", func() error {
+			state, categories := userMailBook(t, phone.app.GetMail().Book().State), []*userMailCategory{}
+			if err := json.Unmarshal(state.Categories, &categories); err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(categories, func(category *userMailCategory) bool { return category.Label == made.Label }) {
+				return fmt.Errorf("it shows %d categories and not that one: %+v", len(categories), state.Unavailable)
+			}
+			return nil
+		})
+		awaitUserMailCategory(self.ctx, t, self.Receiver.app, made.Label, 1)
+	} else {
+		if !saved.Ok {
+			t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
+		}
+		if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
+			t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+		}
+		awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	}
-	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	self.route(t, made.Address)
 	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)
 	self.shopDelivers(t, receipt)
