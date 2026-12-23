@@ -353,6 +353,11 @@ async function answer(input) {
         ...(value instanceof CryptoKey ? {extractable: value.extractable} : {})})),
     }))}))};
   }
+  if (input.release) {
+    // the key origin's next release, which the Workers made from here on run
+    settings.test.release = input.release;
+    return {};
+  }
   if (input.storage_setting) {
     storageBlocked = input.block;
     return {};

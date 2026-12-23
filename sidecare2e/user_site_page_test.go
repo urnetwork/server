@@ -538,6 +538,12 @@ func (self *sitePage) Close(ctx context.Context, t testing.TB, tab string, crash
 	self.mustAsk(ctx, t, how+" "+tab, map[string]any{"tab": tab, "close": how})
 }
 
+// The key origin's next release is out: a Worker made from here on carries its policy, and one that runs keeps its own.
+func (self *sitePage) Promote(ctx context.Context, t testing.TB, release *sitePageRelease) {
+	t.Helper()
+	self.mustAsk(ctx, t, "the next release", map[string]any{"release": release})
+}
+
 // One operation of the page Worker, as the page's views ask for it.
 func (self *sitePage) Request(ctx context.Context, t testing.TB, tab string, operation string, fields map[string]any) *sitePageReply {
 	t.Helper()

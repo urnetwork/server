@@ -43,8 +43,10 @@ const (
 	userEnc5ProjectNumber = "210987654321"
 	userEnc5OauthClient   = "sam-app.apps.gcp.example"
 	userEnc5Template      = "https://templates.example/ur-cloud/v1/cloud_aws_stack.json"
-	userEnc5GcpRegion     = "us-central1"
-	userEnc5AwsRegion     = "us-east-2"
+	// the release's template of a further device's own stack on AWS
+	userEnc5DeviceTemplate = "https://templates.example/ur-cloud/v1/cloud_aws_device.json"
+	userEnc5GcpRegion      = "us-central1"
+	userEnc5AwsRegion      = "us-east-2"
 )
 
 // The release's AWS list prices the fixture publishes, in nano-USD an hour.
@@ -135,6 +137,7 @@ func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *
 		}),
 		aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
 	}
+	sam.aws.SetDeviceTemplateUrl(userEnc5DeviceTemplate)
 	add := world.AddNetwork
 	if before {
 		add = world.AddNetworkBeforeMove
@@ -171,6 +174,8 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 	cloud.Clouds[sidecar.CloudGcp].EndpointUrls = self.gcp.EndpointUrls()
 	cloud.Clouds[sidecar.CloudAws].EndpointUrls = self.aws.EndpointUrls()
 	cloud.Aws.TemplateUrl = userEnc5Template
+	cloud.Aws.DeviceTemplateUrl = userEnc5DeviceTemplate
+	cloud.Aws.StopPollInterval = 200 * time.Millisecond
 	cloud.Aws.PriceTable = sidecar.CloudPriceTable{
 		Date: "2026-12-01",
 		VmNanoUsdPerHour: map[string]map[string]int64{userEnc5AwsRegion: {
@@ -665,8 +670,8 @@ type userEnc5Browser struct {
 	before func()
 }
 
-// The name of the stack a console page is about.
-var userEnc5StackName = regexp.MustCompile(`ur-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+// The name of the stack a console page is about: a machine's, or one device's own beside it.
+var userEnc5StackName = regexp.MustCompile(`ur-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(-[0-9a-f]{16})?`)
 
 // Runs one page. Google's redirect goes to the device's own loopback, and AWS's link comes back as the answer.
 func (self *userEnc5Browser) Open(requestJson string) (string, error) {

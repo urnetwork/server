@@ -199,7 +199,7 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	}
 	bot := page.NewAgent(ctx, t, "chat", "sam-keeps")
 	page.Prompt(ctx, t, "chat", bot, siteDialogAsk)
-	self.readAtUrIo(ctx, t, bot, func() int { return len(notes.taken()) })
+	self.readAtUrIo(ctx, t, bot, 2, siteDialogRevised, func() int { return len(notes.taken()) })
 
 	// The frame's dialog names the call whole, and the page beside it learns only that one is open.
 	asking := page.AwaitPrivateInput(ctx, t, "chat", "asking")
@@ -299,24 +299,48 @@ func (self *userSite3) connectNotes(ctx context.Context, t testing.TB) (*userToo
 	if signedIn.Refusal != nil || signedIn.Connection == nil || len(signedIn.FeaturesOff) != 0 {
 		t.Fatalf("Sam's notes ended as %+v in the app", signedIn)
 	}
-	policy := services.policies.NewPolicy(2)
-	policy.Services = services.signed.Policy.Services
-	revised := policy.Disclosure(siteDialogDisclosure)
-	if revised == nil {
-		t.Fatalf("the policy holds no text %s", siteDialogDisclosure)
-	}
-	revised.Version, revised.GraceDays, revised.Locales[0].Summary = 2, 0, siteDialogRevised
-	signed, err := services.policies.Sign(policy, computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	services.signed = signed
-	services.tickets.Publish(signed)
-	services.install(ctx, core)
+	self.reviseNotes(ctx, t, services, func(text *sidecar.ComputePolicyDisclosure) {
+		text.Version, text.Revision, text.GraceDays, text.Locales[0].Summary = 2, 0, 0, siteDialogRevised
+	})
 	if view := safetyRouteView(t, app, siteDialogDisclosure); view.Version != 2 || view.Acknowledged != 1 || view.Covered || view.Summary != siteDialogRevised {
 		t.Fatalf("the phone shows the new text as %+v", view)
 	}
 	return services, signedIn.Connection.RepoId
+}
+
+// The next version of the policy, with the text about Sam's notes as edit leaves the newest one. His phone holds it from
+// here on; a page reads it with the release that carries it.
+func (self *userSite3) reviseNotes(ctx context.Context, t testing.TB, services *userToolServices, edit func(text *sidecar.ComputePolicyDisclosure)) {
+	t.Helper()
+	signed := signSiteNotes(t, services, edit)
+	services.signed = signed
+	services.tickets.Publish(signed)
+	services.install(ctx, self.Phone.app.Core())
+}
+
+// The policy after services' newest one, signed, with the text about Sam's notes as edit leaves it.
+func signSiteNotes(t testing.TB, services *userToolServices, edit func(text *sidecar.ComputePolicyDisclosure)) *computetest.FakeSignedPolicy {
+	t.Helper()
+	policy := services.policies.NewPolicy(services.signed.Version + 1)
+	policy.Services = services.signed.Policy.Services
+	held, err := json.Marshal(services.signed.Policy.Disclosures)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.Disclosures = nil
+	if err := json.Unmarshal(held, &policy.Disclosures); err != nil {
+		t.Fatal(err)
+	}
+	text := policy.Disclosure(siteDialogDisclosure)
+	if text == nil {
+		t.Fatalf("the policy holds no text %s", siteDialogDisclosure)
+	}
+	edit(text)
+	signed, err := services.policies.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed
 }
 
 // Waits until the phone has sealed the connection's token to the page, which asked for it as it was admitted. The phone
@@ -353,10 +377,11 @@ func (self *userSite3) sealToPage(ctx context.Context, t testing.TB, repoId side
 	})
 }
 
-// Sam reads the text his bot waits on at ur.io and accepts it there. sent counts the calls the service took.
-func (self *userSite3) readAtUrIo(ctx context.Context, t testing.TB, bot *sitePageAgent, sent func() int) {
+// Waits until the bot on chat asks Sam to read version of the text about his notes. The dialog names the text and carries
+// none of it.
+func (self *userSite3) awaitTextAsked(ctx context.Context, t testing.TB, bot *sitePageAgent, version uint32) *sidecar.HarnessUiRequest {
 	t.Helper()
-	page, app := self.page, self.Phone.app
+	page := self.page
 	var asked *sidecar.HarnessUiRequest
 	if err := page.await(ctx, func() bool {
 		if dialogs := page.Dialogs(ctx, t, "chat", bot); len(dialogs) != 0 {
@@ -366,13 +391,31 @@ func (self *userSite3) readAtUrIo(ctx context.Context, t testing.TB, bot *sitePa
 	}); err != nil {
 		t.Fatalf("the bot at ur.io asks Sam for nothing: %v\n%s", err, page.diagnosis())
 	}
-	if asked.Method != sidecar.HarnessUiDisclosure || asked.DisclosureId != siteDialogDisclosure || asked.DisclosureVersion != 2 || asked.Title != "" || asked.Message != "" {
+	if asked.Method != sidecar.HarnessUiDisclosure || asked.DisclosureId != siteDialogDisclosure || asked.DisclosureVersion != version || asked.Title != "" || asked.Message != "" {
 		t.Fatalf("the bot at ur.io asks %+v", asked)
 	}
-	item, phone := page.Disclosure(ctx, t, "chat", siteDialogDisclosure), safetyRouteView(t, app, siteDialogDisclosure)
-	if item.Version != 2 || item.Acknowledged != 1 || item.Covered || item.Revision != phone.Revision || item.Summary != siteDialogRevised ||
-		len(item.Exposed) == 0 || !slices.Equal(item.Exposed, phone.Exposed) || !slices.Equal(item.Private, phone.Private) {
+	return asked
+}
+
+// The text about Sam's notes as chat shows it, which is his phone's word for word.
+func (self *userSite3) sameText(ctx context.Context, t testing.TB) *sidecar.DisclosurePageListItem {
+	t.Helper()
+	item, phone := self.page.Disclosure(ctx, t, "chat", siteDialogDisclosure), safetyRouteView(t, self.Phone.app, siteDialogDisclosure)
+	if item.Version != phone.Version || item.Revision != phone.Revision || item.Acknowledged != phone.Acknowledged || item.Covered != phone.Covered ||
+		item.Summary != phone.Summary || len(item.Exposed) == 0 || !slices.Equal(item.Exposed, phone.Exposed) || !slices.Equal(item.Private, phone.Private) {
 		t.Fatalf("the page shows %+v, and the phone %+v", item.ComputeDisclosureView, phone)
+	}
+	return item
+}
+
+// Sam reads version of the text his bot waits on at ur.io, whose summary is words, and accepts it there. sent counts the
+// calls the service took.
+func (self *userSite3) readAtUrIo(ctx context.Context, t testing.TB, bot *sitePageAgent, version uint32, words string, sent func() int) {
+	t.Helper()
+	page, app := self.page, self.Phone.app
+	asked, item, before := self.awaitTextAsked(ctx, t, bot, version), self.sameText(ctx, t), sent()
+	if item.Version != version || item.Acknowledged != version-1 || item.Covered || item.Summary != words {
+		t.Fatalf("before Sam accepts, the page shows %+v", item.ComputeDisclosureView)
 	}
 	for _, answer := range []map[string]any{
 		{"id": asked.Id, "confirmed": true}, {"id": asked.Id, "acknowledged": true}, {"id": asked.Id, "value": sidecar.HarnessDisclosureAcknowledgment},
@@ -390,18 +433,18 @@ func (self *userSite3) readAtUrIo(ctx context.Context, t testing.TB, bot *sitePa
 	if reply := page.Request(ctx, t, "chat", sidecar.DisclosurePageOpAck, unread); reply.Ok || reply.Code != "changed" {
 		t.Errorf("the page accepted another text than it showed: %s", reply.raw)
 	}
-	if view := safetyRouteView(t, app, siteDialogDisclosure); view.Acknowledged != 1 || sent() != 0 {
-		t.Fatalf("before Sam accepted, the phone shows %+v and the service took %d calls", view, sent())
+	if view := safetyRouteView(t, app, siteDialogDisclosure); view.Acknowledged != version-1 || sent() != before {
+		t.Fatalf("before Sam accepted, the phone shows %+v and the service took %d calls more", view, sent()-before)
 	}
 	accepted := maps.Clone(shown)
 	accepted["confirmed"] = true
 	page.Do(ctx, t, "chat", sidecar.DisclosurePageOpAck, accepted, nil)
 	userRecoveryWait(ctx, t, "the text Sam accepted at ur.io, on his phone", func() (bool, error) {
 		view := safetyRouteView(t, app, siteDialogDisclosure)
-		return view.Acknowledged == 2 && view.Covered, nil
+		return view.Acknowledged == version && view.Covered, nil
 	})
 	self.closing.Screens().Showed("browser", "the text to read", item.Summary)
-	self.closing.Screens().Says("browser", "the text to read", siteDialogRevised)
+	self.closing.Screens().Says("browser", "the text to read", words)
 }
 
 // What Sam typed is in no message to ur.io's page, no line of the browser's console and no call of the bot's model,
