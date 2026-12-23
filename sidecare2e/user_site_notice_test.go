@@ -81,6 +81,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("accept the text on the phone: %v", err)
 	}
 	page.AwaitSaid(ctx, t, "chat", bot, siteNoticeRead)
+	t.Logf("once Sam accepted on his phone, the bot read\n%s", page.told(1))
 	page.AwaitRest(ctx, t, "chat", bot)
 	notNow["response"] = map[string]any{"id": asked.Id, "cancelled": true}
 	if late := page.Request(ctx, t, "chat", sidecar.HarnessPageOpRespondUi, notNow); late.Ok {
@@ -168,7 +169,7 @@ func (self *userSite3) askForNotes(ctx context.Context, t testing.TB, bot *siteP
 func siteWaitingTurns(id string, answer string) []*computetest.ScriptedTurn {
 	return []*computetest.ScriptedTurn{
 		{Match: &computetest.ScriptedMatch{ToolCallId: id}, Text: []string{siteDialogWaits}},
-		{Match: &computetest.ScriptedMatch{UserText: "Your call " + id}, Text: []string{answer}},
+		{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + id}, Text: []string{answer}},
 	}
 }
 
