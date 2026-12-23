@@ -16,8 +16,9 @@ import (
 // which versions of a repo it may see, and evs_read refuses there.
 func TestE2eUserPar15Image(t *testing.T) {
 	const model, command = "builder", "terraform plan"
+	closing := openParClose(t, "PAR-15", "the agent's model is the enclave's own, which nothing charges for", "the case reads the run's signed record back")
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Build: container, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "dana", Build: container, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}, World: closing.join}
 	withUserParDesk(t, "PAR-15", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		notes := desk.canary("build1 plans the rollout")
 		repoId := desk.build.source(ctx, t, map[string]string{"README.md": notes + "\n"})
@@ -41,6 +42,8 @@ func TestE2eUserPar15Image(t *testing.T) {
 		record := desk.recorded(ctx, t, runId, desk.build.record(ctx, t, runId, userParDeskModelName(model)))
 		record.checkCalls(t, "rollout", "notes", "cloned")
 		userParResults(t, script.request(t, 1), "rollout", "notes", "cloned")
+		closing.parRunShown(t, par15Enclave, "the agent's run", events, notes, "terraform: command not found", answer)
 		agent.finish(t)
+		closing.finish(ctx, t)
 	})
 }

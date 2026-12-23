@@ -371,10 +371,12 @@ func Testing_NetworkTierCacheEntries(ctx context.Context, networkId server.Id) (
 	return localEntitlement.tier, localOk, cachedEntitlement.tier, cachedOk
 }
 
-// Drops the network's tier from both cache tiers, as both ttls running out would, for
-// tests of a balance that ends with no writer.
+// Drops the network's tier from both cache tiers, and where it stores from this process's
+// snapshot, as their ttls running out would, for tests of a balance or a plan that starts
+// or ends with no writer.
 func Testing_ExpireNetworkTierCache(ctx context.Context, networkId server.Id) {
 	networkTierLocal.remove(networkId)
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
 	server.Redis(ctx, func(r server.RedisClient) {
 		r.Del(ctx, networkTierKey(networkId))
 	})

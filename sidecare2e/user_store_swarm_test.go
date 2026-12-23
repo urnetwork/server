@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,9 @@ import (
 )
 
 const (
+	// The agents: a Community network connects 20 devices at once (DESIGN 20.8's sidecar_clients, owner decision 786),
+	// and Dana's NAS, laptop and phone are three of them. TestE2eUserStore5's hosted run has twenty.
+	userStore5NasAgentCount = 20 - 3
 	// the machines the agents run on: the first loses its network, the second its power
 	userStore5MachineCount = 3
 	userStore5OfflineTime  = time.Minute
@@ -74,7 +78,7 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	})
 }
 
-// Dana's repo on her NAS and the twenty agents that work in it.
+// Dana's repo on her NAS and the agents that work in it.
 type userStore5Swarm struct {
 	*userStore1Journey
 	closing *caseClose
@@ -86,6 +90,8 @@ type userStore5Swarm struct {
 	notices *userStore5Notices
 	// main as Dana's laptop saw it last
 	mainTip string
+	// a note of the phone's own, in a repo of its own, and what it wrote
+	note *caseRepoFile
 }
 
 type userStore5Agent struct {
@@ -169,11 +175,11 @@ func (self *userStore5Notices) await(ctx context.Context, t testing.TB, refId si
 	}
 }
 
-// Twenty more devices of Dana's, the repo her phone makes for all of them, and a clone with a branch of its own on each.
+// The agents, each a device of Dana's more, the repo her phone makes for all of them, and a clone with a branch of its own on each.
 func (self *userStore5Swarm) open(ctx context.Context, t testing.TB, name string) {
 	t.Helper()
 	world, started := self.world, time.Now()
-	for index := range userStore5WorkerCount {
+	for index := range userStore5NasAgentCount {
 		native := world.AddNative(ctx, t, fmt.Sprintf("agent-%02d", index+1))
 		self.agents = append(self.agents, &userStore5Agent{index: index, native: native, id: native.Binding.SidecarId})
 	}
@@ -591,13 +597,40 @@ func fillUserStoreDisk(t testing.TB, directory string, left int64) (free func())
 	return remove
 }
 
-// The NAS's disk fills: a push to main says so and does not land, an agent's own branch waits, and everything still
-// reads. With room again both land, the branch by itself.
+// One more version of the phone's note, and how the app says it went.
+func (self *userStore5Swarm) writeNote(ctx context.Context, t testing.TB, body []byte) *sdk.SidecarResult {
+	t.Helper()
+	repoId, err := sdk.ParseId(self.note.repo.RepoId().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback, result := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	self.world.Phone.app.GetEvs().Write(repoId, self.note.path, body, "", callback)
+	written := userStoreAwait(ctx, t, "write the phone's note", result)
+	if written.Ok {
+		self.note.versions = append(self.note.versions, &caseFileWrite{deviceName: userVariantPhone, byteCount: len(body)})
+	}
+	return written
+}
+
+// The NAS's disk fills: a push to main says so and does not land, an agent's own branch waits, a write on the phone is
+// refused, from which its app shows the full NAS, and everything still reads. With room again all three land, the branch
+// by itself.
 func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	t.Helper()
 	nas, screens := self.world.Nas, self.closing.Screens()
 	agent := self.agents[userStore5DiskWorkerIndex]
 	before := self.mainTip
+	noteRepoId, err := sidecar.ParseId(userVariantResult(ctx, t, "create the repo of the phone's note", func(callback sdk.SidecarResultCallback) {
+		self.world.Phone.app.GetEvs().CreateRepo("general", "notes", false, callback)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.note = &caseRepoFile{repo: self.world.Phone.app.Core().EvsClient().Repo(noteRepoId), path: "today.txt"}
+	if written := self.writeNote(ctx, t, []byte("Look at the agents' branches\n")); !written.Ok {
+		t.Fatalf("the phone's note on the NAS: %+v", written)
+	}
 	free := fillUserStoreDisk(t, filepath.Dir(nas.dir), userStore5DiskLeftByteCount)
 	status := ""
 	userRecoveryWait(ctx, t, "the full disk on the NAS", func() (bool, error) {
@@ -608,15 +641,29 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 	screens.Showed(nas.Name, "storage status", status)
 	screens.Says(nas.Name, "storage status", "Storage full on ", "refused until space is freed")
 	storage := self.world.Phone.app.Storage()
-	full := func(want bool) func() (bool, error) {
-		return func() (bool, error) {
+	// the app asks a NAS it took for full again a minute later
+	awaitFull := func(want bool) {
+		t.Helper()
+		waitCtx, cancel := context.WithTimeout(ctx, userStore5ReturnLimit)
+		defer cancel()
+		if err := s5Wait(waitCtx, func() error {
 			callback, result := connect.NewBlockingApiCallback[*sdk.SidecarStorageStatus](ctx)
 			storage.Status(callback)
-			state := userStoreAwait(ctx, t, "read the storage's state", result)
-			return state != nil && state.Full == want, fmt.Errorf("the phone shows %+v", state)
+			if state := userStoreAwait(ctx, t, "read the storage's state", result); state == nil || state.Full != want {
+				return fmt.Errorf("the phone shows %+v", state)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("a NAS that is full (%t) on the phone: %v", want, err)
 		}
 	}
-	userRecoveryWait(ctx, t, "the full NAS on the phone", full(true))
+	longNote := bytes.Repeat([]byte("What the agents did today\n"), userStore5HalfFileByteCount/26)
+	if refused := self.writeNote(ctx, t, longNote); refused.Ok || refused.Code == "" {
+		t.Errorf("a full NAS took the phone's note: %+v", refused)
+	} else {
+		t.Logf("STORE-5 the phone says of a write to a full NAS: %s %s", refused.Code, refused.Message)
+	}
+	awaitFull(true)
 
 	self.commit(ctx, t, agent, userStore5HalfFileByteCount)
 	self.pushBranches(ctx, t, []*userStore5Agent{agent})
@@ -645,7 +692,10 @@ func (self *userStore5Swarm) fillNas(ctx context.Context, t testing.TB) {
 		output, err := nas.run(ctx, "storage", "status")
 		return err == nil && !strings.Contains(output, "Storage full on "), fmt.Errorf("%w: %s", err, output)
 	})
-	userRecoveryWait(ctx, t, "the NAS's room on the phone", full(false))
+	if written := self.writeNote(ctx, t, longNote); !written.Ok {
+		t.Errorf("the phone's note once the NAS has room: %+v", written)
+	}
+	awaitFull(false)
 	self.awaitBranches(ctx, t, []*userStore5Agent{agent})
 	if landing := agent.land(ctx); landing.err != nil {
 		t.Fatalf("the same push once the NAS has room: %v", landing.err)
@@ -814,7 +864,7 @@ func (self *userStore5Swarm) arrangeSwarmClose(ctx context.Context, t testing.TB
 	screens.Says("phone", "notes", self.agents[0].bodies[0])
 	statements := append([]string{"indexer_set by " + nas.Name}, slices.Repeat([]string{"sidecar_admit by " + nas.Name}, 2+len(self.agents))...)
 	closing.expect(&caseNetwork{
-		network: world.Network, client: core.ConfigFollower().Client(), community: true, deviceNames: deviceNames, files: files,
-		statements: append(statements, "repo_create by phone", "repo_grant by phone", "sidecar_revoke by "+laptop.Name),
+		network: world.Network, client: core.ConfigFollower().Client(), community: true, deviceNames: deviceNames, files: append(files, self.note),
+		statements: append(statements, "repo_create by phone", "repo_grant by phone", "repo_create by phone", "sidecar_revoke by "+laptop.Name),
 	})
 }

@@ -368,17 +368,3 @@ func userHome8SdkId(t testing.TB, id sidecar.Id) *sdk.Id {
 	}
 	return sdkId
 }
-
-// HOME-8's moves home: the hosted copy, its mail first and its signed log, moves to Sam's NAS before a window ends, and
-// a network that had a compute plan does the same.
-func TestE2eUserHome8MoveDown(t *testing.T) {
-	t.Skip("HOME-8's move from the hosted store to a local one is not built: sidecar/storage_migrate_whole.go refuses a whole move " +
-		"(errStorageMigrateWholeIncomplete: its log handover, config and repo copy are not wired), the core proposes no migration for a downgrade or a lapse " +
-		"(sdk/sidecar_storage_bar.go), so ST14 leads to no Move, and the sdk answers Migrate as not built (sdk/sidecar_storage_migrations.go)")
-}
-
-// HOME-8's ST14 line after a failed card: "Your Pro payment didn't go through", beside Update payment.
-func TestE2eUserHome8PaymentNamed(t *testing.T) {
-	t.Skip("ST14 cannot tell a known failed payment from an unknown reason: GET /sidecar/limits gives a device the window's kind and end alone " +
-		"(sidecar.QuotaLimits.GraceKind and GraceEndTime), and network_quota_state keeps no reason beside the kind, so no app can name the payment")
-}

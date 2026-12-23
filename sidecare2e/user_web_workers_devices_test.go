@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,12 +25,14 @@ import (
 	"testing"
 	"time"
 
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -53,6 +56,8 @@ type userWeb4DevicesSettings struct {
 	LeaseTimeout time.Duration
 	// How long the agent's grant lasts from when it asks, long enough for the phone's yes and one visit.
 	GrantLife time.Duration
+	// How long the agent's request may take to show on the phone. It leaves the laptop at once.
+	RequestTimeout time.Duration
 	// How long the services' Redis answers nothing before it is back empty.
 	RedisPause time.Duration
 	// How long connect may take to know every connected device again after Redis lost it: a resident looks for its own
@@ -69,6 +74,7 @@ func defaultUserWeb4DevicesSettings() *userWeb4DevicesSettings {
 		DialTimeout:     40 * time.Second,
 		LeaseTimeout:    75 * time.Second,
 		GrantLife:       75 * time.Second,
+		RequestTimeout:  30 * time.Second,
 		RedisPause:      3 * time.Second,
 		ResidentTimeout: 100 * time.Second,
 	}
@@ -158,6 +164,7 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 		}
 		held.ping(t)
 		held.finish(t)
+		journey.agentListens(ctx, t)
 
 		// the services lose Redis with two jobs open
 		first, second := journey.dial(ctx, t), journey.dial(ctx, t)
@@ -183,7 +190,6 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 		second.finish(t)
 
 		journey.deniesAlike(ctx, t)
-		journey.agentListens(ctx, t)
 		journey.requireOneEach(t)
 
 		privacy.Check(ctx, t)
@@ -209,6 +215,8 @@ type userWeb4Journey struct {
 	reports string
 	// where the laptop's forward to the queue listens
 	forward string
+	// the agent's session with the laptop's `ur mcp`, once it made its first call
+	agent *mcpclient.ClientSession
 
 	// how many jobs the laptop has given out
 	jobCount int
@@ -543,12 +551,13 @@ func (self *userWeb4Journey) requireOneEach(t testing.TB) {
 	}
 }
 
-// The services' Redis answers nothing for a while and comes back with nothing it held.
+// The services' Redis answers nothing for a while and comes back with nothing it held. Their database alone is emptied:
+// the lease the test holds it by is in another.
 func (self *userWeb4Journey) loseRedis(ctx context.Context, t testing.TB) {
 	t.Helper()
 	server.Redis(ctx, func(client server.RedisClient) {
 		lose := func(ctx context.Context, node redis.Cmdable) error {
-			if err := node.FlushAll(ctx).Err(); err != nil {
+			if err := node.FlushDB(ctx).Err(); err != nil {
 				return err
 			}
 			return node.ClientPause(ctx, self.settings.RedisPause).Err()
@@ -651,11 +660,36 @@ type userWeb4AgentSocket struct {
 	LocalPort  int    `json:"local_port"`
 }
 
+// One call of Dana's agent on the laptop, its result kept for the check that no login token is in one. The agent keeps one
+// session with the laptop's `ur mcp`, as an agent does: a request belongs to the session that filed it, and the same call
+// in another files its own.
 func (self *userWeb4Journey) callAgent(ctx context.Context, t testing.TB, tool string, arguments map[string]any, output any) {
 	t.Helper()
-	refusal, err := callUserStart2Mcp(ctx, self.world.World.T3().Net().Capture(), self.world.Laptop, tool, arguments, output)
-	if err != nil || refusal != nil {
-		t.Fatalf("the agent's %s: %v %+v\n%s", tool, err, refusal, self.world.Laptop.recentLog())
+	if self.agent == nil {
+		session, closeSession := openUserBot3LaptopMcp(ctx, t, self.world.Laptop.s5NativeUr)
+		self.agent = session
+		self.closes = append(self.closes, closeSession)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	result, err := self.agent.CallTool(callCtx, &mcpclient.CallToolParams{Name: tool, Arguments: arguments})
+	if err != nil || result.IsError {
+		t.Fatalf("the agent's %s: %v %+v\n%s", tool, err, result, self.world.Laptop.recentLog())
+	}
+	content, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.world.World.T3().Net().Capture().Add(sidecartest.PrivacyClassMcp, "MCP result of "+tool, content)
+	var envelope struct {
+		Truncated bool            `json:"truncated"`
+		Data      json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(content, &envelope); err != nil || envelope.Truncated || len(envelope.Data) == 0 {
+		t.Fatalf("the agent's %s gave no whole result: %v %s", tool, err, content)
+	}
+	if err := json.Unmarshal(envelope.Data, output); err != nil {
+		t.Fatalf("the agent's %s: %v %s", tool, err, envelope.Data)
 	}
 }
 
@@ -673,12 +707,21 @@ func (self *userWeb4Journey) agentListens(ctx context.Context, t testing.TB) {
 		DroppedCount int  `json:"dropped_count"`
 	}
 	self.callAgent(ctx, t, "socket_list", map[string]any{}, &listed)
-	names := map[string]bool{}
+	names := []string{}
 	for _, each := range listed.Names {
-		names[each.Name] = each.Listening
+		names = append(names, each.Name)
+		if each.Listening {
+			t.Errorf("the agent sees the laptop listen on %s", each.Name)
+		}
 	}
-	if listening, ok := names[self.jobs]; !listed.Complete || listed.DroppedCount != 0 || !ok || listening || len(names) != 2 {
-		t.Errorf("the agent sees %+v", listed)
+	slices.Sort(names)
+	want := []string{self.jobs, self.payroll}
+	if self.run.Variant == userVariantStore {
+		// where the NAS serves the network's store
+		want = slices.Insert(want, 0, sidecar.SocketStoreName)
+	}
+	if !listed.Complete || listed.DroppedCount != 0 || !slices.Equal(names, want) {
+		t.Errorf("the agent sees %+v, not %v", listed, want)
 	}
 	output, err := laptop.run(ctx, "socket", "ls")
 	if err != nil {
@@ -698,7 +741,7 @@ func (self *userWeb4Journey) agentListens(ctx context.Context, t testing.TB) {
 	if err != nil || pending.Status != "approval_pending" || pending.Serving {
 		t.Fatalf("the agent's listen did not wait for Dana: %+v", pending)
 	}
-	item := awaitUserRecordApprovalItem(ctx, t, phone.app.GetApprovals(), approvalId)
+	item := self.awaitRequest(ctx, t, approvalId)
 	self.closing.Screens().Showed("phone", "request", item.Text)
 	self.closing.Screens().Says("phone", "request", self.reports)
 	userVariantResult(ctx, t, "approve the agent's listen", func(callback sdk.SidecarResultCallback) {
@@ -708,6 +751,9 @@ func (self *userWeb4Journey) agentListens(ctx context.Context, t testing.TB) {
 	if err := s5Wait(ctx, func() error {
 		*listening = userWeb4AgentSocket{}
 		self.callAgent(ctx, t, "socket_listen", arguments, listening)
+		if listening.ApprovalId != "" && listening.ApprovalId != pending.ApprovalId {
+			t.Fatalf("the agent's same listen asked Dana again: %+v after %+v", listening, pending)
+		}
 		if listening.Status != "listening" || !listening.Serving {
 			return fmt.Errorf("it answers %+v", listening)
 		}
@@ -772,6 +818,32 @@ func (self *userWeb4Journey) agentListens(ctx context.Context, t testing.TB) {
 	}
 }
 
+// The agent's request as Dana's phone lists it.
+func (self *userWeb4Journey) awaitRequest(ctx context.Context, t testing.TB, approvalId sidecar.Id) *sdk.SidecarApprovalItem {
+	t.Helper()
+	asked := time.Now()
+	waitCtx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	var item *sdk.SidecarApprovalItem
+	if err := s5Wait(waitCtx, func() error {
+		pending := self.world.Phone.app.GetApprovals().GetPending()
+		if pending == nil {
+			return errors.New("the phone shows no list")
+		}
+		for i := range pending.Len() {
+			if each := pending.Get(i); each.ApprovalId != nil && each.ApprovalId.String() == approvalId.String() {
+				item = each
+				return nil
+			}
+		}
+		return fmt.Errorf("the phone lists %d others", pending.Len())
+	}); err != nil {
+		t.Fatalf("the agent's request did not reach Dana's phone: %v\n%s", err, self.world.Laptop.recentLogs())
+	}
+	t.Logf("the agent's request is on Dana's phone after %v", time.Since(asked).Round(100*time.Millisecond))
+	return item
+}
+
 // What the shared close reads: each job once, the bytes on Dana's balance, and her words on her devices alone.
 func (self *userWeb4Journey) arrangeClose(t testing.TB) {
 	t.Helper()
@@ -819,4 +891,7 @@ func (self *userWeb4Journey) arrangeClose(t testing.TB) {
 	for range 6 {
 		record.Holds("sidecar_admit", "by "+signer)
 	}
+	// the vault the agent's request goes to, which the app that decides it makes, and the listen Dana allowed
+	record.Holds("repo_create(vault)", "by phone")
+	record.Holds("grant_activate", "by laptop")
 }

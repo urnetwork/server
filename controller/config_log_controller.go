@@ -434,3 +434,33 @@ func NetworkConfigAdopt(args *NetworkConfigAdoptArgs, clientSession *session.Cli
 	model.SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
 	return configPinResult(pin), nil
 }
+
+// POST /network/config/release: an Owner's device, whose store takes a Community network's hosted log over, has api
+// stop it at its tip {n, A_n}, which it answers; from then on api appends nothing until the log is handed back by
+// POST /network/config/adopt (§7.9's downgrade row). The caller is an untagged, lasting client whose sidecar the log
+// admits as an Owner's at that tip.
+func NetworkConfigRelease(args *NetworkConfigPinResult, clientSession *session.ClientSession) (*NetworkConfigPinResult, error) {
+	if args == nil || args.N == 0 || len(args.Chain) != sha256.Size {
+		return nil, fmt.Errorf("%d A release names the log's position and chain digest.", http.StatusBadRequest)
+	}
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		return nil, err
+	}
+	sidecarId := configClientSidecar(clientSession)
+	if sidecarId == (server.Id{}) {
+		return nil, configUnadmitted("a release comes from a bound device")
+	}
+	taggedOrEphemeral, err := model.ClientTaggedOrEphemeral(clientSession.Ctx, *clientSession.ByJwt.ClientId)
+	if err != nil {
+		return nil, &model.ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	}
+	if taggedOrEphemeral {
+		return nil, configUnadmitted("a release comes from an untagged device that is not ephemeral")
+	}
+	pin, err := sequencer.Release(clientSession.Ctx, clientSession.ByJwt.NetworkId, &bridge.AuthPin{Version: args.N, Chain: args.Chain}, sidecar.Id(sidecarId))
+	if err != nil {
+		return nil, err
+	}
+	return configPinResult(pin), nil
+}

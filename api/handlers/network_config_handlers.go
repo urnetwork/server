@@ -55,3 +55,9 @@ func NetworkConfigReseed(w http.ResponseWriter, r *http.Request) {
 func NetworkConfigAdopt(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireClient(controller.NetworkConfigAdopt, w, r)
 }
+
+// POST /network/config/release: the hosted log stops at its tip for the store of the network's own that takes it over
+// (§7.9's downgrade row).
+func NetworkConfigRelease(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(controller.NetworkConfigRelease, w, r)
+}

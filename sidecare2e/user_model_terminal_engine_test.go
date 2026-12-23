@@ -244,6 +244,7 @@ func shareUserModelTerminalMemory(t testing.TB, ctx context.Context, terminal *u
 	if _, scanErr := fmt.Sscanf(line, userModelEngineHolding+"%d", &held); err != nil || scanErr != nil {
 		t.Fatalf("the first model did not start its answer: %q, %v", line, err)
 	}
+	gone := checkDue22Engine(t, held)
 	output, err = runUserCliWithoutTty(infer(userModelTerminalSecond, "Answer beside the first model."))
 	if err == nil || !bytes.Contains(output, []byte("capacity")) || !bytes.Contains(output, []byte("memory does not hold the model beside")) {
 		t.Fatalf("a second model beside the one that fills the memory: %v\n%s", err, output)
@@ -265,6 +266,7 @@ func shareUserModelTerminalMemory(t testing.TB, ctx context.Context, terminal *u
 	if err := syscall.Kill(first, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("the first model stayed loaded beside the second: %v", err)
 	}
+	gone()
 	if again := inferUserModelTerminal(t, ctx, terminal, "Answer on the first model again."); again == first || again == second {
 		t.Fatalf("the first model came back on engine %d", again)
 	}

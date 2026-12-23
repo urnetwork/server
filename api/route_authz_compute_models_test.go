@@ -119,10 +119,10 @@ func TestCredentialUnreadRoutesArePublic(t *testing.T) {
 		}
 	}
 	slices.Sort(listed)
-	want := slices.Clone(computeModelRouteKeys)
+	want := append(slices.Clone(computeModelRouteKeys), "GET /hello")
 	slices.Sort(want)
 	if !slices.Equal(listed, want) {
-		t.Fatalf("credentialUnreadRoutes = %v, want the model routes %v", listed, want)
+		t.Fatalf("credentialUnreadRoutes = %v, want the model routes and hello %v", listed, want)
 	}
 
 	unclassified := router.NewRoute("POST", "/network/new-admin-route", func(w http.ResponseWriter, r *http.Request) {})

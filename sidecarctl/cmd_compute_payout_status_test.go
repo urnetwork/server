@@ -124,7 +124,7 @@ func TestPayoutStatusListsUncreditedFirst(t *testing.T) {
 		if env != "fixture" || !at.Equal(now) || limit != 3 {
 			t.Fatalf("status read for %q at %v, limit %d", env, at, limit)
 		}
-		return readComputePayoutStatus(ctx, payoutStatusTestEnv{store: store}, at, limit, config, treasury)
+		return readComputePayoutStatus(ctx, payoutStatusTestEnv{store: store}, nil, at, limit, config, treasury)
 	}
 	var out bytes.Buffer
 	if err := runComputePayoutStatus([]string{"fixture"}, settings, &out); err != nil {
@@ -149,6 +149,36 @@ func TestPayoutStatusListsUncreditedFirst(t *testing.T) {
 	} {
 		if !strings.Contains(compact, want) {
 			t.Errorf("missing %q in:\n%s", want, printed)
+		}
+	}
+}
+
+// The running enclaves' rates at one provider.
+type payoutStatusTestRates map[computeservice.ComputeProviderId]int64
+
+func (self payoutStatusTestRates) ProviderHourlyNanoUsd(operator.Env, context.Context) (map[computeservice.ComputeProviderId]int64, error) {
+	return self, nil
+}
+
+// The status shows the forecast the balance page fires on: a provider whose enclaves run is forecast at their cost, over
+// its floor. It once left them out, so the page fired on an account the status showed as covered.
+func TestPayoutStatusForecastCountsTheRunningEnclaves(t *testing.T) {
+	const dollar = model.ComputeCreditNanoUsd
+	config, err := computeservice.ParseGammaTreasuryConfig([]byte("providers:\n  cathedral: {method: manual, floor_usd: 20}\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := payoutStatusTestEnv{store: &payoutStatusTestStore{query: func(string, []any) [][]any { return nil }}}
+	for _, c := range []struct {
+		rates computeservice.ComputeTreasuryEnclaveRates
+		daily int64
+	}{{daily: 20 * dollar}, {rates: payoutStatusTestRates{computeservice.ComputeProviderIdCathedral: 2 * dollar}, daily: 48 * dollar}} {
+		status, err := readComputePayoutStatus(t.Context(), env, c.rates, time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC), 1, config, computeservice.DefaultGammaTreasurySettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if forecast := status.forecasts[computeservice.ComputeProviderIdCathedral]; forecast == nil || forecast.DailyNanoUsd != c.daily {
+			t.Errorf("the forecast with rates %v: %+v", c.rates, forecast)
 		}
 	}
 }

@@ -1,5 +1,6 @@
 // Check the private columns using catalog evidence, without reading
-// any network's deadline, balance, room identity or month choice.
+// any network's deadline, balance, room identity, month choice or the
+// member and price a charge names.
 package monitor
 
 import "github.com/urnetwork/server"
@@ -16,5 +17,11 @@ func computeEnclaveBalanceMigrationContracts() []snMainnetMigrationContract {
 		migrationCurrentSuffix(server.ComputeEnclaveMonthOffMigrationVersion(), "enclave month reserve choice",
 			snMainnetMigrationColumns("compute_enclave",
 				snMainnetMigrationColumn{name: "month_off", kind: "boolean", notNull: true, defaultExpression: "false"})),
+		migrationCurrentSuffix(server.ComputeEnclaveChargeMigrationVersion(), "enclave charge terms",
+			snMainnetMigrationColumns("compute_enclave",
+				snMainnetMigrationColumn{name: "charge_member_id", kind: "uuid"},
+				snMainnetMigrationColumn{name: "charge_catalog_version", kind: "bigint"},
+				snMainnetMigrationColumn{name: "charge_price_read", kind: "bigint"},
+				snMainnetMigrationColumn{name: "charge_cost_per_hour_nano_usd", kind: "bigint"})),
 	}
 }

@@ -7,6 +7,7 @@ package computet3
 
 import (
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -38,6 +39,15 @@ func newComputeT3ChargedEnclave(t3 *computeT3, credit int64) (*computeT3Enclave,
 	return fixture, charges
 }
 
+// The running enclaves' cost at each seller, as the treasury's forecast reads it.
+func (self *computeT3Enclave) requireProviderRates(label string, want map[computeservice.ComputeProviderId]int64) {
+	self.t3.t.Helper()
+	rates, err := computeservice.EnclaveProviderRates{}.ProviderHourlyNanoUsd(self.t3.env, self.t3.ctx)
+	if err != nil || !maps.Equal(rates, want) {
+		self.t3.t.Fatalf("%s: the enclaves' rates are %v, %v, want %v", label, rates, err, want)
+	}
+}
+
 // The terms of a launch are its row's from the offer on: the first hold names them, a later read answers the same, no
 // other network, time or source reads them, and the taskworker's meter books the run at the approved price and the
 // seller's, once, with no provider to call.
@@ -53,8 +63,14 @@ func TestComputeEnclaveChargeTermsAndTheWorkersMeterOnT3(t *testing.T) {
 			MemberId: fixture.memberId, CatalogVersion: 5, PriceRead: 1_700_000_000_000, CostPerHourNanoUsd: computeT3EnclaveCostPerHourNanoUsd,
 		}
 		created, err := fixture.orchestrator.Create(ctx, request)
+		if err != nil {
+			t3.t.Fatal(err)
+		}
+		fixture.requireProviderRates("a room not running yet", map[computeservice.ComputeProviderId]int64{})
 		fixture.readyWalletRoom(request, created, err)
 		ref := created.Ref
+		// at the seller's price, not the approved one, for the hours it runs
+		fixture.requireProviderRates("a running room", map[computeservice.ComputeProviderId]int64{created.Provider: computeT3EnclaveCostPerHourNanoUsd})
 		hold := fixture.firstInterval(created)
 		if hold == nil || hold.MemberId == nil || *hold.MemberId != fixture.memberId || hold.CatalogVersion == nil || *hold.CatalogVersion != 5 ||
 			hold.PriceRead == nil || *hold.PriceRead != 1_700_000_000_000 {
@@ -123,6 +139,10 @@ func TestComputeEnclaveChargeTermsAndTheWorkersMeterOnT3(t *testing.T) {
 		if creates, deletes := fixture.provider.counts(); creates != 1 || deletes != 0 {
 			t3.t.Fatalf("the meter reached the provider: %d creates, %d deletes", creates, deletes)
 		}
+		if _, err := fixture.orchestrator.Stop(ctx, ref); err != nil {
+			t3.t.Fatal(err)
+		}
+		fixture.requireProviderRates("a stopped room", map[computeservice.ComputeProviderId]int64{})
 	})
 }
 
