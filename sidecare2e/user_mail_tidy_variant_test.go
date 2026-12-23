@@ -714,10 +714,11 @@ func (self *userMail6Home) reportSpam(ctx context.Context, t testing.TB) {
 // Holds the close to the journey, beside what Block Wizard's own close says of the devices.
 func (self *userMail6Home) finish(ctx context.Context, t testing.TB, letter string) {
 	t.Helper()
+	// what outside senders sent, which the network's edge took in on either
+	self.draws[sidecar.QuotaMeterMx] = int64(len(letter))
 	if self.run.Variant != userVariantHosted {
 		requireUserMailCommunity(ctx, t, self.bwCase)
 	} else {
-		self.draws[sidecar.QuotaMeterMx] = int64(len(letter))
 		self.draws[sidecar.QuotaMeterEvs] = int64(len(letter))
 	}
 	self.Privacy.Check(ctx, t)
