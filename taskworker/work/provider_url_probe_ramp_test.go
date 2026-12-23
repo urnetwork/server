@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -163,10 +164,22 @@ func TestUrlProbeRampRefillsOneOfSixtyFourAfterCloseAndPublication(t *testing.T)
 			acknowledge:                acknowledge,
 		})
 		var started, active, peak, closed atomic.Int64
-		requests := []int{}
+		// what the pass asked for, read while the pass may be due to ask again at
+		// the same moment
+		var requestsLock sync.Mutex
+		var requestLimits []int
+		requested := func() []int {
+			requestsLock.Lock()
+			defer requestsLock.Unlock()
+			return slices.Clone(requestLimits)
+		}
 		next := 0
 		pass.fullDue = func(_ context.Context, limit int) ([]ingest.DueProvider, error) {
-			requests = append(requests, limit)
+			func() {
+				requestsLock.Lock()
+				defer requestsLock.Unlock()
+				requestLimits = append(requestLimits, limit)
+			}()
 			if limit < 1 || limit > 64 {
 				return nil, fmt.Errorf("due request exceeded free capacity: %d", limit)
 			}
@@ -220,17 +233,17 @@ func TestUrlProbeRampRefillsOneOfSixtyFourAfterCloseAndPublication(t *testing.T)
 			result, runErr = pass.run(ctx, args)
 		}()
 		synctest.Wait()
-		if started.Load() != 64 || active.Load() != 64 || len(requests) != 1 || requests[0] != 64 {
+		if requests := requested(); started.Load() != 64 || active.Load() != 64 || len(requests) != 1 || requests[0] != 64 {
 			t.Errorf("initial admission: started=%d active=%d requests=%v", started.Load(), active.Load(), requests)
 		}
 		close(firstHealth)
 		synctest.Wait()
-		if started.Load() != 64 || closed.Load() != 0 || len(requests) != 1 {
+		if started.Load() != 64 || closed.Load() != 0 || len(requested()) != 1 {
 			t.Error("turn released its slot before its close joined")
 		}
 		close(firstClose)
 		synctest.Wait()
-		if started.Load() != 64 || closed.Load() != 1 || len(requests) != 1 {
+		if started.Load() != 64 || closed.Load() != 1 || len(requested()) != 1 {
 			t.Error("turn released its slot before actual publication acknowledged")
 		}
 		close(acknowledge)
@@ -239,7 +252,7 @@ func TestUrlProbeRampRefillsOneOfSixtyFourAfterCloseAndPublication(t *testing.T)
 		// (provider_url_probe_claim_group.go)
 		time.Sleep(2*time.Second - time.Millisecond)
 		synctest.Wait()
-		if started.Load() != 64 || closed.Load() != 1 || len(requests) != 1 {
+		if started.Load() != 64 || closed.Load() != 1 || len(requested()) != 1 {
 			t.Error("one free slot claimed before its group's wait was over")
 		}
 		time.Sleep(time.Millisecond)
@@ -248,7 +261,7 @@ func TestUrlProbeRampRefillsOneOfSixtyFourAfterCloseAndPublication(t *testing.T)
 		health, published := inner.health["synthetic-ramp-00"]
 		acknowledged := slices.Contains(inner.calls, "attempt synthetic-ramp-00 ")
 		inner.stateLock.Unlock()
-		if started.Load() != 65 || active.Load() != 64 || closed.Load() != 1 || len(requests) != 2 || requests[1] != 1 ||
+		if requests := requested(); started.Load() != 65 || active.Load() != 64 || closed.Load() != 1 || len(requests) != 2 || requests[1] != 1 ||
 			!published || health.OkCount != 1 || !acknowledged {
 			t.Errorf("single-slot refill/publication: started=%d active=%d closed=%d requests=%v published=%t acknowledged=%t",
 				started.Load(), active.Load(), closed.Load(), requests, published, acknowledged)
