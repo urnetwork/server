@@ -195,7 +195,12 @@ func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, host
 	}, sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
 	if closing := caseCloseRunning.Load(); closing != nil {
 		// once the app has closed below
-		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, device.settings.StateDir) })
+		userVariantCleanup(t, func() {
+			closing.readHeldStores("the "+name, device.settings.StateDir)
+			if device.disk != nil {
+				closing.readHeldStores("the "+name+"'s disk", device.disk.folder)
+			}
+		})
 	}
 	userVariantCleanup(t, func() {
 		device.ungate()
