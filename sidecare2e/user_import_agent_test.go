@@ -371,6 +371,8 @@ func TestE2eUserImp8(t *testing.T) {
 		}
 		closing.Plant(closing.currentCapture(), "a question to the import", userImportDrivenAsked)
 		closing.Plant(closing.currentCapture(), "the import's answer", userImportDrivenReply)
+		closing.Screens().Showed("phone", "the import's history", world.historyText(ctx, t, runId))
+		closing.Screens().Says("phone", "the import's history", userImportDrivenAsked, userImportDrivenReply)
 		world.finishClose(ctx, t, closing, room, build)
 		qualification.hold()
 	})
