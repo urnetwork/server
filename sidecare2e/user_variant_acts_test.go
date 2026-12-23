@@ -45,17 +45,50 @@ func (self *userVariantWorld) LoginNative(ctx context.Context, t testing.TB, nat
 // matches there.
 func (self *userVariantWorld) deviceTerminal(ctx context.Context, t testing.TB, native *userVariantNative, arguments ...string) (terminal *userVariantTerminal, userCode string, shown string) {
 	t.Helper()
-	// ur is an OAuth client of its own here, which trusts Go's system roots alone
-	if root := "SSL_CERT_FILE=" + self.Ingress.RootPath; !slices.Contains(native.profile.env, root) {
-		native.profile.env = append(slices.Clone(native.profile.env), root)
-		native.env = native.profile.env
-	}
+	native.trustIngress()
 	terminal = native.Terminal(ctx, t, append(slices.Clone(arguments), "--device")...)
-	prompt := userVariantLoginPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
+	userCode, shown = terminal.awaitDeviceCodes()
+	return terminal, userCode, shown
+}
+
+// The code Dana types on the page and the one she matches there, once the terminal shows both.
+func (self *userVariantTerminal) awaitDeviceCodes() (userCode string, shown string) {
+	self.t.Helper()
+	prompt := userVariantLoginPrompt.FindStringSubmatch(self.Await("Approve only if the page shows this code:\r\n\r\n") + self.Await("\r\n\r\n"))
 	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
-		t.Fatalf("ur %s on the %s shows no page and codes: %q", strings.Join(arguments, " "), native.Name, terminal.screen())
+		self.t.Fatalf("%s shows no page and codes: %q", self.name, self.screen())
 	}
-	return terminal, prompt[2], prompt[3]
+	return prompt[2], prompt[3]
+}
+
+// `ur <arguments>` on the device, which does one act on her network's money with Dana's own sign-in: POST of path with
+// body, which her browser shows her whole. question is what the terminal asks her first, "" for nothing. Answers what
+// ur printed after her yes.
+func (self *userVariantWorld) RunConsentedAct(ctx context.Context, t testing.TB, native *userVariantNative, path string, body map[string]string, question string, arguments ...string) string {
+	t.Helper()
+	native.trustIngress()
+	terminal := native.Terminal(ctx, t, append(slices.Clone(arguments), "--device")...)
+	if question != "" {
+		terminal.Await(question)
+		terminal.Answer("yes")
+	}
+	userCode, shown := terminal.awaitDeviceCodes()
+	want := maps.Clone(body)
+	want["network"] = self.Network.NetworkId.String()
+	self.consentDevice(ctx, t, native.Name, userCode, shown, func(command *oauth.UrcliConsent) bool {
+		held := map[string]string{}
+		if command.Method != http.MethodPost || command.Path != path || json.Unmarshal(command.Body, &held) != nil {
+			return false
+		}
+		for name, value := range want {
+			// an empty value stands for one the case cannot know, which the page shows all the same
+			if held[name] != value && (value != "" || held[name] == "") {
+				return false
+			}
+		}
+		return len(held) == len(want)
+	})
+	return terminal.Finish()
 }
 
 // `ur <arguments>` on the device, which runs one command with Dana's own sign-in: GET of path for her network, with
@@ -99,6 +132,14 @@ func (self *userVariantWorld) consentDevice(ctx context.Context, t testing.TB, n
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_approve", credential, request, &decision)
 	if !decision.Approved {
 		t.Fatal("Dana's consent was not taken")
+	}
+}
+
+// ur is an OAuth client of its own here, which trusts Go's system roots alone.
+func (self *userVariantNative) trustIngress() {
+	if root := "SSL_CERT_FILE=" + self.world.Ingress.RootPath; !slices.Contains(self.profile.env, root) {
+		self.profile.env = append(slices.Clone(self.profile.env), root)
+		self.env = self.profile.env
 	}
 }
 
