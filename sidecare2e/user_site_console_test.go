@@ -870,7 +870,9 @@ func (self *site5Team) revoke(ctx context.Context, t testing.TB, browser sidecar
 // The open page of a removed browser says so and shows nothing more, and none of the credentials it held opens api.
 func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *sitePage, archive *site5Archive, held []string) {
 	t.Helper()
-	page.AwaitAdmission(ctx, t, "team", "revoked")
+	// revoked once Ana's word on it verified here, or unenrolled where api's refusal of the removed browser came first
+	// (D-SDK-14)
+	page.AwaitAdmission(ctx, t, "team", "revoked", "unenrolled")
 	for operation, fields := range map[string]map[string]any{
 		"config_view":               nil,
 		"directory_view":            nil,

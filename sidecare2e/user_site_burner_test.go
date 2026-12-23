@@ -238,8 +238,8 @@ func TestE2eUserSite6(t *testing.T) {
 			sam.id(t, first.SidecarId): "first page", sam.id(t, second.SidecarId): "second page",
 		})
 		for _, signed := range [][2]string{
-			{"sidecar_admit", "by first device"}, {"sidecar_admit", "by first device"}, {"repo_create(mailcfg)", "by phone"}, {"repo_create(mailbox)", "by phone"},
-			{"key_register", "by phone"}, {"sidecar_admit", "by laptop"}, {"evs_share", "by laptop"}, {"sidecar_admit", "by laptop"}, {"evs_share", "by laptop"},
+			{"sidecar_admit", "by first device"}, {"sidecar_admit", "by first device"}, {"key_register", "by phone"}, {"repo_create(mailcfg)", "by phone"},
+			{"repo_create(mailbox)", "by phone"}, {"sidecar_admit", "by laptop"}, {"evs_share", "by laptop"}, {"sidecar_admit", "by laptop"}, {"evs_share", "by laptop"},
 		} {
 			record.Holds(signed[0], signed[1])
 		}
@@ -626,8 +626,13 @@ func (self *site6Sam) logRequest(t testing.TB) {
 func (self *site6Sam) deliver(ctx context.Context, t testing.TB, subject string, text string) {
 	t.Helper()
 	id := sidecar.NewId().String() + "@books.example"
+	// a page's end moves the mailbox to a new key, which the computer at home asks for again after DropKeyWait, 30 s. The
+	// site waits for its answer meanwhile, as RFC 5321 §4.5.3.2.6 has a sender do for 10 minutes: one that hangs up
+	// sooner sends the letter twice
+	settings := DefaultWorldMailSettings()
+	settings.DeliveryTimeout = time.Minute
 	if err := self.world.World.AwaitMailDelivery(ctx, &WorldMailDelivery{Dns: self.route, From: site6Sender, To: []string{self.address},
-		Message: worldMailMessageBytes(site6Sender, self.address, subject, id, text)}, nil); err != nil {
+		Message: worldMailMessageBytes(site6Sender, self.address, subject, id, text)}, settings); err != nil {
 		t.Fatalf("the site's mail: %v", err)
 	}
 }
