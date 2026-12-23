@@ -155,10 +155,10 @@ func TestE2eUserEnc2(t *testing.T) {
 	settings.Models = userEncWideModels()
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
-			name     = "build1"
-			ask      = "Have the agent in build1 run the tests and tell me."
+			name     = "build1-mill"
+			ask      = "Have the agent in build1-mill run the tests and tell me."
 			task     = "Fennel canary: run the whole suite and tell Dana what failed."
-			told     = "build1 has it, and answers you in its thread."
+			told     = "build1-mill has it, and answers you in its thread."
 			next     = "Read what it told me, have it look at the failing case, and check the parser there yourself."
 			passMore = "Pass Dana's second request on to builder."
 			again    = "Look at the saffron case alone."
@@ -179,6 +179,8 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 		world.expectRoomEnds(closing, room)
 		userEncShowed(closing, "laptop", "ur enclave ls", desk.mustRun(ctx, "enclave", "ls"), map[string]string{"enclave's name": name})
+		// harness_list quotes each Harness's identifiers by its label, which taints no run (DESIGN-COMPUTE 7.9)
+		desk.model.own = append(desk.model.own, "Harness "+room.room.guest.Sidecar().Identity().SidecarId.String())
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
@@ -221,7 +223,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			return count
 		}
 		if listed := desk.mustRun(ctx, "harness", "ls", "--enclave="+name, "--live"); !strings.Contains(listed, "builder") || !strings.Contains(listed, "linter") {
-			t.Errorf("ur harness ls shows build1 as\n%s", listed)
+			t.Errorf("ur harness ls shows build1-mill as\n%s", listed)
 		}
 
 		// 1. Dana asks her desktop's bot, which prompts the enclave's agent. It gets the request once and starts the suite.
@@ -434,6 +436,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 
 		think(relay("relay-again", passMore, again)...)
+		think(userEncReviewed(passMore))
 		think(parDeskText(&computetest.ScriptedMatch{AfterUserText: again}, found))
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		turn = desk.awaitTurn(ctx, scout, turn.next)
