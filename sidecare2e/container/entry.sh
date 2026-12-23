@@ -70,7 +70,14 @@ fi
 
 printf 'worker: the private stores were ready after %d seconds\n' "$SECONDS"
 
-env -i PATH="$PATH" HOME=/home/worker LANG=C.UTF-8 setpriv --reuid=worker --regid=worker --init-groups --inh-caps=-all \
+# A case that runs `ur tun` makes a tunnel device in this container's own network (needs.tsv).
+rights=(--inh-caps=-all)
+if [[ -f /binaries/tun/device ]]; then
+    chmod 666 "$(< /binaries/tun/device)" || exit 67
+    rights=(--inh-caps=-all,+net_admin --ambient-caps=-all,+net_admin)
+fi
+
+env -i PATH="$PATH" HOME=/home/worker LANG=C.UTF-8 setpriv --reuid=worker --regid=worker --init-groups "${rights[@]}" \
     bash /work/run.sh &
 runner=$!
 if (( stopped )); then
