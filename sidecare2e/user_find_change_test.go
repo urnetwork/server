@@ -152,7 +152,7 @@ func (self *userFind4Journey) changeFiles(ctx context.Context, t testing.TB) {
 	rollout, launch := []string{"-n", userFindRollout}, []string{"-n", userFindLaunch}
 
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindPlanPath, plan(userFindRollout))}, func(shown []*userToolCall) {
-		docs.wrote(t, shown[0], userFindPlanPath, plan(userFindRollout))
+		docs.wrote(ctx, t, shown[0], userFindPlanPath, plan(userFindRollout))
 		self.rolloutVersion = docs.versions[userFindPlanPath]
 	}, []string{plan(userFindRollout)}, rollout)
 
@@ -160,13 +160,13 @@ func (self *userFind4Journey) changeFiles(ctx context.Context, t testing.TB) {
 	// with the push above indexed there the next one is not yet.
 	docs.awaitIndexed(ctx, t, self.phone)
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindPlanPath, plan(userFindLaunch))}, func(shown []*userToolCall) {
-		docs.wrote(t, shown[0], userFindPlanPath, plan(userFindLaunch))
+		docs.wrote(ctx, t, shown[0], userFindPlanPath, plan(userFindLaunch))
 	}, []string{plan(userFindLaunch)}, launch, rollout)
 	self.searchChanged(ctx, t)
 
 	self.change(ctx, t, docs, []*userFindCall{docs.writeCall(userFindLaunchPath, plan(userFindLaunch)), docs.deleteCall(userFindPlanPath), docs.deleteCall(userFindOldPath)},
 		func(shown []*userToolCall) {
-			docs.wrote(t, shown[0], userFindLaunchPath, plan(userFindLaunch))
+			docs.wrote(ctx, t, shown[0], userFindLaunchPath, plan(userFindLaunch))
 			docs.removed(userFindPlanPath)
 			docs.removed(userFindOldPath)
 		}, []string{plan(userFindLaunch)}, launch, rollout, []string{"--files"})
@@ -305,10 +305,16 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	session, end := self.startClaude(ctx, t)
 	defer end()
 	today := "The " + userFindLaunch + " moved to noon.\n"
-	var written struct{ Version uint64 }
+	var written struct {
+		Status  string
+		Version uint64
+	}
 	readUserRecordMcp(ctx, t, session, sidecar.HarnessToolEvsWrite, map[string]any{
 		"repo": docs.id.String(), "path": userFindTodayPath, "content": today, "base_version": docs.versions[userFindTodayPath],
 	}, &written)
+	if written.Status != "written" || written.Version == 0 {
+		t.Fatalf("Claude Code's evs_write on the laptop answered %+v", written)
+	}
 	docs.took(userVariantLaptop, userFindTodayPath, today, written.Version)
 
 	for _, repo := range []*userFindRepo{docs, code} {

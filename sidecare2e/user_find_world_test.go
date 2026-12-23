@@ -512,10 +512,38 @@ func (self *userFindRepo) write(ctx context.Context, t testing.TB, path string, 
 	written, err := self.world.desk.core.EvsClient().Repo(self.id).Write(ctx, &sidecar.EvsWriteArgs{
 		Path: path, Content: strings.NewReader(content), Size: int64(len(content)),
 	})
-	if err != nil || written.Queued != nil {
+	if err != nil {
 		t.Fatalf("write %s from the laptop: %v", path, err)
 	}
+	if queued := written.Queued; queued != nil {
+		written.PathVersion = self.landed(ctx, t, queued.QueueId)
+	}
 	self.took(userFindDeskName, path, content, written.PathVersion)
+}
+
+// Waits until the laptop's change that was queued is in the store, and answers its path's version. In a Community
+// network a change queues behind whatever that device still has on its way there, so that none overtakes an earlier one
+// (DESIGN §11.11).
+func (self *userFindRepo) landed(ctx context.Context, t testing.TB, queueId sidecar.Id) uint64 {
+	t.Helper()
+	version := uint64(0)
+	if err := waitUserFind(ctx, t, func() error {
+		entry, ok, err := self.world.desk.core.EvsClient().QueueEntry(queueId)
+		if err != nil || !ok {
+			return fmt.Errorf("the queue knows of %s: %t %v", queueId, ok, err)
+		}
+		if entry.State == sidecar.EvsQueueWaiting {
+			return fmt.Errorf("%s of %q waits behind %d", queueId, entry.Paths, entry.Count)
+		}
+		if entry.State != sidecar.EvsQueueCommitted || len(entry.PathVersions) != 1 {
+			t.Fatalf("the queued change of %q ended %s %s", entry.Paths, entry.State, entry.Code)
+		}
+		version = entry.PathVersions[0]
+		return nil
+	}); err != nil {
+		t.Fatalf("a change the laptop queued did not land: %v", err)
+	}
+	return version
 }
 
 // Takes a version that device wrote of path.
@@ -537,19 +565,38 @@ func (self *userFindRepo) deleteCall(path string) *userFindCall {
 	}}
 }
 
-// Takes what an evs_write of path to content answered.
-func (self *userFindRepo) wrote(t testing.TB, call *userToolCall, path string, content string) {
+// What an evs_write or evs_delete answers: its version, or the change it queued.
+type userFindWritten struct {
+	Data struct {
+		Status  string
+		Version uint64
+		QueueId sidecar.Id `json:"queue_id"`
+	}
+}
+
+// Whether the store's device had not taken the change yet when the tool answered.
+func (self *userFindWritten) queued() bool { return self.Data.Status == "queued" }
+
+func readUserFindWritten(t testing.TB, call *userToolCall) *userFindWritten {
 	t.Helper()
-	var written struct {
-		Data struct {
-			Status  string
-			Version uint64
-		}
+	written := &userFindWritten{}
+	if err := json.Unmarshal([]byte(call.text), written); err != nil {
+		t.Fatalf("a change answered %q: %v", call.text, err)
 	}
-	if err := json.Unmarshal([]byte(call.text), &written); err != nil || written.Data.Status != "written" || written.Data.Version == 0 {
-		t.Fatalf("evs_write of %s answered %q: %v", path, call.text, err)
+	return written
+}
+
+// Takes what an evs_write of path to content answered.
+func (self *userFindRepo) wrote(ctx context.Context, t testing.TB, call *userToolCall, path string, content string) {
+	t.Helper()
+	written := readUserFindWritten(t, call)
+	version := written.Data.Version
+	if written.queued() && self.world.Settings.Variant == userVariantStore {
+		version = self.landed(ctx, t, written.Data.QueueId)
+	} else if written.Data.Status != "written" || version == 0 {
+		t.Fatalf("evs_write of %s answered %q", path, call.text)
 	}
-	self.took(userFindDeskName, path, content, written.Data.Version)
+	self.took(userFindDeskName, path, content, version)
 }
 
 func (self *userFindRepo) removed(path string) {
@@ -661,7 +708,8 @@ func (self *userFindRepo) missed(ctx context.Context, agent *userFindAgent, text
 }
 
 // Runs the same rg calls on an agent's device and holds each to ripgrep over the repo's head. writes run first, in the
-// same prompt; it answers their results and the notices of the searches.
+// same prompt; it answers their results and the notices of the searches. A write that says it is queued is not in the
+// repo yet, and the searches are asked again once it is.
 func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *userFindAgent, writes []*userFindCall, landed func([]*userToolCall),
 	searches ...[]string) []string {
 	t.Helper()
@@ -672,6 +720,16 @@ func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *use
 	shown := agent.ask(ctx, t, calls...)
 	if landed != nil {
 		landed(shown[:len(writes)])
+	}
+	queued := false
+	for _, call := range shown[:len(writes)] {
+		if written := readUserFindWritten(t, call); written.queued() {
+			queued = true
+			self.landed(ctx, t, written.Data.QueueId)
+		}
+	}
+	if queued {
+		shown = append(shown[:len(writes):len(writes)], agent.ask(ctx, t, calls[len(writes):]...)...)
 	}
 	dir := self.checkout(ctx, t)
 	kept := []string{}
