@@ -1,0 +1,186 @@
+package taskworker
+
+// compute_direct_settle reaches its logic from taskworker, which no process installed: each minute's run failed with
+// ErrComputeJobDepsNotInstalled, so a direct call whose receipt was lost kept its hold for a day whatever its provider
+// would have answered (DESIGN-COMPUTE §14.5, §6.6).
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	operator "github.com/urnetwork/operator-core"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/work"
+)
+
+// An Env over a fake clock, Redis and metrics. It counts what asked for Redis, and grants no database.
+type testDirectSettleEnv struct {
+	operator.Env
+	clock      *sidecartest.FakeClock
+	redis      *sidecartest.FakeRedis
+	metrics    *sidecartest.FakeMetrics
+	redisCount int
+}
+
+func (self *testDirectSettleEnv) Clock() (operator.Clock, error) { return self.clock, nil }
+
+func (self *testDirectSettleEnv) Metrics() (operator.Metrics, error) { return self.metrics, nil }
+
+func (self *testDirectSettleEnv) Db() (operator.Db, error) { return nil, operator.ErrNotGranted }
+
+func (self *testDirectSettleEnv) Redis() (operator.Redis, error) {
+	self.redisCount += 1
+	return self.redis, nil
+}
+
+// A signer of one key for every provider.
+type testDirectSettleSigner struct {
+	publicKey []byte
+}
+
+func (self *testDirectSettleSigner) Hotkey(computeservice.ComputeProviderId) (*computeservice.ComputeHotkey, error) {
+	return &computeservice.ComputeHotkey{Ss58: "synthetic", PublicKey: self.publicKey, Scheme: computeservice.ComputeBtauthSchemeSr25519}, nil
+}
+
+func (self *testDirectSettleSigner) SignBtauth(context.Context, computeservice.ComputeProviderId, []byte) ([]byte, error) {
+	return nil, errors.New("a synthetic signer signs nothing")
+}
+
+func newTestDirectSettleEnv(t *testing.T) *testDirectSettleEnv {
+	t.Helper()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	redis := sidecartest.NewFakeRedis(t.Context(), clock, nil, nil, nil)
+	t.Cleanup(func() { redis.Close() })
+	return &testDirectSettleEnv{clock: clock, redis: redis, metrics: sidecartest.NewFakeMetrics(nil)}
+}
+
+// A run's args over text as compute_gamma.yml and a policy that pins a direct line for each of direct.
+func testDirectSettleArgs(t *testing.T, env *testDirectSettleEnv, text string, enabled []computeservice.ComputeProviderId, direct ...string) *ComputeDirectSettleArgs {
+	t.Helper()
+	balance := testComputeProviderBalanceArgs(t, text, enabled...)
+	policy := &sidecar.ComputePolicy{}
+	for _, slug := range direct {
+		policy.Direct.Providers = append(policy.Direct.Providers, &sidecar.ComputePolicyDirect{Slug: slug})
+	}
+	return &ComputeDirectSettleArgs{
+		Env: func() operator.Env { return env }, Config: balance.Config, Providers: balance.Providers,
+		Policy: func() *sidecar.ComputePolicy { return policy },
+	}
+}
+
+// The file's engy entry, paid in gamma under the hotkey of 32 bytes of 3.
+func testDirectSettleEngyGamma() string {
+	return "mint_coldkey: " + testComputeGammaAccount(1) + "\nproviders:\n  engy:\n    method: gamma\n    netuid: 53\n    service_hotkey: " +
+		testComputeGammaAccount(2) + "\n    api_key_hotkey: " + testComputeGammaAccount(3) + "\n    floor_usd: 1\n"
+}
+
+// Taskworker installs the run where it links the ledger, and a deployment that names no direct provider has a quiet
+// job, which asks for no store.
+func TestComputeDirectSettleIsInstalledInTaskworker(t *testing.T) {
+	env := newTestDirectSettleEnv(t)
+	run := NewComputeDirectSettleRun(testDirectSettleArgs(t, env, "providers: {}\n", nil))
+	remove := installComputeDirectSettleRun(func(string) bool { return false }, run)
+	if err := runTestComputeJob(t.Context(), work.ComputeJobDirectSettle); !errors.Is(err, work.ErrComputeJobDepsNotInstalled) {
+		t.Fatalf("it ran in a binary without the ledger's tables: %v", err)
+	}
+	remove()
+	remove = installComputeDirectSettleRun(func(group string) bool { return group == work.ComputeJobGroupLedger }, run)
+	if err := runTestComputeJob(t.Context(), work.ComputeJobDirectSettle); err != nil {
+		t.Fatalf("a deployment that names no direct provider: %v", err)
+	}
+	if env.redisCount != 0 {
+		t.Fatalf("a deployment that names no direct provider asked for Redis %d times", env.redisCount)
+	}
+	remove()
+	if err := runTestComputeJob(t.Context(), work.ComputeJobDirectSettle); !errors.Is(err, work.ErrComputeJobDepsNotInstalled) {
+		t.Fatalf("it ran after its removal: %v", err)
+	}
+}
+
+// A provider the policy pins and this release does not enable here, one paid in gamma that has no direct line, and a
+// worker that follows no policy yet, are no fault while no call is due: their runs end quietly.
+func TestComputeDirectSettleIsQuietForAProviderItDoesNotServe(t *testing.T) {
+	engy := []computeservice.ComputeProviderId{computeservice.ComputeProviderIdEngy}
+	for name, args := range map[string]func(env *testDirectSettleEnv) *ComputeDirectSettleArgs{
+		"not enabled here": func(env *testDirectSettleEnv) *ComputeDirectSettleArgs {
+			return testDirectSettleArgs(t, env, testDirectSettleEngyGamma(), nil, "engy")
+		},
+		"no direct line": func(env *testDirectSettleEnv) *ComputeDirectSettleArgs {
+			return testDirectSettleArgs(t, env, testDirectSettleEngyGamma(), engy)
+		},
+		"no policy yet": func(env *testDirectSettleEnv) *ComputeDirectSettleArgs {
+			args := testDirectSettleArgs(t, env, testDirectSettleEngyGamma(), engy)
+			args.Policy = func() *sidecar.ComputePolicy { return nil }
+			return args
+		},
+	} {
+		env := newTestDirectSettleEnv(t)
+		if err := NewComputeDirectSettleRun(args(env)).Run(t.Context()); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if count := env.metrics.Value("urnetwork_compute_alarms_total", computeservice.ComputeAlarmDirectSettleUnread); count != 0 {
+			t.Fatalf("%s: %v alarms", name, count)
+		}
+	}
+}
+
+// A direct provider this release serves here and this process cannot ask pages and fails each run, whatever stands
+// in the way.
+func TestComputeDirectSettleSaysWhatItCannotAsk(t *testing.T) {
+	manual := "providers:\n  engy:\n    method: manual\n    floor_usd: 1\n"
+	hotkey := make([]byte, 32)
+	for name, step := range map[string]struct {
+		text   string
+		signer computeservice.ComputeHotkeySigner
+		want   error
+	}{
+		"no entry":        {text: "providers: {}\n", signer: &testDirectSettleSigner{publicKey: hotkey}, want: errComputeDirectNoHotkey},
+		"paid by hand":    {text: manual, signer: &testDirectSettleSigner{publicKey: hotkey}, want: errComputeDirectNoHotkey},
+		"no signer":       {text: testDirectSettleEngyGamma(), want: errComputeDirectNoSigner},
+		"another hotkey":  {text: testDirectSettleEngyGamma(), signer: &testDirectSettleSigner{publicKey: hotkey}, want: errComputeDirectOtherKey},
+		"a signer's void": {text: testDirectSettleEngyGamma(), signer: &testDirectSettleSigner{}, want: errComputeDirectOtherKey},
+	} {
+		env := newTestDirectSettleEnv(t)
+		args := testDirectSettleArgs(t, env, step.text, []computeservice.ComputeProviderId{computeservice.ComputeProviderIdEngy}, "engy")
+		args.Signer = step.signer
+		if err := NewComputeDirectSettleRun(args).Run(t.Context()); !errors.Is(err, step.want) {
+			t.Fatalf("%s: %v, want %v", name, err, step.want)
+		}
+		if count := env.metrics.Value("urnetwork_compute_alarms_total", computeservice.ComputeAlarmDirectSettleUnread); count != 1 {
+			t.Fatalf("%s: %v alarms, want one", name, count)
+		}
+	}
+
+	unreadable := errors.New("synthetic: the file does not read")
+	args := testDirectSettleArgs(t, newTestDirectSettleEnv(t), "providers: {}\n", nil)
+	args.Config = func() (*computeservice.GammaTreasuryConfig, error) { return nil, unreadable }
+	if err := NewComputeDirectSettleRun(args).Run(t.Context()); !errors.Is(err, unreadable) {
+		t.Fatalf("a file that does not read: %v", err)
+	}
+}
+
+// The signer given to the process is the one its runs sign with, until it is taken away.
+func TestComputeHotkeySignerIsGivenToTheRuns(t *testing.T) {
+	defer InstallComputeHotkeySigner(nil)
+	hotkey := make([]byte, 32)
+	for i := range hotkey {
+		hotkey[i] = 3
+	}
+	env := newTestDirectSettleEnv(t)
+	run := NewComputeDirectSettleRun(testDirectSettleArgs(t, env, testDirectSettleEngyGamma(), []computeservice.ComputeProviderId{computeservice.ComputeProviderIdEngy}, "engy"))
+	InstallComputeHotkeySigner(&testDirectSettleSigner{publicKey: hotkey})
+	if err := run.Run(t.Context()); err != nil {
+		t.Fatalf("with its signer and no call open: %v", err)
+	}
+	if env.redisCount == 0 {
+		t.Fatal("the job never read the broker's calls")
+	}
+	InstallComputeHotkeySigner(nil)
+	if err := run.Run(t.Context()); !errors.Is(err, errComputeDirectNoSigner) {
+		t.Fatalf("with its signer taken away: %v", err)
+	}
+}

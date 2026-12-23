@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // LIFE-4 verifies personal export continuity after account cleanup and Team
 // file continuity through a separately admitted Owner device.

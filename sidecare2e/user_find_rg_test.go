@@ -547,6 +547,10 @@ func (self *userFind3Journey) searchRegexUnread(ctx context.Context, t testing.T
 // the terminal.
 func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
 	t.Helper()
+	// no grep read the file that .ignore leaves out
+	for _, agent := range []*userFindAgent{self.desk, self.phone} {
+		self.compare(ctx, t, agent, sidecar.HarnessToolRg, [][]string{{"-n", "--no-ignore", "parse_third"}}, func(args []string) string { return self.ripgrep(ctx, t, args...) })
+	}
 	self.checkRegex(t, "the laptop's search", self.core.searched(t, self.desk.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
 	self.checkRegex(t, "the phone's search", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
 	output, err := self.Laptop.command(ctx, "search", "--regex", userFindFnPattern, "--repo="+self.core.id.String(), "--limit=100", "--format=json").Output()

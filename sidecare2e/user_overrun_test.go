@@ -1330,6 +1330,17 @@ func TestE2eUserOvr6(t *testing.T) {
 // uses it again, and engy pauses for Sam. The five counters say what the rows do, by provider and model alone, and so do
 // the dashboard's nine panels, across a restart of the broker.
 func TestE2eUserOvr7(t *testing.T) {
+	if monitort3.DefaultT3DashboardSettings().Promtool == "" {
+		t.Skip("not run: step 3, the nine panels evaluated by promtool. " + monitort3.T3PromtoolVariable +
+			" names no pinned promtool 3.5.0 for Linux in the test image. TestE2eUserOvr7Counters runs all else of the case")
+	}
+	runUserOvr7(t)
+}
+
+// OVR-7 but for promtool's own reading of the panels: the calls, the rows, the counters and the files it would check.
+func TestE2eUserOvr7Counters(t *testing.T) { runUserOvr7(t) }
+
+func runUserOvr7(t *testing.T) {
 	settings := userOvrClosedSettings()
 	settings.OwnKeys = true
 	var panels *userOvrPanels
@@ -1501,8 +1512,6 @@ func TestE2eUserOvr7(t *testing.T) {
 			&userOvrEnd{people: []*userOvrPerson{ana, cleo}, saygm: "in use", engy: "in use", charges: append(userOvrPastCharges(1), small("saygm-"+userOvrFlash, 1)),
 				statements: slices.Concat(userOvrTeamLog(), userOvrAgentsLog("Cleo", 2)), alarms: map[string]int{userOvrAlarmMismatch: 1}})
 	})
-	// Without the pinned promtool this part alone is not run, and the runner takes the case for not run. All else of it
-	// has been judged by then, but what the close reads as the test ends.
 	t.Run("Panels", func(t *testing.T) { panels.evaluate(t) })
 }
 

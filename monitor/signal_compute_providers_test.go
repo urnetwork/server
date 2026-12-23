@@ -118,6 +118,18 @@ func TestComputeGammaUnknownSpendPage(t *testing.T) {
 	}
 }
 
+// A direct provider the settlement job cannot ask pages, and the page says what may be missing.
+func TestComputeDirectSettleUnreadPage(t *testing.T) {
+	findings := computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{
+		computeTestLive(), computeTestSample("compute-direct-settle-unread", "alarms", 1, nil),
+	})
+	result, ok := computeTestFindings(findings, "compute-direct-settle-unread")["compute"]
+	row, listed := pageClassOf("compute-direct-settle-unread")
+	if !ok || result.healthy || result.unobservable || !listed || row.action != result.action || !strings.Contains(row.action, "compute_gamma.yml") {
+		t.Fatalf("unread direct provider page %+v, class %+v", result, row)
+	}
+}
+
 // A payment uncredited past its time pages, and the page says how its provider comes back.
 func TestComputeProviderUncreditedPage(t *testing.T) {
 	findings := computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{

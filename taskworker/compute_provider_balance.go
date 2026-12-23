@@ -137,11 +137,12 @@ func computeProviderCredentialsFile(name string) ([]byte, error) {
 	return data, nil
 }
 
-// The adapters' settings with config's payments, a copy.
-func (self *ComputeProviderBalanceRun) providerSettings(config *computeservice.GammaTreasuryConfig) *computeservice.ComputeProviderSettings {
+// base's adapter settings with config's payments, a copy: nil takes this release's, and the env the process's where they
+// name none.
+func computeProviderSettingsPaying(base *computeservice.ComputeProviderSettings, config *computeservice.GammaTreasuryConfig) *computeservice.ComputeProviderSettings {
 	settings := computeservice.DefaultComputeProviderSettings()
-	if self.args.Providers != nil {
-		copied := *self.args.Providers
+	if base != nil {
+		copied := *base
 		settings = &copied
 	}
 	if settings.Environment == "" {
@@ -175,7 +176,7 @@ func (self *ComputeProviderBalanceRun) Due() bool {
 		return true
 	}
 	elsewhere := computeservice.ComputeHostBalanceProviders(config)
-	settings := self.providerSettings(config)
+	settings := computeProviderSettingsPaying(self.args.Providers, config)
 	for _, id := range config.Providers() {
 		if !elsewhere[id] && settings.Enabled(id) {
 			return true
@@ -210,7 +211,7 @@ func (self *ComputeProviderBalanceRun) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	providers, err := self.args.Registry(self.providerSettings(config))
+	providers, err := self.args.Registry(computeProviderSettingsPaying(self.args.Providers, config))
 	if err != nil {
 		return err
 	}
