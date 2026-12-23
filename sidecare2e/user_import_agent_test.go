@@ -396,14 +396,19 @@ func (self *userImportRoomWorld) awaitImportAgent(ctx context.Context, t testing
 }
 
 // Tells the room's device that a repo it follows changed, as its push feed does after a gap: this world runs no push
-// service, so no device of it hears of a change by itself. What the device reads then, and does, is its own.
+// service, so no device of it hears of a change by itself, and none begins the reads of what it follows, which a daemon
+// does once it is attached to its network (EvsComponent.Attach). What the device reads then, and does, is its own.
 func (self *userImportRoom) noticesChange(t testing.TB, repo string) {
 	t.Helper()
 	repoId, err := sidecar.ParseId(repo)
 	if err != nil {
 		t.Fatalf("the repo %q a message went to: %v", repo, err)
 	}
-	self.room.guest.Sidecar().EvsClient().ReceiveResync(repoId, 0)
+	client := self.room.guest.Sidecar().EvsClient()
+	if err := client.StartSubscriptions(); err != nil {
+		t.Fatalf("the room's device begins to read what it follows: %v", err)
+	}
+	client.ReceiveResync(repoId, 0)
 }
 
 // How many agents Dana's agents repo has, as her desk reads it.
