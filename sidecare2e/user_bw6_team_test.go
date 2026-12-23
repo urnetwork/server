@@ -114,7 +114,7 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 		t.Fatal(err)
 	}
 	mail.Close()
-	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(vault) by first device", "repo_create(mailbox) by first device")
+	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(mailbox) by first device")
 
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
 	self.Phone = self.Receiver.userSdkPhone
@@ -160,7 +160,7 @@ func (self *bw6Team) addApp(ctx context.Context, t testing.TB, name string, host
 	userFindAdmitPhone(ctx, t, self.Owner, app.app)
 	self.standApp(ctx, t, app.userSdkPhone)
 	self.deviceNames[app.sidecarId] = name
-	self.statements = append(self.statements, "sidecar_admit by first device", "key_register by "+name)
+	self.statements = append(self.statements, "sidecar_admit by first device")
 	return app
 }
 
