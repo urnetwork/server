@@ -261,7 +261,12 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *WorldT
 		t.Fatal(err)
 	}
 	identity := laptop.Sidecar().Identity()
-	number := userTeam3AskBen(ctx, t, self.phone, member, identity.SidecarId, identity.IdentityPublicKey)
+	// the team lets each member admit their own devices, so Ana's phone lists another member's only when its request
+	// is handed to it, as an Owner does who lets one in for them
+	if _, err := self.phone.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{SidecarId: identity.SidecarId, MemberId: member.MemberId, IdentityPublicKey: identity.IdentityPublicKey}); err != nil {
+		t.Fatalf("the request of Dee's laptop at Ana's phone: %v", err)
+	}
+	number := awaitUserTeam3Device(ctx, t, self.phone, identity.SidecarId)
 	if shown, err := laptop.Sidecar().SafetyNumber(); err != nil || shown != number {
 		t.Fatalf("Dee's laptop shows %q, %v, and Ana's phone %q", shown, err, number)
 	} else {
