@@ -43,8 +43,8 @@ const testTeamGraceHostedByteCount = int64(4096)
 // The market's reason for a Team whose payment failed (controller.MarketEndReason), which reads as a lapse.
 const testTeamGraceEndReasonPaymentFailed = "payment_failed"
 
-// The fields of a grace warning, sorted: the kind, the lead, the hosted count, the deletion day and the tier it fell
-// from, and no repo's name, which api cannot read.
+// The fields of a grace warning after a failed payment, sorted: the kind, the lead, the hosted count, the deletion day,
+// the tier it fell from and that the payment failed, and no repo's name, which api cannot read.
 var testTeamGraceWarningFields = []string{"deletion_time", "from_tier", "hosted_byte_count", "kind", "lead_days", "payment_failed"}
 
 // The settings and pro.yml numbers every Team grace test reads: fresh grace snapshots, the rules before entry 23,
