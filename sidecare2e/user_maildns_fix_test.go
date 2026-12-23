@@ -838,7 +838,10 @@ func maildnsFixActions(section *sdk.SidecarMailDomain) int {
 // The phone of the network's owner, signed in, admitted by the laptop, with its mail open.
 func (self *maildnsFixNetwork) openPhone(ctx context.Context, t testing.TB, face sdk.SidecarPresenceSigner) *userSdkPhone {
 	t.Helper()
+	components := []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 	if self.fix.run.Variant == "store" {
+		// a store on the network's own receiver is reached through its sockets, as the app reaches it
+		components = append(components, sdk.SidecarComponentSockets)
 		// enrolled as the laptop was, before the network moves to its own store
 		if err := worldNameHostedStore(ctx, self.network.NetworkId, true); err != nil {
 			t.Fatal(err)
@@ -849,7 +852,7 @@ func (self *maildnsFixNetwork) openPhone(ctx context.Context, t testing.TB, face
 			phone.presence = face
 		}
 		return openUserSdkApp(t, phone)
-	}, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+	}, components...)
 	opened := false
 	defer func() {
 		if !opened {
