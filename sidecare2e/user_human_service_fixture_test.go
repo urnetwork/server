@@ -139,6 +139,21 @@ func (self *userHumanAuthenticator) SignWithPresence(messageBase64 string) strin
 	return base64.StdEncoding.EncodeToString(encoded)
 }
 
+// The same over an act of the device's own sidecar, which asks for it once the device has registered the passkey.
+func (self *userHumanAuthenticator) presenceCheck() sidecar.SidecarPresenceCheck {
+	return func(countersigned []byte) (*bridge.WebAuthnEvidence, error) {
+		answer, err := base64.StdEncoding.DecodeString(self.SignWithPresence(base64.StdEncoding.EncodeToString(countersigned)))
+		if err != nil {
+			return nil, err
+		}
+		evidence := &bridge.WebAuthnEvidence{}
+		if err := proto.Unmarshal(answer, evidence); err != nil {
+			return nil, err
+		}
+		return evidence, nil
+	}
+}
+
 // See sdk.SidecarPresenceRegistration.
 func (self *userHumanAuthenticator) Current() bool { return true }
 

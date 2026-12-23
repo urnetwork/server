@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/monitor"
 )
 
@@ -53,6 +54,17 @@ type maildns11Canary struct {
 // Opens the canary's network with its mail on and a burner that replies.
 func openMaildns11Canary(ctx context.Context, t testing.TB, fix *maildnsFix) *maildns11Canary {
 	t.Helper()
+	if fix.run.Variant == "store" {
+		// the canary's network is URnetwork's own, on a plan whichever variant runs: it sends six messages a day, and
+		// Community sends five
+		fix.prepare = func(ctx context.Context, t testing.TB, opened *maildnsFixNetwork) {
+			if err := worldNameHostedStore(ctx, opened.network.NetworkId, true); err != nil {
+				t.Fatal(err)
+			}
+			model.Testing_ExpireNetworkStorageHosting(opened.network.NetworkId)
+		}
+		defer func() { fix.prepare = nil }()
+	}
 	network := fix.open(ctx, t, "canary", false, nil)
 	burner, err := network.client.CreateBurner(ctx, &sidecar.MailBurnerCreateArgs{Site: maildns11Site})
 	if err != nil || burner == nil || burner.Address == "" {

@@ -289,7 +289,7 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 		computer := world.network.Clients[1]
 		tower := openUserToolDesk(ctx, t, world.World, computer, world.desk.cli.executable)
 		openUserEncCommands(t, tower)
-		room, _ := world.create(ctx, t, name, true)
+		room, _ := world.create(ctx, t, name, false)
 		world.expectRoomEnds(closing, room)
 		userEncShowed(closing, "phone", "the create's card", world.takeCards(t, userImportCreateCard)[0].Text, map[string]string{"enclave's name": name})
 		world.requireHostKey(ctx, t, room)
@@ -322,7 +322,7 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 			closing.Screens().Says(names[index], "ur ssh", name, "orchid-42")
 			shell := desk.cli.converseSized(ctx, &pty.Winsize{Rows: 40, Cols: 100}, []userFlAnswer{userScope4Connect(),
 				{until: prompt, reply: "echo $TERM-$((40+2)) >" + word + "; stty size >>" + word + "; cat " + word},
-				{until: prompt, reply: "sleep 600"}, {until: "sleep 600", reply: "\x03"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", name)
+				{until: prompt, reply: "echo up-$((1+1)); sleep 600"}, {until: "up-2", reply: "\x03"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", name)
 			if shell.err != nil && !strings.Contains(shell.err.Error(), "exit status 130") || !strings.Contains(shell.output, "-42") || !strings.Contains(shell.output, "40 100") {
 				t.Errorf("her shell from desktop %d: %v\n%s", index, shell.err, shell.output)
 			}

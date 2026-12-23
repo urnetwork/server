@@ -211,7 +211,7 @@ type caseClose struct {
 	// what each native daemon logged, once it has ended, and how many were started
 	daemonLogs []*sidecartest.PrivacyItem
 	// what the case's clients held of their logs, by position (hearLog)
-	heardLogs   map[*sidecar.ConfigClient]map[uint64]*sidecar.BridgeConfigEntry
+	heardLogs   map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry
 	daemonCount int
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
@@ -1004,6 +1004,12 @@ func caseCarriedLines(ctx context.Context, networks []*sidecart3.T3Network) (lin
 	return lines, returnErr
 }
 
+// One entry as a client held it, with the chain the client had verified through it.
+type caseHeardEntry struct {
+	*sidecar.BridgeConfigEntry
+	chain []byte
+}
+
 // Keeps what client holds of its network's log. A client lets go of the entries before its previous base as a new one
 // lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between.
 func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
@@ -1014,24 +1020,28 @@ func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.heardLogs == nil {
-		self.heardLogs = map[*sidecar.ConfigClient]map[uint64]*sidecar.BridgeConfigEntry{}
+		self.heardLogs = map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry{}
 	}
 	heard := self.heardLogs[client]
 	if heard == nil {
-		heard = map[uint64]*sidecar.BridgeConfigEntry{}
+		heard = map[uint64]*caseHeardEntry{}
 		self.heardLogs[client] = heard
 	}
 	for _, entry := range read {
-		heard[entry.N] = entry
+		if heard[entry.N] == nil {
+			if chain, held := client.ChainAt(entry.N); held {
+				heard[entry.N] = &caseHeardEntry{BridgeConfigEntry: entry, chain: bytes.Clone(chain)}
+			}
+		}
 	}
 	return nil
 }
 
 // The entries of client's log from the first through tip, as far as none is missing.
-func (self *caseClose) heardEntries(client *sidecar.ConfigClient, tip uint64) []*sidecar.BridgeConfigEntry {
+func (self *caseClose) heardEntries(client *sidecar.ConfigClient, tip uint64) []*caseHeardEntry {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	entries := []*sidecar.BridgeConfigEntry{}
+	entries := []*caseHeardEntry{}
 	for n := uint64(1); n <= tip; n += 1 {
 		entry := self.heardLogs[client][n]
 		if entry == nil {
@@ -1122,8 +1132,12 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				Key:  "by " + signerName,
 				Of:   of,
 				Verify: func(ctx context.Context) error {
-					if err := caseOnVerifiedChain(client, read[entry.GetN()-1:]); err != nil {
+					digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
+					if err != nil {
 						return err
+					}
+					if !bytes.Equal(each.chain, digest[:]) {
+						return fmt.Errorf("entry %d is not on the chain the client verified", entry.GetN())
 					}
 					purpose, err := caseStatementPurpose(signed)
 					if err != nil {
@@ -1156,43 +1170,6 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
 	return record
-}
-
-// Holds the first of entries, a log's from there to its tip in order, to the chain client verified. The client lets go
-// of the chain before its log's previous base, as it does of the entries (hearLog): such an entry is on it where the one
-// after it names its digest and is on the chain itself, up to one the client still holds.
-func caseOnVerifiedChain(client *sidecar.ConfigClient, entries []*sidecar.BridgeConfigEntry) error {
-	first := entries[0].N
-	for i, each := range entries {
-		entry := &bridge.AuthEntry{}
-		if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
-			return fmt.Errorf("entry %d: %w", each.N, err)
-		}
-		digest, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
-		if err != nil {
-			return err
-		}
-		if entry.GetN() != first+uint64(i) {
-			return fmt.Errorf("entry %d stands where entry %d does", entry.GetN(), first+uint64(i))
-		}
-		if chain, held := client.ChainAt(entry.GetN()); held {
-			if !bytes.Equal(chain, digest[:]) {
-				return fmt.Errorf("entry %d is not on the chain the client verified, by entry %d", first, entry.GetN())
-			}
-			return nil
-		}
-		if i+1 == len(entries) {
-			break
-		}
-		next := &bridge.AuthEntry{}
-		if err := proto.Unmarshal(entries[i+1].EntryBytes, next); err != nil {
-			return fmt.Errorf("entry %d: %w", entries[i+1].N, err)
-		}
-		if !bytes.Equal(next.GetPrevChain(), digest[:]) {
-			return fmt.Errorf("entry %d does not lead to the chain the client verified: entry %d follows another", first, next.GetN())
-		}
-	}
-	return fmt.Errorf("entry %d is not on a chain the client verified", first)
 }
 
 // Lets capture's scan pass each key a service keeps for itself, in the one Redis key its design gives it: a listener's

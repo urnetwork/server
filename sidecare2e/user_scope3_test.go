@@ -408,6 +408,9 @@ func TestE2eUserScope3(t *testing.T) {
 			t.Errorf("the model was asked %d times for %d charges, want %d of each", calls, len(charges), session.asks+4)
 		}
 		session.show(t, closing, withheld)
+		closing.settings.Privacy.UnshownKindReasons[userScopeLetterKind("gateway")] = "Dana lets no gateway session read a code, and its session was given the letter with the code withheld"
+		closing.Screens().Showed("laptop", "the Harness's agent", agent.events.shown())
+		closing.Screens().Says("laptop", "the Harness's agent", withheld, codes["harness"])
 		closing.finish(ctx, t)
 		qualification.complete()
 	})

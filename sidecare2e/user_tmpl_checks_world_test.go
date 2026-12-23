@@ -430,7 +430,8 @@ func (self *tmplChecksWorld) preview(t testing.TB, template, repository string) 
 		self.suites[repository] = true
 		missing = append(missing, read("ci-gate").MissingPins...)
 	}
-	if template == "dead-code" {
+	if template == "dead-code" && self.asked[[2]string{repository, "guardrails"}] == nil {
+		// an installed Guardrails brought its pins with it, and has no preview but its update's
 		missing = append(missing, read("guardrails").MissingPins...)
 	}
 	preview := read(template)

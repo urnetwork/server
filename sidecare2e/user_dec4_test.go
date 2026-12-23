@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -181,8 +182,9 @@ func readUserDecInboxSettings(t testing.TB, app *sdk.Sidecar, address string) *s
 	return nil
 }
 
-// Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one
-// yet, and a phone without one refuses every outward action (I-8), an Unsubscribe its person tapped too.
+// Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one,
+// and a phone without one refuses every outward action (I-8) but those with a gate of their own call (QD-2025): a send,
+// a personal address and an Unsubscribe. A report of spam has none.
 func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sidecar.ApprovalGate, func()) {
 	t.Helper()
 	follower := core.ConfigFollower()
@@ -209,6 +211,63 @@ func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) 
 		running.Wait()
 		remove()
 	}
+}
+
+// An Unsubscribe its person taps in the app, whose approval sends it (SidecarMail.UnsubscribeOnApproval).
+type userDecUnsubscribe struct {
+	approvals chan string
+	answers   <-chan connect.ApiCallbackResult[*sdk.SidecarResult]
+}
+
+// See sdk.SidecarMailApprovalListener.
+func (self *userDecUnsubscribe) OnMailApproval(approvalId string) {
+	self.approvals <- approvalId
+}
+
+// Taps Unsubscribe on the message id names, as the app does.
+func tapUserDecUnsubscribe(ctx context.Context, app *sdk.Sidecar, id string) *userDecUnsubscribe {
+	callback, answers := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	tap := &userDecUnsubscribe{approvals: make(chan string, 1), answers: answers}
+	app.GetMail().UnsubscribeOnApproval(id, tap, callback)
+	return tap
+}
+
+// The request the tap asked its person to approve. The tap must not end first.
+func (self *userDecUnsubscribe) request(ctx context.Context, t testing.TB, what string) string {
+	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	select {
+	case approvalId := <-self.approvals:
+		return approvalId
+	case answer := <-self.answers:
+		t.Fatalf("%s ended with no request: %+v, %v", what, answer.Result, answer.Error)
+	case <-wait.Done():
+		t.Fatalf("%s asked for no approval: %v", what, wait.Err())
+	}
+	return ""
+}
+
+// What the tap came to, with no request left unread.
+func (self *userDecUnsubscribe) answer(ctx context.Context, t testing.TB, what string) *sdk.SidecarResult {
+	t.Helper()
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	select {
+	case answer := <-self.answers:
+		if answer.Error != nil || answer.Result == nil {
+			t.Fatalf("%s was answered %+v, %v", what, answer.Result, answer.Error)
+		}
+		select {
+		case approvalId := <-self.approvals:
+			t.Errorf("%s asked for the approval %s", what, approvalId)
+		default:
+		}
+		return answer.Result
+	case <-wait.Done():
+		t.Fatalf("%s was never answered: %v", what, wait.Err())
+	}
+	return nil
 }
 
 // Every request to one of api's report routes, of abuse or of mail.
@@ -314,8 +373,6 @@ func TestE2eUserDec4(t *testing.T) {
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
 		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
-		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
-		defer ungate()
 		(&userHumanWorld{phone: phone, owner: laptop, person: face}).registerPresence(ctx, t)
 		ana := newCasePerson(closing, "ana", nil)
 
@@ -420,42 +477,40 @@ func TestE2eUserDec4(t *testing.T) {
 			{"a destination changed after it was signed", deliver("choir", "The choir's winter dates", moved), "MAIL_UNSUBSCRIBE_SIGNATURE"},
 			{"a destination the list has since changed", firstNews, "MAIL_UNSUBSCRIBE_TARGET"},
 		} {
-			answer, err := phone.app.GetMail().Inbox().Unsubscribe(tap.message.Id)
-			if refused := readUserDecInbox(t, tap.name, answer, err); refused.Ok || refused.Code != tap.code || refused.Unsubscribe != nil {
-				t.Errorf("Unsubscribe on %s answered %s, not %s", tap.name, answer, tap.code)
+			refused := tapUserDecUnsubscribe(ctx, phone.app, tap.message.Id).answer(ctx, t, "Unsubscribe on "+tap.name)
+			if refused.Ok || refused.Code != tap.code || refused.Value != "" {
+				t.Errorf("Unsubscribe on %s answered %+v, not %s", tap.name, refused, tap.code)
 			}
 		}
 		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
 			t.Errorf("a refused Unsubscribe left %d requests for Ana", pending.Len())
 		}
+		// the phone has no gate for anything else: the call that would come back for its approval is refused
 		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		waiting := readUserDecInbox(t, "the signed list's Unsubscribe", answer, err)
-		if !waiting.Ok || waiting.Unsubscribe == nil || waiting.Unsubscribe.State != "pending" || waiting.Unsubscribe.ApprovalId == "" {
-			t.Fatalf("the signed list's Unsubscribe answered %s", answer)
+		if refused := readUserDecInbox(t, "an Unsubscribe that waits for nobody", answer, err); refused.Ok || refused.Code == "" {
+			t.Errorf("an Unsubscribe that waits for nobody answered %s", answer)
 		}
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
+			t.Errorf("an Unsubscribe that waits for nobody left %d requests for Ana", pending.Len())
+		}
+		tapped := tapUserDecUnsubscribe(ctx, phone.app, latestNews.Id)
+		approvalId := tapped.request(ctx, t, "the signed list's Unsubscribe")
 		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
 			t.Fatalf("before Ana approved anything the phone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
 		}
 		enrolledAsks := face.askedCount()
 		card := ana.approve(ctx, t, "phone", phone.app, &casePersonCard{
-			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest"},
+			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest", "Approving sends this request."},
 		})
-		if card.ApprovalId.String() != waiting.Unsubscribe.ApprovalId {
-			t.Errorf("Ana approved %s, not the request %s her tap made", card.ApprovalId, waiting.Unsubscribe.ApprovalId)
+		if card.ApprovalId.String() != approvalId {
+			t.Errorf("Ana approved %s, not the request %s her tap made", card.ApprovalId, approvalId)
 		}
 		if face.askedCount() <= enrolledAsks {
 			t.Error("the Unsubscribe was approved without asking for Ana's face or fingerprint")
 		}
-		if sessions, dials, requests := exit.used(); sessions != 0 || dials != 0 || len(requests) != 0 {
-			t.Fatalf("the approval alone took %d exits, %d connections and %d requests", sessions, dials, len(requests))
-		}
-		// The gate reads her decision at its next look at the approval log. Then the same tap spends it.
-		if err := gate.Inbox().Poll(ctx); err != nil {
-			t.Fatalf("read Ana's decision on the phone: %v", err)
-		}
-		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		if sent := readUserDecInbox(t, "the approved Unsubscribe", answer, err); !sent.Ok || sent.Unsubscribe == nil || sent.Unsubscribe.State != "sent" || sent.Unsubscribe.Status != http.StatusOK {
-			t.Fatalf("the approved Unsubscribe answered %s", answer)
+		// Her yes sends it, with no second tap.
+		if sent := tapped.answer(ctx, t, "the approved Unsubscribe"); !sent.Ok || sent.Value != sidecar.MailUnsubscribeStateSent {
+			t.Fatalf("the approved Unsubscribe answered %+v", sent)
 		}
 		_, dials, requests := exit.used()
 		if dials != 1 || len(requests) != 1 {
@@ -471,10 +526,9 @@ func TestE2eUserDec4(t *testing.T) {
 				t.Errorf("the list was told more than the fixed value: its %s field", name)
 			}
 		}
-		// one approval sends one request: the same tap again answers what that request was told
-		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		if again := readUserDecInbox(t, "the spent Unsubscribe", answer, err); !again.Ok || again.Unsubscribe == nil || again.Unsubscribe.State != "sent" || again.Unsubscribe.Status != http.StatusOK {
-			t.Errorf("the same tap after the request answered %s", answer)
+		// one approval sends one request: the same tap again says that it went, and asks and sends nothing
+		if again := tapUserDecUnsubscribe(ctx, phone.app, latestNews.Id).answer(ctx, t, "the same tap after the request"); !again.Ok || again.Value != sidecar.MailUnsubscribeStateSent {
+			t.Errorf("the same tap after the request answered %+v", again)
 		}
 		if _, dials, requests := exit.used(); dials != 1 || len(requests) != 1 {
 			t.Errorf("one approval made %d connections and %d requests", dials, len(requests))

@@ -38,8 +38,9 @@ package model
 //	          Otherwise one DnsSyncEdgeRecords for the zone's flags and one write for each scope set that differs,
 //	          each one journal row a transition in a transaction of its own, since §7.9 commits by a conditional
 //	          PUT and has no transaction to join
-//	community D-DNS-13 (owner decision 816): a Community network, one with no network_acl_head row whose tier is
-//	          free while Community's rules hold at api (dns_zone_model.go's dnsZoneVerificationWithQuery), has no
+//	community D-DNS-13 (owner decision 816): a Community network, one with no network_acl_head row whose log is its
+//	          own devices', a Pro network's with no compute plan included, while Community's rules hold at api
+//	          (dns_zone_model.go's dnsZoneVerificationWithQuery), has no
 //	          projection, so no grant reaches dns: its * and @ carry A and AAAA while it holds network_verified, with
 //	          no grant or registration behind them, and no Team scope. Every write of its zone sets both from the
 //	          verification (ensureNetworkZoneInTx), the verification refresh reconciles them where it reconciles
@@ -47,7 +48,7 @@ package model
 //	          a log, rewriting one whose flags no longer follow, so a verification that ended with no writer loses its
 //	          records within the hour. The pass makes no zone for it: its label's first need does (§12.5). A
 //	          downgrade's grace, its head row standing, stays grant-driven from the frozen projection the source
-//	          reads; a paid network with no log, one whose upgrade's adoption has not come, is left as it stands
+//	          reads; a hosted plan's network before its base 1 is left as it stands
 //
 // Two syncs of one network may race, each from the state it read, so the later commit may carry the older state;
 // the next entry's sync or the hourly pass brings it back, the lag §12.7 accepts. A scope's mail is read under the

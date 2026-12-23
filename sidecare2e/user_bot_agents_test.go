@@ -56,7 +56,9 @@ func TestE2eUserBot3(t *testing.T) {
 func TestE2eUserBot3HostedAgents(t *testing.T) {
 	reportUserCase(t, "BOT-3", userVariantHosted)
 	requireUserSdkFixture(t)
-	testUserBotAgents(t, buildUserGatewayUr(t), false, nil, newCaseClose(t, "BOT-3", nil))
+	// before the case's first folder, which goes before the close looks for what is left
+	closing := newCaseClose(t, "BOT-3", nil)
+	testUserBotAgents(t, buildUserGatewayUr(t), false, nil, closing)
 }
 
 // BOT-3 on hosted. reviewRecords adds the two recorded runs and the review note between them; run is nil outside a schedule.

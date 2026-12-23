@@ -418,7 +418,10 @@ func (self *userStore3Drops) readOnDesktop(ctx context.Context, t testing.TB) *u
 	before := startUserStore3Memory(t, desktop)
 	lost := ingress.AddFault(userVariantFault{Device: desktop.Name, Service: "evs", PathPrefix: self.repoPath(), Count: 1})
 	parent := t.TempDir()
-	self.gitIn(desktop, parent).run(ctx, t, "clone", "--quiet", "ur://"+self.world.NetworkId().String()+"/id:"+self.repoId.String(), "archive")
+	cloning := &userStore1Clone{journey: self.userStore1Journey, native: desktop, userStartReturnGit: self.gitIn(desktop, parent)}
+	if output, err := cloning.try(ctx, "clone", "--quiet", "ur://"+self.world.NetworkId().String()+"/id:"+self.repoId.String(), "archive"); err != nil {
+		t.Fatalf("the desktop's clone: %v\n%s\n%s", err, output, desktop.recentLogs())
+	}
 	if acted := lost.Stop(); acted != 1 {
 		t.Errorf("the clone lost %d answers", acted)
 	}

@@ -687,7 +687,8 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		studio.mount(repoId, "Dana")
 		data := make([]byte, size)
 		rand.NewChaCha8([32]byte{23}).Read(data)
-		for path, content := range map[string][]byte{"README.md": []byte(private("DUE-23 " + name)), "assets.bin": data} {
+		readme := private("DUE-23 " + name)
+		for path, content := range map[string][]byte{"README.md": []byte(readme), "assets.bin": data} {
 			if err := os.WriteFile(filepath.Join(studio.cloneDir, path), content, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -695,8 +696,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 		studio.git("add", "-A")
 		studio.git("commit", "--quiet", "-m", "Start the "+name)
 		studio.git("push", "origin", "HEAD:refs/heads/main")
-		readme := private("DUE-23 " + name)
-		self.world.settings.Closing.Screens().Showed("studio", name, studio.run("show", "origin/main:README.md"))
+		self.world.settings.Closing.Screens().Showed("studio", name, studio.git("show", "HEAD:README.md"))
 		self.world.settings.Closing.Screens().Says("studio", name, readme)
 		return remote
 	}

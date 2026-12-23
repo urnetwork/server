@@ -119,8 +119,15 @@ func TestE2eUserTmpl10(t *testing.T) {
 				return world.installs(ctx, t, preview)
 			})
 		}
-		if len(world.git.Pushes()) != len(guarded) || len(world.model.Calls()) != 0 {
-			t.Fatalf("six first runs made %d pushes and %d model calls", len(world.git.Pushes()), len(world.model.Calls()))
+		// one push of build1's for each repository, beside the change that Cleo proposed there
+		installs := map[string]int{}
+		for _, push := range world.git.Pushes() {
+			if push.Ref == "refs/heads/ur/guardrails/install" {
+				installs[push.Repository]++
+			}
+		}
+		if len(installs) != len(guarded) || len(world.git.Pushes()) != 2*len(guarded) || len(world.model.Calls()) != 0 {
+			t.Fatalf("six first runs made the pushes %v of %d, and %d model calls", installs, len(world.git.Pushes()), len(world.model.Calls()))
 		}
 		qualification.checkpoint(t, world.World)
 		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
@@ -209,7 +216,10 @@ func TestE2eUserTmpl17(t *testing.T) {
 		// approved, the update's own pull request asks her on her phone and holds no fix
 		world.allow(ctx, t, card)
 		shown := world.parked(ctx, t, "Open pull request: Changes checks: Guardrails 1.1 in "+tmplInstallApi)
-		requireTmplInstallSays(t, "the update on the phone", shown.Text, tmpl17Rule)
+		// it names each file it changes, as every parked change does (§41.29), and the diff she read before her Update showed the rule
+		touches := []string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline}
+		slices.Sort(touches)
+		requireTmplInstallSays(t, "the update on the phone", shown.Text, "| 4 files:\n    |   "+strings.Join(touches, "\n    |   "))
 		world.answer(ctx, t, shown, sdk.SidecarDecisionApprove)
 		moved := world.installed(ctx, t, filed, "guardrails", tmplInstallApi, "ur/guardrails/update", 2)
 		pull := world.installPull(t, tmplInstallApi, moved)
@@ -224,8 +234,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 			}
 		}
 		slices.Sort(touched)
-		if want := slices.Sorted(slices.Values([]string{".golangci.yml", ".ur/guardrails/manifest.json", ".ur/guardrails/pins.json", preview.Baseline})); !slices.Equal(touched, want) || len(files) != len(main) {
-			t.Fatalf("the update changes %v, want %v", touched, want)
+		if !slices.Equal(touched, touches) || len(files) != len(main) {
+			t.Fatalf("the update changes %v, want %v", touched, touches)
 		}
 		if pull.Title != "Changes checks: Guardrails 1.1" || moved.Findings != 1 || !strings.Contains(files[".golangci.yml"], tmpl17Rule) || !strings.Contains(files[".ur/guardrails/pins.json"], after) || !strings.Contains(files[preview.Baseline], tmpl17Rule) {
 			t.Fatalf("the update opened %q with %d findings and the baseline %s", pull.Title, moved.Findings, files[preview.Baseline])
@@ -256,7 +266,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		dana := world.programs(t)
 		dana.laptop.serve(t, sidecar.ProgramExportDaemonMethods(dana.laptop.daemon))
 		program := dana.version(ctx, t, installed.Program).Program
-		tmpl18Export(t, dana, program)
+		tmpl18Export(t, dana, program, world.shipped)
 		path := filepath.Join(t.TempDir(), "guardrails.agentx")
 		tmpl18ExportFile(t, dana.laptop, program.Id, path)
 		data, err := os.ReadFile(path)
