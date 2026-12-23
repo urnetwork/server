@@ -52660,7 +52660,9 @@ The metrics:
 - `urnetwork_compute_cache_day_page{model}` is 1 for a model whose closed UTC day triggered a fleet cache alarm, otherwise 0.
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
   `compute_chain_stopped`, `compute_chain_watch_unreadable`, `compute_chain_stop_delivery`,
-  `gamma_unknown_spend`, `compute_provider_uncredited`, `direct_settle_unread`, `search_payer_transfer`, `search_nonce_unknown`,
+  `gamma_unknown_spend`, `compute_provider_uncredited`, `direct_settle_unread`, `direct_zero_retention`,
+  `direct_receipts`, `direct_receipts_suspend`, `direct_mismatch_flag`, `direct_substitution`,
+  `direct_mismatch`, `search_payer_transfer`, `search_nonce_unknown`,
   `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
 
 The broker's own route metrics (`urnetwork_compute_requests_total`,
@@ -52712,11 +52714,44 @@ Classes:
   `compute_direct_settle` cannot ask a direct provider about its calls
   (DESIGN-COMPUTE §14.5, §6.6): `compute_gamma.yml` gives it no
   `api_key_hotkey`, the compute policy pins no direct line for it, its
-  `compute_provider` row has no gate, or taskworker was given no signer for its
-  K_P. The job's log names the provider and which. Nobody is charged meanwhile.
+  `compute_provider` row has no gate, or taskworker has no signer for its
+  K_P: the compute block's `compute-gamma-signer.yml` and
+  `compute-internal-gate-verify.yml`, and here `UR_COMPUTE_URL` and
+  `internal-gate-taskworker.yml` (§10.5). The job's log names the provider and which. Nobody is charged meanwhile.
   A call whose receipt is lost keeps its hold until its day ends, then gets it
   back. Give what is missing, or take the provider out of the policy. A worker
   that has not confirmed its policy yet fails its run without this page.
+- `compute-direct-zero-retention` **PAGE** on each settled direct call whose
+  provider did not show the zero retention the policy requires (DESIGN-COMPUTE
+  §6.6, QD-1475). A prompt may have been kept against the signed policy. The
+  broker's log names the provider. If the provider's own account of the call
+  confirms it, `sidecarctl compute provider suspend` it, raise it under its
+  agreement, and resume it only once it answers. A modified client can also
+  cause one alarm, so compare networks first.
+- `compute-direct-receipts` **PAGE** when a direct provider's receipts failed
+  past 0.5% of a UTC day's settled calls, from at least 3 networks, and the
+  broker took it out of the catalog until reviewed (§6.6). The log holds the
+  counts. Compare the receipts with the provider's usage records and raise the
+  fault. Resume it with `sidecarctl compute provider resume` once the review
+  explains them.
+- `compute-direct-receipts-suspend` **PAGE** when that provider could not be
+  suspended. It still takes calls, and the broker does not try again that UTC
+  day. Suspend it now with `sidecarctl compute provider suspend`, then review
+  it as for `compute-direct-receipts`.
+- `compute-direct-mismatch-flag` **PAGE** when a direct call's mismatch did not
+  reach `compute_direct_mismatch`, so §9.11's refusal does not count it. The
+  log names the Postgres fault: repair it. The call's `compute_charge` row
+  keeps the served model, so review the provider's calls of that minute there.
+- `compute-direct-substitution` **WARN** when a direct provider served a model
+  it listed only after the call was admitted, which is its own substitution
+  and never the network's (§9.7). Raise it with the provider. One that goes on
+  leaves the catalog.
+- `compute-direct-mismatch` **WARN** when a direct provider served another
+  model than the call declared, beyond its recorded aliases. A device's lie
+  makes one as well as a provider does, so one mismatch wakes nobody. Review
+  its `compute_direct_mismatch` row (§9.11): the network's own, which stands
+  against its direct calls, or the provider's or no fault, which is dismissed.
+  An amount past the call's reservation is §2.33's.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.
