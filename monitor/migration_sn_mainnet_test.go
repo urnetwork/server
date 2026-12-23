@@ -18,6 +18,12 @@ import (
 type snMainnetMigrationTxSource struct {
 	syntheticSource
 	tx server.PgTx
+	// Nil sends a check's statements as production does.
+	planned migrationPlannedStatements
+	// Changes a check's query before it is divided into statements, or nil.
+	rewrite func(string) (string, error)
+	// What the last check read.
+	censusRows []Row
 }
 
 // Actual transactional observations cross the joined fixture boundary as data.
@@ -91,7 +97,15 @@ func TestMigrationsFixtureBudgetFollowsTheRunDeadline(t *testing.T) {
 // Render catalog values as psql does, without replacing any predicate result.
 func (self *snMainnetMigrationTxSource) PostgreSQL(ctx context.Context, query string) ([]Row, error) {
 	if observation := migrationCensusFromContext(ctx); observation != nil {
-		return migrationCensusFixtureInTx(ctx, self.tx, query, observation, func() error { return nil })
+		if self.rewrite != nil {
+			var err error
+			if query, err = self.rewrite(query); err != nil {
+				return nil, err
+			}
+		}
+		rows, err := migrationCensusFixtureInTx(ctx, self.tx, query, observation, self.planned, func() error { return nil })
+		self.censusRows = rows
+		return rows, err
 	}
 	result, err := self.tx.Query(ctx, query)
 	if err != nil {
@@ -224,7 +238,11 @@ $sn_mainnet_fault$;`, snMainnetMigrationLiteral("public."+table), snMainnetMigra
 // Only the observed state of one real RI trigger changes. These are projected
 // catalog-read faults, not privileged ALTER TRIGGER operations or host drills.
 // Exact FK definitions distinguish multiple references to the same parent.
-func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context, version int, child, parent, definition string) []snMainnetMigrationAlertObservation {
+//
+// The session checks every state of every trigger. Production's form, a new
+// session and the state as text in the query, repeats the first check of each
+// state; productionStates holds the states done.
+func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context, session *migrationCheckSession, productionStates map[string]bool, version int, child, parent, definition string) []snMainnetMigrationAlertObservation {
 	t.Helper()
 	contract := snMainnetMigrationHeadTestContract(t, version)
 	var triggerIds []uint32
@@ -251,14 +269,29 @@ func snMainnetMigrationForeignKeyCatalogFaults(t testing.TB, ctx context.Context
 	if len(triggerIds) != 4 {
 		t.Fatalf("exact FK %s / %s has %d RI triggers, want four", child, definition, len(triggerIds))
 	}
+	if len(productionStates) == 0 {
+		// The first key: a trigger as it is, disabled, and both once more. A
+		// planned check must read the state anew, so each step is compared.
+		for step, enabled := range []string{"O", "D", "O", "D"} {
+			change := migrationSchemaChange{triggerId: triggerIds[0], triggerState: enabled}
+			result, production := session.check(t, ctx, change), migrationProductionCheck(t, ctx, change)
+			result.requireEqual(t, fmt.Sprintf("step %d, RI trigger %d of %s as %s", step+1, triggerIds[0], child, enabled), production)
+			if drift := production.drift(); (drift != "") != (enabled == "D") {
+				t.Fatalf("step %d, RI trigger %d of %s as %s reports drift %q", step+1, triggerIds[0], child, enabled, drift)
+			}
+			productionStates[enabled] = true
+		}
+	}
 	var observed []snMainnetMigrationAlertObservation
 	for _, triggerId := range triggerIds {
 		for _, enabled := range []string{"D", "R", "A"} {
-			source := &migrationFKTriggerProjectionSource{oid: triggerId, enabled: enabled}
-			alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
-			if err != nil {
-				t.Fatal(err)
+			change := migrationSchemaChange{triggerId: triggerId, triggerState: enabled}
+			result := session.check(t, ctx, change)
+			if !productionStates[enabled] {
+				productionStates[enabled] = true
+				result.requireEqual(t, fmt.Sprintf("RI trigger %d of %s as %s", triggerId, child, enabled), migrationProductionCheck(t, ctx, change))
 			}
+			alerts := result.alerts
 			if enabled == "A" {
 				for _, alert := range alerts {
 					if alert.Class == "migration-schema-drift" {
@@ -314,35 +347,29 @@ func TestMigrationsMainnetOriginalSignalReportsEachMissingContract(t *testing.T)
 // Fresh 773/775 installation already includes the approved projection repair;
 // old deployed 773/775 bodies are tested separately through the upgrade below.
 func TestMigrationsMainnetOriginalCatalogAcrossPublishedPrefixes(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
-		ctx, cancel := snMainnetMigrationFixtureContext(t)
-		defer cancel()
-		for version := 769; version <= server.MigrationCount(); version++ {
-			server.ApplyDbMigrationsUpTo(ctx, version)
-			row, drift := migrationPingDatabaseCheck(t, ctx)
-			if drift != "" {
-				t.Fatalf("coherent mainnet prefix %d reports drift: %s", version, drift)
+	checkMigrationVersions(t, 769, func(t testing.TB, ctx context.Context, version int, row Row, drift string) {
+		if drift != "" {
+			t.Fatalf("coherent mainnet prefix %d reports drift: %s", version, drift)
+		}
+		for _, contract := range snMainnetMigrationContracts() {
+			if len(row) <= contract.artifact.rowColumn {
+				t.Fatalf("mainnet prefix %d omitted artifact column %d", version, contract.artifact.rowColumn)
 			}
-			for _, contract := range snMainnetMigrationContracts() {
-				if len(row) <= contract.artifact.rowColumn {
-					t.Fatalf("mainnet prefix %d omitted artifact column %d", version, contract.artifact.rowColumn)
-				}
-				want := contract.artifact.requiredVersion <= version
-				if contract.artifact.requiredVersion == 779 && version >= 775 {
-					want = true
-				}
-				// The corrected fresh v776 already has the two repaired bodies;
-				// v782 independently requires them on upgraded installations.
-				if contract.artifact.requiredVersion == 782 && version >= 776 {
-					want = true
-				}
-				// v776 still pins the transaction index that its successor 824 drops
-				if contract.artifact.removedVersion != 0 && version >= contract.artifact.removedVersion {
-					want = false
-				}
-				if actual := migrationBool(pgRow(row).str(contract.artifact.rowColumn)); actual != want {
-					t.Fatalf("mainnet prefix %d contract %d=%t, want %t", version, contract.artifact.requiredVersion, actual, want)
-				}
+			want := contract.artifact.requiredVersion <= version
+			if contract.artifact.requiredVersion == 779 && version >= 775 {
+				want = true
+			}
+			// The corrected fresh v776 already has the two repaired bodies;
+			// v782 independently requires them on upgraded installations.
+			if contract.artifact.requiredVersion == 782 && version >= 776 {
+				want = true
+			}
+			// v776 still pins the transaction index that its successor 824 drops
+			if contract.artifact.removedVersion != 0 && version >= contract.artifact.removedVersion {
+				want = false
+			}
+			if actual := migrationBool(pgRow(row).str(contract.artifact.rowColumn)); actual != want {
+				t.Fatalf("mainnet prefix %d contract %d=%t, want %t", version, contract.artifact.requiredVersion, actual, want)
 			}
 		}
 	})
@@ -411,6 +438,9 @@ func TestMigrationsMainnetOriginalForeignKeyCustody(t *testing.T) {
 	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := snMainnetMigrationFixtureContext(t)
 		defer cancel()
+		session := newMigrationPlannedSession(t, ctx)
+		defer session.close(t)
+		productionStates := map[string]bool{}
 		for _, foreignKey := range []struct {
 			version                   int
 			child, parent, definition string
@@ -424,7 +454,7 @@ func TestMigrationsMainnetOriginalForeignKeyCustody(t *testing.T) {
 			{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
 			{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_policy", definition: "FOREIGN KEY (policy_sha256) REFERENCES st_operator_gas_policy(policy_sha256)"},
 		} {
-			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, foreignKey.version, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
+			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, productionStates, foreignKey.version, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
 		}
 		snMainnetMigrationFaultTx(t, func(ctx context.Context, tx server.PgTx) {
 			contract := snMainnetMigrationTestContract(t, 778)

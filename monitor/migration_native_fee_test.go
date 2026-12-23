@@ -98,6 +98,9 @@ func TestMigrationsNativeFeeSettlementForeignKeyCustody(t *testing.T) {
 	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := snMainnetMigrationFixtureContext(t)
 		defer cancel()
+		session := newMigrationPlannedSession(t, ctx)
+		defer session.close(t)
+		productionStates := map[string]bool{}
 		for _, foreignKey := range []struct {
 			child, parent, definition string
 		}{
@@ -116,7 +119,7 @@ func TestMigrationsNativeFeeSettlementForeignKeyCustody(t *testing.T) {
 			{child: "st_operator_native_fee_original_chunk", parent: "st_operator_native_fee_original_object", definition: "FOREIGN KEY (original_sha256) REFERENCES st_operator_native_fee_original_object(original_sha256)"},
 			{child: "st_operator_native_fee_original_reference", parent: "st_operator_native_fee_original_object", definition: "FOREIGN KEY (original_sha256) REFERENCES st_operator_native_fee_original_object(original_sha256)"},
 		} {
-			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, 780, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
+			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, productionStates, 780, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
 		}
 		for _, fault := range []struct {
 			name string

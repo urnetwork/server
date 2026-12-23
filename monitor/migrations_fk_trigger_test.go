@@ -23,22 +23,31 @@ func (source *migrationFKTriggerProjectionSource) PostgreSQL(ctx context.Context
 	if strings.Contains(query, "FROM migration_catalog") {
 		return source.migrationPingDatabaseSource.PostgreSQL(ctx, query)
 	}
-	trimmed := strings.TrimSpace(query)
-	if !strings.HasPrefix(trimmed, "WITH ") {
-		return nil, fmt.Errorf("migration catalog projection requires the source WITH query")
-	}
 	if source.enabled != "D" && source.enabled != "R" && source.enabled != "A" {
 		return nil, fmt.Errorf("invalid test trigger state")
 	}
+	projected, err := migrationForeignKeyTriggerProjection(query, fmt.Sprint(source.oid), "'"+source.enabled+"'")
+	if err != nil {
+		return nil, err
+	}
+	return source.migrationPingDatabaseSource.PostgreSQL(ctx, projected)
+}
+
+// The query with one pg_trigger row in another state; id and state are SQL.
+func migrationForeignKeyTriggerProjection(query, id, state string) (string, error) {
+	trimmed := strings.TrimSpace(query)
+	if !strings.HasPrefix(trimmed, "WITH ") {
+		return "", fmt.Errorf("migration catalog projection requires the source WITH query")
+	}
 	projection := fmt.Sprintf(`pg_trigger AS (
  SELECT actual.oid, actual.tgrelid, actual.tgname, actual.tgfoid, actual.tgtype,
-  CASE WHEN actual.oid=%d THEN '%s'::"char" ELSE actual.tgenabled END AS tgenabled,
+  CASE WHEN actual.oid=%s THEN %s::"char" ELSE actual.tgenabled END AS tgenabled,
   actual.tgisinternal, actual.tgconstraint, actual.tgdeferrable, actual.tginitdeferred,
   actual.tgnargs, actual.tgattr, actual.tgqual, actual.tgargs, actual.tgoldtable, actual.tgnewtable,
   actual.tgparentid
  FROM pg_catalog.pg_trigger actual
- )`, source.oid, source.enabled)
-	return source.migrationPingDatabaseSource.PostgreSQL(ctx, "WITH "+projection+", "+strings.TrimPrefix(trimmed, "WITH "))
+ )`, id, state)
+	return "WITH " + projection + ", " + strings.TrimPrefix(trimmed, "WITH "), nil
 }
 
 func checkMigrationForeignKeyEnabledCatalog(t testing.TB, ctx context.Context, child, parent, artifact string) {

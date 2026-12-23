@@ -15,7 +15,10 @@ import (
 // A fault fixture must keep its uncommitted DDL. Its owner supplies a no-op
 // finish; the ordinary reader supplies the actual read-only transaction commit.
 // Both paths use every production batch and the same strict frame decoder.
-func migrationCensusFixtureInTx(ctx context.Context, tx server.PgTx, query string, observation *migrationCensusObservation, finish func() error) ([]Row, error) {
+//
+// With planned statements the batches run as statements that tx's session keeps
+// planned; nil sends every batch as production does.
+func migrationCensusFixtureInTx(ctx context.Context, tx server.PgTx, query string, observation *migrationCensusObservation, planned migrationPlannedStatements, finish func() error) ([]Row, error) {
 	rows, err := runMigrationCensus(ctx, query, observation, func(plan *migrationCensusPlan, _ string) (string, error) {
 		var isolation string
 		if err := tx.QueryRow(ctx, "SELECT current_setting('transaction_isolation')").Scan(&isolation); err != nil {
@@ -58,7 +61,14 @@ func migrationCensusFixtureInTx(ctx context.Context, tx server.PgTx, query strin
 			return "", err
 		}
 		for _, batch := range plan.batches {
-			if err := write(batch.query, true); err != nil {
+			statement := batch.query
+			if planned != nil {
+				var err error
+				if statement, err = planned.execute(ctx, tx, statement); err != nil {
+					return "", err
+				}
+			}
+			if err := write(statement, true); err != nil {
 				return "", err
 			}
 		}
