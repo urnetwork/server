@@ -3406,8 +3406,9 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	const cores, helperCount = 32, 500
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
-	// The container's nine gigabytes also hold its stores, whose disks are memory.
-	defer debug.SetMemoryLimit(debug.SetMemoryLimit(5 << 30))
+	// The container's nine gigabytes also hold its stores, four with their disks, which are memory. Garbage may
+	// double what the close's scan holds, so it is collected before the heap takes the rest.
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(3 << 30))
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = cores, cores
 	build.Memory, build.Available = 256*gib, 240*gib
