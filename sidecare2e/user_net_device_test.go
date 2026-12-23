@@ -326,6 +326,9 @@ func net1Holdable(block netip.Prefix, address netip.Addr) bool {
 	return block.Contains(address) && octets[2] < 128 && octets[2] != 0 && octets[3] != 0 && octets[3] != 255
 }
 
+// The port of the server's address that leads to its SSH server: 22 is its daemon's own.
+const net1LoginPort = 2222
+
 // The address both devices ask for, by its last two octets.
 const net1Chosen = 0x032a
 
@@ -442,11 +445,18 @@ func TestE2eUserNet1(t *testing.T) {
 // Hosted's and the store's: one network, whose devices share a log.
 func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, run *userVariantRun, server *userVariantNative) {
 	t.Helper()
+	// a device that leaves turns the network's keys, and the first writes under a new key wait for a fold evs has to be
+	// allotted
+	(&dueStack{world: world.World}).fundWrites(ctx, t)
 	laptop, networkId, settings := world.Laptop, sidecar.Id(world.Network.NetworkId), defaultUserNetSettings()
 	page := world.World.T3().Net().Capture().CanaryText("net1 page")
 	served := startNet1Server(ctx, t, page)
-	world.NameDevice(ctx, t, server.Binding.SidecarId, server.Name)
-	world.NameDevice(ctx, t, laptop.Binding.SidecarId, laptop.Name)
+	reader := world.Phone.app.Core().ConfigFollower().Client()
+	hearUserNetLog(ctx, t, closing, reader)
+	for _, native := range []*userVariantNative{server, laptop} {
+		world.NameDevice(ctx, t, native.Binding.SidecarId, native.Name)
+		hearUserNetLog(ctx, t, closing, reader)
+	}
 
 	// 2. Each device's address, before anything is served.
 	var fault *userVariantFaultRun
@@ -464,7 +474,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 			"  name       " + held["server"].String() + " server", "  name       " + held["laptop"].String() + " laptop",
 			"  address    " + held[native.Name].String() + "\n",
 		})
-		closing.Screens().Showed(native.Name, "bridge", listing)
+		showUserNet(closing, native.Name, "bridge", listing, "  address    "+held[native.Name].String())
 	}
 	session, endSession := openUserBot3LaptopMcp(ctx, t, laptop.s5NativeUr)
 	defer endSession()
@@ -478,7 +488,12 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 	}
 
 	// 1. The server's page and its login, which the laptop reaches by the server's name.
-	for port, local := range map[int]int{80: served.webPort, 22: served.sshPort} {
+	// Port 22 of a device's address is its daemon's own, for ur ssh, so the machine's SSH server is served on another.
+	if words, err := server.run(ctx, "bridge", "expose", fmt.Sprintf(":22=127.0.0.1:%d", served.sshPort)); err == nil ||
+		strings.Contains(words, "exposed ") || !strings.Contains(err.Error()+words, "port 22 of this device's address is its daemon's own") {
+		t.Fatalf("serve the daemon's own port: %v %q", err, words)
+	}
+	for port, local := range map[int]int{80: served.webPort, net1LoginPort: served.sshPort} {
 		words, err := server.run(ctx, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", port, local))
 		if err != nil || !strings.Contains(words, fmt.Sprintf("exposed    %s:%d, rule ", held["server"], port)) {
 			t.Fatalf("serve port %d: %v %q\n%s", port, err, words, server.recentLogs())
@@ -506,10 +521,29 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 			t.Fatalf("%s: %v\n%s", what, err, server.recentLogs())
 		}
 	}
-	web, login := forward(80), forward(22)
+	web, login := forward(80), forward(net1LoginPort)
 	opens(web, "the laptop opens the server's page")
-	if err := served.awaitLogin(ctx, login, world.World.T3().Net().Capture().CanaryText("net1 login")); err != nil {
+	showUserNet(closing, laptop.Name, "the server's page", page, page)
+	word := world.World.T3().Net().Capture().CanaryText("net1 login")
+	if err := served.awaitLogin(ctx, login, word); err != nil {
 		t.Fatalf("log in to the server: %v\n%s\n%s", err, laptop.recentLogs(), server.recentLogs())
+	}
+	showUserNet(closing, laptop.Name, "ssh server", word, word)
+
+	// With no policy her devices reach each other's programs, which the network says of itself (owner decision 120), and
+	// never a port the daemon there holds itself.
+	back := func(port int) string {
+		t.Helper()
+		local := userNetFreePort(t)
+		if words, err := server.run(ctx, "bridge", "forward", fmt.Sprintf("laptop:%d:127.0.0.1:%d", port, local)); err != nil {
+			t.Fatalf("forward the laptop's port %d: %v %q\n%s", port, err, words, server.recentLogs())
+		}
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(local))
+	}
+	opens(back(served.webPort), "the server opens a program of the laptop's")
+	daemonPort := netip.MustParseAddrPort(web).Port()
+	if err := served.open(ctx, back(int(daemonPort)), settings.DialTimeout); err == nil {
+		t.Errorf("the laptop's daemon answers the server on port %d, which is its own", daemonPort)
 	}
 
 	// Also: the laptop leaves its network in the middle of a download and joins another.
@@ -556,7 +590,9 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 
 	// A device joins, and leaves with its name and its address.
 	tablet := world.AddNative(ctx, t, "tablet")
+	hearUserNetLog(ctx, t, closing, reader)
 	world.NameDevice(ctx, t, tablet.Binding.SidecarId, tablet.Name)
+	hearUserNetLog(ctx, t, closing, reader)
 	block := awaitNet1Address(ctx, t, tablet, "a device that joins", func(shown *net1Address) bool { return shown.Block.IsValid() && len(shown.Addresses) == 0 }).Block
 	joined := net1AddressAt(block, 0x0533)
 	if run.Variant != userVariantHosted {
@@ -566,6 +602,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		t.Fatalf("the tablet claims an address: %v %q", err, words)
 	}
 	awaitUserNetListing(ctx, t, laptop, []string{"  name       " + joined.String() + " tablet"})
+	hearUserNetLog(ctx, t, closing, reader)
 	leaving := tablet.Terminal(ctx, t, "logout")
 	leaving.Await("delete its keys for the network?")
 	leaving.Answer("y")
@@ -638,6 +675,7 @@ func closeNet1(ctx context.Context, t testing.TB, world *userVariantWorld, closi
 			server.Binding.SidecarId: "server", laptop.Binding.SidecarId: "laptop", tablet.Binding.SidecarId: "tablet",
 			world.Phone.app.Core().Identity().SidecarId: "phone",
 		},
+		reached: true,
 	}
 	claims := []string{}
 	for _, name := range claimed {
@@ -646,6 +684,7 @@ func closeNet1(ctx context.Context, t testing.TB, world *userVariantWorld, closi
 	claims = append(claims, "bridge_map by server", "bridge_map by server")
 	if world.Owner != nil {
 		network.deviceNames[world.Owner.Sidecar().Identity().SidecarId] = "desktop"
+		network.draws = map[string]int64{sidecar.QuotaMeterEvs: 1}
 		network.statements = slices.Concat([]string{"sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop"}, claims,
 			[]string{"sidecar_admit by desktop", "bridge_address by tablet", "sidecar_revoke by tablet"})
 	} else {
@@ -723,7 +762,7 @@ func runNet1Islands(ctx context.Context, t testing.TB, world *userVariantWorld, 
 		listing := awaitUserNetListing(ctx, t, native, []string{
 			fmt.Sprintf("  paired     %s at %s\n", peer.Binding.SidecarId, held[peer.Name]), "  address    " + held[native.Name].String() + "\n",
 		}, "meets ")
-		closing.Screens().Showed(native.Name, "bridge", listing)
+		showUserNet(closing, native.Name, "bridge", listing, "  paired     "+peer.Binding.SidecarId.String())
 	}
 
 	// The server sleeps and wakes with its address and its pairing.
@@ -752,5 +791,6 @@ func runNet1Islands(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	closing.leaveOut("each island's log is on its own computer alone, and the case reads it through that computer's `ur`",
 		sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
 	closing.leaveOut("an island files nothing with a service that counts", sidecartest.CaseCheckMoney)
+	closing.settings.Privacy.NoCanaryReason = "Dana writes nothing here: two islands claim their addresses and are paired"
 	closing.finish(ctx, t)
 }

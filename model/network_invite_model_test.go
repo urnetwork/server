@@ -136,10 +136,30 @@ func TestMemberInviteCreateAndAccept(t *testing.T) {
 		actions := self.eventActions(t)
 		connect.AssertEqual(t, actions[len(actions)-2:], []string{AdminEventActionMemberInviteCreate, AdminEventActionMemberAdd})
 
-		// spent: a second accept finds no invite
+		// spent, and answered again to the person whose first answer was lost: nothing changes
 		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, again.Error.Message, networkInviteInvalidMessage)
+		if again.Error != nil || again.NetworkId == nil || *again.NetworkId != self.teamNetworkId || again.MemberId == nil || *again.MemberId != member.MemberId ||
+			again.InvitedRole != NetworkMemberRoleAdmin || again.WaitingForSeat {
+			t.Fatalf("the accept repeated by its person: %+v", again)
+		}
+		connect.AssertEqual(t, len(self.eventActions(t)), len(actions))
+
+		// to nobody else, and not once the person is out
+		_, _, _, other := testTeamPersonalNetwork(t, self.ctx, "other")
+		refused, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, other)
+		connect.AssertEqual(t, err, nil)
+		if refused.NetworkId != nil || refused.Error == nil || refused.Error.Message != networkInviteInvalidMessage {
+			t.Fatalf("a spent invite answered another person: %+v", refused)
+		}
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_member WHERE member_id = $1`, member.MemberId))
+		})
+		removed, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: created.InviteBearer}, invitee)
+		connect.AssertEqual(t, err, nil)
+		if removed.NetworkId != nil || removed.Error == nil || removed.Error.Message != networkInviteInvalidMessage {
+			t.Fatalf("a spent invite let a removed person back in: %+v", removed)
+		}
 	})
 }
 

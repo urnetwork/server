@@ -53,7 +53,10 @@ func TestE2eUserThr7(t *testing.T) {
 		work.mergeUnpushed(ctx, t)
 		work.wait(ctx, t)
 		desk.host.checkOnlyReads("dana")
-		desk.closes(ctx, t, 1, map[string]string{"a thread's title": thr7Private, "a branch": "porch-light", "a repository's folder": work.app})
+		desk.closesSigned(ctx, t, map[string]string{"a thread's title": thr7Private, "a branch": "porch-light", "a repository's folder": work.app}, func() {
+			desk.closing.registered(userToolLaptop)
+			desk.keepsBundles()
+		})
 	})
 }
 

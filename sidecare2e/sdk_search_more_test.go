@@ -222,6 +222,15 @@ func s12SdkSearchMore(ctx context.Context, t testing.TB, network *WorldNetwork, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An indexer names the version it searched with that version's chain (§11.14's coverage row). The app follows the
+	// ref's index itself, so a chain its own replay does not hold is a fork, and it leaves that indexer.
+	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard); err != nil {
+		t.Fatalf("the indexer's own read of the file: %v", err)
+	}
+	refPin, held, err := writer.Pins().Pin(repoId, ref)
+	if err != nil || !held || refPin.Version < wrote.Version {
+		t.Fatalf("the indexer's pin of the ref after its write at %d: %+v, held %t, %v", wrote.Version, refPin, held, err)
+	}
 	config := owner.Follower().Client()
 	configRepo := sidecar.Id(config.State().Genesis().GetConfigRepoId())
 	if err := ownerSidecar.DesignateIndexer(ctx, protocol.IndexerScope_INDEXER_SCOPE_NETWORK,
@@ -263,7 +272,7 @@ func s12SdkSearchMore(ctx context.Context, t testing.TB, network *WorldNetwork, 
 	}
 	indexer := &s12SdkIndexer{
 		ready: make(chan struct{}), requester: app.Core().Identity(), repo: repoId,
-		query: query, ref: ref, refVersion: wrote.Version,
+		query: query, ref: ref, refVersion: refPin.Version, refChain: refPin.Chain[:],
 		hit: &protocol.SearchHit{
 			RepoId: repoId.Bytes(), RefId: ref.Bytes(), DocKey: docKey[:], Locator: path,
 			Version: wrote.PathVersion, TimeMs: readInfo.Time.UnixMilli(), Signer: ownerId.Bytes(), State: uint32(sidecar.SearchVerified),
@@ -295,7 +304,8 @@ func s12SdkSearchMore(ctx context.Context, t testing.TB, network *WorldNetwork, 
 		p := page.progress
 		if p == nil || p.Remote != sdk.SidecarSearchRemoteStateAnswered || p.FallbackReason != "" || p.Waiting != "" ||
 			p.Code != "" || p.RemoteBy == nil || p.RemoteBy.SidecarId == nil || p.RemoteBy.SidecarId.String() != ownerId.String() {
-			t.Fatalf("the public SDK search did not finish with the designated indexer: %+v", p)
+			t.Fatalf("the public SDK search did not finish with the designated indexer: %+v; it was asked %d times and refused %s",
+				p, indexer.calls.Load(), indexer.lastRefusal())
 		}
 		if page.hits == nil || page.hits.Len() != 1 {
 			t.Fatal("the app did not return exactly one hit")
@@ -329,9 +339,11 @@ type s12SdkIndexer struct {
 	ready      chan struct{}
 	once       sync.Once
 	calls      atomic.Int32
+	refused    atomic.Pointer[string]
 	requester  *sidecar.SidecarIdentity
 	repo, ref  sidecar.Id
 	refVersion uint64
+	refChain   []byte
 	query      string
 	hit        *protocol.SearchHit
 }
@@ -352,6 +364,23 @@ func (self *s12SdkIndexer) Attach(env *sidecar.SidecarEnv) error {
 
 func (self *s12SdkIndexer) answer(_ context.Context, message *sidecar.SubprotocolRequest) ([]byte, error) {
 	self.calls.Add(1)
+	body, err := self.reply(message)
+	if err != nil {
+		refused := err.Error()
+		self.refused.Store(&refused)
+	}
+	return body, err
+}
+
+// What the indexer refused last, for a failure to name: the app only reads that the indexer did not answer.
+func (self *s12SdkIndexer) lastRefusal() string {
+	if refused := self.refused.Load(); refused != nil {
+		return *refused
+	}
+	return "nothing"
+}
+
+func (self *s12SdkIndexer) reply(message *sidecar.SubprotocolRequest) ([]byte, error) {
 	request := &protocol.SearchRequest{}
 	wire := sidecar.DefaultSearchWireSettings()
 	if message.Peer == nil || message.Peer.SidecarId != self.requester.SidecarId ||
@@ -359,13 +388,14 @@ func (self *s12SdkIndexer) answer(_ context.Context, message *sidecar.Subprotoco
 		len(message.Body) != wire.RequestByteCount || proto.Unmarshal(message.Body, request) != nil ||
 		request.GetQuery() != self.query || request.GetPage() != 0 || request.GetSteps() != 1 ||
 		len(request.Repos) != 1 || !bytes.Equal(request.Repos[0].GetRepoId(), self.repo.Bytes()) {
-		return nil, fmt.Errorf("unexpected authenticated member search request")
+		return nil, fmt.Errorf("unexpected authenticated member search request: a body of %d bytes, page %d, steps %d, %d repos, the peer known: %t",
+			len(message.Body), request.GetPage(), request.GetSteps(), len(request.GetRepos()), message.Peer != nil)
 	}
 	reply := &protocol.SearchReply{
 		SearchVersion: request.SearchVersion, SearchId: request.SearchId, Page: request.Page,
 		Status: uint32(protocol.SearchStatus_SEARCH_OK), Complete: true, Phase: 1,
 		Coverage: []*protocol.SearchCoverage{{
-			RepoId: self.repo.Bytes(), RefId: self.ref.Bytes(), RefVersion: self.refVersion, Served: uint32(protocol.SearchServed_SERVED_TEXT),
+			RepoId: self.repo.Bytes(), RefId: self.ref.Bytes(), RefVersion: self.refVersion, Chain: self.refChain, Served: uint32(protocol.SearchServed_SERVED_TEXT),
 		}},
 		Hits: []*protocol.SearchHit{self.hit},
 	}

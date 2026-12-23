@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -88,6 +89,14 @@ func newUserNetTeam(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	self.recordId = createUserDayTeamRepo(ctx, t, team, self.desk(), protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
 	self.statements = append(self.statements, "repo_create(team_record) by desk")
 	return self
+}
+
+// Keeps the entries client holds of its network's log for the close, before the next save of its configuration.
+func hearUserNetLog(ctx context.Context, t testing.TB, closing *caseClose, client *sidecar.ConfigClient) {
+	t.Helper()
+	if err := closing.hearLog(ctx, client); err != nil {
+		t.Fatalf("read the network's log: %v", err)
+	}
 }
 
 // The Owner's desk.
@@ -177,25 +186,36 @@ func openUserNetVault(ctx context.Context, t testing.TB, name string, phone *use
 // The Owner admits a device of member's on the desk.
 func (self *userNetTeam) admit(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
 	t.Helper()
-	desk := self.desk().Sidecar()
-	approval, err := desk.OpenAdmission(&sidecar.SidecarAdmissionRequest{
+	self.admitBy(ctx, t, self.desk().Sidecar(), name, member, binding, capabilities)
+}
+
+// The person at admitter, a device the Team knows, admits a device of member's.
+func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *sidecar.Sidecar, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
+	t.Helper()
+	approval, err := admitter.OpenAdmission(&sidecar.SidecarAdmissionRequest{
 		SidecarId: binding.SidecarId, MemberId: member.MemberId, IdentityPublicKey: binding.IdentityPublicKey, Capabilities: capabilities,
 	})
 	if err != nil {
 		t.Fatalf("open %s's admission: %v", name, err)
 	}
-	if err := desk.DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := admitter.DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("admit %s: %v", name, err)
 	}
 	self.deviceNames[binding.SidecarId] = name
-	self.statements = append(self.statements, "sidecar_admit by desk")
+	self.statements = append(self.statements, "sidecar_admit by "+self.deviceNames[admitter.Identity().SidecarId])
+	hearUserNetLog(ctx, t, self.closing, self.desk().Follower().Client())
 }
 
-// Signs the person's computer in, a stock `ur`, and waits until it uses the Team's store.
+// Signs the person's computer in, a stock `ur`, and waits until it uses the Team's store. A member's phone admits it, since
+// only a member's own device makes another a reader of their record; the Owner's desk is the Owner's own.
 func (self *userNetPerson) computer(ctx context.Context, t testing.TB, name string) *userVariantNative {
 	t.Helper()
 	native := self.side.openNative(ctx, t, name)
-	self.team.admit(ctx, t, name, self.Member, native.Binding, 0)
+	admitter := self.team.desk().Sidecar()
+	if self.Member != self.team.team.Owner {
+		admitter = self.Phone.app.Core()
+	}
+	self.team.admitBy(ctx, t, admitter, name, self.Member, native.Binding, 0)
 	native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	return native
 }
@@ -217,6 +237,7 @@ func (self *userNetTeam) nameDevices(ctx context.Context, t testing.TB, natives 
 	if err != nil {
 		t.Fatalf("name the Team's devices: %v", err)
 	}
+	hearUserNetLog(ctx, t, self.closing, self.desk().Follower().Client())
 	for _, native := range natives {
 		native.AwaitConfig(ctx, t, pin.GetVersion())
 	}
@@ -229,6 +250,7 @@ func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy st
 	if err != nil {
 		t.Fatalf("save the Team's policy: %v", err)
 	}
+	hearUserNetLog(ctx, t, self.closing, self.desk().Follower().Client())
 	for _, native := range natives {
 		native.AwaitConfig(ctx, t, pin.GetVersion())
 	}
@@ -418,6 +440,35 @@ func userNetReach(ctx context.Context, t testing.TB, service *userNetService, ad
 	return conn
 }
 
+// userNetReach where the way was opened a moment ago: the host resets a connection until its own state holds the grant or
+// the map that allows it, and the person's program connects again.
+func awaitUserNetReach(ctx context.Context, t testing.TB, service *userNetService, address string, line string, timeout time.Duration) *userNetConn {
+	t.Helper()
+	var reached *userNetConn
+	if err := s5Wait(ctx, func() error {
+		conn, err := dialUserNet(ctx, address, timeout)
+		if err != nil {
+			return err
+		}
+		if err := conn.ask(service, line); err != nil {
+			conn.close()
+			return err
+		}
+		reached = conn
+		return nil
+	}); err != nil {
+		t.Fatalf("reach %s at %s: %v", service.name, address, err)
+	}
+	t.Cleanup(reached.close)
+	return reached
+}
+
+// Keeps what a device showed its person for the close, which holds it to every part.
+func showUserNet(closing *caseClose, device string, what string, screen string, parts ...string) {
+	closing.Screens().Showed(device, what, screen)
+	closing.Screens().Says(device, what, parts...)
+}
+
 // Nothing on this computer listens on port.
 func userNetClosed(ctx context.Context, port int, timeout time.Duration) error {
 	conn, err := dialUserNet(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), timeout)
@@ -525,9 +576,36 @@ func awaitUserNetListing(ctx context.Context, t testing.TB, native *userVariantN
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("ur bridge on the %s: %v\n%s\n%s", native.Name, err, listing, native.recentLogs())
+		t.Fatalf("ur bridge on the %s: %v\n%s\n%s\n%s", native.Name, err, listing, userNetSignals(native), native.recentLogs())
 	}
 	return listing
+}
+
+// What native's daemon, and the NAS's where one keeps the network, said of the network's log, keys and policy, and every
+// warning: a daemon's last lines alone are its connections'.
+func userNetSignals(native *userVariantNative) string {
+	devices := []*userVariantNative{native}
+	if nas := native.world.Nas; nas != nil && nas != native {
+		devices = append(devices, nas)
+	}
+	signal := regexp.MustCompile(`^[WEF] |\[(config|acl|gkm|evs|bridge|store)\]|fatal error|^goroutine 1 `)
+	said := []string{}
+	for _, device := range devices {
+		kept, err := os.ReadFile(device.profile.log)
+		if err != nil {
+			said = append(said, "the "+device.Name+"'s daemon: "+err.Error())
+			continue
+		}
+		lines := []string{}
+		for line := range strings.Lines(string(kept)) {
+			if line = strings.TrimSpace(line); signal.MatchString(line) {
+				lines = append(lines, line[:min(len(line), 300)])
+			}
+		}
+		said = append(said, "the "+device.Name+"'s daemon on its network:")
+		said = append(said, lines[max(0, len(lines)-40):]...)
+	}
+	return strings.Join(said, "\n")
 }
 
 // Waits for the receipt that the record in logId, as the phone reads it, holds of peer's reach under a grant that ended.
@@ -636,6 +714,8 @@ func (self *userNetTeam) expected(statements ...string) *caseNetwork {
 	return &caseNetwork{
 		network: self.team.WorldNetwork.T3Network, client: self.desk().Follower().Client(), deviceNames: self.deviceNames,
 		statements: append(slices.Clone(self.statements), statements...),
+		// its devices reach each other through a relay, and its configuration is on evs
+		reached: true, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 	}
 }
 
@@ -646,6 +726,9 @@ func revokeUserNetDevice(ctx context.Context, t testing.TB, person *userNetPerso
 	if err != nil {
 		t.Fatal(err)
 	}
+	desk := person.team.desk().Follower().Client()
+	hearUserNetLog(ctx, t, person.team.closing, desk)
+	defer hearUserNetLog(ctx, t, person.team.closing, desk)
 	approvals := person.Phone.app.GetApprovals()
 	callback, plans := connect.NewBlockingApiCallback[*sdk.SidecarRevokePlan](ctx)
 	approvals.PreviewRevokeDevice(id, sdk.SidecarRevokeLost, 0, 0, callback)

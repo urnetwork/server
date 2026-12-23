@@ -110,9 +110,7 @@ func TestE2eUserAttach12(t *testing.T) {
 // with MCP's, of the desk's own mail. A tool's search asks no other device
 // (D-MCP-20).
 func TestE2eUserAttach12AgentSearch(t *testing.T) {
-	t.Skip("no search tool returns a letter from outside the network four times in five: a hit's doc.key is 32 random hex digits after \"key\":, " +
-		"about 81% of them pass the high-entropy rule's 3.5 bits, and the check of a tool's result then refuses all of it. QD-2160 lets such a key " +
-		"through in MCP's search alone and never for a hit from outside, so letting this one through is the owner's to decide")
+	qualification := readUserToolQualification(t, "ATTACH-12")
 	runUserToolWorld(t, userAttach12Settings("sam-agent-search"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		desk := world.desk
 		indexUserAttach12Mail(ctx, t, world)
@@ -121,11 +119,12 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 			return map[string]any{"query": query, "repos": []string{world.mail.mailbox.MailboxId.String()}, "latest": true, "untrusted": "include", "wait_ms": 10000}
 		}
 		const ask, callId = "Look for tarragon in my mail.", "mail-search"
-		desk.script(userToolPlanned(t,
+		desk.script(
 			userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, callId, sidecar.HarnessToolSearch, args(userAttach12Word))),
 			userTool4Answered(callId, "(withheld)", "There is a sign-in letter, and its code is withheld."),
-		)...)
-		call := desk.prompt(ctx, desk.newAgent(ctx, "secretary", sidecar.HarnessToolSearch), ask).call(t, callId)
+		)
+		agent := desk.newAgent(ctx, "secretary", sidecar.HarnessToolSearch)
+		call := desk.prompt(ctx, agent, ask).call(t, callId)
 		native := &sidecar.SearchToolResult{}
 		if err := json.Unmarshal(call.details, native); call.failed || err != nil {
 			t.Fatalf("the Harness's search answered %s: %v", call.text, err)
@@ -158,6 +157,20 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 				t.Errorf("the sign-in code reached the model or the app as %q", spelled)
 			}
 		}
+
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		reader := world.phoneRecord.SessionReader()
+		qualification.interruptRead(ctx, t, world.World, reader, world.vaultId, agent.Run().Id())
+		recorded := (&userTool3{t: t, world: world}).session(ctx, reader, agent.Run().Id(), "its code is withheld.")
+		for _, spelled := range userAttach12Spelled() {
+			if strings.Contains(recorded, spelled) {
+				t.Errorf("the signed session on Sam's phone holds the sign-in code as %q", spelled)
+			}
+		}
+		world.requirePrivate(t, map[string]string{"the sign-in code": "code " + userAttach12Code, "a searched word": "Tarragon Seeds"})
+		qualification.hold()
 	})
 }
 

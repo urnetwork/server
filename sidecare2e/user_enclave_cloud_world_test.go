@@ -43,8 +43,10 @@ const (
 	userEnc5ProjectNumber = "210987654321"
 	userEnc5OauthClient   = "sam-app.apps.gcp.example"
 	userEnc5Template      = "https://templates.example/ur-cloud/v1/cloud_aws_stack.json"
-	userEnc5GcpRegion     = "us-central1"
-	userEnc5AwsRegion     = "us-east-2"
+	// the release's template of a further device's own stack on AWS
+	userEnc5DeviceTemplate = "https://templates.example/ur-cloud/v1/cloud_aws_device.json"
+	userEnc5GcpRegion      = "us-central1"
+	userEnc5AwsRegion      = "us-east-2"
 )
 
 // The release's AWS list prices the fixture publishes, in nano-USD an hour.
@@ -96,6 +98,8 @@ type userEnc5Sam struct {
 	world   *World
 	space   *sdk.NetworkSpace
 	network *WorldNetwork
+	// his own vault, which keeps his stacks and his enclaves' settings
+	vaultId sidecar.Id
 	gcp     *sidecartest.FakeGcp
 	aws     *sidecartest.FakeAws
 	clock   *userEnc5Clock
@@ -126,13 +130,8 @@ func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.
 // As newUserEnc5Sam, with that many computers of his, his laptop the first.
 func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, computerCount int, before bool, adjust userEnc5Adjust) *userEnc5Sam {
 	t.Helper()
-	sam := &userEnc5Sam{
-		world: world, space: space, clock: &userEnc5Clock{}, before: before, creates: map[string]*userEnc5Create{},
-		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
-			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
-		}),
-		aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
-	}
+	sam := newUserEnc5Clouds(world, space)
+	sam.before = before
 	add := world.AddNetwork
 	if before {
 		add = world.AddNetworkBeforeMove
@@ -146,13 +145,32 @@ func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *
 	if err != nil {
 		t.Fatal(err)
 	}
-	sam.network = network
+	sam.join(ctx, t, network)
+	return sam
+}
+
+// A person with an account at each fake cloud and no network yet.
+func newUserEnc5Clouds(world *World, space *sdk.NetworkSpace) *userEnc5Sam {
+	sam := &userEnc5Sam{
+		world: world, space: space, clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{},
+		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
+			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
+		}),
+		aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
+	}
+	sam.aws.SetDeviceTemplateUrl(userEnc5DeviceTemplate)
+	return sam
+}
+
+// Makes network theirs, its first device a computer of theirs, and gives them the vault that keeps their stacks.
+func (self *userEnc5Sam) join(ctx context.Context, t testing.TB, network *WorldNetwork) {
+	t.Helper()
 	vaultId, err := createWorldMemberVault(ctx, network)
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
-	return sam
+	self.network, self.vaultId = network, vaultId
+	awaitWorldRepoKeys(t, ctx, self.world, network, vaultId)
 }
 
 // Points a device's wizard and its removal of a revoked device's cloud access at the fake clouds, as a release's
@@ -170,6 +188,8 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 	cloud.Clouds[sidecar.CloudGcp].EndpointUrls = self.gcp.EndpointUrls()
 	cloud.Clouds[sidecar.CloudAws].EndpointUrls = self.aws.EndpointUrls()
 	cloud.Aws.TemplateUrl = userEnc5Template
+	cloud.Aws.DeviceTemplateUrl = userEnc5DeviceTemplate
+	cloud.Aws.StopPollInterval = 200 * time.Millisecond
 	cloud.Aws.PriceTable = sidecar.CloudPriceTable{
 		Date: "2026-12-01",
 		VmNanoUsdPerHour: map[string]map[string]int64{userEnc5AwsRegion: {
@@ -664,8 +684,8 @@ type userEnc5Browser struct {
 	before func()
 }
 
-// The name of the stack a console page is about.
-var userEnc5StackName = regexp.MustCompile(`ur-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+// The name of the stack a console page is about: a machine's, or one device's own beside it.
+var userEnc5StackName = regexp.MustCompile(`ur-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(-[0-9a-f]{16})?`)
 
 // Runs one page. Google's redirect goes to the device's own loopback, and AWS's link comes back as the answer.
 func (self *userEnc5Browser) Open(requestJson string) (string, error) {

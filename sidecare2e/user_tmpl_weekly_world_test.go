@@ -19,7 +19,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,9 +31,11 @@ import (
 // The program each tool is a command of, with the words before its arguments.
 var tmplWeeklyPrograms = map[string][]string{
 	"pytest": {"uv", "run", "--locked", "pytest"}, "Hypothesis": {"uv", "run", "--locked", "pytest"},
-	"Go": {"go"}, "rapid": {"go"}, "go fix": {"go"}, "deadcode": {"deadcode"}, "Gremlins": {"gremlins"},
+	"Go": {"go"}, "rapid": {"go"}, "go fix": {"go"}, "deadcode": {"deadcode"}, "staticcheck": {"staticcheck"},
+	"unparam": {"golangci-lint"}, "go mod tidy": {"go"}, "Gremlins": {"gremlins"},
 	"knip": {"knip"}, "Vitest": {"vitest"}, "fast-check": {"vitest"},
 	"cargo-nextest": {"cargo"}, "proptest": {"cargo"}, "cargo-mutants": {"cargo"},
+	"cargo-shear": {"cargo"}, "Clippy": {"cargo"}, "cargo-semver-checks": {"cargo"},
 }
 
 // A file only that repository has, by which a tree says whose it is.
@@ -44,6 +45,8 @@ var tmplWeeklyFiles = map[string]string{"go.mod": "acme/api", "Cargo.toml": "acm
 type tmplWeeklyJob struct {
 	// The agent's work: it edits the tree the attempt starts from, which is the last attempt's.
 	fix func(attempt int, tree map[string]string)
+	// The agent's last words after an attempt, nil for none.
+	words func(attempt int) string
 	// What the worker measures of the finished attempt.
 	measure func(ctx context.Context, worker *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error)
 	// What each attempt was told, in order.
@@ -67,13 +70,19 @@ type tmplWeeklyWorker struct {
 func withTmplWeeklyWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplWeeklyWorld)) {
 	t.Helper()
 	withTmplChecksWorld(t, name, repositories, func(ctx context.Context, t testing.TB, checks *tmplChecksWorld) {
-		world := &tmplWeeklyWorld{tmplChecksWorld: checks, jobs: map[string]*tmplWeeklyJob{}}
-		world.publish(t)
-		checks.host.fix = world.fix
-		checks.host.witness = world.witness
-		checks.host.finish = world.evidence
-		body(ctx, t, world)
+		body(ctx, t, newTmplWeeklyWorld(t, checks))
 	})
+}
+
+// The weekly runs of a world that has its repositories and its runner.
+func newTmplWeeklyWorld(t testing.TB, checks *tmplChecksWorld) *tmplWeeklyWorld {
+	t.Helper()
+	world := &tmplWeeklyWorld{tmplChecksWorld: checks, jobs: map[string]*tmplWeeklyJob{}}
+	world.publish(t)
+	checks.host.fix = world.fix
+	checks.host.witness = world.witness
+	checks.host.finish = world.evidence
+	return world
 }
 
 // Puts the tools in the registry build1 fetches from, with their pins, and where a CI runner finds them.
@@ -83,7 +92,14 @@ func (self *tmplWeeklyWorld) publish(t testing.TB) {
 		self.host.stateLock.Lock()
 		defer self.host.stateLock.Unlock()
 		for _, key := range tmplCiInventory {
-			words := tmplWeeklyPrograms[key[:strings.LastIndex(key, "@")]]
+			tool := key[:strings.LastIndex(key, "@")]
+			if tool == "go fuzz" || tool == "Atheris" {
+				// a script of the template's own around the suite's program
+				artifact := fmt.Appendf(nil, "# %s\nimport os, sys\nos.environ[\"PATH\"] = %q\nos.execv(\"/bin/sh\", [\"sh\", *sys.argv[1:]])\n", key, self.host.ci+":/usr/bin:/bin")
+				self.host.pins[key], self.host.registry[key] = sha256.Sum256(artifact), artifact
+				continue
+			}
+			words := tmplWeeklyPrograms[tool]
 			if words == nil {
 				continue
 			}
@@ -137,6 +153,9 @@ func (self *tmplWeeklyWorld) fix(ctx context.Context, request sidecar.ProgramTem
 	}
 	job.told = append(job.told, request.Failure)
 	job.fix(request.Attempt, tree)
+	if job.words != nil && request.Reply != nil {
+		request.Reply.Text = job.words(request.Attempt)
+	}
 	return tree, ctx.Err()
 }
 
@@ -228,9 +247,6 @@ func requireTmplTold(t testing.TB, job *tmplWeeklyJob, findings []string, reason
 	t.Helper()
 	if len(job.told) != len(reasons)+1 || !slices.Equal(job.told[1:], reasons) {
 		t.Fatalf("the attempts were told %q, want %q after the findings", job.told, reasons)
-	}
-	if lines := strings.Split(job.told[0], "\n"); len(lines) < len(findings) {
-		t.Fatalf("the first attempt was given %q", job.told[0])
 	}
 	for _, words := range findings {
 		if !strings.Contains(job.told[0], words) {
@@ -356,26 +372,4 @@ func (self *tmplWeeklyWorker) five(ctx context.Context, tree map[string]string) 
 		}
 	}
 	return outcomes, nil
-}
-
-// Whether the finished work left every file it changed as a formatter would: no trailing space, one newline at the end.
-func (self *tmplWeeklyWorker) formatted() bool {
-	loose := regexp.MustCompile(`[ \t]\n|\n\n\z|[^\n]\z`)
-	for name, text := range self.candidate {
-		if self.base[name] != text && loose.MatchString(text) {
-			return false
-		}
-	}
-	return true
-}
-
-// Whether the code of the finished work names word. The template's own record of what it found is no use of it.
-func (self *tmplWeeklyWorker) names(word string) bool {
-	pattern := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
-	for name, text := range self.candidate {
-		if !strings.HasPrefix(name, ".ur/") && pattern.MatchString(text) {
-			return true
-		}
-	}
-	return false
 }

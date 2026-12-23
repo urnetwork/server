@@ -123,6 +123,7 @@ tables:
       grace_change_time: api-13
       grace_end_time: api-13
       grace_kind: api-13
+      grace_reason: api-13
       grace_warned_lead_days: api-13
       grace_warned_time: api-13
       network_id: api-13
@@ -660,6 +661,8 @@ tables:
     group: MG6
     columns:
       email: api-3
+      invite_id: api-3
+      invited_role: api-3
       member_id: api-3
       network_id: api-3
       pending: api-3
@@ -672,6 +675,7 @@ tables:
       email: api-3
       expire_time: api-3
       invite_id: api-3
+      inviter_user_id: api-3
       network_id: api-3
       role: api-3
       token_sha256: api-3
@@ -781,6 +785,43 @@ tables:
       network_id: api-13
       start_time: api-13
       subscription_id: api-13
+  team_seat_subscription:
+    group: MG6
+    columns:
+      end_time: api-13
+      item_id: api-13
+      network_id: api-13
+      period_end_time: api-13
+      renew_seat_count: api-13
+      seat_count: api-13
+      seats_only: api-13
+      subscription_id: api-13
+      update_time: api-13
+  team_seat_order:
+    group: MG6
+    columns:
+      amount_cents: api-13
+      approve_user_id: api-13
+      create_time: api-13
+      from_seat_count: api-13
+      network_id: api-13
+      order_id: api-13
+      paid_seat_count: api-13
+      period_end_time: api-13
+      proration_time: api-13
+      quote_user_id: api-13
+      state: api-13
+      subscription_id: api-13
+      to_seat_count: api-13
+      update_time: api-13
+  team_seat_wait:
+    group: MG6
+    columns:
+      admitted: api-3
+      create_time: api-3
+      inviter_user_id: api-3
+      member_id: api-3
+      network_id: api-3
   mail_network:
     group: MG7
     columns:
@@ -1420,6 +1461,10 @@ tables:
       balance_stop_time: compute-4
       bootstrap_sha256: compute-4
       catalog_out: compute-4
+      charge_catalog_version: compute-4
+      charge_cost_per_hour_nano_usd: compute-4
+      charge_member_id: compute-4
+      charge_price_read: compute-4
       create_time: compute-4
       effect_key: compute-4
       egress_mode: compute-4

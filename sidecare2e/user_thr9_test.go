@@ -20,11 +20,13 @@ import (
 )
 
 const (
-	thr9Bell   = "door-bell"
-	thr9Labels = "shelf-labels"
-	thr9Map    = "old-map"
-	thr9Note   = "quick-note"
-	thr9Lock   = "gate-lock"
+	thr9Bell = "door-bell"
+	// the scan alone found it, so a session on the laptop can finish it
+	thr9BellRow = thr9Bell + ": 1 commit not pushed"
+	thr9Labels  = "shelf-labels"
+	thr9Map     = "old-map"
+	thr9Note    = "quick-note"
+	thr9Lock    = "gate-lock"
 
 	thr9Door = "Say which door opens first"
 	thr9Pond = "Say if the map needs the pond"
@@ -50,6 +52,7 @@ type thr9Review struct {
 }
 
 func TestE2eUserThr9(t *testing.T) {
+	openThrSessionPath(t)
 	runThrCase(t, "THR-9", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		review := openThr9Review(ctx, t, desk)
 		rows := review.walk(ctx, t)
@@ -59,13 +62,18 @@ func TestE2eUserThr9(t *testing.T) {
 		review.leave(ctx, t)
 		desk.closing.shows(userToolLaptop, "the ledger's window", review.console.sentWhole(), thr9Draft)
 		// the agent that asked and the one the window was on
-		desk.closes(ctx, t, 2, map[string]string{"a question": thr9Pond, "a waiting question": "the copper beech", "a draft": thr9Draft})
+		desk.closesSigned(ctx, t, map[string]string{"a question": thr9Pond, "a waiting question": "the copper beech", "a draft": thr9Draft}, func() {
+			desk.closing.registered(userToolLaptop, userToolLaptop)
+			desk.keepsBundles()
+		})
 	})
 }
 
 // What Sam's runs left in two repositories, in the order they left it, and a question that waits for Sam now.
 func openThr9Review(ctx context.Context, t testing.TB, desk *thrDesk) *thr9Review {
 	t.Helper()
+	// Finish runs in a session on the laptop, so Sam has Claude Code open in app
+	sessions := newThrSessions(ctx, t, desk)
 	self := &thr9Review{thrDesk: desk, app: desk.clone(ctx, "app", "marc"), web: desk.clone(ctx, "web")}
 	desk.host.connect(ctx, desk.desk, "sam")
 	desk.watchFolder(ctx)
@@ -96,7 +104,7 @@ func openThr9Review(ctx context.Context, t testing.TB, desk *thrDesk) *thr9Revie
 		}
 		desk.clock.advanceTo(t, desk.clock.Now().Add(2*time.Minute))
 	}
-	file("Note the branches that wait.", "file-work", work(self.app, thr9Bell), work(self.web, thr9Map), work(self.app, thr9Note), question("", thr9Sign))
+	file("Note the branches that wait.", "file-work", work(self.web, thr9Map), work(self.app, thr9Note), question("", thr9Sign))
 	file("Note what I must decide.", "file-questions", question(self.app, thr9Door), question(self.web, thr9Pond))
 	file("Note the labels too.", "file-labels", work(self.app, thr9Labels))
 	desk.run(ctx, self.app, "merge", "--quiet", "--ff-only", thr9Note)
@@ -107,6 +115,7 @@ func openThr9Review(ctx context.Context, t testing.TB, desk *thrDesk) *thr9Revie
 	}
 	thrDropInApp(t, desk.desk.app, sign.Id)
 	desk.settle(ctx)
+	sessions.start(ctx, t, self.app, "sam/app", true)
 
 	const prompt = "Fix the hour of the walk."
 	self.hour = &userParQuestion{header: "Hour", text: thr9Hour, choices: []string{"Nine", "Ten"}}
@@ -127,7 +136,8 @@ const thr9Badge = "3 questions · 4 unmerged"
 func (self *thr9Review) want() [][]string {
 	return [][]string{
 		{"waiting", "Waiting on you", thr9Hour},
-		{"repository", self.app, thr9Door, "Look over " + thr9Bell, "Look over " + thr9Labels},
+		// oldest by when each was opened: the scan files a branch an hour after it first saw it
+		{"repository", self.app, thr9Door, "Look over " + thr9Labels, thr9BellRow},
 		{"repository", self.web, thr9Pond, "Look over " + thr9Map},
 		{"others", "Waiting on others", "#1: Lock the garden gate"},
 		{"closed", "Recently closed", "Look over " + thr9Note},
@@ -192,7 +202,7 @@ func (self *thr9Review) walk(ctx context.Context, t testing.TB) []string {
 	}
 	for index, row := range rows {
 		title := listed[index]
-		aged := strings.HasPrefix(title, "Look over ") && !strings.Contains(title, thr9Note) || strings.HasPrefix(title, thr9Door) || strings.HasPrefix(title, thr9Pond)
+		aged := strings.HasPrefix(title, "Look over ") && !strings.Contains(title, thr9Note) || strings.HasPrefix(title, thr9BellRow) || strings.HasPrefix(title, thr9Door) || strings.HasPrefix(title, thr9Pond)
 		if aged && !thr9Age.MatchString(row) {
 			t.Fatalf("the row %q shows no age", row)
 		}
@@ -222,22 +232,29 @@ func (self *thr9Review) walk(ctx context.Context, t testing.TB) []string {
 func (self *thr9Review) look(ctx context.Context, t testing.TB) {
 	t.Helper()
 	before := thrLeftOf(t, self.desk.app).Cursor
-	for index, choices := range [][]string{
+	for index, sheet := range []struct {
+		choices []string
+		// what the last choice's preview says it does
+		preview []string
+	}{
 		{},
-		// Sam hasn't said yet how this repository merges, so Finish asks first
-		{"Finish", "Merge and push", "Confirm finish"},
-		{"Drop", "Confirm drop"},
+		// nothing says yet how this repository merges, and its host takes pull requests
+		{choices: []string{"Finish", "Confirm finish"}, preview: []string{"Check " + thrSessionCheck, "Push " + thr9Bell + " to origin and open a pull request into main"}},
+		{choices: []string{"Drop", "Confirm drop"}, preview: []string{"Branch " + thr9Bell, "Unique commit "}},
 	} {
 		if 0 < index {
 			self.console.openReview(ctx, thr9Badge)
 		}
 		self.openBell(ctx, t)
-		for at, choice := range choices {
+		for at, choice := range sheet.choices {
 			self.console.chooseRow(ctx, choice)
-			if at < len(choices)-1 {
+			if at < len(sheet.choices)-1 {
 				self.console.press(t, userPar12Enter)
 			}
 		}
+		self.console.await(ctx, t, "what "+strings.Join(sheet.choices, ", ")+" does", func(screen *userPar12Screen) bool {
+			return !slices.ContainsFunc(sheet.preview, func(line string) bool { return !screen.holds(line) })
+		})
 		self.escape(ctx, t)
 	}
 	if after := thrLeftOf(t, self.desk.app); after.Cursor != before {
@@ -248,13 +265,13 @@ func (self *thr9Review) look(ctx context.Context, t testing.TB) {
 // Opens the branch's thread, whose page offers Finish and then Drop.
 func (self *thr9Review) openBell(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.console.choose(ctx, "Look over "+thr9Bell)
+	self.console.choose(ctx, thr9BellRow)
 	self.console.press(t, userPar12Enter)
-	page := self.console.await(ctx, t, "the thread", func(screen *userPar12Screen) bool { return screen.rows[1] == "Look over "+thr9Bell })
+	page := self.console.await(ctx, t, "the thread", func(screen *userPar12Screen) bool { return screen.rows[1] == thr9BellRow })
 	rows := self.console.rows(page)
 	finish := slices.Index(rows, "Finish")
 	if finish < 0 || len(rows) != finish+2 || rows[finish+1] != "Drop" ||
-		slices.ContainsFunc([]string{"Sam merges the work.", "read " + thr9Bell + " and merge it", self.app, thr9Bell}, func(detail string) bool { return !slices.Contains(rows[:finish], detail) }) {
+		slices.ContainsFunc([]string{"push " + thr9Bell, self.app, thr9Bell}, func(detail string) bool { return !slices.Contains(rows[:finish], detail) }) {
 		t.Fatalf("the thread's page shows\n%s", page)
 	}
 }
@@ -314,10 +331,10 @@ func (self *thr9Review) whileRunning(ctx context.Context, t testing.TB, rows []s
 // Enter on what the preview says does it, once.
 func (self *thr9Review) confirm(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.console.drop(ctx, thr9Badge, "Look over "+thr9Bell)
+	self.console.drop(ctx, thr9Badge, thr9BellRow)
 	want := self.want()
 	want[1] = []string{"repository", self.app, thr9Door, "Look over " + thr9Labels}
-	want[5] = []string{"dropped", "Dropped", "Look over " + thr9Bell, thr9Sign}
+	want[5] = []string{"dropped", "Dropped", thr9BellRow, thr9Sign}
 	self.await(ctx, t, want)
 	if held, err := self.git.Git(ctx, self.app, "rev-parse", "--verify", "refs/heads/"+thr9Bell); err == nil {
 		t.Fatalf("the dropped branch still stands at %s", held)
