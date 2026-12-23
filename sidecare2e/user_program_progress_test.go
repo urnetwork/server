@@ -33,7 +33,7 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{
 			// the child's answer reaches the entry agent as a message, which it takes up in a turn of its own
 			Turns: []*computetest.ScriptedTurn{entryTurn, childTurn, {
-				Match: &computetest.ScriptedMatch{AfterUserText: childAnswer}, Text: []string{"The review agrees with the inventory."}}},
+				Match: &computetest.ScriptedMatch{AfterUserText: "Child answer\n"}, Text: []string{"The review agrees with the inventory."}}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -201,6 +201,8 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		checkStatus(entry, sidecar.AgentStateIdle, "idle", "", entryWorking)
 		t.Log("the SDK phone opened the exact signed working and idle statuses emitted by the native entry agent")
 
+		// an independent reviewer checks a child's answer before it goes to the agent that launched it
+		prog1Reviews(t, model, 1)
 		child, err := harness.Launch(ctx, entry.Id(), &sidecar.HarnessLaunchSpec{
 			Name: "migration-reviewer", Model: modelName, Instructions: childPrompt, Tools: []string{"read"},
 		})
@@ -223,8 +225,8 @@ func TestE2eUserProg3HostedAgentStatus(t *testing.T) {
 		userProgramIdle(ctx, t, child)
 		checkStatus(child, sidecar.AgentStateIdle, "idle", entry.Name(), childWorking)
 		awaitUserDirectEvent(t, ctx, entryEvents, sidecar.HarnessEventAgentSettled)
-		if model.Remaining() != 0 || len(model.Calls()) != 3 {
-			t.Fatalf("the entry agent, its review child and the entry agent told of the review did not take one real Harness turn each:\n%s", dueModelTrail(model))
+		if model.Remaining() != 0 || len(model.Calls()) != 4 {
+			t.Fatalf("the entry agent, its review child, that one's reviewer and the entry agent told of the answer did not make one call each:\n%s", dueModelTrail(model))
 		}
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatal(err)
