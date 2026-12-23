@@ -665,7 +665,7 @@ func closeNet1(ctx context.Context, t testing.TB, world *userVariantWorld, closi
 			server.Binding.SidecarId: "server", laptop.Binding.SidecarId: "laptop", tablet.Binding.SidecarId: "tablet",
 			world.Phone.app.Core().Identity().SidecarId: "phone",
 		},
-		reached: true, vaultOwnTime: true,
+		reached: true,
 	}
 	claims := []string{}
 	for _, name := range claimed {
@@ -781,5 +781,6 @@ func runNet1Islands(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	closing.leaveOut("each island's log is on its own computer alone, and the case reads it through that computer's `ur`",
 		sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
 	closing.leaveOut("an island files nothing with a service that counts", sidecartest.CaseCheckMoney)
+	closing.settings.Privacy.NoCanaryReason = "Dana writes nothing here: two islands claim their addresses and are paired"
 	closing.finish(ctx, t)
 }
