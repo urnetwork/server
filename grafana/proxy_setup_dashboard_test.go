@@ -239,12 +239,13 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 		series("urnetwork_proxy_connect_slow_stage_seconds_total", "fireside", `,protocol="http",stage="connect"`, "0+180x120"),
 		series("urnetwork_proxy_connect_slow_setups_total", "crisp", `,protocol="http"`, "0+120x120"),
 		series("urnetwork_proxy_connect_slow_setups_total", "fireside", `,protocol="http"`, "0+120x120"),
-		// a second, 4 SOCKS dials of each host connect; crisp's other 4 clients
-		// hang up, and 1 of fireside's times out
+		// a second, crisp connects 4 SOCKS dials and 4 clients hang up, and
+		// fireside connects 2 and times 6 out: shares of a power of two, which
+		// every rounding gives alike
 		series("urnetwork_proxy_ingress_admissions_total", "crisp", `,protocol="socks",outcome="admitted",reason="none"`, "0+240x120"),
 		series("urnetwork_proxy_ingress_admissions_total", "crisp", `,protocol="socks",outcome="client_gone",reason="connect"`, "0+240x120"),
-		series("urnetwork_proxy_ingress_admissions_total", "fireside", `,protocol="socks",outcome="admitted",reason="none"`, "0+240x120"),
-		series("urnetwork_proxy_ingress_admissions_total", "fireside", `,protocol="socks",outcome="timeout",reason="connect"`, "0+60x120"),
+		series("urnetwork_proxy_ingress_admissions_total", "fireside", `,protocol="socks",outcome="admitted",reason="none"`, "0+120x120"),
+		series("urnetwork_proxy_ingress_admissions_total", "fireside", `,protocol="socks",outcome="timeout",reason="connect"`, "0+360x120"),
 		// crisp refuses 1 mint a second and admits 3; fireside refuses 3 and admits 1
 		series("urnetwork_hosted_mint_admission_refusals_total", "crisp", "", "0+60x120"),
 		series("urnetwork_jwt_state_queries_total", "crisp", `,caller="hosted",operation="mint",outcome="valid"`, "0+180x120"),
@@ -300,9 +301,9 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 		{proxyConnectStagesPanel, "A", []map[string]any{value(`{protocol="http",stage="connect"}`, 8), value(`{protocol="http",stage="first_byte"}`, 0.5), value(`{protocol="http",stage="open"}`, 0.5)}},
 		{proxyConnectSlowStagesPanel, "A", []map[string]any{value(`{protocol="http",stage="connect"}`, 2), value(`{protocol="http",stage="lookup"}`, 0.25)}},
 		{proxyConnectStagesHostPanel, "A", []map[string]any{value(`{host="crisp",stage="connect"}`, 8), value(`{host="fireside",stage="first_byte"}`, 0.5)}},
-		{proxyConnectedPanel, "A", []map[string]any{value(`{protocol="socks"}`, 480.0/540)}},
-		{proxyConnectedPanel, "B", []map[string]any{value(`{protocol="socks"}`, 480.0/780)}},
-		{proxyConnectedHostPanel, "A", []map[string]any{value(`{host="crisp",protocol="socks"}`, 0.5), value(`{host="fireside",protocol="socks"}`, 0.8)}},
+		{proxyConnectedPanel, "A", []map[string]any{value(`{protocol="socks"}`, 0.5)}},
+		{proxyConnectedPanel, "B", []map[string]any{value(`{protocol="socks"}`, 0.375)}},
+		{proxyConnectedHostPanel, "A", []map[string]any{value(`{host="crisp",protocol="socks"}`, 0.5), value(`{host="fireside",protocol="socks"}`, 0.25)}},
 		{proxyDialPayersRatePanel, "A", []map[string]any{value(`{protocol="http"}`, 0.5)}},
 		{proxyDialPayersRatePanel, "B", []map[string]any{value(`{protocol="http"}`, 0.75)}},
 		{proxyDialPayersSharePanel, "A", []map[string]any{value(`{protocol="http"}`, 0.75)}},
