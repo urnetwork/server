@@ -365,3 +365,60 @@ func TestE2eUserTmpl6(t *testing.T) {
 		qualification.finish(t)
 	}, func(link *tmplDeliveryLink) { link.ciWait = 20 * time.Second })
 }
+
+// TMPL-19's last hold. The host of acme/notes is in no signed policy, so its install and its Monday's fixes stay as
+// branches of Dana's own repository in EVS: no pull request, no tap to give and no request to a host. An open thread says
+// what she can do, and once she has merged the branch herself, the next Monday starts from there.
+func TestE2eUserTmpl19Kept(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-19 kept", 2)
+	const repository = "acme/notes"
+	withTmplDeliveryWorld(t, "dana-kept", map[string]map[string]string{"notes": tmplDeliveryStore()}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld) {
+		if shown := world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo="+repository, "--dry-run"); !strings.Contains(shown, "Branches stay in EVS. No pull requests.") {
+			t.Fatalf("the preview says:\n%s", shown)
+		}
+		request, _ := world.approve(ctx, t, "guardrails", repository)
+		raw, err := world.laptop.app.Programs().Install(request)
+		installed := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
+		if installed.Pending != "" || installed.Draft || installed.Parked || len(world.link.installs) != 1 || world.link.installs[0].Branch != installed.Branch || len(world.host.opened()) != 0 {
+			t.Fatalf("the install came to %+v with %d branches kept", installed, len(world.link.installs))
+		}
+		world.commit(ctx, t, repository, "Merge the kept install", world.link.installs[0].Files)
+		if err := world.writer.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		world.agent(repository, "guardrails", func(_ int, _ sidecar.ProgramTemplateFixRequest, tree map[string]string) string {
+			tmplInstallRepair(tree, 20)
+			return "Checked every error these functions drop."
+		})
+		writes := len(world.git.Writes())
+		branch := "ur/guardrails/" + world.monday(ctx, t, 1)
+		kept := requireTmplDelivery(t, "Monday", world.result(ctx, t, installed, 1), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryNoHost)
+		if held := world.link.branches(ctx, t, repository); kept.Branch != branch || kept.Pull != "" || held[branch] != kept.Head || len(kept.Findings) != 20 {
+			t.Fatalf("Monday kept %+v, and Dana's repository has %v", kept, held)
+		}
+		world.requireUnsent(ctx, t, repository, branch)
+		if requests, err := world.answers.Approvals().Pending(ctx); err != nil || len(requests) != 0 || len(world.git.Writes()) != writes {
+			t.Fatalf("a branch with no host asked for %d taps and wrote to the git host: %v", len(requests), err)
+		}
+		if row := world.thread(ctx, t, "work", "Guardrails: 20 fixes"); row.Branch != branch || row.State != "open" || row.WaitsOn != "person" || row.Next != "Connect its host, or merge the kept branch yourself" {
+			t.Fatalf("the kept branch shows as %+v", row)
+		}
+		qualification.checkpoint(t, world.World)
+
+		// she merges it herself, and the next run has the other findings
+		merged := world.files(ctx, t, repository)
+		tmplInstallRepair(merged, 20)
+		world.commit(ctx, t, repository, "Merge "+branch, merged)
+		branch = "ur/guardrails/" + world.monday(ctx, t, 2)
+		again := requireTmplDelivery(t, "the second Monday", world.result(ctx, t, installed, 2), sidecar.ProgramTemplateDeliveryKept, sidecar.ProgramTemplateDeliveryNoHost)
+		if held := world.link.branches(ctx, t, repository); again.Branch != branch || held[branch] != again.Head || len(again.Findings) != 20 {
+			t.Fatalf("the second Monday kept %+v, and Dana's repository has %v", again, held)
+		}
+		if pulls := world.pulls(t, repository, "ur/"); len(pulls) != 0 {
+			t.Fatalf("a repository on no defined host got the pull requests %+v", pulls)
+		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": repository, "finding": "is not checked", "file": "internal/store/part0.go", "title": "Guardrails: 20 fixes"})
+		qualification.checkpoint(t, world.World)
+		qualification.finish(t)
+	}, func(link *tmplDeliveryLink) { link.unhosted = repository })
+}

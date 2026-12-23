@@ -667,6 +667,7 @@ user stack default sidecare2e TestE2eUserTmpl18Program
 user stack default sidecare2e TestE2eUserTmpl19
 user stack default sidecare2e TestE2eUserTmpl19Community
 user stack default sidecare2e TestE2eUserTmpl19Enclave
+user stack default sidecare2e TestE2eUserTmpl19Kept
 user stack default sidecare2e TestE2eUserIrev7
 user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9

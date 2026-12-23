@@ -247,7 +247,7 @@ func TestE2eUserTmpl13(t *testing.T) {
 		}() {
 			t.Fatalf("the parser's Monday came to %+v", run)
 		}
-		if row := world.thread(ctx, t, "problem", crash); row.WaitsOn != "you" && row.WaitsOn != "person" {
+		if row := world.thread(ctx, t, "problem", crash); row.WaitsOn != "person" {
 			t.Fatalf("the flaky crash waits as %+v", row)
 		}
 		shown := world.laptop.run(t, ctx, "program", "checks", installed[api].Program.String())
