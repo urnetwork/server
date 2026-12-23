@@ -4,7 +4,8 @@
 // own, with no daemon, state or account, and a key in a file. A job's calls go through its provider's proxy: the first
 // job's lets every host of Sidecar's list through, the second's no WebSocket, a third machine's opens the TLS it carries.
 //
-// A key cannot admit its device by itself yet (ErrSidecarEnrollBundle), so Ana's phone signs each job's admission.
+// The app's key is pre-approved, so the first job signs its own admission. A key an OAuth client makes holds no
+// Delegation, so Ana's phone signs the second job's.
 
 package sidecare2e
 
@@ -125,9 +126,8 @@ func TestE2eUserStart3(t *testing.T) {
 		}
 
 		// 1. The keys: one from the app, and an OAuth client the provider makes its own keys with.
-		t.Log("not run: the key is not pre-approved, since the app refuses to make one that is (sdk/sidecar_team_actions.go) and " +
-			"no device admits itself by one (sidecar/identity_enroll.go, ErrSidecarEnrollBundle)")
-		key := world.makeKey(t)
+		key, delegationId := world.makePreApprovedKey(t)
+		_, bundle, _ := strings.Cut(key, "#")
 		secondKey := ""
 		if community {
 			// an OAuth client is a Team's, and a network whose store is a person's own is that person's alone
@@ -138,15 +138,19 @@ func TestE2eUserStart3(t *testing.T) {
 				world.providerTransport(t, "ci provider"), world.tagId)
 		}
 
-		// 2. A key in the environment is refused before anything is sent. The one in the file is spent and unlinked.
+		// 2. A key in the environment is refused before anything is sent. The one in the file is spent and unlinked, and the
+		// job admits itself by it, once and until the key's Delegation ends.
 		first := world.openRunner(t, "first job", world.Ingress.proxyFor(t, "first job"))
 		keyPath := world.writeKey(t, first, key)
 		complaints := world.refuseEnvironmentKey(ctx, t, first, keyPath)
 		world.enroll(ctx, t, first, keyPath, key)
-		if output, err := first.run(ctx, "evs", "ls", journey.repoId.String()); err == nil {
-			t.Errorf("a job nobody admitted lists the project:\n%s", output)
+		row := world.awaitPreApproved(ctx, t, first)
+		if delegation := phone.Core().ConfigFollower().Client().State().Delegation(delegationId); delegation == nil || delegation.GetAdmissions() != 1 ||
+			!bytes.Equal(row.GetDelegationId(), delegationId) || row.GetNotAfter() != delegation.GetNotAfter() {
+			t.Fatalf("the first job's admission %+v is not its key's Delegation's %+v", row, delegation)
 		}
-		world.admit(ctx, t, first)
+		first.AwaitStorage(ctx, t, world.mode())
+		first.AwaitConfig(ctx, t, row.GetAdmittedAt())
 		world.checkScope(ctx, t, first, sidecar.Id(journey.repoId.Bytes()), sidecar.Id(private.Bytes()))
 		if output, err := first.run(ctx, "status"); err != nil || !strings.Contains(output, "rung 2, wss through HTTPS_PROXY: everything") ||
 			strings.Contains(output, userStart3InterceptorName) {
@@ -165,21 +169,13 @@ func TestE2eUserStart3(t *testing.T) {
 			}
 		}
 		world.awaitResult(ctx, t, journey.repoId, "result.txt", built, first)
-		world.checkUnread(ctx, t, first, private)
+		world.checkNothingOf(ctx, t, first, private)
 		world.serve(ctx, t, first)
 		world.checkReach(ctx, t, first)
 
 		// Also: the key was good for one machine.
 		spent := world.openRunner(t, "spent job", world.Ingress.proxyFor(t, "spent job"))
-		spentPath := world.writeKey(t, spent, key)
-		output, err := spent.run(ctx, "connect", "--token-file="+spentPath, "--ephemeral")
-		if err == nil || strings.Contains(output, "enrolled") || strings.Contains(output, key) {
-			t.Errorf("a second machine enrolled with a spent key: %v %s", err, sidecar.RedactAuthKey(output))
-		}
-		if _, err := os.Lstat(spentPath); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the refused job keeps its key's file: %v", err)
-		}
-		spent.EndSpawned(ctx, t)
+		output := world.refusePreApproved(ctx, t, spent, key)
 
 		// 4. The job ends, and its client with it. What it pushed stays.
 		world.end(ctx, t, first)
@@ -191,7 +187,7 @@ func TestE2eUserStart3(t *testing.T) {
 			{repo: evs, path: userStart3InputPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(input)}}},
 			{repo: evs, path: "result.txt", versions: []*caseFileWrite{{deviceName: "first job", byteCount: len(built)}}},
 		}
-		admissions := []string{"sidecar_admit by phone"}
+		admissions := []string{"delegation by phone", "sidecar_admit by " + caseDelegationSigner}
 
 		// The second job's provider lets HTTPS through and no WebSocket.
 		second := world.openRunner(t, "second job", world.startHttpsOnlyProxy(t, world.Ingress.proxyFor(t, "second job")))
@@ -206,10 +202,10 @@ func TestE2eUserStart3(t *testing.T) {
 			if without, err = world.refused(ctx, second, "storage", "join"); err == nil {
 				t.Errorf("a job without a stream joined the NAS's store:\n%s", without)
 			}
-			if !strings.Contains(without, "no store to join") {
-				t.Errorf("the job does not say why it reaches no store: %q", without)
-			}
 		} else {
+			if output, err := second.run(ctx, "evs", "ls", journey.repoId.String()); err == nil {
+				t.Errorf("a job nobody admitted lists the project:\n%s", output)
+			}
 			world.admit(ctx, t, second)
 			names[second.Binding.SidecarId] = "second job"
 			admissions = append(admissions, "sidecar_admit by phone")
@@ -221,7 +217,9 @@ func TestE2eUserStart3(t *testing.T) {
 				t.Errorf("a job without a stream dialed a socket:\n%s", without)
 			}
 		}
-		t.Logf("without a stream the second job says %q", without)
+		if !strings.Contains(without, sidecar.ErrSocketOffline.Error()) {
+			t.Errorf("the job does not say that only HTTPS gets through: %q", without)
+		}
 		if calls := world.Ingress.Calls(second.Name, "platform", ""); len(calls) != 0 {
 			t.Errorf("the second job opened %d streams past its provider's proxy", len(calls))
 		}
@@ -232,6 +230,8 @@ func TestE2eUserStart3(t *testing.T) {
 
 		privacy.Check(ctx, t)
 		capture := world.World.T3().Net().Capture()
+		closing.settings.Privacy.UnshownKindReasons["auth key's bundle"] = "the app answers a new key once, and the case keeps its bundle out of everything it records"
+		closing.Plant(capture, "auth key's bundle", bundle)
 		closing.Plant(capture, "build input", input)
 		closing.Plant(capture, "build result", result)
 		closing.Screens().Reads("phone", "build result", func(ctx context.Context) (string, error) {
@@ -244,6 +244,8 @@ func TestE2eUserStart3(t *testing.T) {
 		closing.Screens().SaysError("first job", "key in the environment", "an auth key is in the environment", "takes a key from a file")
 		closing.Screens().Showed("spent job", "connect", sidecar.RedactAuthKey(output))
 		closing.Screens().SaysError("spent job", "connect", "the auth key is not valid", "Make a new key")
+		closing.Screens().Showed("second job", "without a stream", without)
+		closing.Screens().SaysError("second job", "without a stream", sidecar.ErrSocketOffline.Error(), "ur status")
 		closing.Effects().Refused("lease", "spent key")
 		closing.Effects().Read("lease", func(ctx context.Context) ([]string, error) { return world.jobs(ctx) })
 		statements, admitter := []string{}, userStore1Owner
@@ -319,7 +321,7 @@ func (self *userStart3World) allowCi(ctx context.Context, t testing.TB) {
 	t.Fatal("the saved policy names no tag:ci")
 }
 
-// The ephemeral, one-use key for tag:ci that Ana makes in the app.
+// An ephemeral, one-use key for tag:ci that Ana makes in the app without a pre-approval.
 func (self *userStart3World) makeKey(t testing.TB) string {
 	t.Helper()
 	request, err := json.Marshal(map[string]any{"duration_seconds": int64(self.limits.KeyLife / time.Second), "max_uses": 1, "ephemeral": true,
@@ -576,20 +578,6 @@ func (self *userStart3World) awaitResult(ctx context.Context, t testing.TB, repo
 	file := userFindRead(ctx, t, self.Phone.app.GetEvs(), repoId, path, 0)
 	if string(file.Data) != built || file.SignerSidecarId == nil || file.SignerSidecarId.String() != runner.Binding.SidecarId.String() {
 		t.Fatalf("the phone reads another %s than the %s signed", path, runner.Name)
-	}
-}
-
-// The job reads nothing of a repo its tag was not given.
-func (self *userStart3World) checkUnread(ctx context.Context, t testing.TB, runner *userVariantNative, private *sdk.Id) {
-	t.Helper()
-	copied := filepath.Join(runner.dir, "copied")
-	for _, arguments := range [][]string{{"evs", "ls", private.String()}, {"evs", "export", private.String(), copied}} {
-		if output, err := self.refused(ctx, runner, arguments...); err == nil {
-			t.Errorf("ur %s ended well on the %s:\n%s", strings.Join(arguments, " "), runner.Name, output)
-		}
-	}
-	if left, err := os.ReadDir(copied); err == nil && len(left) != 0 {
-		t.Errorf("the %s copied %d files of a repo it was not given", runner.Name, len(left))
 	}
 }
 
