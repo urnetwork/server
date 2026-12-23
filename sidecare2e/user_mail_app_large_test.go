@@ -218,6 +218,9 @@ func runUserMail7LargeMailbox(t *testing.T) {
 						problems <- err
 						return
 					}
+					if done := first + rangeCount - 1; done%5000 == 0 {
+						t.Logf("message %d was down after %s", done, time.Since(start).Round(time.Second))
+					}
 				}
 			})
 		}
