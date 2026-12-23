@@ -552,11 +552,11 @@ func (self *thrDesk) finishRequests(ctx context.Context) ([]*sidecar.StoredAppro
 func (self *thrDesk) approveFinish(ctx context.Context, items []sidecar.ThreadFinishStep, leftOut ...string) {
 	self.t.Helper()
 	var requests []*sidecar.StoredApprovalRequest
-	awaitPassiveVaultT3(self.t, ctx, "the Finish on Dana's phone", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultT3(self.t, ctx, "the Finish on Dana's phone", thrPaced(func(ctx context.Context) (bool, error) {
 		var err error
 		requests, err = self.finishRequests(ctx)
 		return len(requests) != 0, err
-	})
+	}))
 	if len(requests) != 1 {
 		self.t.Fatalf("%d approvals of one Finish wait on the phone", len(requests))
 	}

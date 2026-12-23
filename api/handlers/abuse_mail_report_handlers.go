@@ -12,12 +12,12 @@ package handlers
 // holds. Nothing here logs a byte of the headers, and no refusal echoes one (I-13).
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
@@ -63,17 +63,10 @@ func AbuseMailReport(w http.ResponseWriter, r *http.Request) {
 }
 
 // Whether headers is one header block and no more: whole through its blank line, within the bound, with nothing after
-// it, so a body a device sent by mistake is refused unread rather than taken.
+// it and no empty line of any kind before it, so a body a device sent by mistake is refused unread rather than taken.
 func (self *AbuseHandlers) mailReportHeadersWhole(headers []byte) bool {
-	if self.settings.ReportHeaderBlockMaxByteCount < len(headers) {
-		return false
-	}
-	end := bytes.Index(headers, mailReportBlankLine)
-	return 0 < end && end+len(mailReportBlankLine) == len(headers)
+	return len(headers) <= self.settings.ReportHeaderBlockMaxByteCount && sidecar.AbuseMailReportHeadersWhole(headers)
 }
-
-// What ends a header block (RFC 5322).
-var mailReportBlankLine = []byte("\r\n\r\n")
 
 // POST /abuse/mail-report: the file header's route.
 func (self *AbuseHandlers) MailReport(w http.ResponseWriter, r *http.Request) {

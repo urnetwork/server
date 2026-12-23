@@ -198,7 +198,8 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		// Sam registers the phone's key first: the VPN component's setup files a delegation, and a key is reviewed on a
 		// configuration that stands still
 		device := newUserBot5Device(ctx, t, phone.app, laptop.Binding.SidecarId)
-		startNet1PhonePath(ctx, t, world)
+		// the app's shell says that the tunnel runs once its VPN component is up: a harness is dialed over no other
+		startNet1PhonePath(ctx, t, world).device.SetTunnelStarted(true)
 		view, target := device.view, device.harness
 		listed := func() *sidecar.RemoteHarnessListEntry {
 			list := userBot4Decode[sidecar.RemoteHarnessList](t, func() (string, error) { return view.Harnesses(`{"live":true}`) })

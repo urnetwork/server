@@ -50,6 +50,8 @@ type tmplChecksWorld struct {
 	writer, answers *sidecar.SidecarRecord
 	gate            *sidecar.ApprovalGate
 	room            *sidecart3.T3Device
+	// The enclave that room is an incarnation of.
+	enclaveId sidecar.Id
 	// Cleo's changes, for the names of their clones.
 	changes int
 	// The installs' pull requests that finish has taken, by repository and number.
@@ -97,10 +99,39 @@ func (self *tmplChecksReports) words() (string, bool) {
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range slices.Concat(self.installs, self.notices) {
-		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
+		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v%s", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err, tmplCauses(notice.Err)))
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
+}
+
+// What an error's own words leave out for its reader: every cause beneath it, for a case that failed.
+func tmplCauses(err error) string {
+	words, seen := "", ""
+	if err != nil {
+		seen = err.Error()
+	}
+	var walk func(err error)
+	walk = func(err error) {
+		var causes []error
+		switch err := err.(type) {
+		case interface{ Unwrap() []error }:
+			causes = err.Unwrap()
+		case interface{ Unwrap() error }:
+			causes = []error{err.Unwrap()}
+		}
+		for _, cause := range causes {
+			if cause == nil {
+				continue
+			}
+			if text := cause.Error(); !strings.Contains(seen, text) {
+				words, seen = words+"; because "+text, seen+text
+			}
+			walk(cause)
+		}
+	}
+	walk(err)
+	return words
 }
 
 // Forgets the ends a case has looked at.
@@ -285,6 +316,7 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	}
 	self.room = devices[0]
 	laptop, core, enclaveId := self.network.Owner(), self.room.Sidecar(), sidecar.NewEnclaveId()
+	self.enclaveId = enclaveId
 	identity := core.Identity()
 	pin, err := self.network.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(), MemberId: self.network.MemberId().Bytes(),

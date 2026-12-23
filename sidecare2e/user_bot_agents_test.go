@@ -182,10 +182,7 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 			})
 		}
 
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatalf("create the native Harness's member vault: %v", err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.Owner().MemberId)
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 		const report = "The retry condition is now reproducible."
 		var replyId string
@@ -272,6 +269,10 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		}
 		deliveries, _ = readUserBotAgentDeliveries(ctx, t, builder, first.Name, builderLimiter)
 		checkUserBotAgentDelivery(t, deliveries, first.Name, broadcast.Id, notice, phoneId, sidecar.AgentMessageTrustPerson)
+		told := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
+			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, broadcast.Thread))
+		})
+		showUserBotOutput(closing, "phone", "the broadcast", userBot4Json(t, told), notice)
 		if run.selects(userBot3OfflineBroadcast) {
 			run.verifyRecovery(ctx, t, world, builderHost.Sidecar(), userBot3MessageWitness{
 				checkpoint: "offline broadcast", reader: "parser host",
@@ -337,7 +338,7 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		expectUserBotNetwork(closing, network, []string{request, report, next, notice, parserSummary}, map[sidecar.Id]string{
 			desktopId: "desktop", builderHost.Sidecar().Identity().SidecarId: "parser host", reviewerId: "reviewer host", phoneId: "phone",
 		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",
-			"repo_create(agent) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by reviewer host", "repo_create(vault) by desktop")
+			"repo_create(agent) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by reviewer host")
 		closing.finish(ctx, t)
 		if run != nil {
 			run.finish(t)

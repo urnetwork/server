@@ -7,12 +7,14 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -61,6 +63,9 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 	self.own.language = ""
 	self.connect(ctx, t)
 	self.addPhone(ctx, t)
+	if world.paid == nil {
+		self.pick(ctx, t)
+	}
 	var err error
 	if self.roomGate, err = world.InstallApprovalGate(ctx, world.room); err != nil {
 		t.Fatal(err)
@@ -89,21 +94,40 @@ func (self *tmplHostedWorld) addPhone(ctx context.Context, t testing.TB) {
 	services.shareSealed(ctx, &userToolDesk{userToolStation: &userToolStation{core: self.laptop.core}}, phone, self.link.connection)
 }
 
+// Makes the world's first local model the one that Dana's agents work with, as she picks it, which her phone then reads
+// too. No template chooses a model for her.
+func (self *tmplHostedWorld) pick(ctx context.Context, t testing.TB) {
+	t.Helper()
+	first := self.model.Manifest().Models[0]
+	name := "local-" + first.Model + "-" + string(first.DefaultEffort)
+	if _, err := self.laptop.core.InferSetModels(ctx, &sidecar.InferModelsChange{Default: &name}); err != nil {
+		t.Fatalf("make %s Dana's model: %v", name, err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the phone to read Dana's model", func(ctx context.Context) (bool, error) {
+		settings, err := self.phone.core.InferModelsSettings(ctx)
+		return err == nil && settings.Default == name, err
+	})
+}
+
 // What the install or update last asked for came to: the count-th one that build1 ended for its schedule, as Dana's
 // laptop then answers it.
 func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, request, template, repository, branch string, count int) *sidecar.ProgramTemplateResult {
 	t.Helper()
 	asked := self.asked[[2]string{repository, template}]
+	defer self.explains(ctx, t)
 	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run of "+template+" on "+repository, func(context.Context) (bool, error) {
 		ended := 0
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
+			if notice.ScheduleId == asked.Schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused) {
+				return false, fmt.Errorf("%s refused it before it began: %w", tmplChecksRunner, notice.Err)
+			}
 			if notice.ScheduleId != asked.Schedule || notice.Result.Outcome == "" {
 				continue
 			}
 			if notice.Result.Outcome != sidecar.ProgramScheduleCompleted {
-				return false, fmt.Errorf("it ended %s: %w", notice.Result.Outcome, notice.Err)
+				return false, fmt.Errorf("it ended %s: %w%s", notice.Result.Outcome, notice.Err, tmplCauses(notice.Err))
 			}
 			if notice.Result.Template != nil && notice.Result.Template.Install != nil {
 				ended++
@@ -120,6 +144,19 @@ func (self *tmplHostedWorld) installed(ctx context.Context, t testing.TB, reques
 		t.Fatalf("the first run of %s on %s reads as %+v", template, repository, result)
 	}
 	return result
+}
+
+// Says in a failed case what build1 reported and what stands against a start of each schedule it hosts, since no surface
+// of Dana's shows it.
+func (self *tmplHostedWorld) explains(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if !t.Failed() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	words, _ := self.reports.words()
+	t.Logf("%s reported:\n%s\n%s\nit asked the tools' host %d times and pushed %d times", tmplChecksRunner, words, self.room.Sidecar().DescribeEnclaveProgramsForTest(ctx), len(self.own.web.Requests()), len(self.git.Pushes()))
 }
 
 // Installs a template from Dana's preview on: her approval, build1's first run, and its pull request, which Dana merges
@@ -224,6 +261,7 @@ func (self *tmplHostedWorld) pending(t testing.TB) []string {
 // The request with line that build1's first run leaves on the phone, after its checks.
 func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line string) *sdk.SidecarApprovalItem {
 	t.Helper()
+	defer self.explains(ctx, t)
 	awaitPassiveVaultWithinT3(t, ctx, tmplChecksRunWait, "the first run to ask "+line, func(step context.Context) (bool, error) {
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
@@ -232,7 +270,7 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
 			if notice.Err != nil && notice.Result.Outcome != "" {
-				return false, fmt.Errorf("%s: %w", tmplChecksRunner, notice.Err)
+				return false, fmt.Errorf("%s: %w%s", tmplChecksRunner, notice.Err, tmplCauses(notice.Err))
 			}
 		}
 		return slices.ContainsFunc(self.pending(t), func(text string) bool { return strings.Contains(text, line) }), nil

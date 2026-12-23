@@ -449,13 +449,14 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		if err := counting.exchange(ctx, "Count the jars.", directFixtureAnswer); err != nil {
 			t.Fatal(err)
 		}
-		rates, err := record.ReportCalls(kept, []record.CallRun{{Observation: userModel10Observe(t, ctx, bench, host.vault, counting.id), Checker: harnessbench.CheckerFail}})
+		observed := userModel10Observe(t, ctx, bench, host.vault, counting.id)
+		rates, err := record.ReportCalls(kept, []record.CallRun{{Observation: observed, Checker: harnessbench.CheckerFail}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := (record.CallCounts{Calls: 4, WellFormed: 2, Lacked: 1, LongestIdentical: 2}); rates.Serving != kept.Serving || rates.Counts != want ||
 			rates.Reasoning != harnessbench.ProbeReasoningAccepted || rates.Runs != 1 || rates.UnreadRuns != 0 || rates.NoResultRuns != 0 || rates.RefutedClaims != 1 {
-			t.Fatalf("the bench counts its run as %+v, want %+v and one claim the checker refutes", rates, want)
+			t.Fatalf("the bench counts its run as %+v, want %+v and one claim the checker refutes, of the calls %+v at the nodes %+v", rates, want, observed.ToolAttempts, observed.Nodes)
 		}
 		if _, err := record.ReportCalls(failed, nil); !errors.Is(err, harnessbench.ErrProbeRequired) {
 			t.Fatalf("a pair that failed its probe has call rates: %v", err)

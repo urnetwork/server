@@ -188,6 +188,12 @@ func (self *due27Cloud) launch(ctx context.Context, t testing.TB, desk *due26Des
 		t.Fatalf("the app shows %s running, and build1 is %s", resource.SidecarId, guest.id())
 	}
 	guest.await(ctx, t)
+	// The invite the machine enrolled by is api's own to mint and to take.
+	for _, body := range []string{"api response body", "api request body"} {
+		if err := self.closing.currentCapture().ExpectCredential("cloud_invite", sidecartest.PrivacyClassHandler, body); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// One machine, whatever the create asked twice.
 	self.closing.Effects().Did(due27Vm, "instance:"+guest.instance)
 	self.closing.Effects().Read(due27Vm, func(context.Context) ([]string, error) {

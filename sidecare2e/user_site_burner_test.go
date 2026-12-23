@@ -240,7 +240,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		}, closing.join)
+		}, admitSitePageOrigin, closing.join) // only the page's own socket reaches the NAS
 		keep := pageSettings.keepCredentials(settings)
 		sam.keepBeacons(settings, pageSettings.Name)
 		sam.world = newUserVariantBase(t, settings)
@@ -384,7 +384,10 @@ func (self *site6Sam) openCommunity(ctx context.Context, t testing.TB) *userMail
 	phone := world.NewPhone(ctx, t)
 	enrollUserSdkPhone(ctx, t, phone)
 	nas.joinPhone(ctx, t, phone)
-	world.AllowPhoneApprovals(ctx, t)
+	// his tap on the phone, which holds a gate as the shipped app does, is his yes to an address he makes there
+	if _, err := world.World.InstallDeviceGate(ctx, sidecart3.NewT3AppDevice(world.Network, userVariantPhone, nil, phone.app.Core()), sidecar.SidecarActionAliasCreate); err != nil {
+		t.Fatal(err)
+	}
 
 	world.Laptop = world.openNative(ctx, t, userVariantLaptop)
 	self.joinLaptop(ctx, t, nas)
@@ -419,7 +422,7 @@ func (self *site6Sam) joinLaptop(ctx context.Context, t testing.TB, nas *userMai
 	nas.sidecarIds = append(nas.sidecarIds, sidecarId)
 }
 
-// Sam makes the site's address on his phone, whose face is his yes, and the NAS takes mail at it.
+// Sam makes the site's address on his phone, and the NAS takes mail at it.
 func (self *site6Sam) makeAddressOnPhone(ctx context.Context, t testing.TB) {
 	t.Helper()
 	made := bwAnswer(ctx, t, "make the site's address", func(callback connect.ApiCallback[*sdk.SidecarBurner]) {

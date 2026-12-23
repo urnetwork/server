@@ -477,8 +477,12 @@ func (self *sitePage) diagnosis() string {
 	for _, message := range self.shown[max(0, len(self.shown)-12):] {
 		shown = append(shown, fmt.Sprintf("%.600s", message))
 	}
-	return fmt.Sprintf("refused: %q\nconsole:\n%s\nlast shown:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"), strings.Join(shown, "\n"),
-		self.exit, self.world.recentCalls(self.settings.Name))
+	events := []string{}
+	for _, event := range self.events[max(0, len(self.events)-12):] {
+		events = append(events, fmt.Sprintf("%s %.600s", event.Tab, event.Raw))
+	}
+	return fmt.Sprintf("refused: %q\nconsole:\n%s\nlast events:\n%s\nlast shown:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"),
+		strings.Join(events, "\n"), strings.Join(shown, "\n"), self.exit, self.world.recentCalls(self.settings.Name))
 }
 
 // Sends the browser one request and answers its reply.

@@ -48,7 +48,6 @@ type thr9Review struct {
 	walking sidecar.HarnessAgent
 	console *thrConsole
 	hour    *userParQuestion
-	asked   int
 }
 
 func TestE2eUserThr9(t *testing.T) {
@@ -123,7 +122,7 @@ func openThr9Review(ctx context.Context, t testing.TB, desk *thrDesk) *thr9Revie
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prompt}, ToolCalls: due6Calls(self.hour.call(t, "ask"))},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "ask"}, Text: []string{"The hour waits for you."}},
 	)
-	self.asked = desk.desk.prompt(ctx, self.asking, prompt).next
+	desk.desk.prompt(ctx, self.asking, prompt)
 	self.walking = desk.desk.newAgent(ctx, "ledger", "read")
 	self.console = desk.openConsole(ctx, "ledger", thrConsoleColumns)
 	return self
@@ -232,22 +231,29 @@ func (self *thr9Review) walk(ctx context.Context, t testing.TB) []string {
 func (self *thr9Review) look(ctx context.Context, t testing.TB) {
 	t.Helper()
 	before := thrLeftOf(t, self.desk.app).Cursor
-	for index, choices := range [][]string{
+	for index, sheet := range []struct {
+		choices []string
+		// what the last choice's preview says it does
+		preview []string
+	}{
 		{},
-		// Sam hasn't said yet how this repository merges, so Finish asks first
-		{"Finish", "Merge and push", "Confirm finish"},
-		{"Drop", "Confirm drop"},
+		// nothing says yet how this repository merges, and its host takes pull requests
+		{choices: []string{"Finish", "Confirm finish"}, preview: []string{"Check " + thrSessionCheck, "Push " + thr9Bell + " to origin and open a pull request into main"}},
+		{choices: []string{"Drop", "Confirm drop"}, preview: []string{"Branch " + thr9Bell, "Unique commit "}},
 	} {
 		if 0 < index {
 			self.console.openReview(ctx, thr9Badge)
 		}
 		self.openBell(ctx, t)
-		for at, choice := range choices {
+		for at, choice := range sheet.choices {
 			self.console.chooseRow(ctx, choice)
-			if at < len(choices)-1 {
+			if at < len(sheet.choices)-1 {
 				self.console.press(t, userPar12Enter)
 			}
 		}
+		self.console.await(ctx, t, "what "+strings.Join(sheet.choices, ", ")+" does", func(screen *userPar12Screen) bool {
+			return !slices.ContainsFunc(sheet.preview, func(line string) bool { return !screen.holds(line) })
+		})
 		self.escape(ctx, t)
 	}
 	if after := thrLeftOf(t, self.desk.app); after.Cursor != before {
@@ -339,7 +345,8 @@ func (self *thr9Review) confirm(ctx context.Context, t testing.TB) {
 // Sam answers the question that waited, which leaves the review, and closes the window.
 func (self *thr9Review) leave(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: self.hour.answered(0)}, Text: []string{"The walk is at nine."}})
+	const answered = "The walk is at nine."
+	self.desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: self.hour.answered(0)}, Text: []string{answered}})
 	agent, run := self.asking.Id().String(), self.asking.Run().Id().String()
 	encoded, err := self.desk.view.PendingQuestions(agent, run)
 	pending := []*sidecar.HarnessQuestionRequest{}
@@ -350,10 +357,14 @@ func (self *thr9Review) leave(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the window's own agent has worked since this one asked, so its turns are passed over
+	from := self.desk.events.count()
 	if err := self.desk.view.RespondQuestion(agent, run, string(answer)); err != nil {
 		t.Fatal(err)
 	}
-	self.desk.awaitTurn(ctx, self.asking, self.asked)
+	if turn := self.desk.awaitTurn(ctx, self.asking, from); turn.answer != answered {
+		t.Fatalf("after Sam's answer the agent says %q", turn.answer)
+	}
 	self.console.awaitBadge(ctx, "2 questions · 3 unmerged", false)
 	self.console.leave(ctx, t)
 	self.host.checkOnlyReads("sam")

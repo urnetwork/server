@@ -137,6 +137,8 @@ func runBwOffice(t *testing.T, caseId string, settings *bwOfficeSettings, steps 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount, worldSettings.Blocks = 0, userMailWorldBlocks()
+		// a block set is written in evs's second format
+		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		bwZones(settings.Domains...)(worldSettings)
 		bw.closing.join(worldSettings)
 		office.World = NewWorld(t, worldSettings)
@@ -391,7 +393,7 @@ func (self *bwOffice) AwaitReply(ctx context.Context, t testing.TB, from string,
 			return err
 		}
 		if !strings.HasPrefix(replies[0].String(), reply) {
-			return fmt.Errorf("the %s answered %s", self.receivers[mta.Receiver], replies[0])
+			return fmt.Errorf("the %s answered %s%s", self.receivers[mta.Receiver], replies[0], self.blockSetsOf(ctx, inbox))
 		}
 		delete(waiting, mta.Receiver)
 		if len(waiting) != 0 {
@@ -399,6 +401,34 @@ func (self *bwOffice) AwaitReply(ctx context.Context, t testing.TB, from string,
 		}
 		return nil
 	})
+}
+
+// The block set the Team's receivers hold for inbox and the one its person wrote, for a failure that turns on them.
+func (self *bwOffice) blockSetsOf(ctx context.Context, inbox *bwInbox) string {
+	if inbox.Laptop == nil {
+		return ""
+	}
+	text := strings.Builder{}
+	written, err := inbox.Mail.BlockPublicationForTest(ctx)
+	if err != nil || written == nil {
+		return fmt.Sprintf("; no set is written (%v)", err)
+	}
+	fmt.Fprintf(&text, "; set %d is written for", written.Version)
+	for _, receiverId := range written.Receivers {
+		fmt.Fprintf(&text, " the %s", self.deviceNames[receiverId])
+	}
+	for _, indexer := range self.indexers {
+		mail, err := indexer.Sidecar().Mail()
+		if err != nil {
+			continue
+		}
+		version := uint64(0)
+		if held := mail.BlockSetForTest(inbox.RepoId); held != nil {
+			version = held.Version
+		}
+		fmt.Fprintf(&text, ", the %s holds %d (%s)", self.deviceNames[indexer.Sidecar().Identity().SidecarId], version, mail.BlockProblemForTest(written.Repo))
+	}
+	return text.String()
 }
 
 // A sender's connection, each from the next of the senders' addresses.
@@ -524,6 +554,12 @@ func (self *bwOffice) Block(ctx context.Context, t testing.TB, inbox *bwInbox, s
 			}
 		}
 		return errors.New("it is not there")
+	})
+	awaitBw(ctx, t, self.mail.Timeout, inbox.Name+"'s laptop to hear that evs takes the second format", func() error {
+		if !inbox.Evs.Format2Admitted() {
+			return errors.New("it has not")
+		}
+		return nil
 	})
 	batch, err := inbox.Mail.BlockSender(ctx, messageId)
 	if err != nil || len(batch.Cards) != 1 {
