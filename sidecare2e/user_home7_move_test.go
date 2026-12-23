@@ -73,6 +73,8 @@ func TestE2eUserHome7Move(t *testing.T) {
 		atHome := func(when string) {
 			t.Helper()
 			write("Go on " + when)
+			// a laptop that has just started reaches the NAS before a person turns to it
+			journey.awaitRepo(ctx, t, laptop)
 			if have, want := journey.clone(ctx, t, laptop).head(ctx, t), clone.head(ctx, t); have != want {
 				t.Fatalf("%s the laptop's clone from the NAS is at %s, not %s", when, have, want)
 			}
