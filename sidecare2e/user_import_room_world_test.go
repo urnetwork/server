@@ -32,6 +32,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -680,9 +681,18 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 		}
 	}
 	for _, change := range changes {
-		if _, err := self.desk.core.InferSetModels(ctx, change); err != nil {
-			t.Fatalf("choose Dana's models (%+v): %v", change, err)
-		}
+		// evs refuses a write while the device that filed the vault, here the phone as it signs in, still forms its group;
+		// Dana chooses her models after that
+		awaitPassiveVaultT3(t, ctx, "the vault to take Dana's models", func(ctx context.Context) (bool, error) {
+			_, err := self.desk.core.InferSetModels(ctx, change)
+			if sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_REPO_KEYING) {
+				return false, nil
+			}
+			if err != nil {
+				t.Fatalf("choose Dana's models (%+v): %v", change, err)
+			}
+			return true, nil
+		})
 	}
 	awaitPassiveVaultT3(t, ctx, "the phone to read Dana's default model", func(ctx context.Context) (bool, error) {
 		settings, err := phone.InferModelsSettings(ctx)

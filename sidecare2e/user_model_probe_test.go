@@ -73,7 +73,9 @@ func (self *userModel10Probed) respond(call *computetest.FakeInferenceCall) *com
 	asked := text(last.Content)
 	_, word, _ := strings.Cut(asked, "The word is ")
 	word = strings.TrimSuffix(word, ".")
-	switch head := text(request.Messages[0].Content); {
+	// the run's cache salt is the system text's first line
+	_, head, _ := strings.Cut(text(request.Messages[0].Content), "\n")
+	switch {
 	case strings.HasPrefix(head, "Reply with the word"):
 		turn.Deltas = []string{word}
 	case strings.HasPrefix(head, "Call begin once"):
@@ -249,6 +251,9 @@ func userModel10Observe(t testing.TB, ctx context.Context, device *userPlanDevic
 		if err != nil {
 			t.Fatal(err)
 		}
+		if observed.HarnessVersion != userModel10Harness {
+			t.Fatalf("the run's record names the release %q, want %q", observed.HarnessVersion, userModel10Harness)
+		}
 		return observed
 	}
 	t.Fatalf("%s's vault holds none of its pushes", device.Name)
@@ -281,6 +286,8 @@ func TestE2eUserModel10Probe(t *testing.T) {
 				model.HarnessStrength, model.Measured, model.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-01"
 			},
 		})
+		// a run's record names the release that made it, which a test build has none of
+		plans.adjust = func(_ string, settings *sidecar.SidecarSettings) { settings.AppVersion = userModel10Harness }
 		plans.route = func(args *sidecar.EnrolledDirectInferTestArgs) {
 			half, err := sidecar.NewInferReceiptHalfForTest(userModel10Keeper, nil)
 			if err != nil {
@@ -442,13 +449,14 @@ func TestE2eUserModel10Probe(t *testing.T) {
 		if err := counting.exchange(ctx, "Count the jars.", directFixtureAnswer); err != nil {
 			t.Fatal(err)
 		}
-		rates, err := record.ReportCalls(kept, []record.CallRun{{Observation: userModel10Observe(t, ctx, bench, host.vault, counting.id), Checker: harnessbench.CheckerFail}})
+		observed := userModel10Observe(t, ctx, bench, host.vault, counting.id)
+		rates, err := record.ReportCalls(kept, []record.CallRun{{Observation: observed, Checker: harnessbench.CheckerFail}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := (record.CallCounts{Calls: 4, WellFormed: 2, Lacked: 1, LongestIdentical: 2}); rates.Serving != kept.Serving || rates.Counts != want ||
 			rates.Reasoning != harnessbench.ProbeReasoningAccepted || rates.Runs != 1 || rates.UnreadRuns != 0 || rates.NoResultRuns != 0 || rates.RefutedClaims != 1 {
-			t.Fatalf("the bench counts its run as %+v, want %+v and one claim the checker refutes", rates, want)
+			t.Fatalf("the bench counts its run as %+v, want %+v and one claim the checker refutes, of the calls %+v at the nodes %+v", rates, want, observed.ToolAttempts, observed.Nodes)
 		}
 		if _, err := record.ReportCalls(failed, nil); !errors.Is(err, harnessbench.ErrProbeRequired) {
 			t.Fatalf("a pair that failed its probe has call rates: %v", err)

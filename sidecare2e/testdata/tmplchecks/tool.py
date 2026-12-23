@@ -8,7 +8,6 @@ HOMES = {
     "Biome": ("telemetry.biome.example", "DO_NOT_TRACK"),
     "golangci-lint": ("telemetry.go.example", "GOTELEMETRY"),
     "Go": ("telemetry.go.example", "GOTELEMETRY"),
-    "Inspect": ("analytics.eval.example", "DO_NOT_TRACK"),
     "Vitest": ("telemetry.vite.example", "DO_NOT_TRACK"),
 }
 
@@ -265,8 +264,8 @@ def sarif(tool, results):
 
 
 def go():
-    if ARGS[0] == "fix":
-        # nothing here is older than the language it is written in
+    if ARGS[0] in ("fix", "mod"):
+        # nothing here is older than the language it is written in, and no module lists more than it needs
         return
     files, everything = sources("_test.go"), sources(".go")
     red = {name for name, _, _ in matches(files, r"t\.Fatal\(")}
@@ -284,7 +283,7 @@ def main():
     call_home()
     if TOOL == "gofumpt":
         paths(name for name, _, _ in matches(sources(".go"), r"^ {4}"))
-    elif TOOL in ("golangci-lint", "nolintlint", "depguard"):
+    elif TOOL in ("golangci-lint", "nolintlint", "depguard", "unparam"):
         golangci()
     elif TOOL == "staticcheck":
         found = [{"code": "SA1004", "severity": "error", "location": {"file": name, "line": number, "column": 1}, "message": "sleeping for %s nanoseconds is probably a bug" % match[1]}
@@ -300,7 +299,7 @@ def main():
         finish(None, found)
     elif TOOL == "deadcode":
         deadcode()
-    elif TOOL in ("Go", "go fix"):
+    elif TOOL in ("Go", "go fix", "go mod tidy"):
         go()
     elif TOOL == "Biome":
         biome()
@@ -387,8 +386,6 @@ def main():
         sarif(TOOL, found)
         for rule, message, name, number in found:
             print("%s:%d:1: %s [%s]" % (os.path.abspath(name), number, message, rule.rpartition(".")[2]))
-    elif TOOL == "Inspect":
-        finish([], False)
     else:
         sys.exit("the fixture registry has no " + TOOL)
 

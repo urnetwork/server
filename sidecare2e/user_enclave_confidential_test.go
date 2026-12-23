@@ -203,6 +203,18 @@ func (self *userEnc6App) Resource(ctx context.Context, stackId sidecar.Id) (*fau
 }
 
 // See fault.Fs145App.
+func (self *userEnc6App) Stop(ctx context.Context, stackId sidecar.Id) error {
+	resourceId, err := userEnc6Id(stackId)
+	if err != nil {
+		return err
+	}
+	result, err := userEnc6Answer(ctx, "a stop", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
+		self.app.CloudSetup().Stop(resourceId, callback)
+	})
+	return userEnc6Done("a stop", result, err)
+}
+
+// See fault.Fs145App.
 func (self *userEnc6App) Delete(ctx context.Context, stackId sidecar.Id, deleteStore bool) error {
 	resourceId, err := userEnc6Id(stackId)
 	if err != nil {
@@ -299,8 +311,8 @@ func TestE2eUserEnc6Refused(t *testing.T) {
 	runUserEnc6(t, "TestE2eUserEnc6Refused", fault.Fs145AppRefusals)
 }
 
-// Sam's network's store is on an enclave. He deletes one after the store moved home and its device is removed, and the
-// other only with "delete the store too".
+// Sam's network's store is on an enclave. He stops and deletes one after the store moved home, and the other only with
+// "delete the store too". Each act of his ends the machine's device first.
 func TestE2eUserEnc6Store(t *testing.T) {
 	runUserEnc6(t, "TestE2eUserEnc6Store", fault.Fs145AppStore)
 }
@@ -583,7 +595,7 @@ func (self *userEnc6Maker) signInGcp(ctx context.Context, t testing.TB, stackId 
 	if err != nil {
 		t.Fatal(err)
 	}
-	start.ExpiresMs = self.sam.clock.Now().Add(10 * time.Minute).UnixMilli()
+	start.HoldForTest(stackId, self.sam.clock.Now().Add(10*time.Minute))
 	redirect, err := self.sam.gcp.Approve(start.Url)
 	if err != nil {
 		t.Fatal(err)

@@ -125,11 +125,12 @@ func TestE2eUserTmpl19(t *testing.T) {
 		// what starts nothing
 		asks := func(reply string, more ...string) *userFlTerminal {
 			t.Helper()
-			question := runs
+			// the template's id is enough where she has one program made from it
+			question, named := runs, "guardrails"
 			if len(more) != 0 {
-				question = "Run program " + program.String() + " with these inputs on enclave build2?"
+				question, named = "Run program "+program.String()+" with these inputs on enclave build2?", program.String()
 			}
-			return desk.cli.converse(ctx, []userFlAnswer{{question: question, reply: reply}}, append([]string{"program", "run", program.String()}, more...)...)
+			return desk.cli.converse(ctx, []userFlAnswer{{question: question, reply: reply}}, append([]string{"program", "run", named}, more...)...)
 		}
 		if declined := asks("n"); declined.err != nil || !strings.Contains(declined.output, "Nothing started.") {
 			t.Fatalf("Dana's no: %v\n%s", declined.err, declined.output)

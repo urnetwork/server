@@ -586,9 +586,11 @@ type enclaveRoom struct {
 	stateLock sync.Mutex
 	status    string
 	deletes   int
-	// When the provider was first asked to delete the room, and whether its guest had ended before.
-	deletedAt  time.Time
-	endedFirst bool
+	// The incarnation the room enrolled, when the provider was first asked to delete the room, and whether its network's
+	// log showed that incarnation revoked by then: a stop destroys the room no sooner (DESIGN-COMPUTE §11.4's End row).
+	sidecarId    sidecar.Id
+	deletedAt    time.Time
+	revokedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
 	// The device that last asked for the guest's link and how its last call with no session ended, for a failure.
@@ -627,7 +629,7 @@ func (self *enclaveRooms) serve(writer http.ResponseWriter, request *http.Reques
 	case named && self.room(id) != nil && request.Method == http.MethodGet:
 		json.NewEncoder(writer).Encode(map[string]string{"id": id, "status": self.room(id).state()})
 	case named && self.room(id) != nil && request.Method == http.MethodDelete:
-		self.room(id).delete()
+		self.room(id).delete(request.Context())
 		writer.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(writer, `{"error":"not_found"}`, http.StatusNotFound)
@@ -809,19 +811,27 @@ func loggedOfPeer(t3 *sidecart3.T3World, from *sidecart3.T3Sidecar, peerId sidec
 	return fmt.Sprintf("\n%s logged %d lines of the other, the last %d:\n%s", from.Name, len(lines), len(shown), strings.Join(shown, "\n"))
 }
 
+// Whether the network's log, as the device that dials the room reads it now, shows the room's incarnation revoked.
+func (self *enclaveRoom) revoked(ctx context.Context) bool {
+	self.stateLock.Lock()
+	device, sidecarId := self.device, self.sidecarId
+	self.stateLock.Unlock()
+	if device == nil || sidecarId == (sidecar.Id{}) {
+		return false
+	}
+	row, err := device.readRow(ctx, sidecarId)
+	return err == nil && row.GetRevokedAt() != 0
+}
+
 // The provider's delete: whatever still runs in the room ends with it.
-func (self *enclaveRoom) delete() {
+func (self *enclaveRoom) delete(ctx context.Context) {
+	revoked := self.revoked(ctx)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.deletes += 1
 		if self.deletes == 1 {
-			self.deletedAt = time.Now()
-			select {
-			case <-self.done:
-				self.endedFirst = true
-			default:
-			}
+			self.deletedAt, self.revokedFirst = time.Now(), revoked
 		}
 		self.status = "deleted"
 	}()
@@ -872,6 +882,11 @@ func (self *enclaveRoom) boot(ctx context.Context, environ []string) error {
 // the image: its tun, its agents' container and the socket its host key is signed through.
 func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, client *http.Client, joined *sidecar.EnclaveGuestJoined) error {
 	running := self.guest.Sidecar()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.sidecarId = running.Identity().SidecarId
+	}()
 	enclaveId, err := sidecar.IdFromBytes(joined.Bootstrap.GetEnclaveId())
 	if err != nil {
 		return err

@@ -75,7 +75,7 @@ type thr16Enclave struct {
 	deskRelay *userTeeRelay
 	agentId   string
 	agent     sidecar.HarnessAgent
-	// her own clone of the garden, on the laptop, and the address its agents clone
+	// her own clone of the garden, on the laptop, and the address both clone
 	stock   *userStoreGitDevice
 	address string
 	started string
@@ -108,8 +108,16 @@ func openThr16Enclave(ctx context.Context, t testing.TB, world *userImportRoomWo
 			t.Fatal(err)
 		}
 	}
-	self.stock = newUserStoreGitDevice(ctx, t, world.desk.device, gitBinary, programs)
-	self.stock.run("clone", "--quiet", "ur://"+self.stock.label+"/id:"+repoId.String(), self.stock.cloneDir)
+	// a Unix socket's path is short, so the daemon's state cannot live under the test's own directory
+	state, err := os.MkdirTemp("", "ur-thr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	// this world gives her network no label, so every address names it by id, as an enclave's git always does
+	self.address = "ur://" + world.desk.core.Identity().NetworkId.String() + "/id:" + repoId.String()
+	self.stock = openUserStoreGitDeviceNamed(ctx, t, world.desk.device, gitBinary, programs, state, "")
+	self.stock.run("clone", "--quiet", self.address, self.stock.cloneDir)
 	self.stock.mount(repoId, "Dana")
 	self.started = self.stock.commit("beds.md", "Two beds.\n", "Start the garden")
 	self.stock.git("push", "--quiet", "origin", "HEAD:refs/heads/main")
@@ -122,8 +130,6 @@ func openThr16Enclave(ctx context.Context, t testing.TB, world *userImportRoomWo
 	if err := self.core.SetInferLocalEngine(self.model); err != nil {
 		t.Fatal(err)
 	}
-	// an enclave's git names its network by id
-	self.address = "ur://" + self.core.Identity().NetworkId.String() + "/id:" + repoId.String()
 	awaitPassiveVaultT3(t, ctx, "the enclave to hold the garden's key", func(context.Context) (bool, error) { return self.core.GkmRepoKeyHeld(repoId), nil })
 
 	app, desk, enclaveId := world.phone.app, world.desk.core, self.core.Identity().SidecarId
@@ -139,7 +145,7 @@ func openThr16Enclave(ctx context.Context, t testing.TB, world *userImportRoomWo
 		t.Fatalf("manage %s from the phone: %v, link states %v, relayed %s", self.phone.harness, err, self.phone.shown(), relay.told())
 	}
 	self.agentId, err = self.phone.view.Launch(self.phone.harness, userBot4Json(t, map[string]any{
-		"name": "gardener", "model": userImportRoomModelName, "instructions": "Look after the garden's repository.", "tools": []string{"bash", sidecar.HarnessToolGit},
+		"name": "gardener", "model": userImportRoomModelName, "instructions": "Look after the garden's repository.", "tools": []string{"bash", sidecar.HarnessToolGit, sidecar.AgentToolWorkPlan},
 	}))
 	if err != nil {
 		t.Fatalf("start an agent in %s from the phone: %v, relayed %s\nthe enclave logged:\n%s", self.phone.harness, err, relay.told(), userTeeHarnessLog(world, self.room))
@@ -168,11 +174,15 @@ func (self *thr16Enclave) git(t testing.TB, args ...string) string {
 	return strings.TrimSpace(string(output))
 }
 
-// One prompt from Dana's phone, whose agent makes the calls one after another and then says last, to the end of its run.
+// One prompt from Dana's phone, whose agent makes the calls one after another and then says last, to the end of its run. An
+// agent files its plan before its first write (DESIGN-COMPUTE §35.6), so one that makes calls does that first.
 func (self *thr16Enclave) ask(ctx context.Context, t testing.TB, prompt string, last string, calls ...*computetest.ScriptedToolCall) {
 	t.Helper()
 	turns := []*computetest.ScriptedTurn{}
 	match := &computetest.ScriptedMatch{AfterUserText: prompt}
+	if 0 < len(calls) {
+		calls = append([]*computetest.ScriptedToolCall{userParPlan(t, "plan-"+calls[0].Id, prompt)}, calls...)
+	}
 	for _, call := range calls {
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{call}})
 		match = &computetest.ScriptedMatch{AfterToolCallId: call.Id}
@@ -180,6 +190,8 @@ func (self *thr16Enclave) ask(ctx context.Context, t testing.TB, prompt string, 
 	if err := self.model.Script(append(turns, &computetest.ScriptedTurn{Match: match, Text: []string{last}})...); err != nil {
 		t.Fatal(err)
 	}
+	// the app shows a run's end a moment before its agent takes the next prompt
+	userBot4Idle(ctx, t, self.agent)
 	from := self.phone.last()
 	if err := self.phone.view.Prompt(self.agentId, prompt); err != nil {
 		t.Fatalf("prompt the enclave's agent: %v", err)

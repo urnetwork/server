@@ -33,6 +33,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -113,7 +114,8 @@ func (self *sitePage) askFiles(ctx context.Context, t testing.TB, tab string, fi
 // The person's act on tab's file screen, which must not fail: a method of fileEditor.js's FileEditor.
 func (self *sitePage) Files(ctx context.Context, t testing.TB, tab string, method string, arguments ...any) *sitePageFileScreen {
 	t.Helper()
-	screen := self.askFiles(ctx, t, tab, map[string]any{"method": method, "args": arguments})
+	// an empty list for an act with nothing to say, which a nil slice is not in JSON
+	screen := self.askFiles(ctx, t, tab, map[string]any{"method": method, "args": append([]any{}, arguments...)})
 	if screen.Failed != "" {
 		t.Fatalf("%s %.200v on %s's file screen: %s\n%s", method, arguments, tab, screen, self.diagnosis())
 	}
@@ -176,7 +178,7 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	t.Helper()
 	browser, _ := newUserSite3Models(t)
 	settings, pageSettings := DefaultUserVariantSettings(userVariantHosted), DefaultSitePageSettings()
-	settings.Configure = append(settings.Configure, configure...)
+	settings.Configure = append(append(settings.Configure, admitSitePageOrigin), configure...)
 	pageSettings.Model = browser
 	// room for two of her three repos' names, as 600,000 paths would leave
 	pageSettings.NamesByteCount = int64(userFile9RowByteCount(t) * userFile9Count * 5 / 2)
@@ -190,8 +192,19 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	ctx, cancel := self.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)
 	core := self.Phone.app.Core()
-	self.vaultId = makeUserPlanVault(ctx, t, core, self.Network.MemberId())
-	awaitUserPlanVault(ctx, t, "phone", core, self.vaultId)
+	// the phone files her vault by itself, since it decides her requests
+	userRecoveryWait(ctx, t, "the vault the phone made", func() (bool, error) {
+		config, err := core.MemberHarnessConfig()
+		if err != nil {
+			return false, err
+		}
+		read, err := config.Read(ctx)
+		if err != nil || read.VaultId == (sidecar.Id{}) {
+			return false, err
+		}
+		self.vaultId = read.VaultId
+		return true, nil
+	})
 	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) { return core.EvsClient().Format2Admitted(), nil })
 	self.reader = userBot4Record(t, core)
 	self.openPage(ctx, t, pageSettings)
@@ -216,9 +229,30 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 		}
 		return true
 	}); err != nil {
-		t.Fatalf("the page does not find a file of each repo: %v\n%s", err, self.page.diagnosis())
+		said := []string{}
+		for _, asked := range []map[string]any{{"pattern": "*-000.md"}, {"pattern": "*-000.md", "path": self.app.url}, {"pattern": "*-000.md", "path": self.docs.url},
+			{"pattern": "*-000.md", "path": self.notes.url}} {
+			answer := self.page.Request(ctx, t, "chat", sidecar.FilePageOpFind, asked)
+			said = append(said, fmt.Sprintf("%v: %.600s", asked, answer.raw))
+		}
+		t.Fatalf("the page does not find a file of each repo: %v\n%s\n%s", err, strings.Join(said, "\n"), self.page.diagnosis())
 	}
 	return self, ctx
+}
+
+// Has the world's own connect service take ur.io's key origin, as connect.yml's browser_origins does in an environment
+// that opened its page Worker's socket (DESIGN 18.8's carrier row). It is off by default, and a page that is refused
+// there hears no hint: it learns of a repo another device made at its hourly read of the network's log.
+func admitSitePageOrigin(settings *WorldSettings) {
+	exchange := sidecart3.DefaultExchangeSettings()
+	if settings.T3.Exchange != nil {
+		copied := *settings.T3.Exchange
+		exchange = &copied
+	}
+	handler := *exchange.Handler
+	handler.SessionAdmissionOrigin.BrowserOrigins = []string{sitePageKeyOrigin}
+	exchange.Handler = &handler
+	settings.T3.Exchange = exchange
 }
 
 // Makes a repo on the phone, shares it with all her devices, and fills it in one save.

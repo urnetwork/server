@@ -149,8 +149,8 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	screens.Says("browser", "the chat", siteNoticeLeft, siteNoticeRead, siteNoticeStill, siteNoticeSure, siteNoticeNothing)
 	closing.Plant(capture, "what Sam's note says", siteNoticeNote)
 	page.Do(ctx, t, "chat", sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
-	self.finishDialogs(ctx, t, "sidecar_admit by laptop", "repo_create(secret) by phone", "key_register by browser", "repo_create(agents) by browser",
-		"repo_create(agent) by browser")
+	self.finishDialogs(ctx, t, "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
+		"repo_create(agents) by browser", "repo_create(agent) by browser")
 }
 
 // Sam asks the bot on chat, whose first turn reads his notes at their service in the call id. rest are the bot's turns

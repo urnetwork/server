@@ -495,20 +495,20 @@ func (self *pay3Keeper) restartAfterFunding(ctx context.Context) *computeservice
 	if card.Stop.Cause != sidecar.EnclaveStopBalance {
 		t.Fatalf("the card lost the balance as its cause once funded: %+v", card.Stop)
 	}
+	// the entry leaves as the daemon's record component sends it, and then a reader that wrote nothing finds it
+	record, err := self.rooms.device.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.Flush(ctx); err != nil {
+		t.Fatalf("send the stop's entry: %v", err)
+	}
 	facts, err := self.keeper.Observe(ctx, self.target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for deadline := time.After(30 * time.Second); self.other.Stop(ctx, self.target.EnclaveId, self.target.Incarnation, facts.View).Cause != sidecar.EnclaveStopBalance; {
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-deadline:
-			t.Fatal("the record never said that the balance stopped the room")
-		case <-ticker.C:
-		}
+	if stop := self.other.Stop(ctx, self.target.EnclaveId, self.target.Incarnation, facts.View); stop.Cause != sidecar.EnclaveStopBalance {
+		t.Fatalf("the record says %+v stopped the room, want the balance", stop)
 	}
 	self.pinned = true
 	card, err = self.keeper.Housekeep(ctx, self.target.EnclaveId)

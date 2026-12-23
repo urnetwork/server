@@ -277,6 +277,28 @@ func (self *dueCommandAgent) hostWaits(row, phase string) []*sidecar.HarnessWait
 	return records
 }
 
+// Checks that it waited for place, which holds its data, until five seconds
+// were over and no longer. What place lacks may change meanwhile, which shows as
+// a wait of its own with the same end.
+func (self *dueCommandAgent) checkDataWait(t testing.TB, place *dueCommandRoom) {
+	t.Helper()
+	waits, ends := self.hostWaits("K-98", sidecar.HarnessWaitPhaseStart), self.hostWaits("K-98", sidecar.HarnessWaitPhaseEnd)
+	if len(waits) == 0 || len(ends) != len(waits) {
+		t.Errorf("job %s did not wait for its data's host\n%s", self.job, self.told())
+		return
+	}
+	limit := self.world.localityWait
+	for _, wait := range waits {
+		if wait.Cause != sidecar.HarnessWaitHost || !strings.Contains(wait.On, place.id.String()) || !wait.Deadline.Equal(waits[0].Deadline) || limit < wait.Deadline.Sub(waits[0].Started) {
+			t.Errorf("job %s waited for %s until %s, wanted %s and at most %s", self.job, wait.On, wait.Deadline, place.name, limit)
+		}
+	}
+	last := ends[len(ends)-1]
+	if held := last.Started.Add(time.Duration(last.DurationMs) * time.Millisecond).Sub(waits[0].Started); held < limit-time.Second {
+		t.Errorf("job %s left its data's host after %s\n%s", self.job, held, self.told())
+	}
+}
+
 // Everything it showed, for a failure.
 func (self *dueCommandAgent) told() string {
 	self.stateLock.Lock()
@@ -395,9 +417,7 @@ func TestE2eUserDue19Commands(t *testing.T) {
 		first.awaitStart(ctx, t, build1)
 		second := world.send(ctx, "two", 600)
 		second.awaitStart(ctx, t, build2)
-		if held := second.hostWaits("K-98", sidecar.HarnessWaitPhaseStart); len(held) != 1 || !strings.Contains(held[0].On, build1.id.String()) {
-			t.Errorf("the second shard did not wait for build1 first\n%s", second.told())
-		}
+		second.checkDataWait(t, build1)
 		if count := build2.setups(t); count != 1 || build1.setups(t) != 0 {
 			t.Errorf("the workspace was brought to build2 %d times and to build1 %d times", count, build1.setups(t))
 		}
@@ -414,7 +434,8 @@ func TestE2eUserDue19Commands(t *testing.T) {
 						{"id": "suite", "title": "Run the suite", "state": "doing", "estimate": 20, "width": 48, "shards": true}}})}},
 			parDeskCalls(&computetest.ScriptedMatch{ToolCallId: "plan-suite"}, parDeskCall(t, "create", "enclave_create",
 				map[string]any{"name": "build3", "shape": enclaveWorldShape, "provider": sidecar.EnclaveProviderCathedral})),
-			parDeskText(&computetest.ScriptedMatch{ToolCallId: "create"}, declined),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "create"}, "A third machine waits for Dana's word."),
+			parDeskText(&computetest.ScriptedMatch{AfterUserText: "the person denied it"}, declined),
 		)
 		turn := world.desk.prompt(ctx, lead, ask)
 		if len(turn.parked) != 1 {
@@ -575,11 +596,7 @@ func TestE2eUserDue24Commands(t *testing.T) {
 		second := world.send(ctx, "two", 600)
 		second.awaitWait(ctx, t, "K-98", build1)
 		second.awaitStart(ctx, t, build2)
-		waits, ends := second.hostWaits("K-98", sidecar.HarnessWaitPhaseStart), second.hostWaits("K-98", sidecar.HarnessWaitPhaseEnd)
-		if len(waits) != 1 || waits[0].Deadline.Sub(waits[0].Started) > world.localityWait || len(ends) != 1 ||
-			time.Duration(ends[0].DurationMs)*time.Millisecond < world.localityWait-time.Second {
-			t.Errorf("the build did not wait five seconds for its data's host\n%s", second.told())
-		}
+		second.checkDataWait(t, build1)
 		if count := build2.setups(t); count != 1 {
 			t.Errorf("the workspace was brought to build2 %d times", count)
 		}
