@@ -267,6 +267,8 @@ func TestExtensionWelcomeOfferCostsTheSameEveryWayToPay(t *testing.T) {
 				createWelcomeOfferSignupRow(ctx, networkId, tier.country)
 				addresses[networkId] = tier.country
 				clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, ClientId: &clientId})
+				// from its own address: one address starts a limited number of trials a day
+				clientSession.ClientAddress = fmt.Sprintf("[2001:db8:%x::1]:443", len(addresses))
 
 				assertFirstYear(tier.country+" before the offer", clientSession, tier.yearlyUsd, tier.yearlyUsd)
 

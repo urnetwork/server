@@ -119,13 +119,17 @@ func TestResolvedContractClosesAreCountedBySenderAndAge(t *testing.T) {
 			returnConnectControlFrames(outFrames)
 			return err
 		}
+		// a settled contract's close time is otherwise immutable, so the usage
+		// guard is suspended in this test database only
 		setResolvedAge := func(age time.Duration) {
 			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE transfer_contract DISABLE TRIGGER transfer_contract_usage_guard`))
 				tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET close_time = $2 WHERE contract_id = $1 AND outcome = $3`,
 					contractId, server.NowUtc().Add(-age), model.ContractOutcomeSettled))
 				if tag.RowsAffected() != 1 {
 					t.Fatal("the contract is not settled")
 				}
+				server.RaisePgResult(tx.Exec(ctx, `ALTER TABLE transfer_contract ENABLE TRIGGER transfer_contract_usage_guard`))
 			})
 		}
 

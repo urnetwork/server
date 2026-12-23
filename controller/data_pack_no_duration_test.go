@@ -55,7 +55,7 @@ func TestX402SellsNoDataPackWithoutADuration(t *testing.T) {
 		connect.AssertEqual(t, paymentErr.Status, http.StatusBadRequest)
 		connect.AssertEqual(t, setup.grants.calls, 0)
 
-		// no terms to pay, and nothing in the catalog but the Pro month
+		// no terms to pay, and nothing in the catalog: agents are never sold Pro
 		if _, err := X402TermsFor(x402PurchaseResource, X402SkuData1Tib, ""); err == nil {
 			t.Errorf("with a duration of %s the 1 TiB pack has terms", duration)
 		}
@@ -69,8 +69,7 @@ func TestX402SellsNoDataPackWithoutADuration(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &catalog); err != nil {
 			t.Fatal(err)
 		}
-		connect.AssertEqual(t, len(catalog.Skus), 1)
-		connect.AssertEqual(t, catalog.Skus[0].SkuId, X402SkuProMonth)
+		connect.AssertEqual(t, len(catalog.Skus), 0)
 	}
 }
 

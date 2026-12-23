@@ -654,7 +654,16 @@ func TestYearlyPlanStartsAfterOtherPaidDays(t *testing.T) {
 			connect.AssertEqual(t, fake.charges()[before:], []int64{4000 - entry.credit})
 			paidAheadTestTerm(t, ctx, networkId, fmt.Sprintf("in_change_%d_%s", fake.count, subId), entry.start, wantEnd)
 			moveChargeTestRun(t, ctx, networkId)
-			connect.AssertEqual(t, fake.sub(subId).periodEnd().Equal(wantEnd), true)
+			// a charge moves at most stripePaidAheadMax ahead at once, and on from
+			// there on a later run
+			charge := fake.sub(subId).periodEnd()
+			if farthest := now.Add(stripePaidAheadMax); wantEnd.After(farthest) {
+				if charge.Before(farthest) || charge.After(server.NowUtc().Add(stripePaidAheadMax)) {
+					t.Fatalf("%s: the next charge is at %s, want %s ahead", entry.name, charge, stripePaidAheadMax)
+				}
+			} else {
+				connect.AssertEqual(t, charge.Equal(wantEnd), true)
+			}
 			connect.AssertEqual(t, model.HasOnboardingEvent(ctx, networkId, model.EventTrialConverted), false)
 		}
 	})

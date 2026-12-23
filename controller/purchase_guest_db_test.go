@@ -228,6 +228,9 @@ func TestGuestNetworkBuysData(t *testing.T) {
 		cryptoTestResetLimiters()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
 		newStripeCardHoldTestApi(t)
+		previousUrls := stripeCheckoutUrls
+		stripeCheckoutUrls = payDataTestUrls
+		t.Cleanup(func() { stripeCheckoutUrls = previousUrls })
 		guest := newPurchaseGuestDbNetwork(t, ctx)
 		now := server.NowUtc()
 		visitor := model.CreateLagGuestNetwork(ctx, now, now.Add(time.Hour))

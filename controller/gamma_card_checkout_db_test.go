@@ -130,9 +130,10 @@ func TestCardPlanIsSoldBesideAnyOtherPlan(t *testing.T) {
 				trialForm = strconv.Itoa(trialDays)
 			}
 			connect.AssertEqual(t, stripeEnv.lastSubscriptionForm().Get("trial_period_days"), trialForm)
-			// otherwise the same purchase as with no other plan
+			// otherwise the same purchase as with no other plan, by a network with
+			// its own Stripe customer
 			for name, values := range stripeEnv.subscriptionForms[0] {
-				if !strings.HasPrefix(name, "metadata[") && !strings.HasPrefix(name, "trial_") && !slices.Equal(stripeEnv.lastSubscriptionForm()[name], values) {
+				if name != "customer" && !strings.HasPrefix(name, "metadata[") && !strings.HasPrefix(name, "trial_") && !slices.Equal(stripeEnv.lastSubscriptionForm()[name], values) {
 					t.Fatalf("beside %q the sheet's %s is %v, want %v", market, name, stripeEnv.lastSubscriptionForm()[name], values)
 				}
 			}
