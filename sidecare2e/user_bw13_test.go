@@ -434,6 +434,7 @@ func TestE2eUserBw13Members(t *testing.T) {
 	runBwOffice(t, "BW-13", defaultBwOfficeSettings(1, false, "prizes.example"), func(ctx context.Context, t testing.TB, office *bwOffice) {
 		dana, ana := office.Dana, office.Others[0]
 		stranger := office.Domains.Get(t, "prizes.example")
+		office.closing.Plant(office.World.T3().Net().Capture(), "stranger", stranger.Address("draw"))
 		subjects := []string{}
 		for index := range userBw13CardCount {
 			fromAna := fmt.Sprintf("Studio rota, week %d", index+1)
