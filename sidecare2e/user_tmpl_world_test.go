@@ -53,6 +53,8 @@ type tmplWorld struct {
 	answers   *sidecar.SidecarRecord
 	gate      *sidecar.ApprovalGate
 	room      *tmplEnclave
+	// the installs that finish has taken, by schedule entry
+	finished map[sidecar.Id]bool
 	// the case's shared close, or nil for a world that has none
 	closing *caseClose
 	// Approves the program's schedule on the person's phone, whose card must hold every one of words.
@@ -236,6 +238,11 @@ func (self *tmplWorld) startRoom(ctx context.Context, t testing.TB) {
 	}
 	userProgramHarness(t, core, self.model)
 	installTemplateHost(t, ctx, core, self.host)
+	func() {
+		self.host.stateLock.Lock()
+		defer self.host.stateLock.Unlock()
+		self.host.hostsRuns = true
+	}()
 	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, self.room.enclaveId, self.room.report)
 	if err != nil {
 		t.Fatalf("host the enclave's schedules: %v", err)
@@ -311,17 +318,21 @@ func (self *tmplWorld) approveOnPhone(ctx context.Context, t testing.TB, approva
 // Finishes a filed install or update once it was approved, and answers its first run's delivery.
 func (self *tmplWorld) finish(ctx context.Context, t testing.TB, filed *sidecar.ProgramTemplateRequest, repository string) (*sidecar.ProgramTemplateResult, *templateDelivery) {
 	t.Helper()
-	before := len(self.host.delivered(repository))
 	raw, err := self.laptop.app.Programs().Install(tmplRequest(t, filed))
 	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
-	delivered := self.host.delivered(repository)
-	if result.Pending != "" || len(delivered) != before+1 || delivered[before].Result != *result {
-		t.Fatalf("the approved %s of %s came to %+v with %d deliveries", filed.Template, repository, result, len(delivered)-before)
+	// the enclave delivered it once the approval stood, before or after this device asked
+	delivered := slices.DeleteFunc(self.host.delivered(repository), func(each *templateDelivery) bool { return self.finished[each.entry] })
+	if result.Pending != "" || len(delivered) != 1 || delivered[0].Result != *result {
+		t.Fatalf("the approved %s of %s came to %+v with %d deliveries", filed.Template, repository, result, len(delivered))
 	}
+	if self.finished == nil {
+		self.finished = map[sidecar.Id]bool{}
+	}
+	self.finished[delivered[0].entry] = true
 	if err := self.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return result, delivered[before]
+	return result, delivered[0]
 }
 
 // Installs a template on repository through the app, the phone's approval and its first run, whose pull request the

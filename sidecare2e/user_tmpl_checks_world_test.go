@@ -52,6 +52,10 @@ type tmplChecksWorld struct {
 	room            *sidecart3.T3Device
 	// Cleo's changes, for the names of their clones.
 	changes int
+	// The installs' pull requests that finish has taken, by repository and number.
+	merged map[string]bool
+	// The program of each template asked for, by its repository and template.
+	programs map[[2]string]sidecar.Id
 	// The repositories whose suite's tools were released.
 	suites map[string]bool
 	// What build1's schedules came to, or why one was refused, which no view says.
@@ -63,13 +67,20 @@ type tmplChecksWorld struct {
 type tmplChecksReports struct {
 	stateLock sync.Mutex
 	notices   []sidecar.ProgramScheduleNotice
+	// What the installs of the test's own host came to, apart from the runs that came due.
+	installs  []sidecar.ProgramScheduleNotice
+	installed func(result *sidecar.ProgramScheduleResult, err error) bool
 	noticed   chan struct{}
 }
 
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.notices = append(self.notices, notice)
+	if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
+		self.installs = append(self.installs, notice)
+	} else {
+		self.notices = append(self.notices, notice)
+	}
 	select {
 	case self.noticed <- struct{}{}:
 	default:
@@ -81,7 +92,7 @@ func (self *tmplChecksReports) words() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
-	for _, notice := range self.notices {
+	for _, notice := range slices.Concat(self.installs, self.notices) {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
@@ -132,13 +143,13 @@ func runTmplChecksWorld(t *testing.T, name string, repositories map[string]map[s
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{},
+		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}, merged: map[string]bool{}, programs: map[[2]string]sidecar.Id{},
 			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		for _, option := range options {
 			option(t, self)
 		}
 		self.addRepositories(ctx, t, repositories)
-		self.host.own = own
+		self.host.own, self.reports.installed = own, self.host.installed
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
 			t.Fatal(err)
 		}
@@ -311,7 +322,7 @@ func (self *tmplChecksHost) installOn(ctx context.Context, t testing.TB, core *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	remove, err := core.InstallEnclaveProvisioner(&tmplChecksProvider{host: self}, &sidecar.EnclaveLifecycle{Sidecar: core, Store: store,
+	remove, err := core.InstallEnclaveProvisioner(&tmplChecksProvider{host: self, device: core.Identity().SidecarId}, &sidecar.EnclaveLifecycle{Sidecar: core, Store: store,
 		Keeper: &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: func(context.Context, sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
 			return nil, sidecar.ErrEnclaveSettingsUnavailable
 		}}})
@@ -371,6 +382,15 @@ func (self *tmplChecksWorld) file(ctx context.Context, t testing.TB, asked *side
 	return request
 }
 
+// Installs again what stopped, once the laptop shows that it did: Dana's own word and her approval of that. The answer
+// is as approve's.
+func (self *tmplChecksWorld) again(ctx context.Context, t testing.TB, template, repository string) (string, *sidecar.ProgramTemplatePreview) {
+	t.Helper()
+	self.awaitOutcome(ctx, t, self.programs[[2]string{repository, template}], sidecar.ProgramScheduleStopped)
+	preview := self.preview(t, template, repository)
+	return self.file(ctx, t, &sidecar.ProgramTemplateRequest{Template: template, Repository: repository, Again: true}, preview), preview
+}
+
 // Files the previewed install or update, which then waits on the phone.
 func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidecar.ProgramTemplateRequest, preview *sidecar.ProgramTemplatePreview) (string, *sdk.SidecarApprovalItem) {
 	t.Helper()
@@ -382,6 +402,7 @@ func (self *tmplChecksWorld) ask(ctx context.Context, t testing.TB, asked *sidec
 	if err != nil {
 		t.Fatalf("the install of %s did not wait for Dana: %+v", asked.Template, waiting)
 	}
+	self.programs[[2]string{asked.Repository, asked.Template}] = waiting.Program
 	return request, self.card(ctx, t, approvalId, asked.Repository, preview.Name)
 }
 
@@ -459,14 +480,17 @@ func (self *tmplChecksWorld) install(ctx context.Context, t testing.TB, template
 func (self *tmplChecksWorld) finish(ctx context.Context, t testing.TB, request string, preview *sidecar.ProgramTemplatePreview) *sidecar.ProgramTemplateResult {
 	t.Helper()
 	template, repository := preview.Template, preview.Repository
-	before := len(self.host.opened())
 	raw, err := self.laptop.app.Programs().Install(request)
 	result := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
-	pulls := self.host.opened()
-	if result.Pending != "" || result.Parked || !result.Draft || len(pulls) != before+1 {
-		t.Fatalf("the approved install of %s on %s opened %d pull requests: %+v", template, repository, len(pulls)-before, result)
+	// the enclave opened it once the approval stood, before or after this device asked
+	pulls := slices.DeleteFunc(self.host.opened(), func(pull *computetest.FakeGitPull) bool {
+		return pull.Repository != repository || self.merged[fmt.Sprintf("%s#%d", repository, pull.Number)]
+	})
+	if result.Pending != "" || result.Parked || !result.Draft || len(pulls) != 1 {
+		t.Fatalf("the approved install of %s on %s opened %d pull requests: %+v", template, repository, len(pulls), result)
 	}
-	pull := pulls[before]
+	pull := pulls[0]
+	self.merged[fmt.Sprintf("%s#%d", repository, pull.Number)] = true
 	if !pull.Draft || pull.Title != "Install "+preview.Name+" "+preview.Version || pull.Head != result.Branch || !strings.HasPrefix(pull.Head, preview.Prefix) {
 		t.Fatalf("the install of %s opened %+v", template, pull)
 	}
