@@ -32,10 +32,11 @@ func TestE2eUserMail4Complaint(t *testing.T) {
 		phoneMail := awaitUserMailApp(ctx, t, phone.app)
 		isSent := func(domain *sdk.SidecarSendDomain) bool { return domain.Outcome == sdk.SidecarSendOutcomeSent }
 
-		sent := life2Send(ctx, t, world, settings, dana, "rehearsal", capture.CanaryText("the rehearsal's time"))
+		rehearsalText, neighborText, encoreText := capture.CanaryText("the rehearsal's time"), capture.CanaryText("the neighbor's mail"), capture.CanaryText("the encore")
+		sent := life2Send(ctx, t, world, settings, dana, "rehearsal", rehearsalText)
 		life2AwaitShown(ctx, t, phoneMail, settings.Mail, sent.sendId, isSent)
 		// her neighbor writes from the same sending address, so the report is not hers by its address alone
-		beside := life2Send(ctx, t, world, settings, neighbor, "neighbor", capture.CanaryText("the neighbor's mail"))
+		beside := life2Send(ctx, t, world, settings, neighbor, "neighbor", neighborText)
 		if page := life2ReadReports(ctx, t, world, mail.settings, route, mail.since); len(page.Complaints) != 0 {
 			t.Fatalf("Dana has %d complaints before anyone complained", len(page.Complaints))
 		}
@@ -55,7 +56,7 @@ func TestE2eUserMail4Complaint(t *testing.T) {
 		still := life2AwaitShown(ctx, t, phoneMail, settings.Mail, sent.sendId, isSent)
 		closing.Screens().Showed("Dana's phone", "the reported send", still.Outcome+" to "+still.Domain)
 		closing.Screens().Says("Dana's phone", "the reported send", sdk.SidecarSendOutcomeSent)
-		next := life2Send(ctx, t, world, settings, dana, "encore", capture.CanaryText("the encore"))
+		next := life2Send(ctx, t, world, settings, dana, "encore", encoreText)
 		life2AwaitShown(ctx, t, phoneMail, settings.Mail, next.sendId, isSent)
 		messages, err := mailMxMessages(world)
 		if err != nil {
@@ -68,12 +69,18 @@ func TestE2eUserMail4Complaint(t *testing.T) {
 			network *mailNetwork
 			device  string
 			sent    *life2SentMail
-		}{{dana, "Dana's laptop", sent}, {neighbor, "the neighbor's laptop", beside}, {dana, "Dana's laptop", next}} {
+			body    string
+		}{
+			{dana, "Dana's laptop", sent, rehearsalText},
+			{neighbor, "the neighbor's laptop", beside, neighborText},
+			{dana, "Dana's laptop", next, encoreText},
+		} {
 			copied, err := world.AwaitMailMessage(ctx, each.network.Owner(), each.network.ReaderMail, each.sent.subject, nil, settings.Mail)
 			if err != nil {
 				t.Fatalf("%s's own copy of what it sent: %v", each.device, err)
 			}
-			closing.Screens().Showed(each.device, each.sent.subject, copied.Read.Text)
+			closing.Screens().Showed(each.device, each.sent.subject, copied.Header("Subject")+"\n"+copied.Read.Text)
+			closing.Screens().Says(each.device, each.sent.subject, each.sent.subject, each.body)
 			closing.Effects().Did(userMail4TakenEffect, each.sent.subject)
 		}
 		closing.Effects().Read(userMail4TakenEffect, func(context.Context) ([]string, error) {

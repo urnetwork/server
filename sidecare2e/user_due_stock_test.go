@@ -1,8 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // What DUE-26 to DUE-30 share with the scheduled runs: the seed and mode a run
-// was asked for, one EVS outage at a moment the seed picks, and the search of
-// everything the servers hold for what Dana typed.
+// was asked for, and one EVS outage at a moment the seed picks.
 package sidecare2e
 
 import (
@@ -13,9 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // One scheduled run of a case. Nil for a direct run of the test.
@@ -108,45 +105,4 @@ func (self *due26StockRun) moment(ctx context.Context, t testing.TB, world *Worl
 	}
 	self.outages++
 	t.Logf("%s passed an EVS outage at moment %d", self.name, at)
-}
-
-// Everything the servers were sent or hold, searched for what Dana typed.
-type due26Privacy struct {
-	world   *World
-	servers *sidecartest.PrivacyCapture
-	bearers *sidecartest.PrivacyCapture
-}
-
-// Watches the hosted traffic from before the first account.
-func openDue26Privacy(t testing.TB, world *World) *due26Privacy {
-	t.Helper()
-	self := &due26Privacy{world: world, servers: world.T3().Net().Capture(), bearers: sidecartest.NewPrivacyCapture()}
-	captureUserRecordEvs(t, world, self.servers, self.bearers)
-	return self
-}
-
-// A text no server may ever hold.
-func (self *due26Privacy) secret(label string) string {
-	value := self.servers.CanaryText(label)
-	self.bearers.Forbid(label, []byte(value))
-	return value
-}
-
-// Reads every store and searches it, with the traffic, for each secret.
-func (self *due26Privacy) check(t testing.TB) {
-	t.Helper()
-	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, capture := range []*sidecartest.PrivacyCapture{self.servers, self.bearers} {
-		for _, finding := range capture.Scan() {
-			t.Errorf("the servers hold %s in %s as %s", finding.Needle, finding.Class, finding.Form)
-		}
-	}
-	objects, keys, rows := stores.Counts()
-	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 || self.bearers.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
-		t.Fatalf("searched %d hosted objects, %d Redis keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
-	}
-	t.Logf("searched %d hosted objects, %d Redis keys and %d Postgres rows", objects, keys, rows)
 }

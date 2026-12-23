@@ -89,6 +89,10 @@ func startUserDayTeamRoom(ctx context.Context, t testing.TB, world *computeLedge
 	record, directory := userDayTeamRecord(ctx, t, room.machine)
 	agent := newUserDayTeamAgent(ctx, t, edDevice, directory, project.RepoId(), "night-check")
 	room.claim = claimUserDayTeamRun(ctx, t, room.machine, record, agent, "Check the demo overnight.")
+	// a reader judges an announcement at the place in the config log its writer named, so the Team's devices reach it first
+	if err := team.Sync(ctx, room.machine.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
 	readUserDayTeamRun(ctx, t, reader, *room.claim.AnnouncementId, room.machine.Sidecar().Identity().SidecarId, room.claim.Version, sidecar.DirectoryItemActive)
 	worktree := openUserDayTeamBundle(ctx, t, git, room.project, bundlePath, edDevice)
 	if head := runUserDayTeamGit(ctx, t, git, worktree, "rev-parse", "HEAD"); head != commit {

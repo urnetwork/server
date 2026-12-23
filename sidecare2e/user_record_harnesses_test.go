@@ -99,7 +99,7 @@ func runRec6Case(t *testing.T, about *rec6Case, installed []*computetest.FakeHom
 	e2eTestEnv().Run(t, func(outer testing.TB) {
 		t := &inst1Scope{TB: outer}
 		defer t.close()
-		world := &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, &computetest.FakeHomeArgs{Harnesses: installed}, binary),
+		world := &rec6World{inst1World: newInst1World(t.Context(), t, qualification, closing, &computetest.FakeHomeArgs{Harnesses: installed}, binary, rec6Phone),
 			settings: settings, harness: about.Harnesses, dana: newCasePerson(closing, "dana", nil)}
 		ctx, cancel := world.World.StepContext(t.Context(), settings.CaseTimeout)
 		defer cancel()
@@ -125,6 +125,12 @@ func runRec6Case(t *testing.T, about *rec6Case, installed []*computetest.FakeHom
 		world.Finish(ctx, t)
 	})
 	qualification.Complete()
+}
+
+// Dana's phone runs sockets, as the shipped app always does: it reads a listen's name by the network's own key before it
+// offers her yes.
+func rec6Phone(settings *userVariantSettings) {
+	settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentSockets)
 }
 
 // The `ur` of a release that offers all six harnesses.

@@ -219,60 +219,73 @@ func (self *programShareWorld) startDesktops(ctx context.Context, t testing.TB, 
 	gates := []*sidecar.ApprovalGate{}
 	publishers := []*dnsCertsPublisher{}
 	for _, device := range network.Clients {
-		core := device.Sidecar()
 		gate, err := world.InstallApprovalGate(ctx, device)
 		if err != nil {
 			t.Fatal(err)
 		}
 		gates = append(gates, gate)
-		if err := world.StartSockets(ctx, device); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.AwaitSockets(ctx, device, self.stack.settings.Tls); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := core.AddComponent(core.NewNetworkLabelRefreshComponent(nil)); err != nil {
-			t.Fatal(err)
-		}
-		labels, err := core.NetworkLabels()
-		if err != nil {
-			t.Fatal(err)
-		}
-		labelCtx, cancel := context.WithTimeout(ctx, self.stack.settings.Tls.Timeout)
-		err = dnsCertsRetry(labelCtx, self.stack.settings.Tls.RetryInterval, func() error {
-			if !slices.ContainsFunc(labels.Networks(), func(row sidecar.NetworkLabelRow) bool {
-				return row.NetworkId == sidecar.Id(network.NetworkId) && row.Root == userStoreLabelRoot && row.Label != ""
-			}) {
-				return errors.New("api has not named the network's label")
-			}
-			return nil
-		})
-		cancel()
-		if err != nil {
-			t.Fatalf("%s: %v", device.Name, err)
-		}
-		args, err := core.TlsForegroundComponentArgs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		component, err := sidecar.NewTlsComponent(world.T3().Context(), args)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := core.AddComponent(component); err != nil {
-			component.Close()
-			t.Fatal(err)
-		}
-		spki, err := worldTlsKeySpkiSha256(device)
-		if err != nil {
-			t.Fatal(err)
-		}
-		self.desktops = append(self.desktops, &programShareDesktop{device: device, spkiSha256: spki})
-		publishers = append(publishers, &dnsCertsPublisher{Network: &dnsCertsNetwork{WorldNetwork: network}, Device: device, Component: component, SidecarId: core.Identity().SidecarId})
+		publishers = append(publishers, self.startDesktop(ctx, t, world, network, device))
 	}
 	if bytes.Equal(self.desktops[0].spkiSha256, self.desktops[1].spkiSha256) {
 		t.Fatal("the two desktops share one TLS key")
 	}
+	self.orderCertificates(ctx, t, world, network, publishers)
+	return gates
+}
+
+// Starts one device's part of that, its gate installed: its sockets, the network's label and its tls component.
+func (self *programShareWorld) startDesktop(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, device *sidecart3.T3Device) *dnsCertsPublisher {
+	t.Helper()
+	core := device.Sidecar()
+	if err := world.StartSockets(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.AwaitSockets(ctx, device, self.stack.settings.Tls); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.AddComponent(core.NewNetworkLabelRefreshComponent(nil)); err != nil {
+		t.Fatal(err)
+	}
+	labels, err := core.NetworkLabels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	labelCtx, cancel := context.WithTimeout(ctx, self.stack.settings.Tls.Timeout)
+	err = dnsCertsRetry(labelCtx, self.stack.settings.Tls.RetryInterval, func() error {
+		if !slices.ContainsFunc(labels.Networks(), func(row sidecar.NetworkLabelRow) bool {
+			return row.NetworkId == sidecar.Id(network.NetworkId) && row.Root == userStoreLabelRoot && row.Label != ""
+		}) {
+			return errors.New("api has not named the network's label")
+		}
+		return nil
+	})
+	cancel()
+	if err != nil {
+		t.Fatalf("%s: %v", device.Name, err)
+	}
+	args, err := core.TlsForegroundComponentArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	component, err := sidecar.NewTlsComponent(world.T3().Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.AddComponent(component); err != nil {
+		component.Close()
+		t.Fatal(err)
+	}
+	spki, err := worldTlsKeySpkiSha256(device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.desktops = append(self.desktops, &programShareDesktop{device: device, spkiSha256: spki})
+	return &dnsCertsPublisher{Network: &dnsCertsNetwork{WorldNetwork: network}, Device: device, Component: component, SidecarId: core.Identity().SidecarId}
+}
+
+// Orders the certificate each publisher of network serves with, on its own key.
+func (self *programShareWorld) orderCertificates(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, publishers []*dnsCertsPublisher) {
+	t.Helper()
 	if err := world.T3().SyncGates(ctx, network.NetworkId, network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +316,6 @@ func (self *programShareWorld) startDesktops(ctx context.Context, t testing.TB, 
 			t.Fatalf("%s's certificate: %v\n%s", publisher.Device.Name, err, self.stack.DescribeCerts())
 		}
 	}
-	return gates
 }
 
 // Saves the program on the first desktop and shares it: the person's review there, and their approval on the phone.
@@ -359,6 +371,7 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 			t.Fatalf("the phone's card does not name %q: %s", want, shown.Text)
 		}
 	}
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, "anyone signed in with a URnetwork account")
 	shared, err := shares.Share(ctx, review.ReviewId, true)
 	if err != nil || shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
 		t.Fatalf("the approved share: %+v, %v", shared, err)
@@ -629,6 +642,7 @@ func (self *programShareWorld) checkPublic(ctx context.Context, t testing.TB, br
 			t.Fatalf("the public page lacks %q", want)
 		}
 	}
+	sayUserReview("a visitor", "the share's page", string(body), programShareName, programShareDescription)
 	for _, private := range []string{"counter", "Shelf counter", "checker", irevWorker, programShareInstructions} {
 		if strings.Contains(string(body), private) {
 			t.Fatalf("the public page shows %q", private)
@@ -804,6 +818,12 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 		}
 		for _, finding := range requests.Scan() {
 			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Source, finding.Form)
+		}
+		// the keys a service keeps for itself, each in the one Redis key its design gives it, as in the shared close
+		for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "tls_visitor_fleet_daily": "redis {vhk}tls:"} {
+			if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+				t.Fatal(err)
+			}
 		}
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 		if err != nil {

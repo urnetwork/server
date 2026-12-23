@@ -70,8 +70,8 @@ func TestComputeEnclaveLifecycle(t *testing.T) {
 		laptop.change(ctx, first, false)
 		laptop.awaitState(ctx, first.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		<-rooms[0].done
-		if rooms[0].bootErr != nil || !rooms[0].endedFirst {
-			t.Fatalf("the stopped guest ended with %v, before its room %t", rooms[0].bootErr, rooms[0].endedFirst)
+		if rooms[0].bootErr != nil || !rooms[0].revokedFirst {
+			t.Fatalf("the stopped guest ended with %v, revoked before its room was deleted %t", rooms[0].bootErr, rooms[0].revokedFirst)
 		}
 		if row := laptop.row(ctx, first.SidecarId); row.GetRevokedAt() == 0 {
 			t.Fatal("the stopped incarnation is still admitted")

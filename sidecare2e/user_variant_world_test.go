@@ -43,6 +43,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -179,6 +180,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
 	}
 	requireLoopbackOnly(t, "the variant world")
+	// api's one long poll of the process, which a phone reads its hints by while its tunnel is down
+	userVariantCleanup(t, controller.Testing_CloseSidecarSyncLongPoll)
 
 	table, err := sidecar.SidecarHostListV1()
 	if err != nil {
@@ -398,22 +401,32 @@ func (self *userVariantWorld) AddPhone(ctx context.Context, t testing.TB) *userS
 	return phone
 }
 
+// Has the case's close look through what the apps log, which is where this process does: a case whose every device is an
+// app has no other device's log.
+func (self *userVariantWorld) hearAppsLog(t testing.TB) {
+	t.Helper()
+	closing := caseCloseRunning.Load()
+	if closing == nil {
+		return
+	}
+	self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+		log, err := closing.readServiceLog()
+		if err != nil {
+			t.Errorf("read the apps' log: %v", err)
+			return nil
+		}
+		return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
+	})
+}
+
 func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdkPhone {
 	t.Helper()
 	openApp := self.Settings.OpenApp
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
-	if closing := caseCloseRunning.Load(); closing != nil && self.Phone == nil {
-		// the apps log where this process does, so a case whose only device is a phone has its log looked through too
-		self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
-			log, err := closing.readServiceLog()
-			if err != nil {
-				t.Errorf("read the apps' log: %v", err)
-				return nil
-			}
-			return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: "the apps", Body: log}}
-		})
+	if self.Phone == nil {
+		self.hearAppsLog(t)
 	}
 	components := slices.Clone(self.Settings.PhoneComponents)
 	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
@@ -628,7 +641,7 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
 	self.s5NativeUr = startUserStartSelectionDaemon(context.WithoutCancel(ctx), t, self.profile)
 	if err := self.waitReady(ctx); err != nil {
-		t.Fatalf("the %s's daemon did not start: %v", self.Name, err)
+		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
 	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
 }
@@ -1054,11 +1067,18 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 	core := self.Phone.app.Core()
 	// api takes one base a minute, and the phone's genesis may have been this minute's
 	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
-		plan, err := core.PlanAclPolicy(ctx, policy)
-		if err != nil {
-			return nil, fmt.Errorf("preview: %w", err)
+		for {
+			plan, err := core.PlanAclPolicy(ctx, policy)
+			if err != nil {
+				return nil, fmt.Errorf("preview: %w", err)
+			}
+			pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
+				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
+				continue
+			}
+			return pin, err
 		}
-		return core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
 	})
 	if err != nil {
 		t.Fatalf("save Dana's policy: %v", err)

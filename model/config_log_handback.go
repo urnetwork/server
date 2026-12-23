@@ -18,7 +18,8 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The hosted head reserved at a payment inside grace, the one request allowed to continue it, and its receipt.
+// The hosted head reserved at a payment inside grace, or when a store took the log, the one request allowed to
+// continue it, and its receipt.
 // A retry can finish writing its immutable entries and return the same pin after the hosted log reopens.
 type configLogHandback struct {
 	id            server.Id
@@ -28,8 +29,11 @@ type configLogHandback struct {
 	adopted       *bridge.AuthPin
 }
 
+// Whether hand-backs are kept: while Community's local rules hold, and while this process does not know whether they do,
+// since a hosted log that waits for a hand-back it did not need only waits, and one that reopens without it forks.
 func configLogHandbackEnabled() bool {
-	return server.SidecarMg2Linked() && GetNetworkLogLocalSettings().CommunityLocal
+	settings := GetNetworkLogLocalSettings()
+	return server.SidecarMg2Linked() && (settings.CommunityLocal || settings.Unknown)
 }
 
 // Records the existing hosted head in the transaction that clears the financial grace. An unfinished hand-back
@@ -48,6 +52,70 @@ func recordConfigLogHandbackInTx(ctx context.Context, tx server.PgTx, networkId 
 			adopted_chain = NULL
 		WHERE network_config_handback.adopted_version IS NOT NULL
 	`, networkId, server.NewId()))
+}
+
+// Lets a Community network's hosted log go to the store that takes it, at pin, its tip (§7.9's downgrade row): an
+// Owner's device calls it before its store continues the log. The hand-back is recorded there and then, so whenever
+// the network pays again, inside a grace or after hosted copies kept on credits, api appends nothing until the log
+// comes back past pin (Adopt). The same call answers the same pin.
+func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, callerId sidecar.Id) (*bridge.AuthPin, error) {
+	if pin == nil || !configLogHandbackEnabled() {
+		return nil, configLogAdoptRefused(errors.New("no hosted log of this network goes to a store of its own"))
+	}
+	if err := self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
+		if log == nil || log.State().Base() == nil || !equalConfigLogHandbackPin(log.Pin(), pin) {
+			return configLogAdoptRefused(errors.New("the hosted log does not end at the pin"))
+		}
+		return configLogHandbackUploader(log.State(), callerId, self.now(), true)
+	}); err != nil {
+		var refused *ConfigLogError
+		if errors.As(err, &refused) {
+			return nil, refused
+		}
+		return nil, configLogHandbackUnavailable(nil, err)
+	}
+	var paid, released bool
+	var returnErr error
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			paid, released = false, false
+			head, err := lockNetworkAclHeadInTx(ctx, tx, networkId)
+			server.Raise(err)
+			if head == nil || !equalConfigLogHandbackPin(&bridge.AuthPin{Version: head.Version, Chain: head.Chain}, pin) {
+				return
+			}
+			// a hand-back that waits already stopped the log at this pin, and a payment since changes nothing of it
+			stopped := func() bool {
+				waits := false
+				err := tx.QueryRow(ctx, `
+					SELECT base_version = $2 AND base_chain = $3 AND adopted_version IS NULL
+					FROM network_config_handback WHERE network_id = $1
+				`, networkId, int64(pin.GetVersion()), pin.GetChain()).Scan(&waits)
+				if !errors.Is(err, pgx.ErrNoRows) {
+					server.Raise(err)
+				}
+				return waits
+			}
+			if released = stopped(); released {
+				return
+			}
+			if _, tier := loadNetworkTierWithConn(ctx, tx, networkId); tier.tier != NetworkTierFree {
+				paid = true
+				return
+			}
+			recordConfigLogHandbackInTx(ctx, tx, networkId)
+			released = stopped()
+		})
+	}, func(err error) { returnErr = err })
+	switch {
+	case returnErr != nil:
+		return nil, configLogHandbackUnavailable(pin, returnErr)
+	case paid:
+		return nil, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: pin, Err: errors.New("the network's plan keeps its log here")}
+	case !released:
+		return nil, configLogAdoptRefused(errors.New("the hosted log does not end at the pin"))
+	}
+	return pin, nil
 }
 
 func readConfigLogHandback(ctx context.Context, networkId server.Id) (handback *configLogHandback, returnErr error) {

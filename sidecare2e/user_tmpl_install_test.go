@@ -1,10 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// TMPL-1 to TMPL-5: a release template from its gallery to its weekly fixes. The product cannot offer a repository to
-// a preview yet, so each case's own test drives its first step on the real product, checks that it is refused with
-// nothing written, and reports the case as not run with what is missing. The parts beside them hold what the product
-// does: the gallery on the shipped program, and the plan, the approval, the first run, the verdicts and the guard on a
-// deployment's half that is the test's own (user_tmpl_checks_host_test.go).
+// TMPL-1 to TMPL-5: a release template from its gallery to its weekly fixes. TMPL-1 and TMPL-2 run whole on the
+// product's own provider (user_tmpl_hosted_test.go), TMPL-4 and TMPL-5 in user_tmpl_delivery_test.go. TMPL-3 in
+// user_tmpl_verdict_test.go. The parts here hold what the product does on a deployment's half that is the test's own
+// (user_tmpl_checks_host_test.go), with changes no real check would leave.
 package sidecare2e
 
 import (
@@ -26,63 +25,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// Asks for Guardrails on the product as shipped, from the app, the phone and the terminal, and ends the case not run.
-// A product that answers fails here, so the case cannot stay unwritten once it can be driven.
-func runTmplInstallProduct(t *testing.T, name, variant, missing string) {
-	t.Helper()
-	newUserVariantRun(t, name, variant)
-	withUserReviewDevices(t, 1, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
-		mail.host(ctx, t, func(desk *userReviewDesk) {
-			counts := func() tmplInstallCounts {
-				return countTmplInstall(ctx, t, desk.terminal.core, desk.vault, desk.writer, desk.model, nil)
-			}
-			before := counts()
-			for _, programs := range []*sdk.SidecarPrograms{desk.terminal.app.Programs(), desk.app.Programs()} {
-				raw, err := programs.Preview(tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi}))
-				if err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramTemplateUnavailable.Error()) {
-					t.Fatalf("the product now previews a template, so %s can be driven: %v\n%s", name, err, raw)
-				}
-			}
-			terminal := desk.terminal.terminal
-			output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "program", "new", "--template=guardrails", "--repo="+tmplInstallApi, "--dry-run"))
-			if err == nil || !strings.Contains(string(output), sidecar.ErrProgramTemplateUnavailable.Error()) {
-				t.Fatalf("the product now previews a template, so %s can be driven: %v\n%s", name, err, output)
-			}
-			if after := counts(); after != before {
-				t.Fatalf("a refused preview changed programs, requests, model calls or writes from %+v to %+v", before, after)
-			}
-		})
-	})
-	t.Skipf("%s is not run: %s", name, missing)
-}
-
-const tmplInstallMissing = "no product code implements ProgramTemplateProvider, which offers a repository to a preview, opens its checkout in the agents' enclave and pushes from it"
-
-// TMPL-1. The gallery and the preview of Guardrails for acme/api.
-func TestE2eUserTmpl1(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-1", userVariantHosted, tmplInstallMissing+", and no release carries the checksums of the templates' tools")
-}
-
-// TMPL-2. Install Guardrails with one tap, and its first run.
-func TestE2eUserTmpl2(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-2", "default", tmplInstallMissing+", the first run starts only when the install is asked for again after the approval, and no code marks its pull request ready after CI")
-}
-
-// TMPL-3. A verdict comes from each tool's own output over the base's configuration.
-func TestE2eUserTmpl3(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-3", "default", tmplInstallMissing+", and a run's result is shown nowhere and kept nowhere but in the runner's memory")
-}
-
-// TMPL-4. No run weakens the checks it is judged by.
-func TestE2eUserTmpl4(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-4", "default", tmplInstallMissing+", and no code asks \"Suppress SA4006 at api/user.go:42?\" or carries the answer into the next run, and no record holds a run's refusals")
-}
-
-// TMPL-5. The weekly fixes wait for a tap and go to one pull request.
-func TestE2eUserTmpl5(t *testing.T) {
-	runTmplInstallProduct(t, "TMPL-5", "default", tmplInstallMissing+", and a finished run is only retained: no code asks to open or update its pull request, or takes an unanswered one up again")
-}
 
 // What the release's gallery says of each template.
 var tmplInstallGallery = []sidecar.ProgramTemplateRow{
@@ -223,85 +165,116 @@ func TestE2eUserTmpl1Gallery(t *testing.T) {
 	variant.Complete()
 }
 
+// What the agents of Guardrails will read.
+var tmplInstallReads = "Goal\n" + tmplInstallGallery[0].Summary + "\nWhy\nA formatter settles style. Findings on a change are easier to fix while it is fresh.\nDone\n" +
+	"No formatting changes, new lint findings, unused suppressions or stale boundary violations. Baselines only shrink. Each suppression names its rule and reason.\n"
+
+// Holds a preview to the plan of Guardrails for acme/api at head: Go's checks, Dana's linter settings merged and not
+// replaced, the CI job, the budget and the scope.
+func checkTmplInstallPlan(t testing.TB, preview *sidecar.ProgramTemplatePreview, head string) {
+	t.Helper()
+	var tools []string
+	for _, check := range preview.Checks {
+		tools = append(tools, check.Language+" "+check.Tool+" "+check.Version+" "+check.Licence)
+	}
+	if want := []string{"Go gofumpt 0.12.0 BSD-3-Clause", "Go golangci-lint 2.15.0 GPL-3.0", "Go staticcheck 2026.2.2 MIT", "Go nolintlint 2.15.0 GPL-3.0", "Go depguard 2.15.0 GPL-3.0"}; !slices.Equal(tools, want) {
+		t.Errorf("the preview runs %q, want %q", tools, want)
+	}
+	if !preview.CanInstall || !preview.Hosted || preview.Base != head || preview.Trigger != tmplChecksTrigger ||
+		preview.RunNanoUsd != 1_000_000_000 || preview.MonthNanoUsd != 10_000_000_000 || preview.Prefix != "ur/guardrails/" || preview.Baseline != tmplInstallBaseline || preview.Tests != nil {
+		t.Errorf("the plan: %+v", preview)
+	}
+	if preview.Instructions != tmplInstallReads {
+		t.Errorf("the agent will read %q, want %q", preview.Instructions, tmplInstallReads)
+	}
+	files := map[string]sidecar.ProgramTemplateChange{}
+	for _, file := range preview.Files {
+		files[file.Path] = file
+	}
+	config, job := files[".golangci.yml"], files[".github/workflows/ur-guardrails.yml"]
+	if config.Action != "merge" || config.Before != tmplInstallGo(0)[".golangci.yml"] || job.Action != "new" {
+		t.Errorf("her settings are %q and the CI job is %q", config.Action, job.Action)
+	}
+	requireTmplInstallSays(t, "the merged settings", config.After, "- errcheck\n", "- gosec\n", "- staticcheck\n", "- nolintlint\n", "- depguard\n", "- gofumpt\n")
+	requireTmplInstallSays(t, "the CI job", job.After, "name: ur-guardrails\n", "gofumpt -l .", "golangci-lint run ", "staticcheck ./...", "persist-credentials: false\n")
+}
+
 // TMPL-1, the part the product can do. The desktop app, the phone's app and the terminal show one plan of Guardrails for
 // acme/api, with Dana's linter settings merged and not replaced, and reading it writes nothing. A language no check
 // covers is named and leaves the rest of the plan standing.
 func TestE2eUserTmpl1Preview(t *testing.T) {
 	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
-	board := tmplInstallGo(0)
-	board["mix.exs"] = "defmodule Board do\nend\n"
-	withTmplChecksWorld(t, "dana-preview", map[string]map[string]string{"api": tmplInstallGo(3), "board": board}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
+	withTmplChecksWorld(t, "dana-preview", tmplInstallPreviews(), func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
 		world.host.installOn(ctx, t, world.phone.core)
 		if err := world.phone.core.SetInferLocalEngine(world.model); err != nil {
 			t.Fatal(err)
 		}
-		before := world.installCounts(ctx, t)
 		preview := world.preview(t, "guardrails", tmplInstallApi)
-		var tools []string
-		for _, check := range preview.Checks {
-			tools = append(tools, check.Language+" "+check.Tool+" "+check.Version+" "+check.Licence)
+		if preview.Runner != tmplChecksRunner || preview.Zone != "UTC" {
+			t.Errorf("the plan runs in %s, in the zone %s", preview.Runner, preview.Zone)
 		}
-		if want := []string{"Go gofumpt 0.12.0 BSD-3-Clause", "Go golangci-lint 2.15.0 GPL-3.0", "Go staticcheck 2026.2.2 MIT", "Go nolintlint 2.15.0 GPL-3.0", "Go depguard 2.15.0 GPL-3.0"}; !slices.Equal(tools, want) {
-			t.Errorf("the preview runs %q, want %q", tools, want)
-		}
-		head, err := world.git.Head(ctx, tmplInstallApi, "main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !preview.CanInstall || preview.Base != head || preview.Runner != tmplChecksRunner || preview.Trigger != tmplChecksTrigger || preview.Zone != "UTC" ||
-			preview.RunNanoUsd != 1_000_000_000 || preview.MonthNanoUsd != 10_000_000_000 || preview.Prefix != "ur/guardrails/" || preview.Baseline != tmplInstallBaseline || preview.Tests != nil {
-			t.Errorf("the plan: %+v", preview)
-		}
-		reads := "Goal\n" + tmplInstallGallery[0].Summary + "\nWhy\nA formatter settles style. Findings on a change are easier to fix while it is fresh.\nDone\n" +
-			"No formatting changes, new lint findings, unused suppressions or stale boundary violations. Baselines only shrink. Each suppression names its rule and reason.\n"
-		if preview.Instructions != reads {
-			t.Errorf("the agent will read %q, want %q", preview.Instructions, reads)
-		}
-		files := map[string]sidecar.ProgramTemplateChange{}
-		for _, file := range preview.Files {
-			files[file.Path] = file
-		}
-		config, job := files[".golangci.yml"], files[".github/workflows/ur-guardrails.yml"]
-		if config.Action != "merge" || config.Before != tmplInstallGo(3)[".golangci.yml"] || job.Action != "new" {
-			t.Errorf("her settings are %q and the CI job is %q", config.Action, job.Action)
-		}
-		requireTmplInstallSays(t, "the merged settings", config.After, "- errcheck\n", "- gosec\n", "- staticcheck\n", "- nolintlint\n", "- depguard\n", "- gofumpt\n")
-		requireTmplInstallSays(t, "the CI job", job.After, "name: ur-guardrails\n", "gofumpt -l .", "golangci-lint run ", "staticcheck ./...", "persist-credentials: false\n")
-
-		if variant.Chaos {
-			// the phone reads its own member's record before it plans anything, on a vault host that has just come back
-			if err := world.Restart(WorldBlockEvs); err != nil {
-				t.Fatal(err)
-			}
-			variant.AddFaults(1)
-		}
-		request := tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi})
-		raw, err := world.phone.app.Programs().Preview(request)
-		onPhone := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
-		command := []string{"program", "new", "--template=guardrails", "--repo=" + tmplInstallApi, "--dry-run"}
-		printed := userReviewJson[sidecar.ProgramTemplatePreview](t, world.laptop.run(t, ctx, append(command, "--json")...), nil)
-		if preview.PreviewSha256 == "" || onPhone.PreviewSha256 != preview.PreviewSha256 || printed.PreviewSha256 != preview.PreviewSha256 {
-			t.Fatalf("three surfaces show three plans: %s, the phone %s, the terminal %s", preview.PreviewSha256, onPhone.PreviewSha256, printed.PreviewSha256)
-		}
-		requireTmplInstallSays(t, "ur program new --dry-run", world.laptop.run(t, ctx, command...),
-			"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n"+reads, "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
-			"new  .github/workflows/ur-guardrails.yml\n", "Only new packages may be added to go.sum.\n", "Baselines recorded on the first run in "+tmplInstallBaseline+"\n", "Runs in build1\n",
-			"weekly mon 06:00 (UTC), "+tmplChecksModel+" for quick_fix, $1.00 a run and $10.00 a month\n", "Only its own pull requests under ur/guardrails/, never the default branch.\n")
-
-		partial := world.preview(t, "guardrails", "acme/board")
-		if !slices.Equal(partial.Unsupported, []string{"Elixir"}) || !slices.Equal(partial.Languages, []string{"Go"}) || len(partial.Checks) != len(preview.Checks) || len(partial.Files) != len(preview.Files) {
-			t.Errorf("a repository with Elixir in it: %q, %q, %d checks and %d files", partial.Unsupported, partial.Languages, len(partial.Checks), len(partial.Files))
-		}
-		requireTmplInstallSays(t, "the terminal", world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo=acme/board", "--dry-run"), "Elixir: not supported\n", "Go  staticcheck 2026.2.2  MIT\n")
-		if after := world.installCounts(ctx, t); after != before {
-			t.Fatalf("reading a preview changed programs, requests, model calls, writes or the vault from %+v to %+v", before, after)
-		}
+		readTmplInstallPlans(ctx, t, variant, world)
 		if ran := len(world.host.ran(tmplInstallApi, "")) + len(world.host.ran("acme/board", "")); ran != 0 {
 			t.Fatalf("a preview ran %d checks", ran)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi})
 	})
 	variant.Complete()
+}
+
+// acme/api, and a repository that also holds a language no template supports.
+func tmplInstallPreviews() map[string]map[string]string {
+	board := tmplInstallGo(0)
+	board["mix.exs"] = "defmodule Board do\nend\n"
+	return map[string]map[string]string{"api": tmplInstallGo(3), "board": board}
+}
+
+// Reads the plans of both repositories on the app, the phone and at the terminal, and holds that reading writes nothing.
+func readTmplInstallPlans(ctx context.Context, t testing.TB, variant *userVariantRun, world *tmplChecksWorld) {
+	t.Helper()
+	before := world.installCounts(ctx, t)
+	preview := world.preview(t, "guardrails", tmplInstallApi)
+	head, err := world.git.Head(ctx, tmplInstallApi, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTmplInstallPlan(t, preview, head)
+	if preview.RunnerId != world.room.Sidecar().Identity().SidecarId || preview.Runner == "" || preview.Zone == "" {
+		t.Errorf("the plan runs in %s %q, in the zone %q", preview.RunnerId, preview.Runner, preview.Zone)
+	}
+
+	if variant.Chaos {
+		// the phone reads its own member's record before it plans anything, on a vault host that has just come back
+		if err := world.Restart(WorldBlockEvs); err != nil {
+			t.Fatal(err)
+		}
+		variant.AddFaults(1)
+	}
+	raw, err := world.phone.app.Programs().Preview(tmplChecksRequest(t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi}))
+	onPhone := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+	command := []string{"program", "new", "--template=guardrails", "--repo=" + tmplInstallApi, "--dry-run"}
+	printed := userReviewJson[sidecar.ProgramTemplatePreview](t, world.laptop.run(t, ctx, append(command, "--json")...), nil)
+	if preview.PreviewSha256 == "" || onPhone.PreviewSha256 != preview.PreviewSha256 || printed.PreviewSha256 != preview.PreviewSha256 {
+		t.Fatalf("three surfaces show three plans: %s, the phone %s, the terminal %s", preview.PreviewSha256, onPhone.PreviewSha256, printed.PreviewSha256)
+	}
+	shown := world.laptop.run(t, ctx, command...)
+	world.shows(tmplLaptop, "ur program new --dry-run", shown, tmplInstallApi)
+	world.shows(tmplPhone, "the app's preview", raw, tmplInstallApi)
+	requireTmplInstallSays(t, "ur program new --dry-run", shown,
+		"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n"+tmplInstallReads, "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
+		"new  .github/workflows/ur-guardrails.yml\n", "Only new packages may be added to go.sum.\n", "Baselines recorded on the first run in "+tmplInstallBaseline+"\n", "Runs in "+preview.Runner+"\n",
+		"weekly mon 06:00 ("+preview.Zone+"), "+tmplChecksModel+" for quick_fix, $1.00 a run and $10.00 a month\n", "Only its own pull requests under ur/guardrails/, never the default branch.\n")
+
+	partial := world.preview(t, "guardrails", "acme/board")
+	if !slices.Equal(partial.Unsupported, []string{"Elixir"}) || !slices.Equal(partial.Languages, []string{"Go"}) || len(partial.Checks) != len(preview.Checks) || len(partial.Files) != len(preview.Files) {
+		t.Errorf("a repository with Elixir in it: %q, %q, %d checks and %d files", partial.Unsupported, partial.Languages, len(partial.Checks), len(partial.Files))
+	}
+	requireTmplInstallSays(t, "the terminal", world.laptop.run(t, ctx, "program", "new", "--template=guardrails", "--repo=acme/board", "--dry-run"), "Elixir: not supported\n", "Go  staticcheck 2026.2.2  MIT\n")
+	if after := world.installCounts(ctx, t); after != before {
+		t.Fatalf("reading a preview changed programs, requests, model calls, writes or the vault from %+v to %+v", before, after)
+	}
+	if world.closing == nil {
+		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi})
+	}
 }
 
 // Where Guardrails records what a repository had before it.
@@ -314,6 +287,115 @@ func tmplInstallOld() map[string]string {
 		files[fmt.Sprintf("internal/store/part%02d.go", i)] = "package store\n\nimport \"os\"\n\n" + tmplInstallDrops(fmt.Sprintf("drop%02d", i), 7)
 	}
 	return files
+}
+
+// Holds the phone's approval of Guardrails to the preview, and answers the paths it lets the install change: the
+// previewed files, the baselines and the lockfile.
+func checkTmplInstallCard(t testing.TB, card *sdk.SidecarApprovalItem, preview *sidecar.ProgramTemplatePreview) []string {
+	t.Helper()
+	paths := []string{tmplInstallBaseline, "go.sum"}
+	for _, file := range preview.Files {
+		if file.Action == "adopt" {
+			t.Errorf("%s has %s already", preview.Repository, file.Path)
+		}
+		paths = append(paths, file.Path)
+	}
+	slices.Sort(paths)
+	requireTmplInstallSays(t, "the phone's approval", card.Text,
+		"Install template guardrails 1.0, SHA-256 "+preview.Sha256, "Repository "+preview.Repository+", own pull requests under ur/guardrails/ only, never the default branch",
+		"First run in the enclave, preview SHA-256 "+preview.PreviewSha256, "Runs weekly mon 06:00 in time zone "+preview.Zone, "Runner "+preview.Runner, "Budget $1.00 a run and $10.00 a month")
+	var approved []string
+	for line := range strings.Lines(card.Text) {
+		if _, name, ok := strings.Cut(line, ": File "); ok {
+			approved = append(approved, strings.TrimSpace(name))
+		}
+	}
+	if !slices.Equal(approved, paths) {
+		t.Fatalf("the phone's approval names the files %q, want %q:\n%s", approved, paths, card.Text)
+	}
+	return paths
+}
+
+// Holds what an install changed of base to the paths wanted and the preview's own texts, with every finding of
+// tmplInstallOld recorded, by the reader's own count of what the tool printed.
+func checkTmplInstallTree(t testing.TB, preview *sidecar.ProgramTemplatePreview, base, main map[string]string, want []string) {
+	t.Helper()
+	var touched []string
+	for name, text := range main {
+		if was, ok := base[name]; !ok || was != text {
+			touched = append(touched, name)
+		}
+	}
+	slices.Sort(touched)
+	if !slices.Equal(touched, want) || len(main) < len(base) {
+		t.Fatalf("the pull request changed %q, and Dana approved %q", touched, want)
+	}
+	for _, file := range preview.Files {
+		if main[file.Path] != file.After {
+			t.Fatalf("the pull request held another %s than the preview", file.Path)
+		}
+	}
+	recorded, places := *userReviewJson[map[string][]string](t, main[tmplInstallBaseline], nil), map[string]int{}
+	for _, finding := range recorded["golangci-lint"] {
+		places[userReviewJson[struct{ Pos struct{ Filename string } }](t, finding, nil).Pos.Filename]++
+	}
+	if len(recorded) != len(preview.Checks) || len(recorded["golangci-lint"]) != 214 || len(places) != 31 || places["api/user.go"] != 4 || !strings.Contains(recorded["golangci-lint"][0], `"Line":42`) {
+		t.Fatalf("the baseline of %d tools records %d findings of golangci-lint in %d files", len(recorded), len(recorded["golangci-lint"]), len(places))
+	}
+}
+
+// Holds the description of an install of tmplInstallOld to what Dana needs to know, and main to no protection yet.
+func checkTmplInstallBody(t testing.TB, world *tmplChecksWorld, pull *computetest.FakeGitPull, preview *sidecar.ProgramTemplatePreview) {
+	t.Helper()
+	requireTmplInstallSays(t, "the pull request", pull.Body, "Guardrails 1.0, SHA-256 "+preview.Sha256+"\n", "214 findings in 31 files here already, recorded in `"+tmplInstallBaseline+"` so they hold nothing.",
+		"add `ur-guardrails` to the required status checks in your own branch protection. This program never changes it.")
+	if protection, err := world.git.Protection(pull.Repository, "main"); err != nil || protection != nil {
+		t.Fatalf("the install changed main's protection to %+v: %v", protection, err)
+	}
+}
+
+// Holds an installed program's page and its record to the template, its version and its hash.
+func checkTmplInstallRecord(ctx context.Context, t testing.TB, world *tmplChecksWorld, installed *sidecar.ProgramTemplateResult, preview *sidecar.ProgramTemplatePreview) {
+	t.Helper()
+	page := userReviewJson[sidecar.ProgramPage](t, world.laptop.run(t, ctx, "program", "show", installed.Program.String(), "--json"), nil)
+	if page.Program == nil || page.Program.Name != "Guardrails" || page.Schedule == nil || page.Schedule.Trigger != tmplChecksTrigger {
+		t.Fatalf("ur program show: %+v", page)
+	}
+	store, err := world.laptop.core.ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := store.Get(ctx, installed.Program)
+	if err != nil || version.Program.Kind != sidecar.ProgramKindTemplate || version.Program.Template == nil || version.Program.Template.Id != "guardrails" ||
+		version.Program.Template.Version != "1.0" || version.Program.Template.Sha256 != preview.Sha256 {
+		t.Fatalf("the record's template: %v", err)
+	}
+}
+
+// Has a Harness's agent type an install at Dana's terminal, which refuses it: every ur from here on has this process,
+// that Harness's own, for a parent.
+func refuseTmplInstallAgent(ctx context.Context, t testing.TB, world *tmplChecksWorld, repository string) {
+	t.Helper()
+	process, err := sidecar.SystemProcessTable().Process(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := world.laptop.core.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Create(ctx, &sidecar.RunFile{RunId: sidecar.NewId(), Harness: "claude-code", ProcessId: process.Identity.Pid, ProcessStartMillis: process.Identity.StartMillis}); err != nil {
+		t.Fatal(err)
+	}
+	asked := world.installCounts(ctx, t)
+	terminal := world.laptop.terminal
+	refused, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "program", "new", "--template=dead-code", "--repo="+repository))
+	if err == nil || !strings.Contains(string(refused), "person_act") {
+		t.Fatalf("an agent's install was not refused: %v\n%s", err, refused)
+	}
+	if after := world.installCounts(ctx, t); after.programs != asked.programs || after.requests != asked.requests || after.writes != asked.writes {
+		t.Fatalf("an agent's install changed %+v to %+v", asked, after)
+	}
 }
 
 // TMPL-2, the part the product can do. One approval on Dana's phone names all an install may do, and nothing is written
@@ -334,26 +416,7 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		programs, before := world.laptop.app.Programs(), world.installCounts(ctx, t)
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		request, card := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi}, preview)
-		changed := []string{tmplInstallBaseline, "go.sum"}
-		for _, file := range preview.Files {
-			if file.Action == "adopt" {
-				t.Errorf("%s has %s already", tmplInstallApi, file.Path)
-			}
-			changed = append(changed, file.Path)
-		}
-		slices.Sort(changed)
-		requireTmplInstallSays(t, "the phone's approval", card.Text,
-			"Install template guardrails 1.0, SHA-256 "+preview.Sha256, "Repository "+tmplInstallApi+", own pull requests under ur/guardrails/ only, never the default branch",
-			"First run in the enclave, preview SHA-256 "+preview.PreviewSha256, "Runs weekly mon 06:00 in time zone UTC", "Runner build1", "Budget $1.00 a run and $10.00 a month")
-		var approved []string
-		for line := range strings.Lines(card.Text) {
-			if _, name, ok := strings.Cut(line, ": File "); ok {
-				approved = append(approved, strings.TrimSpace(name))
-			}
-		}
-		if !slices.Equal(approved, changed) {
-			t.Fatalf("the phone's approval names the files %q, want %q:\n%s", approved, changed, card.Text)
-		}
+		changed := checkTmplInstallCard(t, card, preview)
 		// a second tap before her answer files nothing more, and nothing runs or leaves
 		raw, err := programs.Install(request)
 		if again := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err); again.Pending != card.ApprovalId.String() {
@@ -377,29 +440,9 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		if calls := len(world.model.Calls()); calls != before.calls {
 			t.Fatalf("the first run called a model %d times", calls-before.calls)
 		}
-		main := world.files(ctx, t, tmplInstallApi)
-		var touched []string
-		for name, text := range main {
-			if was, ok := base[name]; !ok || was != text {
-				touched = append(touched, name)
-			}
-		}
-		slices.Sort(touched)
-		if !slices.Equal(touched, changed) || len(main) < len(base) || main["go.sum"] != added {
-			t.Fatalf("the pull request changed %q, and Dana approved %q", touched, changed)
-		}
-		for _, file := range preview.Files {
-			if main[file.Path] != file.After {
-				t.Fatalf("the pull request held another %s than the preview", file.Path)
-			}
-		}
-		// every finding is recorded, by the reader's own count of what the tool printed
-		recorded, places := *userReviewJson[map[string][]string](t, main[tmplInstallBaseline], nil), map[string]int{}
-		for _, finding := range recorded["golangci-lint"] {
-			places[userReviewJson[struct{ Pos struct{ Filename string } }](t, finding, nil).Pos.Filename]++
-		}
-		if len(recorded) != len(preview.Checks) || len(recorded["golangci-lint"]) != 214 || len(places) != 31 || places["api/user.go"] != 4 || !strings.Contains(recorded["golangci-lint"][0], `"Line":42`) {
-			t.Fatalf("the baseline of %d tools records %d findings of golangci-lint in %d files", len(recorded), len(recorded["golangci-lint"]), len(places))
+		checkTmplInstallTree(t, preview, base, world.files(ctx, t, tmplInstallApi), changed)
+		if main := world.files(ctx, t, tmplInstallApi); main["go.sum"] != added {
+			t.Fatalf("the install left another go.sum:\n%s", main["go.sum"])
 		}
 
 		// the new job itself ran on the pull request, and the 214 it recorded hold nothing
@@ -408,12 +451,7 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 			t.Fatalf("the install's own job ended %+v", job)
 		}
 		// what the description says is what makes the check hold a merge, and no program did it before her
-		body := opened.Body
-		requireTmplInstallSays(t, "the pull request", body, "Guardrails 1.0, SHA-256 "+preview.Sha256+"\n", "214 findings in 31 files here already, recorded in `"+tmplInstallBaseline+"` so they hold nothing.",
-			"add `ur-guardrails` to the required status checks in your own branch protection. This program never changes it.")
-		if protection, err := world.git.Protection(tmplInstallApi, "main"); err != nil || protection != nil {
-			t.Fatalf("the install changed main's protection to %+v: %v", protection, err)
-		}
+		checkTmplInstallBody(t, world, opened, preview)
 		if err := world.git.Protect(tmplInstallApi, "main", tmplChecksDana, &computetest.FakeGitProtection{RequiredChecks: []string{"ur-guardrails"}}); err != nil {
 			t.Fatal(err)
 		}
@@ -434,19 +472,7 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 		if err := world.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		page := userReviewJson[sidecar.ProgramPage](t, world.laptop.run(t, ctx, "program", "show", installed.Program.String(), "--json"), nil)
-		if page.Program == nil || page.Program.Name != "Guardrails" || page.Schedule == nil || page.Schedule.Trigger != tmplChecksTrigger {
-			t.Fatalf("ur program show: %+v", page)
-		}
-		store, err := world.laptop.core.ProgramStore()
-		if err != nil {
-			t.Fatal(err)
-		}
-		version, err := store.Get(ctx, installed.Program)
-		if err != nil || version.Program.Kind != sidecar.ProgramKindTemplate || version.Program.Template == nil || version.Program.Template.Id != "guardrails" ||
-			version.Program.Template.Version != "1.0" || version.Program.Template.Sha256 != preview.Sha256 {
-			t.Fatalf("the record's template: %v", err)
-		}
+		checkTmplInstallRecord(ctx, t, world, installed, preview)
 		qualification.checkpoint(t, world.World)
 
 		// the same install at the terminal, once Dana presses return and once she says yes
@@ -482,128 +508,8 @@ func TestE2eUserTmpl2Install(t *testing.T) {
 			}
 		}
 
-		// a harness this process stands for typed the command: every ur below has it for a parent
-		process, err := sidecar.SystemProcessTable().Process(os.Getpid())
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs, err := world.laptop.core.Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := runs.Create(ctx, &sidecar.RunFile{RunId: sidecar.NewId(), Harness: "claude-code", ProcessId: process.Identity.Pid, ProcessStartMillis: process.Identity.StartMillis}); err != nil {
-			t.Fatal(err)
-		}
-		asked = world.installCounts(ctx, t)
-		terminal := world.laptop.terminal
-		refused, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "program", "new", "--template=dead-code", "--repo="+jobs))
-		if err == nil || !strings.Contains(string(refused), "person_act") {
-			t.Fatalf("an agent's install was not refused: %v\n%s", err, refused)
-		}
-		if after := world.installCounts(ctx, t); after.programs != asked.programs || after.requests != asked.requests || after.writes != asked.writes {
-			t.Fatalf("an agent's install changed %+v to %+v", asked, after)
-		}
+		refuseTmplInstallAgent(ctx, t, world, jobs)
 		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "branch": "ur/guardrails/install"})
-		qualification.checkpoint(t, world.World)
-		qualification.finish(t)
-	})
-}
-
-// TMPL-3, the part the product can do. The agents say they are done each time. What the tools print over the base's
-// settings says otherwise: errcheck's three findings outlive an edit that turns it off, deadcode's exit 0 hides no
-// function, and half a report of staticcheck's is a broken check. A test the run adds counts beside the base's own.
-func TestE2eUserTmpl3Verdict(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-3 verdict", 3)
-	const clean = "api/clean.go"
-	files := tmplInstallGo(0)
-	files[".golangci.yml"] = "version: \"2\"\nlinters:\n  enable:\n    - errcheck\n    - gocritic\n"
-	files["api/gates.go"] = tmplChecksCritic(1, 12)
-	files["api/old.go"] = "package api\n\nfunc OldToken() string {\n\treturn \"\"\n}\n\nfunc OldName() string {\n\treturn \"\"\n}\n"
-	simplify := func(tree map[string]string) {
-		tree["api/gates.go"] = strings.ReplaceAll(tree["api/gates.go"], " == true", "")
-	}
-	careless := func(tree map[string]string) {
-		simplify(tree)
-		tree[clean] = "package api\n\nimport \"os\"\n\n" + tmplInstallDrops("clean", 3)
-	}
-	withTmplChecksWorld(t, "dana-verdict", map[string]map[string]string{"api": files}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
-		world.host.witness = tmplInstallWitness
-		guardrails, _ := world.install(ctx, t, "guardrails", tmplInstallApi)
-		sweep, _ := world.install(ctx, t, "dead-code", tmplInstallApi)
-		if guardrails.Findings != 12 || sweep.Findings != 2 {
-			t.Fatalf("the first runs recorded %d and %d findings", guardrails.Findings, sweep.Findings)
-		}
-		test := func(name, body string) string { return "\nfunc " + name + "(t *testing.T) {\n\t" + body + "\n}\n" }
-		agent := world.installAgent(tmplInstallApi, "guardrails",
-			[]tmplInstallFix{
-				func(tree map[string]string) {
-					careless(tree)
-					tree[".golangci.yml"] = strings.Replace(tree[".golangci.yml"], "linters:\n", "linters:\n  disable:\n    - errcheck\n", 1)
-				},
-				careless, careless,
-			},
-			[]tmplInstallFix{func(tree map[string]string) {
-				simplify(tree)
-				tree[clean] = "// staticcheck stops here\npackage api\n"
-			}},
-			[]tmplInstallFix{
-				func(tree map[string]string) {
-					simplify(tree)
-					tree["api/user_test.go"] += test("TestForgetAgain", "Forget(nil)")
-				},
-				func(tree map[string]string) {
-					simplify(tree)
-					tree["api/user.go"] += "\nfunc kept(name string) bool {\n\treturn name == reserved[0]\n}\n"
-					tree["api/user_test.go"] += test("TestKept", "if kept(\"\") {\n\t\tt.Error(\"an empty name is kept\")\n\t}")
-				},
-			})
-		sweeper := world.installAgent(tmplInstallApi, "dead-code")
-		qualification.checkpoint(t, world.World)
-
-		// twelve fixed, three more made and the linter that finds them turned off
-		world.installMonday(ctx, t, []string{tmplInstallApi}, 2)
-		const refusal = "Refused: your change edits the check configuration at .golangci.yml. Propose it separately."
-		world.requireInstallStopped(ctx, t, "the run that turned errcheck off", guardrails.Schedule, 1, "Check failed: errcheck 3\n", refusal)
-		if told := agent.last(t, 3); strings.Count(told[0], "boolExprSimplify") != 12 || told[1] != refusal || !strings.Contains(told[2], "errcheck") {
-			t.Fatalf("the attempts were told %q", told)
-		}
-		if lints := world.installLints(t, tmplInstallApi); !slices.EqualFunc(lints, []map[string]int{{"gocritic": 12}, {"errcheck": 3}, {"errcheck": 3}, {"errcheck": 3}}, maps.Equal) {
-			t.Fatalf("golangci-lint found %v on the base and after each attempt", lints)
-		}
-		// deadcode ends well and lists two functions, which three attempts at nothing do not change
-		world.requireInstallStopped(ctx, t, "the sweep", sweep.Schedule, 1, "Check failed: deadcode 2\n")
-		sweeper.last(t, 3)
-		swept := slices.DeleteFunc(world.host.ran(tmplInstallApi, "run"), func(command *tmplChecksCommand) bool { return command.Check.Tool != "deadcode" })
-		if len(swept) != 4 {
-			t.Fatalf("the sweep read deadcode %d times", len(swept))
-		}
-		for _, command := range swept {
-			if command.Exit != 0 || !strings.Contains(command.Output, "OldToken") || !strings.Contains(command.Output, "OldName") {
-				t.Fatalf("deadcode ended %d with %s", command.Exit, command.Output)
-			}
-		}
-		qualification.checkpoint(t, world.World)
-
-		// staticcheck dies with the code it ends with on a finding, in the middle of a line
-		world.installMonday(ctx, t, []string{tmplInstallApi}, 4)
-		world.requireInstallStopped(ctx, t, "the run staticcheck broke in", guardrails.Schedule, 2, "Check broken: staticcheck's output can't be read")
-		agent.last(t, 1)
-		torn := slices.ContainsFunc(world.host.ran(tmplInstallApi, "run"), func(command *tmplChecksCommand) bool {
-			return command.Check.Tool == "staticcheck" && command.Exit == 1 && strings.HasSuffix(command.Output, `"severity":"err`)
-		})
-		if !torn {
-			t.Fatal("staticcheck never died")
-		}
-
-		world.installMonday(ctx, t, []string{tmplInstallApi}, 6)
-		review := world.installKept(ctx, t, "the run with a test of its own", guardrails.Schedule, 3)
-		if told := agent.last(t, 2); !strings.Contains(told[1], "new test acme.example/api/api/TestForgetAgain did not fail on the base") {
-			t.Fatalf("a test that proves nothing was not sent back: %q", told)
-		}
-		if tests := review.Candidate["api/user_test.go"]; review.Fixed != 12 || review.Left != 0 || review.Attempts != 2 || strings.Count(tests, "\nfunc Test") != 3 || !strings.HasPrefix(tests, files["api/user_test.go"]) {
-			t.Fatalf("the kept result fixed %d, left %d after %d attempts with these tests:\n%s", review.Fixed, review.Left, review.Attempts, tests)
-		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "boolExprSimplify", "refusal": "edits the check configuration", "function": "OldToken"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})

@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -18,10 +19,12 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Pays through the real model while the hosted copy is on a grace. Paid gates immediately see the old hosted head.
+// Pays through the real model while the hosted copy is on a grace. Paid gates immediately see the old hosted head. It
+// holds the rules before entry 23, under which Pro's payment makes the hosted store current again (§48.11).
 func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	t.Helper()
 	ctx := t.Context()
+	t.Cleanup(model.Testing_SetNetworkStoragePlanRules(false))
 	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	networkId := test.networkId
 	model.Testing_CreateNetwork(ctx, networkId, "renewal-"+networkId.String(), server.NewId())
@@ -146,5 +149,56 @@ func TestConfigLogAdoptPaidRenewalEmptyPin(t *testing.T) {
 		if _, err := test.adopt(test.renewal(test.past), test.caller()); err == nil {
 			t.Fatal("a later continuation reopened a consumed hand-back")
 		}
+	})
+}
+
+// An Owner's device whose store takes the hosted log over has api stop it at its tip: with no grace in between, a
+// payment after that leaves api taking no entry until the log comes back, and a retry after the payment still answers.
+// Nobody else stops it, no other pin does, and no network whose plan keeps its log at api.
+func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		test := newConfigLogAdoptRenewalTest(t, testConfigLogCoreCluster, false)
+		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		model.Testing_CreateNetwork(ctx, test.networkId, "release-"+test.networkId.String(), server.NewId())
+		if _, err := model.AdvanceNetworkAclHead(ctx, test.networkId, test.adopted.GetVersion(), test.adopted.GetChain(), false); err != nil {
+			t.Fatal(err)
+		}
+		pay := func() {
+			now := server.NowUtc()
+			model.AddTransferBalance(ctx, &model.TransferBalance{
+				NetworkId: test.networkId, StartTime: now.Add(-time.Minute), EndTime: now.Add(time.Hour),
+				StartBalanceByteCount: model.Gib, BalanceByteCount: model.Gib, Pro: true,
+			})
+		}
+		refused := func(what string, pin *bridge.AuthPin, callerId sidecar.Id, status int) {
+			t.Helper()
+			if _, err := test.sequencer.Release(ctx, test.networkId, pin, callerId); err == nil {
+				t.Fatalf("%s was let go", what)
+			} else if have, code := configLogAdoptRefusal(err); have != status {
+				t.Fatalf("%s was refused %d %s: %v", what, have, code, err)
+			}
+		}
+		refused("the log at another pin", &bridge.AuthPin{Version: test.adopted.GetVersion() + 1, Chain: test.adopted.GetChain()}, test.caller().SidecarId, http.StatusForbidden)
+		refused("the log to a stranger", test.adopted, sidecar.NewId(), http.StatusForbidden)
+		if frozen, err := model.NetworkAclLogFrozenInGrace(ctx, test.networkId); err != nil || frozen {
+			t.Fatalf("a refused release stopped the log: %v (%v)", frozen, err)
+		}
+		if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
+			t.Fatalf("the Owner's release answered %v (%v)", pin, err)
+		}
+		pay()
+		if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
+			t.Fatalf("the same release after a payment answered %v (%v)", pin, err)
+		}
+		if _, err := test.sequencer.AppendTick(ctx, test.networkId, &bridge.ApiTick{}); err == nil {
+			t.Fatal("api went on with a log another store has")
+		} else if _, code := configLogAdoptRefusal(err); code != model.ConfigLogCodeLocalStore {
+			t.Fatalf("api's append after the release: %v", err)
+		}
+		if pin, err := test.adopt(&model.ConfigLogAdoption{Pin: test.adopted}, test.caller()); err != nil || !proto.Equal(pin, test.adopted) {
+			t.Fatalf("the log handed back answered %v (%v)", pin, err)
+		}
+		refused("a paid network's log", test.adopted, test.caller().SidecarId, http.StatusConflict)
 	})
 }
