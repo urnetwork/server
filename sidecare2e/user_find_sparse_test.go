@@ -127,20 +127,22 @@ func (self *userFind3SparseJourney) searchTerminal(ctx context.Context, t testin
 	whole := self.tree.checkout(ctx, t)
 	check := func(want []string, args ...string) {
 		t.Helper()
-		command := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{dir})...)
+		// a terminal's search is of the folder it stands in
+		command := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, args, []string{"."})...)
+		command.Dir = dir
 		var output, said bytes.Buffer
 		command.Stdout, command.Stderr = &output, &said
 		err := command.Run()
 		var exit *exec.ExitError
 		if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1 && output.Len() == 0) || said.Len() != 0 {
-			t.Fatalf("ur rg %q over the sparse clone: %v (%s)", args, err, said.String())
+			t.Fatalf("ur rg %q over the sparse clone: %v (%s) %s", args, err, said.String(), output.String())
 		}
 		printed := output.String()
 		showUserFind(userVariantLaptop, "ur rg", printed)
 		if err != nil {
 			printed += userFindNoMatch
 		}
-		if wanted := userFindRipgrep(ctx, t, whole, dir, args...); printed != wanted {
+		if wanted := strings.ReplaceAll(userFindRipgrep(ctx, t, whole, dir, args...), dir, "."); printed != wanted {
 			t.Fatalf("ur rg %q over the sparse clone printed\n%s\nripgrep over the whole checkout printed\n%s", args, printed, wanted)
 		}
 		if held := self.held(t, dir); !slices.Equal(held, want) {

@@ -451,7 +451,9 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 		t.Fatalf("the search open across the erasure went on: %+v with %d hits", stale.progress, stale.hits.Len())
 	}
 	// The erasure ends the vault's index too, until a device that writes it lands the next. Meanwhile the note may be
-	// missing, never the claim shown, and the search says that it covers less than there is.
+	// missing, never the claim shown, and the phone knows that its search leaves the vault out.
+	vault := sidecar.Id(vaultId.Bytes())
+	silent := 0
 	if err := waitUserFind(ctx, t, func() error {
 		listed, progress := []string{}, (*sdk.SidecarSearchProgress)(nil)
 		func() {
@@ -469,10 +471,19 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 		if slices.Equal(listed, []string{userFindNoteText}) {
 			return nil
 		}
-		if progress.Code == "" && progress.Waiting == "" && progress.Uncovered == 0 {
-			t.Errorf("after the erasure the phone's search shows %q and says nothing is missing: %+v", listed, progress)
+		status, err := self.phone.core.GetSearchStatus(&vault)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return fmt.Errorf("it shows %q, %d changes uncovered (%q %q)", listed, progress.Uncovered, progress.Code, progress.Waiting)
+		if progress.Code == "" && progress.Waiting == "" && progress.Uncovered == 0 && len(status.Excluded) == 0 {
+			// the next index may have come between the search and the status, but not twice
+			if silent += 1; silent == 2 {
+				t.Fatalf("after the erasure the phone's search shows %q and says nothing is missing: %+v, %+v", listed, progress, status)
+			}
+		} else {
+			silent = 0
+		}
+		return fmt.Errorf("it shows %q, %d changes uncovered (%q %q), %d of the vault's logs left out", listed, progress.Uncovered, progress.Code, progress.Waiting, len(status.Excluded))
 	}); err != nil {
 		t.Fatalf("the note after the erasure: %v", err)
 	}
@@ -482,6 +493,8 @@ func (self *userFind1Journey) eraseWhileOpen(ctx context.Context, t testing.TB, 
 // after the run's taint.
 func (self *userFind1Journey) withholdUntrusted(ctx context.Context, t testing.TB, session *mcpclient.ClientSession) {
 	t.Helper()
+	// the app's own index of the repo, which its Harness searches at the end
+	self.docs.awaitWord(ctx, t, self.desk, "harbor")
 	written, err := self.desk.core.EvsClient().Repo(self.docs.id).Write(ctx, &sidecar.EvsWriteArgs{
 		Path: userFindImportPath, Content: strings.NewReader(userFindImportText), Size: int64(len(userFindImportText)), Tainted: true,
 	})
