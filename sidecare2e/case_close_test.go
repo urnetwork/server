@@ -143,6 +143,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Frame: "connect.(*AddrGenerator).run", Rest: "select",
 			Reason: "the two pools of local addresses a process opens at its first tunnel, one a family, which every later one draws from",
 		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.(*p2pStreamProbeObserverDispatcher).start", Rest: "chan receive",
+			Reason: "the workers a process starts at its first probe of a direct stream, which hand each event to whoever watches",
+		},
 	)
 	privacy := sidecartest.DefaultCasePrivacySettings()
 	// every world installs the hook, and its services alone make keys
@@ -897,7 +901,7 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 				// evs tells what crossed it for each network as each request ends, beside the batches it bills by
 				if readErr = world.evsUsage.Complete(); readErr == nil {
 					for _, network := range networks {
-						readState.CauseMostDraws[sidecar.QuotaMeterEvs+" "+network.Name] = world.evsUsage.TransferByteCount(connect.Id(network.NetworkId))
+						readState.CauseDraws[sidecar.QuotaMeterEvs+" "+network.Name] = world.evsUsage.TransferByteCount(connect.Id(network.NetworkId))
 					}
 				}
 			}
@@ -926,7 +930,7 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
 	}
-	state := &sidecartest.CaseLedgerState{OpeningAmounts: map[string]int64{}, Amounts: map[string]int64{}, CauseMostDraws: map[string]int64{}}
+	state := &sidecartest.CaseLedgerState{OpeningAmounts: map[string]int64{}, Amounts: map[string]int64{}, CauseDraws: map[string]int64{}}
 	networkNames := map[server.Id]string{}
 	for _, network := range networks {
 		networkNames[network.NetworkId] = network.Name
@@ -1243,6 +1247,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		admissions, versions := "admission to "+name, "file version in "+name
 		for _, deviceName := range each.deviceNames {
 			effects.Did(admissions, deviceName)
+			self.Screens().Admitted(deviceName)
 		}
 		effects.Read(admissions, func(ctx context.Context) ([]string, error) {
 			if err := each.client.CatchUp(ctx); err != nil {
@@ -1540,7 +1545,11 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 				ON CONFLICT (network_id, usage_day, meter) DO UPDATE SET quantity = network_service_usage.quantity + 1
 			`, network.NetworkId, sidecar.QuotaMeterEvs))
 		})
-		// and a compute account whose lots and charges come to another balance
+		// and a compute account whose lots and charges come to another balance, and one that has lost its balance's row
+		unbooked, err := world.T3().AddNetwork(ctx, "unbooked")
+		if err != nil {
+			t.Fatal(err)
+		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO compute_lot (lot_id, network_id, kind, market, market_ref, amount_nano_usd, remaining_nano_usd, create_time)
@@ -1556,6 +1565,14 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 				VALUES ($1, 701, $2, 0, 1, now())
 				ON CONFLICT (network_id) DO UPDATE SET settled_nano_usd = 701
 			`, network.NetworkId, int16(computemodel.ComputeAccountStateActive)))
+			// and a lot of a network deleted long ago, which is no fault
+			for _, lotNetworkId := range []server.Id{unbooked.NetworkId, server.NewId()} {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO compute_lot (lot_id, network_id, kind, market, market_ref, amount_nano_usd, remaining_nano_usd, create_time)
+					VALUES ($1, $2, $3, $4, 'case-unbooked-' || $2::text, 500, 500, now())
+				`, server.NewId(), lotNetworkId, int16(computemodel.ComputeLotKindPurchase), int16(computemodel.ComputeMarketStripe)))
+			}
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_account WHERE network_id = $1`, unbooked.NetworkId))
 		})
 		compute := closing.computeLedger(network.T3Network)
 		compute.Moves("credits "+network.Name, network.Name, 1000)
@@ -1654,6 +1671,7 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		{sidecartest.CaseCheckSurprises, "case planted daemon error"},
 		{sidecartest.CaseCheckSurprises, "case_planted_alarm_total"},
 		{sidecartest.CaseCheckSurprises, "holds 701 nanodollars, and its lots and charges come to 700"},
+		{sidecartest.CaseCheckSurprises, "holds 0 nanodollars, and its lots and charges come to "},
 		{sidecartest.CaseCheckLeftovers, "TestE2eCaseCloseFindsEachPlantedFault"},
 		{sidecartest.CaseCheckLeftovers, listener.Addr().String()},
 		{sidecartest.CaseCheckLeftovers, "/bin/sleep"},
