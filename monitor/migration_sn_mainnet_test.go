@@ -6,6 +6,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -410,28 +411,39 @@ func TestMigrationsMainnetOriginalSchemaFaultsReachSignal(t *testing.T) {
 // Project disabled/replica-only states of each real FK's four internal guards;
 // an always-enabled projection and the unchanged catalog remain healthy. The
 // added cascading dependency is a physical transaction owned by this fixture.
+//
+// Every four keys are a test of their own, with their own database and their own
+// snMainnetMigrationFixtureBudget: on 2026-12-23 the eight took 526 s of it
+// alone, and 1,063 s beside three other parts of the package.
 func TestMigrationsMainnetOriginalForeignKeyCustody(t *testing.T) {
 	var observed []snMainnetMigrationAlertObservation
+	foreignKeys := []struct {
+		version                   int
+		child, parent, definition string
+	}{
+		{version: 771, child: "provider_work_cut", parent: "provider_work_request", definition: "FOREIGN KEY (request_hash) REFERENCES provider_work_request(request_hash)"},
+		{version: 772, child: "wallet_mapping_consent", parent: "wallet_mapping_challenge", definition: "FOREIGN KEY (nonce) REFERENCES wallet_mapping_challenge(nonce)"},
+		{version: 773, child: "verify_original_request_lookup", parent: "verify_original_transition", definition: "FOREIGN KEY (trail_id, previous_depth) REFERENCES verify_original_transition(trail_id, previous_depth)"},
+		{version: 776, child: "provider_work_session_receipt", parent: "provider_work_session_event", definition: "FOREIGN KEY (client_id, sequence) REFERENCES provider_work_session_event(client_id, sequence)"},
+		{version: 777, child: "st_operator_gas_reservation", parent: "st_transaction_intent", definition: "FOREIGN KEY (intent_id) REFERENCES st_transaction_intent(intent_id)"},
+		{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
+		{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
+		{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_policy", definition: "FOREIGN KEY (policy_sha256) REFERENCES st_operator_gas_policy(policy_sha256)"},
+	}
+	for keys := range slices.Chunk(foreignKeys, 4) {
+		t.Run(keys[0].child+"-"+keys[0].parent, func(t *testing.T) {
+			snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
+				ctx, cancel := snMainnetMigrationFixtureContext(t)
+				defer cancel()
+				session := newMigrationPlannedSession(t, ctx)
+				defer session.close(t)
+				for _, foreignKey := range keys {
+					observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, foreignKey.version, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
+				}
+			})
+		})
+	}
 	snMainnetMigrationTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := snMainnetMigrationFixtureContext(t)
-		defer cancel()
-		session := newMigrationPlannedSession(t, ctx)
-		defer session.close(t)
-		for _, foreignKey := range []struct {
-			version                   int
-			child, parent, definition string
-		}{
-			{version: 771, child: "provider_work_cut", parent: "provider_work_request", definition: "FOREIGN KEY (request_hash) REFERENCES provider_work_request(request_hash)"},
-			{version: 772, child: "wallet_mapping_consent", parent: "wallet_mapping_challenge", definition: "FOREIGN KEY (nonce) REFERENCES wallet_mapping_challenge(nonce)"},
-			{version: 773, child: "verify_original_request_lookup", parent: "verify_original_transition", definition: "FOREIGN KEY (trail_id, previous_depth) REFERENCES verify_original_transition(trail_id, previous_depth)"},
-			{version: 776, child: "provider_work_session_receipt", parent: "provider_work_session_event", definition: "FOREIGN KEY (client_id, sequence) REFERENCES provider_work_session_event(client_id, sequence)"},
-			{version: 777, child: "st_operator_gas_reservation", parent: "st_transaction_intent", definition: "FOREIGN KEY (intent_id) REFERENCES st_transaction_intent(intent_id)"},
-			{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_budget", definition: "FOREIGN KEY (scope_key) REFERENCES st_operator_gas_budget(scope_key)"},
-			{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_intent", definition: "FOREIGN KEY (logical_key) REFERENCES st_operator_gas_intent(logical_key)"},
-			{version: 777, child: "st_operator_gas_reservation", parent: "st_operator_gas_policy", definition: "FOREIGN KEY (policy_sha256) REFERENCES st_operator_gas_policy(policy_sha256)"},
-		} {
-			observed = append(observed, snMainnetMigrationForeignKeyCatalogFaults(t, ctx, session, foreignKey.version, foreignKey.child, foreignKey.parent, foreignKey.definition)...)
-		}
 		snMainnetMigrationFaultTx(t, func(ctx context.Context, tx server.PgTx) {
 			contract := snMainnetMigrationTestContract(t, 778)
 			snMainnetMigrationAdmitted(t, ctx, tx, contract.query, true)
