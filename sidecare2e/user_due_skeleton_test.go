@@ -114,14 +114,11 @@ func due25Start(ctx context.Context, t testing.TB, app *dueHostView, agentId, pr
 // of the skeleton. Minutes count from nine.
 func TestE2eUserDue25(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-25")
-	runDueHostWorld(t, defaultDueHostWorldSettings("dana-due25"), func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
+	closing := newDueCaseClose(t, "DUE-25")
+	settings := defaultDueHostWorldSettings("dana-due25")
+	settings.Closing = closing
+	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
+		private := world.private
 		laptop := world.hosts["laptop"]
 		desk := laptop.openDesk(ctx, t, "due25")
 		app := newDueHostView(t, "laptop", desk.app)
@@ -257,7 +254,9 @@ func TestE2eUserDue25(t *testing.T) {
 		}
 		world.checkRecord(ctx, t, phone.record, laptop, agent, calls, "start the skeleton first", "Put the newest note first.")
 		checkDue25Late(ctx, t, world, desk, app)
-		world.checkPrivacy(t, authorization)
+		app.says(t, closing, prompt, steer)
+		phone.says(t, closing, prompt, steer)
+		world.finish(ctx, t)
 		qualification.completed = true
 	})
 }

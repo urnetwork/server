@@ -669,8 +669,15 @@ user stack default sidecare2e TestE2eUserDue19
 user stack default sidecare2e TestE2eUserDue19Commands
 user stack default sidecare2e TestE2eUserDue20
 user stack default sidecare2e TestE2eUserDue20Commands
+user stack default sidecare2e TestE2eUserDue21
+user stack default sidecare2e TestE2eUserDue22
 user stack default sidecare2e TestE2eUserDue22Moves
+user stack default sidecare2e TestE2eUserDue22Helps
+user stack default sidecare2e TestE2eUserDue22Target
+user stack default sidecare2e TestE2eUserDue23
+user stack default sidecare2e TestE2eUserDue24
 user stack default sidecare2e TestE2eUserDue24Commands
+user stack default sidecare2e TestE2eUserDue25
 user stack default sidecare2e TestE2eUserDue26
 user stack default sidecare2e TestE2eUserDue27
 user stack default sidecare2e TestE2eUserDue28

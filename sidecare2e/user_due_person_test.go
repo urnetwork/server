@@ -285,13 +285,16 @@ func due22Type(ctx context.Context, t testing.TB, console *dueConsole, when, tex
 // target, a low battery or heat moves the heavy work to the idle desktop, and
 // on the desktop the work drops below Sam's as soon as Sam is back.
 //
-// The bench sets no target, nothing helps out on a person's device, and a
-// container's root has no cgroup of its own to give the engine, so the case
-// is not complete. See the skip at its end.
+// TestE2eUserDue22Moves holds the step that was already at work when Sam came
+// back, TestE2eUserDue22Helps the helping work, TestE2eUserDue22Target the
+// target the bench sets, and TestE2eUserDue22Engine names what of it needs a
+// machine this one is not.
 func TestE2eUserDue22(t *testing.T) {
 	qualification := readDueCapacityQualification(t, "DUE-22")
+	closing := newDueCaseClose(t, "DUE-22")
 	hosts := sidecar.DefaultHarnessSettings().Hosts
 	settings := defaultDueHostWorldSettings("sam-due22")
+	settings.Closing = closing
 	settings.Agents = true
 	// Only an agent that holds the tool to launch helpers has its plan's steps started.
 	settings.ContextWindow = 1 << 20
@@ -299,13 +302,7 @@ func TestE2eUserDue22(t *testing.T) {
 	desktop.Physical, desktop.Logical = 8, 16
 	settings.Hosts = append(settings.Hosts, desktop)
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
-		authorization := sidecartest.NewPrivacyCapture()
-		captureUserRecordEvs(t, world.world, world.privacy, authorization)
-		private := func(name string) string {
-			text := world.privacy.CanaryText(name)
-			authorization.Forbid(name, []byte(text))
-			return text
-		}
+		private := world.private
 		self := &due22Case{world: world, laptop: world.hosts["laptop"], desktop: world.hosts["desktop"]}
 		for _, host := range world.hosts {
 			world.links.join(t, host.device.Sidecar())
@@ -351,15 +348,11 @@ func TestE2eUserDue22(t *testing.T) {
 			}
 		}
 		due22AwaitNone(ctx, t, "the runs that ended")
-		world.checkPrivacy(t, authorization)
+		self.app.says(t, closing, "The needle is by the wall in every note.")
+		world.finish(ctx, t)
+		qualification.completed = true
 	})
-	if !t.Failed() && !t.Skipped() {
-		t.Skip("DUE-22 is not complete: the bench writes no target for a kind of host (HarnessHostSettings.CpuTarget is read only by the scheduler), " +
-			"no helping work is ever placed on a person's device (only the enclave's cache warming has that rank), a step already running on the desktop is not moved off it, " +
-			"and the engine's own cgroup needs a delegated cgroup v2 subtree, which this container's root does not have (harness_cgroup_linux.go; its unit tests cover the weights). " +
-			"The classes on macOS are covered by TestHarnessPriorityDarwinQos and Windows was not run. " +
-			"The lowered threads, the echo, steer and Stop under load, both targets, the move to the desktop, critical heat and Sam's return passed above.")
-	}
+
 }
 
 // Step 1. Sam types on the console, idle and then at full load, steers the

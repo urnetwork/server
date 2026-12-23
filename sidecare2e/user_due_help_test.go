@@ -1,0 +1,98 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// DUE-22's helping work on a person's own device.
+package sidecare2e
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+)
+
+// What one helper may read, and the size of each file it finds, more than it
+// can read before the test stops it. A file is all holes, so it takes no room.
+const due22AheadBytes = int64(1) << 40
+
+// DUE-22, helping work. While a model elsewhere answers Sam's agent, the laptop
+// reads the agent's own files ahead, on a thread that takes only what nobody
+// uses. At serious heat it stops though the model has not answered, and it
+// begins again beside the next call once the laptop is cool. It is gone before
+// the answer is used.
+func TestE2eUserDue22Helps(t *testing.T) {
+	run := parStockRunFor(t, "DUE-22", 2)
+	closing := newParCaseClose(t, "DUE-22", "PAR-9 holds a seller's charges to its calls. This case asks what the laptop does beside one")
+	settings := defaultDueHostSettings("laptop")
+	// A volume of no stated speed holds no read back.
+	settings.BytesPerSecond = 0
+	laptop := newDueHost(settings)
+	laptop.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .1 })
+	withParSellers(t, closing, 4*time.Minute, func(t testing.TB, ctx context.Context, sellers *parSellers) {
+		sellers.acknowledge(ctx, t, directFixtureDisclosure)
+		agent := sellers.open(t, "sam-notes", `,"tools":["read","rg"]`)
+		// The second read proves that the first was handed on.
+		read := func(change func(*sidecar.HarnessHostSample)) {
+			t.Helper()
+			laptop.set(change)
+			for range 2 {
+				count := laptop.measureCount()
+				sellers.clock.advance(sidecar.DefaultHarnessSettings().Hosts.SampleInterval)
+				laptop.awaitMeasure(ctx, t, count)
+			}
+		}
+		ask := func(label string, during func()) {
+			t.Helper()
+			before, answer := sellers.counts(), sellers.canary("DUE-22 "+label+" answer")
+			turn, held := parSellerHeld(parSellerTurn(answer, 200))
+			defer held.Release()
+			sellers.engy.Script(turn)
+			sellers.prompt(t, agent, "Where is the needle? "+sellers.canary("DUE-22 "+label+" prompt"))
+			due22AwaitLowered(ctx, t, "the helper beside the "+label+" call", due22Later, 1)
+			during()
+			held.Release()
+			sellers.answered(ctx, t, agent, answer, parEngyModel)
+			sellers.checkCalls(t, "the "+label+" call", before, 1, 0)
+			if threads := due22Lowered(t); len(threads) != 0 {
+				t.Fatalf("after the %s answer something still ran lowered: %+v", label, threads)
+			}
+		}
+
+		// One file for each call: a helper goes on where the last one stopped,
+		// and does not read a file again.
+		for _, name := range []string{"notes-1.txt", "notes-2.txt"} {
+			path := filepath.Join(checkUserBotFileWorkspace(t, sellers.workspace, true), name)
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(path, due22AheadBytes); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run.checkpoint(ctx, t, sellers.parStack, func() {
+			ask("warm", func() {
+				read(func(sample *sidecar.HarnessHostSample) { sample.Thermal = "serious" })
+				due22AwaitNone(ctx, t, "serious heat")
+				if !agent.Running() {
+					t.Fatal("the model had answered before the helper stopped")
+				}
+				read(func(sample *sidecar.HarnessHostSample) { sample.Thermal = "nominal" })
+			})
+		})
+		run.checkpoint(ctx, t, sellers.parStack, func() { ask("cool", func() {}) })
+		sellers.checkServices(t)
+		sellers.finishCase(ctx, t, closing, nil)
+		if run != nil {
+			run.completed = true
+		}
+	}, func(settings *WorldSettings) {
+		if settings.T3.Sidecar.Harness == nil {
+			settings.T3.Sidecar.Harness = sidecar.DefaultHarnessSettings()
+		}
+		harness := settings.T3.Sidecar.Harness
+		harness.SetHostMeterForTest(laptop)
+		harness.Hosts.PrefetchBytes = due22AheadBytes
+	})
+}
