@@ -177,17 +177,20 @@ func fileEraseOrdinary(ctx context.Context, t testing.TB, network *WorldNetwork,
 		t.Fatalf("the erasure as it ran: %+v", erased.Erasure)
 	}
 
-	// evs serves a repo's drops from a table it caches for five seconds (DESIGN-DETAILS 10.2.9's step 0)
-	userRecoveryWait(ctx, t, "the reader to meet the erasure", func() (bool, error) {
-		callback, reply := connect.NewBlockingApiCallback[*sdk.SidecarErasures](ctx)
-		readerEvs.Erasures(appId, callback)
-		listed := userStoreAwait(ctx, t, "list the erasures", reply)
-		return listed != nil && listed.Ok && listed.Erasures.Len() == 1, nil
+	// evs's reads take a repo's drops from a table it caches for five seconds (DESIGN-DETAILS 10.2.9's step 0), which its
+	// list of drops reads past: the bound is the reads' own
+	open := func(version uint64) (int, error) {
+		var body bytes.Buffer
+		_, err := readerRepo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Version: version, Fresh: true}, &body)
+		return body.Len(), err
+	}
+	userRecoveryWait(ctx, t, "evs to read the drop", func() (bool, error) {
+		byteCount, err := open(history.Versions[0].Version)
+		return byteCount == 0 && errors.Is(err, sidecar.ErrEvsDropped), err
 	})
 	for _, version := range history.Versions {
-		var body bytes.Buffer
-		if _, err := readerRepo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Version: version.Version, Fresh: true}, &body); err == nil || body.Len() != 0 {
-			t.Fatalf("version %d of the erased file returned %d bytes, %v", version.Version, body.Len(), err)
+		if byteCount, err := open(version.Version); byteCount != 0 || !errors.Is(err, sidecar.ErrEvsDropped) {
+			t.Fatalf("version %d of the erased file returned %d bytes, %v", version.Version, byteCount, err)
 		}
 	}
 	if _, err := readerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &bytes.Buffer{}); !errors.Is(err, sidecar.ErrEvsPathAbsent) {

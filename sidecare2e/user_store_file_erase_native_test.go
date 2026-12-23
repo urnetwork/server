@@ -14,6 +14,7 @@ package sidecare2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -123,8 +124,13 @@ func TestE2eFileEraseAtATerminal(t *testing.T) {
 				t.Errorf("the eraser or the device that asks is listed as a holder: %+v", erasure.Holders)
 			}
 		}
+		// evs's reads take the drop within the five seconds they cache a repo's drops for
+		userRecoveryWait(ctx, t, "evs to read the drop", func() (bool, error) {
+			content, refusal := laptops.readOnCleos(ctx, t, privacy, versions[0])
+			return content == nil && strings.HasPrefix(refusal, "EVS_DROPPED"), errors.New(refusal)
+		})
 		for _, version := range versions {
-			if content, refusal := laptops.readOnCleos(ctx, t, privacy, version); content != nil || refusal == "" {
+			if content, refusal := laptops.readOnCleos(ctx, t, privacy, version); content != nil || !strings.HasPrefix(refusal, "EVS_DROPPED") {
 				t.Errorf("Cleo's laptop opens %d bytes of the erased version %d: %q", len(content), version.written.PathVersion, refusal)
 			}
 		}
