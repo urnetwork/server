@@ -491,12 +491,13 @@ class Build:
 
     def give(self, name, variable, value):
         """Hands a test an artifact this host made: a file with its checksum, a folder, a place inside a folder that goes
-        with it (`/made/release/./site`), or a plain value."""
+        with it (`/made/release/./site`), or a plain value. Tests that are given one path share its copy, which none can write."""
         if not value.startswith("/"):
             self.manifest["inputs"].setdefault(name, {})[variable] = {"value": value}
             return set()
         given, _, inside = value.partition("/./")
-        served, path = f"inputs/{name}/{variable}/{Path(given).name}", Path(given).resolve()
+        path = Path(given).resolve()
+        served = f"inputs/{hashlib.sha256(str(path).encode()).hexdigest()[:12]}/{path.name}"
         self.files[served] = path
         self.manifest["inputs"].setdefault(name, {})[variable] = (
             {"folder": f"{served}/{inside}".rstrip("/")} if path.is_dir() else {"file": served, "sha256": sha256(path)})

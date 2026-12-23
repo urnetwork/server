@@ -1,0 +1,321 @@
+#!/usr/bin/env -S python3 -I -B
+"""Builds what the suite's tests take from this host before a campaign, and lists it for worker.py --inputs.
+
+  make-inputs.py OUTPUT [--part PART]... [--jobs N] [--packages MMM_CHECKOUT]
+
+OUTPUT is a new folder, or one that this command filled before. OUTPUT/inputs.tsv is the list, and OUTPUT/logs holds each
+part's build. Everything is built from the checkouts beside this one, which are only read, and nothing is downloaded. GO can
+name a Go wrapper. README.md, "Inputs", says what each part is.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import worker  # noqa: E402  the driver's own checkouts, flags and platform
+from suite_source import SuiteSource  # noqa: E402  worker puts the suite's folder in the path
+
+
+LIST = "inputs.tsv"
+RECIPES = worker.HOST_TABLES
+HOST_TABLE = RECIPES / worker.DEFAULT_HOST_TABLE / "api_hosts_v1.json"
+PINS = RECIPES / "life6-stock/workspaces.tsv"
+# Recordings that take six times the room of everything else in a pinned tree, and that no build reads.
+PINS_SKIPPED = {"server": "/connect/sim-latency/"}
+SITE_PACKAGES = ("astro", "react")
+# What NOTICE-1 and NOTICE-2 read of each checkout, under the name its files have in the tar.
+NOTICE_FILES = (
+    ("skill", "skill/", (".",)),
+    ("mmm", "", ("ur.io/docs/MCP.md", "ur.io/docs/OVERVIEW.md", "ur.io/docs/i18n/*MCP.md", "ur.io/docs/i18n/*OVERVIEW.md",
+                 "ur.io/*/public/docs-md/*mcp.md", "ur.io/*/public/docs-md/*overview.md", "ur.io/*/public/agents.md",
+                 "ur.io/*/public/llms*.txt", "ur.io/react/src/components/OauthConsent.jsx")),
+    ("localizations", "localizations/", ("keys/open_source_transparent.yaml",)),
+    ("sidecar", "sidecar/", ("INTEGRATION.md",)),
+)
+
+
+class LeftOut(Exception):
+    """Why a part has no rows: what this host lacks, or the build that failed."""
+
+
+def say(words):
+    print(f"make-inputs: {words}", file=sys.stderr, flush=True)
+
+
+class Host:
+    """The checkouts beside this one, this host's tools, and the folder that the parts fill."""
+
+    def __init__(self, go, output, packages=None):
+        self.go, self.output, self.packages = go, output, packages
+        self.used = {}  # the checkouts that a part read, by name
+
+    def checkout(self, name):
+        path = (worker.SERVER.parent / name).resolve()
+        if not (path / ".git").exists():
+            raise LeftOut(f"there is no {name} checkout at {worker.SERVER.parent / name}")
+        self.used[name] = path
+        return path
+
+    def tool(self, name):
+        if not shutil.which(name):
+            raise LeftOut(f"{name} is not installed, or not in PATH")
+        return name
+
+    def site_packages(self):
+        """The mmm checkout whose ur.io packages are installed."""
+        self.tool("node")
+        root = self.packages or self.checkout("mmm")
+        for package in SITE_PACKAGES:
+            if not (root / "ur.io" / package / "node_modules").is_dir():
+                raise LeftOut(f"{root / 'ur.io' / package} has no node_modules: install its packages with `npm ci` there")
+        return root
+
+    def run(self, part, command, cwd, **environment):
+        """Runs one step of a part's build, with its output in the part's log."""
+        path = self.output / "logs" / f"{part}.log"
+        environment = {
+            **os.environ, "PWD": str(cwd), "GOWORK": "off", "GOPROXY": "off", "GOTOOLCHAIN": "local",
+            "GOFLAGS": f"{worker.GO_FLAGS} {os.environ.get('GOFLAGS', '')}".strip(), "GIT_LFS_SKIP_SMUDGE": "1", **environment}
+        with open(path, "ab") as log:
+            done = subprocess.run([str(word) for word in command], cwd=cwd, env=environment, check=False,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        if done.returncode:
+            words = path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+            raise LeftOut(f"its build failed, see {path}: {' '.join(words)[-300:]}")
+
+    def stage(self, part, recipe, *arguments, **environment):
+        """Runs a stage.sh, which makes its own folder, and drops the copy that it built in."""
+        folder = self.output / part
+        self.run(part, ["sh", RECIPES / recipe / "stage.sh", folder, *arguments], self.output, **environment)
+        shutil.rmtree(folder / "work")
+        return folder
+
+
+def page(host, part):
+    mmm, sdk, sidecar = (host.checkout(name) for name in ("mmm", "sdk", "sidecar"))
+    # sdk/js names its Sidecar module by its own place
+    if (sdk.parent / "sidecar").resolve() != sidecar:
+        raise LeftOut(f"the page's module takes Sidecar from {sdk.parent / 'sidecar'}, which is not {sidecar}")
+    folder = host.output / part
+    host.run(part, ["sh", RECIPES / "page/testbuild/build.sh", folder, mmm, sdk, sidecar, host.go], sdk / "js")
+    return {"UR_E2E_PAGE": folder}
+
+
+def native_host(host, part):
+    sidecar, folder = host.checkout("sidecar"), host.output / part
+    host.run(part, ["sh", RECIPES / "native_host/build.sh", folder, sidecar, HOST_TABLE, host.go], sidecar / "cli")
+    return {"UR_SITE4_UR": folder / "ur"}
+
+
+def go_release(host, part):
+    host.tool("rsync")
+    folder = host.output / part
+    host.run(part, ["sh", RECIPES / "due27/build.sh", folder, host.go], worker.SERVER)
+    return {"UR_E2E_GO_ROOT": folder}
+
+
+def uninstall_site(host, part):
+    folder = host.stage(part, "inst20", host.checkout("mmm"), host.checkout("sdk"), host.site_packages())
+    return {"UR_INST20_SITE": folder / "site"}
+
+
+def journey_site(host, part):
+    folder = host.stage(part, "inst20", host.checkout("mmm"), host.checkout("sdk"), host.site_packages(),
+                        STAGE_PAGES="index.astro auth/apple/start.astro")
+    return {"UR_SITE1_SITE": folder / "site"}
+
+
+def measured_site(host, part):
+    folder = host.stage(part, "site7", host.checkout("mmm"), host.checkout("sdk"), host.site_packages())
+    return {"UR_SITE7_SITE": folder / "site"}
+
+
+def bot_site(host, part):
+    folder = host.stage(part, "fl10", host.checkout("mmm"), host.checkout("sdk"), host.checkout("sidecar"), host.site_packages())
+    return {"UR_FL10_SITE": folder / "site"}
+
+
+def frontend(host, part):
+    folder = host.stage(part, "frontend", *(host.checkout(name) for name in ("mmm", "sdk", "sidecar", "localizations")),
+                        host.site_packages())
+    # the cases look for the localizations checkout beside the site's
+    return {"UR_SITE1_FRONTEND_ROOT": f"{folder}/release/./mmm"}
+
+
+def notice(host, part):
+    folder = host.output / part
+    folder.mkdir()
+    with tarfile.open(folder / "surfaces.tar", "w") as archive:
+        for name, prefix, patterns in NOTICE_FILES:
+            checkout = host.checkout(name)
+            for pattern in patterns:
+                files = worker.listed_files(checkout, pattern)
+                if not files:
+                    raise LeftOut(f"{checkout} has no file {pattern}")
+                for file in files:
+                    archive.add(checkout / file, prefix + file)
+    return {"UR_NOTICE_SURFACES": folder / "surfaces.tar"}
+
+
+def pinned_tree(host, part, leg):
+    """Checks out the commits that LIFE-6's leg pins, side by side under OUTPUT, in repositories of their own that borrow
+    the checkouts' objects: nothing is written to a checkout, not even the entry that a worktree leaves."""
+    pins = [line.split("\t")[1:] for line in PINS.read_text(encoding="utf-8").splitlines() if line.startswith(leg + "\t")]
+    for name, commit in pins:
+        if subprocess.run(["git", "-C", str(host.checkout(name)), "cat-file", "-e", commit + "^{commit}"], check=False,
+                          stderr=subprocess.DEVNULL).returncode:
+            raise LeftOut(f"{host.checkout(name)} does not hold commit {commit}, which {PINS} pins: fetch it")
+    tree = host.output / part / "tree"
+    for name, commit in pins:
+        at = tree / name
+        objects = worker.output(["git", "-C", str(host.checkout(name)), "rev-parse", "--path-format=absolute", "--git-path", "objects"])
+        host.run(part, ["git", "init", "-q", "--template=", at], host.output)
+        (at / ".git/objects/info").mkdir(exist_ok=True)
+        (at / ".git/objects/info/alternates").write_text(objects, encoding="utf-8")
+        if name in PINS_SKIPPED:
+            host.run(part, ["git", "sparse-checkout", "set", "--no-cone", "/*", "!" + PINS_SKIPPED[name]], at)
+        host.run(part, ["git", "checkout", "-q", "--detach", commit], at)
+    return tree
+
+
+def pinned_build(host, part, where, name, package, *words):
+    """Builds one command of a pinned tree for the worker, with the tree's commit in it."""
+    path = host.output / part / name
+    host.run(part, [host.go, "build", "-buildvcs=true", f"-ldflags={worker.LINK_FLAGS}", *words, "-o", path, package], where,
+             **worker.PLATFORM)
+    return path
+
+
+def pinned_release(host, part, leg):
+    """LIFE-6's evs and ur of one of the two releases that a rollout goes between."""
+    tree, word = pinned_tree(host, part, leg), leg.upper()
+    evs = pinned_build(host, part, tree / "server", "evs", "./cli/evs")
+    ur = pinned_build(host, part, tree / "sidecar/cli", "ur", ".")
+    shutil.rmtree(tree)
+    return {f"UR_LIFE6_EVS_{word}_BINARY": evs, f"UR_LIFE6_EVS_{word}_SHA256": worker.sha256(evs), f"UR_LIFE6_{word}_BINARY": ur}
+
+
+def before_format(host, part):
+    """LIFE-6's ur of the last commits without the enclaves feature, with the run's host table."""
+    tree, overlay = pinned_tree(host, part, "before-format"), host.output / part / "overlay.json"
+    overlay.write_text(json.dumps({"Replace": {str(tree / "sidecar/api_hosts_v1.json"): str(HOST_TABLE)}}), encoding="utf-8")
+    ur = pinned_build(host, part, tree / "sidecar/cli", "ur", ".", "-overlay", overlay)
+    if HOST_TABLE.read_bytes() not in ur.read_bytes():
+        raise LeftOut(f"{ur} was built without {HOST_TABLE}")
+    shutil.rmtree(tree)
+    return {"UR_LIFE6_BEFORE_FORMAT_BINARY": ur}
+
+
+# Each part's builder, whether Go or Node does its work, and the variables it gives. The rows of a variable are those of
+# the tests whose source reads it.
+PARTS = {
+    "page": (page, "go", ("UR_E2E_PAGE",)),
+    "native-host": (native_host, "go", ("UR_SITE4_UR",)),
+    "go-release": (go_release, "go", ("UR_E2E_GO_ROOT",)),
+    "life6-older": (lambda host, part: pinned_release(host, part, "older"), "go",
+                    ("UR_LIFE6_EVS_OLDER_BINARY", "UR_LIFE6_EVS_OLDER_SHA256", "UR_LIFE6_OLDER_BINARY")),
+    "life6-newer": (lambda host, part: pinned_release(host, part, "newer"), "go",
+                    ("UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_NEWER_SHA256", "UR_LIFE6_NEWER_BINARY")),
+    "life6-before-format": (before_format, "go", ("UR_LIFE6_BEFORE_FORMAT_BINARY",)),
+    "notice": (notice, "node", ("UR_NOTICE_SURFACES",)),
+    "inst20": (uninstall_site, "node", ("UR_INST20_SITE",)),
+    "site1": (journey_site, "node", ("UR_SITE1_SITE",)),
+    "site7": (measured_site, "node", ("UR_SITE7_SITE",)),
+    "fl10": (bot_site, "node", ("UR_FL10_SITE",)),
+    "frontend": (frontend, "node", ("UR_SITE1_FRONTEND_ROOT",)),
+}
+GIVEN = {variable for _, _, variables in PARTS.values() for variable in variables}
+
+
+def build(host, part, places):
+    """One part's variables and their values, or None once it has said why there are none."""
+    builder, kind, variables = PARTS[part]
+    with places[kind]:
+        started = time.monotonic()
+        try:
+            values = {name: str(value) for name, value in builder(host, part).items()}
+        except LeftOut as error:
+            say(f"{part} is left out, with {', '.join(variables)}: {error}")
+            return None
+        if set(values) != set(variables):
+            raise ValueError(f"{part} gives {sorted(values)}, not {sorted(variables)}")
+        say(f"built {part} in {(time.monotonic() - started) / 60:.1f} minutes")
+        return values
+
+
+def rows(values, suite):
+    """A line for each test of the suite and each of the values that its source asks for."""
+    return [f"{test}\t{variable}\t{values[variable]}" for test in sorted(suite.declarations) if re.fullmatch(r"Test[A-Za-z0-9]+", test)
+            for variable in sorted(suite.asks(test) & set(values))]
+
+
+def listed(path):
+    """The values that an earlier run of this command listed."""
+    return {variable: value for given in worker.read_inputs(path).values() for variable, value in given.items()}
+
+
+def main(settings):
+    os.umask(0o077)
+    settings.output.mkdir(parents=True, exist_ok=True)
+    output = settings.output.resolve()
+    path = output / LIST
+    if any(output.iterdir()) and not path.is_file():
+        raise ValueError(f"{output} is neither empty nor a folder this command filled")
+    chosen = settings.part or list(PARTS)
+    # The list keeps the parts that are not built again, and is there from the start, so that a run that was cut off can
+    # be repeated in the same folder.
+    kept = {variable: value for variable, value in (listed(path) if path.is_file() else {}).items()
+            if not any(variable in PARTS[part][2] for part in chosen)}
+    path.write_text("".join(f"{line}\n" for line in rows(kept, SuiteSource())), encoding="utf-8")
+    (output / "logs").mkdir(exist_ok=True)
+    for part in chosen:
+        shutil.rmtree(output / part, ignore_errors=True)
+        (output / "logs" / f"{part}.log").unlink(missing_ok=True)
+
+    host = Host(os.environ.get("GO") or "go", output, settings.packages and settings.packages.resolve())
+    host.checkout(worker.SERVER.name)
+    places = {"go": threading.Semaphore(settings.jobs), "node": threading.Semaphore(1)}
+    with ThreadPoolExecutor(len(chosen)) as pool:
+        built = list(pool.map(lambda part: build(host, part, places), chosen))
+    values = dict(kept)
+    for given in built:
+        values.update(given or {})
+    with ThreadPoolExecutor() as pool:
+        revisions = [f"# {name}\t{' '.join(revision)}" for name, revision in
+                     zip(sorted(host.used), pool.map(worker.revision, (host.used[name] for name in sorted(host.used))))]
+    lines = [f"# {Path(__file__).name} {' '.join(chosen)}, {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}, from", *revisions,
+             *rows(values, SuiteSource())]
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    left = [part for part, given in zip(chosen, built) if given is None]
+    say(f"{len(values)} inputs in {path}" + (f"; left out: {', '.join(left)}" if left else ""))
+    return int(bool(left))
+
+
+def options_from_cli():
+    parser = argparse.ArgumentParser(prog="make-inputs.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--part", action="append", choices=sorted(PARTS), help="build this part alone, again; the others stay (repeatable)")
+    parser.add_argument("--jobs", type=int, default=1, help="Go builds side by side (default 1). The largest packages take 11 GB "
+                        "to compile, so ask for more only where GO holds compiles back. Site builds run beside them, one at a time.")
+    parser.add_argument("--packages", type=Path, help="the mmm checkout whose ur.io packages are installed (default: the one beside this)")
+    settings = parser.parse_args()
+    if settings.jobs < 1:
+        parser.error("expected at least one job")
+    return settings
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(options_from_cli()))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"make-inputs: {error}")
