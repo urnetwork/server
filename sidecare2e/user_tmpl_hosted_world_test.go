@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"slices"
 	"strconv"
@@ -25,6 +26,8 @@ type tmplHostedWorld struct {
 	*tmplDeliveryWorld
 	// The tools' host and the release that pins them there.
 	own *tmplOwnWorld
+	// That release, which every device of the world ships.
+	shipped fs.FS
 	// acme's repositories, by their whole names.
 	repositories []string
 }
@@ -73,7 +76,8 @@ func runTmplHosted(ctx context.Context, t testing.TB, world *tmplChecksWorld, na
 	if self.roomRecord, err = world.room.Sidecar().Record(); err != nil {
 		t.Fatal(err)
 	}
-	defer sidecar.SetProgramTemplateReleaseForTest(self.own.release(t, nil), nil)()
+	self.shipped = self.own.release(t, nil)
+	defer sidecar.SetProgramTemplateReleaseForTest(self.shipped, nil)()
 	body(ctx, t, self)
 }
 
