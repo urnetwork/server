@@ -232,7 +232,8 @@ func benchmarkResidentTransportSendReceivedReady(
 	reliability clientconnect.CarrierReliability,
 ) {
 	destination := newMessageQueue(1)
-	transport := &ResidentTransport{ctx: context.Background(), send: destination}
+	exchange := &Exchange{settings: DefaultExchangeSettings()}
+	transport := &ResidentTransport{ctx: context.Background(), exchange: exchange, send: destination}
 	message := []byte{1}
 	benchmark.ReportAllocs()
 	benchmark.ResetTimer()
@@ -341,7 +342,8 @@ func TestResidentTransportReceiveAdmissionUsesExactLane(t *testing.T) {
 		message, _ := destination.receiveForTest()
 		clientconnect.MessagePoolReturn(message)
 	}()
-	transport := &ResidentTransport{ctx: ctx, send: destination}
+	exchange := &Exchange{settings: DefaultExchangeSettings()}
+	transport := &ResidentTransport{ctx: ctx, exchange: exchange, send: destination}
 	waiting := make(chan struct{})
 	transport.beforeReliableReceiveWaitForTest = func() { close(waiting) }
 
