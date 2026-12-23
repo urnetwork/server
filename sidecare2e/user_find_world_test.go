@@ -756,8 +756,11 @@ func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *use
 		landed(shown[:len(writes)])
 	}
 	queued := false
-	for _, call := range shown[:len(writes)] {
-		if written := readUserFindWritten(t, call); written.queued() {
+	for index, call := range writes {
+		if call.name != sidecar.HarnessToolEvsWrite && call.name != sidecar.HarnessToolEvsDelete {
+			continue
+		}
+		if written := readUserFindWritten(t, shown[index]); written.queued() {
 			queued = true
 			self.landed(ctx, t, written.Data.QueueId)
 		}
