@@ -1013,14 +1013,20 @@ func requireUserMail5AdminReserved(t testing.TB, person *userMail5Person) {
 // owns it now, reads what came to it before her.
 func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *userMail5Person, letters []*userMail5AdminLetter) {
 	t.Helper()
-	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address)
+	adminMail := func() {
+		t.Helper()
+		for _, letter := range letters {
+			self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
+		}
+	}
+	// Ana goes once Cleo reads the studio's admin mail: until then Ana's devices alone hold its keys, and nobody could
+	// give them to Cleo after
+	departUserMailGroupCreator(t, ctx, self.World, self.team, self.Ana.Computer, cleo.Member, cleo.Computer, cleo.Phone.Mail(ctx, t), self.Address, adminMail)
 	self.signed("Ana's computer", "admin_set")
 	self.signed("Cleo's computer", "admin_set", "member_revoke")
 	self.awaitReply(ctx, t, self.Address, false)
 	self.allRead(ctx, t, self.GroupId, userMail5Question, "sam@"+userMail5Customers, self.openedText(ctx, t, cleo, userMail5Question), cleo)
-	for _, letter := range letters {
-		self.allRead(ctx, t, letter.repoId, letter.subject, "sam@"+userMail5Customers, letter.body, cleo)
-	}
+	adminMail()
 }
 
 func (self *userMail5Team) finish(ctx context.Context, t testing.TB, cleo *userMail5Person) {
