@@ -174,6 +174,14 @@ func (self *userBot6Desk) command(t testing.TB, ctx context.Context, answers []u
 	return ended.output
 }
 
+// Shows a run on the phone as what, and has the case's close hold that screen
+// to each of says.
+func (self *userBot6Desk) shows(t testing.TB, ctx context.Context, what string, run string, says ...string) {
+	t.Helper()
+	self.closing.Screens().Showed("phone", what, self.command(t, ctx, nil, says, "show", run))
+	self.closing.Screens().Says("phone", what, says...)
+}
+
 // Checks each run's signed origin in the record: Dana's own from her phone,
 // and her agent's, which read other writers' words first, from her laptop.
 func (self *userBot6Desk) checkOrigins(t testing.TB, ctx context.Context) {
@@ -290,6 +298,8 @@ func TestE2eUserBot6(t *testing.T) {
 		if asleep.err == nil || !strings.Contains(asleep.output, "no open matching session of Claude Code") {
 			t.Errorf("the phone sent a task to a sleeping laptop: %v\n%s", asleep.err, asleep.output)
 		}
+		// The close reads through the phone, and the services take no proof from a device whose clock runs ahead.
+		clock.advance(-userBot6Slept)
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -454,7 +464,7 @@ func userBot6Fix(t testing.TB, ctx context.Context, desk *userBot6Desk, claude *
 	if strings.Count(transcript, fix) != 1 || strings.Count(transcript, steer) != 1 {
 		t.Error("the session did not take the task and the steer once each")
 	}
-	desk.closing.Screens().Showed("phone", "ur run show", desk.command(t, ctx, nil, []string{"finished", card.Result}, "show", run))
+	desk.shows(t, ctx, "a finished task", run, "finished", card.Result)
 	claude.show(t, desk.closing, fix, steer)
 }
 
@@ -526,8 +536,7 @@ func userBot6AtTheLaptop(t testing.TB, ctx context.Context, desk *userBot6Desk, 
 	if card.Prompt.Relayed || card.Prompt.Device != laptop.device.Name || !strings.Contains(card.Prompt.Text, "lint.txt") {
 		t.Errorf("Codex's prompt reads %+v on the phone", card.Prompt)
 	}
-	shown := desk.command(t, ctx, nil, []string{"It waits for your answer at " + laptop.device.Name}, "show", run)
-	desk.closing.Screens().Showed("phone", "a prompt at the laptop", shown)
+	desk.shows(t, ctx, "a prompt at the laptop", run, "It waits for your answer at "+laptop.device.Name)
 	if err := phone.app.HarnessRuns().Answer(`{"run":"` + run + `","prompt":"` + card.Prompt.Id + `","allow":true}`); err == nil {
 		t.Error("the phone answered a prompt Codex can't relay")
 	}
@@ -628,7 +637,7 @@ func userBot6Ends(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 	if card := desk.awaitState(t, ctx, limited, "finished"); card.Stopped != "limit" || card.Reason != "rate_limit" || !strings.Contains(card.Result, userBot6LimitText) {
 		t.Errorf("the task the plan's limit ended reads %+v", card)
 	}
-	desk.closing.Screens().Showed("phone", "a task the plan's limit ended", desk.command(t, ctx, nil, []string{"rate_limit", "limit", userBot6LimitText}, "show", limited))
+	desk.shows(t, ctx, "a task the plan's limit ended", limited, "rate_limit", "limit", userBot6LimitText)
 
 	claude.prompt(t, userBot6Text)
 	cut := desk.send(t, ctx, userFlClaudeSession, "rewrite the test")
@@ -649,6 +658,7 @@ func userBot6Ends(t testing.TB, ctx context.Context, desk *userBot6Desk, claude 
 		t.Errorf("Dana is not told which harness offers the model: %v\n%s", none.err, none.output)
 	}
 	desk.closing.Screens().Showed("phone", "no session offers the model", none.output)
+	desk.closing.Screens().Says("phone", "no session offers the model", "no open matching session of Claude Code")
 }
 
 // Also: Claude Code's channels preview takes a task while the session is idle.
