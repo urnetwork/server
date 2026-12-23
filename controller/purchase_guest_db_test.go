@@ -227,10 +227,13 @@ func TestGuestNetworkBuysData(t *testing.T) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
-		newStripeCardHoldTestApi(t)
-		previousUrls := stripeCheckoutUrls
-		stripeCheckoutUrls = payDataTestUrls
-		t.Cleanup(func() { stripeCheckoutUrls = previousUrls })
+		// a Stripe that answers every Checkout session with its hosted page
+		stripeApi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"id": "cs_synthetic_guest_data", "object": "checkout.session", "url": "https://checkout.example/session"}`))
+		}))
+		t.Cleanup(stripeApi.Close)
+		MoneyIdempotencyTestUseStripe(t, stripeApi.URL)
 		guest := newPurchaseGuestDbNetwork(t, ctx)
 		now := server.NowUtc()
 		visitor := model.CreateLagGuestNetwork(ctx, now, now.Add(time.Hour))
