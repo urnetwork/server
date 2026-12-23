@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/hex"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -38,7 +39,8 @@ func moveFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 	return moveFeatAppNamed(ctx, t, app, device, "")
 }
 
-// moveFeatApp, with named answered at a clash of two repos of one name, empty for none expected.
+// moveFeatApp, with named answered at a clash of two repos of one name, empty for none expected. Where it is merge, a
+// vault that meets the store's is merged too.
 func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution) *sdk.SidecarMigration {
 	t.Helper()
 	migrations := home4Migrations(ctx, t, app)
@@ -86,6 +88,8 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 			}
 			choice := sidecar.SidecarMigrationSkip
 			if clash.Reason == sidecar.SidecarMigrationClashName && named != "" {
+				choice = named
+			} else if clash.Kind == protocol.RepoKind_REPO_KIND_VAULT.String() && named == sidecar.SidecarMigrationMerge {
 				choice = named
 			} else if !clash.Detected || clash.Reason != sidecar.SidecarMigrationClashSingleton {
 				t.Fatalf("the %s's move met %+v", device, clash)
@@ -438,10 +442,10 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		move("its store's move up", sidecar.StorageModeHosted)
 		holds("in the hosted store", sidecar.StorageModeHosted)
 
-		// the plan ends: the store stays readable where it is until she moves it home
+		// the plan ends: the NAS is the network's store again, and the hosted one stays readable until she moves it home
 		endFeatPlan(ctx, t, networkId)
 		stopped := world.HostedTip(ctx, t)
-		restart(sidecar.StorageModeHosted)
+		restart(sidecar.StorageModeNetwork)
 		if have, want := journey.clone(ctx, t, laptop).head(ctx, t), clone.head(ctx, t); have != want {
 			t.Errorf("the hosted store the plan left behind reads at %s, not %s", have, want)
 		}
@@ -569,8 +573,9 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 
 // HOME-4's "resolves each clash". Sam's laptop and NAS each keep a git repo she named alike, and her phone keeps photos
 // under a name the network's store has too. On the laptop she keeps both, and its repo arrives beside the NAS's under
-// the laptop's name with its history. On the phone she merges, and the store's one repo holds both sides' files. No
-// server is told a name.
+// the laptop's name with its history. On the phone she merges, and the store's one repo holds both sides' files. What
+// she stated on her phone before it had the store's record is in that record afterwards, in the order she said it and
+// as the phone signed it, for the laptop to read too. No server is told a name.
 func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore)
 	git, err := exec.LookPath("git")
@@ -619,6 +624,11 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		phoneText, storeText := privacy.Capture.CanaryText("a photo's words on the phone")+"\n", privacy.Capture.CanaryText("a photo's words in the store")+"\n"
 		island := photosRepo("on the phone")
 		island.save(ctx, t, "phone.txt", phoneText)
+		islandVaultId := featVault(ctx, t, app.Core(), sidecar.Id{})
+		stated, notesStated := []sidecar.Id{}, []string{privacy.Capture.CanaryText("the first statement"), privacy.Capture.CanaryText("the second statement")}
+		for _, note := range notesStated {
+			stated = append(stated, featState(ctx, t, app.Core(), islandVaultId, clones[laptop].head(ctx, t), note))
+		}
 
 		world.DesignateNas(ctx, t)
 		world.JoinNative(ctx, t, laptop)
@@ -627,6 +637,8 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 		awaitHome3Waiting(ctx, t, app, "phone")
 		store := photosRepo("in the NAS's store")
 		store.save(ctx, t, "store.txt", storeText)
+		// the vault the phone made in the store
+		storeVaultId := featVault(ctx, t, app.Core(), islandVaultId)
 
 		if words := moveFeatNative(ctx, t, laptop, featMoveKeepBothChoice); !strings.Contains(words, "done: ") {
 			t.Fatalf("the laptop's move ended with %q\n%s", words, laptop.recentLog())
@@ -659,9 +671,40 @@ func TestE2eUserHome4ReposOfOneName(t *testing.T) {
 			store.awaitOpen(ctx, t, app, path, text)
 		}
 		state := app.Core().ConfigFollower().Client().VerifiedState()
-		if state.Repo(sidecar.Id(island.repoId.Bytes())) != nil {
-			t.Error("the merged repo stands in the store beside the one it went into")
+		for what, repoId := range map[string]sidecar.Id{"repo": sidecar.Id(island.repoId.Bytes()), "vault": islandVaultId} {
+			if state.Repo(repoId) != nil {
+				t.Errorf("the merged %s stands in the store beside the one it went into", what)
+			}
 		}
+		merged := []*sidecar.RecordReadEntry{}
+		awaitPassiveVaultT3(t, ctx, "the phone to read its island's statements in the store's vault", func(ctx context.Context) (bool, error) {
+			record, err := app.Core().Record()
+			if err != nil {
+				return false, err
+			}
+			if err := record.Reader().Sync(ctx, storeVaultId); err != nil {
+				return false, err
+			}
+			if _, err := record.Reader().FetchBodies(ctx, storeVaultId, nil); err != nil {
+				return false, err
+			}
+			merged = slices.DeleteFunc(record.Reader().Entries(storeVaultId), func(entry *sidecar.RecordReadEntry) bool {
+				sourceId, ok := entry.SourceLogId()
+				return !ok || sourceId != islandVaultId || entry.Kind() != sidecar.RecordKindAttestation
+			})
+			return len(merged) == len(stated), nil
+		})
+		for i, entry := range merged {
+			if note := rec5Body(t, entry, &protocol.AttestationBody{}).GetNote(); entry.EntryId != stated[i] || note != notesStated[i] {
+				t.Errorf("statement %d reads as %q, entry %s, not %s", i+1, note, entry.EntryId, stated[i])
+			}
+		}
+		awaitPassiveVaultT3(t, ctx, "the laptop to read them in its record", func(ctx context.Context) (bool, error) {
+			lines, err := laptop.run(ctx, "record", "export", "--log="+sidecar.RecordLogNameVault)
+			return err == nil && !slices.ContainsFunc(stated, func(entryId sidecar.Id) bool {
+				return !strings.Contains(lines, hex.EncodeToString(entryId[:]))
+			}), nil
+		})
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		run.Complete()
@@ -676,4 +719,45 @@ func featMerged(migration *sdk.SidecarMigration, repoId *sdk.Id) bool {
 		}
 	}
 	return false
+}
+
+// The vault of the member whose device core is, in the store it uses now, once it has one other than not.
+func featVault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, not sidecar.Id) sidecar.Id {
+	t.Helper()
+	vaultId := sidecar.Id{}
+	awaitPassiveVaultT3(t, ctx, "the member's vault", func(ctx context.Context) (bool, error) {
+		view := sidecar.NewRecordAuthView(core.ConfigFollower().Client().VerifiedState())
+		memberId, ok := view.Member(core.Identity().SidecarId)
+		if !ok {
+			return false, nil
+		}
+		vaultId, ok = view.Vault(memberId)
+		return ok && vaultId != not, nil
+	})
+	return vaultId
+}
+
+// States in the person's name that they reviewed commit, and answers the entry their vault holds of it, pushed.
+func featState(ctx context.Context, t testing.TB, core *sidecar.Sidecar, vaultId sidecar.Id, commit string, note string) sidecar.Id {
+	t.Helper()
+	record, err := core.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := record.Attest(ctx, &sidecar.RecordAttestArgs{
+		Statement: sidecar.RecordStatementReviewed, Commits: []string{commit}, Note: note, Confirmed: true,
+	})
+	if err != nil {
+		t.Fatalf("the statement: %v", err)
+	}
+	if err := record.Flush(ctx); err != nil {
+		t.Fatalf("the statement's push: %v", err)
+	}
+	for _, entry := range entries {
+		if entry.LogId == vaultId {
+			return entry.EntryId
+		}
+	}
+	t.Fatalf("the statement is in %d logs and not in the vault", len(entries))
+	return sidecar.Id{}
 }

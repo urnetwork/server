@@ -81,6 +81,11 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 			t.Helper()
 			var candidate *sidecar.MailStoreCandidate
 			var last *sdk.SidecarResult
+			defer func() {
+				if candidate == nil {
+					t.Logf("%s the phone's last answer was %+v", when, last)
+				}
+			}()
 			awaitPassiveVaultWithinT3(t, ctx, home2Notice, when+" the phone's offer of the laptop as the store", func(context.Context) (bool, error) {
 				candidate, last = offered()
 				return candidate != nil, nil

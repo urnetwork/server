@@ -85,7 +85,7 @@ func TestE2eUserMail2Offline(t *testing.T) {
 			t.Errorf("the phone shows the category made offline as %+v", category)
 		}
 		closing.Screens().Showed("Dana's phone", "the category", userMailJson(t, category))
-		closing.Screens().Says("Dana's phone", "the category", made.Address, `"state":"live"`)
+		closing.Screens().Says("Dana's phone", "the category", made.Address, `"State":"live"`)
 
 		// she had no signal: the phone asked api for its limits, and was answered nothing
 		if calls := variant.Ingress.Calls(userVariantPhone, "api", ""); !slices.ContainsFunc(calls, func(call userVariantCall) bool { return call.Fault == "offline" }) {
@@ -195,7 +195,7 @@ func pairUserMailIslands(ctx context.Context, t testing.TB, phone, nas *sdk.Side
 		onPhone, onNas = userMailPairing(ctx, t, phone, nasId), userMailPairing(ctx, t, nas, phoneId)
 		return onPhone != nil && onNas != nil && onPhone.Number != "" && onNas.Number != "", nil
 	})
-	if onPhone.Number != onNas.Number || len(strings.ReplaceAll(onPhone.Number, " ", "")) != 60 {
+	if onPhone.Number != onNas.Number || len(strings.Join(strings.Fields(onPhone.Number), "")) != 60 {
 		t.Fatalf("the phone shows %q and the NAS %q", onPhone.Number, onNas.Number)
 	}
 	userVariantResult(ctx, t, "the number is the same, on the phone", func(callback sdk.SidecarResultCallback) {

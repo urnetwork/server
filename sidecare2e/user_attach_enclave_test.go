@@ -142,8 +142,8 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		closing.Screens().Showed("phone", "the review of the container's task", attachReviewText(world, review))
 		closing.Screens().Says("phone", "the review of the container's task", denied, userFlClaude)
 		decideAttachEnclave(ctx, t, world, guest, review, sdk.SidecarDecisionDeny, sidecar.ApprovalStatusDenied)
-		if again, refusal := readAttachResult(callAttachTool(call, "harness_run", ask)); refusal == "" && again.Data.Outcome == "sent" {
-			t.Fatalf("the denied request was sent: %+v", again)
+		if again, refusal := readAttachResult(callAttachTool(call, "harness_run", ask)); !strings.Contains(refusal, "not_approved: ") {
+			t.Fatalf("the container asked again for what Dana denied and got %+v, %q", again, refusal)
 		}
 		if handed := call(&userFlHarnessCall{Op: "finish"}).Task; handed != "" {
 			t.Fatalf("the container's session was handed %q", handed)
@@ -208,7 +208,7 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		// one task reached her desk, the one she approved, as her phone reads the desk's signed record
 		dana := &userFlMember{vaultId: world.vaultId}
 		closing.Effects().Read(userFlRunEffect, func(ctx context.Context) ([]string, error) {
-			if err := world.desk.record.Flush(ctx); err != nil {
+			if err := flushAttachRecord(ctx, world.desk.record); err != nil {
 				return nil, fmt.Errorf("upload the desk's record: %w", err)
 			}
 			origins, err := dana.attachedOrigins(ctx, world.phoneRecord)

@@ -90,12 +90,13 @@ func (self *supportCommandSettings) credential(path string) (*supportCredential,
 func (self *supportCommandSettings) run(action string, args []string, input io.Reader, prompts io.Writer, out io.Writer, transport http.RoundTripper) error {
 	flags := flag.NewFlagSet("support "+action, flag.ContinueOnError)
 	file := flags.String("credential", "", "private file with host and key")
-	status, after := "", int64(0)
+	status, after, regressed := "", int64(0), false
 	fixedIn, reason, agent := "", "", ""
 	expected := 0
 	switch action {
 	case "list":
 		flags.StringVar(&status, "status", "", "only this status")
+		flags.BoolVar(&regressed, "regressed", false, "only fixed failures reported again from their fix or later")
 		flags.Int64Var(&after, "after", 0, "last entry id")
 	case "show":
 		flags.Int64Var(&after, "after", 0, "last event sequence")
@@ -128,6 +129,9 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 	if action == "list" {
 		query.Set("product", feedback.FeedbackProductUrnetwork)
 		query.Set("status", status)
+		if regressed {
+			query.Set("regressed", "true")
+		}
 	} else if action == "pause" {
 		if _, err := server.ParseId(positionals[0]); err != nil {
 			return sidecarctlUsageErrorf("a network id is required")
@@ -231,7 +235,7 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 // Each command has its own help entry and may run without loading any customer credentials.
 func init() {
 	for _, command := range []struct{ action, usage, summary string }{
-		{action: "list", usage: "[--status=<state>] [--after=<entry>]", summary: "List URnetwork support entries."},
+		{action: "list", usage: "[--status=<state>] [--regressed] [--after=<entry>]", summary: "List URnetwork support entries."},
 		{action: "show", usage: "<entry> [--after=<seq>]", summary: "Read the entry, attachments and event history."},
 		{action: "reply", usage: "<entry> --expected-seq=<seq>", summary: "Read the author and reply from standard input."},
 		{action: "status", usage: "<entry> <state> --expected-seq=<seq> [--fixed-in=<release>] [--reason=<reason>]", summary: "Read the author and optional note from standard input."},

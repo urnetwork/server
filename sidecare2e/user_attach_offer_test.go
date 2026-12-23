@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server/sidecart3"
 )
@@ -27,13 +28,29 @@ const (
 	userAttach5Model    = "harness/claude/claude-opus-5-5"
 )
 
+// Uploads record whole. The store answers a push past its write budget 429 with nothing refused, and the device sends
+// it again; any other refusal is the upload's.
+func flushAttachRecord(ctx context.Context, record *sidecar.SidecarRecord) error {
+	var refused error
+	if err := s5Wait(ctx, func() error {
+		refused = record.Flush(ctx)
+		if code, ok := sidecar.RecordStreamRefusalCode(refused); ok && code == protocol.EvsRefusalCode_EVS_REFUSAL_RESOURCE_EXHAUSTED {
+			return refused
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return refused
+}
+
 // Has the close count the runs of every member here in each one's own sealed record, its phone's first.
 func closeAttachRuns(closing *caseClose, members ...*userFlMember) {
 	closing.Effects().Read(userFlRunEffect, func(ctx context.Context) ([]string, error) {
 		runs := []string{}
 		for _, member := range members {
 			for _, record := range member.records[1:] {
-				if err := record.Flush(ctx); err != nil {
+				if err := flushAttachRecord(ctx, record); err != nil {
 					return nil, fmt.Errorf("upload a laptop's record: %w", err)
 				}
 			}
@@ -293,7 +310,7 @@ func TestE2eUserAttach5(t *testing.T) {
 			return attachOffersSay(t, text) == attachOffersSay(t, strings.Replace(held, `"idle":false`, `"idle":true`, 1))
 		})
 
-		if err := bob.records[2].Flush(ctx); err != nil {
+		if err := flushAttachRecord(ctx, bob.records[2]); err != nil {
 			t.Fatal(err)
 		}
 		bob.checkOrigins(t, ctx, chosen.Id, ordered.Id)
