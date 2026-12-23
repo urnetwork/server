@@ -300,6 +300,8 @@ func (self *userTeam6Terminals) grants(ctx context.Context, watch *userTeam6Gran
 func (self *userTeam6Terminals) startSession(ctx context.Context, t testing.TB, folder string, sessionId string) {
 	t.Helper()
 	hook := self.anaTerminal.command(ctx, "hook", "claude", "--required")
+	// as a harness runs its hooks: in the session's folder, which names the project
+	hook.Dir = folder
 	hook.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, sessionId, folder))
 	if output, err := hook.CombinedOutput(); err != nil {
 		t.Fatalf("Ana starts %s: %v\n%s", sessionId, err, output)
