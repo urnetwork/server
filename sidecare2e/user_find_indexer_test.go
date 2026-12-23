@@ -411,8 +411,9 @@ func (self *userFind2Journey) checkAnswered(ctx context.Context, t testing.TB, w
 // Step 1: Dana types, and nothing leaves her phone. She taps Search older mail, and an indexer answers.
 func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	t.Helper()
-	// an index's round the archive's own push asked for is no part of typing
-	awaitUserFindStill(ctx, t, func() int {
+	// an index's round the archive's own push asked for is no part of typing, nor is the head that a device reads once
+	// more some time after it subscribed
+	awaitUserFindStill(ctx, t, sidecar.DefaultEvsSettings().SubscribeRereadDelay+userFindStill, func() int {
 		total := 0
 		for _, count := range self.evsRequests() {
 			total += count
