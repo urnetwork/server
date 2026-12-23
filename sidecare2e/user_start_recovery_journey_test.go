@@ -2,7 +2,7 @@
 
 // START-5, recovering with the 12 words after every device is lost (INTEGRATION.md): the whole journey in the app, the
 // thief's recovery that Dana's laptop shows and she vetoes there, a log forked under a recovering phone, a team where
-// the recovery key is one signature of two, and an island. The hosted log runs on the world's shared clock, which the
+// the recovery key is one signature of two. An island's is user_start_recovery_island_test.go. The hosted log runs on the world's shared clock, which the
 // 72 hour window passes on.
 
 package sidecare2e
@@ -643,59 +643,6 @@ func TestE2eUserStart5Team(t *testing.T) {
 			},
 		})
 		closing.finish(ctx, t)
-		run.Complete()
-	})
-}
-
-// Dana's phone is her island: it holds her only store. She exports it to a disk, loses the phone, and brings it back
-// with the words. The export is hers to make today. No act of the product restores one yet, so the case ends where
-// Import says so.
-func runUserStart5Island(t *testing.T, run *userVariantRun) {
-	t.Helper()
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultUserVariantSettings(userVariantIsland)
-		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), caseBound("START-5"))
-		defer cancel()
-		phone := world.Phone
-		words := readUserStart5PrivateBindingInput(ctx, t, phone.app)
-		defer clear(words)
-		const note = "Dana's note on her own island"
-		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().CreateRepo("general", "Notes", false, callback)
-		}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		userVariantResult(ctx, t, "write a note", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().Write(repoId, "note.txt", []byte(note), "", callback)
-		})
-		disk := t.TempDir()
-		userVariantResult(ctx, t, "export the island", func(callback sdk.SidecarResultCallback) { phone.app.Storage().Export(disk, callback) })
-		if err := phone.app.CloseAndWait(ctx); err != nil {
-			t.Fatalf("lose the phone: %v", err)
-		}
-
-		next := world.newApp(ctx, t)
-		enrollUserSdkPhone(ctx, t, next)
-		callback, answers := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-		next.app.Storage().Import(disk, callback)
-		select {
-		case answer := <-answers:
-			if answer.Error != nil || answer.Result == nil {
-				t.Fatalf("import the export on the new phone: %v", answer.Error)
-			}
-			if !answer.Result.Ok {
-				t.Skipf("START-5 on an island needs the act that restores an export into a new device's store, which storage_recover.go names as incomplete: Storage.Import answers %s, %q",
-					answer.Result.Code, answer.Result.Message)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-		anchorUserStart5(ctx, t, world.World.T3().Net().Capture(), next.app, words)
-		if file := userFindRead(ctx, t, next.app.GetEvs(), repoId, "note.txt", 0); string(file.Data) != note {
-			t.Fatal("the recovered island's note is not Dana's")
-		}
 		run.Complete()
 	})
 }
