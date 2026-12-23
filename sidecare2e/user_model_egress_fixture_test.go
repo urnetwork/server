@@ -264,7 +264,7 @@ type userModel9Calls struct {
 	laptop   *userPlanDevice
 	phone    *userPlanDevice
 	app      *sdk.Sidecar
-	// The phone's chats, on the plan's model where there is one and on the paid one.
+	// The phone's chats, on the plan's model and on the paid one.
 	plan *userPlanChat
 	paid *userPlanChat
 	// The answered calls the record must hold, by provider and choice.
@@ -304,7 +304,7 @@ func (self *userModel9Calls) run(ctx context.Context, call userModel9Call) error
 	return nil
 }
 
-// Asks the plan, where there is one, and the paid provider once from each device. The paid calls go side by side, and
+// Asks the plan and the paid provider once from each device. The paid calls go side by side, and
 // beside them the plan's one after the other, since the first settles the exit that a plan keeps under auto. Each call
 // leaves by its route and by nothing else.
 func (self *userModel9Calls) ask(t testing.TB, ctx context.Context, when string, plan, direct userModel9Route) {
@@ -318,14 +318,12 @@ func (self *userModel9Calls) ask(t testing.TB, ctx context.Context, when string,
 		if device == self.laptop {
 			question = "Which way did this go from my laptop?"
 		}
-		if self.plan != nil {
-			if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
-				Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
-				t.Fatal(err)
-			}
-			planned = append(planned, userModel9Call{name: fmt.Sprintf("%s's plan call %s", device.Name, when), model: userPlanChatGptModel,
-				provider: sidecar.PlanIdChatGpt, question: question, answer: planAnswer, device: device, route: plan})
+		if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
+			Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
+			t.Fatal(err)
 		}
+		planned = append(planned, userModel9Call{name: fmt.Sprintf("%s's plan call %s", device.Name, when), model: userPlanChatGptModel,
+			provider: sidecar.PlanIdChatGpt, question: question, answer: planAnswer, device: device, route: plan})
 		request, turn := userModel9Turn()
 		provider.Script(turn)
 		served = append(served, request)
