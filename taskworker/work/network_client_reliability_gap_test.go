@@ -1,7 +1,5 @@
-// UpdateReliabilities across a gap in the drain: what a run publishes, whether
-// it starts the long network stage, and when the next run comes, through the
-// task, its post and the queue. Like the fixture, these tests use only what
-// predates the deferral, so they run unchanged against the task before it.
+// UpdateReliabilities across a gap in the drain: what a run publishes and when
+// the next run comes, through the task, its post and the queue.
 package work
 
 import (
@@ -168,36 +166,45 @@ func (self testingReliabilitySuccessor) assertNormalSchedule(t testing.TB, label
 	}
 }
 
-// Runs the task and its post, as the worker does.
-func (self *testingReliabilityGap) run(args *UpdateReliabilitiesArgs) (successor testingReliabilitySuccessor) {
-	self.t.Helper()
-	ctx := self.t.Context()
-	result, err := UpdateReliabilities(args, self.clientSession)
-	if err != nil {
-		self.t.Fatal(err)
-	}
+// Runs a task and its post, as the worker does.
+func testingRunReliabilityTask[A any, R any](
+	fixture *testingReliabilityGap,
+	runOnceKey string,
+	taskFunction task.TaskFunction[A, *R],
+	taskPostFunction task.TaskPostFunction[A, *R],
+	args A,
+) (successor testingReliabilitySuccessor) {
+	fixture.t.Helper()
+	ctx := fixture.t.Context()
+	result, err := taskFunction(args, fixture.clientSession)
+	server.Raise(err)
 	// the worker stores the result and can run the post from the stored one
 	resultJson, err := json.Marshal(result)
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	storedResult := &UpdateReliabilitiesResult{}
-	if err := json.Unmarshal(resultJson, storedResult); err != nil {
-		self.t.Fatal(err)
-	}
-	runOnceKey := task.RunOnce("update_reliabilities").String()
+	server.Raise(err)
+	storedResult := new(R)
+	server.Raise(json.Unmarshal(resultJson, storedResult))
 	successor.postStart = server.NowUtc()
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM pending_task WHERE run_once_key = $1`, runOnceKey))
-		if err := UpdateReliabilitiesPost(args, storedResult, self.clientSession, tx); err != nil {
-			self.t.Fatal(err)
-		}
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM pending_task WHERE run_once_key = $1`, task.RunOnce(runOnceKey).String()))
+		server.Raise(taskPostFunction(args, storedResult, fixture.clientSession, tx))
 	})
 	successor.postEnd = server.NowUtc()
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT args_json, run_at FROM pending_task WHERE run_once_key = $1`, runOnceKey).Scan(&successor.argsJson, &successor.runAt))
+		server.Raise(conn.QueryRow(ctx, `SELECT args_json, run_at FROM pending_task WHERE run_once_key = $1`, task.RunOnce(runOnceKey).String()).Scan(&successor.argsJson, &successor.runAt))
 	})
 	return
+}
+
+// A run of the client reliability chain.
+func (self *testingReliabilityGap) run(args *UpdateReliabilitiesArgs) testingReliabilitySuccessor {
+	self.t.Helper()
+	return testingRunReliabilityTask(self, "update_reliabilities", UpdateReliabilities, UpdateReliabilitiesPost, args)
+}
+
+// A run of the network reliability chain.
+func (self *testingReliabilityGap) runNetwork(args *UpdateNetworkReliabilitiesArgs) testingReliabilitySuccessor {
+	self.t.Helper()
+	return testingRunReliabilityTask(self, "update_network_reliabilities", UpdateNetworkReliabilities, UpdateNetworkReliabilitiesPost, args)
 }
 
 // The window end of a lookback's published scores, 0 without any, and how many
@@ -220,7 +227,7 @@ func (self *testingReliabilityGap) scores(lookbackIndex int, minWeight float64) 
 	return
 }
 
-// The window end of the network stage's published scores, 0 without any.
+// The window end of the published network scores, 0 without any.
 func (self *testingReliabilityGap) networkMaxBlockNumber() (maxBlockNumber int64) {
 	ctx := self.t.Context()
 	server.Db(ctx, func(conn server.PgConn) {
@@ -234,10 +241,9 @@ func (self *testingReliabilityGap) networkMaxBlockNumber() (maxBlockNumber int64
 }
 
 // The first run after a gap finds two drained blocks: it holds the five
-// minutes and the hour, publishes the 12 hours, leaves the network stage for
-// later, and comes back when the five minutes can be judged, not half an hour
-// after a network stage. A provider that was valid before the gap keeps its
-// score.
+// minutes and the hour, publishes the 12 hours, and comes back when the five
+// minutes can be judged, not half an hour later. A provider that was valid
+// before the gap keeps its score.
 func TestUpdateReliabilitiesAfterGapRefreshesClientScoresFirst(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newTestingReliabilityGap(t, 100, 2)
@@ -245,9 +251,6 @@ func TestUpdateReliabilitiesAfterGapRefreshesClientScoresFirst(t *testing.T) {
 		fixture.setDrained(fixture.lastBlockNumber, 0)
 		before := fixture.run(&UpdateReliabilitiesArgs{MinTime: server.NowUtc().Add(-time.Hour)})
 		before.assertNormalSchedule(t, "before the gap")
-		if maxBlockNumber := fixture.networkMaxBlockNumber(); maxBlockNumber != fixture.lastBlockNumber+1 {
-			t.Fatalf("the network stage before the gap ended at %d, want %d", maxBlockNumber, fixture.lastBlockNumber+1)
-		}
 
 		fixture.setDrained(fixture.maxDrainedBlockNumber, 0)
 		after := fixture.run(&UpdateReliabilitiesArgs{MinTime: before.minTime(t)})
@@ -255,12 +258,6 @@ func TestUpdateReliabilitiesAfterGapRefreshesClientScoresFirst(t *testing.T) {
 			if maxBlockNumber, count := fixture.scores(lookbackIndex, 0.95); maxBlockNumber != want || count != testingReliabilityGapClientCount {
 				t.Errorf("lookback %d: scores to block %d, %d of %d providers pass; want to %d and all of them", lookbackIndex, maxBlockNumber, count, testingReliabilityGapClientCount, want)
 			}
-		}
-		if maxBlockNumber := fixture.networkMaxBlockNumber(); maxBlockNumber != fixture.lastBlockNumber+1 {
-			t.Errorf("the run after the gap did the network stage (to block %d) before it could judge a client", maxBlockNumber)
-		}
-		if minTime := after.minTime(t); !minTime.Equal(before.minTime(t)) {
-			t.Errorf("the deferred network stage would start at %s, not where it was, %s", minTime, before.minTime(t))
 		}
 		// two blocks after the gap are drained, and both are usable: the five
 		// minutes needs two more, the last of which has drained three blocks
@@ -275,8 +272,7 @@ func TestUpdateReliabilitiesAfterGapRefreshesClientScoresFirst(t *testing.T) {
 }
 
 // A rollup stall leaves every score held, so the run looks again when the
-// drain could be back rather than half an hour later. The scores stand and the
-// network stage does not run.
+// drain could be back rather than half an hour later. The scores stand.
 func TestUpdateReliabilitiesStaleRollupLooksAgainSooner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newTestingReliabilityGap(t, 0, 0)
@@ -285,8 +281,10 @@ func TestUpdateReliabilitiesStaleRollupLooksAgainSooner(t *testing.T) {
 		before := fixture.run(&UpdateReliabilitiesArgs{MinTime: server.NowUtc().Add(-time.Hour)})
 		fixture.setDrained(fixture.lastBlockNumber, 11*time.Minute)
 		stale := fixture.run(&UpdateReliabilitiesArgs{MinTime: before.minTime(t)})
-		if minTime := stale.minTime(t); !minTime.Equal(before.minTime(t)) {
-			t.Errorf("a stale run moved the network range to %s from %s", minTime, before.minTime(t))
+		for lookbackIndex := range model.ClientLookbacks {
+			if maxBlockNumber, count := fixture.scores(lookbackIndex, 1); maxBlockNumber != fixture.lastBlockNumber+1 || count != testingReliabilityGapClientCount {
+				t.Errorf("lookback %d: a stale run left scores to block %d, %d of %d at full weight", lookbackIndex, maxBlockNumber, count, testingReliabilityGapClientCount)
+			}
 		}
 		if wait := stale.runAt.Sub(stale.postEnd); wait < 8*time.Minute || 11*time.Minute < wait {
 			t.Errorf("after a stale rollup the next run is in %s, want about 10 minutes", wait)
@@ -294,7 +292,7 @@ func TestUpdateReliabilitiesStaleRollupLooksAgainSooner(t *testing.T) {
 	})
 }
 
-// A run with full coverage keeps the contract: every stage, in order, and the
+// A run with full coverage keeps the contract: every client window, and the
 // next run half an hour after it completes, with the same args as ever. A
 // deploy dip, drained and excused, is full coverage.
 func TestUpdateReliabilitiesFullCoverageKeepsItsSchedule(t *testing.T) {
@@ -332,15 +330,12 @@ func TestUpdateReliabilitiesFullCoverageKeepsItsSchedule(t *testing.T) {
 					t.Errorf("dip of %d, lookback %d: scores to block %d, %d of %d at full weight", dipBlockCount, lookbackIndex, maxBlockNumber, count, testingReliabilityGapClientCount)
 				}
 			}
-			if maxBlockNumber := fixture.networkMaxBlockNumber(); maxBlockNumber != maxDrainedBlockNumber+1 {
-				t.Errorf("dip of %d: the network stage ended at %d, want %d", dipBlockCount, maxBlockNumber, maxDrainedBlockNumber+1)
-			}
 			var args map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(successor.argsJson), &args); err != nil || len(args) != 1 {
 				t.Errorf("dip of %d: the successor's args %s, want min_time alone", dipBlockCount, successor.argsJson)
 			}
 			if minTime := successor.minTime(t); minTime.Before(start) {
-				t.Errorf("dip of %d: the network stage ran, and the next one starts at %s, before the run", dipBlockCount, minTime)
+				t.Errorf("dip of %d: the next location pass starts at %s, before this one", dipBlockCount, minTime)
 			}
 			// the next fixture of the loop has its own blocks
 			ctx := t.Context()
