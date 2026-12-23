@@ -367,11 +367,11 @@ func thr15Question(ctx context.Context, t testing.TB, desk *dueDesk, model strin
 	return question
 }
 
-// Four of Dana's programs run at night: one that may finish its own branch, one she then changes, one whose commits land
-// on another branch, and one that may finish nothing.
+// Five of Dana's programs run at night: one that may finish its own branch, one she then changes, one whose commits land
+// on another branch, one that may finish nothing, and one that would merge what its approval doesn't name.
 func TestE2eUserThr15(t *testing.T) {
 	served, models := []*sidecar.InferManifestModel{}, []string{}
-	for _, name := range []string{"thr15-finishes", "thr15-changed", "thr15-strays", "thr15-asks", "thr15-evening"} {
+	for _, name := range []string{"thr15-finishes", "thr15-changed", "thr15-strays", "thr15-asks", "thr15-evening", "thr15-prints"} {
 		manifest, model := dueNamedModel(name, nil)
 		served, models = append(served, manifest), append(models, model)
 	}
@@ -394,7 +394,7 @@ func TestE2eUserThr15(t *testing.T) {
 		repo := openThr15Repo(ctx, t, desk)
 		start := repo.tip("main")
 
-		finishes := newThr15Program(ctx, t, desk, "nightly-notes", models[0], "service_call")
+		finishes := newThr15Program(ctx, t, desk, "nightly-notes", models[0])
 		finishes.scheduleToFinish(ctx, t, repo, "daily 02:00")
 		changed := newThr15Program(ctx, t, desk, "nightly-index", models[1])
 		changed.scheduleToFinish(ctx, t, repo, "daily 02:10")
@@ -405,6 +405,8 @@ func TestE2eUserThr15(t *testing.T) {
 		strays.writes = "links-" + desk.privacy.word("the branch the links program should not write")
 		asks := newThr15Program(ctx, t, desk, "nightly-ideas", models[3], sidecar.HarnessToolAskPerson)
 		asks.schedule(ctx, t, "daily 02:30")
+		prints := newThr15Program(ctx, t, desk, "nightly-print", models[5], "service_call")
+		prints.scheduleToFinish(ctx, t, repo, "once "+night(0, 40).In(time.Local).Format("2006-01-02 15:04"))
 
 		// 1: the run's check confirms the branch it pushed and files it to Dana, under the program
 		known := map[sidecar.Id]bool{}
@@ -449,6 +451,8 @@ func TestE2eUserThr15(t *testing.T) {
 			t.Errorf("the run's result lists the decisions %+v", decisions)
 		}
 		idea := asks.wantOpen(ctx, t, repo, thr15Review)
+		// a program that may finish its own branch merges nothing else
+		prints.wantMergePaused(ctx, t, night(0, 40), known, host, printed)
 		// nor does any of the agents have a way to finish or drop a thread
 		for _, tool := range ending.Tools {
 			if strings.Contains(tool.Name, "thread") && tool.Name != sidecar.HarnessToolThreadsList && tool.Name != sidecar.HarnessToolThreadFile {
@@ -503,8 +507,6 @@ func TestE2eUserThr15(t *testing.T) {
 			t.Errorf("the finishing program is listed as %+v with %+v", row, row.Schedule)
 		}
 
-		// a merge the approval doesn't name pauses, also in the program that may finish its own branch
-		finishes.wantMergePaused(ctx, t, night(2, 0), known, host, printed)
 		if repo.tip("main") != main {
 			t.Error("a branch was merged that no approval covers")
 		}
