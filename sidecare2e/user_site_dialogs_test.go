@@ -343,8 +343,8 @@ func signSiteNotes(t testing.TB, services *userToolServices, edit func(text *sid
 	return signed
 }
 
-// Waits until the phone has sealed the connection's token to the page, which asked for it as it was admitted. The phone
-// answers such asks every few minutes, and at once here.
+// Waits until the phone has sealed the connection's token to the page, which asks for it once it is admitted. Each does
+// so every few minutes: the page's test build every two seconds (testbuild/model_js.go), and the phone at once here.
 func (self *userSite3) sealToPage(ctx context.Context, t testing.TB, repoId sidecar.Id) {
 	t.Helper()
 	core := self.Phone.app.Core()
@@ -509,6 +509,17 @@ func TestE2eUserImp1Page(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// in the order a release is built in, by category (BuildProgramFeaturedRelease), which a device's list keeps
+	slices.SortFunc(featured.Reviews, func(a, b *computetest.FakeFeaturedReview) int {
+		return slices.Index(userImportFeatured, a.Pin.Name) - slices.Index(userImportFeatured, b.Pin.Name)
+	})
+	reviews, err := json.Marshal(featured.Reviews)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if featured.Json, err = sidecar.CanonicalJson(reviews); err != nil {
+		t.Fatal(err)
+	}
 	restore, err := featured.Install()
 	if err != nil {
 		t.Fatal(err)
@@ -581,8 +592,11 @@ func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, feat
 			t.Errorf("the page's card of %s: %+v", card.Skill.Name, card)
 		}
 	}
-	if !slices.Equal(names, userImportFeatured) || !reflect.DeepEqual(all.Cards, listed) {
-		t.Fatalf("the page lists %q, and the phone %+v", names, listed)
+	if !slices.Equal(names, userImportFeatured) {
+		t.Errorf("the page lists %q", names)
+	}
+	if !reflect.DeepEqual(all.Cards, listed) {
+		t.Errorf("the page's cards are %+v, and the phone's %+v", all.Cards, listed)
 	}
 	for _, category := range all.Categories {
 		if row := panel(map[string]any{"category": category}); !reflect.DeepEqual(row.Cards, native(category)) {
