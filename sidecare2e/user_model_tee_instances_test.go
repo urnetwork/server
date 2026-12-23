@@ -56,6 +56,7 @@ const (
 // the policy still admits.
 func TestE2eUserModel4(t *testing.T) {
 	qualification := readUserModel4Qualification(t)
+	t.Cleanup(func() { qualification.report(t) })
 	runUserModel4Case(t, userModel4Settings(10), func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 		t := world.t
 		machines := world.chutes.Instances(teeWorldModelId)
@@ -198,9 +199,10 @@ func TestE2eUserModel4(t *testing.T) {
 		if findings := world.serviceLog.Scan(); len(findings) != 0 {
 			t.Fatalf("the broker's log holds Dana's text: %v", findings)
 		}
+		dana.closing.Screens().Says("laptop", userModelChatView, "freshness ticket lapsed", userModel4ChatUnlisted)
+		dana.closing.Screens().Says("laptop", userModelTerminalView, string(sidecar.InferErrorTeeUnverified), userModel4Unlisted)
 		qualification.finish()
 	})
-	qualification.report(t)
 }
 
 // The seller bills more than the most the call could take. Dana pays none of
@@ -276,6 +278,8 @@ type userModel4Person struct {
 	reader *sidecar.RecordReader
 	cli    *userGatewayCli
 	app    *sdk.Sidecar
+	// takes what her laptop shows
+	closing *userModelClose
 	// what the ledger should have charged her
 	spentNanoUsd int64
 	usages       map[uint64]*computetest.FakeInferenceUsage
@@ -297,6 +301,8 @@ func userModel4Settings(count int) *teeComputeWorldSettings {
 func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	closing := newUserModelClose(t, "MODEL-4", "the case holds Dana's balance to the nano-USD to what each machine counted (balance)",
+		"another of Dana's devices rebuilds each call with its evidence (checkRecord)")
 	executable := buildUserGatewayUr(t)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
 		t := world.t
@@ -328,7 +334,12 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 			t.Fatal(err)
 		}
 		defer dana.app.Close()
+		dana.closing = closing
 		run(ctx, world, dana)
+		closing.plant(userModelAsked, userModel4Prompt)
+		closing.plant(userModelTold, userModel4Answer)
+		closing.Screens().Says("laptop", userModelChatView, userModel4Answer)
+		closing.finish(ctx, t)
 	})
 }
 
@@ -339,6 +350,7 @@ func (self *userModel4Person) chat(ctx context.Context, name string) *userModelP
 	if err != nil {
 		t.Fatal(err)
 	}
+	self.closing.hearChat(t, "laptop", view)
 	return listenUserModelPhoneChat(ctx, t, self.caller.device.Sidecar(), view, name, teeWorldModel)
 }
 
@@ -418,6 +430,7 @@ func (self *userModel4Person) refusedInTerminal(ctx context.Context, model strin
 	t := self.world.t
 	t.Helper()
 	output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "infer", "--model="+model, userModel4Prompt))
+	self.closing.ran("laptop", "infer --model="+model+" "+userModel4Prompt, output)
 	if err == nil || !strings.Contains(string(output), reason) {
 		t.Fatalf("the terminal did not say %q: %v\n%s", reason, err, output)
 	}

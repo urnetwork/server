@@ -41,6 +41,7 @@ func TestE2eUserModel3(t *testing.T) {
 		requireUserSdkFixture(t)
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, userModelSaved)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -63,6 +64,8 @@ func TestE2eUserModel3(t *testing.T) {
 		if output, err := cli.command(ctx, cli.executable, "models", "--provider=engy").CombinedOutput(); err != nil ||
 			!bytes.Contains(output, []byte(directFixtureModel)) {
 			t.Fatalf("Dana's remote model list: %q, %v", output, err)
+		} else {
+			closing.ran("laptop", "models --provider=engy", output)
 		}
 		view := userDirectDisclosureView(t, ctx, running, 2, 0)
 		fullText := strings.TrimSpace(view.TerminalText())
@@ -110,6 +113,9 @@ func TestE2eUserModel3(t *testing.T) {
 		}
 
 		harness, agent := newUserDirectHarness(t, ctx, running, caller.Router, record.Writer())
+		closing.hearAgent(t, "laptop", agent)
+		closing.plant(userModelAsked, userDirectStopPrompt, userDirectRetryPrompt)
+		closing.plant(userModelTold, directFixtureAnswer)
 		defer harness.Close()
 		detachPerson := harness.UiBroker().AttachPerson(agent.Run().Id())
 		defer detachPerson()
@@ -222,6 +228,8 @@ func TestE2eUserModel3(t *testing.T) {
 		renderer.Render(ctx, dialog)
 		if shown := strings.ReplaceAll(screen.String(), "\n  ", "\n"); !strings.Contains(shown, strings.TrimSpace(newView.TerminalText())) {
 			t.Fatalf("the continuation did not render the revised disclosure: %q", shown)
+		} else {
+			closing.Screens().Showed("laptop", "the provider's text", shown)
 		}
 		requireUserDirectCalls(t, world, 4)
 		answer := renderer.Answer(ctx, sidecar.HarnessUiDisclosureDecline, nil)
@@ -257,6 +265,12 @@ func TestE2eUserModel3(t *testing.T) {
 		if stock != nil {
 			stock.finish(t, world, initialBrokerRuns)
 		}
+		requireUserModelRuns(ctx, t, running, agent.Run().Id())
+		closing.Screens().Says("laptop", userModelTerminalView, directFixtureModel)
+		closing.Screens().Says("laptop", "the provider's text", userDirectExposure, userDirectPrivacy)
+		closing.Screens().Says("laptop", userModelChatView, directFixtureAnswer)
+		closing.Screens().SaysError("laptop", userModelChatView, string(sidecar.InferErrorDisclosureRequired), sidecar.HarnessFailureRetry)
+		closing.finish(ctx, t)
 	})
 }
 
