@@ -270,19 +270,20 @@ func newItBridgeWire(owner *itBridgeDevice) (returnWire *itBridgeWire, returnErr
 		}
 	}
 	self.component, err = sidecar.NewBridgeComponent(ctx, &sidecar.BridgeComponentArgs{
-		NetworkId:    identity.NetworkId,
-		Identity:     running.Identity,
-		Config:       follower.Client(),
-		Heads:        follower.Heads(),
-		Rows:         follower.Rows(),
-		RepoKeyAt:    follower.RepoKeyAt,
-		AclLocal:     follower.AclLocal,
-		ServedRoutes: installRoutes,
-		NameZones:    func() []string { return self.settings.NameZones },
-		OnAttach:     self.links.attach,
-		Emit:         owner.world.noteAlarm(owner),
-		Log:          owner.t3.Settings.Log,
-		Settings:     componentSettings,
+		NetworkId:       identity.NetworkId,
+		Identity:        running.Identity,
+		Config:          follower.Client(),
+		Heads:           follower.Heads(),
+		Rows:            follower.Rows(),
+		RepoKeyAt:       follower.RepoKeyAt,
+		AclLocal:        follower.AclLocal,
+		AclLocalChanged: follower.AclLocalChanged,
+		ServedRoutes:    installRoutes,
+		NameZones:       func() []string { return self.settings.NameZones },
+		OnAttach:        self.links.attach,
+		Emit:            owner.world.noteAlarm(owner),
+		Log:             owner.t3.Settings.Log,
+		Settings:        componentSettings,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%s's bridge component: %w", owner.name, err)
