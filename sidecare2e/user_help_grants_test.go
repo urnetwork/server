@@ -103,6 +103,24 @@ func (self *help1Desk) reportsOf(code sidecar.SupportLogCode) []*sidecartest.Fak
 	})
 }
 
+// Waits until app shows an automatic report of code from sidecar itself; its item, and the line that says so.
+func help1Reported(ctx context.Context, t testing.TB, app *sdk.Sidecar, code sidecar.SupportLogCode) (string, string) {
+	t.Helper()
+	entry, line := "", ""
+	begins := sidecar.SupportSenderAutomatic + ": enumerated report " + code.String() + " (failed): 1 occurrences since "
+	help1Await(ctx, t, "the report of "+code.String()+" to show", func() (bool, error) {
+		items, _ := help1Conversation(t, app)
+		for _, item := range items {
+			lines := item.lines()
+			if index := slices.IndexFunc(lines, func(said string) bool { return strings.HasPrefix(said, begins) }); 0 <= index && item.Stub != nil {
+				entry, line = item.Stub.Entry, lines[index]
+			}
+		}
+		return entry != "", nil
+	})
+	return entry, line
+}
+
 // Whether app shows Sam's automatic reports on, by their switch in its support settings.
 func help1Automatic(t testing.TB, app *sdk.Sidecar) *sidecar.SupportAutoView {
 	t.Helper()
@@ -171,11 +189,9 @@ func (self *help1Desk) checkAutomatic(ctx context.Context, t testing.TB, agentNa
 		t.Fatalf("Sam was shown %s and %s left", help1Json(t, preview), help1Json(t, &left))
 	}
 	help1Private(t, "the automatic report", sent[0].Raw)
-	want := fmt.Sprintf("%s: enumerated report %s (failed): 1 occurrences since %s", sidecar.SupportSenderAutomatic, failure, left.Report.FirstSeenDay)
-	help1Await(ctx, t, "the report to show on Sam's phone", func() (bool, error) {
-		item := help1ItemOf(t, phone, sent[0].Entry)
-		return item != nil && slices.Contains(item.lines(), want), nil
-	})
+	if entry, line := help1Reported(ctx, t, phone, failure); entry != sent[0].Entry || !strings.HasSuffix(line, " since "+left.Report.FirstSeenDay) {
+		t.Fatalf("Sam's phone shows the report of #%s in #%s as %q", sent[0].Entry, entry, line)
+	}
 
 	queued, err := report(client, agentName, &agentId)
 	if err != nil || queued.Outcome != sidecar.SupportOutcomeQueued {
