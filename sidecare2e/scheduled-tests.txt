@@ -470,6 +470,10 @@ user stack hosted sidecare2e TestE2eUserMaildns22
 user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
+user stack node sidecare2e TestE2eUserSite1 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
+user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
