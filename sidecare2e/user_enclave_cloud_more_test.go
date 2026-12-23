@@ -637,3 +637,10 @@ func TestE2eUserEnc5Store(t *testing.T) {
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 	})
 }
+
+// A real indexer in each cloud.
+func TestE2eUserEnc5Live(t *testing.T) {
+	t.Skip("not run: needs a Google Cloud and an AWS test account, URnetwork's OAuth client at Google, published ur-indexer images and " +
+		"the two AWS stack templates at their public addresses. A release's settings name them (CloudGcpSettings.OauthClientId and " +
+		"KindImages, CloudAwsSettings.TemplateUrl and DeviceTemplateUrl), and every default is empty")
+}

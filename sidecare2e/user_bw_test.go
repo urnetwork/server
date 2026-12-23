@@ -317,7 +317,16 @@ func TestE2eUserBw1(t *testing.T) {
 			t.Errorf("a card whose button says Blocks only took an unsubscribe")
 		}
 
-		// 3. She leaves at card 9. Nothing has left her devices, and nobody's mail is refused.
+		// 3. She leaves at card 9. Nothing has left her devices, and nobody's mail is refused. The laptop may still be at
+		// a first handshake with the phone that is gone, which it gives up in a minute.
+		clients := map[*bwApp]string{}
+		for _, device := range []*bwApp{phone, laptop} {
+			clients[device] = regexp.QuoteMeta(device.app.Core().Identity().ClientId.String())
+		}
+		if err := bw.closing.Surprises().Expect("the laptop began a session with the phone as she closed its app", sidecartest.CaseSurpriseError,
+			`\] \[tls\]`+clients[laptop]+` client c=false `+clients[phone]+` completeHandshake failed: tls handshake timeout after 1m0s$`, 0, 2); err != nil {
+			t.Fatal(err)
+		}
 		phone.Stop(ctx, t)
 		bw.Chaos(t)
 		userBw1RequireOpen(ctx, t, bw, servers, choices)
@@ -864,9 +873,13 @@ func TestE2eUserBw2FiveThousand(t *testing.T) {
 			addresses = append(addresses, crowd.Address(fmt.Sprintf("sender-%04d", index)))
 		}
 		bw.closing.Plant(bw.World.T3().Net().Capture(), "blocked address", addresses[0])
+		look := laptop.holdMailPass(ctx, t)
+		defer look()
+		began := time.Now()
 		if err := laptop.Mail(ctx, t).AddAddressBlocksForTest(ctx, addresses); err != nil {
 			t.Fatalf("fill Dana's block set: %v", err)
 		}
+		t.Logf("%d blocks were filed in %s", len(addresses), time.Since(began))
 		history := laptop.History(ctx, t)
 		if history.Count != blockMaxCount || history.Entries.Len() != blockMaxCount {
 			t.Fatalf("the history lists %d blocks of %d entries, not %d", history.Count, history.Entries.Len(), blockMaxCount)
@@ -879,6 +892,7 @@ func TestE2eUserBw2FiveThousand(t *testing.T) {
 		if history.Oldest == nil || history.Oldest.Len() == 0 {
 			t.Error("a full block set names no oldest block to undo")
 		}
+		look()
 		bw.AwaitRefused(ctx, t, addresses[len(addresses)-1])
 
 		mta := bw.dial(ctx, t, 0)

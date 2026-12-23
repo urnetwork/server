@@ -1010,6 +1010,10 @@ user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
 user stack default sidecare2e TestE2eUserScrub8Ingest
 user stack default sidecare2e TestE2eUserScrub9
+user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHuman1Service
 user stack default sidecare2e TestE2eUserHuman2Service
 user stack default sidecare2e TestE2eUserHuman3Service
@@ -1238,7 +1242,7 @@ user stack default sidecare2e TestE2eUserHstr4 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr5 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserNotice9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserNotice8
-user stack default sidecare2e TestE2eUserScrub12Devices
+user stack default sidecare2e TestE2eUserScrub12
 user stack default sidecare2e TestE2eUserScrub15 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub15Reasoning
 user stack default sidecare2e TestE2eUserScrub15Program

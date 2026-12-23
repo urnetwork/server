@@ -191,6 +191,7 @@ func openBw16Mcp(ctx context.Context, t testing.TB, laptop *bwApp) *mcpclient.Cl
 		networkId: core.Identity().NetworkId, network: mcp.McpEvsNetworkOf(core, core.ConfigFollower().AclEngine(), core.EvsClient()),
 	}, mcp.NewMcpServerSettings(sidecar.DefaultSidecarSettings(), sidecar.Version))
 	mcp.NewDaemonMcpCatalog(server, nil).Install(server)
+	mcp.NewDaemonMcpResources(ctx, server).Install()
 	serverConn, clientConn := net.Pipe()
 	served := make(chan struct{})
 	go func() {
@@ -199,7 +200,9 @@ func openBw16Mcp(ctx context.Context, t testing.TB, laptop *bwApp) *mcpclient.Cl
 		_ = server.Serve(ctx, &sidecar.DaemonHello{Mode: sidecar.DaemonModeMcp, Version: sidecar.Version, Harness: "test-harness", Agent: "helper"}, serverConn)
 	}()
 	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "bw-e2e", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcpclient.IOTransport{Reader: clientConn, Writer: clientConn}, nil)
+	// from 2026-07-28 on the client follows a resource in the background and tells its caller nothing of a refusal; the
+	// server judges both ways of following by the same check
+	session, err := client.Connect(ctx, &mcpclient.IOTransport{Reader: clientConn, Writer: clientConn}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 	t.Cleanup(func() {
 		clientConn.Close()
 		if session != nil {
@@ -287,8 +290,8 @@ func requireBw16Mcp(ctx context.Context, t testing.TB, bw *bwCase, recordPath st
 		if read, err := session.ReadResource(ctx, &mcpclient.ReadResourceParams{URI: uri}); err == nil || !strings.Contains(err.Error(), resource.want) {
 			t.Errorf("reading the resource of %s answered %+v (%v), not that MCP %s", resource.path, read, err, resource.want)
 		}
-		if err := session.Subscribe(ctx, &mcpclient.SubscribeParams{URI: uri}); err == nil {
-			t.Errorf("MCP follows the changes of %s for an agent", resource.path)
+		if err := session.Subscribe(ctx, &mcpclient.SubscribeParams{URI: uri}); err == nil || !strings.Contains(err.Error(), resource.want) {
+			t.Errorf("following the changes of %s answered %v, not that MCP %s", resource.path, err, resource.want)
 		}
 	}
 }
@@ -427,6 +430,8 @@ func TestE2eUserBw16(t *testing.T) {
 
 		// 1 and 2. The agent reads the message, which tells it to block and to unsubscribe, and looks for a way.
 		helper := openBw16Agent(ctx, t, phone)
+		// what the phone's first agent makes: her repo of agents, and this one's own
+		bw.statements = append(bw.statements, "repo_create(agents) by phone", "repo_create(agent) by phone")
 		harness, err := phone.app.Core().Harness()
 		if err != nil {
 			t.Fatal(err)

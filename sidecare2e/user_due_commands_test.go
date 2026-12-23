@@ -112,7 +112,9 @@ type dueCommandAgent struct {
 	waits     []*sidecar.HarnessWaitRecord
 	result    *sidecar.SshExecResult
 	failure   string
-	changed   chan struct{}
+	// What the agent answered so far.
+	said    []string
+	changed chan struct{}
 }
 
 // Runs a case on count enclaves, each with 16 cores.
@@ -242,12 +244,17 @@ func (self *dueCommandWorld) send(ctx context.Context, job string, timeoutSecond
 	return sender
 }
 
-// Keeps the waits and the job's end.
+// Keeps the waits, the job's end and what the agent said.
 func (self *dueCommandAgent) take(event *sidecar.HarnessEvent) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if record := event.Wait(); record != nil {
 		self.waits = append(self.waits, record)
+	}
+	if event.Type == sidecar.HarnessEventMessageEnd {
+		if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleAssistant {
+			self.said = append(self.said, message.Text())
+		}
 	}
 	if event.Type == sidecar.HarnessEventJobEnd {
 		var call, output string
@@ -303,7 +310,7 @@ func (self *dueCommandAgent) checkDataWait(t testing.TB, place *dueCommandRoom) 
 func (self *dueCommandAgent) told() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	lines := []string{fmt.Sprintf("result %+v, failure %q", self.result, self.failure)}
+	lines := []string{fmt.Sprintf("result %+v, failure %q, said %q", self.result, self.failure, self.said)}
 	for _, record := range self.waits {
 		lines = append(lines, fmt.Sprintf("%s %s %s", record.Phase, record.Row, record.On))
 	}
@@ -372,9 +379,33 @@ func (self *dueCommandAgent) awaitWait(ctx context.Context, t testing.TB, row st
 	}
 }
 
-// Lets the job end and checks that its answer came back and names place.
+// Waits until the agent said text.
+func (self *dueCommandAgent) awaitSaid(ctx context.Context, t testing.TB, text string) {
+	t.Helper()
+	bound := time.After(90 * time.Second)
+	for {
+		self.stateLock.Lock()
+		changed, said := self.changed, slices.Contains(self.said, text)
+		self.stateLock.Unlock()
+		if said {
+			return
+		}
+		select {
+		case <-changed:
+		case <-bound:
+			t.Fatalf("job %s: the agent never said %q\n%s", self.job, text, self.told())
+		case <-ctx.Done():
+			t.Fatalf("job %s: %v\n%s", self.job, ctx.Err(), self.told())
+		}
+	}
+}
+
+// Lets the job end and checks that its answer came back and names place. The
+// agent said that it sent the job before, and is told of the end after: the
+// job's own event comes ahead of the message that wakes the agent.
 func (self *dueCommandAgent) awaitResult(ctx context.Context, t testing.TB, place *dueCommandRoom) {
 	t.Helper()
+	self.awaitSaid(ctx, t, "Job "+self.job+" is sent.")
 	place.finish(t, self.job)
 	bound := time.After(90 * time.Second)
 	for {
@@ -397,6 +428,7 @@ func (self *dueCommandAgent) awaitResult(ctx context.Context, t testing.TB, plac
 			t.Fatalf("job %s: %v\n%s", self.job, ctx.Err(), self.told())
 		}
 	}
+	self.awaitSaid(ctx, t, "Job "+self.job+" is done.")
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -603,9 +635,6 @@ func TestE2eUserDue24Commands(t *testing.T) {
 		second.awaitResult(ctx, t, build2)
 
 		// A check of one file is short, whatever holds its data.
-		if err := os.WriteFile(build2.room.path("work/go-three"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
 		third := world.send(ctx, "three", 30)
 		third.awaitStart(ctx, t, build2)
 		if waits := third.hostWaits("K-98", sidecar.HarnessWaitPhaseStart); len(waits) != 0 {
