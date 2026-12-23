@@ -163,7 +163,7 @@ func TestE2eUserTmpl8(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(world.model.Calls()) != asked {
 			t.Fatalf("a run without uv pushed %d branches and made %d calls", len(world.git.Pushes())-pushes, len(world.model.Calls())-asked)
 		}
-		closing.Effects().Refused(tmplDelivery, pipeline+": Install CI gate 1.0")
+		closing.Effects().Refused(tmplDelivery, pipeline+": Install CI gate and fast test loop 1.0")
 		world.unshown("the source", "a finding", "the agent's words")
 		world.closes(ctx, t, before+len(calls), slices.Concat(tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
 			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked", "the agent's words": "The error of os.Remove is handled."})
