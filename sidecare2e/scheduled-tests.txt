@@ -289,6 +289,8 @@ user stack hosted sidecare2e TestE2eUserBot11
 user stack hosted sidecare2e TestE2eUserBot11Limits
 user stack hosted sidecare2e TestE2eUserLife4
 user stack hosted sidecare2e TestE2eUserLife4TeamDeletion
+user stack hosted sidecare2e TestE2eUserLife4HostedDataGone
+user stack hosted sidecare2e TestE2eUserLife4EnclavesEnd
 user stack store sidecare2e TestE2eUserLife4 tags=sidecar_native_s5
 user stack fake-provider sidecare2e TestE2eUserEnc1
 user stack fake-clouds sidecare2e TestE2eUserEnc5
