@@ -291,6 +291,7 @@ user stack fake-clouds sidecare2e TestE2eUserEnc5SignInHereAws
 user stack fake-clouds sidecare2e TestE2eUserEnc5Invite
 user stack fake-clouds sidecare2e TestE2eUserEnc5Store
 user stack fake-clouds sidecare2e TestE2eUserEnc5GooglePrice
+user stack fake-clouds sidecare2e TestE2eUserEnc5Member
 user stack fake-clouds sidecare2e TestE2eUserEnc6
 user stack fake-clouds sidecare2e TestE2eUserEnc6Refused
 user stack fake-clouds sidecare2e TestE2eUserEnc6Store
