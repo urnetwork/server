@@ -81,6 +81,11 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 			t.Helper()
 			var candidate *sidecar.MailStoreCandidate
 			var last *sdk.SidecarResult
+			defer func() {
+				if candidate == nil {
+					t.Logf("%s the phone's last answer was %+v", when, last)
+				}
+			}()
 			awaitPassiveVaultWithinT3(t, ctx, home2Notice, when+" the phone's offer of the laptop as the store", func(context.Context) (bool, error) {
 				candidate, last = offered()
 				return candidate != nil, nil
@@ -99,6 +104,7 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 		islands.open(ctx, t)
 		terminal, pairing, number := islands.offer(ctx, t)
 		closing.Plant(world.World.T3().Net().Capture(), "the pairing's number", number)
+		closing.Screens().Showed("Sam's phone", "the pairing's number", number)
 		refuses("before Sam confirms the pairing")
 		if result := islands.confirm(ctx, t, pairing, true); !result.Ok {
 			t.Fatalf("the phone's confirmation: %+v", result)

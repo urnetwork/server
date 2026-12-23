@@ -19,10 +19,12 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Pays through the real model while the hosted copy is on a grace. Paid gates immediately see the old hosted head.
+// Pays through the real model while the hosted copy is on a grace. Paid gates immediately see the old hosted head. It
+// holds the rules before entry 23, under which Pro's payment makes the hosted store current again (§48.11).
 func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	t.Helper()
 	ctx := t.Context()
+	t.Cleanup(model.Testing_SetNetworkStoragePlanRules(false))
 	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	networkId := test.networkId
 	model.Testing_CreateNetwork(ctx, networkId, "renewal-"+networkId.String(), server.NewId())

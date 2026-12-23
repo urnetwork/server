@@ -92,10 +92,7 @@ func TestE2eUserBot5(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), desktop.MemberId)
 		if _, err := core.EvsClient().Repo(vaultId).Write(ctx, &sidecar.EvsWriteArgs{
 			Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote)),
 		}); err != nil {
@@ -345,7 +342,7 @@ func TestE2eUserBot5(t *testing.T) {
 					{deviceName: "desktop", byteCount: len(userBot5Before)}, {deviceName: "desktop", byteCount: len(userBot5After)}}},
 				{repo: core.EvsClient().Repo(vaultId), path: userBot5VaultPath, versions: []*caseFileWrite{{deviceName: "desktop", byteCount: len(userBot5VaultNote)}}},
 			},
-			statements: []string{"sidecar_admit by desktop", "sidecar_admit by phone", "repo_create(vault) by desktop", "repo_create by desktop", "repo_grant by desktop",
+			statements: []string{"sidecar_admit by desktop", "sidecar_admit by phone", "repo_create by desktop", "repo_grant by desktop",
 				"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone", "key_register by page"},
 		})
 		closing.finish(ctx, t)
@@ -1270,6 +1267,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			return names, nil
 		})
 		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName}})
+		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name()}, userBot5AgentName)
 		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
 	})

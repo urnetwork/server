@@ -129,6 +129,11 @@ func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, setting
 			userHome9Prove(core)
 		}
 	}
+	// each app is on the screen of a device on Wi-Fi and power, and says so
+	home.Opened = func(_ string, app *sdk.Sidecar) {
+		app.GetSearch().SetConditions(true, true, false)
+		app.GetSearch().SetForeground(true)
+	}
 	home.AdjustMail = func(name string, mail *sidecar.MailSettings) {
 		if name == userHome9Phone || name == userHome9Tablet {
 			mail.Profile = sidecar.MailHostProfileIos
@@ -652,10 +657,26 @@ func (self *userHome9) finds(t testing.TB, device *bwApp, letter *userHome9Lette
 			return errors.New(answer.Code + " " + answer.Message)
 		}
 		if len(answer.Messages) != 1 || answer.Messages[0].Subject != letter.Subject || answer.Kept != kept {
-			return fmt.Errorf("it finds %d messages, of what it kept alone: %t", len(answer.Messages), answer.Kept)
+			return fmt.Errorf("it finds %d messages, of what it kept alone: %t; %s", len(answer.Messages), answer.Kept, self.searchState(t, letter.Word))
 		}
 		return nil
 	})
+}
+
+// What the receiver's own search of a word covers, for a search that does not find it.
+func (self *userHome9) searchState(t testing.TB, word string) string {
+	if self.Receiver == nil || self.Receiver.app == nil {
+		return "no receiver is open"
+	}
+	ctx, cancel := context.WithTimeout(self.ctx, 5*time.Second)
+	defer cancel()
+	stream, err := self.Receiver.Mail(ctx, t).Search(ctx, &sidecar.MailSearchArgs{Text: word})
+	if err != nil {
+		return fmt.Sprintf("the %s's own search: %v", self.Receiver.Name, err)
+	}
+	defer stream.Close()
+	hits, progress, done, err := stream.Next()
+	return fmt.Sprintf("the %s's own search: %d hits, %+v, done %t, %v", self.Receiver.Name, len(hits), progress, done, err)
 }
 
 // A message Sam is about to write.
@@ -870,11 +891,26 @@ func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
 	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
 		t.Fatalf("the phone's password sheet made no category: %+v", made)
 	}
-	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
-	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password == "" {
-		t.Fatalf("the phone's password sheet has no login for its category: %s %s", entry.Code, entry.Message)
+	// the sheet draws the login's password and keeps it with the address
+	drawn := userMailBook(t, func() (string, error) {
+		return phone.app.GetMail().Book().GeneratePassword(`{"policy":{"length":24,"classes":["lowercase","uppercase","digits"]}}`)
+	})
+	if len(drawn.Password) != 24 {
+		t.Fatalf("the phone's password sheet drew no password: %s %s", drawn.Code, drawn.Message)
 	}
-	self.privacy.Capture.AddSecret("the category's password", []byte(entry.Entry.Password))
+	self.privacy.Capture.AddSecret("the category's password", []byte(drawn.Password))
+	saved := userMailBook(t, func() (string, error) {
+		return phone.app.GetMail().Book().PutEntry(userMailJson(t, map[string]any{
+			"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password,
+		}))
+	})
+	if !saved.Ok {
+		t.Fatalf("the phone's password sheet did not save its login: %+v", saved)
+	}
+	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
+	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password != drawn.Password {
+		t.Fatalf("the phone's password sheet has no login for its category: ok %t, %s %s", entry.Ok, entry.Code, entry.Message)
+	}
 	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
 	self.route(t, made.Address)
 	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)

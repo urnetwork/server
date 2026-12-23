@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,7 +136,8 @@ func TestE2eUserHome2PairedService(t *testing.T) {
 			stream = dialed
 			return nil
 		})
-		userVariantCleanup(t, func() { stream.Close() })
+		opened := stream
+		userVariantCleanup(t, func() { opened.Close() })
 		if err := sayUserHome(stream, "phone: hello"); err != nil {
 			t.Errorf("use the laptop's service: %v", err)
 		}
@@ -162,7 +164,7 @@ func TestE2eUserHome2PairedService(t *testing.T) {
 		})
 		stream, err = dial()
 		requireUserHome10Denied(t, "a dial of the laptop once unpaired", stream, err)
-		finishHome2Reach(ctx, t, islands, closing, "sidecar_admit by phone", "sidecar_revoke by phone")
+		finishHome2Reach(ctx, t, islands, closing, "delegation by phone", "sidecar_admit by phone", "sidecar_revoke by phone")
 	})
 	run.Complete()
 }
@@ -190,11 +192,14 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		closing.Plant(capture, "what Sam asked", home2Ask)
 		closing.Plant(capture, "what Sam asked", home2Steer)
 		model := home2LaptopModel(ctx, t, laptop)
+		// a run is claimed in its member's vault, which on an island whose devices all run ur only an install's yes makes
+		installHome1Harness(ctx, t, laptop)
 
 		// Sam registers the phone's key first: the VPN component's setup files a delegation, and a key is reviewed on a
 		// configuration that stands still
 		device := newUserBot5Device(ctx, t, phone.app, laptop.Binding.SidecarId)
-		startNet1PhonePath(ctx, t, world)
+		// the app's shell says that the tunnel runs once its VPN component is up: a harness is dialed over no other
+		startNet1PhonePath(ctx, t, world).device.SetTunnelStarted(true)
 		view, target := device.view, device.harness
 		listed := func() *sidecar.RemoteHarnessListEntry {
 			list := userBot4Decode[sidecar.RemoteHarnessList](t, func() (string, error) { return view.Harnesses(`{"live":true}`) })
@@ -277,7 +282,8 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 		terminal.Answer("/quit")
 		terminal.End()
-		finishHome2Reach(ctx, t, islands, closing, "key_register by phone", "sidecar_admit by phone", "sidecar_revoke by phone")
+		finishHome2Reach(ctx, t, islands, closing, "delegation by phone", "key_register by phone", "sidecar_admit by phone",
+			"sidecar_revoke by phone")
 	})
 	run.Complete()
 }
@@ -307,10 +313,31 @@ func home2LaptopModel(ctx context.Context, t testing.TB, laptop *userVariantNati
 	return model
 }
 
+// URnetwork's servers hold nothing of either island. The phone's VPN component asks api for the network's log, as it does
+// on any plan, and api's refusal is what tells it that the network is on Community (DESIGN.md 18.6).
+func (self *home2Islands) serversHoldNothingOfReach(ctx context.Context, t testing.TB) {
+	t.Helper()
+	ingress := self.world.Ingress
+	if calls := append(ingress.Calls("", "evs", ""), ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+		t.Errorf("an island's content went to the hosted services: %+v", calls)
+	}
+	for _, path := range []string{"/network/config", "/network/statements"} {
+		for _, call := range ingress.Calls("", "api", path) {
+			refused := call.Status == http.StatusConflict || call.Status == 0
+			if call.Method != http.MethodGet || call.Path != "/network/config/projection" || !refused {
+				t.Errorf("a pairing went to api's %s: %+v", path, call)
+			}
+		}
+	}
+	if tip := self.world.HostedTip(ctx, t); tip != 0 {
+		t.Errorf("api holds a log to %d", tip)
+	}
+}
+
 // The two islands share nothing: the phone's log holds what Sam did there, and URnetwork's stores hold neither.
 func finishHome2Reach(ctx context.Context, t testing.TB, islands *home2Islands, closing *caseClose, statements ...string) {
 	t.Helper()
-	islands.serversHoldNothing(ctx, t)
+	islands.serversHoldNothingOfReach(ctx, t)
 	laptop := islands.laptop
 	closing.keepsItsOwnStore(islands.world.Network, []sidecar.Id{laptop.Binding.SidecarId})
 	closing.expect(&caseNetwork{

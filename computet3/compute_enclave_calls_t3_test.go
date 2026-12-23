@@ -7,6 +7,7 @@ package computet3
 
 import (
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
@@ -97,6 +98,65 @@ func TestComputeEnclaveBudgetSpansItsIncarnations(t *testing.T) {
 		refuse("a cent past the day", 0.01, controller.ComputeRefusalBudget)
 		if charged := direct.charged(laptop, model.ComputeBudgetDevice); charged != 0 {
 			t.Fatalf("the laptop was charged %d with no call settled", charged)
+		}
+	})
+}
+
+// The scripts read what an enclave's other incarnations count where they check its cap, so no moment and no raise opens
+// a second one: an incarnation's call not yet confirmed holds its room against the next's, and a cap a person raised is
+// the whole enclave's. What stands beside a line is only read: nothing is reserved or charged to it.
+func TestComputeEnclaveCapCountsWhatStandsBesideIt(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		network := newComputeT3Network(t3)
+		network.rebuild(1, computeT3Usd(100), computeT3Usd(5), 0, model.ComputeAccountStateActive)
+		first, second := server.NewId(), server.NewId()
+		line := func(own server.Id, beside ...sidecar.Id) []*model.ComputeBudgetLine {
+			day := computeT3DayLine(own, model.ComputeBudgetTagged, computeT3Usd(5))
+			day.Beside = &model.ComputeBudgetBeside{SubjectIds: beside}
+			return []*model.ComputeBudgetLine{day}
+		}
+		want := func(label string, got *model.ComputeHoldResult, outcome model.ComputeHoldOutcome) {
+			t.Helper()
+			if got.Outcome != outcome {
+				t.Fatalf("%s: %s, want %s", label, got.Outcome, outcome)
+			}
+		}
+		beside := sidecar.Id(first)
+
+		// $3 of the day's $5 taken by the first incarnation and not confirmed: $3 more would pass the day
+		open := server.NewId()
+		want("the first incarnation's $3", network.hold(open, computeT3Usd(3), line(first)), model.ComputeHoldTaken)
+		want("$3 beside an unconfirmed $3", network.hold(server.NewId(), computeT3Usd(3), line(second, beside)), model.ComputeHoldHeld)
+		if network.confirm(open, first) != model.ComputeScriptConfirmed {
+			t.Fatal("the first incarnation's call did not confirm")
+		}
+		want("$3 beside a confirmed $3", network.hold(server.NewId(), computeT3Usd(3), line(second, beside)), model.ComputeHoldHeld)
+		if network.settle(open, computeT3Usd(3), time.Now(), nil, first) != model.ComputeScriptSettled {
+			t.Fatal("the first incarnation's call did not settle")
+		}
+		want("$3 beside a spent $3", network.hold(server.NewId(), computeT3Usd(3), line(second, beside)), model.ComputeHoldBudget)
+
+		// a person raises the day to $6: $3 is left of it, not $6
+		outcome, err := model.ComputeProjectionRaise(t3.env, t3.ctx, network.settings, &model.ComputeBudgetRaise{
+			NetworkId: network.networkId, ApprovalId: server.NewId(), SubjectId: second, Period: model.ComputeBudgetPeriodDay,
+			AmountNanoUsd: computeT3Usd(6), CreateTime: network.redisNow(),
+		})
+		if err != nil || outcome != model.ComputeScriptRaised {
+			t.Fatalf("the raise: %s %v", outcome, err)
+		}
+		want("$4 under a raise to $6", network.hold(server.NewId(), computeT3Usd(4), line(second, beside)), model.ComputeHoldBudget)
+		last := server.NewId()
+		want("$3 under a raise to $6", network.hold(last, computeT3Usd(3), line(second, beside)), model.ComputeHoldTaken)
+		if network.confirm(last, second) != model.ComputeScriptConfirmed {
+			t.Fatal("the raised call did not confirm")
+		}
+		now := network.redisNow()
+		if reserved := network.counter(first, "r", model.ComputeBudgetTagged, model.ComputeBudgetPeriodDay, now); reserved != 0 {
+			t.Errorf("the call reserved %d on the incarnation beside it", reserved)
+		}
+		if reserved := network.counter(second, "r", model.ComputeBudgetTagged, model.ComputeBudgetPeriodDay, now); reserved != computeT3Usd(3) {
+			t.Errorf("the call reserved %d on its own", reserved)
 		}
 	})
 }

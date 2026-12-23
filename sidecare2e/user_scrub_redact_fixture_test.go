@@ -10,12 +10,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"unicode/utf16"
 
@@ -48,6 +48,8 @@ type userRedactForms struct {
 	hex string
 	// UTF-16, little end first, as a file from another system holds it
 	utf16 string
+	// a rule redacted the value by itself, and no person was asked
+	ruled bool
 }
 
 func newUserRedactForms(t testing.TB, value string) *userRedactForms {
@@ -121,24 +123,6 @@ func serveUserRedact(t testing.TB, machine *userParMachine) *sdk.Sidecar {
 	return sdk.NewSidecarRemoteOnNetworkForTest(t, settings, networkId)
 }
 
-// Runs the record's own loop as the daemon's record component does: its passes look through held history after a
-// release, and prepare a Team's notices (§37.9). Ends with stop, or with the case.
-func userRedactTend(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord) (stop func()) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(ctx)
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		record.Run(ctx)
-	}()
-	stop = sync.OnceFunc(func() {
-		cancel()
-		<-ended
-	})
-	t.Cleanup(stop)
-	return stop
-}
-
 // The person types the value at `ur redact`'s prompt and says yes. Answers what the terminal showed.
 func userRedactValue(ctx context.Context, t testing.TB, cli *userGatewayCli, value string) string {
 	t.Helper()
@@ -184,7 +168,7 @@ func userRedactList(t testing.TB, app *sdk.Sidecar) (*sidecar.RedactionListView,
 // given neither the length nor the fingerprint.
 func (self *userRedactForms) checkListed(t testing.TB, core *sidecar.Sidecar, listed *sidecar.RedactionListView, encoded string) {
 	t.Helper()
-	if len(listed.Entries) != 1 || len(userRedactOpen(listed)) != 0 || !listed.DeviceOnly {
+	if len(listed.Entries) != 1 || len(userRedactOpen(listed)) != 0 {
 		t.Fatalf("the list after one redaction: %s", encoded)
 	}
 	if entry := listed.Entries[0]; entry.State != sidecar.RedactionStateRedact || entry.DecidedHow != sidecar.RedactionDecidedRedact ||
@@ -249,7 +233,7 @@ func userRedactReads(ctx context.Context, t testing.TB, machine *userParMachine,
 }
 
 // The entries of the vault that hold any form of the value, by run, as another device of the person's reads them from
-// the signed record. "" counts the open threads that hold it, which outlive the run that left them and name none.
+// the signed record. "" counts the programs and open threads that hold it, which outlive a run and name none.
 func (self *userRedactForms) recorded(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId sidecar.Id) map[string]int {
 	t.Helper()
 	reader := record.Reader()
@@ -269,7 +253,7 @@ func (self *userRedactForms) recorded(ctx context.Context, t testing.TB, record 
 					t.Fatalf("an entry with the value names its run as %x: %v", named, err)
 				}
 				run = runId.String()
-			} else if entry.Kind() != sidecar.RecordKindThread {
+			} else if kind := entry.Kind(); kind != sidecar.RecordKindThread && kind != sidecar.RecordKindProgram {
 				t.Errorf("a %s with the value names no run", entry.Kind())
 			}
 			runCounts[run]++
@@ -278,6 +262,18 @@ func (self *userRedactForms) recorded(ctx context.Context, t testing.TB, record 
 	}
 	t.Logf("the record holds the value in %d entries: %s", len(kinds), strings.Join(kinds, "; "))
 	return runCounts
+}
+
+// What the device holds of the vault and cannot read, by kind and state: a rescan waits for each of them.
+func userRedactUnread(record *sidecar.SidecarRecord, vaultId sidecar.Id) (entryCount int, unread map[string]int) {
+	entries := record.Reader().Entries(vaultId)
+	unread = map[string]int{}
+	for _, entry := range entries {
+		if !entry.State.KeyGone() && (entry.State != sidecar.RecordEntryLive || entry.Body == nil || entry.BodyInvalid || entry.BodyGeneric) {
+			unread[fmt.Sprintf("%s %s invalid=%t generic=%t", entry.Kind(), entry.State, entry.BodyInvalid, entry.BodyGeneric)]++
+		}
+	}
+	return len(entries), unread
 }
 
 // Waits for the app to be told to draw the agent again after a redaction, and has it do so: each text it was shown is

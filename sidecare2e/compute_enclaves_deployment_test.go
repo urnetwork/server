@@ -46,6 +46,19 @@ func (self *computeEnclaveWorld) installDeployment() {
 	}
 }
 
+// Lets target run for two whole seconds before a case stops it: a run that holds none is charged nothing, so its meter
+// would have nothing to show.
+func (self *computeEnclaveWorld) awaitTwoSecondsRun(ctx context.Context, sponsor *enclaveSponsor, target sidecar.EnclaveLifecycleTarget) {
+	self.t.Helper()
+	store := computeservice.NewEnclaveStore(self.env)
+	awaitPassiveVaultT3(self.t, ctx, "two seconds of the enclave's running time", func(ctx context.Context) (bool, error) {
+		window, err := store.ReadRunWindow(ctx, computeservice.EnclaveIncarnation{
+			NetworkId: sponsor.networkId(), EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
+		})
+		return err == nil && window != nil && !window.RunningFrom.IsZero() && 2*time.Second <= time.Since(window.RunningFrom), err
+	})
+}
+
 // Runs the enclave meter's job as the taskworker installs it, twice, and fails unless the network is charged once for the
 // whole seconds the stopped incarnation ran, at the price its approval pinned.
 func (self *computeEnclaveWorld) requireMeteredOnce(ctx context.Context, sponsor *enclaveSponsor, stopped sidecar.EnclaveLifecycleTarget) {
@@ -132,6 +145,7 @@ func TestComputeEnclaveDeploymentInstallation(t *testing.T) {
 			t.Fatalf("a launch past a new account's limit made a room: %d in all", len(rooms))
 		}
 
+		world.awaitTwoSecondsRun(ctx, laptop, first)
 		laptop.change(ctx, first, false)
 		laptop.awaitState(ctx, first.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		world.requireMeteredOnce(ctx, laptop, first)

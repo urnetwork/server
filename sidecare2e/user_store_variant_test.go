@@ -543,8 +543,9 @@ func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testin
 	closing.Effects().Refused("commit", "Write as a reader")
 }
 
-// A push while the store is away. From another device git says it did not land, or that its outcome is pending, and once
-// the store is back the same push lands. On an island the push is made on the store's own device, whose `ur` starts the
+// A push while the store is away. On hosted git says it did not land, and once evs is back the same push lands. From
+// another device than the one that holds the store git may take it, and then `ur storage status` says that it waits for
+// the store (DESIGN 11.11), which has it once it is back. On an island the push is made on the store's own device, whose `ur` starts the
 // daemon again by itself (§5.9), so it lands at once.
 func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.TB, clone *userStore1Clone) {
 	t.Helper()
@@ -558,8 +559,14 @@ func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.
 		if !self.holder.EndSpawned(ctx, t) {
 			t.Fatal("a push landed with no daemon on the device")
 		}
-	} else if err == nil && !strings.Contains(output, "pending") {
-		t.Fatalf("git took a push with no store to land in:\n%s", output)
+	} else if err == nil {
+		if self.holder == nil {
+			t.Fatalf("git took a push with no evs to land in:\n%s", output)
+		}
+		// it names the store's device by its id, as nobody has named it here
+		if words, err := clone.native.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "1 change waiting for "+self.holder.Binding.SidecarId.String()) {
+			t.Fatalf("git took a push with the store away, and the device does not say that it waits: %v\n%s\n%s", err, words, output)
+		}
 	}
 	restore()
 	self.landAgain(ctx, t, clone)
@@ -574,16 +581,20 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 		t.Fatal(err)
 	}
 	clone.commit(ctx, t, "large.bin", string(body), "Add a large file")
-	cut := self.world.Ingress.CutAfter(device, userStore1CutFileByteCount/2)
-	pushed := make(chan error, 1)
+	before, cut := self.world.Ingress.sentSoFar(), self.world.Ingress.CutAfter(device, userStore1CutFileByteCount/2)
+	type pushEnd struct {
+		output string
+		err    error
+	}
+	pushed := make(chan pushEnd, 1)
 	go func() {
-		_, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
-		pushed <- err
+		output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
+		pushed <- pushEnd{output: output, err: err}
 	}()
 	select {
 	case <-cut:
-	case err := <-pushed:
-		t.Fatalf("the push ended before its network did: %v", err)
+	case end := <-pushed:
+		t.Fatalf("the push ended before its network did: %v\n%s\nthe devices had sent %v and then %v\n%s", end.err, end.output, before, self.world.Ingress.sentSoFar(), self.desktop.recentLogs())
 	case <-ctx.Done():
 		t.Fatalf("the push sent less than half its file: %v", ctx.Err())
 	}
@@ -593,12 +604,21 @@ func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, 
 	self.landAgain(ctx, t, clone)
 }
 
-// What Dana does once her devices are back: the same push again, which lands or says nothing is left to push.
+// What Dana does once her devices are back: the same push again, which lands or says nothing is left to push. Git takes
+// a push while the store is away and the device queues it (DESIGN 11.11), and a later one waits behind it, so the push
+// has landed once `ur storage status` says that nothing waits for the store.
 func (self *userStore1Journey) landAgain(ctx context.Context, t testing.TB, clone *userStore1Clone) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the push after its store came back", func() (bool, error) {
 		_, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
 		return err == nil, nil
+	})
+	userRecoveryWait(ctx, t, "the store takes what the device queued", func() (bool, error) {
+		words, err := clone.native.run(ctx, "storage", "status")
+		if err != nil || strings.Contains(words, "queued:") {
+			return false, fmt.Errorf("ur storage status: %v\n%s", err, words)
+		}
+		return true, nil
 	})
 	self.acknowledged = append(self.acknowledged, clone.head(ctx, t))
 }

@@ -16,7 +16,11 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/gkmservice"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // How many GB the ledger calls what the network stores, and the part of it a moved store may leave at the hosted one:
@@ -67,6 +71,63 @@ func newFeatTierWorld(ctx context.Context, t testing.TB, world *userVariantWorld
 	return self
 }
 
+// Runs evs's frees of a repo that moved out of the hosted store, which taskworker's evs.shred does and this world has
+// none of, over its own queue and a clock of its own: its first pass once the calls in flight have settled, and the
+// last for what came late.
+func freeFeatMovedRepo(ctx context.Context, t testing.TB, world *World, repoId sidecar.Id) {
+	t.Helper()
+	worker, err := newEvsConcurrencyWorker(world)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	host := *worker.host
+	first, err := host.Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	place, err := sidecar.ReadEvsRepoPlace(ctx, first, repoId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := host.Blobs.Cluster(place.ClusterId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, _, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
+	if err != nil || object.GetState() != protocol.EvsRepoState_EVS_REPO_MOVED {
+		t.Fatalf("the repo that moved home is %s in the hosted store: %v", object.GetState(), err)
+	}
+	migrationId, err := sidecar.IdFromBytes(object.GetMigrationId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := sidecartest.NewFakeClock(time.UnixMilli(object.GetStateMs()).Add(time.Second))
+	tasks := sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)
+	host.Clock, host.Tasks = clock, tasks
+	deps := &evsservice.EvsShredDeps{
+		ShredGroup: func(ctx context.Context, cluster sidecar.BlobCluster, repoId sidecar.Id, final bool) error {
+			return gkmservice.ShredGroup(ctx, &host, cluster, repoId, final, nil)
+		},
+	}
+	args := evsservice.EvsShredArgs(repoId, migrationId, false)
+	for _, want := range []evsservice.EvsShredOutcome{evsservice.EvsShredWaiting, evsservice.EvsShredFirstPassDone, evsservice.EvsShredFreed} {
+		if outcome, err := evsservice.RunShred(ctx, &host, deps, args); err != nil || outcome != want {
+			t.Fatalf("evs's frees of the repo that moved home: outcome %d, not %d: %v", outcome, want, err)
+		}
+		if want == evsservice.EvsShredFreed {
+			return
+		}
+		requests := tasks.AllRequests()
+		if len(requests) == 0 || requests[len(requests)-1].Name != evsservice.EvsShredTaskName {
+			t.Fatal("evs's frees did not queue their next pass")
+		}
+		next := requests[len(requests)-1]
+		clock.AdvanceTo(next.RunAt)
+		args = next.Args
+	}
+}
+
 func (self *featTierWorld) write(ctx context.Context, t testing.TB, line string) {
 	t.Helper()
 	self.text += line + "\n"
@@ -90,7 +151,8 @@ func (self *featTierWorld) hour(ctx context.Context, t testing.TB) (bytes int64,
 	return bytes, after - before
 }
 
-// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use.
+// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use, though her laptop's own
+// storage is the network's from now on.
 func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	t.Helper()
 	endFeatPlan(ctx, t, self.Network.NetworkId)
@@ -99,7 +161,10 @@ func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	}
 	self.Laptop.Stop()
 	self.Laptop.Start(ctx, t)
-	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	if have, want := self.journey.clone(ctx, t, self.Laptop).head(ctx, t), self.clone.head(ctx, t); have != want {
+		t.Fatalf("the hosted store the plan left behind reads at %s, not %s", have, want)
+	}
 }
 
 // Dana runs `ur storage migrate` on her laptop and it ends with the store there: the repo opens with every commit, and
@@ -124,6 +189,7 @@ func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored in
 		t.Errorf("a new clone from the laptop's own store holds %s commits, not %s", have, want)
 	}
 
+	freeFeatMovedRepo(ctx, t, self.World, sidecar.Id(self.journey.repoId.Bytes()))
 	left, amount := self.hour(ctx, t)
 	if stored < left*featTierLeftShare {
 		t.Errorf("the hosted store still counts %d of the %d bytes it held", left, stored)

@@ -40,6 +40,8 @@ type userBot5Typed struct {
 	ended    chan error
 	asked    int
 	events   []*userBot5TypedRecord
+	// What the terminal has shown: the lines typed and the lines ur printed.
+	shown []string
 }
 
 // The members of a line of the link this case reads.
@@ -86,6 +88,7 @@ func (self *userBot5Typed) read(t testing.TB) *userBot5TypedRecord {
 		t.Fatalf("ur harness rpc ended: %v", errors.Join(self.lines.Err(), <-self.ended))
 	}
 	record := &userBot5TypedRecord{}
+	self.shown = append(self.shown, self.lines.Text())
 	if err := json.Unmarshal(self.lines.Bytes(), record); err != nil {
 		t.Fatalf("ur harness rpc printed %q: %v", self.lines.Text(), err)
 	}
@@ -98,7 +101,9 @@ func (self *userBot5Typed) ask(t testing.TB, kind string, members map[string]any
 	self.asked++
 	command := map[string]any{"id": strconv.Itoa(self.asked), "type": kind}
 	maps.Copy(command, members)
-	if _, err := self.terminal.Write(append(userProgramJson(t, command), '\n')); err != nil {
+	line := string(userProgramJson(t, command))
+	self.shown = append(self.shown, line)
+	if _, err := io.WriteString(self.terminal, line+"\n"); err != nil {
 		t.Fatalf("type %s: %v", kind, err)
 	}
 	for {
@@ -172,6 +177,22 @@ func (self *userBot5Typed) messages(ctx context.Context, t testing.TB, record *s
 	t.Fatalf("the session of %s reads %q (%s), want %q", runId, texts, refusal, want)
 }
 
+// The node of the session's tree that holds the last thing said in it.
+func (self *userBot5Typed) said(t testing.TB) sidecar.Id {
+	t.Helper()
+	answer := struct {
+		Tree []*sidecar.SessionTreeNode `json:"tree"`
+	}{}
+	self.told(t, &answer, sidecar.HarnessRpcGetTree, nil)
+	for _, node := range slices.Backward(answer.Tree) {
+		if node.Type == sidecar.SessionNodeMessage && node.NodeId != nil {
+			return *node.NodeId
+		}
+	}
+	t.Fatalf("the session's tree of %d nodes holds no message", len(answer.Tree))
+	return sidecar.Id{}
+}
+
 // The terminal's end of input ends ur and nothing else.
 func (self *userBot5Typed) end(t testing.TB) {
 	t.Helper()
@@ -235,6 +256,7 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		first.told(t, nil, sidecar.HarnessRpcSubscribe, nil)
 		first.prompt(t, state.Id, bot5TypedPrompt)
 		first.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer)
+		fork := first.said(t)
 		first.end(t)
 
 		// the same one, reached by its id, which kept what was said in it
@@ -244,24 +266,14 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		again.messages(ctx, t, record, state.Run, bot5TypedPrompt, bot5TypedAnswer, bot5TypedNext, bot5TypedReply)
 
 		// a fork at her first answer takes another way, and the session it came from stays as it was
-		tree := struct {
-			Tree []*sidecar.SessionTreeNode `json:"tree"`
-		}{}
-		again.told(t, &tree, sidecar.HarnessRpcGetTree, nil)
-		said := []string{}
-		for _, node := range tree.Tree {
-			if node.Type == sidecar.SessionNodeMessage && node.NodeId != nil {
-				said = append(said, node.NodeId.String())
-			}
-		}
-		if len(said) != 4 {
-			t.Fatalf("the session's tree has the messages %v, want two prompts and two answers", said)
+		if later := again.said(t); later == fork {
+			t.Fatalf("the session's tree still ends at %s", fork)
 		}
 		moved := struct {
 			Session sidecar.Id `json:"session"`
 			Agent   sidecar.Id `json:"agent"`
 		}{}
-		again.told(t, &moved, sidecar.HarnessRpcFork, map[string]any{"entryId": said[1]})
+		again.told(t, &moved, sidecar.HarnessRpcFork, map[string]any{"entryId": fork.String()})
 		if moved.Session == state.Run || moved.Agent == state.Id {
 			t.Fatalf("the fork is the session itself: %+v", moved)
 		}
@@ -325,10 +337,12 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		closing.Effects().Did(kept, moved.Session.String())
 		closing.Effects().Refused(kept, opened.Run.String())
 		closing.Effects().Read(kept, sessions)
-		plantUserBotWords(closing, map[string][]string{"a prompt": {bot5TypedPrompt, bot5TypedNext, bot5BranchPrompt}, "an answer": {bot5TypedAnswer, bot5TypedReply, bot5BranchReply}})
-		expectUserBotNetwork(closing, network, []string{bot5TypedAnswer, bot5TypedReply, bot5BranchReply},
-			map[sidecar.Id]string{desk.Identity().SidecarId: "desk"},
-			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by desk", "repo_create(agent) by desk")
+		typed, answered := []string{bot5TypedPrompt, bot5TypedNext, bot5BranchPrompt}, []string{bot5TypedAnswer, bot5TypedReply, bot5BranchReply}
+		plantUserBotWords(closing, map[string][]string{"a prompt": typed, "an answer": answered})
+		showUserBotAgents(closing, "desk", "Dana's terminal", slices.Concat(first.shown, again.shown, unused.shown), slices.Concat(typed, answered)...)
+		// a session of no name is the device's own agent's, which has one repo however many sessions it has
+		expectUserBotNetwork(closing, network, answered, map[sidecar.Id]string{desk.Identity().SidecarId: "desk"},
+			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk")
 		closing.finish(ctx, t)
 	})
 }

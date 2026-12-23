@@ -69,9 +69,12 @@ type triageSummary struct {
 	Seq     int       `json:"seq"`
 	Tier    string    `json:"tier"`
 	Updated time.Time `json:"updated"`
+	// a report that came again from a release at or past its fix (feedbackRegressedSql)
+	Regressed bool `json:"regressed,omitempty"`
 }
 
-// List by status and product without accepting an arbitrary product name or status expression.
+// List by status and product without accepting an arbitrary product name or status expression. regressed=true lists
+// only the fixed items whose failure came back, which wait for a developer though their status says nothing.
 func (self *FeedbackService) serveTriageList(writer http.ResponseWriter, request *http.Request) {
 	after, ok := self.triageCursor(writer, request)
 	if !ok {
@@ -89,18 +92,23 @@ func (self *FeedbackService) serveTriageList(writer http.ResponseWriter, request
 		feedbackWriteError(writer, http.StatusBadRequest, "invalid_status", nil)
 		return
 	}
+	regressed := query.Get("regressed")
+	if regressed != "" && regressed != "true" {
+		feedbackWriteError(writer, http.StatusBadRequest, "invalid_regressed", nil)
+		return
+	}
 	ctx := request.Context()
 	entries := []*triageSummary{}
 	err := feedbackDb(ctx, func(conn server.PgConn) {
 		rows, err := conn.Query(ctx, `
-			SELECT entry_id::text, status, seq, tier, update_time FROM feedback_entry
-			WHERE product = $1 AND entry_id > $2 AND ($3 = '' OR status = $3)
+			SELECT entry_id::text, status, seq, tier, update_time, `+feedbackRegressedSql+` FROM feedback_entry
+			WHERE product = $1 AND entry_id > $2 AND ($3 = '' OR status = $3) AND (NOT $5 OR `+feedbackRegressedSql+`)
 			ORDER BY entry_id LIMIT $4
-		`, FeedbackProductUrnetwork, after, status, self.settings.LookupMaxCount)
+		`, FeedbackProductUrnetwork, after, status, self.settings.LookupMaxCount, regressed == "true")
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
 				entry := &triageSummary{}
-				server.Raise(rows.Scan(&entry.Id, &entry.Status, &entry.Seq, &entry.Tier, &entry.Updated))
+				server.Raise(rows.Scan(&entry.Id, &entry.Status, &entry.Seq, &entry.Tier, &entry.Updated, &entry.Regressed))
 				entries = append(entries, entry)
 			}
 		})
@@ -151,9 +159,10 @@ func (self *FeedbackService) serveTriageShow(writer http.ResponseWriter, request
 		}
 		var report []byte
 		var disclosure int
+		var regressed bool
 		server.Raise(tx.QueryRow(ctx, `
-			SELECT report, disclosure FROM feedback_entry WHERE entry_id = $1
-		`, entryId).Scan(&report, &disclosure))
+			SELECT report, disclosure, `+feedbackRegressedSql+` FROM feedback_entry WHERE entry_id = $1
+		`, entryId).Scan(&report, &disclosure, &regressed))
 		events := []*triageEvent{}
 		rows, err := tx.Query(ctx, `
 			SELECT e.seq, e.event_type, e.by_role, e.triage_author, e.body, e.note, e.status,
@@ -181,6 +190,9 @@ func (self *FeedbackService) serveTriageShow(writer http.ResponseWriter, request
 		}
 		if len(report) != 0 {
 			answer["report"] = json.RawMessage(report)
+		}
+		if regressed {
+			answer["regressed"] = true
 		}
 	})
 	if err != nil {

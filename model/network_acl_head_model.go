@@ -256,24 +256,28 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 
 // The gates' tier fact beside api's local_store marker (sidecar.AclGateApiSource.CommunityTier;
 // storage-community-gates, D-ACL-26, §8.9), as a gate host that holds Postgres reads
-// it, connect's and dns's: whether NetworkTierOf (§20.5), its caches first, reads
-// the network's tier as Community. So a Community network's load ends as a local
-// store, and a marker for a network on another tier fails the load as before. A
+// it, connect's and dns's: whether api's own rows, their caches first, put the
+// network's log on its own devices (networkLogLocalOf): on Community, on Pro
+// with no compute plan (owner, 2026-12-22), or before an upgrade's adoption. So
+// such a network's load ends as a local store, and a marker for a compute
+// plan's or a Team's network with a log at api, a misanswer, fails the load. A
 // read that fails answers an error, which fails the load too, the closed direction.
 func AclGateCommunityTier(ctx context.Context, networkId server.Id) (community bool, returnErr error) {
 	if r := server.HandleError(func() {
-		community = NetworkTierOf(ctx, networkId) == NetworkTierFree
+		tier := NetworkTierOf(ctx, networkId)
+		community = tier == NetworkTierFree || networkLogLocalOf(tier, networkStorageHostingOf(ctx, networkId))
 	}); r != nil {
-		return false, fmt.Errorf("the network's tier did not read: %v", r)
+		return false, fmt.Errorf("the network's plan did not read: %v", r)
 	}
 	return community, nil
 }
 
 // AclGateCommunityTier as a gate host with no Postgres reads the tier, sockets',
-// and smtpedge's beside its gate facts: quota's limits for the network, whose Tier
-// names it as api's internal limits route answers it (§20.5's QuotaLimits.Tier,
-// "free" for Community). No quota, a read that fails or limits that name no tier
-// answer an error, which fails the load.
+// and smtpedge's beside its gate facts: quota's limits for the network, as api's
+// internal limits route answers them (§20.5): Tier "free" for Community, and
+// `log_local` for a paid network whose log is its own devices', absent and so
+// not local from an older api. No quota, a read that fails or limits that name no
+// tier answer an error, which fails the load.
 func AclGateCommunityTierOfQuota(ctx context.Context, quota sidecar.Quota, networkId server.Id) (community bool, returnErr error) {
 	if quota == nil {
 		return false, errors.New("no quota reads the network's tier")
@@ -285,7 +289,7 @@ func AclGateCommunityTierOfQuota(ctx context.Context, quota sidecar.Quota, netwo
 	if limits == nil || limits.Tier == "" {
 		return false, errors.New("the network's limits name no tier")
 	}
-	return limits.Tier == string(NetworkTierFree), nil
+	return limits.Tier == string(NetworkTierFree) || limits.Limits[quotaLogLocalLimitKey] == 1, nil
 }
 
 // A page of the networks with a head, every network with a config repo, in id

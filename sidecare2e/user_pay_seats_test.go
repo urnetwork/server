@@ -260,12 +260,13 @@ func (self *userPay6SeatStore) deliver(ctx context.Context, world *computeLedger
 	var netRevenue model.NanoCents
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(ctx, `
-			SELECT COUNT(*), MIN(start_time), MAX(end_time), COALESCE(SUM(net_revenue_nano_cents), 0)::bigint FROM subscription_renewal
+			SELECT COUNT(*), COALESCE(MIN(start_time), 'epoch'), COALESCE(MAX(end_time), 'epoch'), COALESCE(SUM(net_revenue_nano_cents), 0)::bigint FROM subscription_renewal
 			WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND transaction_id = $4`,
 			self.networkId, model.SubscriptionTypeTeamSeat, model.SubscriptionMarketStripe, charge.invoiceId).Scan(&count, &start, &end, &netRevenue))
 	})
 	// 70% of the charge after the processor's fees, as the base's
-	if count != 1 || !start.Equal(charge.at) || !end.Equal(self.subscription.AnchorTime) || netRevenue != model.NanoCents(charge.cents)*7_000_000 {
+	// two seats bought in one second start a microsecond apart
+	if count != 1 || !start.Truncate(time.Second).Equal(charge.at) || !end.Equal(self.subscription.AnchorTime) || netRevenue != model.NanoCents(charge.cents)*7_000_000 {
 		t.Fatalf("the seats' invoice of %d cents left %d renewals from %s to %s with net revenue %d, want one from %s to %s",
 			charge.cents, count, start, end, netRevenue, charge.at, self.subscription.AnchorTime)
 	}

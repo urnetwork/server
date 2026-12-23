@@ -47,12 +47,12 @@ func TestE2eUserSafe2Page(t *testing.T) {
 }
 
 func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
-	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	app := self.Phone.app
 	services, repoId := self.connectNotes(ctx, t)
 	notes := services.microsoftNotes
 	notes.keep("Boiler", siteNoticeNote)
-	pageSettings.Release = newSitePageRelease(services.policies, services.signed, nil)
+	pageSettings.Release = newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	self.openPage(ctx, t, pageSettings)
 	page := self.page
 	self.sealToPage(ctx, t, repoId)
@@ -81,6 +81,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("accept the text on the phone: %v", err)
 	}
 	page.AwaitSaid(ctx, t, "chat", bot, siteNoticeRead)
+	t.Logf("once Sam accepted on his phone, the bot read\n%s", page.told(1))
 	page.AwaitRest(ctx, t, "chat", bot)
 	notNow["response"] = map[string]any{"id": asked.Id, "cancelled": true}
 	if late := page.Request(ctx, t, "chat", sidecar.HarnessPageOpRespondUi, notNow); late.Ok {
@@ -94,7 +95,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self.reviseNotes(ctx, t, services, func(text *sidecar.ComputePolicyDisclosure) {
 		text.Revision, text.Locales[0].Summary = text.Revision+1, siteNoticeReworded
 	})
-	bot = self.reopenOn(ctx, t, newSitePageRelease(services.policies, services.signed, nil), bot)
+	bot = self.reopenOn(ctx, t, newSitePageRelease(self.browser, services.policies, services.signed, nil), bot)
 	if item := self.sameText(ctx, t); !item.Covered || item.Version != 2 || item.Revision != 1 || item.Summary != siteNoticeReworded {
 		t.Fatalf("the page shows other words as %+v", item.ComputeDisclosureView)
 	}
@@ -111,7 +112,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		text.Version, text.Revision, text.GraceDays = text.Version+1, 0, 0
 		text.Locales[0].Exposed = append(text.Locales[0].Exposed, siteNoticeFact)
 	})
-	newest := newSitePageRelease(services.policies, services.signed, nil)
+	newest := newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	bot = self.reopenOn(ctx, t, newest, bot)
 	if item := self.sameText(ctx, t); item.Covered || !slices.Contains(item.Exposed, siteNoticeFact) {
 		t.Fatalf("the page shows the changed fact as %+v", item.ComputeDisclosureView)
@@ -149,8 +150,8 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	screens.Says("browser", "the chat", siteNoticeLeft, siteNoticeRead, siteNoticeStill, siteNoticeSure, siteNoticeNothing)
 	closing.Plant(capture, "what Sam's note says", siteNoticeNote)
 	page.Do(ctx, t, "chat", sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
-	self.finishDialogs(ctx, t, "sidecar_admit by laptop", "repo_create(secret) by phone", "key_register by browser", "repo_create(agents) by browser",
-		"repo_create(agent) by browser")
+	self.finishDialogs(ctx, t, "repo_create(secret) by phone", "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser",
+		"repo_create(agents) by browser", "repo_create(agent) by browser")
 }
 
 // Sam asks the bot on chat, whose first turn reads his notes at their service in the call id. rest are the bot's turns
@@ -168,7 +169,7 @@ func (self *userSite3) askForNotes(ctx context.Context, t testing.TB, bot *siteP
 func siteWaitingTurns(id string, answer string) []*computetest.ScriptedTurn {
 	return []*computetest.ScriptedTurn{
 		{Match: &computetest.ScriptedMatch{ToolCallId: id}, Text: []string{siteDialogWaits}},
-		{Match: &computetest.ScriptedMatch{UserText: "Your call " + id}, Text: []string{answer}},
+		{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + id}, Text: []string{answer}},
 	}
 }
 

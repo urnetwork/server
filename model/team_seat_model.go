@@ -185,6 +185,26 @@ func GetTeamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, network
 	return seats
 }
 
+// The start a payment for seats is on file with: startTime, at the database's microsecond, or the next that no other
+// payment of the market has. A renewal's key names no payment, so two seats bought at one time would else be one row, and
+// the second's revenue would take the first's place. The caller's transaction holds the network's payments.
+func TeamSeatRenewalStartInTx(ctx context.Context, tx server.PgTx, networkId server.Id, market SubscriptionMarket, startTime time.Time) time.Time {
+	startTime = startTime.UTC().Truncate(time.Microsecond)
+	for {
+		var taken bool
+		server.Raise(tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM subscription_renewal
+				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4
+			)
+		`, networkId, SubscriptionTypeTeamSeat, market, startTime).Scan(&taken))
+		if !taken {
+			return startTime
+		}
+		startTime = startTime.Add(time.Microsecond)
+	}
+}
+
 // The Team's seats at now.
 func GetTeamSeats(ctx context.Context, networkId server.Id, now time.Time) (seats *TeamSeats) {
 	server.Tx(ctx, func(tx server.PgTx) {

@@ -188,9 +188,10 @@ func (self *userTeeOffers) Lookup(context.Context, []byte, []byte) (*sidecar.Sid
 	return &sidecar.SidecarOutcome{State: sidecar.ApprovalOutcomeUncertain}, nil
 }
 
-// One of ur daemon's enclave methods, whose registration is the command's own.
+// One of ur daemon's enclave methods, whose registration is the command's own: a launch outlasts the 30 s a call may
+// take, since the daemon sees a machine that was asked for through.
 func userTeeOfferMethod[Params any](name string, confirm bool, run func(context.Context, *Params) (any, error)) *sidecar.DaemonMethod {
-	return &sidecar.DaemonMethod{Name: name, Confirm: confirm, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+	return &sidecar.DaemonMethod{Name: name, Confirm: confirm, Finishes: name == "enclave.launch", Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
 		if confirm && !call.Confirmed {
 			return nil, sidecar.ErrHarnessPersonOnly
 		}

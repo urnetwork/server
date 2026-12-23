@@ -21,9 +21,10 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-// Dana's recorded session asks for one value twice through enclave_exec. She types it once and cancels once, and the
-// run's record says of each who answered, on which device, when and how. It says neither what the dialog called the
-// value, nor where it was to go, nor the value.
+// Dana's recorded session asks for one value three times through enclave_exec. She types it once and cancels twice, the
+// second time after the session ended with the dialog still open. The run's record says of each who answered, on which
+// device, when and how. It says neither what the dialog called the value, nor where it was to go, nor the value. The
+// run's newest Coverage counts all three, so the last answer has it written again (37.22).
 func TestE2eUserHuman10AttachedRecord(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-10")
 	t.Cleanup(func() { stock.report(t) })
@@ -61,9 +62,27 @@ func TestE2eUserHuman10AttachedRecord(t *testing.T) {
 		}); ended.err == nil && !ended.result.IsError {
 			t.Fatalf("the canceled call: %s", userHumanRoomJson(t, ended.result))
 		}
+		private := []string{label, token, "Harbor", "echo logged in", userHumanRoomName}
+		counted := func(declined uint64) {
+			t.Helper()
+			awaitUserPrivateCounts(ctx, t, dana.phoneRecord, dana.phoneRecord.Reader(), dana.vaultId, run.RunId,
+				&protocol.PrivateCounts{InputsAsked: 3, InputsAnswered: 1, InputsDeclined: declined}, private...)
+		}
+		if ended := ask(func() {
+			shown := dana.requireDialog(ctx, t, 1, "enclave_exec", command, "token", label)
+			dana.harness.hook(ctx, t, "dana-harbor-session", "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
+			counted(1)
+			dana.dialog.cancel(t, shown)
+		}); ended.err == nil && !ended.result.IsError {
+			t.Fatalf("the call canceled after its session ended: %s", userHumanRoomJson(t, ended.result))
+		}
+		counted(2)
 
-		kept := dana.awaitHumanRecord(ctx, t, run.RunId, 2, label, token, "Harbor", "echo logged in", userHumanRoomName)
+		kept := dana.awaitHumanRecord(ctx, t, run.RunId, 3, private...)
 		answered, declined := kept[0], kept[1]
+		if late := kept[2]; late.State != sidecar.HarnessHumanInputDeclined || late.Why != "declined" {
+			t.Errorf("the run's record says %s of the last", userHumanRoomJson(t, late))
+		}
 		if answered.State != sidecar.HarnessHumanInputAnswered || answered.Fields[0].Filled != sidecar.HarnessHumanFilledTyped || answered.Why != "" ||
 			declined.State != sidecar.HarnessHumanInputDeclined || declined.Fields[0].Filled != "" || declined.Why != "declined" {
 			t.Errorf("the run's record says %s and %s", userHumanRoomJson(t, answered), userHumanRoomJson(t, declined))
