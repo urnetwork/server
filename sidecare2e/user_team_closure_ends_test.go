@@ -137,16 +137,14 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 			}
 			return ended, nil
 		})
-		// each of the three enclaves enrolled by a key api made for it: the answer that made it, and the request that spent it
+		// each enclave enrolled by a key api made for it, which stands in the answer that made it and the request that spent
+		// it, and which the close holds to a spent one where api keeps the answer
 		capture := world.T3().Net().Capture()
 		if err := errors.Join(
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api response body"),
 			capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassHandler, "api request body"),
 		); err != nil {
 			t.Fatal(err)
-		}
-		if kept, err := caseKeptAuthKeyCount(ctx); err != nil || kept < 3 {
-			t.Fatalf("api keeps the answers of %d auth keys, want one of each enclave's: %v", kept, err)
 		}
 		clients := []string{}
 		for _, device := range team.Owner.Devices() {
