@@ -157,6 +157,16 @@ func (self *dueStack) fundWrites(ctx context.Context, t testing.TB) {
 	self.fundWritesOf(ctx, t, nil)
 }
 
+// fundWrites for a store with the drives of a small cluster, where a case writes more in a burst than one drive's writes
+// pay for.
+func (self *dueStack) fundClusterWrites(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const driveCount = 16
+	allotment := evsservice.DefaultBudgetLoopSettings()
+	allotment.Budget.DriveByteCount *= driveCount
+	self.fundWritesOf(ctx, t, allotment)
+}
+
 // fundWrites with the loops' settings, nil for production's own.
 func (self *dueStack) fundWritesOf(ctx context.Context, t testing.TB, settings *evsservice.BudgetLoopSettings) {
 	t.Helper()

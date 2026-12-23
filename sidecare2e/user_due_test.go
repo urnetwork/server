@@ -23,7 +23,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -3116,10 +3115,7 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 // drives of a small cluster.
 func (self *dueHostWorld) fundWrites(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const driveCount = 16
-	allotment := evsservice.DefaultBudgetLoopSettings()
-	allotment.Budget.DriveByteCount *= driveCount
-	(&dueStack{world: self.world}).fundWritesOf(ctx, t, allotment)
+	(&dueStack{world: self.world}).fundClusterWrites(ctx, t)
 }
 
 // DUE-18, steps 1 to 4. Dana gives an agent on build1, her 32-core enclave, 200
