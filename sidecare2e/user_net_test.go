@@ -647,9 +647,9 @@ func TestE2eUserNet4(t *testing.T) {
 		}
 		showUserNet(closing, laptop.Name, "activate", words, shareId, globex.networkId().String())
 
-		// Asked again, neither act does anything twice.
-		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err != nil || !strings.Contains(words, alias[1]) {
-			t.Fatalf("Hal's second accept: %v %q", err, words)
+		// The code was for one use, which Hal's was: he can do nothing more with it either, and his share stands.
+		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
+			t.Fatalf("Hal accepted a spent invite: %q", words)
 		}
 
 		// 2. Hal loses his other laptop and removes it on his phone. The next save of Globex's configuration takes a new
