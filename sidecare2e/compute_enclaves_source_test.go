@@ -14,8 +14,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -155,13 +157,26 @@ func (self *enclaveSourceApprover) close() {
 	<-self.done
 }
 
+// Makes shape the machine the world prices, offers and charges for.
+func (self *computeEnclaveWorld) leadWithShape(shape string) {
+	self.t.Helper()
+	templates := slices.Clone(self.cathedral.Templates)
+	index := slices.IndexFunc(templates, func(template *computeservice.ComputeCathedralTemplate) bool { return template.ShapeId == shape })
+	if index < 0 {
+		self.t.Fatalf("Cathedral has no template of %s", shape)
+	}
+	templates[0], templates[index] = templates[index], templates[0]
+	self.cathedral.Templates = templates
+}
+
 // The sponsor's laptop with the source its host ships and nothing of the fixture's in its place, and its phone's gate.
-func (self *computeEnclaveWorld) addShippedSponsor(ctx context.Context, name string) *enclaveSponsor {
+// Keys is how its host has a signed-in person make an indexer's key, nil for no way.
+func (self *computeEnclaveWorld) addShippedSponsor(ctx context.Context, name string, keys sidecar.EnclaveAdminCommandRunner) *enclaveSponsor {
 	t := self.t
 	t.Helper()
 	network := self.addNetwork(ctx, name, 2, func(name string, settings *sidecar.SidecarSettings) {
 		self.configureEnclaveDevice(name, settings)
-		settings.Enclave.Client.Provision = sidecar.EnclaveBrokerProvision
+		settings.Enclave.Client.Provision, settings.Enclave.Client.IndexerKeys = sidecar.EnclaveBrokerProvision, keys
 	})
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
 	self.awaitProjection(ctx, "broker", self.callers, network.Clients[len(network.Clients)-1])
@@ -237,7 +252,7 @@ func TestComputeEnclaveShippedSource(t *testing.T) {
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
 		world.runPriceJob(ctx)
-		laptop := world.addShippedSponsor(ctx, "enclave-source")
+		laptop := world.addShippedSponsor(ctx, "enclave-source", nil)
 		person := newEnclaveSourceApprover(ctx, laptop)
 		defer person.close()
 		core := laptop.device.Sidecar()
@@ -267,6 +282,10 @@ func TestComputeEnclaveShippedSource(t *testing.T) {
 		index := slices.IndexFunc(machines, func(machine *sidecar.EnclaveShape) bool { return machine.ShapeId == enclaveWorldShape })
 		if index < 0 || *machines[index] != (sidecar.EnclaveShape{Provider: sidecar.EnclaveProviderCathedral, ShapeId: enclaveWorldShape, HourNanoUsd: world.hourNanoUsd()}) {
 			t.Fatalf("the catalog's %s: %+v", enclaveWorldShape, machines)
+		}
+		// a host with no way to a signed-in person's key offers no indexer
+		if shape, err := launcher.IndexerShape(ctx); !errors.Is(err, sidecar.ErrEnclaveIndexerUnavailable) {
+			t.Fatalf("an indexer nobody could make the key of: %q, %v", shape, err)
 		}
 		// no registered SSH key and no overlay: it could never check the room
 		if _, err := launcher.Plan(ctx, spec); !errors.Is(err, sidecar.ErrSshDeviceKeyRefused) {
@@ -334,6 +353,112 @@ func TestComputeEnclaveShippedSource(t *testing.T) {
 					t.Errorf("the provider read %q", private)
 				}
 			}
+		}
+	})
+}
+
+// What an Owner's own program does beside a launch: it stands by for enclaveId, runs the one command it expects with
+// their admin token, and answers the key alone.
+func (self *enclaveSponsor) standForKey(ctx context.Context, keys *sidecar.EnclaveKeyRelay, enclaveId sidecar.Id) error {
+	command, err := keys.Stand(ctx, enclaveId)
+	if err != nil {
+		return err
+	}
+	allowed, err := sidecar.EnclaveIndexerKeyCommand(enclaveId, nil)
+	if err != nil {
+		return err
+	}
+	if command.Method != allowed.Method || command.Path != allowed.Path || !bytes.Equal(command.Body, allowed.Body) {
+		return fmt.Errorf("the launch asked for %s %s %s", command.Method, command.Path, command.Body)
+	}
+	body, err := self.RunAdminCommand(ctx, command)
+	if err != nil {
+		return err
+	}
+	answer := &struct {
+		AuthKey string `json:"auth_key"`
+	}{}
+	if err := json.Unmarshal(body, answer); err != nil {
+		return err
+	}
+	if answer.AuthKey == "" {
+		return fmt.Errorf("api made no key: %s", body)
+	}
+	return keys.Answer(enclaveId, answer.AuthKey)
+}
+
+// The network's indexer from the source an Owner's host ships. Its room follows the mailboxes the signed config names,
+// their own program makes its key while the device only waits for it, and it runs as the network's one indexer, on a
+// device that has registered no SSH key, since an indexer has no login. What it does with mail is TestE2eUserEnc4's.
+func TestComputeEnclaveShippedIndexer(t *testing.T) {
+	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
+		t := world.t
+		const shape = "cpu-1"
+		world.leadWithShape(shape)
+		world.extension = &enclaveWorldExtension{
+			startIndexer: func(context.Context, *enclaveRoom, *sidecar.EnclaveGuestJoined, netip.Addr) (*sidecar.EnclaveDaemonIndexer, error) {
+				done := make(chan struct{})
+				return &sidecar.EnclaveDaemonIndexer{
+					Service: &sidecar.EnclaveDaemonService{Done: done, Close: sync.OnceFunc(func() { close(done) })},
+					Health:  func() (mailReceiverUp, searchUp bool) { return true, true },
+				}, nil
+			},
+		}
+		world.runPriceJob(ctx)
+		keys := sidecar.NewEnclaveKeyRelay(sidecar.RealClock{}, nil)
+		laptop := world.addShippedSponsor(ctx, "enclave-mail", keys)
+		person := newEnclaveSourceApprover(ctx, laptop)
+		defer person.close()
+		world.publishRoomImage()
+		if err := laptop.policy.Fetcher.Fetch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		launcher, err := laptop.device.Sidecar().EnclaveLauncher()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if chosen, err := launcher.IndexerShape(ctx); err != nil || chosen != shape {
+			t.Fatalf("the setup chose %q, not %s: %v", chosen, shape, err)
+		}
+		laptop.acknowledge(ctx)
+		reserve := false
+		spec := sidecar.EnclaveLaunchSpec{Name: "orchid-mail", Provider: sidecar.EnclaveProviderCathedral, Shape: shape, Role: "indexer", ReserveMonth: &reserve}
+		review, err := launcher.Plan(ctx, spec)
+		if err != nil || !review.NeedsKey || review.HourNanoUsd != world.hourNanoUsd() {
+			t.Fatalf("the review of the indexer: %+v, %v", review, err)
+		}
+
+		launchCtx, cancel := context.WithTimeout(ctx, enclaveWorldLaunchWait)
+		defer cancel()
+		stood := make(chan error, 1)
+		go func() {
+			stood <- laptop.standForKey(launchCtx, keys, review.EnclaveId)
+		}()
+		if err := keys.AwaitStand(launchCtx, review.EnclaveId); err != nil {
+			t.Fatal(err)
+		}
+		if err := launcher.Launch(launchCtx, spec, *review, sidecar.SidecarActConfirmed); err != nil {
+			cancel()
+			t.Fatalf("launch the indexer: %v, its key: %v\n%s", err, <-stood, world.rooms.describe())
+		}
+		if err := <-stood; err != nil {
+			t.Fatalf("the Owner's program: %v", err)
+		}
+		person.require(t, sidecar.SidecarActionEnclaveCreate)
+		target := laptop.requireRunningAs(ctx, review.EnclaveId, 1, true)
+		if rooms := world.rooms.all(); len(rooms) != 1 {
+			t.Fatalf("one approved launch made %d rooms", len(rooms))
+		}
+		// the launch designated it, and a network has one
+		if again, err := launcher.IndexerShape(ctx); !errors.Is(err, sidecar.ErrEnclaveIndexerUnavailable) {
+			t.Fatalf("the setup offers a second indexer of %q: %v", again, err)
+		}
+
+		laptop.openShipped()
+		laptop.change(ctx, target, true)
+		person.require(t, sidecar.SidecarActionEnclaveCreate, sidecar.SidecarActionEnclaveDelete)
+		if row := laptop.row(ctx, target.SidecarId); row.GetRevokedAt() == 0 {
+			t.Fatal("the removed indexer is still admitted")
 		}
 	})
 }
