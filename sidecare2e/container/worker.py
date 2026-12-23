@@ -120,6 +120,7 @@ NEED_VALUES = {
     "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
     "lan-address": r"[0-9]{1,3}(\.[0-9]{1,3}){3}",
+    "tun": r"/dev/net/tun",
 }
 
 
@@ -427,6 +428,14 @@ class Build:
                 self.manifest["inputs"].setdefault(name, {})["UR_E2E_LAN_ADDRESS"] = {"value": value}
                 names.add(served)
                 continue
+            if need == "tun":
+                # entry.sh leaves the worker the right to make a tunnel device where this file is served
+                served = "tun/device"
+                self.files[served] = self.folder / served
+                self.files[served].parent.mkdir(exist_ok=True)
+                self.files[served].write_text(value + "\n", encoding="utf-8")
+                names.add(served)
+                continue
             if need == "source":
                 repository, checkout, path = self.sibling(value)
                 if not (checkout / path).is_file():
@@ -574,8 +583,11 @@ def write_input(stream, settings, campaign, shard, files):
 
 
 def network_rights(files):
-    """What `docker run` needs for entry.sh to give loopback an address. The tests' own user holds no capability."""
-    return ["--cap-add", "NET_ADMIN"] if any(name.startswith("lan-address/") for name in files) else []
+    """What `docker run` needs for entry.sh to give loopback an address, or the tests a tunnel device of their own. The
+    tests' own user holds no capability but NET_ADMIN over the shard's own network, which leads nowhere, beside a tunnel."""
+    tun = "tun/device" in files
+    rights = ["--cap-add", "NET_ADMIN"] if tun or any(name.startswith("lan-address/") for name in files) else []
+    return rights + (["--device", "/dev/net/tun"] if tun else [])
 
 
 def free_memory_percent():

@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -810,6 +811,10 @@ func (self *caseClose) leaveOut(reason string, checks ...sidecartest.CaseCheck) 
 	}
 }
 
+// From how much memory on the collector runs early while a case closes: about half of a test container's 9 GB, whose
+// stores and commands need the rest.
+const caseCloseMemoryByteCount = 5 << 30
+
 // The case's last step: turns on every check it has not left out, and reads its world. What it said of its effects,
 // ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.
 func (self *caseClose) finish(ctx context.Context, t testing.TB) {
@@ -822,6 +827,11 @@ func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 		}
 	}
 	self.turnOnWorld(t)
+	// The scan tries every encoding at each place one may start, and what a try leaves behind grew to twice the world's
+	// own memory before it was collected, past what the test container holds.
+	previousLimit := debug.SetMemoryLimit(-1)
+	debug.SetMemoryLimit(min(previousLimit, caseCloseMemoryByteCount))
+	defer debug.SetMemoryLimit(previousLimit)
 	self.CheckWorld(ctx)
 }
 

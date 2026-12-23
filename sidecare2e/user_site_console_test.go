@@ -109,6 +109,7 @@ type site5RecordView struct {
 // would. Cleo's browser only reads. Ana removes Ben's browser while the page is open.
 func TestE2eUserSite5(t *testing.T) {
 	run := newUserVariantRun(t, "SITE-5", "node")
+	closing := newCaseClose(t, "SITE-5", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantHosted)
@@ -127,6 +128,8 @@ func TestE2eUserSite5(t *testing.T) {
 				tee(device, head, body)
 			}
 		}
+		// the page's own socket brings it the team's hints
+		settings.Configure = append(settings.Configure, admitSitePageOrigin, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -149,7 +152,7 @@ func TestE2eUserSite5(t *testing.T) {
 		team.requireConfig(ctx, t, console, benPage, false)
 		team.requireDirectory(ctx, t, console)
 		team.requireDrops(ctx, t, console)
-		team.requireNotes(ctx, t, console)
+		notesShown := team.requireNotes(ctx, t, console)
 		archive := team.shareArchive(ctx, t, benPage, team.ben.phone.Sidecar().Identity().SidecarId)
 		if receipts, err := readSite5Receipts(ctx, team.cleo.phone.Follower().Client(), archive, benPage); err != nil || len(receipts) != 0 {
 			t.Fatalf("Cleo holds receipts before Ben opened her record: %d %v", len(receipts), err)
@@ -263,6 +266,31 @@ func TestE2eUserSite5(t *testing.T) {
 		}
 		requireSite5Unverified(ctx, t, world)
 		privacy.Check(ctx, t)
+
+		screens := closing.Screens()
+		screens.Showed(benSettings.Name, "Cleo's notes", notesShown)
+		screens.Says(benSettings.Name, "Cleo's notes", team.notes)
+		names := map[sidecar.Id]string{
+			team.ana.Sidecar().Identity().SidecarId: "ana's computer", team.anaPhone.app.Core().Identity().SidecarId: "ana's phone",
+			team.ben.phone.Sidecar().Identity().SidecarId: "ben's phone", team.cleo.phone.Sidecar().Identity().SidecarId: "cleo's phone",
+			benPage: benSettings.Name, otherPage: secondSettings.Name, cleoPage: cleoSettings.Name,
+		}
+		statements := holdSiteNetwork(closing, team.T3Network, team.ana.Follower().Client(), names)
+		for _, signed := range [][2]string{
+			{"repo_create(directory)", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"admin_set", "by ana's computer"},
+			{"sidecar_admit", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
+			{"sidecar_admit", "by ana's computer"}, {"repo_create", "by ana's computer"}, {"repo_grant", "by ana's computer"},
+			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"evs_share", "by cleo's phone"},
+			{"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"}, {"sidecar_admit", "by cleo's phone"},
+			{"sidecar_revoke", "by ana's phone"}, {"sidecar_revoke", "by cleo's browser"},
+		} {
+			statements.Holds(signed[0], signed[1])
+		}
+		network := team.T3Network
+		ledger := closing.transferLedger(network)
+		ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(team.notes)))
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, closing.settings.RelayMostByteCount)
+		closing.finish(ctx, t)
 	})
 	run.Complete()
 }
@@ -613,7 +641,7 @@ func (self *site5Team) requireDrops(ctx context.Context, t testing.TB, page *sit
 }
 
 // The page opens the notes Cleo wrote, with her phone's signature.
-func (self *site5Team) requireNotes(ctx context.Context, t testing.TB, page *sitePage) {
+func (self *site5Team) requireNotes(ctx context.Context, t testing.TB, page *sitePage) string {
 	t.Helper()
 	view := struct {
 		File struct {
@@ -626,6 +654,11 @@ func (self *site5Team) requireNotes(ctx context.Context, t testing.TB, page *sit
 		view.File.SignerSidecarId != self.cleo.phone.Sidecar().Identity().SidecarId.String() {
 		t.Errorf("the page shows Cleo's notes as %+v", view.File)
 	}
+	shown, err := base64.StdEncoding.DecodeString(view.File.ContentBase64)
+	if err != nil {
+		t.Errorf("the page shows Cleo's notes as %+v: %v", view.File, err)
+	}
+	return string(shown)
 }
 
 // An operation of the page whose answer a repo's key opens, which reaches a new browser soon after its admission.
@@ -837,7 +870,9 @@ func (self *site5Team) revoke(ctx context.Context, t testing.TB, browser sidecar
 // The open page of a removed browser says so and shows nothing more, and none of the credentials it held opens api.
 func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *sitePage, archive *site5Archive, held []string) {
 	t.Helper()
-	page.AwaitAdmission(ctx, t, "team", "revoked")
+	// revoked once Ana's word on it verified here, or unenrolled where api's refusal of the removed browser came first
+	// (D-SDK-14)
+	page.AwaitAdmission(ctx, t, "team", "revoked", "unenrolled")
 	for operation, fields := range map[string]map[string]any{
 		"config_view":               nil,
 		"directory_view":            nil,

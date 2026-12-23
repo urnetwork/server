@@ -254,7 +254,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A command that outlives the agent's wait for it goes on as a job, and its end is a message to the agent.
-		hung := phone.awaitTurn(ctx, t, linter)
+		hung := phone.awaitLongTurn(ctx, t, linter, sidecar.DefaultHarnessSettings().JobForegroundLimit+userBot5ViewTimeout)
 		phone.requireWorking(t, hung, "hang", working)
 		stopped := phone.awaitLongTurn(ctx, t, linter, userEncBashDefault+userBot5ViewTimeout)
 		took := time.Since(began)

@@ -739,6 +739,13 @@ func (self *userRecordApprovalWake) drainRecordHint(ctx context.Context, t testi
 func (self *userRecordApprovalWake) awaitHint(ctx context.Context, t testing.TB, vault sidecar.Id, description string,
 	match func(*protocol.EvsHeadChanged) bool) (string, uint64) {
 	t.Helper()
+	return self.awaitTimedHint(ctx, t, vault, description, func(_ time.Time, changed *protocol.EvsHeadChanged) bool { return match(changed) })
+}
+
+// The same, by when the hint entered the client's stream too.
+func (self *userRecordApprovalWake) awaitTimedHint(ctx context.Context, t testing.TB, vault sidecar.Id, description string,
+	match func(time.Time, *protocol.EvsHeadChanged) bool) (string, uint64) {
+	t.Helper()
 	var hintId string
 	var version uint64
 	awaitPassiveVaultT3(t, ctx, description, func(ctx context.Context) (bool, error) {
@@ -758,7 +765,12 @@ func (self *userRecordApprovalWake) awaitHint(ctx context.Context, t testing.TB,
 			if err := proto.Unmarshal(hint.GetHint(), changed); err != nil {
 				return false, err
 			}
-			if match(changed) {
+			millis, _, _ := strings.Cut(entry.Id, "-")
+			entered, err := strconv.ParseInt(millis, 10, 64)
+			if err != nil {
+				return false, err
+			}
+			if match(time.UnixMilli(entered), changed) {
 				hintId, version = entry.Id, hint.GetVersion()
 				return true, nil
 			}

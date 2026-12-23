@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,11 +117,20 @@ type open10Copy struct {
 	text        string
 }
 
+// open10Place is a version of a file and where a copy of it went.
+type open10Place struct {
+	path    string
+	version uint64
+	target  string
+}
+
 // open10Record follows the disclosures in Dana's vault.
 type open10Record struct {
 	stack *userParStack
 	notes *open6Notes
 	seen  map[sidecar.Id]bool
+	// how many copies the steps took of each
+	copies map[open10Place]int
 }
 
 // Has Dana's phone read the vault with what both her devices filed, and answers its entries.
@@ -139,6 +149,7 @@ func (self *open10Record) entries(ctx context.Context) ([]*sidecar.RecordReadEnt
 // Waits for the one disclosure the vault did not hold before, and fails unless it tells of want.
 func (self *open10Record) next(ctx context.Context, t testing.TB, what string, want *open10Copy) {
 	t.Helper()
+	self.copies[open10Place{path: want.path, version: want.version, target: want.target}] += 1
 	var fresh []*sidecar.RecordReadEntry
 	awaitPassiveVaultT3(t, ctx, "the record of "+what, func(ctx context.Context) (bool, error) {
 		entries, err := self.entries(ctx)
@@ -178,9 +189,40 @@ func (self *open10Record) next(ctx context.Context, t testing.TB, what string, w
 	}
 }
 
-// Fails where the vault holds a disclosure no step above made, or an entry of any kind with one of texts in it.
-func (self *open10Record) end(ctx context.Context, t testing.TB, texts ...string) {
+// The copies Dana took out of sidecar, as the close counts them.
+const open10CopyEffect = "a copy Dana took out of sidecar"
+
+// One copy among those of the same version of a file to the same place, counted from 0.
+func open10CopyKey(path string, version uint64, target string, index int) string {
+	return fmt.Sprintf("%s at version %d to %s, copy %d", path, version, target, index+1)
+}
+
+// Fails where the vault holds a disclosure no step above made, or an entry of any kind with one of texts in it. The
+// close of place counts each copy once more.
+func (self *open10Record) end(ctx context.Context, t testing.TB, place *open6Case, texts ...string) {
 	t.Helper()
+	for copied, count := range self.copies {
+		for index := range count {
+			place.Effects().Did(open10CopyEffect, open10CopyKey(copied.path, copied.version, copied.target, index))
+		}
+	}
+	place.Effects().Read(open10CopyEffect, func(ctx context.Context) ([]string, error) {
+		entries, err := self.entries(ctx)
+		keys, counts := []string{}, map[open10Place]int{}
+		for _, entry := range entries {
+			if entry.Header == nil || entry.Kind() != sidecar.RecordKindDisclosure {
+				continue
+			}
+			body := &protocol.DisclosureBody{}
+			if err := proto.Unmarshal(entry.Body, body); err != nil {
+				return nil, err
+			}
+			copied := open10Place{path: body.GetFile().GetPath(), version: body.GetFile().GetVersion(), target: body.GetTarget()}
+			keys = append(keys, open10CopyKey(copied.path, copied.version, copied.target, counts[copied]))
+			counts[copied] += 1
+		}
+		return keys, err
+	})
 	entries, err := self.entries(ctx)
 	if err != nil {
 		t.Fatal(err)

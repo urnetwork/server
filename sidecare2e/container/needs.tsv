@@ -9,6 +9,7 @@
 # source: a Go file, as <repository>/<path>, that the case reads. Every other tracked file but Go code is there already.
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 # lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
+# tun: /dev/net/tun, with the right to make a tunnel device in the worker's own network, for a case that runs `ur tun`.
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
 TestE2eUserStore3Page	host-table	store5
@@ -224,10 +225,14 @@ TestE2eUserRec4	host-table	store5
 TestE2eUserNet6	host-table	store5
 TestE2eUserNet7	host-table	store5
 TestE2eUserNet7Tun	host-table	store5
+TestE2eUserNet7Tun	tun	/dev/net/tun
+TestE2eUserNet7TunStrict	host-table	store5
+TestE2eUserNet7TunStrict	tun	/dev/net/tun
 TestE2eUserNet1	host-table	store5
 TestE2eUserProg3	host-table	store5
 TestE2eUserNet1Phone	host-table	store5
 TestE2eUserNet1Tun	host-table	store5
+TestE2eUserNet1Tun	tun	/dev/net/tun
 TestE2eUserNet2	host-table	store5
 TestE2eUserNet3	host-table	store5
 TestE2eUserNet4	host-table	store5

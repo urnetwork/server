@@ -324,6 +324,19 @@ class BuildTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker.read_needs(table)
 
+    def test_a_case_that_runs_a_tunnel_has_its_shard_give_the_worker_the_device_and_the_right(self):
+        self.build.needs["TestE2eUserIrev12"] = [("tun", "/dev/net/tun", "")]
+        plain, tun = self.phases("TestE2eUserStart2", "TestE2eUserIrev12")
+        served = set(self.build.shard_files([tun])) - set(self.build.shard_files([plain]))
+        self.assertEqual({"tun/device"}, served)
+        self.assertEqual(["--cap-add", "NET_ADMIN", "--device", "/dev/net/tun"], worker.network_rights(self.build.shard_files([tun])))
+        self.assertEqual([], worker.network_rights(self.build.shard_files([plain])))
+        table = self.folder / "needs.tsv"
+        for value in ("/dev/mem", "yes", "/dev/net/tun -v"):
+            table.write_text(f"TestE2eUserIrev12\ttun\t{value}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                worker.read_needs(table)
+
     def test_a_case_gets_the_sources_values_and_artifacts_it_needs_alone(self):
         given = self.folder / "given"
         (given / "site").mkdir(parents=True)

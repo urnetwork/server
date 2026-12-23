@@ -39,7 +39,7 @@ type userStart4Withholder struct {
 	stateLock sync.Mutex
 	// closed once the server withholds, and once it stops
 	withheld, released chan struct{}
-	// the tip of the log api last served the device before it withheld
+	// where the log ends for the device while the server withholds
 	tip *userStart4Tip
 	// how often api told the device that there is no more, and gkm did not answer it
 	cutCount, silentCount int
@@ -47,15 +47,23 @@ type userStart4Withholder struct {
 
 // GET /network/config/projection's answer, as far as a server that withholds has to change it.
 type userStart4Tip struct {
-	N     uint64          `json:"n"`
-	Chain json.RawMessage `json:"chain"`
+	N     uint64 `json:"n"`
+	Chain []byte `json:"chain"`
 }
 
 func newUserStart4Withholder(clientId sidecar.Id) *userStart4Withholder {
 	return &userStart4Withholder{clientId: clientId, withheld: make(chan struct{}), released: make(chan struct{})}
 }
 
-func (self *userStart4Withholder) withhold() { close(self.withheld) }
+// Ends the log for the device at pin, the newest entry it holds, from here on.
+func (self *userStart4Withholder) withhold(pin *bridge.AuthPin) {
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.tip = &userStart4Tip{N: pin.GetVersion(), Chain: pin.GetChain()}
+	}()
+	close(self.withheld)
+}
 
 func (self *userStart4Withholder) release() { close(self.released) }
 
@@ -123,10 +131,10 @@ func (self *userStart4Withholder) hook(request *http.Request, serve func() (*htt
 	return serve()
 }
 
-// api's true answer, cut at the tip it last served the device.
+// api's true answer, cut where the log ends for the device while the server withholds.
 func (self *userStart4Withholder) projection(serve func() (*http.Response, error)) (*http.Response, error) {
 	response, err := serve()
-	if err != nil || response == nil || response.StatusCode != http.StatusOK {
+	if err != nil || response == nil || response.StatusCode != http.StatusOK || !self.withholding() {
 		return response, err
 	}
 	body, err := io.ReadAll(response.Body)
@@ -145,32 +153,18 @@ func (self *userStart4Withholder) projection(serve func() (*http.Response, error
 		}
 	}
 	if tip.N != 0 {
-		if self.withholding() {
-			body, err = self.cut(answer, tip)
-		} else {
-			self.serve(tip)
+		if body, err = self.cut(answer, tip); err != nil {
+			return nil, err
 		}
-	}
-	if err != nil {
-		return nil, err
 	}
 	response.Body, response.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	response.Header.Del("Content-Length")
 	return response, nil
 }
 
-func (self *userStart4Withholder) serve(tip *userStart4Tip) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.tip = tip
-}
-
 func (self *userStart4Withholder) cut(answer map[string]json.RawMessage, tip *userStart4Tip) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.tip == nil {
-		return nil, fmt.Errorf("the device had no log before the server withheld it")
-	}
 	if tip.N <= self.tip.N {
 		return json.Marshal(answer)
 	}
@@ -313,8 +307,9 @@ func TestE2eUserStart4WithheldRemoval(t *testing.T) {
 		if err := core.ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
-		witnessed, heldPin := core.Status().WitnessedAt, core.ConfigFollower().Client().Pin().GetVersion()
-		withholder.withhold()
+		witnessed, held := core.Status().WitnessedAt, core.ConfigFollower().Client().Pin()
+		heldPin := held.GetVersion()
+		withholder.withhold(held)
 		evsservice.SwitchGateOffForTest(true)
 		defer evsservice.SwitchGateOffForTest(false)
 		lostId := tablet.Sidecar().Identity().SidecarId

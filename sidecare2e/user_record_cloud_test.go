@@ -692,7 +692,13 @@ func TestE2eUserRec7(t *testing.T) {
 		// the VM took its configuration from the commit and sealed none of it, which its run says
 		done := world.AwaitWindow(ctx, t, first.window, true)
 		disturbed()
-		first.EndSpawned(ctx, t)
+		// its sidecar says goodbye, so the service ends its client at once and not with its lease (DESIGN 18.8)
+		if !first.EndSpawned(ctx, t) {
+			t.Errorf("%s ran no sidecar of its own", first.Name)
+		}
+		if active, err := worldNetworkActiveClientIds(ctx, world.Network.NetworkId); err != nil || active[server.Id(first.Binding.ClientId)] {
+			t.Errorf("the client of %s is still there after its goodbye: %v", first.Name, err)
+		}
 
 		// 2. The next session is another VM. It asks for the preview of the site on Dana's laptop.
 		second := world.openVm(ctx, t, "cloud vm 2")
@@ -748,7 +754,7 @@ func TestE2eUserRec7(t *testing.T) {
 		}
 		world.Ingress.SetOffline(second.Name, true)
 		second.kill(t)
-		world.reap(ctx, t, before, first, second)
+		world.reap(ctx, t, before, second)
 		again := world.awaitOpenRun(ctx, t, second)
 		if len(again.Covered) != 0 || len(again.Events) < len(left.Events) || !slices.Equal(again.Events[:len(left.Events)], left.Events) {
 			t.Errorf("the killed VM's run is %+v, not %+v as it left it", again, left)
@@ -810,7 +816,7 @@ func (self *rec7World) checkUnlisted(ctx context.Context, t testing.TB, vm *rec7
 	}
 }
 
-// The service takes the clients of VMs that are gone once their leases ran out, and no other of Dana's.
+// The service takes the clients of VMs that went without a goodbye once their leases ran out, and no other of Dana's.
 func (self *rec7World) reap(ctx context.Context, t testing.TB, before map[server.Id]bool, vms ...*rec7Vm) {
 	t.Helper()
 	networkId := self.Network.NetworkId

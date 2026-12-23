@@ -293,6 +293,7 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	self.clone.commit(ctx, t, userFindCodePath, moved, "Add the next window")
 	self.clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 	code.files[userFindCodePath] = moved
+	self.startHarness(ctx, t)
 	session, end := openUserBot3LaptopMcp(ctx, t, self.Laptop.s5NativeUr)
 	defer end()
 	today := "The " + userFindLaunch + " moved to noon.\n"
@@ -314,6 +315,17 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 		}
 	}
 	self.checkTerminal(ctx, t, docs, search)
+}
+
+// Dana starts Claude Code on the laptop, whose hook tells her sidecar of a session that has read nothing yet. The MCP
+// session of a harness with no hook reads tainted, and every search would withhold what it writes (DESIGN §16.6).
+func (self *userFind4Journey) startHarness(ctx context.Context, t testing.TB) {
+	t.Helper()
+	hook := self.Laptop.command(ctx, "hook", "claude", "--required")
+	hook.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id":"find4","cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, t.TempDir()))
+	if output, err := hook.CombinedOutput(); err != nil {
+		t.Fatalf("the hook of Claude Code's start: %v (%s)", err, output)
+	}
 }
 
 // `ur rg` in the laptop's terminal prints what ripgrep does over the repo's head.

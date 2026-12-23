@@ -1,19 +1,22 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // SCRUB-15 with stock ur on Dana's enrolled laptop: what she exported and disclosed before she redacts a token is named
-// from her record, and what she exports after it holds markers. QD-2021 and QD-2050 set the rule the case holds: the
-// record keeps an export's time and disclosure and no file's name, the list is this device's own, the sealed history
-// stays, and an original that holds a redacted value is refused rather than changed.
+// from her record, and what she exports after it holds markers. The record keeps an export's time and disclosure and no
+// file's name (QD-2050). Her laptop shares the redaction with her desk and rewrites her history behind it, so what it
+// opens afterwards is the marker, with nothing that would prove the original (DESIGN-COMPUTE 37.9).
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,8 +33,8 @@ const (
 	userScrub15Purpose   = "He checks the staging run."
 	userScrub15Answer    = "The staging desk answered."
 	userScrub15Second    = "The second box answered too."
-	// what a marker starts with on the laptop, which never asked about the token: Dana gave it the string herself
-	userScrub15Marker = "[REDACTED:redact:"
+	// what a marker starts with: the laptop has the token from the desk's list, by the rule that found it there
+	userScrub15Marker = "[REDACTED:github-pat:"
 )
 
 // The names a provider's private reasoning has in a run or a transcript.
@@ -39,6 +42,9 @@ var userScrub15Private = []string{"encrypted_reasoning", "encrypted_content", "s
 
 // How ur names an earlier copy: what it was, when, and its disclosure entry.
 var userScrub15Named = regexp.MustCompile(`The (export|disclosure packet for [^(]*?) recorded on (\S+) \(([0-9a-f-]+)\) may still contain this text\.`)
+
+// One entry's row of ur redactions, by the start of its id.
+var userScrub15Row = regexp.MustCompile(`(?m)^  ([0-9a-f]{12})  `)
 
 // SCRUB-15's laptop and the desk that reads the same vault.
 type userScrub15World struct {
@@ -137,8 +143,87 @@ func (self *userScrub15World) holding(ctx context.Context, t testing.TB, runId s
 	return view.Nodes[at].EntryId
 }
 
+// Runs ur redactions on the laptop until it shows each of parts of the entry entryId, and answers all it showed.
+func (self *userScrub15World) awaitListed(ctx context.Context, t testing.TB, entryId string, parts ...string) string {
+	t.Helper()
+	shown := ""
+	defer func() {
+		if t.Failed() {
+			t.Logf("ur redactions last showed\n%s", strings.ReplaceAll(shown, self.token, "[the token]"))
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, 2*userRedactShareWait, "ur redactions to show "+strings.Join(parts, " and "), func(ctx context.Context) (bool, error) {
+		output, err := self.laptop.run(ctx, "redactions")
+		if err != nil {
+			return false, err
+		}
+		shown = output
+		for _, line := range strings.Split(output, "\n") {
+			if strings.HasPrefix(line, "  "+entryId[:12]+"  ") && !slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) }) {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if strings.Contains(shown, self.token) || strings.Contains(shown, "kept on this device alone") {
+		t.Errorf("ur redactions shows the token, or a list of the laptop's own:\n%s", shown)
+	}
+	return shown
+}
+
+// Has the desk seal the redaction key to the laptop, which was enrolled after the key was made and asks for it once its
+// daemon read the key's record: the desk's keeper looks for what her other devices ask by itself every few minutes, and
+// here every second until the laptop holds it.
+func sealUserScrub15Key(ctx context.Context, t testing.TB, desk *sidecar.Sidecar, laptop sidecar.Id) {
+	t.Helper()
+	keeper, err := desk.DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultWithinT3(t, ctx, 2*userRedactShareWait, "the redaction key to be sealed to the laptop", func(ctx context.Context) (bool, error) {
+		engine, _ := desk.ConfigFollower().StandingPolicy()
+		repoIds := slices.DeleteFunc(engine.State().RepoIds(), func(repoId sidecar.Id) bool {
+			return engine.State().Repo(repoId).GetKind() != protocol.RepoKind_REPO_KIND_SECRET
+		})
+		if len(repoIds) == 0 {
+			return false, nil
+		}
+		if 1 < len(repoIds) {
+			return false, fmt.Errorf("Dana's network has %d secret repos, want the one of her redaction key", len(repoIds))
+		}
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case <-time.After(time.Second):
+		}
+		if _, err := keeper.SyncRepo(ctx, repoIds[0]); err != nil {
+			if churnLoadTransient(err) != "" {
+				return false, nil
+			}
+			return false, err
+		}
+		var content bytes.Buffer
+		if _, err := desk.EvsClient().Repo(repoIds[0]).ReadHead(ctx, &sidecar.EvsReadArgs{Path: userScrub18KeyFile, Fresh: true}, &content); err != nil {
+			return false, err
+		}
+		record := struct {
+			Epochs []struct{ Value sidecar.DeviceSealedSecret }
+		}{}
+		if err := json.Unmarshal(content.Bytes(), &record); err != nil {
+			return false, err
+		}
+		for _, epoch := range record.Epochs {
+			if !slices.Contains(epoch.Value.Holders(), laptop) {
+				return false, nil
+			}
+		}
+		return len(record.Epochs) != 0, nil
+	})
+}
+
 // Dana answers Keep on her desk for the token her run asked about, so the run's next words are sealed as she wrote them.
-func keepUserScrub15(t testing.TB, desk *sidecar.Sidecar) {
+// Answers the entry's id, which is the same on each of her devices.
+func keepUserScrub15(t testing.TB, desk *sidecar.Sidecar) string {
 	t.Helper()
 	list, err := desk.Redactions()
 	if err != nil {
@@ -154,6 +239,7 @@ func keepUserScrub15(t testing.TB, desk *sidecar.Sidecar) {
 	if _, err := list.Decide([]*sidecar.RedactionDecision{{EntryId: view.Entries[0].Id, Answer: sidecar.RedactionAnswerKeep}}); err != nil {
 		t.Fatalf("keep the token on the desk: %v", err)
 	}
+	return view.Entries[0].Id
 }
 
 // Dana exports a run that holds a token and opens it for Ben, then redacts the token on the same laptop. ur names both
@@ -168,6 +254,7 @@ func TestE2eUserScrub15(t *testing.T) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
 	requireLoopbackOnly(t, "SCRUB-15")
+	closing := newCaseClose(t, "SCRUB-15", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		token := userScrub15Token()
@@ -179,7 +266,7 @@ func TestE2eUserScrub15(t *testing.T) {
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
-		network, err := world.AddNetwork(ctx, "dana-redacts", 1, nil)
+		network, err := world.AddNetwork(ctx, "dana-redacts", 1, func(_ string, settings *sidecar.SidecarSettings) { userRedactSharing(settings) })
 		if err != nil {
 			world.FailProgress(t, "enroll Dana's desk", err, nil)
 		}
@@ -199,20 +286,24 @@ func TestE2eUserScrub15(t *testing.T) {
 		if err := record.PrepareDirectWrites(ctx); err != nil {
 			t.Fatal(err)
 		}
+		// as ur's daemon does, the desk shares her list and confirms what the laptop rewrites
+		if _, err := desk.AddComponent(sidecar.NewRecordComponent(record)); err != nil {
+			t.Fatalf("run the record's component on the desk: %v", err)
+		}
 		agent, err := userBot4Harness(t, desk, scripted).NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-staging", Model: bot4DeskModel})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer agent.Close()
 		userBot4Prompt(ctx, t, agent, first)
-		keepUserScrub15(t, desk)
+		entryId := keepUserScrub15(t, desk)
 		userBot4Prompt(ctx, t, agent, second)
 		userBot4ModelCalls(t, "the desk's run", scripted, 2)
 		userBot4Flush(ctx, t, record)
 		runId := agent.Run().Id()
 		agent.Close()
 
-		native := enrollUserBot4Laptop(ctx, t, world, client, network, binary)
+		native, binding := bindUserBot4Laptop(ctx, t, world, client, network, binary)
 		scrub := &userScrub15World{record: record, vault: vaultId, token: token, directory: t.TempDir(),
 			laptop: &userVariantNative{s5NativeUr: native, Name: "laptop", world: &userVariantWorld{Settings: DefaultUserVariantSettings(userVariantHosted)}}}
 		if err := s5Wait(ctx, func() error {
@@ -227,10 +318,14 @@ func TestE2eUserScrub15(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("ur harness runs: %v", err)
 		}
+		sealUserScrub15Key(ctx, t, desk, binding.SidecarId)
+		scrub.awaitListed(ctx, t, entryId, "github-pat", "kept by you")
 
 		// the two copies that leave with the token in them
 		exportArgs := []string{"harness", "export", runId.String()}
-		openArgs := []string{"record", "open", "--entry=" + scrub.holding(ctx, t, runId).String(), "--recipient=" + userScrub15Recipient, "--purpose=" + userScrub15Purpose}
+		holding, forms := scrub.holding(ctx, t, runId), newUserRedactForms(t, token)
+		signed := forms.held(ctx, t, record, vaultId)
+		openArgs := []string{"record", "open", "--entry=" + holding.String(), "--recipient=" + userScrub15Recipient, "--purpose=" + userScrub15Purpose}
 		if before := scrub.export(ctx, t, "Export run "+runId.String()+" as a Pi session", "run-12.jsonl", exportArgs...); !strings.Contains(string(before), token) {
 			t.Fatal("the first export holds no token, so there is nothing to name")
 		}
@@ -279,7 +374,8 @@ func TestE2eUserScrub15(t *testing.T) {
 				t.Errorf("ur named %s %d times", id, count)
 			}
 		}
-		for _, text := range []string{"Added to the redaction list on this device.", "Earlier history has not been rewritten.", "Original copies may still contain this text."} {
+		for _, text := range []string{"Added to the redaction list on this device.", "Original copies may still contain this text.",
+			"You kept this " + strconv.Itoa(len(token)) + "-character string. Redact it from now on instead?", "says how far they came."} {
 			if !strings.Contains(shown, text) {
 				t.Errorf("ur redact did not say %q:\n%s", text, shown)
 			}
@@ -289,11 +385,15 @@ func TestE2eUserScrub15(t *testing.T) {
 				t.Errorf("ur redact named the file or folder %s", text)
 			}
 		}
-		output, err := native.run(ctx, "redactions")
-		if err != nil || !strings.Contains(output, "kept on this device alone") || !strings.Contains(output, "  redact (redact)  redact") || strings.Contains(output, token) {
-			t.Errorf("ur redactions: %v\n%s", err, output)
-		}
 		outageUserScrub15(ctx, t, world, record, vaultId, run)
+		// the laptop rewrites each place, and the desk confirms it
+		places := fmt.Sprintf("%d places", len(signed))
+		if len(signed) == 1 {
+			places = "1 place"
+		}
+		done := "Redacted from " + places + " on 2 devices."
+		scrub.awaitListed(ctx, t, entryId, "github-pat", "  redact by ", done)
+		forms.checkReplaced(ctx, t, "the desk", record, vaultId, signed, userScrub15Marker+entryId[:8]+"]")
 
 		// 2. the same export again
 		after := scrub.export(ctx, t, "Export run "+runId.String()+" as a Pi session", "run-12-again.jsonl", exportArgs...)
@@ -309,23 +409,40 @@ func TestE2eUserScrub15(t *testing.T) {
 		scrub.checkClean(t, "the vault's export", vault)
 		checkUserScrub15Lines(t, vault, runId, token)
 
-		// an original cannot be masked, so ur refuses it and leaves no file
-		refused := filepath.Join(scrub.directory, "refused.packet")
-		terminal := scrub.laptop.Terminal(ctx, t, append(slices.Clone(openArgs), "--out="+refused)...)
-		terminal.Await("[y/N] ")
-		terminal.Answer("y")
-		if words, err := terminal.End(); err == nil || !strings.Contains(words, "private or unreadable record body") || strings.Contains(words, token) {
-			t.Errorf("ur record open of the redacted original: %v\n%s", err, words)
+		// a packet of the rewritten entry carries the header its writer signed, and nothing that opens it
+		packet := scrub.export(ctx, t, "Open the bodies of 1 entries of your vault for ", "again.packet", openArgs...)
+		opened, err := sidecar.ParseRecordDisclosurePacket(packet)
+		if err != nil || len(opened.GetEntries()) != 1 || strings.Contains(string(packet), token) {
+			t.Fatalf("the packet of the rewritten entry holds %d entries: %v", len(opened.GetEntries()), err)
 		}
-		if _, err := os.Stat(refused); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the refused opening left a file: %v", err)
+		if opening := opened.GetEntries()[0].GetOpening(); len(opening.GetBody()) != 0 || len(opening.GetSalt()) != 0 || !bytes.Equal(opening.GetHeader(), signed[holding]) {
+			t.Errorf("the packet opens the rewritten entry to %d bytes with a salt of %d", len(opening.GetBody()), len(opening.GetSalt()))
 		}
-		if count := len(scrub.disclosures(ctx, t)); count != 4 {
-			t.Errorf("the vault holds %d disclosures after two more exports and a refused opening, want 4", count)
+		if count := len(scrub.disclosures(ctx, t)); count != 5 {
+			t.Errorf("the vault holds %d disclosures after three more copies left, want 5", count)
 		}
-		// the sealed history is as it was: nothing pretends that it was rewritten
-		scrub.holding(ctx, t, runId)
 		privacy.Check(ctx, t)
+
+		const listed = "value on Dana's list"
+		closing.Effects().Did(listed, entryId[:12])
+		closing.Effects().Read(listed, func(ctx context.Context) ([]string, error) {
+			output, err := native.run(ctx, "redactions")
+			ids := []string{}
+			for _, row := range userScrub15Row.FindAllStringSubmatch(output, -1) {
+				ids = append(ids, row[1])
+			}
+			return ids, err
+		})
+		closing.Screens().Reads("laptop", "ur redactions", func(ctx context.Context) (string, error) { return native.run(ctx, "redactions") })
+		closing.Screens().Says("laptop", "ur redactions", done)
+		answers := []string{userScrub15Answer, userScrub15Second}
+		showUserBotAgents(closing, "desk", "the run", answers, userScrub15Answer)
+		plantUserBotWords(closing, map[string][]string{"an answer": answers})
+		expectUserBotNetwork(closing, network, answers, map[sidecar.Id]string{desk.Identity().SidecarId: "desk", binding.SidecarId: "laptop"},
+			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(secret) by desk", "sidecar_admit by desk",
+			// the laptop's own admin row of the vault, for its erasures (RECORD.md 8)
+			"repo_admin by laptop")
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
