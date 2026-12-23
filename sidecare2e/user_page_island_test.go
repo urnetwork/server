@@ -47,6 +47,8 @@ type pageIslandStorage struct {
 // The chats the browser lists (app_sessions).
 type pageIslandSessions struct {
 	Runs []*pageIslandRun `json:"runs"`
+	// a search left something out
+	Incomplete bool `json:"incomplete"`
 }
 
 type pageIslandRun struct {
@@ -184,6 +186,33 @@ func (self *pageIsland) chat(ctx context.Context, t testing.TB, tab string, name
 	return bot.Run
 }
 
+// Sam opens the kept chat run in tab and goes on with it: its words come out of the browser's island, and the bot's
+// model is given them.
+func (self *pageIsland) takeUp(ctx context.Context, t testing.TB, tab string, run string) {
+	t.Helper()
+	next, answer := self.privacy.Capture.CanaryText("what Sam asked ur.io next"), self.privacy.Capture.CanaryText("what ur.io's bot answered next")
+	if err := self.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: next}, Text: []string{answer}}); err != nil {
+		t.Fatal(err)
+	}
+	if self.model.Saw([]byte(self.said)) {
+		t.Fatal("the model was given its own answer before the chat went on")
+	}
+	view := struct {
+		Harness *sitePageAgent `json:"harness"`
+	}{}
+	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpContinue, map[string]any{"run": run, "act": string(sidecar.SessionContinueActContinue)}, &view)
+	if view.Harness == nil || view.Harness.Agent == "" {
+		t.Fatalf("%s goes on with no chat: %+v", tab, view.Harness)
+	}
+	self.page.Prompt(ctx, t, tab, view.Harness, next)
+	self.page.AwaitSaid(ctx, t, tab, view.Harness, answer)
+	self.page.AwaitRest(ctx, t, tab, view.Harness)
+	if !self.model.Saw([]byte(self.said)) {
+		t.Fatal("the bot goes on without the words the browser kept")
+	}
+	self.page.Do(ctx, t, tab, sidecar.HarnessPageOpClose, map[string]any{"agent": view.Harness.Agent}, nil)
+}
+
 // Waits until tab lists run as a chat that is over, or with query finds it by those words. A page just opened refuses
 // both while it still reads its island.
 func (self *pageIsland) awaitRun(ctx context.Context, t testing.TB, tab string, run string, query string) {
@@ -282,6 +311,11 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 			t.Errorf("the browser opened again is another device: %+v", again)
 		}
 		self.awaitRun(ctx, t, "again", chat, "")
+		// a search covers the text the browser holds open, and says that it left this chat out (QD-2118)
+		if found := self.sessions(ctx, t, "again", self.said); len(found.Runs) != 0 || !found.Incomplete {
+			t.Errorf("a search before the chat is opened answers %s", self.listed)
+		}
+		self.takeUp(ctx, t, "again", chat)
 		self.awaitRun(ctx, t, "again", chat, self.said)
 		stored := self.sealedFiles(t, "files")
 		if len(stored) == 0 {
