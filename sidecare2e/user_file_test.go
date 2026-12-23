@@ -1028,8 +1028,9 @@ func TestE2eUserFile4(t *testing.T) {
 		}
 		closing.Screens().Says("phone", "the search of sessions", userFile4Session, userFile4Path)
 
-		calendar.advanceTo(first.AddDate(0, 0, 7))
-		called := fmt.Sprintf("you called it %q on %s, in %s", "the Q3 budget notes", userFileDay(first), userFile4Session)
+		nextWeek := first.AddDate(0, 0, 7)
+		calendar.advanceTo(nextWeek)
+		called := fmt.Sprintf("you called it %q on %s, in %s", "the Q3 budget notes", userFileDay(first, nextWeek), userFile4Session)
 		reach.awaitFoundWhy(ctx, t, "Q3 budget notes", notes.url(userFile4Path), called)
 
 		// 2. Another session, a week later, at her terminal.
@@ -1054,12 +1055,19 @@ func TestE2eUserFile4(t *testing.T) {
 			userFileStep(userFileAfter("recall"), evs("reread", sidecar.HarnessToolEvsRead, map[string]any{"path": userFile4Path})),
 			userFileSays(userFileAfter("reread"), "It has no totals yet."))...)
 		rows := userFileRows(t, desk.prompt(ctx, review, add), "recall")
-		if want := notes.url(userFile4Path) + " — "; !strings.HasPrefix(rows[0], want+"you called it ") || !strings.HasSuffix(rows[0], " on "+userFileDay(first)+", in "+userFile4Session) {
+		if want := notes.url(userFile4Path) + " — "; !strings.HasPrefix(rows[0], want+"you called it ") || !strings.HasSuffix(rows[0], " on "+userFileDay(first, nextWeek)+", in "+userFile4Session) {
 			t.Errorf("the agent's find printed %v, want first %s%s", rows, want, called)
 		}
 
 		checkUserFile4Order(ctx, t, reach, notes)
 		checkUserFile4Tainted(ctx, t, reach, notes)
+		// Another week on, nothing was said last week: the file found by its words alone is gone, and one of that name is
+		// found by its name.
+		calendar.advanceTo(first.AddDate(0, 0, 14))
+		later := findUserFiles(t, desk.app, map[string]any{"query": "budget notes last week"})
+		if said, named := userFoundFile(later, notes.url(userFile4Path)), userFoundFile(later, notes.url("board/budget-notes.md")); said != nil || named == nil || !strings.HasPrefix(named.Why, "name: ") {
+			t.Errorf("two weeks later a find of last week's budget notes gave %+v and, by its name, %+v", said, named)
+		}
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
@@ -1123,12 +1131,6 @@ func checkUserFile4Order(ctx context.Context, t testing.TB, reach *userFileReach
 	found := userFoundPaths(reach.awaitFoundWhy(ctx, t, "budget notes", notes.url(both), reader.Name()))
 	if !slices.Contains(found, notes.url(named)) || !slices.Contains(found, notes.url(userFile4Path)) || found[0] != notes.url(both) {
 		t.Errorf("a find of budget notes gave %v, want first the one found by name and by history", found)
-	}
-	// "last week" keeps what was said that week: the board's notes, read today, answer by their name alone
-	narrowed := findUserFiles(t, desk.app, map[string]any{"query": "budget notes last week"})
-	then, today := userFoundFile(narrowed, notes.url(userFile4Path)), userFoundFile(narrowed, notes.url(both))
-	if then == nil || !strings.Contains(then.Why, userFile4Session) || today == nil || strings.Contains(today.Why, reader.Name()) {
-		t.Errorf("a find of last week's budget notes gave %+v and, for the notes read today, %+v", then, today)
 	}
 }
 
@@ -1430,7 +1432,7 @@ func checkUserFile5Deleted(ctx context.Context, t testing.TB, reach *userFileRea
 	}{
 		// the case's calendar is the laptop's, so on the phone the file went a moment ago
 		{device: "phone", app: reach.phone.app, want: "Deleted today"},
-		{device: "laptop", app: app, want: "Deleted on " + userFileDay(deleted)},
+		{device: "laptop", app: app, want: "Deleted on " + userFileDay(deleted, deleted.AddDate(0, 0, 3))},
 	} {
 		card = userFile5Card(t, reach, shown.device, shown.app, mention)
 		// a preview is the file's lines, without the end of the last
