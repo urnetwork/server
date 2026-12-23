@@ -2056,7 +2056,7 @@
             "id": 55,
             "type": "timeseries",
             "title": "provider intent qualification / s",
-            "description": "Qualification events by class, and normal client slot decisions for intent clients that failed qualification, enforced or computed in shadow mode.",
+            "description": "Qualification events by class, and normal client slot decisions for intent clients that failed qualification, enforced or computed in shadow mode. A trial past its hour is counted at each check, every 15 minutes: as grace_extended while no probe has reached the provider, so many of them at once mean a probe fault, and as probe_awaited when one failed probe is not yet enough to judge it.",
             "gridPos": {
                 "h": 8,
                 "w": 12,

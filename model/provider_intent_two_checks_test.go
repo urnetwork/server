@@ -51,14 +51,19 @@ func TestProviderIntentTrialOutlivesOneFailedProbe(t *testing.T) {
 		ctx := t.Context()
 		defer Testing_SetConcurrentClientsLimit(1, 1)()
 		networkId := testingProviderIntentNetwork(ctx)
+		// its own event, apart from the trials no probe has reached: those show a
+		// probe fault
 		graceExtended := providerIntentAttemptsCounter.WithLabelValues(providerIntentEventGraceExtended)
 		graceExtendedBefore := testutil.ToFloat64(graceExtended)
+		probeAwaited := providerIntentAttemptsCounter.WithLabelValues("probe_awaited")
+		probeAwaitedBefore := testutil.ToFloat64(probeAwaited)
 
 		clientId, start, extended := testingProviderIntentLateFailedProbe(t, ctx, networkId)
 		graceEndTime := start.Add(providerIntentGraceTimeout)
 		connect.AssertEqual(t, getProviderIntentStateAt(ctx, networkId, clientId, graceEndTime).Status, ProviderIntentStatusPending)
 		connect.AssertEqual(t, extended.Equal(graceEndTime.Add(ProviderIntentGraceExtendTimeout)), true)
-		connect.AssertEqual(t, testutil.ToFloat64(graceExtended), graceExtendedBefore+1)
+		connect.AssertEqual(t, testutil.ToFloat64(probeAwaited), probeAwaitedBefore+1)
+		connect.AssertEqual(t, testutil.ToFloat64(graceExtended), graceExtendedBefore)
 
 		// the check at the end of the grace made the provider due again at once
 		testingProviderIntentMeasuredTurn(t, ctx, clientId, graceEndTime.Add(time.Minute), true)

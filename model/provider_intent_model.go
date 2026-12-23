@@ -235,6 +235,7 @@ func init() {
 		providerIntentEventQualified,
 		providerIntentEventFailed,
 		providerIntentEventGraceExtended,
+		providerIntentEventProbeAwaited,
 		providerIntentEventRecheckPassed,
 		providerIntentEventRecheckFailed,
 		providerIntentEventStopped,
@@ -256,10 +257,15 @@ func init() {
 
 // the `event` label values of urnetwork_provider_intent_attempts_total
 const (
-	providerIntentEventStarted       = "started"
-	providerIntentEventQualified     = "qualified"
-	providerIntentEventFailed        = "failed"
+	providerIntentEventStarted   = "started"
+	providerIntentEventQualified = "qualified"
+	providerIntentEventFailed    = "failed"
+	// a trial past its grace that no probe has reached: many at once are the
+	// sign of a probe fault
 	providerIntentEventGraceExtended = "grace_extended"
+	// a trial past its grace with fewer failed probes than it may fail on, which
+	// waits for the next one
+	providerIntentEventProbeAwaited  = "probe_awaited"
 	providerIntentEventRecheckPassed = "recheck_passed"
 	providerIntentEventRecheckFailed = "recheck_failed"
 	providerIntentEventStopped       = "stopped"
@@ -702,6 +708,9 @@ func nextProviderIntentCheckState(
 			// fewer failed probes than a trial may fail on
 			next := *state
 			next.CheckTime = now.Add(ProviderIntentGraceExtendTimeout)
+			if 0 < evidence.ProbeAttemptCount {
+				return &next, providerIntentEventProbeAwaited, false
+			}
 			return &next, providerIntentEventGraceExtended, false
 		}
 		if evidence.qualifies(now) {

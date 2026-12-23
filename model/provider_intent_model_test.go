@@ -250,13 +250,13 @@ func TestProviderIntentTrialNeedsItsProbeMinimumToFail(t *testing.T) {
 		reasonText   string
 	}{
 		{2, &providerIntentEvidence{PublicProvider: true}, providerIntentEventGraceExtended, "no probe"},
-		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventGraceExtended, "one failed probe"},
-		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1, ProbeDnsFailureOnly: true}, providerIntentEventGraceExtended, "one probe failed at the DNS step"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventProbeAwaited, "one failed probe"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1, ProbeDnsFailureOnly: true}, providerIntentEventProbeAwaited, "one probe failed at the DNS step"},
 		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventFailed, "two failed probes"},
 		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1, ProbePassed: true}, providerIntentEventQualified, "one passing probe"},
 		{2, &providerIntentEvidence{PublicProvider: false, ProbeAttemptCount: 1}, providerIntentEventFailed, "no public provider"},
 		{2, underFloor(1), providerIntentEventFailed, "under the reliability floor"},
-		{3, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventGraceExtended, "two failed probes of three"},
+		{3, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventProbeAwaited, "two failed probes of three"},
 		{1, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventFailed, "a minimum of one"},
 		{0, &providerIntentEvidence{PublicProvider: true}, providerIntentEventGraceExtended, "no probe without a minimum"},
 	}
@@ -268,7 +268,7 @@ func TestProviderIntentTrialNeedsItsProbeMinimumToFail(t *testing.T) {
 			t.Fatalf("%s: event = %s, want %s", c.reasonText, event, c.event)
 		}
 		connect.AssertEqual(t, decideSlot, c.event == providerIntentEventFailed)
-		if c.event == providerIntentEventGraceExtended {
+		if c.event == providerIntentEventGraceExtended || c.event == providerIntentEventProbeAwaited {
 			// still pending and exempt, and judged over the whole trial next time
 			connect.AssertEqual(t, next.Status, ProviderIntentStatusPending)
 			connect.AssertEqual(t, next.AttemptTime, attemptTime)
