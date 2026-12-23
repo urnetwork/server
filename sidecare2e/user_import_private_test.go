@@ -282,7 +282,7 @@ func TestE2eUserImp21(t *testing.T) {
 			closing.Plant(closing.currentCapture(), userImportPackText, line)
 		}
 		closing.settings.Privacy.UnshownKindReasons[userImportPackText] = "the case proves that no device of Dana's shows or holds it"
-		world.public.expectWindowEnds(closing, 100)
+		world.public.expectImportWindows(closing)
 
 		laptop := attachUserImportHarnesses(ctx, t, world)
 		laptop.install(t, ctx, userFlClaude)

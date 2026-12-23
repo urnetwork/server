@@ -140,7 +140,7 @@ func TestE2eUserImp20(t *testing.T) {
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
 		const keepsSetup, keepsHost = "setup", "host:" + computetest.FakePackAddedHost
 		capture := closing.currentCapture()
-		dana.public.expectWindowEnds(closing, 100)
+		dana.public.expectImportWindows(closing)
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
 		apps := map[string]*sdk.Sidecar{"dana's laptop": dana.desk.app, "dana's phone": dana.phone.app, "sam's laptop": sam.desk.app, "sam's phone": sam.phone.app}

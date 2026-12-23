@@ -336,7 +336,7 @@ func TestE2eUserImp22(t *testing.T) {
 		get := []string{"--harness", "claude", "--budget", "1"}
 		world.readsNotice(t, directFixtureDisclosure)
 		meter := newUserImportMeter(t, world)
-		world.public.expectWindowEnds(closing, 100)
+		world.public.expectImportWindows(closing)
 		closing.Plant(closing.currentCapture(), "import's source", "stackpack/stackpack")
 		for _, typed := range []string{asked, askedMore, after} {
 			closing.Plant(closing.currentCapture(), "message Dana typed", typed)
