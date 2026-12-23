@@ -231,17 +231,28 @@ func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB) *sideca
 
 // Whether the enclave reads its sponsor's settings with path's version released.
 func userEncReleasedThere(ctx context.Context, room *userImportRoom, repoId sidecar.Id, path string) (bool, error) {
-	store, err := room.room.guest.Sidecar().EnclaveSettingsStore()
+	settings, err := userEncSettingsThere(ctx, room)
 	if err != nil {
 		return false, err
 	}
-	read, err := store.Read(ctx, room.at().EnclaveId)
-	if err != nil || read.File == nil {
-		return false, err
-	}
-	return slices.ContainsFunc(read.File.Released, func(released *sidecar.EnclaveReleasedVersion) bool {
+	return slices.ContainsFunc(settings.Released, func(released *sidecar.EnclaveReleasedVersion) bool {
 		return released.RepoId == repoId && released.Path == path
 	}), nil
+}
+
+// The sponsor's settings of the enclave as its own daemon reads them. The enclave is no device of the member's by its
+// row, so the store a device reads them with answers it nothing.
+func userEncSettingsThere(ctx context.Context, room *userImportRoom) (*sidecar.EnclaveSettingsFile, error) {
+	guest := room.room.guest.Sidecar()
+	read, err := guest.EnclaveDaemonSponsorReader(room.at().EnclaveId, guest.Identity().SidecarId)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return settings.Enclave, nil
 }
 
 // The newest version of a path as a device reads it.
