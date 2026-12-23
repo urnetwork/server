@@ -716,6 +716,7 @@ user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19
 user stack default sidecare2e TestE2eUserImp19Terminal
 user stack default sidecare2e TestE2eUserImp21
+user stack default sidecare2e TestE2eUserImp22
 user stack default sidecare2e TestE2eUserImp23
 user stack default sidecare2e TestE2eUserImp23Panel
 user stack default sidecare2e TestE2eUserImp23Signature
