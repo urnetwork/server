@@ -3,11 +3,10 @@
 // REC-7: Claude Code works for Dana on a cloud VM, and its run stands in her record. Her laptop runs the stock `ur`
 // (user_inst_laptop_test.go), and there she commits what `ur install claude --project --cloud-key-file` wrote. Each cloud
 // session is a VM of its own: a fresh home, a fresh clone, the same `ur` with no daemon, state or account, and every call
-// through a proxy that tunnels to the hosts Sidecar publishes and refuses any other. The vendor leaves a one-use auth key
-// in the file the commit names, and the committed SessionStart hook does the rest.
-//
-// No app makes a pre-approved key yet (sdk/sidecar_team_actions.go), so Dana's first device signs each VM's admission. A VM
-// ends with its vendor: the stock daemon says no goodbye, and the service reaps its client.
+// through a proxy that tunnels to the hosts Sidecar publishes and refuses any other. Dana's phone makes a one-use,
+// pre-approved auth key for each, which its vendor leaves in the file the commit names; the committed SessionStart hook
+// enrolls the VM with it, and the key's Delegation admits the VM with nobody to ask (DESIGN 5.6, 7.8, 7.9). A VM ends with
+// its vendor: the stock daemon says no goodbye, and the service reaps its client.
 
 package sidecare2e
 
@@ -36,16 +35,13 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 type rec7Settings struct {
 	CaseTimeout time.Duration
-	// How long a VM's auth key and its admission last.
-	KeyLife       time.Duration
-	AdmissionLife time.Duration
+	// How long a VM's auth key lasts, and so the admission it signs.
+	KeyLife time.Duration
 	// How long Dana lets a session reach a port, and how much longer than the clocks' skew the one lasts whose end the
 	// case waits for.
 	PortLife      time.Duration
@@ -56,7 +52,7 @@ type rec7Settings struct {
 }
 
 func defaultRec7Settings() *rec7Settings {
-	return &rec7Settings{CaseTimeout: 8 * time.Minute, KeyLife: time.Hour, AdmissionLife: 2 * time.Hour, PortLife: time.Hour, ShortPortLife: 75 * time.Second,
+	return &rec7Settings{CaseTimeout: 8 * time.Minute, KeyLife: 2 * time.Hour, PortLife: time.Hour, ShortPortLife: 75 * time.Second,
 		AskInterval: time.Second, DialTimeout: 15 * time.Second}
 }
 
@@ -192,8 +188,9 @@ func (self *rec7World) commitProject(ctx context.Context, t testing.TB) {
 // One VM of the vendor's, and Claude Code's session on it.
 type rec7Vm struct {
 	*inst1Laptop
-	proxy  string
-	key    string
+	proxy string
+	// The client-only half of the VM's auth key, which goes to no server.
+	bundle string
 	window *rec6Window
 }
 
@@ -241,29 +238,42 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 	inst12Git(ctx, t, filepath.Dir(vm.Project), "clone", "--quiet", "--no-hardlinks", "--", self.Laptop.Project, vm.Project)
 	vm.Write(t, ".gitconfig", "[user]\n\tname = Dana's cloud session\n\temail = cloud@mail.example\n")
 
-	status, answer, err := self.World.T3().Api().Call(ctx, http.MethodPost, "/network/auth-keys", "Bearer "+self.Credential, &model.CreateAuthKeyArgs{
-		Tags: []string{hex.EncodeToString(self.tagId.Bytes())}, DurationSeconds: int64(self.limits.KeyLife / time.Second), MaxUses: 1, Ephemeral: true})
-	made := &model.CreateAuthKeyResult{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(answer, made) != nil || made.Error != nil || !strings.HasPrefix(made.AuthKey, rec7KeyPrefix) {
-		t.Fatalf("make the key of %s: status %d, %v", name, status, err)
-	}
-	vm.key = made.AuthKey
-	if err := os.WriteFile(self.keyFile, []byte(vm.key+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	vm.bundle = self.leaveKey(t, name)
 	return vm
 }
 
-// Claude Code opens on the VM: the committed hook enrolls it and takes the key's file away, and Dana's first device admits
-// it under the tag alone, for as long as a session may last.
+// Dana makes the key of the VM called name on her phone, for one device of the tag's that is gone with its session, and
+// the vendor leaves it in the file the commit names. Answers its client-only half.
+func (self *rec7World) leaveKey(t testing.TB, name string) string {
+	t.Helper()
+	request, err := json.Marshal(map[string]any{"duration_seconds": int64(self.limits.KeyLife / time.Second), "max_uses": 1, "ephemeral": true,
+		"pre_approved": true, "tags": []string{hex.EncodeToString(self.tagId.Bytes())}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := self.Phone.app.Team().CreateAuthKey(string(request))
+	made := userDecTeamAct(t, "the key of "+name, answer, err)
+	_, bundle, _ := strings.Cut(made.AuthKey, "#")
+	if !made.Ok || !strings.HasPrefix(made.AuthKey, rec7KeyPrefix) || bundle == "" {
+		t.Fatalf("Dana's phone makes no pre-approved key for %s: %s %s", name, made.Code, made.Message)
+	}
+	self.statements = append(self.statements, [2]string{"delegation", "by phone"})
+	kind := "auth key's bundle of " + name
+	self.Closing.settings.Privacy.UnshownKindReasons[kind] = "the app answers a new key once, and the case keeps it out of everything it records"
+	self.Closing.Plant(self.World.T3().Net().Capture(), kind, bundle)
+	if err := os.WriteFile(self.keyFile, []byte(made.AuthKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return bundle
+}
+
+// Claude Code opens on the VM: the committed hook enrolls it and takes the key's file away, and the key alone admits it,
+// under its tag and for as long as the key lasts.
 func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7Vm) {
 	t.Helper()
 	inner, cloud := *self.inst1World, *self.rec6World
 	inner.Laptop, cloud.inst1World = vm.inst1Laptop, &inner
-	// the session starts before its device is admitted, so its first events wait there for a vault, and its run says so
-	claude := *self.named(t, "claude")
-	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
-	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true})
+	vm.window = cloud.Open(ctx, t, self.named(t, "claude"), rec6Start{Trusted: true})
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}
@@ -274,14 +284,20 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	defer cancel()
 	vm.Binding = readUserStartSelectionBinding(enrollCtx, t, vm.s5NativeUr, self.Network.NetworkId, vm.Name)
 	self.devices[vm.Binding.SidecarId], self.writers[vm.Binding.SidecarId] = vm.Name, true
-	pin, err := self.Network.FileStatement(ctx, self.Owner, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-		NetworkId: vm.Binding.NetworkId.Bytes(), SidecarId: vm.Binding.SidecarId.Bytes(), IdentityPublicKey: vm.Binding.IdentityPublicKey,
-		IdentityAlg: "mldsa65-ed25519", TagIds: [][]byte{self.tagId.Bytes()}, Ephemeral: true, NotAfter: time.Now().Add(self.limits.AdmissionLife).UnixMilli(),
-	})
-	if err != nil {
-		t.Fatalf("admit %s: %v", vm.Name, err)
+	self.selfAdmitted++
+	client := self.Phone.app.Core().ConfigFollower().Client()
+	if err := s5Wait(enrollCtx, func() error {
+		if err := client.CatchUp(enrollCtx); err != nil {
+			return err
+		}
+		if client.State().SidecarRow(vm.Binding.SidecarId) == nil {
+			return errors.New("the phone has no row of it")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s did not admit itself: %v", vm.Name, err)
 	}
-	vm.AwaitConfig(ctx, t, pin.GetVersion())
+	vm.AwaitConfig(ctx, t, client.Pin().GetVersion())
 }
 
 // The configuration as Dana's phone has verified it now.
@@ -419,7 +435,7 @@ func (self *rec7Vm) checkNoKey(t testing.TB) {
 	}
 	for _, pid := range pids {
 		for _, name := range []string{"environ", "cmdline"} {
-			if held, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", pid, name)); err == nil && bytes.Contains(held, []byte(rec7KeyPrefix)) {
+			if held, err := os.ReadFile(fmt.Sprintf("/proc/%d/%s", pid, name)); err == nil && self.holdsKey(held) {
 				t.Errorf("the %s of a program on %s holds an auth key", name, self.Name)
 			}
 		}
@@ -443,7 +459,7 @@ func (self *rec7Vm) checkNoKey(t testing.TB) {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
-			if bytes.Contains(held, []byte(rec7KeyPrefix)) {
+			if self.holdsKey(held) {
 				t.Errorf("%s on %s holds an auth key", path, self.Name)
 			}
 			return err
@@ -453,8 +469,13 @@ func (self *rec7Vm) checkNoKey(t testing.TB) {
 	}
 }
 
-// No entry of Dana's vault, opened on her phone, holds an auth key.
-func (self *rec7World) checkNoKeyRecorded(ctx context.Context, t testing.TB) {
+// Whether held has an auth key in it, or the client-only half of this VM's.
+func (self *rec7Vm) holdsKey(held []byte) bool {
+	return bytes.Contains(held, []byte(rec7KeyPrefix)) || bytes.Contains(held, []byte(self.bundle))
+}
+
+// No entry of Dana's vault, opened on her phone, holds an auth key, nor the client-only half of one of vms'.
+func (self *rec7World) checkNoKeyRecorded(ctx context.Context, t testing.TB, vms ...*rec7Vm) {
 	t.Helper()
 	record, err := self.Phone.app.Core().Record()
 	if err != nil {
@@ -468,7 +489,7 @@ func (self *rec7World) checkNoKeyRecorded(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	for _, entry := range reader.Entries(self.VaultId) {
-		if bytes.Contains(entry.Body, []byte(rec7KeyPrefix)) {
+		if slices.ContainsFunc(vms, func(vm *rec7Vm) bool { return vm.holdsKey(entry.Body) }) {
 			t.Errorf("the %s %s holds an auth key", entry.Kind(), entry.EntryId)
 		}
 	}
@@ -712,7 +733,7 @@ func TestE2eUserRec7(t *testing.T) {
 			t.Errorf("the killed VM's run is %+v, not %+v as it left it", again, left)
 		}
 		world.sessions = append(world.sessions, again)
-		world.checkNoKeyRecorded(ctx, t)
+		world.checkNoKeyRecorded(ctx, t, first, second)
 	})
 }
 
