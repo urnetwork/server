@@ -828,7 +828,7 @@ func TestE2eUserOpen4(t *testing.T) {
 			return os.IsNotExist(err), nil
 		})
 		checkUserOpenGone(t, temp, private)
-		title := "Draft of " + address + ", not saved"
+		title := "Draft of " + userOpenPath + ", not saved"
 		awaitPassiveVaultT3(t, ctx, "the draft's open thread", func(context.Context) (bool, error) {
 			listed, err := desk.laptop.app.Threads().List()
 			return strings.Contains(listed, title), err
@@ -862,7 +862,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 	closing := newCaseClose(t, "OPEN-4", nil)
 	settings := newUserEncSettings("dana-open-4")
 	settings.ConfigureWorld = closing.join
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name   = "build1"
