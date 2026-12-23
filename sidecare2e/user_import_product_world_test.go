@@ -275,9 +275,23 @@ func (self *userImportRoomWorld) provision(device *sidecar.Sidecar) (sidecar.Enc
 	return held.source, held.controls, nil
 }
 
+// What a stop answers while the broker answers none.
+var errUserImportUnanswered = errors.New("the broker did not answer")
+
 // Keeps what provision answers for a device.
 func (self *userImportRoomWorld) holdProvision(device *sidecar.Sidecar, source sidecar.EnclaveProvisionSource, controls *sidecar.EnclaveLifecycle) (func(), error) {
 	self = self.root()
+	// each stop is recorded before the broker is asked for it, so this stands for a broker that does not answer
+	controls.RecordStop = func(ctx context.Context, target sidecar.EnclaveLifecycleTarget, reason sidecar.EnclaveStopRecord) error {
+		if self.stopsUnanswered.Load() {
+			return errUserImportUnanswered
+		}
+		recorder, err := device.EnclaveRecorder(controls.Store)
+		if err != nil {
+			return err
+		}
+		return recorder.Stop(ctx, target, reason)
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.provisions == nil {

@@ -103,6 +103,7 @@ func TestE2eUserImp4(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-4")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Product, settings.Timeout = "dana-imp4", true, 14*time.Minute
+	settings.Computer = func(device *sidecar.SidecarSettings) { device.Program.ImportKeeper.CheckInterval = 10 * time.Second }
 	settings.Packs = []string{computetest.FakePackProbe, computetest.FakePackHook, computetest.FakePackStack}
 	closing := newCaseClose(t, "IMP-4", nil)
 	settings.ConfigureWorld = closing.join
@@ -200,6 +201,8 @@ func TestE2eUserImp4(t *testing.T) {
 		})
 		const linked = "stack-link"
 		world.importsNext(linked)
+		// and the broker answers no stop while it fails
+		world.stopsUnanswered.Store(true)
 		changed := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Import " + linked + " into its own enclave?", reply: "y"}},
 			"import", stack.Repo, "--name", linked, "--harness", "claude", "--on", "setup")
 		world.whileCardWaits(nil)
@@ -216,8 +219,16 @@ func TestE2eUserImp4(t *testing.T) {
 			!slices.Equal(userImportActions(failed), []string{"retry"}) {
 			t.Fatalf("the failed setup's page reads %s, %+v", failed.Phase, failed.Live)
 		}
+		if _, log := userImportSetupLog(failed); !strings.Contains(log, "Its enclave could not be ended yet and may still run. This device keeps trying") {
+			t.Errorf("the failed setup's page says nothing of its enclave:\n%s", log)
+		}
 		ended := world.roomBeside(t, room, hooked)
 		world.expectRoomEnds(closing, ended)
+		if state := ended.room.state(); state != "running" {
+			t.Errorf("the enclave nobody could stop is %s", state)
+		}
+		// once the broker answers, her device's next look ends it
+		world.stopsUnanswered.Store(false)
 		awaitUserImportGone(ctx, t, ended)
 		// Retry, once the forge serves what she reviewed, asks again and installs it
 		if _, err := world.git.ServeOtherBytes(ctx, stack.Repo, commit, nil); err != nil {
