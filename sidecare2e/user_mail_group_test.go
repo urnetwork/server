@@ -441,9 +441,10 @@ func checkUserMailPrivateDirectory(t testing.TB, ctx context.Context, directory 
 	}
 }
 
-// Hands off Team ownership before the real member removal and checks the creator's address grant on the survivor.
+// Hands off Team ownership, runs handedOver while both own it, then makes the real member removal and checks the
+// creator's address grant on the survivor.
 func departUserMailGroupCreator(t testing.TB, ctx context.Context, world *World, team *WorldTeam, owner *sidecart3.T3Device,
-	successor *WorldTeamMember, device *sidecart3.T3Device, mail *sidecar.MailClient, address string) {
+	successor *WorldTeamMember, device *sidecart3.T3Device, mail *sidecar.MailClient, address string, handedOver func()) {
 	t.Helper()
 	creatorId := owner.Sidecar().Identity().SidecarId
 	if _, err := team.FileStatement(ctx, owner, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
@@ -454,6 +455,7 @@ func departUserMailGroupCreator(t testing.TB, ctx context.Context, world *World,
 	if err := team.AwaitServerRole(ctx, successor, model.NetworkMemberRoleOwner); err != nil {
 		t.Fatal(err)
 	}
+	handedOver()
 	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", successor.PersonalRoot,
 		&controller.NetworkSwitchArgs{NetworkId: team.NetworkId})
 	var switched controller.NetworkSwitchResult
