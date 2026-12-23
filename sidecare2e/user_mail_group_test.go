@@ -441,7 +441,8 @@ func checkUserMailPrivateDirectory(t testing.TB, ctx context.Context, directory 
 	}
 }
 
-// Hands off Team ownership before the real member removal and checks the creator's address grant on the survivor.
+// Hands off Team ownership, runs handedOver while both own it, then makes the real member removal and checks the
+// creator's address grant on the survivor.
 func departUserMailGroupCreator(t testing.TB, ctx context.Context, world *World, team *WorldTeam, owner *sidecart3.T3Device,
 	successor *WorldTeamMember, device *sidecart3.T3Device, mail *sidecar.MailClient, address string, handedOver func()) {
 	t.Helper()
