@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -327,7 +328,10 @@ func (self *life7Help) open(ctx context.Context, t testing.TB, phone *life7Phone
 	t.Helper()
 	core := phone.phone.app.Core()
 	acks, check := userHelpCoreDisclosure(t, core, core.EvsClient(), core.ConfigFollower(), self.registry)
-	client, _ := openUserHelpClient(t, ctx, core, self.policy, check, self.support.HttpClient(), phone.name)
+	// an app listens before its client's first read is answered
+	desk, listening := *self.support.HttpClient(), make(chan struct{})
+	desk.Transport = &life7DeskTransport{transport: desk.Transport, listening: listening}
+	client, _ := openUserHelpClient(t, ctx, core, self.policy, check, &desk, phone.name)
 	if err := sidecar.InstallSupportClientForTest(core, client); err != nil {
 		t.Fatalf("put %s's support client at the desk's address: %v", phone.name, err)
 	}
@@ -337,7 +341,27 @@ func (self *life7Help) open(ctx context.Context, t testing.TB, phone *life7Phone
 		t.Fatal(err)
 	}
 	t.Cleanup(subscription.Close)
+	close(listening)
 	return acks, notified
+}
+
+// The way to the desk, shut until the app listens for its notifications.
+type life7DeskTransport struct {
+	transport http.RoundTripper
+	listening chan struct{}
+}
+
+func (self *life7DeskTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	select {
+	case <-self.listening:
+	case <-request.Context().Done():
+		return nil, request.Context().Err()
+	}
+	transport := self.transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	return transport.RoundTrip(request)
 }
 
 type life7NotificationListener func(notification string)
@@ -635,13 +659,20 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			})
 			phone.reopen(ctx, t)
 			_, notified := help.open(ctx, t, phone)
-			if raised := help.wake(ctx, t, phone); raised != "1" {
-				t.Fatalf("%s raised %s notifications for support's one reply", phone.name, raised)
-			}
+			// the opened app's own read and this one race for the reply; the app is told of it once
+			help.wake(ctx, t, phone)
 			if raised := help.wake(ctx, t, phone); raised != "0" {
 				t.Fatalf("%s raised %s more notifications when it was woken again", phone.name, raised)
 			}
-			notification := <-notified
+			notification := ""
+			select {
+			case notification = <-notified:
+			case <-ctx.Done():
+				t.Fatalf("%s was given no notification for support's reply", phone.name)
+			}
+			if 0 < len(notified) {
+				t.Fatalf("%s was given a second notification for support's one reply: %s", phone.name, <-notified)
+			}
 			if !strings.Contains(notification, entry) || strings.Contains(notification, life7HelpReply) {
 				t.Fatalf("%s's app was given %s to notify from", phone.name, notification)
 			}

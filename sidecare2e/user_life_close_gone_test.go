@@ -159,6 +159,8 @@ type life4Stores struct {
 	tasks     *sidecartest.FakeTasks
 	guard     *sidecartest.SchemaGuard
 	runErrors []error
+	// ends the write budget the evacuation's moves wait for
+	stopBudget func()
 }
 
 func newLife4Stores(ctx context.Context, t testing.TB, world *World) *life4Stores {
@@ -174,7 +176,9 @@ func newLife4Stores(ctx context.Context, t testing.TB, world *World) *life4Store
 	clock := sidecartest.NewFakeClock(server.NowUtc())
 	self := &life4Stores{world: world, worker: worker, host: *worker.host, clock: clock, guard: guard,
 		tasks: sidecartest.NewFakeTasks(clock, sidecartest.NewFaultQueue(), nil)}
-	self.host.Clock, self.host.Tasks = clock, self.tasks
+	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker.host)
+	self.stopBudget = stopBudget
+	self.host.Clock, self.host.Tasks, self.host.Budget = clock, self.tasks, budget
 	self.register(evsservice.EvsShredTaskName, func(ctx context.Context, args []byte) error {
 		_, err := evsservice.RunShred(ctx, &self.host, &evsservice.EvsShredDeps{
 			ShredGroup: func(ctx context.Context, cluster sidecar.BlobCluster, repoId sidecar.Id, final bool) error {
@@ -216,6 +220,7 @@ func (self *life4Stores) register(name string, run sidecar.TaskFunction) {
 }
 
 func (self *life4Stores) close() {
+	self.stopBudget()
 	self.worker.close()
 }
 

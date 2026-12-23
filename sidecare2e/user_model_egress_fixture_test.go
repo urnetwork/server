@@ -292,6 +292,7 @@ func (self *userModel9Calls) run(ctx context.Context, call userModel9Call) error
 		if err != nil || strings.TrimSpace(string(output)) != call.answer {
 			return fmt.Errorf("%s: %w\n%s", call.name, cmp.Or(err, errors.New("another answer")), output)
 		}
+		showedPlanAnswer(call.device.Name, string(output), call.answer)
 		return nil
 	}
 	view := self.paid
@@ -301,6 +302,7 @@ func (self *userModel9Calls) run(ctx context.Context, call userModel9Call) error
 	if err := view.exchange(ctx, call.question, call.answer); err != nil {
 		return fmt.Errorf("%s: %w", call.name, err)
 	}
+	showedPlanAnswer(call.device.Name, call.answer, call.answer)
 	return nil
 }
 

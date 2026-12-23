@@ -128,6 +128,17 @@ func TestE2eUserFind3(t *testing.T) {
 	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
 }
 
+// FIND-3's other ways in: grep, a regex `search`, the terminal and MCP. Also a refused flag, the workspace, a tainted
+// run's file, and the index off.
+func TestE2eUserFind3Tools(t *testing.T) {
+	runUserFind3Tools(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
+// What FIND-3 holds for every flag of DESIGN-COMPUTE §32.4's table, on the laptop and on the phone.
+func TestE2eUserFind3Flags(t *testing.T) {
+	runUserFind3Flags(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
 // Also in FIND-3: rg over a worktree cloned sparse searches the paths the clone left unfetched too, and fetches the
 // candidates among them alone.
 func TestE2eUserFind3SparseWorktree(t *testing.T) {
@@ -140,10 +151,16 @@ func TestE2eUserFind4(t *testing.T) {
 	runUserFind4(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
 
-// Also in FIND-4: with the store away the searches answer from the phone's copies and say so, and they catch up once it
-// is back; a 3 MiB log changes in its second MiB; and a text file turns binary.
-func TestE2eUserFind4StoreAway(t *testing.T) {
-	runUserFind4StoreAway(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+// FIND-4's step 6, and the store away: a phone out of reach of the store answers from its copies and says how old they
+// are, and it catches up once it is back, whether the phone went offline or the device that holds the store.
+func TestE2eUserFind4Away(t *testing.T) {
+	runUserFind4Away(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+}
+
+// Also in FIND-4: a 3 MiB log changes in its second MiB, a text file turns binary, and rg prints the same with the repo's
+// index off.
+func TestE2eUserFind4Unindexed(t *testing.T) {
+	runUserFind4Unindexed(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
 }
 
 type userFind1StockRun struct {

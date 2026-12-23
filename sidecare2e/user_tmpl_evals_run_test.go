@@ -167,7 +167,7 @@ func (self *tmplHostedWorld) evalsResult(ctx context.Context, t testing.TB, inst
 // AGENTS.md on them, three arms and three runs of each: the test command helps, and "write clean code" moves nothing
 // but the cost, so one pull request proposes to remove it, with the report, for her to merge.
 func TestE2eUserTmpl15(t *testing.T) {
-	defer watchTmplHeap(t, "templateEval", "harnessAgent")()
+	defer watchTmplHeap(t, "templateEval", "harnessAgent", "privacyMatcher", "CaseClose", "foldRun", "Folder")()
 	qualification := qualifyUserReview(t, "TMPL-15", 2)
 	closing := closeTmpl(t, "TMPL-15", nil)
 	withTmplHostedClose(t, closing, "dana-evals-run", map[string]map[string]string{"web": tmpl15Files()}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
@@ -279,9 +279,9 @@ func TestE2eUserTmpl15(t *testing.T) {
 			"a rule": "Write clean code.", "a rewording": "Keep the code clean.", "a task": tmpl15PartOf(7).title()})
 		qualification.finish(t)
 	}, func(t testing.TB, world *tmplChecksWorld) {
-		// 648 agents have most of the ten minutes such a case may take. They wait on the vault, not for a processor, so
-		// three times the usual number work at once
-		world.life, world.runWait, world.parallel = 9*time.Minute, 8*time.Minute, 24
+		// 648 agents have most of the ten minutes such a case may take. They wait on the vault, not for a processor, and
+		// each batch for its last agent, so a rule's 324 work in six batches
+		world.life, world.runWait, world.parallel = 9*time.Minute, 8*time.Minute, 54
 	})
 }
 

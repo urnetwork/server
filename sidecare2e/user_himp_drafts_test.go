@@ -514,8 +514,9 @@ func testHimp7(t *testing.T) {
 		qualification.finish(t)
 	}, func(t testing.TB, world *tmplChecksWorld) {
 		// a busy host takes the 486 agents past the case's five minutes, which its close fails it for, and shows its other
-		// steps none the less
-		world.life, world.runWait = 18*time.Minute, 15*time.Minute
+		// steps none the less. The agents wait on the vault, not for a processor, and each batch for its last agent, so an
+		// arm's 108 work in two batches
+		world.life, world.runWait, world.parallel = 18*time.Minute, 15*time.Minute, 54
 	})
 }
 
@@ -542,9 +543,14 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 				t.Fatalf("run %d measured %+v with %d drafts", run, view.Report.Preview, len(view.Drafts))
 			}
 		}
+		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
 		world.arms(t, himp7Written, count)
 		world.evalsMonday(ctx, t)
 		measured(2, 0, "too few tasks to tell")
+		// with drafts off a run measures the rule and proposes nothing
+		if pulls := world.pulls(t, himp7Repository, "ur/evals/"); len(pulls) != 0 || len(world.git.Pushes()) != pushes || !maps.Equal(world.files(ctx, t, himp7Repository), before) {
+			t.Errorf("a run without drafts left %+v and %d pushes", pulls, len(world.git.Pushes())-pushes)
+		}
 		qualification.checkpoint(t, world.World)
 
 		// on, for a rule she just edited, which is due again

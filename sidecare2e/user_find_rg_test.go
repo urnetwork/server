@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
@@ -49,18 +50,23 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 	closing := newCaseClose(t, "FIND-3", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultUserFindSettings()
-		settings.Variant = userVariantHosted
-		// some four hundred searches, each held to ripgrep's or GNU grep's own
-		settings.Timeout = 15 * time.Minute
-		ctx, world := newUserFindWorld(t, run, settings)
-		journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
-		journey.seed(ctx, t)
+		ctx, journey := newUserFind3Journey(t, run)
+		world := journey.userFindWorld
 		journey.searchRg(ctx, t)
-		journey.searchTable(ctx, t)
 		away := []string{"-n", "parse_quiet"}
 		world.loseStore(ctx, t, journey.core, func() { journey.core.searchAway(ctx, t, journey.ripgrep(ctx, t, away...), away...) })
 		journey.stopAtLimit(ctx, t)
+		journey.finishSearches(ctx, t, closing)
+		run.Complete()
+	})
+}
+
+func runUserFind3Tools(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, journey := newUserFind3Journey(t, run)
 		journey.searchGrep(ctx, t)
 		journey.searchRegex(ctx, t)
 		journey.refuseFlags(ctx, t)
@@ -68,15 +74,63 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		journey.searchWorkspace(ctx, t)
 		journey.withholdTainted(ctx, t)
 		journey.searchUnindexed(ctx, t)
-
-		world.desk.checkModel(t)
-		world.phone.checkModel(t)
-		world.privacy.Check(ctx, t)
-		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
-		closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.core}, statements: world.statements("core")})
+		journey.finishSearches(ctx, t, closing)
 		run.Complete()
 	})
+}
+
+func runUserFind3Flags(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "FIND-3", nil)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, journey := newUserFind3Journey(t, run)
+		journey.searchTable(ctx, t)
+		journey.finishSearches(ctx, t, closing)
+		run.Complete()
+	})
+}
+
+// Opens Sam's devices over his repository of 5,000 files, whose index both hold.
+func newUserFind3Journey(t testing.TB, run *userVariantRun) (context.Context, *userFind3Journey) {
+	t.Helper()
+	settings := DefaultUserFindSettings()
+	settings.Variant = userVariantHosted
+	// hundreds of searches, each held to ripgrep's or GNU grep's own
+	settings.Timeout = 9 * time.Minute
+	settings.OpenApp = openUserFindBusyApp
+	ctx, world := newUserFindWorld(t, run, settings)
+	journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
+	journey.seed(ctx, t)
+	return ctx, journey
+}
+
+// An app whose agent keeps its session while ten searches of a prompt share a loaded machine with both devices and every
+// service: a renewal of the session's claim may take nearly as long as the time to the next one.
+func openUserFindBusyApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
+		if settings.Harness == nil {
+			settings.Harness = sidecar.DefaultHarnessSettings()
+		}
+		settings.Harness.SessionClaimTimeout = settings.Harness.SessionClaimRenewAfter - 5*time.Second
+	})
+	if err != nil {
+		t.Fatalf("open the SDK app: %v", err)
+	}
+	hearCaseApp(t, app)
+	return app
+}
+
+// The end of both of FIND-3's tests over the repository: each agent did all that was asked, and the close holds.
+func (self *userFind3Journey) finishSearches(ctx context.Context, t testing.TB, closing *caseClose) {
+	t.Helper()
+	self.desk.checkModel(t)
+	self.phone.checkModel(t)
+	self.privacy.Check(ctx, t)
+	closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
+	closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
+	self.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{self.core}, statements: self.statements("core")})
 }
 
 type userFind3Journey struct {
@@ -407,7 +461,8 @@ var userFindStopped = regexp.MustCompile(`^\[sidecar\] rg stopped at its 16 MiB 
 // printed and says how much it left.
 func (self *userFind3Journey) stopAtLimit(ctx context.Context, t testing.TB) {
 	t.Helper()
-	args := []string{"-n", `q[0-9]|00 [h]o`}
+	// a line of every tenth record, past the limit too, so that what it prints is well within a tool call's own limit
+	args := []string{"-n", "-m", "1", `q[0-9]|9 [h]o`}
 	whole := self.ripgrep(ctx, t, args...)
 	text, notices := userFindRgText(self.phone.ask(ctx, t, userFindRg(append(args, self.core.url)...))[0])
 	if len(notices) != 1 {
@@ -417,9 +472,12 @@ func (self *userFind3Journey) stopAtLimit(ctx context.Context, t testing.TB) {
 	if stopped == nil || stopped[1] == "0" || !strings.HasPrefix(whole, strings.TrimSuffix(text, userFindNoMatch)) || text == whole {
 		t.Fatalf("the phone's search of everything said %q after %d bytes of the %d", notices[0], len(text), len(whole))
 	}
-	// the laptop's limit is four times as large
+	// The laptop's limit is four times as large. The records alone are past the phone's, and few enough files that the
+	// call ends within its time.
+	args = append(args, "-g", "records/**")
+	whole = self.ripgrep(ctx, t, args...)
 	if text, notices := userFindRgText(self.desk.ask(ctx, t, userFindRg(append(args, self.core.url)...))[0]); text != whole || len(notices) != 0 {
-		t.Fatalf("the laptop's search of everything printed %d bytes of %d and said %q", len(text), len(whole), notices)
+		t.Fatalf("the laptop's search of the records printed %d bytes of %d and said %q: %.200s", len(text), len(whole), notices, text)
 	}
 }
 
@@ -464,9 +522,16 @@ func (self *userFind3Journey) searchGrep(ctx context.Context, t testing.TB) {
 		{"-rn", "-i", "parse_loud"}, {"-rl", "parse_"}, {"-rc", "--include=*.md", "parse_"}, {"-rn", "--include=*.go", "parse_"},
 		{"-rn", `fn \+parse_q`}, {"-rn", "no such word anywhere"},
 	}
-	self.compare(ctx, t, self.desk, "grep", searches, want)
+	// the first searches of a device read every directory's listing, which ten at once over a busy machine would not end
+	// within the time a tool call may take
+	compare := func(agent *userFindAgent) {
+		for searches := range slices.Chunk(searches, 5) {
+			self.compare(ctx, t, agent, "grep", searches, want)
+		}
+	}
+	compare(self.desk)
 	mark := self.opened.mark()
-	self.compare(ctx, t, self.phone, "grep", searches, want)
+	compare(self.phone)
 	self.checkUnread(t, mark)
 }
 
@@ -656,6 +721,8 @@ func (self *userFind3Journey) searchUnindexed(ctx context.Context, t testing.TB)
 	t.Helper()
 	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.core.id.String(), "off").Finish()
 	// the tainted run's file is held back in every search now, so the searches here leave its folder's level out
-	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") && !slices.Contains(args, "go") })
+	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") })
+	// every file a search leaves in is read now, one after the other, so the code searched is one folder of it
+	searches = append(searches, []string{"-t", "go", "-n", "parse_|Unit", "-g", "src/go/00/**"})
 	self.compare(ctx, t, self.desk, sidecar.HarnessToolRg, searches, func(args []string) string { return self.ripgrep(ctx, t, args...) })
 }

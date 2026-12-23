@@ -907,8 +907,10 @@ func refuseForwardOnly(ctx context.Context, routeKey string, byJwt *session.ByJw
 // Whether the request's proof shows the strict_exp bearer holds its ClientKey:
 // its newest bound key, the proof naming the request's method and its path at
 // the api's public origin. A proof spends its jti here, whatever the gate then
-// decides.
-func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool {
+// decides. The error is session.ErrAuthUnavailable where the store that holds the
+// key, or the spent proofs, could not say: the proof may well be good, and a
+// device that is told so asks again instead of taking it as refused.
+func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error) {
 	boundKey, err := clientProofPublicKey(r.Context(), *byJwt.ClientId)
 	if err == nil {
 		var dpopRequest *session.DpopRequest
@@ -921,9 +923,12 @@ func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJ
 		if glog.V(1) {
 			glog.Infof("[auth][%s]proof of client %s refused: %s\n", byJwt.NetworkId, byJwt.ClientId, err)
 		}
-		return false
+		if errors.Is(err, model.ErrClientKeyUnread) || errors.Is(err, session.ErrAuthUnavailable) {
+			return false, session.ErrAuthUnavailable
+		}
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // applyRouteAccess puts the client token gate in front of every admin route and
@@ -946,17 +951,18 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		access := routeAccessFor(route)
 		routeKey := routeAccessKey(route)
 		if strictExpProofRoutes[routeKey] {
-			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) bool {
-				if strictExpProofHolds(r, bearerToken, byJwt) {
-					return false
+			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error) {
+				holds, err := strictExpProofHolds(r, bearerToken, byJwt)
+				if err != nil || holds {
+					return false, err
 				}
 				if routeKey == strictExpRefreshRouteKey && clientRemoved(r.Context(), *byJwt.ClientId) {
 					// a signed revocation ends the client's proof key with the client (§7.10's Community paragraph), so it
 					// can prove nothing. The handler's authentication answers a removed client 401, on which its sidecar
 					// leaves the network (§5.6, §18.5); a 403 it would ask past until its token expires.
-					return false
+					return false, nil
 				}
-				return refuseP0Call(routeKey, p0RefusalProof, byJwt)
+				return refuseP0Call(routeKey, p0RefusalProof, byJwt), nil
 			})
 		}
 		switch access {

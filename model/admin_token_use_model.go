@@ -136,6 +136,19 @@ func StoreAdminTokenUseResultInTx(ctx context.Context, tx server.PgTx, jti strin
 	return nil
 }
 
+// Gives back a use claimed in tx, for a command that was refused and did
+// nothing.
+func UnclaimAdminTokenUseInTx(ctx context.Context, tx server.PgTx, jti string) error {
+	tag, err := tx.Exec(ctx, `DELETE FROM admin_token_use WHERE jti = $1 AND result IS NULL`, jti)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("the admin token's use was not claimed in this transaction")
+	}
+	return nil
+}
+
 // ClaimAdminTokenUseInTx for a route whose answer is JSON: true with the first
 // use's answer decoded into replayed for a replay, false for the first use,
 // which runs the command and then stores its answer
