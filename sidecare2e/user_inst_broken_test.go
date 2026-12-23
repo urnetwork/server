@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -55,12 +56,43 @@ func (self *userOffComputer) LoseUr(t testing.TB) {
 // Turns on the gateway of ur's daemon for one harness, so that `ur install-daemon` gives its port a socket unit.
 func (self *userOffComputer) OpenGateway(ctx context.Context, t testing.TB, harness string) {
 	t.Helper()
+	earlier := self.awaitSpool(ctx, t)
 	if err := self.call(ctx, sidecar.DaemonMethodGatewayGrants, &sidecar.GatewayGrantsParams{Action: sidecar.GatewayGrantsActionMake, Harness: harness}, nil); err != nil {
 		t.Fatalf("%s: make a gateway grant: %v", self.Name, err)
 	}
 	self.Do(ctx, t, 0, "ur", "install-daemon")
 	self.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	self.AwaitGateway(ctx, t, func(status *sidecar.GatewayServerStatus) bool { return status.Serving })
+	self.awaitSpool(ctx, t, earlier...)
+}
+
+// Waits until the daemon has opened its record's spool, which each run of it does once: that starts an epoch, a key pair
+// whose private half goes into the keychain, and ends those of the runs before, earlier among them. Answers the epoch.
+func (self *userOffComputer) awaitSpool(ctx context.Context, t testing.TB, earlier ...string) []string {
+	t.Helper()
+	epochs := []string{}
+	ctx, cancel := userOffStep(ctx)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		epochs = epochs[:0]
+		// a file the daemon takes away during the look fails it, and the next look is whole
+		files, err := self.Files(self.State())
+		if err != nil {
+			return err
+		}
+		for name := range files {
+			if strings.Contains(name, "/ingest/spool-epoch/") {
+				epochs = append(epochs, name)
+			}
+		}
+		if len(epochs) != 1 || slices.Contains(earlier, epochs[0]) {
+			return fmt.Errorf("the spool's epochs are %q, after %q", epochs, earlier)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: %v", self.Name, err)
+	}
+	return epochs
 }
 
 // A native host's manifest as ur writes it for a browser, naming the launcher given: Firefox's, whose add-on has no id
