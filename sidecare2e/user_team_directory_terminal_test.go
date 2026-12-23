@@ -9,10 +9,15 @@
 package sidecare2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +46,9 @@ const (
 // Ana's team with Ben in it, a laptop and a stock ur of each, and the repo Ana keeps.
 type userTeam6Terminals struct {
 	closing *caseClose
-	world   *World
+	// Ana's running sessions of Claude Code
+	sessions []*userTeam6Session
+	world    *World
 
 	ana, benLaptop           *sidecart3.T3Device
 	benId                    sidecar.Id
@@ -295,15 +302,79 @@ func (self *userTeam6Terminals) grants(ctx context.Context, watch *userTeam6Gran
 	return granted, nil
 }
 
+// Claude Code as the sidecar sees it: a process of its own in the project's folder, which runs ur for a session and lives
+// on. The daemon takes the process above a hook for the harness, so the case itself cannot run one: Ana's terminal would
+// be under it.
+type userTeam6Session struct {
+	process *exec.Cmd
+	asks    io.WriteCloser
+	answers *bufio.Reader
+}
+
+// Runs a command for each line it reads, and answers its exit code and output on one.
+const userTeam6SessionScript = `import json, subprocess, sys
+for line in sys.stdin:
+    ask = json.loads(line)
+    run = subprocess.run(sys.argv[1:] + ask["arguments"], input=ask["input"].encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(json.dumps({"code": run.returncode, "output": run.stdout.decode(errors="replace")}), flush=True)
+`
+
 // Ana starts Claude Code in folder, whose hook tells her sidecar of the session. A required hook fails where the daemon
 // did not take it.
-func (self *userTeam6Terminals) startSession(ctx context.Context, t testing.TB, folder string, sessionId string) {
+func (self *userTeam6Terminals) startSession(ctx context.Context, t testing.TB, folder string, sessionId string) *userTeam6Session {
 	t.Helper()
-	hook := self.anaTerminal.command(ctx, "hook", "claude", "--required")
-	hook.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, sessionId, folder))
-	if output, err := hook.CombinedOutput(); err != nil {
-		t.Fatalf("Ana starts %s: %v\n%s", sessionId, err, output)
+	ur := self.anaTerminal.command(ctx)
+	process := exec.CommandContext(ctx, "python3", "-I", "-c", userTeam6SessionScript, ur.Path)
+	process.Env, process.Dir, process.WaitDelay = ur.Env, folder, ur.WaitDelay
+	asks, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
 	}
+	answers, err := process.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Start(); err != nil {
+		t.Fatalf("start Claude Code: %v", err)
+	}
+	session := &userTeam6Session{process: process, asks: asks, answers: bufio.NewReader(answers)}
+	self.sessions = append(self.sessions, session)
+	event := fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"SessionStart","source":"startup"}`, sessionId, folder)
+	if code, output := session.ur(t, event, "hook", "claude", "--required"); code != 0 {
+		t.Fatalf("Ana starts %s: exit %d\n%s", sessionId, code, output)
+	}
+	return session
+}
+
+// The session runs ur, given input.
+func (self *userTeam6Session) ur(t testing.TB, input string, arguments ...string) (code int, output string) {
+	t.Helper()
+	answer := struct {
+		Code   int    `json:"code"`
+		Output string `json:"output"`
+	}{}
+	line, err := []byte(nil), json.NewEncoder(self.asks).Encode(map[string]any{"arguments": arguments, "input": input})
+	if err == nil {
+		line, err = self.answers.ReadBytes('\n')
+	}
+	if err == nil {
+		err = json.Unmarshal(line, &answer)
+	}
+	if err != nil {
+		t.Fatalf("Claude Code runs ur %q: %v", arguments, err)
+	}
+	return answer.Code, answer.Output
+}
+
+// Every session's process ends, as Ana closes them.
+func (self *userTeam6Terminals) endSessions(t testing.TB) {
+	t.Helper()
+	for _, session := range self.sessions {
+		if err := errors.Join(session.asks.Close(), session.process.Wait()); err != nil {
+			t.Errorf("Claude Code ends: %v", err)
+		}
+	}
+	self.sessions = nil
 }
 
 // Ben's directory lists a run of Ana's for each of shown's projects, and none for hidden's.
@@ -331,6 +402,7 @@ func (self *userTeam6Terminals) runsOf(ctx context.Context, t testing.TB, shown 
 func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const tides, moorings, ferries = "tide-notes", "mooring-notes", "ferry-notes"
+	defer self.endSessions(t)
 	root := t.TempDir()
 	folder := func(project string) string { return filepath.Join(root, project) }
 	for _, project := range []string{tides, moorings, ferries} {
@@ -369,8 +441,33 @@ func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
 		t.Errorf("Ana's ur directory runs auto: %s", words)
 	}
 	self.startSession(ctx, t, folder(ferries), "ferries-1")
-	self.startSession(ctx, t, folder(tides), "tides-3")
+	session := self.startSession(ctx, t, folder(tides), "tides-3")
 	self.runsOf(ctx, t, []string{tides}, []string{ferries})
+
+	// her agent may announce less here, and decides nothing for her other computers
+	kept := func() string {
+		config, err := self.ana.Sidecar().MemberHarnessConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := config.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, found := read.Key("claims")
+		if !found {
+			t.Fatal("Ana's other computer reads no choice of hers")
+		}
+		return string(claims)
+	}
+	before := kept()
+	if code, output := session.ur(t, "", "directory", "runs", "off"); code != 0 || !strings.Contains(output, "only this computer keeps the value") {
+		t.Errorf("Ana's agent runs ur directory runs off: exit %d\n%s", code, output)
+	}
+	if after := kept(); after != before {
+		t.Errorf("Ana's agent changed what her computers announce from %s to %s", before, after)
+	}
+	self.runsOf(ctx, t, nil, []string{tides, ferries})
 }
 
 // Ana opts out of announcing her runs, takes her computer out of the directory and takes back the name of her repo. Ben

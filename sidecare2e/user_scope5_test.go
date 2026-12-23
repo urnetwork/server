@@ -29,16 +29,19 @@ import (
 
 	"github.com/creack/pty"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // See INTEGRATION.md, SCOPE-5, step 1.
 func TestE2eUserScope5(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := newUserVariantRun(t, "SCOPE-5", "default")
+	closing := newCaseClose(t, "SCOPE-5", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -94,7 +97,8 @@ func TestE2eUserScope5(t *testing.T) {
 		refused := func(when string) {
 			t.Helper()
 			called := len(sam.gcp.Calls())
-			tower.resume(first.stack).failed(ctx, t, sidecar.CloudCodeInvalid)
+			failed := tower.resume(first.stack).failed(ctx, t, sidecar.CloudCodeInvalid)
+			closing.Screens().Showed("tower", "the laptop's create", failed.Message)
 			if len(sam.gcp.Calls()) != called {
 				t.Errorf("the create the tower couldn't take over reached Google %s", when)
 			}
@@ -103,9 +107,11 @@ func TestE2eUserScope5(t *testing.T) {
 			_, err := tower.resource(ctx, t, first.stack)
 			return userEnc5Code(err) != sidecar.CloudCodeUnknownStack
 		})
-		if resource, err := tower.resource(ctx, t, first.stack); userEnc5Code(err) != sidecar.CloudCodeSignIn && (resource == nil || resource.Code != sidecar.CloudCodeSignIn) {
+		resource, err := tower.resource(ctx, t, first.stack)
+		if userEnc5Code(err) != sidecar.CloudCodeSignIn && (resource == nil || resource.Code != sidecar.CloudCodeSignIn) {
 			t.Errorf("the tower reads a machine it has no key for: %+v, %v", resource, err)
 		}
+		closing.Screens().Showed("tower", "the laptop's machine", userScope5Shown(t, resource, err))
 		if held := tower.inventory(ctx, t); held[first.stack.String()] != nil {
 			t.Errorf("the tower keeps a key for the laptop's machine: %+v", held)
 		}
@@ -174,14 +180,55 @@ func TestE2eUserScope5(t *testing.T) {
 		// Either machine is managed from the other desktop once he signs in to it there, with that desktop's own key.
 		sam.requireSignInHere(ctx, t, laptop, second, tower, first)
 		for _, machine := range []*userEnc5Machine{first, second} {
+			closing.Effects().Did(userScope5Machine, userEnc5Instance(machine.id))
+			resource, err := machine.maker.resource(ctx, t, machine.stack)
+			closing.Screens().Showed(machine.maker.name, "its own machine", userScope5Shown(t, resource, err))
+			closing.Screens().Says(machine.maker.name, "its own machine", `"state":"running"`, userEnc5Project)
 			machine.delete(ctx, t, machine.maker)
+			closing.Effects().Undid(userScope5Machine, userEnc5Instance(machine.id))
 		}
 		if left := sam.gcp.Resources(); len(left) != 0 {
 			t.Errorf("Google Cloud still holds %v after Sam deleted both machines", left)
 		}
+		// the invites the two machines enrolled by are api's own to mint and to take
+		for _, body := range []string{"api response body", "api request body"} {
+			if err := closing.currentCapture().ExpectCredential("cloud_invite", sidecartest.PrivacyClassHandler, body); err != nil {
+				t.Fatal(err)
+			}
+		}
 		sam.requirePrivate(t, laptop, tower)
+
+		closing.Effects().Read(userScope5Machine, func(context.Context) ([]string, error) { return instances(), nil })
+		closing.Plant(closing.currentCapture(), "the project at his cloud", userEnc5Project)
+		closing.Screens().SaysError("tower", "the laptop's machine", "this device keeps no Google Cloud credential for the stack", "sign in on it")
+		closing.Screens().SaysError("tower", "the laptop's create", "create resumes on", "the device that began it")
+		closing.expect(&caseNetwork{
+			network: sam.network.T3Network, client: laptop.core.ConfigFollower().Client(),
+			deviceNames: map[sidecar.Id]string{laptop.core.Identity().SidecarId: "laptop", tower.core.Identity().SidecarId: "tower",
+				first.vm.id: "the laptop's machine", second.vm.id: "the tower's machine"},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, reached: true,
+			statements: []string{"sidecar_admit by laptop", "sidecar_admit by tower", "indexer_set by tower", "sidecar_admit by laptop", "indexer_set by laptop",
+				"sidecar_revoke by laptop", "sidecar_revoke by tower"},
+		})
+		closing.finish(ctx, t)
 		qualification.Complete()
 	})
+}
+
+// The effect the close counts: a machine at Google, by its name there.
+const userScope5Machine = "cloud machine"
+
+// What the app shows of a machine: its card, or why it has none.
+func userScope5Shown(t testing.TB, resource *sdk.SidecarCloudResource, err error) string {
+	t.Helper()
+	if err != nil {
+		return err.Error()
+	}
+	encoded, err := json.Marshal(resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
 }
 
 // What one desktop's own system shows of its sockets: both desktops run in this

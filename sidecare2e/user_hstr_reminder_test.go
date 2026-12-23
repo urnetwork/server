@@ -21,17 +21,19 @@ import (
 )
 
 const (
-	// it names no file and asks for no report, so the Harness grades neither result
-	hstr12Prompt = "Look after the shop this afternoon."
+	// it names no file and asks for no report, so the Harness grades neither result. Its time runs low once either agent
+	// has worked for 34 minutes.
+	hstr12Prompt = "Look after the shop, within 42 minutes."
 	hstr12Order  = "order.md"
 
 	// the core skill's line on the status, as each reader has it
 	hstr12SkillLine = "- status: the Harness keeps your status line for you. Write agent_summary when reminded, at the end of a task and"
 	hstr12WeakLine  = "the Harness keeps your status line and writes your summaries; ur agents summary is there when you want to write one"
 
-	// the strong agent's other two reminders, in the Harness's words
+	// the strong agent's other reminders, in the Harness's words
 	hstr12PlanReminder  = "For a task with three or more steps, call work_plan with your goal and steps and keep it current."
 	hstr12BatchReminder = "Make the calls that don't depend on each other in one response."
+	hstr12TimeReminder  = "Wrap up: deliver what works."
 )
 
 // What the shop's folder holds. No note names another, so each read stands alone.
@@ -236,6 +238,9 @@ func runHstr12Strong(t testing.TB, ctx context.Context, desk *hstr12Desk) {
 	if got := hstr12Heard(again, sidecar.AgentSummaryReminderText); got != 2 {
 		t.Errorf("a quarter of an hour after its summary the strong agent has heard %d reminders:\n%s", got, dueTail(again))
 	}
+	if early, now := hstr12Heard(planned, hstr12TimeReminder), hstr12Heard(again, hstr12TimeReminder); early != 0 || now != 1 {
+		t.Errorf("with seven of its 42 minutes left the strong agent has heard of the time %d times, and %d before:\n%s", now, early, dueTail(again))
+	}
 	last := agent.turn(ctx, t, 5*time.Minute)
 	if got := hstr12Heard(last, sidecar.AgentSummaryReminderText); got != 2 {
 		t.Errorf("having written its summary the strong agent has heard %d reminders", got)
@@ -301,7 +306,7 @@ func runHstr12Weak(t testing.TB, ctx context.Context, desk *hstr12Desk, closing 
 	if last.Messages[0].Role != sidecar.InferRoleSystem || strings.Count(system, hstr12WeakLine) != 1 || strings.Contains(system, "agent_summary") {
 		t.Errorf("the weak agent's prompt does not say who writes its summaries:\n%s", system)
 	}
-	for _, words := range []string{sidecar.AgentSummaryReminderText, "summary of your work", hstr12PlanReminder, hstr12BatchReminder, "agent_summary", "work_plan"} {
+	for _, words := range []string{sidecar.AgentSummaryReminderText, "summary of your work", hstr12PlanReminder, hstr12BatchReminder, hstr12TimeReminder, "agent_summary", "work_plan"} {
 		for _, message := range last.Messages {
 			// the answer to its own command may name the tool it ran
 			if message.Role != sidecar.InferRoleSystem && message.Role != sidecar.InferRoleAssistant && message.ToolCallId != "own-summary" && strings.Contains(message.Text(), words) {

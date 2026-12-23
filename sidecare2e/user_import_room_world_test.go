@@ -181,8 +181,9 @@ type userImportRoomWorld struct {
 	policies []*computetest.FakePolicyDevice
 	// What each device launches from and each import's folder, where the rooms are the product's.
 	provisions map[*sidecar.Sidecar]*userImportProvision
-	// Whether the broker answers no stop of an enclave now, of the root world alone.
+	// Whether the broker answers no stop of a failed setup's enclave now, and how many went unanswered, of the root world alone.
 	stopsUnanswered atomic.Bool
+	stopsRefused    atomic.Int64
 	// Runs as a removal retires its enclave's cards, once its machine is gone, nil for nothing; of the root world alone.
 	retiring       atomic.Pointer[func()]
 	productFolders map[sidecar.Id]string
@@ -234,7 +235,6 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	}
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
-		awaitUserImportDesk(ctx, t, world.desk)
 		for index, host := range []string{"github.com", "api.github.com", "codeload.github.com"} {
 			world.public.serve(host, netip.AddrFrom4([4]byte{203, 0, 113, byte(120 + index)}), func(ctx context.Context) (net.Conn, error) {
 				return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))

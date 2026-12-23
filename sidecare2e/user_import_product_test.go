@@ -224,8 +224,8 @@ func TestE2eUserImp4(t *testing.T) {
 		}
 		ended := world.roomBeside(t, room, hooked)
 		world.expectRoomEnds(closing, ended)
-		if state := ended.room.state(); state != "running" {
-			t.Errorf("the enclave nobody could stop is %s", state)
+		if state := ended.room.state(); state != "running" || world.stopsRefused.Load() == 0 {
+			t.Errorf("the enclave nobody could stop is %s after %d stops", state, world.stopsRefused.Load())
 		}
 		// once the broker answers, her device's next look ends it
 		world.stopsUnanswered.Store(false)

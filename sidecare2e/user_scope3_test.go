@@ -147,7 +147,7 @@ func (self *userScope3) watch(device *userFlDevice) {
 func (self *userScope3) open(ctx context.Context, runId sidecar.Id) *sidecar.SessionRunView {
 	self.t.Helper()
 	member := self.place.member
-	if err := member.records[0].Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, member.records[0]); err != nil {
 		self.t.Fatalf("upload the laptop's record: %v", err)
 	}
 	reader := member.records[1].Reader()
@@ -182,7 +182,7 @@ func (self *userScope3) rebuild(ctx context.Context, view *sidecar.SessionRunVie
 func (self *userScope3) onlyRun(ctx context.Context) sidecar.Id {
 	self.t.Helper()
 	member := self.place.member
-	if err := member.records[0].Flush(ctx); err != nil {
+	if err := flushAttachRecord(ctx, member.records[0]); err != nil {
 		self.t.Fatalf("upload the laptop's record: %v", err)
 	}
 	if err := member.records[1].Reader().Sync(ctx, member.vaultId); err != nil {

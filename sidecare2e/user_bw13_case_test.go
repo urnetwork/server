@@ -289,7 +289,13 @@ func (self *bwCase) approveUnsubscribe13(ctx context.Context, t testing.TB, read
 // whole span, since a receiver checks them by its mail's clock.
 func moveBw13Mail(settings *bwHomeSettings, span time.Duration) *sidecartest.CaseClock {
 	clock := sidecartest.NewCaseClock(nil, nil)
-	settings.AdjustMail = func(_ string, mail *sidecar.MailSettings) { mail.SetClockForTest(clock) }
+	adjust := settings.AdjustMail
+	settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
+		if adjust != nil {
+			adjust(name, mail)
+		}
+		mail.SetClockForTest(clock)
+	}
 	settings.Configure = append(settings.Configure, func(world *WorldSettings) {
 		if world.Dnssec == nil {
 			world.Dnssec = defaultWorldDnssecSettings()

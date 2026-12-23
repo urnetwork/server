@@ -63,6 +63,8 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		week := map[string]any{"calendar": userTool3Label, "start": calendar.days.text(0, 0, 0), "end": calendar.days.text(3, 0, 0)}
 		client := world.registerAgents(ctx, t)
+		// her desk reaches an enclave by its own key, which she registered
+		par15RegisterSsh(t, ctx, desk.core)
 
 		// Her desk admits the enclave, which then reads what her devices read, and may decide nothing for her.
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")

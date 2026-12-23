@@ -734,6 +734,7 @@ func TestE2eUserBw2(t *testing.T) {
 		capture := bw.World.T3().Net().Capture()
 		// mxedge carries the session sealed: neither who wrote nor what they were told is in anything a service holds
 		bw.closing.Plant(capture, "blocked address", bw.Domains.Get(t, "shop.example").Address("deals"))
+		bw.closing.Plant(capture, "refusal", bwReplyBlocked)
 		deposited := bw.deposits(ctx, t)
 		bw.Chaos(t)
 		mta := bw.dial(ctx, t, 0)

@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -76,6 +77,11 @@ func answerUserCliTerminal(t testing.TB, cmd *exec.Cmd, text, prompt, answer str
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || !exit.Exited()) {
 		t.Fatalf("wait for the CLI after answering the prompt: %v", err)
+	}
+	if err != nil {
+		// what it said on the terminal after the answer, where a command says why it failed
+		_, said, _ := strings.Cut(strings.ReplaceAll(transcript.String(), "\r\n", "\n"), prompt)
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(said))
 	}
 	return shown, output.Bytes(), err
 }

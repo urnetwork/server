@@ -95,11 +95,17 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", userFindOldTitle)
 		closing.Screens().Says(userFindSamDevice, "an opened hit", userFindOldTitle)
+		statements := append(world.statements("farm"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone")
+		if run.Variant == userVariantStore {
+			// her NAS gives search up before it admits the attic
+			statements = append(statements, "indexer_set by nas", "sidecar_admit by nas")
+		} else {
+			statements = append(statements, "sidecar_admit by "+userStore1Owner)
+		}
 		world.finish(ctx, t, closing, &userFindClose{
 			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
-			others: []*caseNetwork{journey.acme},
-			statements: append(world.statements("farm"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
-				"sidecar_admit by "+userStore1Owner, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
+			others:     []*caseNetwork{journey.acme},
+			statements: append(statements, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
 		})
 		run.Complete()
 	})
@@ -405,8 +411,9 @@ func (self *userFind2Journey) checkAnswered(ctx context.Context, t testing.TB, w
 // Step 1: Dana types, and nothing leaves her phone. She taps Search older mail, and an indexer answers.
 func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	t.Helper()
-	// an index's round the archive's own push asked for is no part of typing
-	awaitUserFindStill(ctx, t, func() int {
+	// an index's round the archive's own push asked for is no part of typing, nor is the head that a device reads once
+	// more some time after it subscribed
+	awaitUserFindStill(ctx, t, sidecar.DefaultEvsSettings().SubscribeRereadDelay+userFindStill, func() int {
 		total := 0
 		for _, count := range self.evsRequests() {
 			total += count

@@ -355,7 +355,7 @@ func TestE2eUserImp20PullRequest(t *testing.T) {
 		dana.takeCards(t, userImportCreateCard)
 		dana.showsImport(ctx, t, closing, stack, room)
 
-		work := &userImportWork{topic: "rate-limits", file: "limits.md", content: "100 a minute, " + capture.CanaryText("import's file") + ".\n",
+		work := &userImportWork{oneCommand: true, topic: "rate-limits", file: "limits.md", content: "100 a minute, " + capture.CanaryText("import's file") + ".\n",
 			message: []string{"Add rate limits", "Keeps each key to 100 requests a minute, saffron."}}
 		pushed := func() int { return userImportPushes(capture.RequestLog(""), repository.id) }
 		before := pushed()

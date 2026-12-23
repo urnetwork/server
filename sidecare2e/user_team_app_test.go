@@ -274,30 +274,17 @@ func userTeam1PhoneConfig(ctx context.Context, t testing.TB, person *userTeam1Ap
 	return config
 }
 
-// The invitation the app gives Ana to send, with her phone's half of the link, in the invitee's mail.
+// The link the app gives Ana to send, whose half after the # her phone made, in the invitee's mail.
 func inviteUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, team *WorldTeam, ana, invitee *userTeam1AppPerson,
 	role string, bridgeRole bridge.MemberRole, mail userTeam1Mail,
 ) {
 	t.Helper()
 	answer, err := ana.phone.app.Team().Invite(`{"email":"` + invitee.Email + `","role":"` + role + `"}`)
 	invited := userDecTeamAct(t, "the invitation of "+invitee.Name, answer, err)
-	if !invited.Ok || invited.Invite == "" {
+	if !invited.Ok || invited.Link == "" {
 		t.Fatalf("the app's invitation of %s answered code %q: %s", invitee.Name, invited.Code, invited.Message)
 	}
-	core := ana.phone.app.Core()
-	identity := core.Identity()
-	anchor, err := core.Anchor()
-	if err != nil {
-		t.Fatal(err)
-	}
-	fragment, err := sidecar.NewMemberInviteFragment(anchor.GenesisSha256, ana.config.Pin(), identity.SidecarId, identity.IdentityPublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	link, err := sidecar.FormatMemberInvite(invited.Invite, fragment)
-	if err != nil {
-		t.Fatal(err)
-	}
+	link := invited.Link
 	invite, err := sidecar.ParseMemberInvite(link, nil)
 	if err != nil {
 		t.Fatal(err)

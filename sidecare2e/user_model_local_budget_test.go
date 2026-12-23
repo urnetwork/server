@@ -47,6 +47,7 @@ func userModelSpentLines(subjects *computeledger.ComputeBudgetSubjects) []*compu
 // the local model in the same turn, with no request to the broker and no charge.
 func TestE2eUserModel1PastBudgets(t *testing.T) {
 	reportUserCase(t, "MODEL-1", "fake-engine")
+	closing := newUserModelClose(t, "MODEL-1", userModelReconcile, userModelSaved)
 	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
 		t := world.t
 		mirror := newUserModelMirror(ctx, t, world.World)
@@ -74,13 +75,19 @@ func TestE2eUserModel1PastBudgets(t *testing.T) {
 		}
 		userModelRecommendation(t, phone.app, sidecar.InferPullFileWhole, mirror.index.ByteCount())
 
+		closing.plant(userModelAsked, userDirectPrompt, runPrompt, dayPrompt)
+		closing.plant(userModelTold, userModelSpentAnswer)
+		runIds := []sidecar.Id{}
 		open := func(budget string) *userModelPhoneChat {
 			t.Helper()
 			view, err := phone.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":true}`, t.TempDir()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			return listenUserModelPhoneChatSpec(ctx, t, phone.core, view, fmt.Sprintf(`{"name":"sam-spent","model":%q,"tools":["read"]%s}`, directFixtureModel, budget))
+			closing.hearChat(t, "phone", view)
+			chat := listenUserModelPhoneChatSpec(ctx, t, phone.core, view, fmt.Sprintf(`{"name":"sam-spent","model":%q,"tools":["read"]%s}`, directFixtureModel, budget))
+			runIds = append(runIds, userModelRunId(t, phone.core, chat.agent))
+			return chat
 		}
 		prompt := func(chat *userModelPhoneChat, text string) {
 			t.Helper()
@@ -173,5 +180,11 @@ func TestE2eUserModel1PastBudgets(t *testing.T) {
 		if spend, err := phone.app.Compute().Spend(`{"by":"model"}`); err != nil || strings.Contains(spend, userLocalModel) {
 			t.Fatalf("the app's spend view lists the local model: %s, %v", spend, err)
 		}
+		requireUserModelRuns(ctx, t, phone.core, runIds...)
+		closing.expectMismatches(t, 1)
+		closing.Screens().Says("phone", userModelChatView, string(sidecar.InferErrorModelRefused), userModelSpentAnswer)
+		closing.Screens().SaysError("phone", userModelChatView, "the run's budget has", sidecar.HarnessFailureLocal)
+		closing.Screens().SaysError("phone", userModelChatView, "budget for the day ran out", sidecar.HarnessFailureLocal)
+		closing.finish(ctx, t)
 	})
 }

@@ -50,8 +50,13 @@ func defaultUserFileSettings() *userFileSettings {
 	}
 }
 
-// Dana's words for a day, as the finds say them.
-func userFileDay(at time.Time) string { return at.Format("Jan 2") }
+// Dana's words for a day some days before now, as the finds say them: with its year once another began.
+func userFileDay(at, now time.Time) string {
+	if at.Year() != now.Year() {
+		return at.Format("Jan 2, 2006")
+	}
+	return at.Format("Jan 2")
+}
 
 // Her other computer, with stock git and a clone of app that holds files, pushed.
 func (self *userFileReach) openGit(ctx context.Context, t testing.TB, app *userFileRepo, files map[string]string) *userStoreGitDevice {

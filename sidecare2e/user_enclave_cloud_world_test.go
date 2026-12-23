@@ -985,15 +985,28 @@ func (self *userEnc5Device) control(ctx context.Context, t testing.TB, method st
 	return reply, err
 }
 
-// Nothing Sam's clouds gave his devices reached URnetwork: no token Google issued is in any capture of what its servers
-// took, stored or logged, and neither a token nor an invite is in an app's answer, a control reply, a device's log or
-// the phone's keychain.
+// Every secret Sam's clouds gave his devices, by what to call it: Google's tokens, and the secret key and the token of
+// each AWS session.
+func (self *userEnc5Sam) cloudSecrets() map[string]string {
+	secrets := map[string]string{}
+	for i, token := range self.gcp.IssuedTokens() {
+		secrets[fmt.Sprintf("Google token %d", i)] = token
+	}
+	for i, secret := range self.aws.IssuedSecrets() {
+		secrets[fmt.Sprintf("AWS session secret %d", i)] = secret
+	}
+	return secrets
+}
+
+// Nothing Sam's clouds gave his devices reached URnetwork: no secret of cloudSecrets is in any capture of what its
+// servers took, stored or logged, and neither one nor an invite is in an app's answer, a control reply, a device's log
+// or the phone's keychain.
 func (self *userEnc5Sam) requirePrivate(t testing.TB, devices ...*userEnc5Device) {
 	t.Helper()
-	tokens := self.gcp.IssuedTokens()
+	secrets := self.cloudSecrets()
 	capture := self.world.T3().Net().Capture()
-	for i, token := range tokens {
-		capture.Forbid(fmt.Sprintf("Google token %d", i), []byte(token))
+	for name, secret := range secrets {
+		capture.Forbid(name, []byte(secret))
 	}
 	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
 	if err != nil {
@@ -1020,9 +1033,9 @@ func (self *userEnc5Sam) requirePrivate(t testing.TB, devices ...*userEnc5Device
 		places["the log of "+client.Name] = strings.Join(self.world.SidecarLogLines(client.Name), "\n")
 	}
 	for place, text := range places {
-		for i, token := range tokens {
-			if strings.Contains(text, token) {
-				t.Errorf("Google token %d is in %s", i, place)
+		for name, secret := range secrets {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s is in %s", name, place)
 			}
 		}
 		for i, invite := range invites {

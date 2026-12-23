@@ -13,7 +13,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // MODEL-1 with the vault and the models' host out of reach. A turn never waits for the store (R-HARN-13,
@@ -25,13 +24,14 @@ import (
 func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 	reportUserCase(t, "MODEL-1", "fake-engine")
 	requireUserSdkFixture(t)
+	closing := newUserModelClose(t, "MODEL-1", userModelFree, userModelRebuilt)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
-		privacy := sidecartest.NewPrivacyCapture()
+		privacy := closing.currentCapture()
 		mirror := newUserModelMirror(ctx, t, world)
 		gateUserModelStorage(t, world, mirror, privacy)
 		network, err := world.AddNetwork(ctx, "sam-local-existing-vault", 1, nil)
@@ -104,6 +104,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
+		closing.hearChat(t, "phone", view)
 		turn := func(prompt string, text string, tool bool) {
 			t.Helper()
 			if err := view.Prompt(agentId, prompt); err != nil {
@@ -153,14 +154,16 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 			t.Fatalf("close the local Harness agent: %v", err)
 		}
 		mirror.offline.Store(true)
-		if _, err := view.NewAgent(spec("sam-new-offline")); err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
+		_, err = view.NewAgent(spec("sam-new-offline"))
+		if err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
 			t.Fatalf("a new chat offline, whose claim the vault can't hold yet: %v", err)
 		}
+		closing.Screens().Showed("phone", "a new chat offline", err.Error())
 		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
 			t.Fatalf("the refused chat made an engine call or a remote request: %d, %d", host.calls.Load(), mirror.inferenceRequests.Load())
 		}
-		for _, finding := range privacy.Scan() {
-			t.Errorf("a service exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
-		}
+		mirror.offline.Store(false)
+		closing.Screens().Says("phone", userModelChatView, "I read the workspace note.", "I can still answer.")
+		closing.finish(ctx, t)
 	})
 }

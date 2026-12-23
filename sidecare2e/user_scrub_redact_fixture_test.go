@@ -28,7 +28,7 @@ const (
 	// how each marker begins
 	userRedactMarker = "[REDACTED:"
 	// what `ur redact` says of the places it cannot reach (§37.11's named row)
-	userRedactOutside = "Earlier main-screen output, terminal logs, multiplexer history, screenshots, and pasted copies may still contain the text."
+	userRedactOutside = "Earlier main-screen output, terminal logs and saved windows, multiplexer history and paste buffers, notifications, screenshots, and pasted copies may still contain the text."
 	// how `ur redact` asks for the value and for the person's yes
 	userRedactValuePrompt = "String to redact (not shown): "
 	userRedactSurePrompt  = "wherever it is met from now on? [y/N] "

@@ -72,7 +72,15 @@ func (self *userCache9Program) scheduleOn(ctx context.Context, t testing.TB, des
 		t.Fatal(err)
 	}
 	runner := desk.laptop.Sidecar().Identity()
-	remove, err := self.cli.daemon.HostLocalProgramSchedules(runner.NetworkId)
+	remove, err := self.cli.daemon.HostReportedProgramSchedulesForTest(runner.NetworkId, func(notice sidecar.ProgramScheduleNotice) {
+		if notice.Err == nil {
+			return
+		}
+		select {
+		case self.unfinished <- notice.Err:
+		default:
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,12 +170,28 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 				continue
 			}
 			if row.LastOutcome != sidecar.ProgramScheduleCompleted {
-				return false, fmt.Errorf("the scheduled run ended as %q", row.LastOutcome)
+				return false, fmt.Errorf("the scheduled run ended as %q: %w", row.LastOutcome, self.whyUnfinished(ctx))
 			}
 			return true, nil
 		}
 		return false, nil
 	})
+}
+
+// Why the last run did not complete, as its runner reports it just after the run's end is in the record.
+func (self *userCache9Program) whyUnfinished(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	agents := []string{}
+	for _, agent := range self.harness.Agents() {
+		agents = append(agents, agent.Name())
+	}
+	select {
+	case err := <-self.unfinished:
+		return fmt.Errorf("%w; the laptop's agents: %q", err, agents)
+	case <-ctx.Done():
+		return fmt.Errorf("its runner reported no reason; the laptop's agents: %q", agents)
+	}
 }
 
 // The suite on the TEE model.

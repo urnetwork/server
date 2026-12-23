@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// ATTACH-12: Sam keeps two dates of four an agent offers, first on a CalDAV
-// calendar and then on Google's. The provider takes the first and its answer is
-// lost, and it can't be read back until later. The same use then ends each event
+// ATTACH-12: Sam keeps two dates of four an agent offers, on a CalDAV calendar,
+// then on Google's and on Microsoft's. The provider takes the first and its
+// answer is lost, and it can't be read back until later. The same use then ends each event
 // under the id Sam approved. Last, Sam searches for a shop's sign-in letter at
 // the desk's terminal, and on his phone through his own indexer (QD-1500,
 // QD-1617). TOOL-3's world holds the providers and the mail.
@@ -39,6 +39,9 @@ const (
 	userAttach12Domain = "seed-shelf.example"
 	// a word of the sign-in letter alone
 	userAttach12Word = "tarragon"
+	// Sam's third calendar, at Microsoft
+	userAttach12Club        = "club"
+	userAttach12ClubAccount = "sam.club"
 )
 
 func TestE2eUserAttach12(t *testing.T) {
@@ -51,6 +54,7 @@ func TestE2eUserAttach12(t *testing.T) {
 		sam.awaitLink(ctx, desk.core, userTool3Label)
 		workId := sam.openWork()
 		sam.connectWork(ctx)
+		clubId := connectUserAttach12Club(ctx, sam)
 		agent := desk.newAgent(ctx, "secretary", userTool3Writes...)
 
 		dates := []*userAttach12Dates{
@@ -73,14 +77,30 @@ func TestE2eUserAttach12(t *testing.T) {
 					return ok && json.Unmarshal(held, &event) == nil && event.Summary == title
 				},
 			},
+			{
+				sam: sam, agent: agent, name: "club", label: userAttach12Club, protocol: computetest.FakeCalendarMicrosoft, method: http.MethodPost, day: 15,
+				titles: []string{"Rowing trial", "Lamp workshop", "Net mending", "Boathouse dinner"},
+				held: func(title string, digits string) bool {
+					return slices.ContainsFunc(sam.services.calendar.Writes(), func(write *computetest.FakeCalendarWrite) bool {
+						var event struct {
+							Subject string `json:"subject"`
+						}
+						return write.Protocol == computetest.FakeCalendarMicrosoft && write.Applied && write.TransactionId == digits &&
+							json.Unmarshal(write.Body, &event) == nil && event.Subject == title
+					})
+				},
+			},
 		}
 		for _, each := range dates {
 			each.keepTwo(ctx)
 			each.offerAgain(ctx)
 		}
-		if taken := len(sam.services.calendar.Writes()); taken != 4 || len(sam.services.calendar.Notices()) != 0 {
-			t.Errorf("the two calendars took %s and mailed %d people, want one write for each date Sam kept",
+		if taken := len(sam.services.calendar.Writes()); taken != 6 || len(sam.services.calendar.Notices()) != 0 {
+			t.Errorf("the three calendars took %s and mailed %d people, want one write for each date Sam kept",
 				userTool3WritesNamed(sam.services.calendar.Writes()), len(sam.services.calendar.Notices()))
+		}
+		if count := sam.services.calendar.GraphEventCount(userAttach12ClubAccount, clubId); count != 2 {
+			t.Errorf("Microsoft keeps %d events, want the two dates Sam kept", count)
 		}
 
 		deliverUserAttach12(ctx, t, world)
@@ -94,7 +114,7 @@ func TestE2eUserAttach12(t *testing.T) {
 		}
 		reader := world.phoneRecord.SessionReader()
 		qualification.interruptRead(ctx, t, world.World, reader, world.vaultId, agent.Run().Id())
-		session := sam.session(ctx, reader, agent.Run().Id(), "Both work dates are there already.")
+		session := sam.session(ctx, reader, agent.Run().Id(), "Both club dates are there already.")
 		if strings.Contains(session, userAttach12Code) || !strings.Contains(session, "Harbor supper") {
 			t.Error("the signed session on Sam's phone holds the sign-in code, or misses a date the agent offered")
 		}
@@ -108,8 +128,8 @@ func TestE2eUserAttach12(t *testing.T) {
 		closing.plant(map[string]string{"a kept date": "Lantern walk", "a declined date": "Pottery taster", "a letter's subject": "Tarragon Seeds"})
 		closing.plantUnshown("the sign-in code", "code "+userAttach12Code, "every search withholds it")
 		closing.sealed(userToolPhone)
-		// the work account's connection, and its calendar's link
-		closing.sealed(userToolLaptop, userToolLaptop)
+		// the work and the club account's connections, and their calendars' links
+		closing.sealed(userToolLaptop, userToolLaptop, userToolLaptop, userToolLaptop)
 		closing.registered(userToolLaptop)
 		// Sam's other computer, which answers his phone's searches
 		closing.signed("indexer_set by " + userToolLaptop + " 2")
@@ -121,16 +141,17 @@ func TestE2eUserAttach12(t *testing.T) {
 					titles = append(titles, title)
 				}
 			}
-			work := dates[1]
-			for index, title := range work.titles {
-				if work.held(title, work.digits(work.name+"-dates", index)) {
-					titles = append(titles, title)
+			for _, each := range dates[1:] {
+				for index, title := range each.titles {
+					if each.held(title, each.digits(each.name+"-dates", index)) {
+						titles = append(titles, title)
+					}
 				}
 			}
 			return titles
 		}
-		closing.once("calendar event", held, "Lantern walk", "Harbor supper", "Costume parade", "Stage rehearsal")
-		for _, declined := range []string{"Pottery taster", "Kite repair", "Paint delivery", "Prop count"} {
+		closing.once("calendar event", held, "Lantern walk", "Harbor supper", "Costume parade", "Stage rehearsal", "Lamp workshop", "Boathouse dinner")
+		for _, declined := range []string{"Pottery taster", "Kite repair", "Paint delivery", "Prop count", "Rowing trial", "Net mending"} {
 			closing.Effects().Refused("calendar event", declined)
 		}
 		closing.costsNothing(0, "the agent's own model")
@@ -250,6 +271,37 @@ func indexUserAttach12Mail(ctx context.Context, t testing.TB, world *userToolWor
 	}
 }
 
+// Sam signs in to Microsoft at the desk and links the club's calendar there.
+// Returns the calendar's id at the provider.
+func connectUserAttach12Club(ctx context.Context, sam *userTool3) string {
+	t, services, desk := sam.t, sam.services, sam.world.desk
+	t.Helper()
+	if err := errors.Join(
+		services.microsoft.AddUser(&computetest.FakeOauthUserArgs{Name: userAttach12ClubAccount}),
+		services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarMicrosoft, Name: userAttach12ClubAccount}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	calendarId, err := services.calendar.AddCalendar(userAttach12ClubAccount, &computetest.FakeCalendarArgs{Name: "Club", TimeZone: userCalendarZone, Default: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := services.browser(&computetest.FakeOauthConsent{User: userAttach12ClubAccount})
+	if screen, err := services.signInAtDesk(ctx, desk, browser, "connect", "microsoft", "--feature=calendar", "--label="+userAttach12Club); err != nil ||
+		!strings.Contains(screen, "connected   "+userAttach12Club+": ") {
+		t.Fatalf("connect Microsoft at the desk: %v\n%s", err, screen)
+	}
+	terminal := startUserToolTerminal(t, desk.cli.command(ctx, desk.cli.executable, "calendar", "link", "set", userAttach12Club, "--microsoft", "--connection="+userAttach12Club))
+	terminal.expect("Save this link? [y/N] ")
+	terminal.answer("y")
+	screen, err := terminal.wait()
+	services.show(screen)
+	if err != nil || !strings.Contains(screen, "saved       "+userAttach12Club+": Club") {
+		t.Fatalf("ur calendar link set: %v\n%s", err, screen)
+	}
+	return calendarId
+}
+
 // One provider's calendar and the four dates the agent offers for it, a day
 // apart. Sam keeps the second and the fourth.
 type userAttach12Dates struct {
@@ -356,6 +408,11 @@ func (self *userAttach12Dates) keepTwo(ctx context.Context) {
 			case computetest.FakeCalendarGoogle:
 				if !write.Applied || write.Resource != digits {
 					t.Errorf("Google took %s for %q, want the id %s", write.Resource, title, digits)
+				}
+			case computetest.FakeCalendarMicrosoft:
+				// Graph names the event itself, and guards a create sent again by this
+				if !write.Applied || write.TransactionId != digits {
+					t.Errorf("Microsoft took %s for %q, want the id %s", write.TransactionId, title, digits)
 				}
 			default:
 				if !write.Applied || write.Uid != digits+"@ur.io" || write.IfNoneMatch != "*" {
