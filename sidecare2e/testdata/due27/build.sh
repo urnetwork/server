@@ -16,9 +16,9 @@ release=$("$@" env GOROOT | tail -n 1)
 export GOOS=linux GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0
 tools=$output/pkg/tool/linux_$GOARCH
 mkdir -p "$output/bin" "$tools"
-"$@" build -ldflags "-s -w" -o "$output/bin/go" cmd/go
+"$@" build -o "$output/bin/go" cmd/go
 for tool in compile link asm cover vet; do
-  "$@" build -ldflags "-s -w" -o "$tools/$tool" "cmd/$tool"
+  "$@" build -o "$tools/$tool" "cmd/$tool"
 done
 rsync -a --delete --chmod=u+w --exclude='*_test.go' --exclude=testdata --exclude=/cmd "$release/src/" "$output/src/"
 rsync -a --delete --chmod=u+w "$release/pkg/include" "$output/pkg/"

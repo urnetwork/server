@@ -342,6 +342,7 @@ user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3MovesOver tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3IslandsMoveIn tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel3
 user stack default sidecare2e TestE2eUserModel3Browser
@@ -575,6 +576,7 @@ user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
 user stack default sidecare2e TestE2eUserTier26
 user stack default sidecare2e TestE2eUserTier27
+user stack default sidecare2e TestE2eUserTier27Wizard tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier28
 user stack default sidecare2e TestE2eUserTier29
 user stack default sidecare2e TestE2eUserTier30
@@ -594,6 +596,7 @@ user stack default sidecare2e TestE2eUserTier25MissedHours
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier19Wizard tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier1
 user stack default sidecare2e TestE2eUserTier2
 user stack default sidecare2e TestE2eUserTier3
@@ -695,6 +698,7 @@ user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9
 user stack default sidecare2e TestE2eUserIrev10
 user stack default sidecare2e TestE2eUserIrev10Switches
+user stack default sidecare2e TestE2eUserIrev10Template
 user stack default sidecare2e TestE2eUserIrev11
 user stack default sidecare2e TestE2eUserIrev12
 user stack default sidecare2e TestE2eUserCache6

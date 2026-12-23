@@ -817,6 +817,12 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 		for _, finding := range requests.Scan() {
 			t.Errorf("%s appeared in %s as %s", finding.Needle, finding.Source, finding.Form)
 		}
+		// the keys a service keeps for itself, each in the one Redis key its design gives it, as in the shared close
+		for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "tls_visitor_fleet_daily": "redis {vhk}tls:"} {
+			if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+				t.Fatal(err)
+			}
+		}
 		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 		if err != nil {
 			t.Fatal(err)

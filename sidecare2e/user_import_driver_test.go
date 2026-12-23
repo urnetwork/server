@@ -105,8 +105,10 @@ func (self *userImportRoom) drive(ctx context.Context, t testing.TB, name string
 	self.stateLock.Lock()
 	install, payments := self.install, self.payments
 	self.stateLock.Unlock()
+	// the model this world's rooms run, which its import's gateway serves under the approved one's place
+	_, model := self.world.importModels()
 	driven, err := self.room.guest.Sidecar().ProgramImportDriver().StartImport(ctx, &sidecar.ProgramImportDriverStart{
-		Name: name, Harness: sidecar.HarnessDrivenClaude, Model: install.Model, Container: self.container, User: "1000:1000",
+		Name: name, Harness: sidecar.HarnessDrivenClaude, Model: model, Container: self.container, User: "1000:1000",
 		Home: self.path("home"), Workspace: "/work", Environment: install.Environment, Check: payments.Check,
 	})
 	if err != nil {

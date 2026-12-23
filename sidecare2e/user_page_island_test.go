@@ -410,6 +410,7 @@ func TestE2eUserHome2BrowserIsNotOffered(t *testing.T) {
 		self.keep(page)
 		page.RequireNoKey(ctx, t)
 
+		closing.settings.Privacy.NoCanaryReason = "nobody pairs and nobody writes: Sam reads which devices each screen lists"
 		closing.Screens().Showed(world.Laptop.Name, "the devices to pair with", shown)
 		closing.Screens().Says(world.Laptop.Name, "the devices to pair with", phoneId.String())
 		closing.leaveOut("nobody pairs and no file changes: the case counts what each screen lists", sidecartest.CaseCheckOnce)
