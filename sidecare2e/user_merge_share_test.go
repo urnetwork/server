@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -39,12 +40,15 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/socketsservice"
 )
 
 const (
 	merge14Scope = "design"
+	// an effect of the case: a host the check killed, in the edge's own list
+	merge14Kill = "killed host"
 	// The Team's one ordinary published name, which takes the one endpoint the Team has.
 	merge14Shop = "shop"
 	// How long past a lapse §20.7 leaves the names over the lower tier's limits up.
@@ -408,14 +412,9 @@ func merge14Scan(ctx context.Context, t testing.TB, world *World, team *merge14T
 
 // Runs body on a share world whose member makeMember makes, where what a Team falls to when it lapses has no endpoint at
 // all.
-func withMerge14World(t *testing.T, makeMember func(context.Context, testing.TB, *dnsCertsStack, func(string, *sidecar.SidecarSettings)) *programShareMember,
+func withMerge14World(t *testing.T, closing *caseClose, makeMember func(context.Context, testing.TB, *dnsCertsStack, func(string, *sidecar.SidecarSettings)) *programShareMember,
 	body func(testing.TB, context.Context, *World, *programShareWorld)) {
 	t.Helper()
-	requireUserSdkFixture(t)
-	// as withProgramShareWorldOn, a process of its own for the fixture's authority
-	if !inComputeTlsChild(t) {
-		return
-	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)}})
 		if err != nil {
@@ -425,6 +424,7 @@ func withMerge14World(t *testing.T, makeMember func(context.Context, testing.TB,
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
 			configureUserDay1Release(settings)
+			closing.join(settings)
 			settings.T3.SidecarLimits.LimitKeyValues["tls_endpoints"] = 0
 		})
 		defer world.Close()
@@ -442,15 +442,23 @@ func withMerge14World(t *testing.T, makeMember func(context.Context, testing.TB,
 // new one. The hourly check of published names kills a listed share's host.
 func TestE2eUserMerge14(t *testing.T) {
 	qualification := qualifyUserReview(t, "MERGE-14", 3)
-	ran := false
+	requireUserSdkFixture(t)
+	// as withProgramShareWorldOn, a process of its own for the fixture's authority
+	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			qualification.ranInChild()
+		}
+		return
+	}
+	closing := newCaseClose(t, "MERGE-14", defaultPebbleCaseCloseSettings("MERGE-14"))
+	closing.leaveOut("no model is called, and the case reads the Team's lapse and renewal from its tier and its suspensions as it makes them", sidecartest.CaseCheckMoney)
 	var team *merge14Team
-	withMerge14World(t, func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember {
+	withMerge14World(t, closing, func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember {
 		team = newMerge14Team(ctx, t, stack, device)
 		return &programShareMember{
 			network: &WorldNetwork{T3Network: team.T3Network, Clients: team.dana.Devices()}, root: strings.TrimPrefix(team.dana.Root, "Bearer "),
 		}
 	}, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
-		ran = true
 		defer team.installPublishedNames()()
 		first, second := shares.desktops[0], shares.desktops[1]
 		core, tlsSettings := first.device.Sidecar(), shares.stack.settings.Tls
@@ -493,10 +501,12 @@ func TestE2eUserMerge14(t *testing.T) {
 		if shares.origin != "https://"+name || shares.host() != host {
 			t.Fatalf("Dana's link is at %s, want %s", shares.origin, name)
 		}
-		capture := world.T3().Net().Capture()
-		capture.Forbid("the share id", []byte(review.ShareId))
-		capture.Forbid("the program's instructions", []byte(programShareInstructions))
-		capture.Forbid("the share's description", []byte(programShareDescription))
+		const instructions = "the program's instructions"
+		closing.settings.Privacy.UnshownKindReasons[instructions] = "a share's sheet, card and pages show its description and each agent's name, role and model, and the instructions stand in its file"
+		for kind, words := range map[string]string{"the share id": review.ShareId, instructions: programShareInstructions, "the share's description": programShareDescription} {
+			closing.Plant(closing.currentCapture(), kind, words)
+		}
+		closing.Effects().Did(progShareEffect, review.ShareId)
 		shares.serve(ctx, t, world, first)
 		shares.serve(ctx, t, world, second)
 		anonymous := shares.browser(t, world, "")
@@ -607,14 +617,16 @@ func TestE2eUserMerge14(t *testing.T) {
 		if err != nil || !slices.Equal(revoked.Revoked, []string{review.ShareId}) {
 			t.Fatalf("revoke the first share: %+v, %v", revoked, err)
 		}
+		closing.Effects().Undid(progShareEffect, review.ShareId)
 		for _, desktop := range shares.desktops {
 			shares.stop(t, desktop)
 		}
-		_, again := shares.share(ctx, t)
+		renewed, again := shares.share(ctx, t)
 		if again.ShareId == review.ShareId || shares.host() != host {
 			t.Fatalf("the new share: %+v", again)
 		}
-		capture.Forbid("the new share's id", []byte(again.ShareId))
+		closing.Plant(closing.currentCapture(), "the new share's id", again.ShareId)
+		closing.Effects().Did(progShareEffect, again.ShareId)
 		shares.serve(ctx, t, world, first)
 		anonymous.reconnect()
 		shares.checkPublic(ctx, t, anonymous)
@@ -622,9 +634,37 @@ func TestE2eUserMerge14(t *testing.T) {
 		merge14Scan(ctx, t, world, team, host, name)
 		awaitQuotaDowngradeTlsRefusal(t, ctx, world, name, first.spkiSha256, request, tlsSettings)
 		qualification.checkpoint(t, world)
+
+		// each share and the one kill are there once, and Dana's vault holds the two approvals of her shares
+		closing.Effects().Did(merge14Kill, host)
+		closing.Effects().Read(merge14Kill, func(ctx context.Context) ([]string, error) {
+			kills, err := world.T3().Host().Redis.HashGetAll(ctx, sidecar.TlsKillKey(sidecar.Id(team.NetworkId)))
+			if err != nil {
+				return nil, err
+			}
+			return slices.Collect(maps.Keys(kills)), nil
+		})
+		closing.Effects().Read(progShareEffect, func(ctx context.Context) ([]string, error) {
+			ids := []string{}
+			for _, id := range []sidecar.Id{program.Id, renewed.Id} {
+				active, err := component.Shares(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				for _, share := range active {
+					ids = append(ids, share.ShareId)
+				}
+			}
+			return ids, nil
+		})
+		// the front the desktops serve their link behind asks for its names with a key of its own
+		if err := closing.currentCapture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+			t.Fatal(err)
+		}
+		tmplRecord(closing, "Dana's vault", shares.desk.vault, map[sidecar.Id]string{
+			core.Identity().SidecarId: irevDesktop, second.device.Sidecar().Identity().SidecarId: tmplLaptop, shares.desk.app.Core().Identity().SidecarId: tmplPhone,
+		}, slices.Concat(progApproval(irevDesktop), progApproval(irevDesktop)), shares.desk.writer, shares.desk.answers)
+		closing.finish(ctx, t)
 		qualification.finish(t)
 	})
-	if !ran && !t.Failed() {
-		qualification.ranInChild()
-	}
 }

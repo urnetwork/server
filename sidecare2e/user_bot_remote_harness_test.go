@@ -92,10 +92,7 @@ func TestE2eUserBot5(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), desktop.MemberId)
 		if _, err := core.EvsClient().Repo(vaultId).Write(ctx, &sidecar.EvsWriteArgs{
 			Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote)),
 		}); err != nil {
@@ -334,6 +331,8 @@ func TestE2eUserBot5(t *testing.T) {
 			}
 			showUserBotOutput(closing, name, "the desktop's run", strings.Join(lines, "\n"), "Checking the note.", "Reviewing the saved note.")
 		}
+		saved := readUserBot5File(ctx, t, phone.app.Core().EvsClient().Repo(repo.RepoId()))
+		showUserBotOutput(closing, "phone", "the saved note", saved.body, strings.TrimSpace(userBot5After))
 		plantUserBotWords(closing, map[string][]string{
 			"a prompt": {userBot5Prompt, userBot5Steer, userBot5Follow}, "a file's text": {strings.TrimSpace(userBot5After)}, "an answer": {"Reviewing the saved note."},
 		})
@@ -345,7 +344,7 @@ func TestE2eUserBot5(t *testing.T) {
 					{deviceName: "desktop", byteCount: len(userBot5Before)}, {deviceName: "desktop", byteCount: len(userBot5After)}}},
 				{repo: core.EvsClient().Repo(vaultId), path: userBot5VaultPath, versions: []*caseFileWrite{{deviceName: "desktop", byteCount: len(userBot5VaultNote)}}},
 			},
-			statements: []string{"sidecar_admit by desktop", "sidecar_admit by phone", "repo_create(vault) by desktop", "repo_create by desktop", "repo_grant by desktop",
+			statements: []string{"sidecar_admit by desktop", "sidecar_admit by phone", "repo_create by desktop", "repo_grant by desktop",
 				"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone", "key_register by page"},
 		})
 		closing.finish(ctx, t)
@@ -1144,16 +1143,17 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 
-		// the Team's document stands from its first device on, and under one no default lets a device in
+		// the Team's document stands from its first device on, and leaves Dana's own devices to one another (QD-2006)
 		acl, err := core.ConfigFollower().Client().State().Acl()
 		if err != nil || !acl.HasDocument() {
 			t.Fatalf("the Team has no document of its own: %v", err)
 		}
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "under the Team's first document")
-		if session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
-			session.Close()
-			t.Fatal("under a Team's document Dana's phone attached to her desktop by the default the document replaces")
+		session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId)
+		if err != nil {
+			t.Fatalf("a Team's document that says nothing of attaching took Dana's phone from her desktop: %v", err)
 		}
+		session.Close()
 
 		gate, err := world.InstallApprovalGate(ctx, laptop)
 		if err != nil {
@@ -1161,16 +1161,20 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		}
 		defer sidecar.NewAclGrantFiler(ben, laptop.Follower().AclEngine()).Register()()
 
-		// the Team lets a member ask the owner of a device
+		// the Team lets a member ask the owner of a device, and no longer lets Dana's own devices in unasked
 		policy := userBot4Json(t, map[string]any{"requests": []map[string]any{{
 			"src": []string{"autogroup:member"}, "dst": []string{"sidecar:" + link.desktopId.String()}, "allow": []string{"ssh"},
 			"approver": []string{"autogroup:dst-owner"}, "evidence": []string{"device"}, "maxExpiry": "1h",
-		}}})
+		}}, "compute": map[string]any{"harness": map[string]any{"own_devices": false}}})
 		if _, err := team.SaveAclPolicy(ctx, desktop, policy); err != nil {
 			t.Fatalf("save the Team's rule for managing a device's agents: %v", err)
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Ben asks")
+		if session, err := phoneView.core.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
+			session.Close()
+			t.Fatal("Dana's phone attached to her desktop under a policy that turns it off")
+		}
 		// Ben asks from his own terminal, and only there
 		ur := newUserModelPolicyCli(t, ctx, executable, ben, userCacheRunHarnessMethods(ben)...)
 		device := "--device=" + link.desktopId.String()
@@ -1270,6 +1274,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			return names, nil
 		})
 		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName}})
+		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name()}, userBot5AgentName)
 		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
 	})

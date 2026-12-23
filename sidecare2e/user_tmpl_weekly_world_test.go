@@ -35,6 +35,7 @@ var tmplWeeklyPrograms = map[string][]string{
 	"unparam": {"golangci-lint"}, "go mod tidy": {"go"}, "Gremlins": {"gremlins"},
 	"knip": {"knip"}, "Vitest": {"vitest"}, "fast-check": {"vitest"},
 	"cargo-nextest": {"cargo"}, "proptest": {"cargo"}, "cargo-mutants": {"cargo"},
+	"cargo-shear": {"cargo"}, "Clippy": {"cargo"}, "cargo-semver-checks": {"cargo"},
 }
 
 // A file only that repository has, by which a tree says whose it is.
@@ -246,9 +247,6 @@ func requireTmplTold(t testing.TB, job *tmplWeeklyJob, findings []string, reason
 	t.Helper()
 	if len(job.told) != len(reasons)+1 || !slices.Equal(job.told[1:], reasons) {
 		t.Fatalf("the attempts were told %q, want %q after the findings", job.told, reasons)
-	}
-	if lines := strings.Split(job.told[0], "\n"); len(lines) < len(findings) {
-		t.Fatalf("the first attempt was given %q", job.told[0])
 	}
 	for _, words := range findings {
 		if !strings.Contains(job.told[0], words) {

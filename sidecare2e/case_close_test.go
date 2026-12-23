@@ -444,10 +444,15 @@ func (self *caseClose) join(settings *WorldSettings) {
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
 	sidecarSettings.ErrorTee = func(name string, line string) { surprises.Error(name, line) }
+	// a case may listen to its devices' events too
+	heard := sidecarSettings.EventTee
 	sidecarSettings.EventTee = func(name string, event sidecar.SidecarEvent) {
+		if heard != nil {
+			heard(name, event)
+		}
 		surprises.Listen(name, true)
 		if self.alarms(event.Kind) {
-			surprises.Alarm(name, string(event.Kind), string(event.Reason))
+			surprises.Alarm(name, string(event.Kind), strings.TrimSpace(string(event.Reason)+" "+string(event.HeadAlarm)+string(event.RecordAlarm)))
 		}
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
@@ -1270,6 +1275,8 @@ type caseNetwork struct {
 	// why its log holds nothing but its genesis, in place of statements: another person's network, which a refused step
 	// must leave as it was
 	unwritten string
+	// why nothing of it is left to read: the case saw its hosted log and files deleted, so the close holds it to draws alone
+	gone string
 }
 
 // One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
@@ -1310,6 +1317,12 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		name := account
 		if each.store != "" {
 			name += " " + each.store
+		}
+		if each.gone != "" {
+			for meter, least := range each.draws {
+				ledger.DrawsAtLeast(meter+" "+account, account, least)
+			}
+			continue
 		}
 		admissions, versions := "admission to "+name, "file version in "+name
 		for _, deviceName := range each.deviceNames {

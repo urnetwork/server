@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -116,6 +118,12 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	t.Helper()
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agent(t, "release", due6ModelName("thr-strong"))
+	defer func() {
+		// what the run was asked and did is what tells why it did not go on
+		if t.Failed() {
+			t.Log(run.trace())
+		}
+	}()
 	run.seed(t, "BUILD.md", "The release build takes ten minutes.\n")
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
 	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask", question))})
@@ -140,6 +148,8 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	// the question's card took the keys as it came: she leaves it unanswered, then stops the run
 	console.await(ctx, t, "the question's card", func(screen *userPar12Screen) bool { return screen.holds("› " + thr1Newer + " (recommended)") })
 	console.escape(ctx, t)
+	// the run's own repaints count as frames too, so the keys are the prompt's again only once no pill holds them
+	console.await(ctx, t, "the prompt back from the card", func(screen *userPar12Screen) bool { return screen.focused() == "" })
 	console.stop(ctx, t)
 	left := run.leftOpen(ctx, t, 1)
 	if len(left) != 1 || left[0].Kind != "question" || left[0].Title != question || left[0].Default != thr1Newer {
@@ -921,6 +931,12 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	build := desk.hold.repo(buildRepo)
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agentOf(t, map[string]any{"name": "shop", "model": due6ModelName("thr-strong"), "tools": thr5Tools()})
+	defer func() {
+		// what the run was asked and did is what tells why its leftovers are not the ones awaited
+		if t.Failed() {
+			t.Log(run.trace())
+		}
+	}()
 	runId := run.agent.Run().Id()
 	runHex := hex.EncodeToString(runId[:])
 
@@ -1029,15 +1045,23 @@ func thr5Leftovers(ctx context.Context, t testing.TB, desk *due6Desk) {
 	since := desk.clock.Now()
 	reads := desk.script(t, run.model, &due6Turn{text: "The build passed. The new hours can go out."})
 	reads.stall.Release()
-	desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
-		{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
-			"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))}).stall.Release()
+	// a filing is this prompt's first write, so what the agent understood comes before it, as before any other
+	files := desk.script(t, run.model, &due6Turn{calls: due6Calls(
+		due6Evs(t, "plan-file", sidecar.AgentToolWorkPlan, map[string]any{"goal": "Leave the new hours to Dana", "done": "Their thread says what is left", "first_pass": []string{"file"},
+			"deadline": "in an hour", "steps": []map[string]any{{"id": "file", "title": "File the new hours", "state": "doing"}}}),
+		due6Evs(t, "file", sidecar.HarnessToolThreadFile, map[string]any{"threads": []map[string]any{
+			{"kind": "work", "title": "Commit the new hours", "why": "Dana reads them first", "next": "Look them over and commit them",
+				"where": map[string]any{"repository": thr5Clone, "paths": []string{"README.md"}}}}}))})
+	files.stall.Release()
 	desk.script(t, run.model, &due6Turn{text: "The new hours wait for you in the README."}).stall.Release()
 	finish := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
 	laptop.confirm(t, finish, laptop.preview(t, finish))
 	run.await(ctx, t, sidecar.HarnessEventAgentSettled, 3)
 	if news := reads.news(t); !strings.Contains(news, thr5Built) || !strings.Contains(news, "The job's result came after the run ended") {
 		t.Errorf("the run went on with\n%s", news)
+	}
+	if news := files.news(t); !strings.Contains(news, "changes in app aren't committed") {
+		t.Errorf("the run was asked before its end\n%s", news)
 	}
 	delete(open, job.What)
 	open[unsaved.What] = "Commit the new hours"
@@ -1111,7 +1135,7 @@ func thr5Close(ctx context.Context, t testing.TB, desk *due6Desk, runIds []sidec
 	})
 }
 
-// Drop of a parked push is its withdrawal: a yes that comes later runs nothing.
+// Drop of a parked push is its withdrawal: it cancels the push's request, and a yes that comes later runs nothing.
 func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	t.Helper()
 	phone := desk.phone.reviewer()
@@ -1130,13 +1154,42 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	parked := run.await(ctx, t, sidecar.HarnessEventCallParked, 1)[0].ParkedCall()
 	thr5One(t, run.leftOpen(ctx, t, 1), "parked call")
 	row := thr5Row(phone.await(ctx, t, desk, "the push that waits", func(review *sidecar.ThreadReview) bool { return thr5Row(review, thr5Parked) != nil }), thr5Parked)
+	defer func() {
+		// which requests each device holds is what tells why a card did not come
+		if t.Failed() {
+			t.Log(thr5Requests(desk, parked.ApprovalId))
+		}
+	}()
+	// the request's own card is on her phone beside its thread
+	card := desk.phone.approval(ctx, t, parked.ApprovalId)
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: row.Id}
 	phone.confirm(t, choice, phone.preview(t, choice))
 	gone := run.await(ctx, t, sidecar.HarnessEventCallResumed, 1)[0].ParkedCall()
 	if gone == nil || gone.Id != parked.Id || gone.Outcome != sidecar.HarnessParkedWithdrawn {
 		t.Fatalf("the dropped push came to %+v", gone)
 	}
-	desk.phone.approve(ctx, t, parked.ApprovalId)
+	// the drop cancels the request itself, so a yes on the card she still has open is refused
+	if err := desk.phone.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the phone's drop: %v", err)
+	}
+	if err := desk.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatalf("read the phone's drop on the laptop: %v", err)
+	}
+	if _, err := desk.record.Approvals().Decision(ctx, parked.ApprovalId); !errors.Is(err, sidecar.ErrRecordApprovalCancelled) {
+		t.Errorf("the dropped push's request still stands on the laptop: %v", err)
+	}
+	refused := make(chan bool, 1)
+	desk.phone.phone.app.GetApprovals().Decide(card.ApprovalId, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		refused <- err != nil || result == nil || !result.Ok
+	}))
+	select {
+	case refusal := <-refused:
+		if !refusal {
+			t.Error("the phone took a yes to the request that the drop cancelled")
+		}
+	case <-ctx.Done():
+		t.Fatalf("the late yes got no answer: %v", ctx.Err())
+	}
 	if err := run.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1145,6 +1198,31 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 	}
 	thr5Close(ctx, t, desk, nil, nil, notes, 1)
 	run.closeThr(t)
+}
+
+// The requests each of Dana's devices lists, and what it holds as the answer to the one of id.
+func thr5Requests(desk *due6Desk, id sidecar.Id) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	text := &strings.Builder{}
+	fmt.Fprintf(text, "the request %s at %s", id, desk.clock.Now().UTC().Format(time.RFC3339))
+	for _, device := range []struct {
+		name      string
+		approvals *sidecar.RecordApprovals
+	}{{"the laptop", desk.record.Approvals()}, {"the phone", desk.phone.record.Approvals()}} {
+		answer, err := device.approvals.Decision(ctx, id)
+		fmt.Fprintf(text, "\n%s holds an answer: %t, %v", device.name, answer != nil, err)
+		waiting, err := device.approvals.Pending(ctx)
+		fmt.Fprintf(text, "\n%s lists %d requests, %v", device.name, len(waiting), err)
+		for _, item := range waiting {
+			if item.Request == nil {
+				fmt.Fprintf(text, "\n  refused: %v", item.Refused)
+				continue
+			}
+			fmt.Fprintf(text, "\n  %s until %s", item.Request.ApprovalId(), time.UnixMilli(item.Request.Request.GetNotAfterMillis()).UTC().Format(time.RFC3339))
+		}
+	}
+	return text.String()
 }
 
 // The Also: a run that leaves nothing files nothing, and its terminal says nothing of it.

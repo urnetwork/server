@@ -869,13 +869,14 @@ func TestE2eUserMaildns23(t *testing.T) {
 			t.Fatalf("Ben's list doesn't name the CNAME to remove: %s", left)
 		}
 
-		// Another network verifies the shop. Its records are no longer acme's to read or to list, no ramp of acme's moves
-		// for it, and the old name still ends on its day.
+		// Another network verifies the shop: from then on nothing of acme's answers for it, or lists it.
 		rival, err := acme.world.NewPerson(ctx, "rival")
 		if err != nil {
 			t.Fatal(err)
 		}
 		acme.verifyElsewhere(ctx, t, rival, shopDomain, plainHost)
+		managed[shopDomain] = acme.awaitManagedPolicy(ctx, t, shopDomain, "")
+		writeCount++
 		acme.elapse(ctx, t, 40*maildnsManagedDay)
 		acme.check(ctx, t)
 		for _, domain := range []string{maildnsManagedAcme, shopDomain} {
@@ -886,9 +887,7 @@ func TestE2eUserMaildns23(t *testing.T) {
 		}
 		acme.elapse(ctx, t, 6*maildnsManagedDay)
 		acme.check(ctx, t)
-		for _, domain := range []string{maildnsManagedAcme, shopDomain} {
-			acme.awaitManagedPolicy(ctx, t, domain, "")
-		}
+		acme.awaitManagedPolicy(ctx, t, maildnsManagedAcme, "")
 		// The line of the end belongs to the Team's own TXT record, which the check after it is the first to read.
 		acme.checkNow(ctx, t, acme.ben)
 		if card := acme.ben.wantCard(ctx, t, maildnsManagedAcme); card.Management != "" || card.newest() != "stop.reject" {

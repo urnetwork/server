@@ -6,9 +6,14 @@
 package sidecare2e
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,8 +91,40 @@ func userImportDrivenScript(message string) []*importharness.Step {
 // Puts the stand-in in place of the room's claude and has the room's own Harness drive it.
 func (self *userImportRoom) drive(ctx context.Context, t testing.TB, name string) sidecar.ProgramImportDriven {
 	t.Helper()
+	installed := self.sealedFiles(t)
+	// the import's owner is asked anew before each message, and what it saw at Get has to stand
+	check := func(ctx context.Context, step string) error {
+		self.stateLock.Lock()
+		payments, target := self.payments, self.target
+		self.stateLock.Unlock()
+		err := payments.Check(ctx)
+		if err == nil {
+			return nil
+		}
+		now, readErr := self.homeFiles(ctx)
+		changed := []string{}
+		for name := range now {
+			if installed[name] != now[name] {
+				changed = append(changed, name)
+			}
+		}
+		for name := range installed {
+			if _, found := now[name]; !found {
+				changed = append(changed, name+" (gone)")
+			}
+		}
+		slices.Sort(changed)
+		seen, seenErr := self.observe(target, "")
+		return fmt.Errorf("the import's owner refuses it %s: %w; files changed since Get: %q %v; it sees %+v %v", step, err, changed, readErr, seen, seenErr)
+	}
+	if err := check(ctx, "as Get left it"); err != nil {
+		t.Fatal(err)
+	}
 	// the recorded harness, which this world types into, makes way
 	self.endSession()
+	if err := check(ctx, "with its recorded harness ended"); err != nil {
+		t.Fatal(err)
+	}
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -103,19 +140,80 @@ func (self *userImportRoom) drive(ctx context.Context, t testing.TB, name string
 	}
 	self.room.guest.Settings.Harness.Driven.PromptTimeout = userImportDrivenLimit
 	self.stateLock.Lock()
-	install, payments := self.install, self.payments
+	install := self.install
 	self.stateLock.Unlock()
 	// the model this world's rooms run, which its import's gateway serves under the approved one's place
 	_, model := self.world.importModels()
 	driven, err := self.room.guest.Sidecar().ProgramImportDriver().StartImport(ctx, &sidecar.ProgramImportDriverStart{
 		Name: name, Harness: sidecar.HarnessDrivenClaude, Model: model, Container: self.container, User: "1000:1000",
-		Home: self.path("home"), Workspace: "/work", Environment: install.Environment, Check: payments.Check,
+		Home: self.path("home"), Workspace: "/work", Environment: install.Environment,
+		Check: func(ctx context.Context) error { return check(ctx, "before a message") },
 	})
 	if err != nil {
 		t.Fatalf("start the import's harness: %v", err)
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			kept, err := os.ReadFile(self.path("bin/" + userImportDrivenFile))
+			t.Logf("the import's harness was sent and answered: %s %v", kept, err)
+		}
+	})
 	t.Cleanup(driven.Close)
 	return driven
+}
+
+// Has the broker name who runs the import's enclave as Dana's settings do, once it moved to a measured machine: before
+// each message its owner compares the two.
+func (self *userImportRoomWorld) moveAtBroker(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	enclaveId := room.at().EnclaveId
+	store, err := self.desk.core.EnclaveSettingsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.Read(ctx, enclaveId)
+	if err != nil || read.File == nil {
+		t.Fatalf("read the settings of the import's enclave: %+v, %v", read, err)
+	}
+	self.sponsor.stateLock.Lock()
+	defer self.sponsor.stateLock.Unlock()
+	if self.sponsor.moved == nil {
+		self.sponsor.moved = map[sidecar.Id][2]string{}
+	}
+	self.sponsor.moved[enclaveId] = [2]string{read.File.Provider, read.File.Label}
+}
+
+// The digests of the files as Get sealed them.
+func (self *userImportRoom) sealedFiles(t testing.TB) map[string]sidecar.ProgramSha256 {
+	t.Helper()
+	self.stateLock.Lock()
+	archive := tar.NewReader(bytes.NewReader(self.archive))
+	self.stateLock.Unlock()
+	digests := map[string]sidecar.ProgramSha256{}
+	for {
+		header, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			return digests
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digests[header.Name] = sha256.Sum256(data)
+	}
+}
+
+// The digests of the files the import's owner compares with those.
+func (self *userImportRoom) homeFiles(ctx context.Context) (map[string]sidecar.ProgramSha256, error) {
+	files, err := (&userImportRoomGuest{room: self}).Configuration(ctx)
+	digests := map[string]sidecar.ProgramSha256{}
+	for name, data := range files {
+		digests[name] = sha256.Sum256(data)
+	}
+	return digests, err
 }
 
 // What the stand-in was sent, once it has ended.
@@ -146,6 +244,7 @@ func TestE2eUserImp7Driven(t *testing.T) {
 		world.registerAgents(ctx, t)
 		room := world.get(ctx, t, stack, "stackpack/stackpack", "--harness", "claude")
 		settings.Measured.measure(ctx, t, world, room)
+		world.moveAtBroker(ctx, t, room)
 		world.readsNotice(t, par15RoomDisclosure)
 		world.applyEgress(ctx, t, room)
 		core, app := room.room.guest.Sidecar(), world.phone.app
@@ -176,6 +275,13 @@ func TestE2eUserImp7Driven(t *testing.T) {
 		}
 		agentId, runId := agent.Id.String(), agent.Run
 		phone.watch(ctx, t, agentId)
+		t.Cleanup(func() {
+			if t.Failed() {
+				phone.stateLock.Lock()
+				defer phone.stateLock.Unlock()
+				t.Logf("the phone was shown: %s", userBot4Json(t, phone.events))
+			}
+		})
 
 		// 2. her command goes as typed; the harness's question is a card, and her answer goes back to it
 		if err := phone.view.Prompt(agentId, userImportDrivenCommand); err != nil {
@@ -186,13 +292,18 @@ func TestE2eUserImp7Driven(t *testing.T) {
 			t.Helper()
 			var request *sidecar.HarnessQuestionRequest
 			phone.await(ctx, t, label, func(events []*sidecar.HarnessEvent, _ []string) bool {
+				settled := false
 				for _, event := range events {
 					if question := event.Question(); question != nil && !asked[question.Id] {
 						request = question
 					}
+					settled = settled || event.Type == sidecar.HarnessEventAgentSettled
 				}
-				return request != nil
+				return request != nil || settled
 			})
+			if request == nil {
+				t.Fatalf("the import's turn ended before %s", label)
+			}
 			asked[request.Id] = true
 			if len(request.Questions) != 1 || !request.Tainted {
 				t.Fatalf("%s is no one question of a tainted run: %+v", label, request)

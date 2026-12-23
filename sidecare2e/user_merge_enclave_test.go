@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -78,8 +79,10 @@ func (self *merge16Mate) summarize(ctx context.Context, t testing.TB, world *Wor
 
 func TestE2eUserMerge16(t *testing.T) {
 	qualification := newUserVariantRun(t, "MERGE-16", "default")
+	closing := newCaseClose(t, "MERGE-16", nil)
 	mate := &merge16Mate{}
 	settings := newUserEncSettings("merge16")
+	settings.ConfigureWorld = closing.join
 	settings.Timeout, settings.Person, settings.SignsAgents = 9*time.Minute, mate.open, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
@@ -91,6 +94,8 @@ func TestE2eUserMerge16(t *testing.T) {
 			said    = "I said it."
 		)
 		desk := world.desk
+		world.public.expectImportWindows(closing)
+		closing.currentCapture().Forbid("calendar password", []byte(userCalendarPassword))
 		client := world.registerAgents(ctx, t)
 		me, err := client.RegisterMe(ctx, nil)
 		if err != nil {
@@ -116,6 +121,7 @@ func TestE2eUserMerge16(t *testing.T) {
 			t.Fatalf("the enclave is admitted as %+v", admission)
 		}
 		world.requireSignsNothing(ctx, t, guest)
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		// A Team has a policy document, and under one no device manages an enclave's agents (sshDeviceGrant.authorized), so
 		// these are the enclave's own. One asks who works on what and one reads the files, as a file read in an enclave that
@@ -242,7 +248,12 @@ func TestE2eUserMerge16(t *testing.T) {
 			t.Fatalf("ur enclave held shows %q", lines)
 		}
 
-		// The enclave cannot release it to itself, through its settings or beside them.
+		// The enclave cannot release it to itself, through its settings or beside them. Each reader of the file it wrote
+		// passes over it and says so.
+		if err := closing.Surprises().Expect("Dana's desk, her phone and the enclave's own readers pass over the settings the enclave wrote in her place",
+			sidecartest.CaseSurpriseAlarm, string(sidecar.SidecarEventRecordAlarm), 1, 8); err != nil {
+			t.Fatal(err)
+		}
 		world.requireSettingsKept(ctx, t, room, &sidecar.EnclaveReleasedVersion{RepoId: agentsRepoId, Path: path, Version: second, EffectKey: "the enclave's own"})
 		if read := look(sidecar.AgentToolList, include); strings.Contains(read.text, "lovage") {
 			t.Errorf("the enclave released a version to itself: %s", read.text)
@@ -252,17 +263,17 @@ func TestE2eUserMerge16(t *testing.T) {
 		ref := strings.Fields(lines[0])[0]
 		releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: "Request a separate release approval for 1 held versions on " + name, reply: "y"}},
 			"enclave", "release", name, ref)
-		asked := world.askedAtDesk(ctx, t)
+		asked := world.askedAtDesk(ctx, t, releasing)
 		if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), "lovage canary") || !strings.Contains(asked.Render.Text(), path) {
 			t.Fatalf("the desk shows the release as %+v", asked)
 		}
 		if approved := desk.cli.converse(ctx, []userFlAnswer{{question: "approve it?", reply: "y"}}, "approve", asked.ApprovalId.String()); approved.err != nil {
 			t.Fatalf("approve the release at the desk: %v\n%s", approved.err, approved.output)
 		}
-		if released := <-releasing; released.err != nil || !strings.Contains(released.output, "Release submitted for enclave") {
+		if released := world.endedAtDesk(ctx, t, releasing); released.err != nil || !strings.Contains(released.output, "Release submitted for enclave") {
 			t.Fatalf("release the summary: %v\n%s", released.err, released.output)
 		}
-		if count := touch.AssertCount(); count != 1 {
+		if count := touch.AssertCount() - userHumanRegisterTouches; count != 1 {
 			t.Errorf("one release asked for Dana's touch %d times", count)
 		}
 		if lines := held(); len(lines) != 0 {
@@ -287,8 +298,14 @@ func TestE2eUserMerge16(t *testing.T) {
 		}
 
 		requireNoMerge16Switch(t, world.phone.app)
-		world.requirePrivate(t, map[string]string{"MERGE-16 invitation": "hyssop canary", "MERGE-16 clean summary": "sorrel canary",
-			"MERGE-16 tainted summary": "lovage canary", "MERGE-16 other member's summary": "borage canary"})
+		const bens = "the other member's summary"
+		closing.settings.Privacy.UnshownKindReasons[bens] = "it stays in Ben's own agents repo, and the case holds Dana's enclave to never reading it"
+		closing.Plant(closing.currentCapture(), bens, "borage canary")
+		runId := scribe.Run().Id()
+		world.requireHistory(ctx, t, runId, "The lovage canary: the tailor wants it down.")
+		userEncShowed(closing, "phone", "the desktop's run", world.historyText(ctx, t, runId),
+			map[string]string{"invitation": "hyssop canary", "clean summary": "sorrel canary", "tainted summary": "lovage canary"})
+		world.finishClose(ctx, t, closing, room)
 		qualification.Complete()
 	})
 }

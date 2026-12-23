@@ -174,6 +174,10 @@ func TestMailDnsMailHostRows(t *testing.T) {
 		reader.dial = func(_ context.Context, _, address string) (net.Conn, error) {
 			client, server := sidecartest.NewMxPipe(
 				&net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 40000}, &net.TCPAddr{IP: net.IPv4(198, 51, 100, 25), Port: 25})
+			if sample.silent {
+				// a connection whose deadline ends a read
+				client, server = net.Pipe()
+			}
 			serving.Add(1)
 			go func() {
 				defer serving.Done()

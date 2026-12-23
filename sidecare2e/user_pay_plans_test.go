@@ -149,12 +149,13 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	if closing := world.World.settings.CaseClose; closing != nil {
 		closing.tierNote(ctx, world.t, team.WorldNetwork)
 	}
-	companion.stage("stripe invoice replay")
+	companion.stage(userPay6TeamInvoice)
 	world.t.Log("PAY-6 Ana's team grows past its three seats and buys two more, up front")
 	checkUserPay6TeamSeats(ctx, world, team)
-	companion.stage("UTC usage 3/5/4 held seats, two bought")
+	companion.stage(userPay6TeamGrowth)
 	world.t.Log("PAY-6 another Ana buys the three-seat team in the App Store, and adds seats on the web")
 	checkUserPay6StoreTeam(ctx, world)
+	companion.stage(userPay6StoreTeam)
 }
 
 // Community and Pro keep their content on Sam's own devices, so Pro lifts his

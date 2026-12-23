@@ -241,10 +241,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.Owner().MemberId)
 		keys := func(repoIds ...sidecar.Id) { awaitWorldRepoKeys(t, ctx, world, network, repoIds...) }
 		keys(me.AgentsRepoId, me.InboxRepoId, vaultId)
 		parser := openUserBot3Agent(ctx, t, network.Clients[1], "parser", "tester", keys)
@@ -368,7 +365,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 			network.Owner().Sidecar().Identity().SidecarId: "desktop", network.Clients[1].Sidecar().Identity().SidecarId: "parser host",
 			network.Clients[2].Sidecar().Identity().SidecarId: "tester host", phone.app.Core().Identity().SidecarId: "phone",
 		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",
-			"repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by tester host")
+			"repo_create(agent) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by tester host")
 		closing.finish(ctx, t)
 	})
 }

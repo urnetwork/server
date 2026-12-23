@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -168,16 +169,18 @@ type userVariantIngress struct {
 	// The certificate authority both kinds of device add to their roots.
 	RootPath string
 
-	stateLock    sync.Mutex
-	api          http.RoundTripper
-	platform     http.Handler
-	conns        map[string]net.Conn
-	devices      map[string]string
-	offline      map[string]bool
-	cuts         map[string]*userVariantCut
-	calls        []userVariantCall
-	droppedCalls int
-	faults       []*userVariantFaultRun
+	stateLock sync.Mutex
+	api       http.RoundTripper
+	platform  http.Handler
+	conns     map[string]net.Conn
+	devices   map[string]string
+	offline   map[string]bool
+	cuts      map[string]*userVariantCut
+	// what each device's proxy sent the front since the world opened
+	sentByteCounts map[string]int64
+	calls          []userVariantCall
+	droppedCalls   int
+	faults         []*userVariantFaultRun
 }
 
 // Listens at the port the host table names, on loopback. The world behind it comes with serve, since the world is made
@@ -185,7 +188,7 @@ type userVariantIngress struct {
 func newUserVariantIngress(t testing.TB, client *sidecar.SidecarSettings, settings *userVariantIngressSettings) *userVariantIngress {
 	t.Helper()
 	self := &userVariantIngress{settings: settings, client: client, services: map[string]string{}, authorities: map[string]bool{},
-		conns: map[string]net.Conn{}, devices: map[string]string{}, offline: map[string]bool{}, cuts: map[string]*userVariantCut{}}
+		conns: map[string]net.Conn{}, devices: map[string]string{}, offline: map[string]bool{}, cuts: map[string]*userVariantCut{}, sentByteCounts: map[string]int64{}}
 	port := ""
 	names := map[string]bool{}
 	for service, origin := range map[string]string{"api": client.ApiUrl, "auth": client.AuthUrl, "platform": client.PlatformUrl, "evs": client.EvsUrl,
@@ -323,14 +326,11 @@ func (self *userVariantIngress) CutAfter(device string, byteCount int64) <-chan 
 	return cut.done
 }
 
-// How many bytes device may still send before its cut, 0 with none to come.
-func (self *userVariantIngress) untilCut(device string) int64 {
+// What each device's proxy has sent the front so far.
+func (self *userVariantIngress) sentSoFar() map[string]int64 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if cut := self.cuts[device]; cut != nil {
-		return cut.left
-	}
-	return 0
+	return maps.Clone(self.sentByteCounts)
 }
 
 // What a device's proxy sends to the front, counted against its cut.
@@ -348,6 +348,7 @@ func (self *userVariantUpload) Write(data []byte) (int, error) {
 
 func (self *userVariantIngress) sent(device string, byteCount int64) {
 	self.stateLock.Lock()
+	self.sentByteCounts[device] += byteCount
 	cut := self.cuts[device]
 	if cut != nil {
 		cut.left -= byteCount

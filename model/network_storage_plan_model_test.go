@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
@@ -305,6 +306,12 @@ func TestStoragePlanProChangeUsesTheFirstPassForDeletion(t *testing.T) {
 		if grace := getQuotaOverLimitGraces(ctx)[networkId]; grace == nil || grace.MailRefusal == nil {
 			t.Fatal("Pro migration allowed hosted writes")
 		}
+		// a new file is refused as one that a hosted plan would take, also where pro.yml gives no tier hosted storage
+		func() {
+			defer Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{quotaStorageLimitKey: 0})()
+			connect.AssertEqual(t, *networkStorageRefusal(ctx, networkId, testStoragePlanHostedByteCount),
+				sidecar.QuotaRefusal{LimitKey: quotaStorageLimitKey, Used: testStoragePlanHostedByteCount, Upgrade: true})
+		}()
 		testingAddProSubscriptionBalance(ctx, networkId, start.Add(-time.Minute), start.Add(120*testGraceDay))
 		connect.AssertEqual(t, testingGraceStep(ctx, start.Add(testGraceDay), networkId, deps).started, 0)
 		late := testingGraceStep(ctx, end.Add(-28*testGraceDay), networkId, deps)
@@ -342,6 +349,7 @@ func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
+		defer Testing_SetEnforceSidecarLimits(true)()
 		start := server.NowUtc().Truncate(time.Millisecond)
 		deps := &testingGraceDeps{mode: server.SidecarDowngradeGraceOn}
 		for _, takesPlan := range []bool{false, true} {
@@ -356,7 +364,13 @@ func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
 				connect.AssertEqual(t, testingGraceStep(ctx, end.Add(-time.Duration(lead)*testGraceDay), networkId, deps).warned, 1)
 			}
 			if takesPlan {
+				// its count is over Pro's limit of no hosted bytes, and the plan takes it off the list before the next count
+				refusal := testingOverLimit(t, ctx).StorageNetworkIdRefusals[connect.Id(networkId)]
+				connect.AssertEqual(t, *refusal, sidecar.QuotaRefusal{LimitKey: quotaStorageLimitKey, Used: testStoragePlanHostedByteCount, Upgrade: true})
 				testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+				connect.AssertEqual(t, testingNetworkQuotaState(t, ctx, networkId).StorageOver, true)
+				_, listed := testingOverLimit(t, ctx).StorageNetworkIdRefusals[connect.Id(networkId)]
+				connect.AssertEqual(t, listed, false)
 			} else {
 				connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 0), nil)
 			}

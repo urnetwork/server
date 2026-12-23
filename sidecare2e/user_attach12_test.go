@@ -10,6 +10,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -29,6 +30,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -102,6 +104,38 @@ func TestE2eUserAttach12(t *testing.T) {
 		private["the app password"], private["the sign-in code"] = userCalendarPassword, "code "+userAttach12Code
 		private["a kept date"], private["a declined date"], private["a searched word"] = "Lantern walk", "Pottery taster", "Tarragon Seeds"
 		world.requirePrivate(t, private)
+		closing := world.closing
+		closing.plant(map[string]string{"a kept date": "Lantern walk", "a declined date": "Pottery taster", "a letter's subject": "Tarragon Seeds"})
+		closing.plantUnshown("the sign-in code", "code "+userAttach12Code, "every search withholds it")
+		closing.sealed(userToolPhone)
+		// the work account's connection, and its calendar's link
+		closing.sealed(userToolLaptop, userToolLaptop)
+		closing.registered(userToolLaptop)
+		// Sam's other computer, which answers his phone's searches
+		closing.signed("indexer_set by " + userToolLaptop + " 2")
+		closing.reached = true
+		held := func() []string {
+			titles := []string{}
+			for _, title := range sam.titles() {
+				if slices.Contains(dates[0].titles, title) {
+					titles = append(titles, title)
+				}
+			}
+			work := dates[1]
+			for index, title := range work.titles {
+				if work.held(title, work.digits(work.name+"-dates", index)) {
+					titles = append(titles, title)
+				}
+			}
+			return titles
+		}
+		closing.once("calendar event", held, "Lantern walk", "Harbor supper", "Costume parade", "Stage rehearsal")
+		for _, declined := range []string{"Pottery taster", "Kite repair", "Paint delivery", "Prop count"} {
+			closing.Effects().Refused("calendar event", declined)
+		}
+		closing.costsNothing(0, "the agent's own model")
+		closing.shows(userToolPhone, "the session", session, "Harbor supper")
+		closing.asksThePerson(t)
 		qualification.hold()
 	})
 }
@@ -170,6 +204,14 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 			}
 		}
 		world.requirePrivate(t, map[string]string{"the sign-in code": "code " + userAttach12Code, "a searched word": "Tarragon Seeds"})
+		closing := world.closing
+		closing.leaveOut("a search writes and sends nothing", sidecartest.CaseCheckOnce)
+		closing.plant(map[string]string{"a letter's subject": "Tarragon Seeds"})
+		closing.plantUnshown("the sign-in code", "code "+userAttach12Code, "every search withholds it")
+		closing.registered(userToolLaptop)
+		closing.costsNothing(0, "the agent's own model")
+		closing.shows(userToolPhone, "the session", recorded, "its code is withheld.")
+		closing.staysHome = true
 		qualification.hold()
 	})
 }
@@ -177,7 +219,7 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 // TOOL-3's world with Sam's mail, whose desk also serves ur search.
 func userAttach12Settings(name string) *userToolWorldSettings {
 	settings := userTool3Settings(name)
-	settings.Mail = true
+	settings.Mail, settings.Close = true, "ATTACH-12"
 	configure, methods := settings.ConfigureComputer, settings.DeskMethods
 	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
 		configure(name, device)
@@ -397,19 +439,26 @@ func deliverUserAttach12(ctx context.Context, t testing.TB, world *userToolWorld
 	desk.core.BindMemberSearch(ctx, desk.device.EvsClient)
 	desk.core.SetSearchConditions(true, true, false)
 	desk.core.SetSearchForeground(true)
-	client, err := desk.core.Mail()
+	awaitUserAttach12Index(ctx, t, world, "desk", desk.core)
+}
+
+// Waits until a computer's own index holds the letter and all of its mailbox.
+func awaitUserAttach12Index(ctx context.Context, t testing.TB, world *userToolWorld, name string, core *sidecar.Sidecar) {
+	t.Helper()
+	client, err := core.Mail()
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := ""
-	defer func() { t.Logf("the desk's index last found %s", found) }()
-	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in the desk's index", func(step context.Context) (bool, error) {
+	defer func() { t.Logf("the %s's index last found %s", name, found) }()
+	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in the "+name+"'s index", func(step context.Context) (bool, error) {
 		window, cancel := context.WithTimeout(step, 20*time.Second)
 		defer cancel()
-		synced := desk.core.RunSearchBackgroundSync(window)
+		synced := core.RunSearchBackgroundSync(window)
 		hits, err := searchUserAttach12(window, client)
-		found = fmt.Sprintf("%+v, %v, synced %v", hits, err, synced)
-		return len(hits) != 0, nil
+		status, statusErr := core.GetSearchStatus(&world.mail.mailbox.MailboxId)
+		found = fmt.Sprintf("%+v, %v, synced %v, status %+v, %v", hits, err, synced, status, statusErr)
+		return len(hits) != 0 && status != nil && status.IndexOn && status.AllMissingByteCount == 0, nil
 	})
 }
 
@@ -449,6 +498,9 @@ func searchUserAttach12Phone(ctx context.Context, t testing.TB, world *userToolW
 	t.Helper()
 	indexer := world.network.Clients[len(world.network.Clients)-1]
 	defer hostTierIndexer(ctx, t, world.network, indexer)()
+	// a computer asked for a mailbox it doesn't hold yet refuses it, and the phone asks it for that one no more for ten
+	// minutes (RemoteRefusedTimeout)
+	awaitUserAttach12Index(ctx, t, world, "indexer", indexer.Sidecar())
 	search := world.phone.app.GetSearch()
 	if search == nil {
 		t.Fatal("Sam's phone has no search")
@@ -491,8 +543,8 @@ func searchUserAttach12Phone(ctx context.Context, t testing.TB, world *userToolW
 		}
 		return hits, served, fmt.Sprintf("%+v", page.progress)
 	}
-	last := ""
-	defer func() { t.Logf("the phone last found %s", last) }()
+	first, last := "", ""
+	defer func() { t.Logf("the phone first found %s, and last %s", first, last) }()
 	var hits []string
 	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in the phone's served search", func(step context.Context) (bool, error) {
 		window, cancel := context.WithTimeout(step, 20*time.Second)
@@ -502,6 +554,7 @@ func searchUserAttach12Phone(ctx context.Context, t testing.TB, world *userToolW
 		var progress string
 		hits, served, progress = find(userAttach12Word)
 		last = fmt.Sprintf("%q, %s, synced %v", hits, progress, synced)
+		first = cmp.Or(first, last)
 		return served && len(hits) != 0, nil
 	})
 	if len(hits) != 1 || !strings.Contains(hits[0], "Tarragon Seeds code") {

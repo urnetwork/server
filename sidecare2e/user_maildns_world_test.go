@@ -551,25 +551,20 @@ type maildnsSetNetworkArgs struct {
 	// the network paid once, and is on Pro by it
 	Verified bool
 	Pro      bool
-	// the network never paid: where the variant gives it a plan, credits pay for that
-	OnCredits bool
+	// the network never paid, and its owner proved no address
+	Unverified bool
 	// the grants of its document beside the smoke world's
 	Grants []string
 }
 
-// Has credits pay for the plan that the hosted variant's world gives a network, which so has never paid for anything.
-func maildnsSetPutOnCredits(ctx context.Context, networkId server.Id) (returnErr error) {
-	server.HandleError(func() {
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET paid = false WHERE network_id = $1`, networkId))
-		})
-		if model.UpdateNetworkVerified(ctx, networkId) {
-			returnErr = fmt.Errorf("network %s, which never paid, reads verified", networkId)
-		}
-	}, func(err error) {
-		returnErr = fmt.Errorf("a plan on credits: %w", err)
+// Makes a new network one that has nothing verified: its owner's address is not proven yet, and credits pay for the plan
+// that the hosted variant's world gives it.
+func (self *maildnsSet) unverify(ctx context.Context, t testing.TB, network *WorldNetwork) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET net_revenue_nano_cents = 0, subsidy_net_revenue_nano_cents = 0 WHERE network_id = $1`, network.NetworkId))
 	})
-	return
+	unverifyUserTierPlanAccount(ctx, t, network)
 }
 
 // Opens name's network, on Pro in the hosted world and on Community in the other: a laptop whose mail runs and is off,
@@ -599,8 +594,8 @@ func (self *maildnsSet) addNetwork(ctx context.Context, t testing.TB, name strin
 		opened.tier = model.NetworkTierPro
 	}
 	check(worldAgeNetwork(ctx, network.NetworkId, mail.SenderNetworkAge))
-	if args.OnCredits && !self.store() {
-		check(maildnsSetPutOnCredits(ctx, network.NetworkId))
+	if args.Unverified {
+		self.unverify(ctx, t, network)
 	}
 	if args.Verified || args.Pro {
 		check(world.VerifyNetwork(ctx, network, args.Pro, nil))

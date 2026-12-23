@@ -527,10 +527,22 @@ func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, desc
 	return program.Id
 }
 
+// The shared close of one of BOT-10's cases at the desk.
+func newUserBot10Close(t *testing.T) *userParDeskClose {
+	t.Helper()
+	return newUserParDeskClose(t, "BOT-10", "default", &userParDeskReads{
+		Once:   "the model's script holds each turn to one request, and a turn left over fails the desk (withUserParDesk)",
+		Money:  "the models run on Dana's own machines and the world has no broker, so nothing can be charged",
+		Record: "Dana's second device opens the signed sessions (userBot10Night.checkRecord, userParMachine.record)",
+		Screen: "each step compares the app, the terminal, the phone's card and the program's page with what was checked",
+	})
+}
+
 // Dana's agents say they are done, and each result says what was checked: on her laptop, in her enclave, and at night.
 func TestE2eUserBot10(t *testing.T) {
+	closing := newUserBot10Close(t)
 	container := newUserParContainer(t)
-	args := &userParDeskArgs{Who: "dana", Models: userBot10Models(), Build: container, Device: func(settings *sidecar.SidecarSettings) {
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: userBot10Models(), Build: container, Device: func(settings *sidecar.SidecarSettings) {
 		settings.Skill.StatusMinInterval = time.Second
 	}}
 	withUserParDesk(t, "BOT-10", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
@@ -567,7 +579,7 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 	const ask, title = "Add the orchard visit to my calendar.", "Orchard visit"
 	qualification := readUserToolQualification(t, "BOT-10")
 	settings := userTool3Settings("dana-visit")
-	settings.Timeout = 5 * time.Minute
+	settings.Timeout, settings.Close = 5*time.Minute, "BOT-10"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		dana := openUserTool3(ctx, t, world)
 		desk, days := world.desk, dana.days
@@ -628,11 +640,19 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 		}
 		reader := world.phoneRecord.SessionReader()
 		qualification.interruptRead(ctx, t, world.World, reader, world.vaultId, agent.Run().Id())
-		if signed := dana.session(ctx, reader, agent.Run().Id(), "The visit is on your calendar at ten."); !strings.Contains(signed, title) {
+		signed := dana.session(ctx, reader, agent.Run().Id(), "The visit is on your calendar at ten.")
+		if !strings.Contains(signed, title) {
 			t.Fatal("the signed run misses the event the agent wrote")
 		}
 		dana.requireNoCredential(desk.events.shown(), dana.logged())
 		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword, "an event's title": title})
+		closing := world.closing
+		closing.plant(map[string]string{"what Dana asked": ask, "an event's title": title})
+		closing.once("calendar event", dana.titles, title)
+		closing.costsNothing(0, "the agent's own model")
+		closing.Screens().Says(userToolLaptop, userToolAppShown, want.Detail)
+		closing.shows(userToolPhone, "the run's session", signed, title)
+		closing.asksThePerson(t)
 		qualification.hold()
 	})
 }
@@ -642,7 +662,7 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 // model a run falls back on.
 func TestE2eUserBot10Laptop(t *testing.T) {
 	const strict = "strict"
-	args := &userParDeskArgs{Who: "dana", Models: append(userBot10Models(), userParDeskModel(strict, sidecar.HarnessStrengthStrong))}
+	args := &userParDeskArgs{Who: "dana", Close: newUserBot10Close(t), Models: append(userBot10Models(), userParDeskModel(strict, sidecar.HarnessStrengthStrong))}
 	withUserParDesk(t, "BOT-10", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const name = "dana-notes"
 		agent := desk.laptop.open(ctx, t, name, userParDeskModelName(userBot10Cheap))
@@ -709,7 +729,9 @@ func TestE2eUserBot10Laptop(t *testing.T) {
 		if agents := desk.laptop.harness.Agents(); len(agents) != 1 {
 			t.Fatalf("%d agents run after the refused launch", len(agents))
 		}
+		runId := agent.Run().Id()
 		agent.finish(t)
+		desk.laptop.record(ctx, t, runId, agent.model)
 
 		// the strong default: a broken file is refused at the write, with the parser's error
 		const jsonPrompt, path = "List both servers.", "servers.json"
@@ -728,7 +750,9 @@ func TestE2eUserBot10Laptop(t *testing.T) {
 			t.Fatalf("the broken write was answered %q", call.text)
 		}
 		checkUserBot10End(t, events, from, userBot10Passed("files parse ("+path+")"))
+		runId = keeper.Run().Id()
 		keeper.finish(t)
+		desk.laptop.record(ctx, t, runId, keeper.model)
 		if desk.stock.chaos {
 			desk.outage(ctx, t, desk.laptop.source(ctx, t, map[string]string{"notes.md": desk.canary("the day's notes") + "\n"}), "notes.md")
 		}

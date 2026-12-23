@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -558,20 +559,23 @@ func issueUserTeamDomainLeaf(t testing.TB, ctx context.Context, stack *dnsCertsS
 		if err := publisher.Component.CertManager().Sync(ctx); err != nil {
 			return err
 		}
-		if _, err := orderer.RunOnce(ctx); err != nil {
+		pass, err := orderer.RunOnce(ctx)
+		if err != nil {
 			return err
 		}
 		rows, err := dnsCertsCustomCerts(ctx, publisher.Network.NetworkId)
 		if err != nil {
 			return err
 		}
+		states := []string{}
 		for _, row := range rows {
 			if row.CustomHost == host && row.SidecarId == publisher.SidecarId && row.State == sidecar.TlsCertStateCustomIssued {
 				leaf, err = dnsCertsVerifyChain(row.Chain, stack.Pebble.Roots, []string{host}, time.Now())
 				return err
 			}
+			states = append(states, fmt.Sprintf("%s of %s is %s %s", row.CustomHost, row.SidecarId, row.State, row.CustomReason))
 		}
-		return errors.New("the publishing device's custom certificate is still pending")
+		return fmt.Errorf("the publishing device %s's custom certificate is still pending: rows %q, the last pass %+v", publisher.SidecarId, states, pass)
 	}); err != nil {
 		t.Fatalf("issue the valid custom leaf with the delegated DNS-01 challenge: %v (%s)", err, stack.DescribeCerts())
 	}

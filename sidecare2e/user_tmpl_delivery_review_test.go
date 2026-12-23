@@ -120,11 +120,14 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		branch := "ur/guardrails/" + world.monday(ctx, t, 1)
 		tap := world.waiting(ctx, t, tmplDeliveryOpens)
 		works, asked := judged()
-		if len(works) != 1 || works[0].Attempt != 1 || works[0].Answer != "Checked every error these functions drop." || !strings.Contains(works[0].Preview, tmplDeliveryOpens) ||
+		if len(works) != 1 || works[0].Attempt != 1 || works[0].Answer != "Checked every error these functions drop." || !strings.HasPrefix(works[0].Preview, "Open one draft pull request in "+repository+": ") ||
 			!strings.Contains(works[0].Preview, branch) || !slices.ContainsFunc(works[0].Checks, func(check sidecar.ProgramTemplateRunCheck) bool {
 			return check.Name == "errcheck" && check.Fixed == 20 && check.Left == 40
 		}) {
-			t.Fatalf("the reviewer was asked %d times before the tap, with %+v", len(works), works)
+			for _, work := range works {
+				t.Logf("attempt %d for %q after %q, with %+v", work.Attempt, work.Preview, work.Answer, work.Checks)
+			}
+			t.Fatalf("the reviewer was asked %d times before the tap", len(works))
 		}
 		changed := 0
 		for name, text := range works[0].Tree {
@@ -182,10 +185,15 @@ func TestE2eUserIrev10Template(t *testing.T) {
 		world.merge(ctx, t, repository, tmplDeliveryNumber(t, second), tmplChecksDana)
 		qualification.checkpoint(t, world.World)
 
-		// off on its card, the same work goes to her tap unjudged
+		// off in its settings, the same work goes to her tap unjudged. A template's page names no reviewer (QD-2203), so
+		// the version she approved is read
 		world.reviewerOff(ctx, t, installed, approved, repository, preview.Name)
-		if card := userReviewCard(t, world.laptop.app, installed.Program); card.Choice != "none" {
-			t.Fatalf("the program's card shows the reviewer %+v", card)
+		store, err := world.laptop.core.ProgramStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version, err := store.Get(ctx, installed.Program); err != nil || version.Program.Agents[0].Spec.Reviewer == nil || version.Program.Agents[0].Spec.Reviewer.On {
+			t.Fatalf("the approved program still has its reviewer: %v", err)
 		}
 		world.monday(ctx, t, 3)
 		tap = world.waiting(ctx, t, tmplDeliveryOpens)

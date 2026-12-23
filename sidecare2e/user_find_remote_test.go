@@ -213,6 +213,8 @@ func TestE2eUserFind2Archive(t *testing.T) {
 		}
 		cutEvsAt(beforeSearch)
 
+		// the phone's own start, as its leases and the first rounds of its indexes, is no part of typing
+		awaitUserFindStill(ctx, t, func() int { return len(privacy.RequestLog("")) })
 		beforeTyping := len(privacy.RequestLog(""))
 		typed := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{
 			Text: olderQuery, RepoIds: repos, Scope: sdk.SidecarSearchScopeLatest,

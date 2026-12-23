@@ -371,6 +371,7 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 			t.Fatalf("the phone's card does not name %q: %s", want, shown.Text)
 		}
 	}
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, "anyone signed in with a URnetwork account")
 	shared, err := shares.Share(ctx, review.ReviewId, true)
 	if err != nil || shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
 		t.Fatalf("the approved share: %+v, %v", shared, err)
@@ -641,6 +642,7 @@ func (self *programShareWorld) checkPublic(ctx context.Context, t testing.TB, br
 			t.Fatalf("the public page lacks %q", want)
 		}
 	}
+	sayUserReview("a visitor", "the share's page", string(body), programShareName, programShareDescription)
 	for _, private := range []string{"counter", "Shelf counter", "checker", irevWorker, programShareInstructions} {
 		if strings.Contains(string(body), private) {
 			t.Fatalf("the public page shows %q", private)

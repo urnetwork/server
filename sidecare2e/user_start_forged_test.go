@@ -305,6 +305,10 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			t.Fatalf("the log moved from %d to %d on Ben's approval", before, tip)
 		}
 
+		if err := closing.Surprises().Expect("Ben's own device warns of a device under his name that none of his signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		newCasePerson(closing, "ana", nil).approve(ctx, t, "ana's phone", phone.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, identity.SidecarId.String()},
 		})
@@ -327,9 +331,11 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			t.Fatal(err)
 		}
 		readUserTeam5Version(ctx, t, laptopFiles.Repo(repoId), userTeam5Version{path: "plan.md", ack: ack, content: note, signer: ana.Sidecar().Identity().SidecarId})
+		closing.Screens().Showed("ben's laptop", "plan", note)
 
 		closing.Plant(capture, "plan", note)
 		closing.Screens().Says("ana's phone", "approval", number)
+		closing.Screens().Says("ben's laptop", "plan", note)
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: config,
 			deviceNames: map[sidecar.Id]string{

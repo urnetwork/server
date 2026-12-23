@@ -435,6 +435,10 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 	if err := self.prepareProduct(target, sidecar.DefaultEnclaveContainerSettings().SetupResolverAddress); err != nil {
 		return nil, err
 	}
+	egress, removeEgress, err := installUserImportEgress(ctx, core, sidecar.EnclaveEgressMode(file.Egress))
+	if err != nil {
+		return nil, fmt.Errorf("put the import's room on its egress: %w", err)
+	}
 	var driver sidecar.ProgramImportDriver = &userImportProductDriver{room: self}
 	if self.world.settings.ProductDriver != nil {
 		driver = self.world.settings.ProductDriver(self)
@@ -464,15 +468,41 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 			return self.container, service, err
 		},
 		Driver: driver, Writes: self.product.writes, Log: self.room.guest.Settings.Log,
-		Egress: func() sidecar.EnclaveEgressMode { return sidecar.EnclaveEgressMode(file.Egress) },
+		Egress: func() sidecar.EnclaveEgressMode {
+			if applied, ok := egress.Applied(); ok {
+				return applied.Mode
+			}
+			return ""
+		},
 	})
 	if err != nil {
+		removeEgress()
 		return nil, fmt.Errorf("host the import's room: %w", err)
 	}
 	return &sidecar.EnclaveDaemonService{Done: hosted.Done(), Close: func() {
 		binding.Close()
 		hosted.Close()
+		removeEgress()
 	}}, nil
+}
+
+// Applies the egress mode the room was launched with by the daemon's own plan, over the routes and packet filter of a
+// machine that has none, before the room serves.
+func installUserImportEgress(ctx context.Context, core *sidecar.Sidecar, mode sidecar.EnclaveEgressMode) (*sidecar.EnclaveEgressPlan, func(), error) {
+	edge := &par15RoomEdge{}
+	firewall := sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: edge})
+	if err := firewall.Install(ctx, &sidecar.EnclaveFirewallPlan{TunInterface: "ur-ur", Mode: sidecar.EnclaveEgressNone}); err != nil {
+		return nil, nil, err
+	}
+	plan, err := sidecar.NewEnclaveEgressPlan(&sidecar.EnclaveEgressPlanArgs{Tun: edge, Firewall: firewall})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: mode}); err != nil {
+		return nil, nil, err
+	}
+	remove, err := core.InstallWebFetchEnclaveEgress(plan)
+	return plan, remove, err
 }
 
 // A command of the daemon's as the container of this room runs it: its container paths mapped into the root, and what the

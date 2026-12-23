@@ -55,11 +55,15 @@ type prog3Settings struct {
 	LiveTravel time.Duration
 	// How long a device's claim on a run lasts, past every move of the clock.
 	SessionClaim time.Duration
+	// How often a wait asks an app again, and how often one that outlasts StatusRefresh does. In hosted storage each
+	// answer reads the program's entries from the servers, and the privacy check keeps every byte of that in memory.
+	Poll, LongPoll time.Duration
 }
 
 func defaultProg3Settings() *prog3Settings {
 	return &prog3Settings{CaseTimeout: 8 * time.Minute, StatusRefresh: time.Minute, OfflineAfter: 2 * time.Minute,
-		StatusTravel: 15 * time.Second, LiveTravel: 5 * time.Second, SessionClaim: 24 * time.Hour}
+		StatusTravel: 15 * time.Second, LiveTravel: 5 * time.Second, SessionClaim: 24 * time.Hour,
+		Poll: 250 * time.Millisecond, LongPoll: 2 * time.Second}
 }
 
 // The longest a change may take to the phone through the status file.
@@ -136,6 +140,8 @@ func withProg3World(t *testing.T, run *userVariantRun, play func(testing.TB, con
 		// the network's wakes are on, as they are for every network that has phones
 		variant.Configure = append(variant.Configure, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			// Dana names her devices one after another here, and a network saves one settings snapshot a minute
+			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		})
 		names := []string{prog3PhoneName, prog3LaptopName, prog3BuildName, prog3TabletName}
 		variant.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
@@ -261,11 +267,7 @@ func (self *prog3World) openDevices(ctx context.Context, t testing.TB, directory
 	if self.repoId, err = sidecar.IdFromBytes(notesId.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	vault, err := laptop.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	self.vault = vault.RepoId()
+	self.vault = awaitWorldMemberVault(ctx, t, laptop.ConfigFollower(), memberId)
 	agents, err := laptop.AgentsClient()
 	if err != nil {
 		t.Fatal(err)
@@ -439,8 +441,12 @@ func (self *prog3World) await(ctx context.Context, t testing.TB, app *sdk.Sideca
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	poll := self.settings.Poll
+	if self.settings.StatusRefresh < limit {
+		poll = self.settings.LongPoll
+	}
 	status, last := &sidecar.ProgramStatus{}, ""
-	if err := s5Wait(ctx, func() error {
+	if err := s5WaitEvery(ctx, poll, func() error {
 		raw, err := app.Programs().Status(program.String())
 		if err != nil {
 			// the program's definition or its agents' cards have not reached the device

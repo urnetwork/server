@@ -62,7 +62,13 @@ func (self *bwCase) restartsBw9(t testing.TB) {
 func (self *bwCase) mailBw9(ctx context.Context, t testing.TB, deliveries ...*bwDelivery) {
 	t.Helper()
 	if err := deliverBwMail(ctx, self.World, self.Dns, self.settings.Sender, deliveries...); err != nil {
-		t.Fatal(err)
+		// the edge tells a sender nothing of why it found no receiver: its own count and the laptop's status do
+		status, statusErr := self.Receiver.Mail(ctx, t).Status(ctx)
+		receiver := fmt.Sprintf("no status: %v", statusErr)
+		if statusErr == nil {
+			receiver = fmt.Sprintf("running %t, listening %t, serving %t, %q", status.Receiver.Running, status.Receiver.Listening, status.Receiver.Serving, status.Receiver.Problem)
+		}
+		t.Fatalf("%v\nthe laptop's receiver: %s\nthe edge's sessions: %v", err, receiver, offlineMailWakeCounters())
 	}
 	for _, delivery := range deliveries {
 		self.draws[sidecar.QuotaMeterMx] += int64(len(delivery.Message.Body))
@@ -180,6 +186,24 @@ func (self *bwApp) requireBw9Filter(ctx context.Context, t testing.TB, what stri
 	if got := self.bw9Filter(ctx, t); got != want {
 		t.Errorf("%s, the filter has learned %d messages as spam and %d as not spam, not %d and %d", what, got.Spam, got.NotSpam, want.Spam, want.NotSpam)
 	}
+}
+
+// Waits until the device reads from the store again, once the laptop that holds a Community network's store is back:
+// until it has found the laptop it says that the store's holder is offline, and nothing else.
+func (self *bwApp) awaitBw9Holder(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.home.await(ctx, t, "the "+self.Name+" to find the store's holder again", func() error {
+		history := bwAnswer(ctx, t, "open the "+self.Name+"'s history", func(callback connect.ApiCallback[*sdk.SidecarBlockHistory]) {
+			self.app.GetMail().GetBlockHistory(callback)
+		})
+		switch {
+		case history != nil && history.Ok:
+			return nil
+		case history == nil || history.Code != sidecar.EvsHolderOfflineCode:
+			t.Fatalf("the %s's history did not open: %+v", self.Name, history)
+		}
+		return errors.New(history.Message)
+	})
 }
 
 // Waits until the device's history says state of key, and answers its entry.

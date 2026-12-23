@@ -50,6 +50,10 @@ func TestE2eUserTmpl19(t *testing.T) {
 				t.Fatalf("answer %s at the desk: %v", method.Name, err)
 			}
 		}
+		// the daemon's follower runs the desk's record, which carries an approved schedule to its enclave
+		if _, err := desk.core.AddComponent(sidecar.NewRecordComponent(desk.record)); err != nil {
+			t.Fatalf("run the desk's record: %v", err)
+		}
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
@@ -58,6 +62,10 @@ func TestE2eUserTmpl19(t *testing.T) {
 		link := world.reach(ctx, t, room, desk.core)
 		guest := room.room.guest.Sidecar()
 		host.runsIn(guest.Identity().SidecarId, name)
+		// the image's daemon attaches this (sidecar/cli/daemon_clients.go), which hears what is new in Dana's vault
+		if _, err := guest.AddComponent(sidecar.NewEvsComponent(guest.EvsClient())); err != nil {
+			t.Fatalf("have %s hear Dana's vault: %v", name, err)
+		}
 		installTemplateHost(t, ctx, guest, host)
 		func() {
 			host.stateLock.Lock()
@@ -72,8 +80,11 @@ func TestE2eUserTmpl19(t *testing.T) {
 		t.Cleanup(stop)
 		defer func() {
 			if t.Failed() {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+				defer cancel()
 				words, _ := hosted.reported(sidecar.Id{})
-				t.Logf("%s's schedules reported:\n%s", name, words)
+				t.Logf("%s's schedules reported:\n%s\nand it reads\n%s", name, words, guest.DescribeEnclaveProgramsForTest(ctx))
+				t.Logf("the desk's record is sent with %v, and it reads\n%s", desk.record.Flush(ctx), desk.core.DescribeEnclaveProgramsForTest(ctx))
 			}
 		}()
 
@@ -116,6 +127,19 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if len(delivered) != 1 {
 			t.Fatalf("%d installs were delivered", len(delivered))
 		}
+		// she merges once the first run ended, which proves its checkout again after it delivered
+		awaitPassiveVaultT3(t, ctx, name+" to end its first run", func(step context.Context) (bool, error) {
+			words, _ := hosted.reported(sidecar.Id{})
+			if strings.Contains(words, ": "+sidecar.ProgramScheduleStopped+" due ") {
+				return false, fmt.Errorf("it ended as %s", words)
+			}
+			return strings.Contains(words, ": "+sidecar.ProgramScheduleCompleted+" due "), step.Err()
+		})
+		if record, err := guest.Record(); err != nil {
+			t.Fatal(err)
+		} else if err := record.Flush(ctx); err != nil {
+			t.Fatalf("send how %s's first run ended: %v", name, err)
+		}
 		host.merge(delivered[0])
 		if devices := host.runDevices(); len(devices) != 0 {
 			t.Fatalf("the install opened %d runs", len(devices))
@@ -125,11 +149,12 @@ func TestE2eUserTmpl19(t *testing.T) {
 		// what starts nothing
 		asks := func(reply string, more ...string) *userFlTerminal {
 			t.Helper()
-			question := runs
+			// the template's id is enough where she has one program made from it
+			question, named := runs, "guardrails"
 			if len(more) != 0 {
-				question = "Run program " + program.String() + " with these inputs on enclave build2?"
+				question, named = "Run program "+program.String()+" with these inputs on enclave build2?", program.String()
 			}
-			return desk.cli.converse(ctx, []userFlAnswer{{question: question, reply: reply}}, append([]string{"program", "run", program.String()}, more...)...)
+			return desk.cli.converse(ctx, []userFlAnswer{{question: question, reply: reply}}, append([]string{"program", "run", named}, more...)...)
 		}
 		if declined := asks("n"); declined.err != nil || !strings.Contains(declined.output, "Nothing started.") {
 			t.Fatalf("Dana's no: %v\n%s", declined.err, declined.output)
@@ -190,7 +215,8 @@ func TestE2eUserTmpl19(t *testing.T) {
 		}
 		qualification.checkpoint(t, world.World)
 		userEncShowed(closing, "laptop", "ur program new", asked, map[string]string{"the repository": repository})
-		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": name})
+		// the scan for what no service may hold takes eight bytes or more, and the name alone has six
+		userEncShowed(closing, "laptop", "ur program run", started.output, map[string]string{"the enclave's name": "enclave " + name})
 		world.finishClose(ctx, t, closing, room)
 		qualification.finish(t)
 	})

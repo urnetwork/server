@@ -42,8 +42,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Dana's approved draft survives a relay crash after the effect, before its reply.
 func TestE2eUserRec2(t *testing.T) {
+	runUserRec2(t, newUserVariantRun(t, "REC-2", userVariantHosted, userVariantStore, userVariantIsland))
+}
+
+// Dana's approved draft survives a relay crash after the effect, before its reply. Her run is tainted by mail that
+// really came from outside, which her own `ur` cannot take within REC-2's five minutes.
+func TestE2eUserRec2HostedRelayCrash(t *testing.T) {
 	stock := readUserRecordApprovalStock(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
@@ -227,6 +232,13 @@ func testUserRecordApproval(t *testing.T, crashAfterEffect bool, stock *userReco
 		capture := world.T3().Net().Capture()
 		authorization := sidecartest.NewPrivacyCapture()
 		captureUserRecordEvs(t, world, capture, authorization)
+		// the key a listener's tickets are admitted by, which the socket service keeps in that listener's lease and gives
+		// it (DESIGN D-SOCK-23)
+		for _, view := range []*sidecartest.PrivacyCapture{capture, authorization} {
+			if err := view.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		canary := func(label string) string {
 			value := capture.CanaryText(label)
 			authorization.Forbid(label, []byte(value))

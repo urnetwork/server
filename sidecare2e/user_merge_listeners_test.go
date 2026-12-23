@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/device"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -34,6 +35,8 @@ const (
 	merge17Desktop = "dana-desktop"
 	merge17Site    = "synthetic garden site"
 	merge17Notes   = "synthetic garden notes"
+	// an effect of the case: what the laptop hides
+	merge17Hide = "hide on the laptop"
 	// two of the ports a browser opens, so each also has a name the bridge announces
 	merge17SitePort  = 3000
 	merge17NotesPort = 5173
@@ -52,32 +55,44 @@ type merge17Computer struct {
 func TestE2eUserMerge17(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "MERGE-17", 3)
+	closing := newCaseClose(t, "MERGE-17", nil)
+	closing.leaveOut("the case buys and sends nothing", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a filter, a hide and an unhide sign nothing: the case holds the network's log to the pin it had before the first of them", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newMerge17World(t)
+		world := newMerge17World(t, closing)
 		defer world.world.Close()
 		defer world.Close()
 		ctx, cancel := world.world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		capture := world.world.T3().Net().Capture()
 		for _, label := range []string{merge17Site, merge17Notes} {
-			capture.Forbid(label, []byte(label))
+			closing.Plant(closing.currentCapture(), label, label)
 		}
 		laptop, desktop := merge17Computers(ctx, t, world)
 		merge17Publish(ctx, t, laptop)
 		merge17Await(ctx, t, desktop, "Dana's first list", "", merge17SitePort, merge17NotesPort)
+		listed := desktop.run(t, ctx, "listeners", "--json", "--device="+merge17Laptop)
+		closing.Screens().Showed(irevDesktop, "ur listeners --device", listed)
+		closing.Screens().Says(irevDesktop, "ur listeners --device", merge17Site, merge17Notes)
+		tip := world.tip()
 		qualification.checkpoint(t, world.world)
 
 		merge17Filter(ctx, t, laptop, desktop)
-		if output := laptop.run(t, ctx, "listeners", "hide", "device"); output != "hidden     device\n" {
+		output := laptop.run(t, ctx, "listeners", "hide", "device")
+		if output != "hidden     device\n" {
 			t.Errorf("ur listeners hide device: %s", output)
 		}
+		closing.Effects().Did(merge17Hide, "device")
 		merge17Await(ctx, t, desktop, "the hidden laptop", "hidden")
-		if shown := laptop.run(t, ctx, "bridge", "devices"); !strings.Contains(shown, "hidden     this device, whole\n") || strings.Contains(shown, "published ") {
+		shown := laptop.run(t, ctx, "bridge", "devices")
+		if !strings.Contains(shown, "hidden     this device, whole\n") || strings.Contains(shown, "published ") {
 			t.Errorf("the hidden laptop's own discovery view:\n%s", shown)
 		}
+		closing.Screens().Showed(irevLaptop, "ur bridge devices", shown)
+		closing.Screens().Says(irevLaptop, "ur bridge devices", "hidden     this device, whole")
 		qualification.checkpoint(t, world.world)
 
 		merge17Unhide(ctx, t, laptop, desktop)
+		closing.Effects().Undid(merge17Hide, "device")
 		if output := laptop.run(t, ctx, "listeners", "hide", fmt.Sprint(merge17NotesPort)); output != fmt.Sprintf("hidden     %d\n", merge17NotesPort) {
 			t.Errorf("ur listeners hide <port>: %s", output)
 		}
@@ -85,13 +100,30 @@ func TestE2eUserMerge17(t *testing.T) {
 		if view := merge17Discovery(ctx, t, laptop); view.HiddenDevice || !slices.Equal(view.Hides, []string{fmt.Sprintf("tcp/%d", merge17NotesPort)}) {
 			t.Errorf("one hidden port hid more: device %t, %v", view.HiddenDevice, view.Hides)
 		}
+		closing.Effects().Did(merge17Hide, fmt.Sprintf("tcp/%d", merge17NotesPort))
 		qualification.checkpoint(t, world.world)
+
+		if now := world.tip(); now != tip {
+			t.Errorf("reading, hiding and showing a list moved the network's log from %d to %d", tip, now)
+		}
+		closing.Effects().Read(merge17Hide, func(ctx context.Context) ([]string, error) {
+			view, err := merge17Json[sidecar.DaemonBridgeDevicesReply](ctx, laptop, "bridge", "devices", "--json")
+			if err != nil {
+				return nil, err
+			}
+			hides := slices.Clone(view.Hides)
+			if view.HiddenDevice {
+				hides = append(hides, "device")
+			}
+			return hides, nil
+		})
+		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
 }
 
 // Dana's network: a phone that set it up, and two computers that run a bridge. Their lists go out seconds after a change.
-func newMerge17World(t testing.TB) *ItBridgeWorld {
+func newMerge17World(t testing.TB, closing *caseClose) *ItBridgeWorld {
 	t.Helper()
 	settings := DefaultItBridgeSettings()
 	settings.Seed, settings.NetworkName, settings.HostedConfig = 17, "dana-merge17", true
@@ -99,6 +131,7 @@ func newMerge17World(t testing.TB) *ItBridgeWorld {
 	settings.CampusPrefix, settings.ClientCount = netip.Prefix{}, 2
 	settings.World = DefaultWorldSettings()
 	settings.World.NetworkCount = 0
+	closing.join(settings.World)
 	settings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	settings.World.SidecarYamlLines = append(settings.World.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	settings.World.T3 = sidecart3.DefaultT3WorldSettings()

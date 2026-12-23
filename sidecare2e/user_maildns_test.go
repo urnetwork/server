@@ -236,7 +236,7 @@ func TestE2eUserMaildns2(t *testing.T) {
 		}
 
 		// Also: Eve's network never paid. Its zone names no policy, by design, for which the app offers to verify.
-		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true, OnCredits: true})
+		eve := set.addNetwork(ctx, t, "eve", &maildnsSetNetworkArgs{Receive: true, Unverified: true})
 		eve.openApps(ctx, t)
 		eveOn := eve.enable(ctx, t)
 		policy := "_mta-sts." + eve.apex + " TXT"

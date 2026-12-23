@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -27,6 +26,8 @@ const (
 	hstr16Small  = "small-window"
 	// a window whose quarter the profile's whole set passes and its small set fits
 	hstr16SmallWindow = 48 * 1024
+	// the enclave as the case's close names it
+	hstr16Enclave = "enclave"
 )
 
 // The release's manifest of those models.
@@ -42,8 +43,7 @@ func hstr16Models() []*sidecar.InferManifestModel {
 // The world of one of the cases, whose laptop can hold a person's own service.
 func hstr16Settings(name, caseId string) *userToolWorldSettings {
 	settings := userTool4Settings(name)
-	settings.Case, settings.Models, settings.Timeout = caseId, hstr16Models(), 9*time.Minute
-	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
+	settings.Case, settings.Close, settings.Models, settings.Timeout = caseId, caseId, hstr16Models(), 9*time.Minute
 	return settings
 }
 
@@ -51,22 +51,38 @@ func hstr16Settings(name, caseId string) *userToolWorldSettings {
 type hstr16Room struct {
 	*userToolDesk
 	t       testing.TB
+	closing *userToolClose
 	profile sidecar.HarnessProfile
 	agents  int
 }
 
 // Puts the four models behind desk, whose agents run in profile.
-func openHstr16Room(t testing.TB, desk *userToolDesk, profile sidecar.HarnessProfile) *hstr16Room {
+func openHstr16Room(t testing.TB, world *userToolWorld, desk *userToolDesk, profile sidecar.HarnessProfile) *hstr16Room {
 	t.Helper()
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: hstr16Models()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	desk.model = &userToolModel{ScriptedModel: model, runs: desk.model.runs}
+	// a mentor reads its worker's own question between the markers, which taints nobody
+	desk.model = &userToolModel{ScriptedModel: model, runs: desk.model.runs, own: []string{"worker"}}
 	if err := desk.core.SetInferLocalEngine(desk.model); err != nil {
 		t.Fatal(err)
 	}
-	return &hstr16Room{userToolDesk: desk, t: t, profile: profile}
+	return &hstr16Room{userToolDesk: desk, t: t, closing: world.closing, profile: profile}
+}
+
+// Dana's agents' enclave with the four models behind it. The case's close knows it from then on.
+func openHstr16Enclave(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *hstr16Room {
+	t.Helper()
+	desk := openUserTool4Enclave(ctx, t, world, services)
+	hstr16Admitted(world, desk)
+	return openHstr16Room(t, world, desk, sidecar.HarnessProfileEnclave)
+}
+
+// What the enclave's admission signed: Dana's laptop registers her before it, since no enclave makes the agents' list.
+func hstr16Admitted(world *userToolWorld, enclave *userToolDesk) {
+	world.closing.registered(userToolLaptop)
+	world.closing.admitted(enclave.core, hstr16Enclave)
 }
 
 // One agent of the room, and the model it runs on.
@@ -91,7 +107,9 @@ func (self *hstr16Room) startWith(ctx context.Context, model string, spec *sidec
 	// every agent of Dana's has a name of its own, wherever it runs
 	place := map[sidecar.HarnessProfile]string{sidecar.HarnessProfileLocal: "laptop", sidecar.HarnessProfileEnclave: "build1"}[self.profile]
 	spec.Name, spec.Model, spec.Profile = fmt.Sprintf("%s-%s-%d", place, model, self.agents), userParDeskModelName(model), self.profile
-	return &hstr16Agent{HarnessAgent: self.startAgent(ctx, spec), room: self, model: spec.Model}
+	agent := &hstr16Agent{HarnessAgent: self.startAgent(ctx, spec), room: self, model: spec.Model}
+	self.closing.registered(map[sidecar.HarnessProfile]string{sidecar.HarnessProfileLocal: userToolLaptop, sidecar.HarnessProfileEnclave: hstr16Enclave}[self.profile])
+	return agent
 }
 
 // Reads agent's calls from index from until its run settles with stop, which is another end than its last answer.

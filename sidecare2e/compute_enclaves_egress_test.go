@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // The egress side of one room's daemon, as sidecar/cli/cmd_enclave_daemon.go composes it.
@@ -96,9 +97,11 @@ func (self *enclaveSourceApprover) answered() int {
 	return len(self.approved)
 }
 
-// Dana moves her room off the internet, straight to the provider's own network, and off it again. Then a command runs in
-// it while it has no internet: her device will no longer open the provider's network to it, and opens URnetwork's only
-// with a warning she signs. Her device asks the room itself, and its daemon applies each mode and nothing before it.
+// Dana moves her room off the internet, straight to the provider's own network, and off it again. She opens the
+// provider's network once more, stops the room and starts it: the new machine is back at none, as her phone approved it
+// before. Then a command runs in it while it has no internet: her device will no longer open the provider's network to
+// it, and opens URnetwork's only with a warning she signs; and back to none, which her phone approves anew. Her device
+// asks the room itself, and its daemon applies each mode and nothing before it.
 func TestComputeEnclaveShippedEgress(t *testing.T) {
 	runComputeEnclaveTest(t, nil, func(ctx context.Context, world *computeEnclaveWorld) {
 		t := world.t
@@ -124,7 +127,8 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 		par15RegisterSsh(t, ctx, core)
 		laptop.installRoomDial()
 		laptop.acknowledge(ctx)
-		target := laptop.mustLaunch(ctx, laptop.newSpec("orchid-egress"))
+		spec := laptop.newSpec("orchid-egress")
+		target := laptop.mustLaunch(ctx, spec)
 		laptop.openShipped()
 		room := <-rooms
 
@@ -145,7 +149,7 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 			t.Fatalf("the shipped source offers no egress choices: %v", err)
 		}
 		// the desk's own read may answer from evs's cache, which its last change has not reached yet
-		change := func(from sidecar.EnclaveEgressMode, choice sidecar.EnclaveEgressMode, warned string) {
+		change := func(from sidecar.EnclaveEgressMode, choice sidecar.EnclaveEgressMode, warned string, asks bool) {
 			t.Helper()
 			var review *sidecar.EnclaveEgressReview
 			awaitPassiveVaultT3(t, ctx, fmt.Sprintf("the desk to read %s before %s", from, choice), func(step context.Context) (bool, error) {
@@ -161,10 +165,11 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 			}
 			answered := person.answered()
 			var pending *sidecar.ApprovalPendingError
-			if err := choices.Confirm(ctx, *review, sidecar.SidecarActConfirmed); err == nil {
-				t.Fatalf("the desk changed to %s with nobody's approval", choice)
-			} else if !errors.As(err, &pending) {
-				t.Fatalf("change to %s: %v", choice, err)
+			if err := choices.Confirm(ctx, *review, sidecar.SidecarActConfirmed); errors.As(err, &pending) != asks || err != nil && !asks {
+				t.Fatalf("change from %s to %s, which asks the phone %t: %v", from, choice, asks, err)
+			}
+			if !asks {
+				return
 			}
 			awaitPassiveVaultT3(t, ctx, "the phone to answer", func(step context.Context) (bool, error) {
 				return answered < person.answered(), step.Err()
@@ -187,12 +192,28 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 			t.Errorf("an exit no device of the network is: %v", err)
 		}
 
-		change(sidecar.EnclaveEgressAuto, sidecar.EnclaveEgressNone, "")
+		change(sidecar.EnclaveEgressAuto, sidecar.EnclaveEgressNone, "", true)
 		applied(sidecar.EnclaveEgressNone, false, false)
 		// nothing ran there meanwhile, and the room says so
-		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct uses the provider's address")
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct uses the provider's address", true)
 		applied(sidecar.EnclaveEgressDirect, false, true)
-		change(sidecar.EnclaveEgressDirect, sidecar.EnclaveEgressNone, "")
+		// the network's statement still says none, as the phone approved it: the desk only takes the direct back
+		change(sidecar.EnclaveEgressDirect, sidecar.EnclaveEgressNone, "", false)
+		applied(sidecar.EnclaveEgressNone, false, false)
+
+		// a direct ends with the machine its approval named: the start is signed at auto, and the statement still says none
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressDirect, "Direct uses the provider's address", true)
+		applied(sidecar.EnclaveEgressDirect, false, true)
+		laptop.change(ctx, target, false)
+		laptop.awaitState(ctx, target.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
+		started := laptop.mustLaunch(ctx, sidecar.EnclaveLaunchSpec{Name: spec.Name, StartId: target.EnclaveId})
+		if started.EnclaveId != target.EnclaveId || started.Incarnation != 2 || started.SidecarId == target.SidecarId {
+			t.Fatalf("the start gave %+v after %+v", started, target)
+		}
+		target, room = started, <-rooms
+		if review, err := choices.Plan(ctx, target.EnclaveId, string(sidecar.EnclaveEgressDirect)); err != nil || review.Current != sidecar.EnclaveEgressNone {
+			t.Fatalf("the started room's review: %+v, %v", review, err)
+		}
 		applied(sidecar.EnclaveEgressNone, false, false)
 
 		// a command begins in the room, as its container and its SSH server tell its daemon
@@ -201,9 +222,13 @@ func TestComputeEnclaveShippedEgress(t *testing.T) {
 			!strings.Contains(err.Error(), "took untrusted input while offline") {
 			t.Errorf("the provider's network after an input taken offline: %v", err)
 		}
-		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressAuto, "untrusted input while internet access was off")
+		change(sidecar.EnclaveEgressNone, sidecar.EnclaveEgressAuto, "untrusted input while internet access was off", true)
 		applied(sidecar.EnclaveEgressAuto, true, false)
+		// auto took the first none's place, so none again is a change of its own, not the first one's outcome
+		change(sidecar.EnclaveEgressAuto, sidecar.EnclaveEgressNone, "", true)
+		applied(sidecar.EnclaveEgressNone, false, false)
 		person.require(t, sidecar.SidecarActionEnclaveCreate, sidecar.SidecarActionEgressChange, sidecar.SidecarActionEnclaveEgressDirect,
+			sidecar.SidecarActionEnclaveEgressDirect, sidecar.SidecarActionEnclaveCreate,
 			sidecar.SidecarActionEgressChange, sidecar.SidecarActionEgressChange)
 		laptop.change(ctx, target, true)
 	})

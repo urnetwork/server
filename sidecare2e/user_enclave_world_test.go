@@ -4,10 +4,11 @@
 // with `ur enclave` answered at the desk by the methods ur daemon registers (sidecar/cli/cmd_enclave_*.go, which is a
 // main package), and the desk's own egress acts.
 //
-// Two seams have an interface and no implementation in a release: the provision source with its egress host, and the
-// report of whether an enclave took untrusted input while offline. This world fills them, and the broker's enclave
-// authority where a case does not install the deployment's own (installDeployment), so a case over it is no evidence of
-// what it fills.
+// Two things stand in for the product's own here: the desk's provision source with its egress host, and the report of
+// whether an enclave took untrusted input while offline. The source a release ships (sidecar.EnclaveBrokerProvision) runs
+// in compute_enclaves_source_test.go and compute_enclaves_egress_test.go. The broker's enclave authority is a stand-in
+// too where a case does not install the deployment's own (installDeployment). A case over this world is no evidence of
+// any of them.
 package sidecare2e
 
 import (
@@ -187,6 +188,39 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 			}
 		}()
 		run(ctx, t, self)
+	})
+}
+
+// Runs the broker again on the installation its configuration describes, under the policy it reads, and waits until it
+// knows Dana's network: a broker that has not read a network yet answers its first request unavailable.
+func (self *userEncWorld) installDeployment(ctx context.Context) {
+	self.enclaves.verified.Store(self.compute.brokerPolicy())
+	self.enclaves.installDeployment()
+	self.compute.awaitBroker(ctx)
+	self.compute.awaitCaller(ctx, self.desk.device)
+}
+
+// The enclave and Dana's desk sync the calendar link her devices keep sealed, as each does by itself every few minutes:
+// the enclave asks for its secret and the desk seals it a copy. Returns once the enclave holds it.
+func (self *userEncWorld) shareLink(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, repoId sidecar.Id) {
+	t.Helper()
+	asks, err := guest.DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := self.desk.core.DeviceSealKeeper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the calendar's secret to be sealed to the enclave", func(step context.Context) (bool, error) {
+		synced, err := asks.SyncRepo(step, repoId)
+		if err == nil && len(synced.Held) == 0 {
+			_, err = answers.SyncRepo(step, repoId)
+		}
+		if err != nil && churnLoadTransient(err) == "" {
+			return false, err
+		}
+		return err == nil && 0 < len(synced.Held), nil
 	})
 }
 
@@ -391,6 +425,8 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 	methods = append(methods, userEncSettingMethods("enclave.egress_plan", "enclave.egress", core.EnclaveEgressChoices)...)
 	methods = append(methods, userEncSettingMethods("enclave.keeper_plan", "enclave.keeper", core.EnclaveKeeperSettings)...)
 	for _, method := range methods {
+		// as in ur's own daemon: a release waits for its person's approval
+		method.Long = method.Long || method.Name == "enclave.release"
 		if err := desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatalf("answer %s at the desk: %v", method.Name, err)
 		}
@@ -819,7 +855,7 @@ func (self *userEncPhone) awaitLongTurn(ctx context.Context, t testing.TB, agent
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		if self.broken != nil {
-			return false, self.broken
+			return false, fmt.Errorf("%w; the enclave's model answered with these faults: %q", self.broken, self.modelFaults())
 		}
 		read = slices.DeleteFunc(slices.Clone(self.events), func(event *sidecar.HarnessEvent) bool { return event.Agent != agentId || event.Seq <= from })
 		return slices.ContainsFunc(read, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled }), step.Err()
@@ -873,15 +909,24 @@ func (self *userEncPhone) check(t testing.TB) {
 	if remaining := self.model.Remaining(); remaining != 0 {
 		t.Errorf("the enclave's agents never asked for %d turns", remaining)
 	}
+	for _, fault := range self.modelFaults() {
+		t.Error(fault)
+	}
+}
+
+// Each call the enclave's model refused, with the message it was asked last.
+func (self *userEncPhone) modelFaults() []string {
+	faults := []string{}
 	for index, call := range self.model.Calls() {
 		if call.Err != nil {
 			asked := ""
 			if messages := call.Request.Messages; len(messages) != 0 {
 				asked = messages[len(messages)-1].Text()
 			}
-			t.Errorf("model call %d in the enclave: %v, asked %.500q", index+1, call.Err, asked)
+			faults = append(faults, fmt.Sprintf("model call %d in the enclave: %v, asked %.500q", index+1, call.Err, asked))
 		}
 	}
+	return faults
 }
 
 // What a bash call of an agent's answered.

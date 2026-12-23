@@ -4,8 +4,7 @@
 // a Spam card, message by message and at most twenty, and nothing from a list she leaves, from the scores it gave or
 // from the mail it filed itself.
 //
-// The case also names the model Dana picked for spam, which must hear of no decision. No product code lets a person
-// pick one (§15.9.2's Q-UI-42 is not built), so there is nothing here that could be told.
+// The case also names the model Dana picked for spam, which must hear of no decision: TestE2eUserBw11Model.
 
 package sidecare2e
 
@@ -156,4 +155,10 @@ func TestE2eUserBw11(t *testing.T) {
 		}
 		bw.statements = append(bw.statements, userBwSecretBy(t, bw))
 	}, "strangers.example", "friends.example", "lantern.example", "prizes.example", "harbor.example")
+}
+
+// What BW-11 holds beyond her own filter: the model Dana picked for spam receives none of her decisions, by a scripted
+// model that counts what it is asked.
+func TestE2eUserBw11Model(t *testing.T) {
+	t.Skip("no model can be chosen for spam yet (DESIGN 15.9's Mail tools, Q-UI-42): the sdk's inbox names no model for a verdict (sidecar_mail_inbox.go), so there is none that a decision could reach")
 }

@@ -217,9 +217,8 @@ func TestE2eUserImp4(t *testing.T) {
 			t.Fatalf("the failed setup's page reads %s, %+v", failed.Phase, failed.Live)
 		}
 		ended := world.roomBeside(t, room, hooked)
-		if state := ended.room.state(); state != "deleted" {
-			t.Errorf("the failed Get left its room %s", state)
-		}
+		world.expectRoomEnds(closing, ended)
+		awaitUserImportGone(ctx, t, ended)
 		// Retry, once the forge serves what she reviewed, asks again and installs it
 		if _, err := world.git.ServeOtherBytes(ctx, stack.Repo, commit, nil); err != nil {
 			t.Fatal(err)
@@ -361,9 +360,7 @@ func TestE2eUserImp5(t *testing.T) {
 		if page := world.installed(t, skills.Name); page.Live == nil || page.Live.Talk || !slices.Equal(userImportActions(page), []string{"wake"}) {
 			t.Errorf("the stopped import's page reads %s, %+v", page.Phase, page.Live)
 		}
-		if state := first.room.state(); state != "deleted" {
-			t.Fatalf("the stopped import's machine is %s", state)
-		}
+		awaitUserImportGone(ctx, t, first)
 		until := meter.window(ctx, t, target).RunningUntil
 		if until.IsZero() {
 			t.Fatal("the broker has no end of the stopped import's running time")
@@ -491,18 +488,20 @@ func TestE2eUserImp5(t *testing.T) {
 		}
 		other := append(slices.Clone(archives["snapshot.tar.zst"]), 0)
 		if _, err := world.desk.core.EvsClient().Repo(world.vaultId).Write(ctx, &sidecar.EvsWriteArgs{
-			Path: path.Join("imports", page.Reference.Enclave, "snapshot.tar.zst"), Content: bytes.NewReader(other), Size: int64(len(other)), Mode: 0o600,
+			Path: path.Join("imports", page.Reference.Enclave, "snapshot.tar.zst"), Content: bytes.NewReader(other), Size: int64(len(other)),
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := world.press(t, docs.Name, "wake"); err == nil {
 			t.Fatal("the import started from another snapshot")
 		}
-		stopped(onDocs)
 		refused := world.newestRoom(t, page.Reference.Enclave)
-		if refused == onDocs || refused.room.state() != "deleted" || refused.current() != nil {
-			t.Errorf("the refused start left its machine %s, a new one %t", refused.room.state(), refused != onDocs)
+		if refused == onDocs || refused.current() != nil {
+			t.Fatalf("the refused start made a new machine %t, whose harness started %t", refused != onDocs, refused.current() != nil)
 		}
+		world.expectRoomEnds(closing, refused)
+		stopped(refused)
+		awaitUserImportGone(ctx, t, refused)
 		wrong := world.installed(t, docs.Name)
 		if wrong.Phase != "failed" || wrong.Live == nil || wrong.Live.SetupStep != "snapshot" || wrong.Live.Log != "The snapshot could not be verified." ||
 			!slices.Equal(userImportActions(wrong), []string{"retry", "setup"}) {
@@ -519,9 +518,16 @@ func TestE2eUserImp5(t *testing.T) {
 		requireUserImportSkills(t, anew, docsPlaced)
 		world.talks(ctx, t, closing, anew)
 
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core}, onStack, anew)
 		world.finishClose(ctx, t, closing, first, second, third, onDocs, onStack, fourth, refused, anew)
 		qualification.hold()
 	})
+}
+
+// Waits until the broker destroyed the machine of a room it was asked to stop, which it does within its grace.
+func awaitUserImportGone(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	awaitUserImport(ctx, t, "the machine of "+room.room.id+" to be destroyed", 2*time.Minute, func() bool { return room.room.state() == "deleted" })
 }
 
 // Waits until done, for at most limit of real time.

@@ -276,7 +276,7 @@ func TestE2eUserTmpl13(t *testing.T) {
 // two functions deadcode lists, the deprecated one goes with go fix's rewrite, and the one the linker enters stays,
 // whatever its agent did and Dana answers.
 func TestE2eUserTmpl14(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-14", 2)
+	qualification := qualifyUserReview(t, "TMPL-14", 3)
 	const (
 		web, api = "acme/web", "acme/api"
 		version  = "export const cartVersion = 3\n"
@@ -367,6 +367,51 @@ func TestE2eUserTmpl14(t *testing.T) {
 			t.Fatalf("a function the linker enters came to %+v", swept)
 		}
 		checkUserReviewPrivate(t, world.World, map[string]string{"export": "legacyCart", "function": "traceHook", "flag": "legacy-cart", "question": remove})
+		qualification.checkpoint(t, world.World)
+		qualification.finish(t)
+	})
+}
+
+// TMPL-14, step 4. A function others can import stays. When the agent on Dana's Rust engine removes one beside the
+// dead helper it was given, cargo-semver-checks calls that a break, the agent is told to mark it deprecated instead,
+// and the pull request proposes that.
+func TestE2eUserTmpl14Engine(t *testing.T) {
+	const (
+		repository = "acme/engine"
+		helper     = "#[deprecated = \"rounding moved to the ledger\"]\nfn round_old(value: u32) -> u32 {\n    value / 10 * 10\n}\n\n"
+		public     = "/// The total before rounding was settled. No crate here calls it.\npub fn old_total(value: u32) -> u32 {\n    value / 10 * 10\n}\n\n"
+		rest       = "#[test]\nfn adds() {\n    assert_eq!(1 + 1, 2);\n}\n"
+	)
+	proposed := strings.Replace(public, "pub fn", "#[deprecated = \"use the ledger's total\"]\npub fn", 1) + rest
+	qualification := qualifyUserReview(t, "TMPL-14 engine", 2)
+	withTmplWeeklyDeliveryWorld(t, "dana-sweep-api", map[string]map[string]string{"engine": {
+		"Cargo.toml": "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n", "Cargo.lock": "version = 4\n", "src/lib.rs": helper + public + rest,
+	}}, func(ctx context.Context, t testing.TB, world *tmplDeliveryWorld, weekly *tmplWeeklyWorld) {
+		installed, _ := world.install(ctx, t, "dead-code", repository)
+		if installed.Findings != 1 {
+			t.Fatalf("the first run found %d, want the helper alone", installed.Findings)
+		}
+		qualification.checkpoint(t, world.World)
+		job := weekly.work(repository, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
+			tree["src/lib.rs"] = rest
+			if attempt != 1 {
+				tree["src/lib.rs"] = proposed
+			}
+		}})
+		world.monday(ctx, t, 1)
+		requireTmplTold(t, job, []string{"round_old", "it is marked deprecated and has no callers"},
+			"cargo-semver-checks: new finding this breaks callers of the public API; mark it deprecated instead of removing it: function_missing, function engine::old_total, previously in file src/lib.rs:7\nfix between one and twenty findings")
+		if strings.Contains(job.told[0], "old_total") {
+			t.Fatalf("the agent was given a function others can import:\n%s", job.told[0])
+		}
+		world.answer(ctx, t, world.waiting(ctx, t, "Open pull request: Dead-code sweep, 1 fix in "+repository), sdk.SidecarDecisionApprove)
+		run := world.result(ctx, t, installed, 1)
+		delivery := requireTmplDelivery(t, "the engine's Monday", run, sidecar.ProgramTemplateDeliveryReady, "")
+		if changed := world.delivered(ctx, t, repository, delivery); run.Fixed != 1 || run.Left != 0 || run.Attempts != 2 || !maps.Equal(changed, map[string]string{"src/lib.rs": proposed}) {
+			t.Fatalf("the sweep fixed %d, left %d in %d attempts and changes %q", run.Fixed, run.Left, run.Attempts, changed)
+		}
+		requireTmplInstallSays(t, "the pull request", world.body(t, repository, delivery), "outside signal: `it is marked deprecated and has no callers`")
+		checkUserReviewPrivate(t, world.World, map[string]string{"function": "old_total", "helper": "round_old", "signal": "marked deprecated and has no callers"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})

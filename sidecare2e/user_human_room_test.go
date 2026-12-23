@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -165,21 +166,6 @@ func (self *userHumanRoom) requireRan(t testing.TB, before int, words string, va
 	return last
 }
 
-// Whether a process's argument list or its first environment holds text, by what the kernel shows of it.
-func userHumanProcessHolds(t testing.TB, pid int, text string) bool {
-	t.Helper()
-	for _, name := range []string{"cmdline", "environ"} {
-		body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), name))
-		if err != nil {
-			t.Fatalf("read the command's %s: %v", name, err)
-		}
-		if strings.Contains(string(body), text) {
-			return true
-		}
-	}
-	return false
-}
-
 // The database client of build1's image: it holds its answer until the test lets it, so the command is there to look at.
 const userHumanPsql = `#!/bin/sh
 printf '%%s\n' "$*" >>%[1]q/psql.log
@@ -223,8 +209,12 @@ func TestE2eUserHuman5(t *testing.T) {
 			return err == nil, nil
 		})
 		ran := dana.requireRan(t, 1, "psql -h db", password)
-		if userHumanProcessHolds(t, ran.process, password) {
-			t.Error("the command's argument list or environment holds the password")
+		// ur hands the value over on the descriptor alone. PGPASSWORD in psql's own environment is Dana's command's doing
+		if slices.ContainsFunc(ran.env, func(variable string) bool { return strings.Contains(variable, password) }) {
+			t.Error("the environment the command was started with holds the password")
+		}
+		if line, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(ran.process), "cmdline")); err != nil || strings.Contains(string(line), password) {
+			t.Errorf("the command's argument list holds the password, or cannot be read: %v", err)
 		}
 		// the agents' container, whose commands see its files, holds it in none of them
 		if found, err := dana.room.exec(ctx, nil, "/bin/sh", "-c", "grep -rl "+password+" . || true"); err != nil || strings.TrimSpace(found) != "" {

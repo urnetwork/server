@@ -60,7 +60,7 @@ func TestE2eUserTeep8(t *testing.T) {
 
 // TEEP-8's Also: a model with too few machines.
 func TestE2eUserTeep8FewInstances(t *testing.T) {
-	t.Skip(userTeepFewInstancesWait)
+	runUserTeep8FewInstances(t)
 }
 
 // A TEE request never reaches a route outside the TEE.

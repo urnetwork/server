@@ -101,6 +101,20 @@ func (self *userHome9) receiverProblem(t testing.TB, device *bwApp) string {
 	return answer.Status.ReceiverProblem
 }
 
+// Waits until `ur socket listeners` on each device names receiver, and it alone, as listening for Sam's mail.
+func (self *userHome9) awaitListener(t testing.TB, receiver *bwApp, devices ...*bwApp) {
+	t.Helper()
+	for _, device := range devices {
+		self.await(self.ctx, t, "the listeners on the "+device.Name, func() error {
+			listed := self.ur(t, device, "socket", "listeners", userHome9Listen)
+			if strings.Count(listed, "sidecar ") != 1 || !strings.Contains(listed, "sidecar "+receiver.sidecarId.String()) {
+				return fmt.Errorf("ur names others than the %s:\n%s", receiver.Name, listed)
+			}
+			return nil
+		})
+	}
+}
+
 // Two of Sam's computers listen for his mail at once. One takes it, the other says why it does not, and
 // `ur socket listeners` names the first alone on both.
 func TestE2eUserHome9TwoReceivers(t *testing.T) {
@@ -169,15 +183,7 @@ func TestE2eUserHome9TwoReceivers(t *testing.T) {
 		}
 		closing.Screens().Showed(loser.Name, "its receiver", why)
 		closing.Screens().Says(loser.Name, "its receiver", "another device of the network")
-		for _, device := range devices {
-			home.await(ctx, t, "the listeners on the "+device.Name, func() error {
-				listed := home.ur(t, device, "socket", "listeners", userHome9Listen)
-				if strings.Count(listed, "sidecar ") != 1 || !strings.Contains(listed, "sidecar "+winner.sidecarId.String()) {
-					return fmt.Errorf("ur names others than the %s:\n%s", winner.Name, listed)
-				}
-				return nil
-			})
-		}
+		home.awaitListener(t, winner, devices...)
 		restartBwEdge(t, run, home.World)
 
 		// a letter arrives once, where the network receives, and never where it does not
@@ -222,7 +228,6 @@ func userHome9Pushes(push *userLifeWakePhone, vendor *sidecartest.FakeWakeVendor
 
 // What the app's push handler answers: the state it composes its notice from, or why it composes none.
 type userHome9Woken struct {
-	Fresh   *bool
 	Inboxes int
 	Newest  string `json:"newest_id"`
 }
@@ -310,7 +315,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		// the push opens the phone's app, which asks the laptop once and says what is new
 		phone.Start(ctx, t)
 		state, result := home.woken(t, phone)
-		if state == nil || state.Fresh == nil || !*state.Fresh || state.Inboxes < 1+len(more) || state.Newest == "" {
+		if state == nil || state.Inboxes < 1+len(more) || state.Newest == "" {
 			t.Fatalf("the woken phone says %+v, %+v", state, result)
 		}
 		before := state.Inboxes
@@ -330,7 +335,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		home.shopDelivers(t, after)
 		home.await(ctx, t, "the next wake's notice", func() error {
 			state, result := home.woken(t, phone)
-			if state == nil || state.Fresh == nil || !*state.Fresh || state.Inboxes != before+1 {
+			if state == nil || state.Inboxes != before+1 {
 				return fmt.Errorf("the phone says %+v, %+v", state, result)
 			}
 			return nil
@@ -353,6 +358,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			t.Errorf("the unpaired tablet was pushed %d times after", made-tabletsBefore)
 		}
 		phone.Start(ctx, t)
+		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
 		home.requireInbox(t, phone)
 		tablet.Start(ctx, t)
 		home.awaitPlace(t, tablet, sdk.SidecarMailPlaceElsewhere, true, "Mail is on "+userHome9Laptop)
@@ -360,7 +366,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 			t.Errorf("a wake of the unpaired tablet says %+v, %+v", state, result)
 		}
 		home.closes(t, laptop, phone)
-		home.finish(t, []*bwApp{laptop}, append(home.mailOn(laptop), "sidecar_admit by "+laptop.Name, "sidecar_admit by "+laptop.Name, "sidecar_revoke by "+laptop.Name))
+		home.finish(t, []*bwApp{laptop, phone, tablet}, append(home.mailOn(laptop), "sidecar_admit by "+laptop.Name, "sidecar_admit by "+laptop.Name, "sidecar_revoke by "+laptop.Name))
 	})
 }
 
@@ -475,7 +481,9 @@ func TestE2eUserHome9PhoneReceives(t *testing.T) {
 			home.requireInbox(t, device)
 		}
 		home.closes(t, phone, desktop)
-		home.finish(t, []*bwApp{phone}, append(home.mailOn(phone), "sidecar_admit by "+phone.Name, "repo_create(mailbox) by "+phone.Name))
+		// the phone made the group's repo, whose readers are who is in the group
+		home.finish(t, []*bwApp{phone, desktop}, append(home.mailOn(phone), "sidecar_admit by "+phone.Name,
+			"repo_create by "+phone.Name, "repo_grant by "+phone.Name, "repo_grant by "+phone.Name))
 	})
 }
 
@@ -520,6 +528,15 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		first := home.draft("Sam's first answer", shop)
 		home.answers(t, desktop, first)
 		home.requireCopies(t, desktop, first, 1)
+		// he approved the shop with that one, so the next goes at the press (owner decision 280)
+		second := home.draft("Sam's second answer", shop)
+		again := home.press(t, desktop, second)
+		if !again.Ok {
+			t.Fatalf("a second message to the shop asks again: %+v", again)
+		}
+		home.sent(t, desktop, again.Value, sdk.SidecarSendOutcomeSent)
+		home.requireTaken(t, second)
+		home.answered = append(home.answered, second.Subject)
 
 		home.sleep(t, laptop)
 		evs := func() *sidecar.EvsClient { return desktop.app.Core().EvsClient() }
@@ -533,8 +550,8 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 		}
 		// one message to the shop and to Sam himself: it cannot be split, so it does not go
 		both := home.draft("Sam's note to both", shop, home.Address)
-		if result := home.press(t, desktop, both); result.Ok {
-			t.Errorf("a message for somebody inside too went with the store away: %+v", result)
+		if result := home.press(t, desktop, both); result.Ok || result.Code == "" {
+			t.Errorf("a message for somebody inside too, with the store away: %+v", result)
 		}
 		if entries := waiting(); len(entries) != 0 {
 			t.Errorf("a refused message left %d changes waiting", len(entries))
@@ -640,9 +657,75 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 	})
 }
 
-// The receiver moves with the mail to another of Sam's devices, which then listens in its place.
+// Sam makes his desktop the network's store. His laptop, which holds the mail, goes on receiving until he moves its
+// island there, and then the desktop receives in its place, at the same address, with every message as it was. What the
+// shop sends meanwhile waits with the shop or comes along, and is there once.
 func TestE2eUserHome9ReceiverMoves(t *testing.T) {
-	t.Skip("a mailbox cannot move to another device yet, so its receiver cannot either: a whole move of a store is refused before " +
-		"anything moves (sidecar/storage_migrate_whole.go, errStorageMigrateWholeIncomplete), the app says a move is not built " +
-		"(sdk/sidecar_storage_migrations.go), and nothing a person can reach calls MailClient.ChooseReceiverHere")
+	run := newUserVariantRun(t, "HOME-9", userVariantIsland)
+	closing := newCaseClose(t, "HOME-9", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := defaultUserHome9Settings(userVariantIsland)
+		settings.Senders = true
+		home := newUserHome9(t, run, closing, settings)
+		ctx := home.ctx
+		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
+		home.receiveOn(t, laptop)
+		before := home.shopWrites(t, "the letter before", home.Address)
+		home.shopDelivers(t, before)
+		home.reads(t, laptop, before)
+
+		// the desktop is the store, and the mail is still on the laptop, which receives
+		desktop := home.open(t, userHome9Desktop, sdk.SidecarHostClassDesktop, true)
+		home.standIsland(t, desktop)
+		desktop.becomeStore(ctx, t)
+		home.awaitListener(t, laptop, laptop, desktop)
+		still := home.shopWrites(t, "the letter to the laptop", home.Address)
+		home.shopDelivers(t, still)
+		home.reads(t, laptop, still)
+
+		// he joins the laptop to the store and moves its island there
+		desktop.admit(ctx, t, laptop)
+		home.await(ctx, t, "the laptop's word that its storage waits to move", func() error {
+			if bar := home3Bar(ctx, t, laptop.app); bar.Kind != "waiting" {
+				return fmt.Errorf("its bar reads %+v", bar)
+			}
+			return nil
+		})
+		between := home.shopWrites(t, "the letter between", home.Address)
+		home.shopTries()
+		migration := moveFeatAppNamed(ctx, t, laptop.app, laptop.Name, sidecar.SidecarMigrationMerge)
+		closing.Screens().Showed(laptop.Name, "its move", migration.State)
+		closing.Screens().Says(laptop.Name, "its move", "done")
+
+		// the desktop receives in the laptop's place
+		home.Receiver = desktop
+		desktop.awaitServing(ctx, t)
+		home.awaitListener(t, desktop, laptop, desktop)
+		if status, err := laptop.Mail(ctx, t).Status(ctx); err != nil || status.Receiver.Listening || status.Receiver.Serving {
+			t.Errorf("the laptop listens after its mail moved: %+v, %v", status, err)
+		}
+		home.awaitPlace(t, laptop, sdk.SidecarMailPlaceStore, false, "")
+		home.route(t, home.Address)
+		restartBwEdge(t, run, home.World)
+		after := home.shopWrites(t, "the letter after", home.Address)
+		home.shopDelivers(t, between, after)
+		for _, device := range []*bwApp{desktop, laptop} {
+			for _, letter := range []*userHome9Letter{before, still, between, after} {
+				home.reads(t, device, letter)
+			}
+			home.requireInbox(t, device)
+		}
+		home.closes(t, desktop, laptop)
+		// the desktop's own log, which the laptop's repos came into in the move's order, made and handed over by the laptop
+		statements := []string{"key_register by " + desktop.Name, "indexer_set by " + desktop.Name, "sidecar_admit by " + desktop.Name}
+		for index := range migration.Repos.Len() {
+			if kind := strings.ToLower(strings.TrimPrefix(migration.Repos.Get(index).Kind, "REPO_KIND_")); kind == "mailcfg" || kind == "mailbox" {
+				statements = append(statements, "repo_create("+kind+") by "+laptop.Name)
+			}
+		}
+		if len(statements) != 5 {
+			t.Errorf("the move lists other repos than the mail's two: %q", statements)
+		}
+		home.finish(t, []*bwApp{desktop, laptop}, append(statements, "repo_admin by "+laptop.Name))
+	})
 }

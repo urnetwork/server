@@ -14,4 +14,6 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) { failUserVariantAbsent
 
 func runUserFind3(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
+func runUserFind3SparseWorktree(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
 func runUserFind4(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

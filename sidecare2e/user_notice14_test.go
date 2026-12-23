@@ -279,12 +279,14 @@ func (self *notice14Phone) cursorEndsAt(ctx context.Context, t testing.TB, what 
 	if !next.done || next.hits.Len() != 0 || next.progress.Code != sdk.SidecarSearchCodeExpired || next.progress.Message == "" {
 		t.Errorf("after %s the next page has %d hits, done %t: %+v", what, next.hits.Len(), next.done, next.progress)
 	}
-	self.closing.Screens().Showed("phone", "search", next.progress.Message)
+	self.closing.Screens().Showed("phone", "ended search", next.progress.Message)
+	self.closing.Screens().Says("phone", "ended search", "what was searched changed", "search again")
 }
 
 // Dana's tablet, which searches her whole network and asks her laptop too, on a clock the case holds.
 type notice14Tablet struct {
 	world       *World
+	closing     *caseClose
 	device      *sidecart3.T3Device
 	reader      *sidecar.RecordReader
 	clock       *notice14Clock
@@ -298,6 +300,8 @@ type notice14Tablet struct {
 
 // A search as it opened.
 type notice14Opened struct {
+	// the device it was asked on
+	on     string
 	stream *sidecar.SearchStream
 	err    error
 }
@@ -316,24 +320,32 @@ func (self *notice14Tablet) search(ctx context.Context) <-chan *notice14Opened {
 
 // Starts a search of the network on device, which asks no other device where remote is off.
 func (self *notice14Tablet) searchOn(ctx context.Context, device *sidecart3.T3Device, remote string) <-chan *notice14Opened {
-	opened := make(chan *notice14Opened, 1)
+	opened, on := make(chan *notice14Opened, 1), "tablet"
+	if device != self.device {
+		on = "laptop"
+	}
 	go func() {
 		stream, err := device.Sidecar().Search(ctx, &sidecar.SearchRequest{Text: self.query, Scope: sidecar.SearchAll, Remote: remote})
-		opened <- &notice14Opened{stream: stream, err: err}
+		opened <- &notice14Opened{on: on, stream: stream, err: err}
 	}()
 	return opened
 }
 
 // Pages through what opened gives, to its end.
-func (self *notice14Tablet) read(ctx context.Context, stream *sidecar.SearchStream) <-chan *notice14Answer {
+func (self *notice14Tablet) read(ctx context.Context, opened *notice14Opened) <-chan *notice14Answer {
 	answered := make(chan *notice14Answer, 1)
 	go func() {
-		defer stream.Close()
+		defer opened.stream.Close()
 		answer := &notice14Answer{}
 		for done := false; !done && answer.err == nil && ctx.Err() == nil; {
 			var hits []sidecar.SearchHit
-			hits, answer.progress, done, answer.err = stream.Next()
+			hits, answer.progress, done, answer.err = opened.stream.Next()
 			answer.hits = append(answer.hits, hits...)
+			for _, hit := range hits {
+				for _, field := range hit.Fields {
+					self.closing.Screens().Showed(opened.on, "search", field.Text)
+				}
+			}
 		}
 		answered <- answer
 	}()
@@ -466,7 +478,7 @@ func (self *notice14Tablet) finishWithinTheWait(ctx context.Context, t testing.T
 	}
 	// the laptop's answer comes while the directory is read once more
 	hold("tablet's directory again")
-	answered := self.read(ctx, search.stream)
+	answered := self.read(ctx, search)
 	pass(40)
 	self.checkWhole(t, "two delays within one wait", awaitNotice14(ctx, t, "the answer after two delays", answered), runCount)
 }
@@ -490,7 +502,7 @@ func (self *notice14Tablet) exceedTheWait(ctx context.Context, t testing.TB, run
 	}
 	// the clock stands still from here, so a second wait would never end
 	self.watchWait(t)
-	answered := self.read(ctx, search.stream)
+	answered := self.read(ctx, search)
 	self.awaitWait(ctx, t)
 	answer := awaitNotice14(ctx, t, "the answer past the one wait, with the clock still", answered)
 	if took := self.clock.Now().Sub(started); took != self.budget {
@@ -525,7 +537,7 @@ func (self *notice14Tablet) exceedTheWait(ctx context.Context, t testing.TB, run
 	if after.err != nil {
 		t.Fatalf("the search once the sync had ended: %v", after.err)
 	}
-	self.checkWhole(t, "once the sync had ended", awaitNotice14(ctx, t, "the answer once the sync had ended", self.read(ctx, after.stream)), runCount)
+	self.checkWhole(t, "once the sync had ended", awaitNotice14(ctx, t, "the answer once the sync had ended", self.read(ctx, after)), runCount)
 }
 
 // Enrolls a second device of Dana's with settings, and admits it from the laptop once it follows her network by itself.
@@ -588,13 +600,7 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatal("a search on the tablet waits for no sync")
 		}
 		laptopId, tabletId := laptop.Sidecar().Identity().SidecarId, tablet.Sidecar().Identity().SidecarId
-		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
-		defer phone.close(t)
-		userFindAdmitPhone(ctx, t, laptop, phone.app)
-		core := phone.app.Core()
-		phoneId := core.Identity().SidecarId
-
-		// Her vault holds the record of three runs, a folder a file, and the team's directory that folder's card.
+		// The laptop makes her vault first: an app makes the one its member lacks.
 		writer, err := laptop.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -609,6 +615,13 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatalf("create Dana's vault: %v", err)
 		}
 		vaultId := vault.RepoId()
+		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		core := phone.app.Core()
+		phoneId := core.Identity().SidecarId
+
+		// Her vault holds the record of three runs, a folder a file, and the team's directory that folder's card.
 		laptopRecord, laptopDirectory := userDayTeamRecord(ctx, t, laptop)
 		// a new writer holds its first entries back until it has looked at what waited from before
 		userRecoveryWait(ctx, t, "the laptop's record to write at once", func() (bool, error) {
@@ -691,6 +704,7 @@ func TestE2eUserNotice14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		awaitNoticeRepoKey(ctx, t, "phone", core, folderId)
 		if file := userFindRead(ctx, t, phone.app.GetEvs(), sdkFolderId, folderPath, 0); string(file.Data) != folderText {
 			t.Fatalf("the phone opens the folder's file as %q", file.Data)
 		}
@@ -756,7 +770,7 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatal(err)
 		}
 		asker := &notice14Tablet{
-			world: world, device: tablet, reader: reader, clock: clock, query: query, budget: budget,
+			world: world, closing: closing, device: tablet, reader: reader, clock: clock, query: query, budget: budget,
 			vaultId: vaultId, directoryId: team.DirectoryId(), laptopId: laptopId,
 		}
 		problems := []string{}
@@ -790,7 +804,7 @@ func TestE2eUserNotice14(t *testing.T) {
 				if opened.err != nil {
 					return not(fmt.Sprintf("search %s alone: %v", device.Name, opened.err))
 				}
-				if problem := asker.directoryGap(awaitNotice14(ctx, t, "the answer of "+device.Name+" alone", asker.read(ctx, opened.stream))); problem != "" {
+				if problem := asker.directoryGap(awaitNotice14(ctx, t, "the answer of "+device.Name+" alone", asker.read(ctx, opened))); problem != "" {
 					return not(device.Name + " alone: " + problem)
 				}
 			}
@@ -801,7 +815,7 @@ func TestE2eUserNotice14(t *testing.T) {
 			if opened.err != nil {
 				return not(opened.err.Error())
 			}
-			if problem := asker.gap(awaitNotice14(ctx, t, "an answer with no delay", asker.read(ctx, opened.stream)), len(left)); problem != "" {
+			if problem := asker.gap(awaitNotice14(ctx, t, "an answer with no delay", asker.read(ctx, opened)), len(left)); problem != "" {
 				return not(problem)
 			}
 			return true, nil
@@ -811,6 +825,9 @@ func TestE2eUserNotice14(t *testing.T) {
 		asker.exceedTheWait(ctx, t, len(left))
 		clock.run()
 
+		closing.Screens().Says("phone", "search", titles[0], titles[1])
+		closing.Screens().Says("tablet", "search", titles[0], titles[1], "Marshland instruments")
+		closing.Screens().Says("laptop", "search", "Marshland instruments")
 		capture := world.T3().Net().Capture()
 		closing.Plant(capture, "run", titles[0])
 		closing.Plant(capture, "erased run", titles[2])
@@ -819,11 +836,13 @@ func TestE2eUserNotice14(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: laptop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{laptopId: "laptop", tabletId: "tablet", phoneId: "phone"},
+			// the tablet asks the laptop on a stream of theirs
+			reached: true,
 			files: []*caseRepoFile{{
 				repo: folder, path: folderPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(folderText)}},
 			}},
 			statements: []string{
-				"repo_create(directory) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create(vault) by laptop",
+				"repo_create(directory) by laptop", "sidecar_admit by laptop", "repo_create(vault) by laptop", "sidecar_admit by laptop",
 				"repo_create by laptop", "repo_grant by laptop", "repo_revoke by laptop", "indexer_set by laptop",
 			},
 		})

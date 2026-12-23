@@ -210,6 +210,13 @@ func TestTeamSeatIsBoughtOnceAndLetsTheWaitingPersonIn(t *testing.T) {
 		forms, _ = self.env.seats.applied()
 		connect.AssertEqual(t, forms[1].Get("items[0][id]"), "si_seats_"+self.subscriptionId)
 		connect.AssertEqual(t, forms[1].Get("items[0][quantity]"), "2")
+
+		// bought in the same second as the first, it is revenue of its own
+		self.env.seats.invoiceAdded(t, self.subscriptionId, "in_synthetic_seat_again", 1, quote.AmountCents, time.Unix(prorationTime, 0), self.periods.secondEnd)
+		self.env.deliverInvoiceEvent(t, self.owner, "invoice.paid", "in_synthetic_seat_again")
+		renewals = testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeTeamSeat)
+		connect.AssertEqual(t, len(renewals), 2)
+		connect.AssertEqual(t, renewals[0].netRevenue+renewals[1].netRevenue, 2*model.UsdToNanoCents(0.7*float64(quote.AmountCents)/100))
 	})
 }
 
@@ -254,7 +261,12 @@ func TestTeamSeatApprovalsThatFail(t *testing.T) {
 		busy, err := QuoteTeamSeats(&QuoteTeamSeatsArgs{Seats: 1}, self.payer)
 		connect.AssertEqual(t, err, nil)
 		requireTeamSeatError(t, busy.Error, TeamSeatErrorCodeBusy)
-		now = now.Add(DefaultTeamSeatControllerSettings().PendingTimeout)
+		// asked again so late that its write could outlast the order, it is not sent
+		settings := DefaultTeamSeatControllerSettings()
+		now = now.Add(settings.PendingTimeout - settings.StripeTimeout)
+		requireTeamSeatError(t, self.approve(t, self.owner, *unsent.OrderId).Error, PurchaseErrorCodeStartFailed)
+		connect.AssertEqual(t, self.env.seats.quantity(self.subscriptionId), int64(2))
+		now = now.Add(settings.StripeTimeout)
 		next := self.quote(t, self.payer, 1)
 		requireTeamSeatError(t, self.approve(t, self.owner, *unsent.OrderId).Error, PurchaseErrorCodeCardDeclined)
 		connect.AssertEqual(t, self.approve(t, self.payer, *next.OrderId).Paid, true)

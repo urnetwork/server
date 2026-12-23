@@ -144,7 +144,7 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, closing *caseClose, 
 	_, err = world.SaveAclPolicy(ctx, network, laptop, worldAclPolicy(smoke.AclGrants...))
 	check(err)
 	// The owner's yes to his address stands in here. His mail waits for him.
-	_, err = world.InstallDeviceGate(ctx, laptop, sidecar.SidecarActionAliasCreate)
+	standIn, err := world.InstallDeviceGate(ctx, laptop, sidecar.SidecarActionAliasCreate)
 	check(err)
 	// before anything asks for the laptop's mail, whose sender would otherwise look for public resolvers
 	anchors, err := world.dnssec.Anchors()
@@ -198,6 +198,9 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, closing *caseClose, 
 	if alias == nil || !alias.Known {
 		t.Fatalf("%s's address %s did not open", name, localPart)
 	}
+	// from here on the laptop's gate is a daemon's own: whether a person approved a correspondent before is read under
+	// the state of the installed approval gate, which a gate in front of it hides
+	laptop.Sidecar().InstallGate(standIn.next)
 	check(world.AwaitSockets(ctx, laptop, nil))
 
 	// the phone asks the owner for his laptop, over the record that each device's daemon keeps running in his vault
