@@ -36,6 +36,9 @@ const (
 	// How long the desk's claim on a run lasts. A desk that is awake renews it every half minute, which a jump of its
 	// clock leaves no time for, so it outlasts every week a case lets pass.
 	thrClaim = 40 * thrDay
+	// How often a wait reads what an app shows. Each read brings the app's whole vault up to date, and the case's close
+	// scans all that the world carried within the case's bound (INTEGRATION.md 10.3).
+	thrReadEvery = 250 * time.Millisecond
 )
 
 type thrDesk struct {
@@ -360,11 +363,24 @@ func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what stri
 			t.Logf("the review when %s was waited for:\n%s\nand what ran then:\n%s", what, thrLeftText(review), thrRunning())
 		}
 	}()
-	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
+	awaitPassiveVaultT3(t, ctx, what, thrPaced(func(context.Context) (bool, error) {
 		review = thrLeftOf(t, app)
 		return holds(review), nil
-	})
+	}))
 	return review
+}
+
+// A wait's check that reads at once and then every thrReadEvery, however often the wait asks.
+func thrPaced(check func(context.Context) (bool, error)) func(context.Context) (bool, error) {
+	var read time.Time
+	return func(ctx context.Context) (bool, error) {
+		if !read.IsZero() && time.Since(read) < thrReadEvery {
+			return false, nil
+		}
+		ok, err := check(ctx)
+		read = time.Now()
+		return ok, err
+	}
 }
 
 // What the process has under way in the vault, a Finish, a git command or an answer of the world's: the stacks of a wait
