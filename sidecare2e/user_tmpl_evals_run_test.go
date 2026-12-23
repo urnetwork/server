@@ -275,6 +275,10 @@ func TestE2eUserTmpl15(t *testing.T) {
 		world.closes(ctx, t, 2*(1+2*324), slices.Concat(tmplApproved, progApproval(tmplChecksRunner)), map[string]string{"the source": tmplChecksCanary, "the repository": tmpl15Repository,
 			"a rule": "Write clean code.", "a rewording": "Keep the code clean.", "a task": tmpl15PartOf(7).title()})
 		qualification.finish(t)
+	}, func(t testing.TB, world *tmplChecksWorld) {
+		// 648 agents, each with a room, two calls and its own checks, take five minutes on an idle host and twice that
+		// or more beside other cases: run this one with a timeout of 25 minutes
+		world.life, world.runWait = 22*time.Minute, 18*time.Minute
 	})
 }
 
