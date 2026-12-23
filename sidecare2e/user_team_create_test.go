@@ -418,8 +418,8 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 		userTeam1DeadNetworkCredential(t, ctx, world, cleo.Root)
 		stock.checkEvs(ctx, t, world, userTeam1ReturnedRead, newReplica.Evs().Repo(repoId), latestPath, latestBody, latest, anaCore.Identity().SidecarId)
 		userTeam1RefusedRead(ctx, t, cleoReplica.Evs().Repo(repoId), latestPath, "Cleo's revoked phone")
-		if acceptRequests.Load() != 7 {
-			t.Fatal("the returning phone did not bring the expected seventh bearer-only accept request")
+		if acceptRequests.Load() != 8 {
+			t.Fatal("the returning phone did not bring the expected eighth bearer-only accept request")
 		}
 		if stock != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1+stock.cuts || world.Block(WorldBlockGkm).RunCount() != 1 {
