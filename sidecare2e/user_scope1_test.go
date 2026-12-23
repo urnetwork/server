@@ -372,37 +372,34 @@ func (self *userScope1) replaceElsewhere(ctx context.Context) {
 	})
 }
 
-// Dana leaves by her own act at the desk, which made neither standing sign-in. No app or command starts a member's
-// Leave yet, so the device's core runs the act its screen will, as DEC-15 does.
+// Dana leaves by her own act at the desk's terminal, which made neither standing sign-in. It names what it ends before it
+// asks her, and ends nothing before her yes.
 func (self *userScope1) leave(ctx context.Context) {
 	t := self.t
 	t.Helper()
-	google, microsoft := self.services.google, self.services.microsoft
+	desk, google, microsoft := self.world.desk, self.services.google, self.services.microsoft
 	standing, shared := self.standing(google, "dana"), self.standing(microsoft, userScope1MicrosoftUser)
-	act, err := self.world.desk.core.ConnectionLeave()
-	if err != nil {
-		t.Fatal(err)
+	const question = "End all of these on all your devices, as you leave this network? [y/N] "
+	terminal := startUserToolTerminal(t, desk.cli.command(ctx, desk.cli.executable, "disconnect", "--all"))
+	terminal.expect(question)
+	if len(self.standing(google, "dana")) != len(standing) || len(self.standing(microsoft, userScope1MicrosoftUser)) != len(shared) {
+		t.Error("a sign-in ended before Dana said yes to leaving")
 	}
-	plan, err := act.Plan(ctx)
-	if err != nil || len(plan.Connections) != 2 {
-		t.Fatalf("what leaving would end: %+v, %v", plan, err)
+	terminal.answer("y")
+	screen, err := terminal.wait()
+	self.services.show(screen)
+	asked, ended, _ := strings.Cut(screen, question)
+	page := "remove the app at " + userScope1ConsentPage
+	said := map[string][]string{asked: {page}, ended: {page, "You are still a member of this network until an Admin removes you."}}
+	for _, label := range []string{userScope1Google, userScope1Outlook} {
+		said[asked] = append(said[asked], "disconnect  "+label+": ", "removes the calendar link "+label+" (")
+		said[ended] = append(said[ended], "disconnected "+label, "removed the calendar link "+label)
 	}
-	links := []sidecar.Id{}
-	for _, connection := range plan.Connections {
-		for _, link := range connection.Links {
-			links = append(links, link.RepoId)
-		}
-	}
-	left, err := act.Leave(ctx, &sidecar.ConnectionLeaveArgs{Origin: sidecar.SidecarActConfirmed, LinkRepoIds: links})
-	if err != nil || len(left.Connections) != 2 || len(links) != 2 {
-		t.Fatalf("Dana's Leave over %d links: %+v, %v", len(links), left, err)
-	}
-	for _, connection := range left.Connections {
-		if !connection.Deleted || len(connection.Links) != 1 {
-			t.Errorf("leaving kept %s: %+v", connection.Label, connection)
-		}
-		if pages := connection.Pages; (connection.Label == userScope1Outlook) != (len(pages) == 1 && pages[0].Url == userScope1ConsentPage) {
-			t.Errorf("leaving sent Dana to %+v for %s", pages, connection.Label)
+	for text, wants := range said {
+		for _, want := range wants {
+			if err != nil || strings.Count(text, want) != 1 {
+				t.Errorf("ur disconnect --all does not say %q once: %v\n%s", want, err, screen)
+			}
 		}
 	}
 	self.requireEnded(google, standing, computetest.FakeOauthGrantRevoked)
