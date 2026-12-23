@@ -50,7 +50,7 @@ func TestE2eUserTeam8HostedAudit(t *testing.T) {
 func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted bool, qualification *userTeamQualification) {
 	t.Helper()
 	var closing *caseClose
-	if verifySignedReadback && !recoverHosted {
+	if verifySignedReadback {
 		closing = newCaseClose(t, "TEAM-8", nil)
 		closing.leaveOut("the case changes a team's authority and moves no metered file", sidecartest.CaseCheckMoney)
 		closing.leaveOut("the case reads the signed checkpoint and the network's own log", sidecartest.CaseCheckRecord)
@@ -240,14 +240,15 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			}
 			userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events)
 		}
-		if qualification != nil {
-			qualification.checkpoint(t, world)
-			checkpoint.verify(ctx, t)
-		}
+		// the recovery is of the vault host's first run, so chaos comes after it
 		if recoverHosted {
 			userTeam8RecoverHostedAudit(ctx, t, world, gilDevice, checkpoint, func() {
 				userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events, secrets...)
 			})
+		}
+		if qualification != nil {
+			qualification.checkpoint(t, world)
+			checkpoint.verify(ctx, t)
 		}
 		checkTeamAuditChainRejections(t, team.NetworkId, audit.Events)
 		checkTeamAuditWebhook(t, ctx, team.NetworkId, webhookId, signingKey, sinkUrl, audit.Events, func() {
