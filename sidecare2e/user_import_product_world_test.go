@@ -441,6 +441,7 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 	}
 	hosted, err := core.HostProgramImportRoom(ctx, sidecar.ProgramImportRoomArgs{
 		Settings: sidecar.DefaultProgramImportRoomSettings(), EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
+		Refused:   func(op string, err error) { self.world.t.Logf("%s refused %s: %v", self.room.id, op, err) },
 		LayerPath: self.root, ScratchPath: filepath.Join(self.product.base, "scratch"), ResolverAddress: sidecar.DefaultEnclaveContainerSettings().SetupResolverAddress,
 		StartSetup: func(ctx context.Context) (sidecar.ProgramImportRoomContainer, error) {
 			system := &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: self.root, room: self}

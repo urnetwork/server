@@ -279,6 +279,9 @@ func TestE2eCaseAuthKeysAreHeldWithNoSharedClose(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), time.Minute)
 		defer cancel()
 		capture := world.T3().Net().Capture()
+		if err := expectCaseServiceKeys(capture); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := sidecart3.CaptureStores(world.T3().Net(), nil); err != nil {
 			t.Fatal(err)
 		}

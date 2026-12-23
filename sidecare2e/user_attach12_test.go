@@ -119,10 +119,10 @@ func TestE2eUserAttach12AgentSearch(t *testing.T) {
 			return map[string]any{"query": query, "repos": []string{world.mail.mailbox.MailboxId.String()}, "latest": true, "untrusted": "include", "wait_ms": 10000}
 		}
 		const ask, callId = "Look for tarragon in my mail.", "mail-search"
-		desk.script(userToolPlanned(t,
+		desk.script(
 			userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, callId, sidecar.HarnessToolSearch, args(userAttach12Word))),
 			userTool4Answered(callId, "(withheld)", "There is a sign-in letter, and its code is withheld."),
-		)...)
+		)
 		agent := desk.newAgent(ctx, "secretary", sidecar.HarnessToolSearch)
 		call := desk.prompt(ctx, agent, ask).call(t, callId)
 		native := &sidecar.SearchToolResult{}

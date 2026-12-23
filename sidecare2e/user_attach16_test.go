@@ -409,6 +409,12 @@ func attach16Mismatches(ctx context.Context, t testing.TB, world *userEncWorld, 
 	desk, rooms := world.desk, world.enclaves.rooms
 	defer wire.set(nil)
 	refused := []*userImportRoom{}
+	shown := ""
+	defer func() {
+		if t.Failed() {
+			t.Logf("the last launch's terminal:\n%s", shown)
+		}
+	}()
 	for index, c := range []struct {
 		names  string
 		change func(*protocol.EnclaveBootstrap)
@@ -425,6 +431,7 @@ func attach16Mismatches(ctx context.Context, t testing.TB, world *userEncWorld, 
 		world.makeOwn(func() {
 			failed = desk.cli.converse(ctx, []userFlAnswer{{question: "Request approval for this launch?", reply: "y"}}, append([]string{"enclave"}, c.args...)...)
 		})
+		shown = failed.output
 		if failed.err == nil || strings.Contains(failed.output, fmt.Sprintf(", incarnation %d started", index+1)) {
 			t.Fatalf("a room whose bootstrap names %s came up: %v\n%s", c.names, failed.err, failed.output)
 		}
