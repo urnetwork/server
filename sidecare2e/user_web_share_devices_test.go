@@ -529,6 +529,10 @@ func (self *userWeb5Journey) getsAcrossCuts(ctx context.Context, t testing.TB, l
 	self.getsOnceBack(ctx, t, link, name)
 }
 
+// What a daemon's log says when something went wrong: its error lines (sidecar/cli's urStderrLogger), and what the
+// runtime prints as it ends a process.
+var userWeb5DaemonErrors = regexp.MustCompile(`(?m)^(?:E |panic: |fatal error: ).*$`)
+
 // Accounts for what the laptop may still have to send Cleo's machine when it is out of reach: no contract is signed for
 // it within connect's 30 s, and the session it began for it ends unanswered after a minute. Whether it had something to
 // send is a race with the cut, so each may be missing. Its log says nothing of the kind before the first outage.
@@ -539,7 +543,7 @@ func (self *userWeb5Journey) expectUnreached(t testing.TB, outageCount int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := caseDaemonErrorLines(log); len(lines) != 0 {
+	if lines := userWeb5DaemonErrors.FindAllString(string(log), -1); len(lines) != 0 {
 		t.Errorf("the laptop's daemon logged errors before it was ever out of reach: %q", lines)
 	}
 	laptopId, cleoId := laptop.Binding.ClientId.String(), self.cleo.Binding.ClientId.String()
