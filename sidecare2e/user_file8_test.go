@@ -120,6 +120,7 @@ func TestE2eUserFile8(t *testing.T) {
 		if !strings.Contains(beside, "1 file from an untrusted writer withheld\n") || strings.Contains(strings.Join(rows, "\n"), userFile8ScrapePath) {
 			t.Errorf("ur find --everywhere said %q of the file a tainted run wrote", beside)
 		}
+		closing.Screens().Says("laptop", "ur find", app.url(userFile8Policy(1))+" — ", "1 file from an untrusted writer withheld")
 		closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
 	})
 }
@@ -259,6 +260,7 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 		t.Errorf("listing the files had evs answer %d bytes, where the atlas alone holds %d", listed, atlasByteCount)
 	}
 	reach.closing.Screens().Showed("laptop", "ur rg --files", output+beside)
+	reach.closing.Screens().Says("laptop", "ur rg --files", notices...)
 	// the control: a search of the text does read the files, from the same store
 	before = reach.evsAnswered()
 	output, beside, err = reach.desk.run(ctx, "rg", "-l", userFile8AtlasMarker, app.remote)

@@ -185,6 +185,7 @@ func TestE2eUserFile10(t *testing.T) {
 			t.Errorf("Coverage counts %v of the crossed file's session, want %v", counts, want)
 		}
 		closing.Screens().Showed("laptop", "the app's view of the runs", reach.desk.events.shown())
+		closing.Screens().Says("laptop", "the app's view of the runs", "It is written.", "That is done.")
 	})
 }
 
