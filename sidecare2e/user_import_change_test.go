@@ -2,7 +2,7 @@
 
 // IMP-11 to IMP-14: what an import may reach, how it changes when its source does, what happens to one whose featured
 // skill is pulled, and what its removal ends and keeps. They run over the world of user_import_room_world_test.go with
-// the parts of user_import_change_world_test.go.
+// the product's own import rooms (user_import_product_world_test.go) and the parts of user_import_change_world_test.go.
 package sidecare2e
 
 import (
@@ -138,6 +138,12 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	if room.kept() {
 		t.Fatal("the removed import's snapshot still stands")
 	}
+	if room.product != nil {
+		// the product's rooms keep it in her vault
+		if archives, err := self.productArchives(ctx, target.EnclaveId.String()); err != nil || len(archives) != 0 {
+			t.Fatalf("Dana's vault still holds %d archives of the removed import: %v", len(archives), err)
+		}
+	}
 	record := self.enclaves.record(ctx, self.desk.core.Identity().NetworkId, target)
 	if record != nil && !record.VmGone {
 		t.Fatalf("the broker still holds a machine for the removed import: %+v", record)
@@ -190,15 +196,21 @@ func userImportListed(t testing.TB, app *sdk.Sidecar, name string) *sidecar.Prog
 
 // IMP-14: removing an import ends its enclave and its snapshot, and nothing Dana has of its work.
 func TestE2eUserImp14(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-14")
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackSkills}
+	settings.Packs, settings.Product, settings.Timeout = []string{computetest.FakePackStack, computetest.FakePackSkills}, true, 10*time.Minute
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
-	closing, reporter := newUserImportPartClose(t, "IMP-14", settings)
+	// the desk asks for the import's standing before each step of a delivery, which has to end inside the card's limit
+	settings.HostsRepository, settings.ApprovalTimeout = true, 3*time.Minute
+	closing := newCaseClose(t, "IMP-14", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		const stack, skills = computetest.FakePackStack, computetest.FakePackSkills
 		const asked, asked2 = "What is left before the release, nasturtium?", "Greet the team, periwinkle."
-		room := world.get(ctx, t, stack, "stackpack/stackpack", "--harness", "claude", "--on", "setup")
+		repository := world.publishRepository(ctx, t)
+		world.connectHost(ctx, t)
+		room := world.getWithFault(ctx, t, qualification, stack, "stackpack/stackpack", "--harness", "claude", "--on", "setup")
 		other := world.getMore(ctx, t, skills, "fixtures/skill-folders", "--harness", "claude")
 		world.takeCards(t, userImportCreateCard, userImportCreateCard)
 		world.showsImport(ctx, t, closing, stack, room)
@@ -206,6 +218,20 @@ func TestE2eUserImp14(t *testing.T) {
 		closing.Plant(closing.currentCapture(), "import's name", stack)
 		runId := world.says(ctx, t, room, asked)
 		otherRunId := world.says(ctx, t, other, asked2)
+		// it leaves a pull request open, and a branch whose pull request she declined
+		opened := &userImportWork{topic: "rate-limits", file: "limits.md", content: "100 a minute, yarrow.\n", message: []string{"Add rate limits", "Keeps each key to 100 a minute, yarrow."}}
+		kept := &userImportWork{topic: "sorting", file: "sorting.md", content: "By age, sorrel.\n", message: []string{"Sort the keys", "Lists the oldest key first, sorrel."}}
+		room.ships(ctx, t, repository, opened)
+		card := world.pullCard(ctx, t, repository, opened)
+		closing.showsImportCard(card, opened.message...)
+		pull := world.opensPull(ctx, t, card, opened)
+		world.awaitBranchLeft(ctx, t, opened.branch(), "pull request")
+		room.ships(ctx, t, repository, kept)
+		card = world.pullCard(ctx, t, repository, kept)
+		closing.showsImportCard(card, kept.message...)
+		world.answerCard(ctx, t, card, sdk.SidecarDecisionDeny)
+		world.awaitBranchLeft(ctx, t, kept.branch(), "child branch")
+		tips := map[string]string{opened.branch(): repository.tip(opened.branch()), kept.branch(): repository.tip(kept.branch())}
 		setups := world.ran(t, stack, "setup")
 		if setups == 0 {
 			t.Fatal("the import's setup did not run")
@@ -242,6 +268,18 @@ func TestE2eUserImp14(t *testing.T) {
 		}
 		world.showsHistory(ctx, t, closing, runId, asked)
 
+		// 3. what it left unfinished still waits for her in Left open, and stands where it did
+		for branch, what := range map[string]string{opened.branch(): "pull request", kept.branch(): "child branch"} {
+			left := world.awaitBranchLeft(ctx, t, branch, what)
+			if left.State != "open" || tips[branch] == "" || repository.tip(branch) != tips[branch] {
+				t.Errorf("after the removal %s is at %q, was at %q, and reads %+v", branch, repository.tip(branch), tips[branch], left)
+			}
+			closing.Screens().Showed("phone", "an import's "+what+" in Left open", left.Title)
+		}
+		if pulls, err := world.git.Pulls(userImportRepositoryName); err != nil || len(pulls) != 1 || !pulls[0].Open || pulls[0].Number != pull.Number {
+			t.Errorf("after the removal the host has %d pull requests, %v", len(pulls), err)
+		}
+
 		// 4. the terminal shows the same before its one question, and declining it asks nobody for anything
 		declined := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Remove " + skills + "?", reply: "n"}}, "import", "remove", skills)
 		if declined.err != nil || !strings.Contains(declined.output, userImportRemovalLine) || other.room.state() == "deleted" {
@@ -273,11 +311,10 @@ func TestE2eUserImp14(t *testing.T) {
 		world.showsImport(ctx, t, closing, stack, again)
 		world.says(ctx, t, again, asked)
 		world.requireHistory(ctx, t, runId, asked)
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()}, again)
 		world.finishClose(ctx, t, closing, room, other, again)
-		reporter.checked = true
+		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-14", "programImportRepository, which reads an import's branch and opens its pull request, has no implementation, so the import has neither "+
-		"for Left open to list in step 3; and "+userImportNoProvider)
 }
 
 // The change an update of name shows on its page.
@@ -305,10 +342,11 @@ func (self *userImportRoomWorld) update(name string, change *sidecar.ProgramImpo
 // Fails unless name still runs commit in room, and answers.
 func (self *userImportRoomWorld) requireRuns(ctx context.Context, t testing.TB, name string, commit string, room *userImportRoom) {
 	t.Helper()
-	installed := self.installed(t, name).Reference
-	if installed.Fields.Commit != commit || self.roomNamed(t, installed.Enclave) != room || room.room.state() == "deleted" || !room.kept() {
+	page := self.installed(t, name)
+	if installed := page.Reference; installed.Fields.Commit != commit || self.roomNamed(t, installed.Enclave) != room || room.room.state() == "deleted" {
 		t.Fatalf("%s runs commit %s in %s, want %s", name, installed.Fields.Commit, room.room.state(), commit)
 	}
+	self.requireSnapshot(ctx, t, page)
 	if shown := self.desk.mustRun(ctx, "import", "show", name); !strings.Contains(shown, commit) {
 		t.Fatalf("ur import show %s doesn't name %s:\n%s", name, commit, shown)
 	}
@@ -319,9 +357,10 @@ func (self *userImportRoomWorld) requireRuns(ctx context.Context, t testing.TB, 
 func TestE2eUserImp12(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-12")
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs}
-	settings.Timeout *= 2
-	closing, reporter := newUserImportPartClose(t, "IMP-12", settings)
+	settings.Packs, settings.Product, settings.Timeout = []string{computetest.FakePackStack, computetest.FakePackDocs}, true, 10*time.Minute
+	settings.HostsRepository = true
+	closing := newCaseClose(t, "IMP-12", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		const stack, docs = computetest.FakePackStack, computetest.FakePackDocs
@@ -329,6 +368,7 @@ func TestE2eUserImp12(t *testing.T) {
 		const relicensed = "The licence changed: MIT to other: Fixture Source-Available License 1.0."
 		world.public.addSite(computetest.FakePackAddedHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/diff-reader.tgz": {Body: []byte("the diff reader")}})
 		first := world.head(ctx, t, "stackpack/stackpack")
+		repository := world.publishRepository(ctx, t)
 		room := world.getWithFault(ctx, t, qualification, stack, "stackpack/stackpack", "--harness", "claude", "--on", "setup")
 		world.takeCards(t, userImportCreateCard)
 		world.showsImport(ctx, t, closing, stack, room)
@@ -337,6 +377,11 @@ func TestE2eUserImp12(t *testing.T) {
 		if world.ran(t, stack, "setup") != 1 {
 			t.Fatalf("the setup ran %d times", world.ran(t, stack, "setup"))
 		}
+		// a branch of its work, which an update keeps
+		work := &userImportWork{topic: "rate-limits", file: "limits.md", content: "100 a minute, larkspur.\n", message: []string{"Add rate limits", "Keeps each key to 100 a minute, larkspur."}}
+		room.ships(ctx, t, repository, work)
+		world.awaitBranchLeft(ctx, t, work.branch(), "child branch")
+		tip := repository.tip(work.branch())
 		upstream := world.pack(t, stack).Upstream
 		commits := world.push(ctx, t, stack, 0, 2)
 		second := commits[1]
@@ -427,16 +472,13 @@ func TestE2eUserImp12(t *testing.T) {
 		if err := world.update(stack, closed, false, "setup"); err == nil {
 			t.Fatal("an update whose setup failed was installed")
 		}
-		// this world's provider ends the room of a failed setup by the enclave page's own removal, which asks
-		world.takeCards(t, userImportCreateCard, userImportDeleteCard)
+		world.takeCards(t, userImportCreateCard)
 		if world.ran(t, stack, "setup") != 2 {
 			t.Fatalf("the setup ran %d times", world.ran(t, stack, "setup"))
 		}
 		failed := world.roomBeside(t, room)
-		if state := failed.room.state(); state != "deleted" {
-			t.Fatalf("the room of the failed setup is %s", state)
-		}
 		world.expectRoomEnds(closing, failed)
+		world.requireErased(ctx, t, failed)
 		world.requireRuns(ctx, t, stack, first, room)
 
 		// 2 and 3. one approval that names the commit it replaces; the setup reruns and the new snapshot replaces the old
@@ -450,12 +492,16 @@ func TestE2eUserImp12(t *testing.T) {
 			t.Fatalf("the setup ran %d times", world.ran(t, stack, "setup"))
 		}
 		updated := world.roomNamed(t, world.installed(t, stack).Reference.Enclave)
-		if updated == room || room.room.state() != "deleted" || room.kept() {
-			t.Fatalf("the replaced room is %s and its snapshot stands: %t", room.room.state(), room.kept())
+		if updated == room {
+			t.Fatal("the update runs in the room it replaced")
 		}
+		world.requireErased(ctx, t, room)
 		world.showsImport(ctx, t, closing, stack, updated)
 		world.requireRuns(ctx, t, stack, second, updated)
 		world.showsHistory(ctx, t, closing, runId, asked)
+		if left := world.awaitBranchLeft(ctx, t, work.branch(), "child branch"); left.State != "open" || tip == "" || repository.tip(work.branch()) != tip {
+			t.Fatalf("the update left the import's branch at %q, not %q, and its thread %s", repository.tip(work.branch()), tip, left.State)
+		}
 
 		// 4. a changed licence stops the update, and keeping this version leaves the import on its pin
 		// the setup and its host are as she kept them, so this update asks for neither again
@@ -488,6 +534,7 @@ func TestE2eUserImp12(t *testing.T) {
 			t.Fatalf("the setup ran %d times, and the expected licences are %v", world.ran(t, stack, "setup"), installed.Fields.Licences)
 		}
 		relicensedRoom := world.roomNamed(t, installed.Enclave)
+		world.requireErased(ctx, t, updated)
 		world.showsImport(ctx, t, closing, stack, relicensedRoom)
 		world.requireRuns(ctx, t, stack, third, relicensedRoom)
 
@@ -510,9 +557,10 @@ func TestE2eUserImp12(t *testing.T) {
 		}
 		world.takeCards(t, userImportCreateCard)
 		repinnedRoom := world.roomNamed(t, world.installed(t, docs).Reference.Enclave)
-		if repinnedRoom == reader || reader.room.state() != "deleted" {
-			t.Fatalf("the replaced room of %s is %s", docs, reader.room.state())
+		if repinnedRoom == reader {
+			t.Fatalf("the update of %s runs in the room it replaced", docs)
 		}
+		world.requireErased(ctx, t, reader)
 		world.showsImport(ctx, t, closing, docs, repinnedRoom)
 		world.requireRuns(ctx, t, docs, repinned, repinnedRoom)
 
@@ -529,21 +577,16 @@ func TestE2eUserImp12(t *testing.T) {
 		}
 		world.takeCards(t)
 		world.requireRuns(ctx, t, docs, repinned, repinnedRoom)
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()}, relicensedRoom, repinnedRoom)
 		world.finishClose(ctx, t, closing, room, failed, updated, relicensedRoom, reader, repinnedRoom)
-		reporter.checked = true
 		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-12", userImportNoProvider+"; and no import has a branch yet for step 3 to find kept, since programImportRepository has no implementation either")
 }
 
 // Whether two installations expect the same licence of the same folders.
 func sameImportLicences(a, b []*protocol.ImportLicence) bool {
 	return slices.EqualFunc(a, b, func(one, other *protocol.ImportLicence) bool { return proto.Equal(one, other) })
 }
-
-// What a case that ran to its end over this world's rooms still has not shown.
-const userImportNoProvider = "the import provider (program_import_provider.go's programImportProvisionSource) has no implementation in the product, so this world's " +
-	"own rooms ran each setup, and kept, replaced and erased each snapshot"
 
 // The warning one device shows for an import, or nil.
 func userImportWarning(t testing.TB, app *sdk.Sidecar, name string) *sidecar.ProgramImportNotice {
@@ -568,9 +611,10 @@ func userImportPanel(t testing.TB, app *sdk.Sidecar) []string {
 func TestE2eUserImp13(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-13")
 	settings := defaultUserImportRoomWorldSettings()
-	settings.Timeout *= 2
+	settings.Product, settings.Timeout = true, 10*time.Minute
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
-	closing, reporter := newUserImportPartClose(t, "IMP-13", settings)
+	closing := newCaseClose(t, "IMP-13", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		dana.public.expectImportWindows(closing)
 		const stack, source, asked = computetest.FakePackStack, "stackpack/stackpack", "What did we ship this week, celandine?"
@@ -724,11 +768,10 @@ func TestE2eUserImp13(t *testing.T) {
 		shows("at the fixed commit", "dana's laptop", "")
 
 		// Holds: nothing the hosted side saw names the import, its source or the commit someone has
+		dana.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{dana.desk.core, dana.phone.app.Core(), sam.desk.core, sam.phone.app.Core()}, rooms[1], again)
 		dana.finishClose(ctx, t, closing, rooms[0], rooms[1], again)
-		reporter.checked = true
 		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-13", userImportNoProvider)
 }
 
 // The names an import's rows have in Programs (T13) and in Harnesses on one device, once it lists both.
@@ -808,12 +851,14 @@ func awaitUserImportCall(ctx context.Context, t testing.TB, what string, answere
 // IMP-11: the review says what an import reaches, and where its enclave reaches out its person's mail enters it only by
 // a crossing they approve.
 func TestE2eUserImp11(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-11")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs, settings.Mail, settings.Auto = []string{computetest.FakePackReader}, true, true
-	settings.Timeout *= 2
+	settings.Product, settings.Timeout = true, 10*time.Minute
 	notice := userAuthoredDisclosures(t, userImportRoomDisclosure)[0]
 	settings.Disclosures = []*sidecar.ComputePolicyDisclosure{notice}
-	closing, reporter := newUserImportPartClose(t, "IMP-11", settings)
+	closing := newCaseClose(t, "IMP-11", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		const reader, quiet, bound, source = computetest.FakePackReader, "quietpack", "boundpack", "readerpack/readerpack"
@@ -887,7 +932,7 @@ func TestE2eUserImp11(t *testing.T) {
 				t.Errorf("%s doesn't say an import reaches %q: %s", notice.Id, reach, text.Summary)
 			}
 		}
-		silent := world.getMore(ctx, t, quiet, source, quietFlags...)
+		silent := world.getWithFault(ctx, t, qualification, quiet, source, quietFlags...)
 		for index, card := range world.takeCards(t, userImportCreateCard, userImportCreateCard) {
 			for _, says := range []string{[]string{reaches, reachesNothing}[index], text.Summary} {
 				if !strings.Contains(card.Text, says) {
@@ -897,8 +942,6 @@ func TestE2eUserImp11(t *testing.T) {
 		}
 		world.showsImport(ctx, t, closing, reader, room)
 		world.showsImport(ctx, t, closing, quiet, silent)
-		world.applyEgress(ctx, t, room)
-		world.applyEgress(ctx, t, silent)
 		way, silentWay := world.openWay(ctx, t, room), world.openWay(ctx, t, silent)
 
 		// 3. where the enclave reaches out a mail read waits for Dana, whose card shows it, and her no keeps it all out
@@ -997,7 +1040,7 @@ func TestE2eUserImp11(t *testing.T) {
 		}
 
 		// 6. with no internet the same read needs nobody, is tainted all the same, and nothing leaves
-		dials := len(world.public.siteDials())
+		dials, scored := len(world.public.siteDials()), classifier.check.callCount()
 		requireRead(silent, "a mail read with no internet", silent.calls(ctx, "mail_read", reads))
 		if got, err := silentWay.fetch(ctx, "https://"+site+"/guide"); err == nil {
 			t.Errorf("an import with no internet fetched %q", got)
@@ -1006,12 +1049,14 @@ func TestE2eUserImp11(t *testing.T) {
 			t.Errorf("an import with no internet sent %d requests, and the exits dialed %d sites", len(flows), len(world.public.siteDials())-dials)
 		}
 		world.takeCards(t)
+		if made := classifier.check.callCount(); made != scored {
+			t.Errorf("the classifier scored %d reads of an import with no internet", made-scored)
+		}
 
 		// Holds: a repo binding narrows no read, and neither container has a password or a key of Dana's
 		bounded := world.getMore(ctx, t, bound, source, "--name", bound, "--repo", "acme/api")
 		world.takeCards(t, userImportCreateCard)
 		world.showsImport(ctx, t, closing, bound, bounded)
-		world.applyEgress(ctx, t, bounded)
 		if repo := world.installed(t, bound).Reference.Fields.Repo; repo != "acme/api" {
 			t.Errorf("the import is bound to %q", repo)
 		}
@@ -1038,9 +1083,8 @@ func TestE2eUserImp11(t *testing.T) {
 		}
 		closing.Screens().Showed("phone", "the import's history", world.historyText(ctx, t, runId))
 		closing.Screens().Says("phone", "the import's history", letter, strings.TrimSpace(note))
+		world.expectRoomsOutlive(t, closing, []*sidecar.Sidecar{world.desk.core, world.phone.app.Core()}, room, silent, bounded)
 		world.finishClose(ctx, t, closing, room, silent, bounded)
-		reporter.checked = true
+		qualification.hold()
 	})
-	endUserImportPart(t, "IMP-11", "no room of this world runs the enclave's own daemon, whose tun opens and closes an enclave's way out (cli/enclave_egress_tun.go), so this "+
-		"test applied each import's mode from its settings, and step 5's fetch left by this world's own way out; and "+userImportNoProvider)
 }

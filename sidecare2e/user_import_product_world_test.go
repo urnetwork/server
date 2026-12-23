@@ -318,6 +318,8 @@ type userImportProductRoom struct {
 	// environment.
 	exposed []string
 	start   *sidecar.ProgramImportDriverStart
+	// What the daemon's egress plan set of the machine, nil before it did.
+	edge *par15RoomEdge
 	// Whether one of the person's devices has the session open.
 	attached bool
 }
@@ -437,10 +439,16 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 	if err := self.prepareProduct(target, sidecar.DefaultEnclaveContainerSettings().SetupResolverAddress); err != nil {
 		return nil, err
 	}
-	egress, removeEgress, err := installUserImportEgress(ctx, core, sidecar.EnclaveEgressMode(file.Egress))
+	edge := &par15RoomEdge{}
+	egress, removeEgress, err := installUserImportEgressOn(ctx, core, edge, sidecar.EnclaveEgressMode(file.Egress))
 	if err != nil {
 		return nil, fmt.Errorf("put the import's room on its egress: %w", err)
 	}
+	func() {
+		self.product.stateLock.Lock()
+		defer self.product.stateLock.Unlock()
+		self.product.edge = edge
+	}()
 	var driver sidecar.ProgramImportDriver = &userImportProductDriver{room: self}
 	if self.world.settings.ProductDriver != nil {
 		driver = self.world.settings.ProductDriver(self)
@@ -491,7 +499,11 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 // Applies the egress mode the room was launched with by the daemon's own plan, over the routes and packet filter of a
 // machine that has none, before the room serves.
 func installUserImportEgress(ctx context.Context, core *sidecar.Sidecar, mode sidecar.EnclaveEgressMode) (*sidecar.EnclaveEgressPlan, func(), error) {
-	edge := &par15RoomEdge{}
+	return installUserImportEgressOn(ctx, core, &par15RoomEdge{}, mode)
+}
+
+// As installUserImportEgress, over the caller's edge, which then says what the plan set.
+func installUserImportEgressOn(ctx context.Context, core *sidecar.Sidecar, edge *par15RoomEdge, mode sidecar.EnclaveEgressMode) (*sidecar.EnclaveEgressPlan, func(), error) {
 	firewall := sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: edge})
 	if err := firewall.Install(ctx, &sidecar.EnclaveFirewallPlan{TunInterface: "ur-ur", Mode: sidecar.EnclaveEgressNone}); err != nil {
 		return nil, nil, err
@@ -505,6 +517,19 @@ func installUserImportEgress(ctx context.Context, core *sidecar.Sidecar, mode si
 	}
 	remove, err := core.InstallWebFetchEnclaveEgress(plan)
 	return plan, remove, err
+}
+
+// Whether the daemon's plan has the machine's default route open, as it left the edge.
+func (self *userImportRoom) routed() bool {
+	self.product.stateLock.Lock()
+	edge := self.product.edge
+	self.product.stateLock.Unlock()
+	if edge == nil {
+		return false
+	}
+	edge.stateLock.Lock()
+	defer edge.stateLock.Unlock()
+	return edge.routed
 }
 
 // A command of the daemon's as the container of this room runs it: its container paths mapped into the root, and what the

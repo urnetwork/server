@@ -798,6 +798,10 @@ user stack default sidecare2e TestE2eUserImp5
 user stack default sidecare2e TestE2eUserImp5StartsAgain
 user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9Repository
+user stack default sidecare2e TestE2eUserImp11
+user stack default sidecare2e TestE2eUserImp12
+user stack default sidecare2e TestE2eUserImp13
+user stack default sidecare2e TestE2eUserImp14
 user stack default sidecare2e TestE2eUserImp15
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
