@@ -658,6 +658,20 @@ func (self *WorldTeam) SetAdmins(ctx context.Context, signer *sidecart3.T3Device
 	})
 }
 
+// admin's person gives member role on their own device, as the app's Team screen and `ur admin members role` do
+// (sidecar.ChangeMemberRole): the entry it lands at, synced as FileStatement's. A change that more than one admin signs
+// is an error here.
+func (self *WorldTeam) ChangeRole(ctx context.Context, admin *sidecart3.T3Device, member *WorldTeamMember, role bridge.MemberRole) (*bridge.AuthPin, error) {
+	change, err := admin.Sidecar().ChangeMemberRole(ctx, &sidecar.MemberRoleArgs{MemberId: member.MemberId, Role: role, Origin: sidecar.SidecarActConfirmed})
+	if err != nil {
+		return nil, fmt.Errorf("%s makes %s %s: %w", admin.Name, member.Name, role, err)
+	}
+	if change.Entry == nil {
+		return nil, fmt.Errorf("%s makes %s %s: it waits for %d signatures", admin.Name, member.Name, role, change.Plan.Signatures)
+	}
+	return change.Entry, self.Sync(ctx, change.Entry.GetVersion())
+}
+
 // Waits until api's network_member row holds role for member, as the log's effects mirror it, within the team's
 // RoleMirrorTimeout, asking every RoleMirrorPollInterval: the effects run as a task, with no hook to wait on.
 func (self *WorldTeam) AwaitServerRole(ctx context.Context, member *WorldTeamMember, role model.NetworkMemberRole) error {

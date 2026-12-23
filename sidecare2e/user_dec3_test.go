@@ -302,7 +302,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	}
 	benPhone, closeBen := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(ben.Root, "Bearer "))
 	defer closeBen()
-	admitUserTeam1Phone(ctx, t, team, ben, benInvite, received, benPhone, nil)
+	admitUserTeam1Phone(ctx, t, team, ben, benInvite, received, benPhone)
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.app, "Ben's phone": benPhone.app}
 
 	// 2. Ana names a key on her phone. Ben's phone shows the name from the config it follows.

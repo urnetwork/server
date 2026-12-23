@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,7 +92,6 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 			if !ok {
 				t.Fatal("the delivered link does not name a Team role")
 			}
-			t.Cleanup(invite.invite.Erase)
 			mailbox[invite.Email] = invite.Link
 			wireLock.Lock()
 			invitedRoles[invite.invite.Bearer()] = wantRole
@@ -99,10 +99,7 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 		}
 		issue := func(person *WorldPerson, role bridge.MemberRole) *WorldTeamInvite {
 			t.Helper()
-			invite, err := team.Invite(ctx, team.Owner, ana, person.Email, role)
-			if err != nil {
-				t.Fatalf("invite %s to the team: %v", person.Name, err)
-			}
+			invite := issueUserTeam1Invite(ctx, t, world, team, ana, person, role)
 			rememberDelivery(invite)
 			return invite
 		}
@@ -169,51 +166,41 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 		})
 		userTeam1InviteRefusal(t, ctx, world, expiredPerson, expiredInvite, "The invite expired.")
 		userTeam1InviteRefusal(t, ctx, world, expiredPerson, expiredInvite, "The invite is not valid.")
-		accept := func(person *WorldPerson, invitation *WorldTeamInvite) (*WorldTeamMember, *sidecar.MemberInvite) {
+		// Each opens the link on their own phone, signs in to the team and joins as that phone's first device.
+		join := func(person *WorldPerson, invitation *WorldTeamInvite, admit func(string, sidecar.Id)) *userTeam1AppPerson {
 			t.Helper()
 			received, err := sidecar.ParseMemberInvite(mailbox[person.Email], nil)
 			if err != nil || received.InviteId() != invitation.InviteId || received.Fragment() == nil {
 				t.Fatalf("%s could not open the delivered invitation: %v", person.Name, err)
 			}
-			t.Cleanup(received.Erase)
-			recipientInvite := *invitation
-			recipientInvite.invite = received
-			member, err := team.Accept(ctx, person, &recipientInvite)
-			if err != nil {
-				t.Fatalf("%s accepts the invitation: %v", person.Name, err)
-			}
-			if _, err := team.AdmitMember(ctx, ana, member); err != nil {
-				t.Fatalf("Ana admits %s as a member: %v", person.Name, err)
-			}
-			status, answer, err := api.Call(ctx, http.MethodPost, "/auth/network-switch", person.PersonalRoot,
-				&controller.NetworkSwitchArgs{NetworkId: team.NetworkId})
-			if err != nil || status != http.StatusOK {
-				t.Fatalf("%s signs in to the team: HTTP %d, %v", person.Name, status, err)
-			}
-			var switched controller.NetworkSwitchResult
-			if err := json.Unmarshal(answer, &switched); err != nil || switched.Error != nil || switched.ByJwt == "" ||
-				switched.NetworkId == nil || *switched.NetworkId != team.NetworkId ||
-				switched.MemberId == nil || sidecar.Id(*switched.MemberId) != member.MemberId {
-				t.Fatalf("%s's switch did not mint a credential for the invited membership: %v", person.Name, err)
-			}
-			member.Root = "Bearer " + switched.ByJwt
-			return member, received
+			received.Erase()
+			joined := &userTeam1AppPerson{WorldPerson: person}
+			joinUserTeam1Phone(ctx, t, world, team, joined, invitation, admit)
+			return joined
 		}
-		ben, benLink := accept(benPerson, benInvite)
-		cleo, cleoLink := accept(cleoPerson, cleoInvite)
-		if _, err := team.SetAdmins(ctx, ana, []*WorldTeamMember{ben}); err != nil {
-			t.Fatalf("Ana gives Ben his invited Admin role: %v", err)
+		onLaptop := func(number string, sidecarId sidecar.Id) {
+			approveUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, sidecarId)
+		}
+		benApp := join(benPerson, benInvite, onLaptop)
+		defer benApp.close()
+		ben, benPhone, benConfig := benApp.member, benApp.phone, benApp.config
+		cleoApp := join(cleoPerson, cleoInvite, onLaptop)
+		defer cleoApp.close()
+		cleo, cleoPhone, cleoConfig := cleoApp.member, cleoApp.phone, cleoApp.config
+		admin, err := ana.Sidecar().ChangeMemberRole(ctx, &sidecar.MemberRoleArgs{
+			MemberId: ben.MemberId, Role: bridge.MemberRole_MEMBER_ROLE_ADMIN, Origin: sidecar.SidecarActConfirmed,
+		})
+		if err != nil || admin.Entry == nil {
+			t.Fatalf("Ana gives Ben his invited Admin role: %+v, %v", admin, err)
+		}
+		for _, config := range []*sidecar.ConfigClient{ana.Follower().Client(), benConfig, cleoConfig} {
+			if _, err := config.WaitFor(ctx, admin.Entry.GetVersion()); err != nil {
+				t.Fatalf("follow Ben's Admin role: %v", err)
+			}
 		}
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
 			t.Fatalf("Ben's Admin role reaches the server: %v", err)
 		}
-
-		benPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(ben.Root, "Bearer "), sdk.SidecarComponentEvs)
-		defer benPhone.close(t)
-		benConfig, _ := admitUserTeam1Phone(ctx, t, team, ben, benInvite, benLink, benPhone, nil)
-		cleoPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(cleo.Root, "Bearer "), sdk.SidecarComponentEvs)
-		defer cleoPhone.close(t)
-		cleoConfig, _ := admitUserTeam1Phone(ctx, t, team, cleo, cleoInvite, cleoLink, cleoPhone, nil)
 		if benPhone.app.GetSidecarId().String() == cleoPhone.app.GetSidecarId().String() {
 			t.Fatal("Ben and Cleo's phones share a device identity")
 		}
@@ -299,17 +286,8 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 			t.Fatal(err)
 		}
 
-		pin := changeUserTeam1Role(ctx, t, world, team, benPhone.app.Core(), benConfig, cleo.MemberId)
-		if _, err := benConfig.WaitFor(ctx, pin.GetVersion()); err != nil {
-			t.Fatalf("Ben follows the role he signed: %v", err)
-		}
-		cleoState, err := cleoConfig.WaitFor(ctx, pin.GetVersion())
-		if err != nil {
-			t.Fatalf("Cleo follows the role Ben signed: %v", err)
-		}
-		if err := team.AwaitServerRole(ctx, cleo, model.NetworkMemberRoleAuditor); err != nil {
-			t.Fatalf("Cleo's Auditor role reaches the server: %v", err)
-		}
+		changeUserTeam1RoleInTheApp(ctx, t, nil, team, benApp, cleoApp, "auditor", "member", false, model.NetworkMemberRoleAuditor)
+		cleoState := cleoConfig.State()
 		requireUserTeam1Roles(ctx, t, world, team, ben, cleo, cleoState, model.NetworkMemberRoleAuditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR)
 		if seats := model.CountTeamSeats(ctx, team.NetworkId, server.NowUtc()); seats != 2 {
 			t.Fatalf("the Team seat meter counted %d seats after Cleo became Auditor", seats)
@@ -341,21 +319,14 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 
 		stock.checkEvs(ctx, t, world, userTeam1RotationRead, anaEvs.Repo(repoId), rotationPath, rotationBody, rotation, anaCore.Identity().SidecarId)
 
+		// The returning member's link is Ben's, made on his phone, which then asks him, or Ana's laptop's.
 		var returnInvite *WorldTeamInvite
-		var fileAdmission func(*protocol.SidecarAdmit) *bridge.AuthPin
-		var admissionHash [sha256.Size]byte
+		admitReturn := onLaptop
 		if adminReturn {
-			benCore := benPhone.app.Core()
-			returnInvite = issueUserTeam1AdminInvite(ctx, t, world, team, ben, benCore, benConfig, cleoPerson.Email)
+			returnInvite = askUserTeam1Invite(t, benPhone.app, cleoPerson, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 			rememberDelivery(returnInvite)
-			fileAdmission = func(admit *protocol.SidecarAdmit) *bridge.AuthPin {
-				var pin *bridge.AuthPin
-				pin, admissionHash = fileUserTeam1SdkStatement(ctx, t, world, team, benCore, benConfig, bridge.SignedType_SIGNED_SIDECAR_ADMIT,
-					func(header *bridge.StatementHeader) proto.Message {
-						admit.Header = header
-						return admit
-					})
-				return pin
+			admitReturn = func(number string, _ sidecar.Id) {
+				approveUserTeam1InTheApp(ctx, t, nil, "Ben", benPhone.app, number)
 			}
 		} else {
 			returnInvite = issue(cleoPerson, bridge.MemberRole_MEMBER_ROLE_MEMBER)
@@ -363,18 +334,17 @@ func runUserTeam1HostedInvitations(t *testing.T, adminReturn bool) {
 		if returnInvite.InviteId == cleoInvite.InviteId {
 			t.Fatal("the returning member did not receive a fresh invitation")
 		}
-		returning, returnLink := accept(cleoPerson, returnInvite)
+		returnApp := join(cleoPerson, returnInvite, admitReturn)
+		defer returnApp.close()
+		returning, newPhone, newConfig := returnApp.member, returnApp.phone, returnApp.config
 		if returning.MemberId == cleo.MemberId || returning.UserId != cleo.UserId {
 			t.Fatal("Cleo's new invitation did not establish a new membership for the same person")
 		}
-		newPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(returning.Root, "Bearer "), sdk.SidecarComponentEvs)
-		defer newPhone.close(t)
-		newConfig, admission := admitUserTeam1Phone(ctx, t, team, returning, returnInvite, returnLink, newPhone, fileAdmission)
 		if newPhone.app.Core().Identity().SidecarId == oldIdentity.SidecarId {
 			t.Fatal("Cleo's new phone reused the revoked device identity")
 		}
 		if adminReturn {
-			verifyUserTeam1AdminAdmission(ctx, t, anaConfig, newConfig, admission, admissionHash, returning, newPhone, returnLink)
+			verifyUserTeam1AdminAdmission(ctx, t, anaConfig, newConfig, returning, newPhone, returnInvite.invite)
 		}
 		regrant, err := team.Grant(ctx, ana, repoId, returning.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
 		if err != nil {
@@ -669,7 +639,7 @@ func userTeam1PrivateRepos(ctx context.Context, t testing.TB, ana *sidecart3.T3D
 
 // Applies a delivered invitation to the SDK device and confirms its consent, chain and device list.
 func admitUserTeam1Phone(ctx context.Context, t testing.TB, team *WorldTeam, member *WorldTeamMember, invite *WorldTeamInvite,
-	received *sidecar.MemberInvite, phone *userSdkPhone, fileAdmission func(*protocol.SidecarAdmit) *bridge.AuthPin,
+	received *sidecar.MemberInvite, phone *userSdkPhone,
 ) (*sidecar.ConfigClient, *bridge.AuthPin) {
 	t.Helper()
 	core := phone.app.Core()
@@ -715,14 +685,9 @@ func admitUserTeam1Phone(ctx context.Context, t testing.TB, team *WorldTeam, mem
 		MemberId:          join.MemberId.Bytes(),
 		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
 	}
-	var pin *bridge.AuthPin
-	if fileAdmission == nil {
-		pin, err = team.FileStatement(ctx, invite.Inviter, bridge.SignedType_SIGNED_SIDECAR_ADMIT, admit)
-		if err != nil {
-			t.Fatalf("the Owner admits %s's first phone: %v", member.Name, err)
-		}
-	} else {
-		pin = fileAdmission(admit)
+	pin, err := team.FileStatement(ctx, invite.Inviter, bridge.SignedType_SIGNED_SIDECAR_ADMIT, admit)
+	if err != nil {
+		t.Fatalf("the Owner admits %s's first phone: %v", member.Name, err)
 	}
 	config, err := core.ConfigFollower().WaitStanding(ctx)
 	if err != nil {
@@ -759,72 +724,59 @@ func admitUserTeam1Phone(ctx context.Context, t testing.TB, team *WorldTeam, mem
 	return config, pin
 }
 
-// Uses Ben's signed-in Admin account for the invite. The Admin phone's
-// verified Team state supplies the separately delivered private fragment.
-func issueUserTeam1AdminInvite(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin *WorldTeamMember,
-	core *sidecar.Sidecar, config *sidecar.ConfigClient, email string,
-) *WorldTeamInvite {
+// The link Ana's laptop makes of the invitation api answers, whose client-only half and join secret it keeps.
+func issueUserTeam1Invite(ctx context.Context, t testing.TB, world *World, team *WorldTeam, laptop *sidecart3.T3Device, person *WorldPerson, role bridge.MemberRole) *WorldTeamInvite {
 	t.Helper()
-	if err := config.CatchUp(ctx); err != nil {
-		t.Fatalf("Ben follows the Team before inviting Cleo: %v", err)
-	}
-	identity := core.Identity()
-	state := config.State()
-	if identity == nil || identity.NetworkId != sidecar.Id(team.NetworkId) || state == nil {
-		t.Fatal("Ben has no verified Team identity for the invitation")
-	}
-	row := state.SidecarRow(identity.SidecarId)
-	acl, err := state.Acl()
-	if err != nil {
-		t.Fatalf("verify Ben's Team admission: %v", err)
-	}
-	if !core.Admitted() || !acl.ConsentedFor(identity.SidecarId, admin.MemberId) ||
-		state.Member(admin.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_ADMIN ||
-		!bytes.Equal(row.GetMemberId(), admin.MemberId.Bytes()) || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) {
-		t.Fatal("Ben's Team invitation device is not the consented Admin's active phone")
-	}
-	anchor, err := core.Anchor()
-	if err != nil {
-		t.Fatalf("load Ben's verified Team anchor: %v", err)
-	}
-	status, answer, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/member-invite", admin.Root,
-		&model.CreateNetworkMemberInviteArgs{
-			Email: email, Role: model.NetworkMemberRoleMember, ExpireDays: team.settings.InviteExpireDays,
-		})
-	if err != nil || status != http.StatusOK {
-		t.Fatalf("Ben issues the returning member's invite: HTTP %d, %v", status, err)
-	}
+	serverRole, _ := worldTeamServerRole(role)
+	status, answer, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/member-invite", team.Owner.Root,
+		&model.CreateNetworkMemberInviteArgs{Email: person.Email, Role: serverRole, ExpireDays: team.settings.InviteExpireDays})
 	var result model.CreateNetworkMemberInviteResult
-	if err := json.Unmarshal(answer, &result); err != nil || result.Error != nil || result.InviteId == nil ||
-		result.ExpireTime == nil || result.InviteBearer == "" {
-		t.Fatal("Ben's signed-in Admin account received no fresh invitation")
+	if err != nil || status != http.StatusOK || json.Unmarshal(answer, &result) != nil || result.Error != nil || result.ExpireTime == nil {
+		t.Fatalf("Ana invites %s: HTTP %d, %v", person.Name, status, err)
 	}
-	fragment, err := sidecar.NewMemberInviteFragment(anchor.GenesisSha256, state.Pin(), identity.SidecarId, identity.IdentityPublicKey)
+	link, err := laptop.Sidecar().IssueMemberInvite(&sidecar.MemberInviteIssue{Bearer: result.InviteBearer, Role: role, ExpireTime: *result.ExpireTime})
 	if err != nil {
-		t.Fatalf("Ben's phone prepares the private invitation fragment: %v", err)
+		t.Fatalf("Ana's laptop makes %s's link: %v", person.Name, err)
 	}
-	defer fragment.Erase()
-	link, err := sidecar.FormatMemberInvite(result.InviteBearer, fragment)
-	if err != nil {
-		t.Fatal("Ben's phone could not combine its invite material")
+	return keepUserTeam1Invite(t, person, role, link)
+}
+
+// Ana's yes on the laptop that made the link, once it asks her about the new phone by the number that phone shows.
+func approveUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.Sidecar, number string, sidecarId sidecar.Id) {
+	t.Helper()
+	var item *sidecar.SidecarApprovalItem
+	userRecoveryWait(ctx, t, "the invited phone on the laptop that made its link", func() (bool, error) {
+		pending, err := laptop.PendingApprovals()
+		if err != nil {
+			return false, err
+		}
+		index := slices.IndexFunc(pending, func(each *sidecar.SidecarApprovalItem) bool {
+			return each.SidecarId != nil && *each.SidecarId == sidecarId
+		})
+		if 0 <= index {
+			item = pending[index]
+		}
+		return item != nil, nil
+	})
+	if item.SafetyNumber != number || item.JoinsAs != "member" {
+		t.Fatalf("the laptop asks about the number %q joining as %q, and the phone shows %q", item.SafetyNumber, item.JoinsAs, number)
 	}
-	invite, err := sidecar.ParseMemberInvite(link, nil)
-	if err != nil || invite.InviteId() != sidecar.Id(*result.InviteId) {
-		t.Fatal("Ben's phone could not retain the issued invitation")
+	if err := laptop.DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("Ana lets the invited phone in: %v", err)
 	}
-	return &WorldTeamInvite{Email: email, Role: bridge.MemberRole_MEMBER_ROLE_MEMBER, InviteId: invite.InviteId(), Link: link, invite: invite}
 }
 
 // The Owner's independent follower and the newly enrolled phone both verify
 // the same admission, made by the Admin named in the delivered invitation.
 func verifyUserTeam1AdminAdmission(ctx context.Context, t testing.TB, ownerConfig, newConfig *sidecar.ConfigClient,
-	pin *bridge.AuthPin, admissionHash [sha256.Size]byte, member *WorldTeamMember, phone *userSdkPhone, received *sidecar.MemberInvite,
+	member *WorldTeamMember, phone *userSdkPhone, received *sidecar.MemberInvite,
 ) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	fragment := received.Fragment()
 	identity := phone.app.Core().Identity()
+	admission := newConfig.State().SidecarRow(identity.SidecarId)
 	for _, verifier := range []struct {
 		name   string
 		config *sidecar.ConfigClient
@@ -832,8 +784,8 @@ func verifyUserTeam1AdminAdmission(ctx context.Context, t testing.TB, ownerConfi
 		{name: "Cleo's new phone", config: newConfig},
 		{name: "Ana's Owner device", config: ownerConfig},
 	} {
-		state, err := verifier.config.WaitFor(ctx, pin.GetVersion())
-		if err != nil || state == nil || !state.OnChain(pin) || !state.OnChain(fragment.Pin()) {
+		state, err := verifier.config.WaitFor(ctx, admission.GetAdmittedAt())
+		if err != nil || state == nil || !state.OnChain(fragment.Pin()) {
 			t.Fatalf("%s did not verify the invitation and admission on the same Team chain: %v", verifier.name, err)
 		}
 		issuer := state.SidecarRow(fragment.InviterSidecarId)
@@ -841,10 +793,10 @@ func verifyUserTeam1AdminAdmission(ctx context.Context, t testing.TB, ownerConfi
 		signers := row.GetAdmissionSigners()
 		if issuer == nil || !worldAdmissionKeyMatchesHash(state.IdentityKey(fragment.InviterSidecarId), fragment.InviterIdentityKeySha256) ||
 			len(signers) != 1 || !bytes.Equal(signers[0], fragment.InviterSidecarId.Bytes()) ||
-			row.GetAdmittedAt() != pin.GetVersion() || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) ||
+			row.GetAdmittedAt() == 0 || row.GetAdmittedAt() != admission.GetAdmittedAt() || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) ||
 			!bytes.Equal(row.GetMemberId(), member.MemberId.Bytes()) || row.GetRevokedAt() != 0 ||
 			row.GetCapabilities() != uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED) ||
-			!bytes.Equal(row.GetAdmissionSha256(), admissionHash[:]) {
+			!bytes.Equal(row.GetAdmissionSha256(), admission.GetAdmissionSha256()) {
 			t.Fatalf("%s did not verify Ben's signature on the new member's invited phone", verifier.name)
 		}
 	}
@@ -942,16 +894,6 @@ func awaitUserTeam1Repo(ctx context.Context, t testing.TB, directory *sdk.Sideca
 		t.Fatalf("Cleo's directory did not show Ana's shared repo (last message %q): %v", lastMessage.Load(), ctx.Err())
 		return nil
 	}
-}
-
-// Uses the admitted SDK admin's signer and its genuine API-issued child credential for the role change.
-func changeUserTeam1Role(ctx context.Context, t testing.TB, world *World, team *WorldTeam, ben *sidecar.Sidecar, config *sidecar.ConfigClient, memberId sidecar.Id) *bridge.AuthPin {
-	t.Helper()
-	pin, _ := fileUserTeam1SdkStatement(ctx, t, world, team, ben, config, bridge.SignedType_SIGNED_MEMBER_ADMIT,
-		func(header *bridge.StatementHeader) proto.Message {
-			return &protocol.MemberAdmit{Header: header, MemberId: memberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_AUDITOR}
-		})
-	return pin
 }
 
 // Signs the Team statement with Ben's SDK identity and files it on the

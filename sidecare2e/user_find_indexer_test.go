@@ -532,7 +532,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	}
 	phone := openUserSdkPhoneWithApp(ctx, t, self.Space, strings.TrimPrefix(sam.Root, "Bearer "), openUserFindMeteredApp, sdk.SidecarComponentEvs)
 	defer phone.close(t)
-	config, _ := admitUserTeam1Phone(ctx, t, team, sam, invite, received, phone, nil)
+	config, _ := admitUserTeam1Phone(ctx, t, team, sam, invite, received, phone)
 	self.acme = &caseNetwork{
 		network: team.T3Network, client: desktop.Follower().Client(), draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, reached: true,
 		deviceNames: map[sidecar.Id]string{
