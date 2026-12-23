@@ -42,6 +42,7 @@ type userTeam6Terminals struct {
 	world   *World
 
 	ana, benLaptop           *sidecart3.T3Device
+	benId                    sidecar.Id
 	anaTerminal, benTerminal *userVariantNative
 	repoId                   sidecar.Id
 	tables                   userTeam5Version
@@ -90,7 +91,7 @@ func (self *userTeam6Terminals) open(ctx context.Context, t testing.TB, base *us
 	}
 	self.ana = team.Owner.Devices()[0]
 	ben := joinTeamAuditMember(ctx, t, self.world, team, self.ana, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-	self.benLaptop = ben.Devices()[0]
+	self.benLaptop, self.benId = ben.Devices()[0], ben.MemberId
 	for _, each := range []struct {
 		native   **userVariantNative
 		name     string
@@ -238,11 +239,10 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
 	self.piped(ctx, t, self.anaTerminal, readId+" pending", userTeam6TerminalReason, incoming...)
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Approve request %s?", readId), "approve", readId)
-	// her one yes grants once, and her no nothing, as the network's log holds it
-	benId := self.benTerminal.Binding.SidecarId
-	self.closing.Effects().Did(userTeam6ReadEffect, benId.String()+" reader")
+	// her one yes grants Ben once, on all his devices as he asked in person, and her no nothing: the network's log says so
+	self.closing.Effects().Did(userTeam6ReadEffect, self.benId.String()+" reader")
 	self.closing.Effects().Read(userTeam6ReadEffect, func(ctx context.Context) ([]string, error) {
-		return self.grants(ctx, watch, benId)
+		return self.grants(ctx, watch, self.benId)
 	})
 	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Deny request %s?", writeId), "deny", writeId, "--note="+userTeam6TerminalNote)
 
@@ -264,7 +264,7 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := sidecar.AclSidecarSubject(benId)
+	subject := sidecar.AclSidecarSubject(self.benTerminal.Binding.SidecarId)
 	if rights := acl.EvsAccess(subject, self.repoId, sidecar.AclTokenAudienceEvs, time.Now()).Rights; !rights.Has(sidecar.AclEvsRead) || rights.Has(sidecar.AclEvsWrite) {
 		t.Errorf("Ben holds %v of the repo, want reading alone", rights)
 	}
