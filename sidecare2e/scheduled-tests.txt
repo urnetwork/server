@@ -72,6 +72,7 @@ full stack - sidecare2e TestComputeDirectConcurrencyWithARestart TestComputeDire
 full stack - sidecare2e TestComputeTeeCallEndToEnd TestComputeTeeChutesPaidInGamma TestComputeTeeAttestationFailureRefuses TestComputeCacheSaltPerMember TestComputeTierPolicyListsPinnedPrivateModels tags=sidecar_testhooks
 full stack - sidecare2e TestComputeTeeFixtureResultRecordedByHarnessAndGateway TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt
 full stack - sidecare2e TestComputeEnclaveConcurrency TestComputeEnclaveHostEgressChargedOnceAfterProjectionLoss TestComputeEnclaveIntervalChargedOnce TestComputeEnclaveStateTimeouts TestComputeEnclaveSuspensionAndTopUp
+full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations TestComputeEnclaveShippedIndexer TestComputeEnclaveShippedSource tags=sidecar_testhooks
 full stack - sidecare2e TestComputeEnclaveCallsAreItsSponsorsSpend TestComputeEnclaveDeploymentInstallation TestComputeEnclaveLifecycle TestComputeEnclaveResumedByAnotherDevice TestComputeEnclaveRetriesAsNewIncarnations TestComputeEnclaveShippedEgress TestComputeEnclaveShippedSource tags=sidecar_testhooks
 full stack - sidecare2e TestComputeSearchEndToEnd TestComputeSearchRetryGetsTheSameAuthorization TestComputeSearchRowsGoneAt72Hours TestComputeSearchConcurrency TestComputeSearchLostMapsAroundMidnight TestComputeSearchSanctionsPaths TestComputeSearchTwoAttemptsOneMinute tags=sidecar_testhooks
 full stack - sidecare2e TestE2eComputeSearchBookingAfterBrokerRestart TestE2eSearchAuthorizationThroughComputeHost TestE2eSearchCursorExpiresAfterPassiveVaultErase TestE2eSdkSearchMoreThroughDesignatedMember tags=sidecar_testhooks
@@ -297,6 +298,7 @@ user stack fake-provider sidecare2e TestE2eUserEnc1PhoneDies
 user stack fake-provider sidecare2e TestE2eUserEnc1CathedralExec
 user stack fake-provider sidecare2e TestE2eUserEnc1MapsListener
 user stack default sidecare2e TestE2eUserEnc2
+user stack default sidecare2e TestE2eUserEnc2AgentRepo
 user stack default sidecare2e TestE2eUserEnc2HostedReport
 user stack default sidecare2e TestE2eUserEnc3
 user stack default sidecare2e TestE2eUserEnc3HouseholdMail
@@ -377,6 +379,7 @@ user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_nati
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7HeldStoreMovesUp tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7MovesDownAndUpAgain tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8 tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8Mail tags=sidecar_native_s5
 user stack hosted-to-store sidecare2e TestE2eUserHome8OnCredits tags=sidecar_native_s5
@@ -429,6 +432,8 @@ user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserSite3Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
 user stack headless sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserLife3 tags=sidecar_native_s5
@@ -677,6 +682,7 @@ user stack default sidecare2e TestE2eUserTmpl18Program
 user stack default sidecare2e TestE2eUserTmpl19
 user stack default sidecare2e TestE2eUserTmpl19Community
 user stack default sidecare2e TestE2eUserTmpl19Enclave
+user stack default sidecare2e TestE2eUserTmpl19Kept
 user stack default sidecare2e TestE2eUserIrev7
 user stack default sidecare2e TestE2eUserIrev8
 user stack default sidecare2e TestE2eUserIrev9
@@ -752,6 +758,7 @@ user stack default sidecare2e TestE2eUserCache5
 user stack default sidecare2e TestE2eUserDec1
 user stack default sidecare2e TestE2eUserDec2
 user stack default sidecare2e TestE2eUserDec2OnlyCopy tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec2MovedCopy tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDec3
 user stack default sidecare2e TestE2eUserDec4
 user stack default sidecare2e TestE2eUserDec5
@@ -778,13 +785,10 @@ user stack default sidecare2e TestE2eUserTmpl11Gate
 user stack default sidecare2e TestE2eUserTmpl11Weekly
 user stack default sidecare2e TestE2eUserTmpl12
 user stack default sidecare2e TestE2eUserTmpl12Notes
-user stack default sidecare2e TestE2eUserTmpl12Weekly
 user stack default sidecare2e TestE2eUserTmpl13
 user stack default sidecare2e TestE2eUserTmpl13Install
-user stack default sidecare2e TestE2eUserTmpl13Weekly
 user stack default sidecare2e TestE2eUserTmpl14
 user stack default sidecare2e TestE2eUserTmpl14Finders
-user stack default sidecare2e TestE2eUserTmpl14Weekly
 user stack default sidecare2e TestE2eUserTmpl15
 user stack default sidecare2e TestE2eUserTmpl15Report
 user stack default sidecare2e TestE2eUserTier6 tags=sidecar_native_s5
@@ -818,8 +822,11 @@ user stack default sidecare2e TestE2eUserInst23Gateway
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
 
-# The parts of TMPL-1 to TMPL-5 that the product does. The cases themselves are not run, since nothing in the product
-# implements the deployment's half of a template, so they have no row: a row says that a variant qualified.
+# TMPL-1 and TMPL-2 on the product's own provider, and the parts of TMPL-1 to TMPL-5 on a provider of the test's own.
+user stack hosted sidecare2e TestE2eUserTmpl1
+user stack default sidecare2e TestE2eUserTmpl2
+user stack default sidecare2e TestE2eUserTmpl10
+user stack default sidecare2e TestE2eUserTmpl7
 user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack hosted sidecare2e TestE2eUserTmpl1Preview
 user stack default sidecare2e TestE2eUserTmpl2Install
@@ -952,6 +959,7 @@ user stack default sidecare2e TestE2eUserHuman9Unattended
 user stack default sidecare2e TestE2eUserHuman9Schedule
 user stack default sidecare2e TestE2eUserHuman10Service
 user stack default sidecare2e TestE2eUserHuman10Enclave
+user stack default sidecare2e TestE2eUserHuman10AttachedRecord
 user stack default sidecare2e TestE2eUserHuman10Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserImp1Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserSafe2Page tags=sidecar_native_s5
@@ -1094,6 +1102,7 @@ user stack default sidecare2e TestE2eUserThr5
 user stack default sidecare2e TestE2eUserThr6
 user stack default sidecare2e TestE2eUserThr7
 user stack default sidecare2e TestE2eUserThr8
+user stack default sidecare2e TestE2eUserThr8Page tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserThr9
 user stack default sidecare2e TestE2eUserThr14
 user stack default sidecare2e TestE2eUserThr15
