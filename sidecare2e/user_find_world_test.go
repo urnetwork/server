@@ -179,6 +179,12 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 
 	deskPhone := self.AddPhone(ctx, t)
 	owner := self.Phone.app.Core()
+	if self.Nas != nil {
+		// an index is storage format 2's, which a Community store takes from when its person turns it on (§11.12)
+		self.Nas.TurnOnFormat2(ctx, t)
+		awaitUserFormat2(ctx, t, userVariantPhone, owner)
+		awaitUserFormat2(ctx, t, userFindDeskName, deskPhone.app.Core())
+	}
 	self.vaultId = openUserFindVault(ctx, t, owner, owner.EvsClient(), owner.ConfigFollower().Client(), self.Network.MemberId())
 	for _, app := range []*sdk.Sidecar{deskPhone.app, self.Phone.app} {
 		self.awaitKey(ctx, t, app.Core(), self.vaultId)
@@ -631,6 +637,24 @@ func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, 
 	return ""
 }
 
+// What an agent's device reads of each file that is in want's lines and not in text's, for a failure's message.
+func (self *userFindRepo) missed(ctx context.Context, agent *userFindAgent, text string, want string) string {
+	words := []string{}
+	for _, path := range slices.Sorted(maps.Keys(self.files)) {
+		if name := self.url + "/" + path; !strings.Contains(want, name) || strings.Contains(text, name) {
+			continue
+		}
+		info, err := agent.core.EvsClient().Repo(self.id).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, NoWait: true, Provenance: true}, io.Discard)
+		if err != nil {
+			words = append(words, fmt.Sprintf("it reads %s as %v", path, err))
+			continue
+		}
+		words = append(words, fmt.Sprintf("it reads %s at version %d of head %d, the case wrote %d, its writer %+v", path, info.Version, info.HeadVersion,
+			self.versions[path], info.Provenance))
+	}
+	return strings.Join(words, "\n")
+}
+
 // Runs the same rg calls on an agent's device and holds each to ripgrep over the repo's head. writes run first, in the
 // same prompt; it answers their results and the notices of the searches.
 func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *userFindAgent, writes []*userFindCall, landed func([]*userToolCall),
@@ -649,7 +673,8 @@ func (self *userFindRepo) searchOn(ctx context.Context, t testing.TB, agent *use
 	for index, args := range searches {
 		text, notices := userFindRgText(shown[len(writes)+index])
 		if want := userFindRipgrep(ctx, t, dir, self.url, args...); text != want {
-			t.Fatalf("rg %q on the %s printed\n%s\nripgrep over the repo's head printed\n%s", args, agent.name, text, want)
+			t.Fatalf("rg %q on the %s printed\n%s\nand said %q; ripgrep over the repo's head printed\n%s\n%s", args, agent.name, text, notices, want,
+				self.missed(ctx, agent, text, want))
 		}
 		kept = append(kept, notices...)
 	}

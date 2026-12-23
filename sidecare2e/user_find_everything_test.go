@@ -229,9 +229,8 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 			return ""
 		}
 	}
-	// m/<yyyymm>/<shard>/<message id>, which the mail list names <yyyymm>/<message id>
-	parts := strings.Split(item.hit.Path, "/")
-	if len(parts) != 4 {
+	month, messageId, ok := sidecar.ParseMailMessagePath(item.hit.Path)
+	if !ok {
 		t.Fatalf("the hit %q is at %q, no message's path", item.name, item.hit.Path)
 	}
 	inbox := self.phone.app.GetMail().Inbox()
@@ -242,7 +241,7 @@ func (self *userFind1Journey) open(ctx context.Context, t testing.TB, item *user
 			t.Fatalf("the phone's list of %s answered %q", folder, answer)
 		}
 		for _, message := range page.Messages {
-			if message.Id != parts[1]+"/"+parts[3] {
+			if message.Id != sidecar.MailMessageRefText(month, messageId) {
 				continue
 			}
 			read, err := inbox.Read(message.Id)
