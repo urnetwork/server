@@ -160,6 +160,11 @@ func TestE2eUserDec10BrowserPolicy(t *testing.T) {
 		"page its policy is the owner's to decide")
 }
 
+// How many windows the page may open to the exits, one for each call to a company at most: Grok's code and its login, an
+// answer from each company with the phone on, one from ChatGPT with it off, and after the login lapsed the refused call,
+// the renewal and the call again.
+const userDec10PageWindowCount = 8
+
 // Sets up the world up to Dana's devices, with neither plan signed in to.
 func openUserDec10Browser(t testing.TB, closing *caseClose) (*userDec10Browser, context.Context, *sitePageSettings, func(page *sitePage)) {
 	t.Helper()
@@ -189,7 +194,9 @@ func openUserDec10Browser(t testing.TB, closing *caseClose) (*userDec10Browser, 
 	releaseKey := signer.Keys().Release.PublicKey()
 
 	settings := DefaultUserVariantSettings(userVariantHosted)
-	settings.Configure = append(settings.Configure, closing.join, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	settings.Configure = append(settings.Configure, closing.join, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") },
+		// a page the platform refuses is offline, and keeps no login while it cannot tell which storage its network has
+		admitSitePageOrigin)
 	// the phone's build carries the same policy
 	settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		t.Helper()
@@ -223,6 +230,7 @@ func openUserDec10Browser(t testing.TB, closing *caseClose) (*userDec10Browser, 
 	compute := attachComputeLedgerWorld(t, self.World)
 	public.start(ctx, self.World)
 	userVariantCleanup(t, public.close)
+	public.expectWindowEnds(closing, userDec10PageWindowCount)
 	if err := compute.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
