@@ -171,7 +171,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 		})
 		before = len(shop.Mx().Transactions())
 		const heldSubject = "The rehearsal moves to Friday"
-		held, err := sam.client.Send(ctx, &sidecar.MailSendArgs{From: sam.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: "Friday at six."})
+		held, err := sam.client.Send(ctx, &sidecar.MailSendArgs{From: sam.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: sam.writes("Friday at six.")})
 		if err != nil {
 			t.Fatalf("queue a message under the planted key: %v", err)
 		}
