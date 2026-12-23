@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sdk"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
@@ -564,6 +565,18 @@ func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *
 // no other charge.
 func (self *userTierStorageWorld) checkSignedInStorageSpend(ctx context.Context, owner *userVariantWorld, amount int64) {
 	self.t.Helper()
+	// the plan sheet, which says that the network is on Community, is read with the price list
+	db, err := self.env.Db()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	published := self.clock.Now()
+	if err := computeservice.NewComputeCatalogStore(db, nil).Publish(ctx, &computeservice.ComputeCatalogVersion{
+		Version: 1, PublishedTime: published, ExposureTime: published,
+		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: published.UnixMilli()},
+	}); err != nil {
+		self.t.Fatalf("publish the price list's catalog: %v", err)
+	}
 	words := owner.RunConsented(ctx, self.t, owner.Laptop, "/compute/spend", map[string]string{"days": "30"}, "compute", "spend")
 	shown := sidecar.ComputeMoneyText(amount) + " in all"
 	if !strings.Contains(words, "all        "+shown) || !strings.Contains(words, "storage (storage)  "+shown) || strings.Count(words, " in all") != 2 {
