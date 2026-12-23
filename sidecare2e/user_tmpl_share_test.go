@@ -295,12 +295,18 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
 // Shares program from Dana's app, with the approval of kind 28 on her phone.
 func tmpl18Share(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program) *sidecar.ProgramShareReview {
 	t.Helper()
+	return tmpl18ShareWith(ctx, t, dana, shares, program, "{}", program.Description)
+}
+
+// tmpl18Share with the Share page's options, whose sheet says description.
+func tmpl18ShareWith(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program, options string, description string) *sidecar.ProgramShareReview {
+	t.Helper()
 	programs := dana.laptop.app.Programs()
-	raw, err := programs.ReviewShare(program.Id.String(), "{}")
+	raw, err := programs.ReviewShare(program.Id.String(), options)
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	dana.shows(tmplLaptop, "the share sheet", raw, review.ShareId)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
-	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != program.Description || review.History {
+	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != description || review.History {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	raw, err = programs.Share(review.ReviewId)
