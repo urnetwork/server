@@ -3827,9 +3827,10 @@ func TestE2eUserDue19(t *testing.T) {
 		private.plan.release()
 		app.awaitHostWaits(ctx, t, build1, "CPU", heldWaits, 2)
 		heldFrom := world.clock.Now()
-		app.awaitHosts(ctx, t, private.agent.Run().Id(), "build1 full past the wait for it", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
-			return sample.At.After(heldFrom.Add(hold))
-		}, build1)
+		app.awaitWhere(ctx, t, "build1 full past the wait for it", func(event *sidecar.HarnessEvent) bool {
+			sample := dueHostSample(event.Hosts(), build1)
+			return sample != nil && sample.Load == .95 && sample.At.After(heldFrom.Add(hold))
+		}, 1)
 		load(build1, .1)
 		at(private, "private", build1)
 		private.finish(ctx, t, app, build1)
