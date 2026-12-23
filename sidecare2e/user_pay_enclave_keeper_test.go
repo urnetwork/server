@@ -376,6 +376,8 @@ type pay3Keeper struct {
 	target sidecar.EnclaveLifecycleTarget
 	pinned bool
 	next   *computeservice.EnclaveRecord
+	// A reader that wrote nothing, as the member's other devices are: it knows the cause from the record alone.
+	other *sidecar.EnclaveStopReader
 }
 
 func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.ComputeClient, original *computeservice.EnclaveRecord, request *computeservice.EnclaveLaunchRequest) *pay3Keeper {
@@ -413,7 +415,11 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 	if err != nil {
 		t.Fatal(err)
 	}
-	k := &pay3Keeper{rooms: self, target: target, pinned: true}
+	other, err := sponsor.EnclaveStopReader(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := &pay3Keeper{rooms: self, target: target, pinned: true, other: other}
 	k.keeper = &sidecar.EnclaveKeeper{Store: store, Clock: w.clock}
 	k.keeper.Observe = func(ctx context.Context, current sidecar.EnclaveLifecycleTarget) (*sidecar.EnclaveKeeperObservation, error) {
 		if current != target {
@@ -485,9 +491,24 @@ func (self *pay3Keeper) restartAfterFunding(ctx context.Context) *computeservice
 	if err != nil || card == nil || !card.AskPerson || card.Restart || self.next != nil {
 		t.Fatalf("unverified placement allowed: %v", err)
 	}
-	// the suspension is over by the device's own clock, days behind the broker's here: only the record still says it
+	// the suspension is over by the device's own clock, days behind the broker's here: only what the keeper wrote says it
 	if card.Stop.Cause != sidecar.EnclaveStopBalance {
 		t.Fatalf("the card lost the balance as its cause once funded: %+v", card.Stop)
+	}
+	facts, err := self.keeper.Observe(ctx, self.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for deadline := time.After(30 * time.Second); self.other.Stop(ctx, self.target.EnclaveId, self.target.Incarnation, facts.View).Cause != sidecar.EnclaveStopBalance; {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-deadline:
+			t.Fatal("the record never said that the balance stopped the room")
+		case <-ticker.C:
+		}
 	}
 	self.pinned = true
 	card, err = self.keeper.Housekeep(ctx, self.target.EnclaveId)
