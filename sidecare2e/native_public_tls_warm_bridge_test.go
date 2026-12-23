@@ -615,7 +615,12 @@ func visitS5Origin(ctx context.Context, world *World, settings *WorldTlsSettings
 }
 
 func s5Wait(ctx context.Context, check func() error) error {
-	tick := time.NewTicker(250 * time.Millisecond)
+	return s5WaitEvery(ctx, 250*time.Millisecond, check)
+}
+
+// The same wait, asking once in every interval.
+func s5WaitEvery(ctx context.Context, every time.Duration, check func() error) error {
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for last := check(); last != nil; last = check() {
 		select {
