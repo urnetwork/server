@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,8 +180,10 @@ type userImportRoomWorld struct {
 	// The verified policy of Dana's desk, her phone and then each further computer.
 	policies []*computetest.FakePolicyDevice
 	// What each device launches from and each import's folder, where the rooms are the product's.
-	provisions     map[*sidecar.Sidecar]*userImportProvision
-	productFolders map[sidecar.Id]string
+	provisions map[*sidecar.Sidecar]*userImportProvision
+	// Whether the broker answers no stop of an enclave now, of the root world alone.
+	stopsUnanswered atomic.Bool
+	productFolders  map[sidecar.Id]string
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.
 	host   *userImportRoomWorld
 	people []*userImportRoomWorld
