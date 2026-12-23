@@ -543,8 +543,8 @@ func (self *userFind3Journey) searchRegexUnread(ctx context.Context, t testing.T
 	self.checkRegex(t, "the search of a phone that read nothing", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, "possible")
 }
 
-// The same search once both devices have read the files that match: each confirms every one, in an agent's hands and in
-// the terminal.
+// The same search once each device has read the files that match: it confirms every one, in an agent's hands and in the
+// terminal.
 func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
 	t.Helper()
 	// no grep read the file that .ignore leaves out
@@ -553,13 +553,23 @@ func (self *userFind3Journey) searchRegex(ctx context.Context, t testing.TB) {
 	}
 	self.checkRegex(t, "the laptop's search", self.core.searched(t, self.desk.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
 	self.checkRegex(t, "the phone's search", self.core.searched(t, self.phone.ask(ctx, t, self.regexCall())[0]).result, "confirmed")
-	output, err := self.Laptop.command(ctx, "search", "--regex", userFindFnPattern, "--repo="+self.core.id.String(), "--limit=100", "--format=json").Output()
-	if err != nil {
-		t.Fatalf("ur search --regex: %v (%s)", err, output)
+	// the terminal's sidecar is a device of its own: it confirms what it has read itself, and its index follows the head
+	// that this read shows it
+	read := []string{"-n", "--no-ignore", userFindFnPattern}
+	want := self.ripgrep(ctx, t, read...)
+	if output, err := self.Laptop.command(ctx, slices.Concat([]string{"rg"}, read, []string{self.core.url})...).Output(); err != nil || string(output) != want {
+		t.Fatalf("ur rg %q printed\n%.2000s\nwanted\n%.2000s\n%v", read, output, want, err)
 	}
-	printed := &sidecar.SearchToolResult{}
-	if err := json.Unmarshal(output, printed); err != nil {
-		t.Fatalf("ur search printed %q: %v", output, err)
+	var printed *sidecar.SearchToolResult
+	if err := waitUserFind(ctx, t, func() error {
+		output, err := self.Laptop.command(ctx, "search", "--regex", userFindFnPattern, "--repo="+self.core.id.String(), "--limit=100", "--format=json").Output()
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, output)
+		}
+		printed = &sidecar.SearchToolResult{}
+		return json.Unmarshal(output, printed)
+	}); err != nil {
+		t.Fatalf("ur search --regex: %v", err)
 	}
 	self.checkRegex(t, "ur search --regex", printed, "confirmed")
 }
