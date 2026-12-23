@@ -499,8 +499,10 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	// Sam loses the laptop and takes it out on the phone. The extension shows it, and the laptop's vault is shut.
 	cursor = siteExtensionEvents(t, second, "", 0).Cursor
 	takeSiteDeviceOut(ctx, t, phone, laptop.Binding.SidecarId)
-	heard := []string{}
-	userRecoveryWait(ctx, t, "the extension to hear of the revocation", func() (bool, error) {
+	// a device taken out finds its sign-in refused, and says that it was revoked, or no more than that it is out
+	// (parent_lost), as its own reading of the network's log came first or not (§5.6)
+	heard, out := []string{}, []string{string(sidecar.SidecarStateRevoked), string(sidecar.SidecarStateUnenrolled)}
+	userRevokeWait(ctx, t, "the extension to hear of the revocation", func() (bool, error) {
 		events := siteExtensionEvents(t, second, cursor, time.Second)
 		cursor = events.Cursor
 		for _, event := range events.Events {
@@ -508,14 +510,16 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 				heard = append(heard, event.State)
 			}
 		}
-		if slices.Contains(heard, string(sidecar.SidecarStateRevoked)) {
+		if len(heard) != 0 && slices.Contains(out, heard[len(heard)-1]) {
 			return true, nil
 		}
 		return false, fmt.Errorf("it heard %q and shows %+v\n%s", heard, second.status(), laptop.recentLogs())
 	})
-	if status := second.status(); status.State != string(sidecar.SidecarStateRevoked) {
-		t.Errorf("the extension shows a revoked laptop as %+v", status)
+	shown := second.status().State
+	if !slices.Contains(out, shown) {
+		t.Errorf("the extension shows a laptop that was taken out as %s", shown)
 	}
+	t.Logf("the extension shows the laptop that was taken out as %s, having heard %q", shown, heard)
 	if entry, err := siteVaultEntry(ctx, desktop, shop.entryId); err == nil && entry != nil {
 		t.Error("a revoked laptop still shows the shop's login")
 	}
@@ -556,8 +560,8 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	closing.Plant(capture, "a site", userSite4Shop)
 	capture.Forbid("the shop's code secret", shop.secret)
 	capture.Forbid("the laptop's pass", []byte(world.Settings.Pass))
-	closing.Screens().Showed(userVariantLaptop, "the extension's bar", string(sidecar.SidecarStateRevoked))
-	closing.Screens().Says(userVariantLaptop, "the extension's bar", string(sidecar.SidecarStateRevoked))
+	closing.Screens().Showed(userVariantLaptop, "the extension's bar", shown)
+	closing.Screens().Says(userVariantLaptop, "the extension's bar", shown)
 	const burners = "burner made in the app"
 	closing.Effects().Did(burners, burner.Label)
 	closing.Effects().Read(burners, func(ctx context.Context) ([]string, error) { return siteBurners(ctx, phone) })
