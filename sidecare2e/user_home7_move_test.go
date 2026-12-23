@@ -177,7 +177,9 @@ func TestE2eUserHome7Move(t *testing.T) {
 				t.Fatalf("the %s's clone from the hosted store holds %s commits, not %s", native.Name, have, want)
 			}
 		}
-		// with the NAS off, so from the hosted store and no other
+		// the laptop hears from the NAS where the store went, and then reads with the NAS off, so from the hosted store and
+		// no other
+		awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 		nas.Stop()
 		opens(laptop)
 		nas.Start(ctx, t)
