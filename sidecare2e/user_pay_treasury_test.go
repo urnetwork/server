@@ -38,6 +38,8 @@ const (
 	userPay5BalancePage = "compute-provider-balance-low"
 	// What the venue's fee and spread, the chain's fee and the pool may take of a top-up, in basis points.
 	userPay5TopupLoss = 30
+	// How long past the hour the recorded price of a TAO steps.
+	userPay5PriceStep = 10 * time.Minute
 	// The runtime the chain moves to on the sixth day.
 	userPay5NextRuntime = 494
 )
@@ -147,6 +149,8 @@ type userPay5Treasury struct {
 	market   [userPay5DayCount]userPay5MarketDay
 	today    userPay5MarketDay
 	start    time.Time
+	// The week's prices, which play from its first hour.
+	recording *computetest.FakeGammaPriceRecording
 
 	alarms map[string]int
 	// The hours of the week each provider's balance paged in, and the operator's refused sittings by day.
@@ -231,12 +235,13 @@ providers:
 		}
 		self.confirm(ctx, id, payment)
 	}
-	recording, err := computetest.NewFakeGammaPriceRecording(nil)
-	if err == nil {
-		err = chain.Play(recording)
-	}
-	if err != nil {
+	// The recorded price steps every hour, a mint takes a rise at 2% an hour, and the desk sits on the hour. A step ten
+	// minutes past it has been taken whole by the next sitting, whatever time of the week this runs.
+	if self.recording, err = computetest.NewFakeGammaPriceRecording(nil); err != nil {
 		t.Fatal(err)
+	}
+	for _, point := range self.recording.Points {
+		point.Offset += userPay5PriceStep
 	}
 	gauges := computeservice.NewComputeProviderBalanceGauges(metrics)
 	balance := computeservice.ComputeProviderBalanceJob{
@@ -291,6 +296,11 @@ func (self *userPay5Treasury) advance(ctx context.Context, until int) {
 			self.open(self.market[day])
 		}
 		self.chain.CatchUp()
+		if self.hour == 0 {
+			if err := self.chain.Play(self.recording); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := self.run(ctx, work.ComputeJobProviderBalance); err != nil {
 			t.Fatalf("hour %d balance check: %v", self.hour, err)
 		}
