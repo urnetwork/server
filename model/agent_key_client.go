@@ -21,6 +21,17 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// What an agent key's admission settles for the client it opens.
+type agentKeyAdmission struct {
+	// the key that holds the client, nil for none
+	agentKeyId *server.Id
+	// the location its proxy was checked at, which is the one it is opened at;
+	// nil when the request opens no proxy or names no location
+	proxyLocation *sdk.ConnectLocation
+	// whether its proxy keeps that location: the key has locations
+	proxyLocationFixed bool
+}
+
 // The agent key that holds the client a session asks for, and the refusal of
 // one the key may not open. The key is the session's own; for the client token
 // of a client an agent key opened, it is that key, which holds the proxies the
@@ -32,17 +43,17 @@ import (
 // be a token the key's limits do not follow. Another's client answers as one
 // that does not exist. A key without a policy is no agent key: nil.
 //
-// proxyLocation is the location the proxy was checked at, which is the one it
-// is opened at. nil when the request opens no proxy or names no location.
-func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (agentKeyId *server.Id, proxyLocation *sdk.ConnectLocation, refused *AuthNetworkClientResult) {
+// The zero admission is a session no agent key holds.
+func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) (admission agentKeyAdmission, refused *AuthNetworkClientResult) {
 	if clientSession == nil || clientSession.ByJwt == nil || authClient == nil {
-		return nil, nil, nil
+		return agentKeyAdmission{}, nil
 	}
+	var agentKeyId *server.Id
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
 	if clientSession.ApiKeyId != nil {
 		if GetAgentKeyPolicy(ctx, *clientSession.ApiKeyId) == nil {
-			return nil, nil, nil
+			return agentKeyAdmission{}, nil
 		}
 		agentKeyId = clientSession.ApiKeyId
 		for _, namedClientId := range []*server.Id{authClient.ClientId, authClient.SourceClientId} {
@@ -50,7 +61,7 @@ func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *s
 				continue
 			}
 			if openedBy := agentKeyOfClient(ctx, *namedClientId); openedBy == nil || *openedBy != *agentKeyId {
-				return nil, nil, &AuthNetworkClientResult{
+				return agentKeyAdmission{}, &AuthNetworkClientResult{
 					Error: &AuthNetworkClientError{
 						Message: "Client does not exist.",
 					},
@@ -61,13 +72,18 @@ func agentKeyClientAdmission(authClient *AuthNetworkClientArgs, clientSession *s
 		agentKeyId = agentKeyOfClient(ctx, *clientSession.ByJwt.ClientId)
 	}
 	if agentKeyId == nil {
-		return nil, nil, nil
+		return agentKeyAdmission{}, nil
 	}
-	proxyLocation = agentKeyProxyLocation(ctx, GetAgentKeyPolicy(ctx, *agentKeyId), authClient.ProxyConfig)
+	policy := GetAgentKeyPolicy(ctx, *agentKeyId)
+	proxyLocation := agentKeyProxyLocation(ctx, policy, authClient.ProxyConfig)
 	if refused = agentKeyClientRefused(ctx, authClient, proxyLocation, *agentKeyId, networkId); refused != nil {
-		return nil, nil, refused
+		return agentKeyAdmission{}, refused
 	}
-	return agentKeyId, proxyLocation, nil
+	return agentKeyAdmission{
+		agentKeyId:         agentKeyId,
+		proxyLocation:      proxyLocation,
+		proxyLocationFixed: policy != nil && 0 < len(policy.Locations),
+	}, nil
 }
 
 // The location a key's proxy is opened at: the one the request names, or when

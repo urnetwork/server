@@ -214,6 +214,11 @@ type ProxyDeviceConfig struct {
 	// every discovery the device makes, so no window of the proxy can draw an
 	// exit outside it. Empty for any.
 	ExitClass string `json:"exit_class,omitempty"`
+	// LocationFixed marks a proxy that keeps the location it was created with:
+	// an agent key with locations opened it (agent_key_client.go). Its device
+	// takes no other from the device rpc
+	// (proxy/proxy_device_fixed_location.go).
+	LocationFixed bool `json:"location_fixed,omitempty"`
 }
 
 type ProxyDeviceState struct {
