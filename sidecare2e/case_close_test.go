@@ -575,25 +575,13 @@ func (self *caseClose) hearDaemon(path string) (logPath string, read func(), ret
 			item.Open = func() (io.ReadCloser, error) { return nil, err }
 		}
 		item.Body = body
-		for _, line := range caseDaemonErrorLines(body) {
-			self.Surprises().Error(item.Name, line)
+		for line := range strings.Lines(string(body)) {
+			self.Surprises().DaemonLine(item.Name, strings.TrimSpace(line))
 		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.daemonLogs = append(self.daemonLogs, item)
 	}, nil
-}
-
-// The lines of a daemon's log that say something went wrong: its error lines (sidecar/cli's urStderrLogger), and what
-// the runtime prints as it ends a process.
-func caseDaemonErrorLines(log []byte) []string {
-	lines := []string{}
-	for line := range strings.Lines(string(log)) {
-		if slices.ContainsFunc([]string{"E ", "panic: ", "fatal error: "}, func(prefix string) bool { return strings.HasPrefix(line, prefix) }) {
-			lines = append(lines, strings.TrimSpace(line))
-		}
-	}
-	return lines
 }
 
 // The routes of api's that a device's order for a certificate carries its service token to.
@@ -1528,7 +1516,7 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(daemonLogPath, []byte("I opened "+body+"\nE case planted daemon error\n"), 0o600); err != nil {
+		if err := os.WriteFile(daemonLogPath, []byte("I opened "+body+"\nE case planted daemon error\nW Unexpected error: case planted daemon panic\nW case planted watchdog\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		readDaemonLog()
@@ -1584,6 +1572,10 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		// 7, surprises: a service's error line and a device's, beside the daemon's above, and an alarm that a metric counts
 		alarms.Inc()
 		glog.Errorf("case planted service error\n")
+		// and a panic that a service recovered from, which server logs as information
+		server.HandleError(func() {
+			panic(errors.New("case planted panic"))
+		})
 		laptop.Log.Errorf("case planted device error")
 		// 8, leftovers: a process, a goroutine, a listener, a file, and a lease its holder never gave back beside one that
 		// ended
@@ -1668,7 +1660,10 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		{sidecartest.CaseCheckScreen, "a line the note does not hold"},
 		{sidecartest.CaseCheckSurprises, "case planted service error"},
 		{sidecartest.CaseCheckSurprises, "case planted device error"},
+		{sidecartest.CaseCheckSurprises, "case planted panic"},
 		{sidecartest.CaseCheckSurprises, "case planted daemon error"},
+		{sidecartest.CaseCheckSurprises, "case planted daemon panic"},
+		{sidecartest.CaseCheckSurprises, "case planted watchdog"},
 		{sidecartest.CaseCheckSurprises, "case_planted_alarm_total"},
 		{sidecartest.CaseCheckSurprises, "holds 701 nanodollars, and its lots and charges come to 700"},
 		{sidecartest.CaseCheckSurprises, "holds 0 nanodollars, and its lots and charges come to "},
