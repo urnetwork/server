@@ -226,9 +226,9 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatalf("file the observed edits before going offline: %v", err)
 		}
-		// Match the edited file by its original digest in the phone's sealed
-		// history, then inspect the redacted bytes that device actually receives.
-		digest := sha256.Sum256([]byte(agentWorking))
+		// The phone's sealed history has the agent's edit as redacted, and the hash of those bytes alone: a hash of the
+		// file's own would let whoever reads it try out what was redacted (QD-1925).
+		unredacted := sha256.Sum256([]byte(agentWorking))
 		awaitPassiveVaultT3(t, ctx, "the phone's independently verified redacted file record", func(step context.Context) (bool, error) {
 			err := reader.Sync(step, vaultId)
 			if err == nil {
@@ -251,10 +251,14 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 				if err := proto.Unmarshal(entry.Body, &blob); err != nil {
 					return false, err
 				}
-				if blob.GetPath() != rec3WorkingPath || !bytes.Equal(blob.GetSha256(), digest[:]) {
+				if bytes.Equal(blob.GetSha256(), unredacted[:]) {
+					return false, errors.New("the hosted file record has the hash of the file before its redaction")
+				}
+				if blob.GetPath() != rec3WorkingPath || !bytes.HasPrefix(blob.GetContent(), []byte("Agent's new working notes ")) {
 					continue
 				}
-				if entry.State != sidecar.RecordEntryLive || len(entry.SignedBytes) == 0 || !blob.GetRedacted() ||
+				sealed := sha256.Sum256(blob.GetContent())
+				if entry.State != sidecar.RecordEntryLive || len(entry.SignedBytes) == 0 || !blob.GetRedacted() || !bytes.Equal(blob.GetSha256(), sealed[:]) ||
 					!bytes.Contains(blob.GetContent(), []byte("[REDACTED:")) || bytes.Contains(blob.GetContent(), []byte(userRestoreCanary)) {
 					return false, errors.New("the hosted file record did not retain the expected redaction")
 				}

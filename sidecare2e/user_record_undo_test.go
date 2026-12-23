@@ -657,7 +657,7 @@ func (self *userRec3) close(ctx context.Context, t testing.TB, sessionIds ...str
 		}
 		return keys, nil
 	})
-	self.expect(t, len(self.before), "repo_create(vault) by "+self.laptop.Name)
+	self.expect(t, len(self.before))
 }
 
 // Holds once the run has each of the session's restores with every path's outcome, as its daemon saw it.

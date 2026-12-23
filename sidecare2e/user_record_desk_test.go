@@ -1,8 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // Where Dana works in REC-1, REC-2 and REC-4: her network on hosted, on a NAS or on the laptop alone, and a laptop with
-// Claude Code and Codex on it, whose daemon her own commands start (user_inst_7_laptop_test.go). No case here makes her
-// vault: the laptop does, once a session of hers has something to write.
+// Claude Code and Codex on it (user_inst_7_laptop_test.go), whose daemon runs from the start as ur's own unit has it, and
+// is started again by her commands and hooks once it died. No case here makes her vault: the laptop does, once a session
+// of hers has something to write.
 
 package sidecare2e
 
@@ -14,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -60,6 +62,8 @@ type userRecDeskSettings struct {
 	Configure func(settings *userVariantSettings)
 	// What the case adds to the world once it stands, before Dana signs up, nil for nothing.
 	Opened func(t testing.TB, desk *userRecDesk)
+	// How the case closes, nil for the default.
+	Close func(caseId string) *caseCloseSettings
 }
 
 func DefaultUserRecDeskSettings() *userRecDeskSettings {
@@ -69,7 +73,11 @@ func DefaultUserRecDeskSettings() *userRecDeskSettings {
 // Runs a case with Dana signed in on her laptop, and closes it. An island is the laptop alone.
 func runUserRecDesk(t *testing.T, run *userVariantRun, settings *userRecDeskSettings, act func(ctx context.Context, t testing.TB, desk *userRecDesk)) {
 	t.Helper()
-	closing := newCaseClose(t, run.Case, nil)
+	var closeSettings *caseCloseSettings
+	if settings.Close != nil {
+		closeSettings = settings.Close(run.Case)
+	}
+	closing := newCaseClose(t, run.Case, closeSettings)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		variant := DefaultUserVariantSettings(run.Variant)
@@ -101,6 +109,22 @@ func runUserRecDesk(t *testing.T, run *userVariantRun, settings *userRecDeskSett
 func (self *userRecDesk) openLaptop(ctx context.Context, t testing.TB, name string) *inst7Laptop {
 	t.Helper()
 	laptop := newInst7Laptop(t, self.userVariantWorld, name, inst7Claude(), inst7Codex())
+	// the daemon ur's own unit runs, whose log the close looks through: one a command or a hook starts later keeps none
+	daemon := startUserStartSelectionDaemon(context.WithoutCancel(ctx), t, laptop.profile)
+	laptop.profile.log = daemon.log
+	self.World.T3().Net().Capture().AddSource(func() []*sidecartest.PrivacyItem {
+		return []*sidecartest.PrivacyItem{{Class: sidecartest.PrivacyClassLog, Name: name + "'s `ur` daemon", Open: func() (io.ReadCloser, error) {
+			return os.Open(daemon.log)
+		}}}
+	})
+	userVariantCleanup(t, func() {
+		laptop.stopDaemons(t)
+		<-daemon.done
+		self.closing.readHeldStores("the "+name, laptop.dir)
+	})
+	if err := laptop.waitReady(ctx); err != nil {
+		t.Fatalf("the %s's daemon did not start: %v\n%s", name, err, laptop.recentLog())
+	}
 	self.LoginNative(ctx, t, laptop.userVariantNative)
 	switch self.Settings.Variant {
 	case userVariantHosted:
