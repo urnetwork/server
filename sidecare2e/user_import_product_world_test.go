@@ -441,12 +441,14 @@ func (self *userImportRoom) hostProduct(ctx context.Context, binding *sidecar.En
 	}
 	hosted, err := core.HostProgramImportRoom(ctx, sidecar.ProgramImportRoomArgs{
 		Settings: sidecar.DefaultProgramImportRoomSettings(), EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
-		LayerPath: self.root, ScratchPath: filepath.Join(self.product.base, "scratch"), ResolverAddress: self.containerSettings().SetupResolverAddress,
+		LayerPath: self.root, ScratchPath: filepath.Join(self.product.base, "scratch"), ResolverAddress: sidecar.DefaultEnclaveContainerSettings().SetupResolverAddress,
 		StartSetup: func(ctx context.Context) (sidecar.ProgramImportRoomContainer, error) {
-			system := self.newSystem(self.root)
+			system := &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: self.root, room: self}
 			system.setup = true
+			settings := sidecar.DefaultEnclaveContainerSettings()
+			self.fitContainer(settings)
 			container, err := sidecar.NewEnclaveContainer(&sidecar.EnclaveContainerArgs{
-				Settings: self.containerSettings(), Role: sidecar.EnclaveContainerRoleSetup, System: system, Firewall: system,
+				Settings: settings, Role: sidecar.EnclaveContainerRoleSetup, System: system, Firewall: system,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("plan the setup's container: %w", err)

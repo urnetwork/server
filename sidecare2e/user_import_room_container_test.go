@@ -164,12 +164,12 @@ type userImportRoomSystem struct {
 	guest string
 	// The commands of root sessions, under the container's lock.
 	outside []string
+	// The commands with a person's private values, under the container's lock (user_import_room_private_test.go).
+	private []*userImportRoomPrivate
 	// The import's room whose container this is, where the product hosts it: its commands name the container's own
 	// paths. Setup is its setup's container, which has no socket.
 	room  *userImportRoom
 	setup bool
-	// The commands with a person's private values, under the container's lock (user_import_room_private_test.go).
-	private []*userImportRoomPrivate
 }
 
 var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
@@ -350,18 +350,8 @@ func (self *userImportRoom) path(name string) string {
 	return filepath.Join(self.root, name)
 }
 
-// The container stand-in over this room's root. Guest is the enclave's own directory beside it.
-func (self *userImportRoom) newSystem(guest string) *userImportRoomSystem {
-	system := &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest}
-	if self.product != nil && self.product.hosted {
-		system.room = self
-	}
-	return system
-}
-
 // A release's container, over this room's paths and the runner's one user.
-func (self *userImportRoom) containerSettings() *sidecar.EnclaveContainerSettings {
-	settings := sidecar.DefaultEnclaveContainerSettings()
+func (self *userImportRoom) fitContainer(settings *sidecar.EnclaveContainerSettings) {
 	// no user namespace here: the container's root is the runner's own user
 	settings.Agents.UidBase, settings.Agents.UidCount = uint32(os.Getuid()), 1
 	if self.world.settings.Private {
@@ -373,7 +363,6 @@ func (self *userImportRoom) containerSettings() *sidecar.EnclaveContainerSetting
 	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
 	socketSettings.MountPath = filepath.Join(filepath.Dir(socketSettings.MountPath), userImportRoomInstance+".sock")
 	settings.Socket = &socketSettings
-	return settings
 }
 
 // Runs one command in the container and answers all it printed.
@@ -424,8 +413,12 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	if err != nil {
 		return nil, err
 	}
-	self.system = self.newSystem(guest)
-	containerSettings := self.containerSettings()
+	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest}
+	containerSettings := sidecar.DefaultEnclaveContainerSettings()
+	self.fitContainer(containerSettings)
+	if self.product != nil && self.product.hosted {
+		self.system.room = self
+	}
 	container, err := sidecar.NewEnclaveContainer(&sidecar.EnclaveContainerArgs{
 		Settings: containerSettings, Role: sidecar.EnclaveContainerRoleAgents, System: self.system, Firewall: self.system,
 	})
