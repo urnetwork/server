@@ -16,6 +16,10 @@
 //   - two runs at once take turns on the day's row, page by page;
 //   - a day has one size, fixed when its row is made.
 //
+// The walk does not need its hour, so it rests between pages early in the day
+// (FreeGrantSettings.RestWindow). At full speed it is a large share of the
+// rows written just after midnight.
+//
 // No network gets a day twice. Every writer of the daily grant, the sign-up's
 // included, goes through insertFreeGrantsInTx, which skips a network that holds
 // a free grant of the day, and gives the grant a balance id derived from the
@@ -54,16 +58,45 @@ type FreeGrantSettings struct {
 	// earlier release's transaction with the same receipt. Past it the run
 	// fails and its retry goes on. Non-positive: unbounded.
 	LockTimeout time.Duration
+	// The rest after a page, in multiples of the time the page took. At 1 the
+	// walk works half of the time, and it gives way by itself when the database
+	// is slow, since its pages then take longer. Non-positive: no rests.
+	RestFactor float64
+	// The longest rest, for a page that only waited for a lock. Non-positive:
+	// no rests.
+	MaxRest time.Duration
+	// How long after the day's start the walk rests. After it the walk goes on
+	// at full speed, so a slow day still completes well before the previous
+	// day's grants end (FreeGrantGrace), and a day granted by hand later does not
+	// rest at all. At 15 minutes a day that needs 19 at full speed needs about 27,
+	// still less than the half hour after which the check looks
+	// (controller.CheckFreeTransferBalancesDelay).
+	// Non-positive: no rests.
+	RestWindow time.Duration
 
 	// Tests only: called after each committed page.
 	afterBatch func(day *FreeGrantDay)
+	// Tests only: the clock the pages are timed with, and the wait of a rest.
+	// Nil: the real ones.
+	now  func() time.Time
+	rest func(ctx context.Context, rest time.Duration)
 }
 
 func DefaultFreeGrantSettings() *FreeGrantSettings {
 	return &FreeGrantSettings{
 		BatchNetworkCount: 5000,
 		LockTimeout:       30 * time.Second,
+		RestFactor:        1.0,
+		MaxRest:           5 * time.Second,
+		RestWindow:        15 * time.Minute,
 	}
+}
+
+// The rest after a page that took pageDuration and ended at now, on the day that
+// starts at startTime. Never past the end of the window.
+func (self *FreeGrantSettings) restAfterPage(startTime time.Time, now time.Time, pageDuration time.Duration) time.Duration {
+	rest := min(time.Duration(self.RestFactor*float64(pageDuration)), self.MaxRest, startTime.Add(self.RestWindow).Sub(now))
+	return max(0, rest)
 }
 
 // One day of the free grant and how far it is.
@@ -185,10 +218,32 @@ func AddFreeTransferBalanceToAllNetworksWithSettings(
 		day.ScannedCount,
 		day.GrantedCount,
 	)
+	now := settings.now
+	if now == nil {
+		now = server.NowUtc
+	}
+	restFor := settings.rest
+	if restFor == nil {
+		restFor = func(ctx context.Context, rest time.Duration) {
+			select {
+			case <-ctx.Done():
+				// the next page raises it
+			case <-time.After(rest):
+			}
+		}
+	}
 	for day.pass != freeGrantPassDone {
+		pageStartTime := now()
 		day = grantFreeGrantBatch(ctx, startTime, seekerNetworkIds, settings)
 		if settings.afterBatch != nil {
 			settings.afterBatch(day)
+		}
+		if day.pass == freeGrantPassDone {
+			break
+		}
+		pageEndTime := now()
+		if rest := settings.restAfterPage(startTime, pageEndTime, pageEndTime.Sub(pageStartTime)); 0 < rest {
+			restFor(ctx, rest)
 		}
 	}
 	glog.Infof(

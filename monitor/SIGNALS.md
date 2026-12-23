@@ -1022,9 +1022,9 @@ cancellation with a still-live parent remains component unknown.
   make those components healthy. Optional evidence batteries still qualify
   attribution in place and do not change the aggregate's authority.
 
-`UpdateClientLocations` runs every ~30s, writes redis across many slots,
+`UpdateClientLocations` runs once a minute, writes redis across many slots,
 completes in 3–15s. It is an end-to-end canary: if Redis is sick anywhere on
-the write path, it errors within a minute, but a zero-completion window is not
+the write path, it errors within two minutes, but a zero-completion window is not
 proof that Redis is the failed layer. PostgreSQL admission exhaustion or a
 database-wide wait pileup can prevent the scheduler/worker from reaching Redis
 at all, and a taskworker lifecycle gap can do the same. On zero completions,
@@ -1121,7 +1121,7 @@ failure is established by this repair. Shared permissive integer conversion,
 signed sentinel owners and legitimate empty optional groups are unchanged.
 
 ```sql
--- completions (locations) in the last 3 minutes: healthy 12–25, broken 0
+-- completions (locations) in the last 3 minutes: healthy 2–4, broken 0
 SELECT count(*) FROM finished_task
 WHERE function_name LIKE '%UpdateClientLocations%'
   AND run_end_time > now() - interval '3 minutes';
