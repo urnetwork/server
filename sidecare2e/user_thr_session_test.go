@@ -131,6 +131,8 @@ func newThrSessions(ctx context.Context, t testing.TB, desk *thrDesk) *thrSessio
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, desk.World, desk.network, registration.InboxRepoId)
+	// the person's own agent and Claude Code
+	desk.closing.registered(userToolLaptop, userToolLaptop)
 	return &thrSessions{desk: desk, laptop: thr4Laptop, open: map[string]*thrSession{}}
 }
 

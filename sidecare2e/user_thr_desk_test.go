@@ -10,7 +10,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -80,6 +82,7 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 		if err != nil {
 			t.Fatal(err)
 		}
+		watchThrEvs(t, world.World)
 		desk := &thrDesk{userToolWorld: world, t: t, login: login, clock: clock, folder: filepath.Join(folder, "src")}
 		if err := os.Mkdir(desk.folder, 0o700); err != nil {
 			t.Fatal(err)
@@ -89,6 +92,34 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 		installThrPolicy(t, world.desk.core, world.phone.app.Core())
 		run(ctx, t, desk)
 	})
+}
+
+// How long evs may take over one short read of a desk's before the desk shows what is under way. A read of it takes
+// milliseconds, and a device gives one up after 55 seconds.
+const thrEvsReadWait = 20 * time.Second
+
+// Shows what is under way when evs has not ended the answer to a device's refs or log page in time, while the read still
+// waits: by the time the device gives up, nothing says where it stood.
+func watchThrEvs(t testing.TB, world *World) {
+	t.Helper()
+	block := world.Block(WorldBlockEvs)
+	lb, api := &worldLb{block: block}, world.T3().Api()
+	if err := api.ServeService(block.service, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.ServeService(block.service, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && (strings.HasSuffix(r.URL.Path, "/refs") || strings.HasSuffix(r.URL.Path, "/log")) {
+			timer := time.AfterFunc(thrEvsReadWait, func() {
+				if t.Context().Err() == nil {
+					t.Logf("evs has not ended its answer to a device's %s after %s:\n%s", path.Base(r.URL.Path), thrEvsReadWait, thrRunning())
+				}
+			})
+			defer timer.Stop()
+		}
+		lb.ServeHTTP(w, r)
+	})); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Gives the person's devices a signed compute policy, as their fetch of it does: ur connect shows the disclosure of a
@@ -300,7 +331,8 @@ func thrRunning() string {
 	stacks := []string{}
 	for _, stack := range strings.Split(string(buffer), "\n\n") {
 		head, body, _ := strings.Cut(stack, "\n")
-		if !slices.ContainsFunc([]string{"(*RecordReader)", "(*recordReadLog)", "(*evsHttp)", "(*threadDecision)", "(*FakeGitClient)", "serveServiceRequest", "(*t3Service"},
+		if !slices.ContainsFunc([]string{"(*RecordReader)", "(*recordReadLog)", "(*evsHttp)", "(*threadDecision)", "(*FakeGitClient)", "serveServiceRequest", "(*t3Service", "evsservice.",
+			"evshost.", "http.(*persistConn)", "http.(*conn).serve"},
 			func(name string) bool { return strings.Contains(body, name) }) {
 			continue
 		}
