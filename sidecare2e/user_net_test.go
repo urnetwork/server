@@ -59,7 +59,7 @@ func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, cl
 	world.NameDevice(ctx, t, self.target.Binding.SidecarId, self.target.Name)
 	hearUserNetLog(ctx, t, closing, self.reader)
 	self.approver, self.phone = newCasePerson(closing, "dana", nil), world.Phone
-	self.recordId = openUserNetVault(ctx, t, "dana", world.Phone, world.Network.MemberId())
+	self.recordId = awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 	return self
 }
 
@@ -346,7 +346,7 @@ func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClo
 			self.target.Binding.SidecarId: "ben-laptop", self.phone.app.Core().Identity().SidecarId: "phone",
 		},
 		statements: append([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
-			"sidecar_admit by nas", "repo_create(vault) by phone"}, asks...),
+			"sidecar_admit by nas"}, asks...),
 	})
 	closing.finish(ctx, t)
 }
