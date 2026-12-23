@@ -196,13 +196,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		}
 		// Dana's phone starts her history, so it administers the vault and may erase in it
 		memberId := network.Owner().MemberId
-		vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-		})
-		if err != nil {
-			t.Fatalf("make Dana's vault on her phone: %v", err)
-		}
-		vaultId := vault.RepoId()
+		vaultId := awaitWorldMemberVault(ctx, t, core.ConfigFollower(), memberId)
 		awaitWorldRepoKeys(t, ctx, world, network, repoId, vaultId)
 		if _, err := core.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
@@ -391,7 +385,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			files: []*caseRepoFile{{repo: laptop.Sidecar().EvsClient().Repo(repoId), path: "note.txt",
 				versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(userBot4ShareNote)}}}},
 			// an agent for each log, each with a name of its own
-			statements: slices.Concat([]string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by phone",
+			statements: slices.Concat([]string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop",
 				"repo_create(agents) by phone"}, slices.Repeat([]string{"repo_create(agent) by phone"}, index)),
 		})
 		closing.finish(ctx, t)

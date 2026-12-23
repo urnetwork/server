@@ -183,19 +183,14 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		journey := &userBot4VariantJourney{world: world, run: run,
 			phone: &userBot4VariantApp{phone: world.Phone, model: phoneModel, modelName: bot4PhoneModel}}
 		journey.desk = journey.phone
+		memberId := world.Network.MemberId()
+		// before another app of hers opens, which would make one of its own beside it
+		journey.vaultId = awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), memberId)
 		other := world.AddPhone(ctx, t)
 		if onStore {
 			journey.desk = &userBot4VariantApp{phone: other, model: deskModel, modelName: bot4DeskModel}
 		}
 		desk, phone := journey.desk, journey.phone
-		memberId := world.Network.MemberId()
-		vault, err := desk.phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
-		})
-		if err != nil {
-			t.Fatalf("make Dana's vault: %v", err)
-		}
-		journey.vaultId = vault.RepoId()
 		desk.open(ctx, t, journey.vaultId)
 		if desk != phone {
 			phone.open(ctx, t, journey.vaultId)
@@ -272,11 +267,13 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		deviceNames := map[sidecar.Id]string{phoneCore.Identity().SidecarId: "phone"}
 		// a run that goes on under no name of its own takes the next free one: on the phone alone the fork's is the
 		// continued run's again
-		statements := []string{"repo_create(vault) by phone", "repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by phone"}
+		statements := []string{"repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by phone"}
 		if onStore {
 			deviceNames[world.Nas.Binding.SidecarId], deviceNames[world.Laptop.Binding.SidecarId], deviceNames[desk.id()] = "nas", "laptop", "desk"
-			statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create(vault) by desk",
-				"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by phone", "repo_create(agent) by desk"}
+			statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas",
+				"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by phone", "repo_create(agent) by desk",
+				// the laptop's own admin row of the vault, for its erasure (RECORD.md 8)
+				"repo_admin by laptop"}
 		}
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phoneCore.ConfigFollower().Client(), community: true, deviceNames: deviceNames, statements: statements,

@@ -100,6 +100,7 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 	}
 	requireLoopbackOnly(t, "BOT-5's terminal")
 	closing := newCaseClose(t, "BOT-5", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana reads which harnesses her laptop may reach"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, client := newUserBot4CliWorld(t)
 		defer world.Close()

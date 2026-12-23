@@ -55,10 +55,7 @@ func TestE2eUserBot4Shared(t *testing.T) {
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), desktop.MemberId)
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 		record := prepareUserBotFileRecord(ctx, t, core)
 
@@ -187,7 +184,7 @@ func TestE2eUserBot4Shared(t *testing.T) {
 			"a prompt": {bot4SharedPhonePrompt, bot4SharedDeskPrompt}, "an answer": {bot4SharedPhoneReply, bot4SharedDeskReply},
 		})
 		expectUserBotNetwork(closing, network, []string{bot4SharedPhonePrompt, bot4SharedDeskPrompt, bot4SharedPhoneReply, bot4SharedDeskReply},
-			map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone"}, "sidecar_admit by desktop", "repo_create(vault) by desktop",
+			map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone"}, "sidecar_admit by desktop",
 			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone")
 		closing.finish(ctx, t)
 	})
