@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -179,8 +180,10 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 		world.expectRoomEnds(closing, room)
 		userEncShowed(closing, "laptop", "ur enclave ls", desk.mustRun(ctx, "enclave", "ls"), map[string]string{"enclave's name": name})
-		// harness_list quotes each Harness's identifiers by its label, which taints no run (DESIGN-COMPUTE 7.9)
-		desk.model.own = append(desk.model.own, "Harness "+room.room.guest.Sidecar().Identity().SidecarId.String())
+		// harness_list quotes the identifiers of each of Dana's Harnesses by its writer, which taints no run (DESIGN-COMPUTE 7.9)
+		for _, core := range []*sidecar.Sidecar{desk.core, world.phone.app.Core(), room.room.guest.Sidecar()} {
+			desk.model.own = append(desk.model.own, "Harness "+core.Identity().SidecarId.String())
+		}
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
@@ -268,9 +271,14 @@ func TestE2eUserEnc2(t *testing.T) {
 
 		// While it runs, the link drops and comes back, and the other agent's command stops at the limit it has.
 		before := phone.relay.count()
-		if phone.relay.drop() == 0 {
+		if phone.relay.leave() == 0 {
 			t.Error("the phone had no link to the enclave to lose")
 		}
+		// what Dana asks of it meanwhile isn't refused: her phone says that nothing was sent
+		if err := phone.view.Prompt(linter, "Look at the notes."); !errors.Is(err, sidecar.ErrHarnessRemoteReconnecting) {
+			t.Errorf("a prompt with the enclave out of reach: %v", err)
+		}
+		phone.relay.comeBack()
 		// the phone dials a lost link again at the interval it looks for its person's hosts at
 		awaitPassiveVaultWithinT3(t, ctx, sidecar.DefaultSshSettings().RemoteHarnessProbeInterval+30*time.Second, "the phone's link to come back", func(step context.Context) (bool, error) { return before < phone.relay.count(), step.Err() })
 		phone.awaitState(ctx, t, sidecar.HarnessAttachAttached)
