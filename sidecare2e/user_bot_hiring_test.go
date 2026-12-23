@@ -1088,7 +1088,10 @@ func checkBotHiringTeeCharge(ctx context.Context, t testing.TB, world *teeComput
 	}
 	const cost = (botHiringTeeInputTokens + botHiringTeeOutputTokens) * botHiringTeeTokenNanoUsd
 	shown := []string{}
+	booked := 0
 	awaitPassiveVaultT3(t, ctx, "the TEE reviewer's charge on Dana's phone", func(ctx context.Context) (bool, error) {
+		// the laptop settled the call; the ledger's booking pass, which this world leaves to the case, charges it
+		booked += world.bookNetworks(ctx, phone.device.Sidecar().Identity().NetworkId)
 		charges, err := world.client(phone.device).Charges(ctx, "")
 		if err != nil {
 			return false, err
@@ -1106,8 +1109,8 @@ func checkBotHiringTeeCharge(ctx context.Context, t testing.TB, world *teeComput
 		}
 		return 0 < len(shown), nil
 	})
-	if len(shown) != 1 {
-		t.Fatalf("the TEE reviewer's one call has %d charges", len(shown))
+	if len(shown) != 1 || booked != 1 {
+		t.Fatalf("the TEE reviewer's one call has %d charges, of %d the ledger booked", len(shown), booked)
 	}
 	return shown[0]
 }
