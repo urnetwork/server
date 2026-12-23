@@ -144,7 +144,10 @@ func (self *userImportRoomWorld) getWithFault(ctx context.Context, t testing.TB,
 			}
 			// the Get's last step, after which a terminal would say ready: the room is bound to run the import's turns
 			return slices.ContainsFunc(self.everyRoom(), func(room *userImportRoom) bool {
-				return room.holds(func() bool { return room.claim.EnclaveId.String() == rows[0].Reference.Enclave && room.runtime != nil })
+				bound := room.product != nil && room.productCheck() != nil
+				return room.holds(func() bool {
+					return room.claim.EnclaveId.String() == rows[0].Reference.Enclave && (bound || room.runtime != nil)
+				})
 			}), nil
 		})
 		if err := terminal.command.Wait(); err == nil {
