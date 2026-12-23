@@ -587,7 +587,11 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			refusedReason = proxyDialReasonPlanCheck
 			if errors.Is(err, errCallerNotAuthorized) {
 				refusedReason = proxyDialReasonNotInPlan
-				glog.Infof("[socks]refused %s: socks is not included in the plan\n", proxyId)
+				// a refused client signs in again and again, so as on the
+				// https proxy only the admission outcome counts each refusal
+				if glog.V(1) {
+					glog.Infof("[socks]refused %s: socks is not included in the plan\n", proxyId)
+				}
 			}
 			return false
 		}
@@ -675,7 +679,7 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			return nil, newProxyDialError(proxyTunDialReason(err), err)
+			return nil, newProxyDialError(proxyTunDialReason(err, connectStages.connecting()), err)
 		}
 		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("socks", conn)
@@ -915,7 +919,7 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		conn, err := pd.DialContext(connectStages.dialContext(ctx), network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			return nil, newProxyDialError(proxyTunDialReason(err), connectDialRefusal(err))
+			return nil, newProxyDialError(proxyTunDialReason(err, connectStages.connecting()), connectDialRefusal(err))
 		}
 		connectStages.end(proxyConnectStageConnect)
 		pd.recordFlowTraceDial("http", conn)

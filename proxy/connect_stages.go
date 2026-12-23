@@ -126,6 +126,11 @@ func (self *proxyConnectStages) end(stage int) {
 	}
 }
 
+// Whether the dial has begun a tcp attempt, so its lookup is over.
+func (self *proxyConnectStages) connecting() bool {
+	return self.endNanos[proxyConnectStageLookup].Load() != 0
+}
+
 // The context of the tun dial, on which the tunnel reports the first tcp
 // attempt: the end of the lookup.
 func (self *proxyConnectStages) dialContext(ctx context.Context) context.Context {

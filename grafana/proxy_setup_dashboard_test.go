@@ -63,6 +63,12 @@ const (
 	proxyConnectStagesPanel     = 251
 	proxyConnectSlowStagesPanel = 252
 	proxyConnectStagesHostPanel = 253
+
+	// the dials that connected, with the clients that hung up counted
+	// (proxy/admission_outcome.go)
+	proxyConnectedRow       = 254
+	proxyConnectedPanel     = 255
+	proxyConnectedHostPanel = 256
 )
 
 // Each panel and the metric it must read.
@@ -99,11 +105,14 @@ var proxySetupPanelMetrics = map[int][]string{
 	proxyConnectStagesPanel:     {"urnetwork_proxy_connect_stage_seconds_bucket"},
 	proxyConnectSlowStagesPanel: {"urnetwork_proxy_connect_slow_stage_seconds_total", "urnetwork_proxy_connect_slow_setups_total"},
 	proxyConnectStagesHostPanel: {"urnetwork_proxy_connect_stage_seconds_bucket"},
+
+	proxyConnectedPanel:     {"urnetwork_proxy_ingress_admissions_total"},
+	proxyConnectedHostPanel: {"urnetwork_proxy_ingress_admissions_total"},
 }
 
 func TestProxyDashboardShowsSetupTimeAndHostSaturation(t *testing.T) {
 	dashboard := readTestDashboard(t, "proxy.json")
-	for _, id := range []int{proxySetupRow, proxySaturationRow, proxyLivenessRow, proxyDialPayersRow, proxyConnectStagesRow} {
+	for _, id := range []int{proxySetupRow, proxySaturationRow, proxyLivenessRow, proxyDialPayersRow, proxyConnectStagesRow, proxyConnectedRow} {
 		if row := dashboardPanelById(dashboard, id); row == nil || row.Type != "row" {
 			t.Fatalf("proxy dashboard row %d is missing", id)
 		}
@@ -230,6 +239,12 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 		series("urnetwork_proxy_connect_slow_stage_seconds_total", "fireside", `,protocol="http",stage="connect"`, "0+180x120"),
 		series("urnetwork_proxy_connect_slow_setups_total", "crisp", `,protocol="http"`, "0+120x120"),
 		series("urnetwork_proxy_connect_slow_setups_total", "fireside", `,protocol="http"`, "0+120x120"),
+		// a second, 4 SOCKS dials of each host connect; crisp's other 4 clients
+		// hang up, and 1 of fireside's times out
+		series("urnetwork_proxy_ingress_admissions_total", "crisp", `,protocol="socks",outcome="admitted",reason="none"`, "0+240x120"),
+		series("urnetwork_proxy_ingress_admissions_total", "crisp", `,protocol="socks",outcome="client_gone",reason="connect"`, "0+240x120"),
+		series("urnetwork_proxy_ingress_admissions_total", "fireside", `,protocol="socks",outcome="admitted",reason="none"`, "0+240x120"),
+		series("urnetwork_proxy_ingress_admissions_total", "fireside", `,protocol="socks",outcome="timeout",reason="connect"`, "0+60x120"),
 		// crisp refuses 1 mint a second and admits 3; fireside refuses 3 and admits 1
 		series("urnetwork_hosted_mint_admission_refusals_total", "crisp", "", "0+60x120"),
 		series("urnetwork_jwt_state_queries_total", "crisp", `,caller="hosted",operation="mint",outcome="valid"`, "0+180x120"),
@@ -285,6 +300,9 @@ func TestProxyDashboardSetupPromqlEvaluates(t *testing.T) {
 		{proxyConnectStagesPanel, "A", []map[string]any{value(`{protocol="http",stage="connect"}`, 8), value(`{protocol="http",stage="first_byte"}`, 0.5), value(`{protocol="http",stage="open"}`, 0.5)}},
 		{proxyConnectSlowStagesPanel, "A", []map[string]any{value(`{protocol="http",stage="connect"}`, 2), value(`{protocol="http",stage="lookup"}`, 0.25)}},
 		{proxyConnectStagesHostPanel, "A", []map[string]any{value(`{host="crisp",stage="connect"}`, 8), value(`{host="fireside",stage="first_byte"}`, 0.5)}},
+		{proxyConnectedPanel, "A", []map[string]any{value(`{protocol="socks"}`, 480.0/540)}},
+		{proxyConnectedPanel, "B", []map[string]any{value(`{protocol="socks"}`, 480.0/780)}},
+		{proxyConnectedHostPanel, "A", []map[string]any{value(`{host="crisp",protocol="socks"}`, 0.5), value(`{host="fireside",protocol="socks"}`, 0.8)}},
 		{proxyDialPayersRatePanel, "A", []map[string]any{value(`{protocol="http"}`, 0.5)}},
 		{proxyDialPayersRatePanel, "B", []map[string]any{value(`{protocol="http"}`, 0.75)}},
 		{proxyDialPayersSharePanel, "A", []map[string]any{value(`{protocol="http"}`, 0.75)}},

@@ -22,7 +22,10 @@ package proxy
 //     nothing (unused_reopen) or a destination name that does not exist
 //   - client_gone: the client left, or the proxy shut down, while the request
 //     was dialing
-//   - timeout: the request's dial budget ran out
+//   - timeout: the request's dial budget ran out, or its dial got no answer
+//     within the tunnel's own limit. The two are the same 30 s and either can
+//     end first, so a SOCKS dial that got no answer counted as a timeout or as
+//     dial_failed by chance (2026-12-23)
 //   - dial_failed: a dial failed and the request is not dialed again (a SOCKS
 //     dial is made once)
 
@@ -71,8 +74,11 @@ const (
 	proxyDialReasonDialReset = "dial_reset"
 	// the destination name does not exist
 	proxyDialReasonNoSuchHost = "no_such_host"
-	// the tun dial failed otherwise
-	proxyDialReasonDialError = "dial_error"
+	// the tun dial ended otherwise while the destination's name was looked up,
+	// before a first tcp attempt
+	proxyDialReasonLookup = "lookup"
+	// the tun dial ended otherwise while it connected to the destination
+	proxyDialReasonConnect = "connect"
 	// a failure the dial callbacks did not name
 	proxyDialReasonOther = "other"
 )
@@ -145,8 +151,10 @@ func proxyDeviceOpenReason(err error) string {
 
 // The stage a failed tun dial names: a name that does not exist or a dial
 // whose every attempt was reset (the refusals connectDialRefusal makes), a
-// strict unique-exit proxy whose exit is not confirmed, or another failure.
-func proxyTunDialReason(err error) string {
+// strict unique-exit proxy whose exit is not confirmed, or, for any other
+// failure, the name lookup or the connect. connecting is whether the dial had
+// begun its first tcp attempt.
+func proxyTunDialReason(err error, connecting bool) string {
 	var dnsErr *net.DNSError
 	switch {
 	case errors.As(err, &dnsErr) && dnsErr.IsNotFound:
@@ -155,13 +163,27 @@ func proxyTunDialReason(err error) string {
 		return proxyDialReasonDialReset
 	case errors.Is(err, errUniqueExitGateClosed):
 		return proxyDialReasonExitUnconfirmed
+	case connecting:
+		return proxyDialReasonConnect
 	default:
-		return proxyDialReasonDialError
+		return proxyDialReasonLookup
 	}
 }
 
-// The outcome label of a request that ended so, for reason.
-func proxyAdmissionOutcome(end proxylib.DialEnd, reason string) string {
+// Whether a request's dial got no answer: its last attempt ended in the
+// tunnel, on a deadline, whoever set it. A check's own timeout on the way to
+// the dial is a failure of the check.
+func proxyDialUnanswered(reason string, err error) bool {
+	if reason != proxyDialReasonLookup && reason != proxyDialReasonConnect {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// The outcome label of a request that ended so, for reason, with err its last
+// attempt's failure.
+func proxyAdmissionOutcome(end proxylib.DialEnd, reason string, err error) string {
 	switch end {
 	case proxylib.DialEndDialed:
 		return "admitted"
@@ -176,6 +198,9 @@ func proxyAdmissionOutcome(end proxylib.DialEnd, reason string) string {
 	if end == proxylib.DialEndRefused {
 		return "refused"
 	}
+	if proxyDialUnanswered(reason, err) {
+		return "timeout"
+	}
 	return "dial_failed"
 }
 
@@ -186,7 +211,7 @@ func recordProxyDialOutcome(protocol string, outcome proxylib.DialOutcome) strin
 	if outcome.End != proxylib.DialEndDialed {
 		reason = proxyDialReason(outcome.Err)
 	}
-	admissionOutcome := proxyAdmissionOutcome(outcome.End, reason)
+	admissionOutcome := proxyAdmissionOutcome(outcome.End, reason, outcome.Err)
 	recordProxyAdmission(protocol, admissionOutcome, reason)
 	return admissionOutcome
 }
