@@ -617,7 +617,7 @@ func setUpMailNetwork(ctx context.Context, world *World, settings *mailConcurren
 			}
 		}
 	}
-	// the receiver answers RCPT from its own mailcfg (§15.5), 550 5.1.1 for an address it does not hold yet
+	// the receiver answers RCPT from its own mailcfg (§15.5), and keeps a letter to an address it does not hold yet waiting
 	if err := awaitMailAliases(ctx, set.Receiver, receiverMail, set.AllAddresses(), settings.Mail); err != nil {
 		return nil, err
 	}
