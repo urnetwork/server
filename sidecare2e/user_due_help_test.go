@@ -87,12 +87,13 @@ func TestE2eUserDue22Helps(t *testing.T) {
 		if run != nil {
 			run.completed = true
 		}
-	}, func(settings *WorldSettings) {
-		if settings.T3.Sidecar.Harness == nil {
-			settings.T3.Sidecar.Harness = sidecar.DefaultHarnessSettings()
+	}, func(extension *directComputeExtension) {
+		extension.laptop = func(settings *sidecar.SidecarSettings) {
+			if settings.Harness == nil {
+				settings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			settings.Harness.SetHostMeterForTest(laptop)
+			settings.Harness.Hosts.PrefetchBytes = due22AheadBytes
 		}
-		harness := settings.T3.Sidecar.Harness
-		harness.SetHostMeterForTest(laptop)
-		harness.Hosts.PrefetchBytes = due22AheadBytes
 	})
 }

@@ -150,10 +150,9 @@ func (self *parRemote) sellers() *parSellers {
 		engy: self.compute.provider, saygm: self.compute.sellers[0].provider, third: self.compute.sellers[1].provider}
 }
 
-// Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes. configure sets
-// more of that world.
+// Runs a case with Dana's laptop, its daemon and her two surfaces over the compute world open makes.
 func withParRemote(t *testing.T, closing *caseClose, timeout time.Duration, open func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote,
-	run func(t testing.TB, ctx context.Context, remote *parRemote), configure ...func(*WorldSettings)) {
+	run func(t testing.TB, ctx context.Context, remote *parRemote)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	gitBinary, err := exec.LookPath("git")
@@ -168,9 +167,6 @@ func withParRemote(t *testing.T, closing *caseClose, timeout time.Duration, open
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, "")
 		settings.T3.Sidecar.DeviceClock = clock
-		for _, change := range configure {
-			change(settings)
-		}
 		closing.join(settings)
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
@@ -200,9 +196,9 @@ func withParRemote(t *testing.T, closing *caseClose, timeout time.Duration, open
 	})
 }
 
-// Runs the case over the three sellers.
+// Runs the case over the three sellers, with what configure changes of them and of Dana's laptop.
 func withParSellers(t *testing.T, closing *caseClose, timeout time.Duration, run func(t testing.TB, ctx context.Context, sellers *parSellers),
-	configure ...func(*WorldSettings)) {
+	configure ...func(*directComputeExtension)) {
 	t.Helper()
 	withParRemote(t, closing, timeout, func(ctx context.Context, ledger *computeLedgerWorld, engine *parEngine) *parRemote {
 		extension := parSellerExtension(ledger.t, engine)
@@ -232,9 +228,12 @@ func withParSellers(t *testing.T, closing *caseClose, timeout time.Duration, run
 				InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000, Modalities: []string{"text"}, Tools: true,
 			}}
 		}
+		for _, change := range configure {
+			change(extension)
+		}
 		compute := newExtendedDirectComputeWorld(ledger.t, ctx, ledger, &directFixtureClock{}, extension)
 		return &parRemote{compute: compute, caller: compute.addCallersWithFunding(ctx, "dana-sellers", 1, parSellerFunding)[0]}
-	}, func(t testing.TB, ctx context.Context, remote *parRemote) { run(t, ctx, remote.sellers()) }, configure...)
+	}, func(t testing.TB, ctx context.Context, remote *parRemote) { run(t, ctx, remote.sellers()) })
 }
 
 // A private text the broker's log may not hold either.
