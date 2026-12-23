@@ -303,7 +303,7 @@ func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		deviceNames: map[sidecar.Id]string{
 			server.Binding.SidecarId: name, world.Phone.app.Core().Identity().SidecarId: "phone",
 		},
-		reached: true, vaultOwnTime: true,
+		reached: true,
 	}
 	admits := 2
 	for _, native := range more {
