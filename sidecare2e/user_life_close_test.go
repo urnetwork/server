@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // LIFE-4's hosted account and authorization scope. The last-Owner check goes
 // through the real delete route. For a fresh account with no subscriptions,
