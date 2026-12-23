@@ -521,13 +521,14 @@ func TestE2eUserTier8(t *testing.T) {
 			markets []string
 		}{
 			{instant: miaEnd.Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier, model.SubscriptionMarketMonero}},
+			// past her Monero term
 			{instant: playMonth(last).Add(-time.Minute), markets: []string{model.SubscriptionMarketComputeTier}},
 		} {
 			held := look(mia, expected.instant)
 			if held.tier != model.NetworkTierPro || !held.keeps(caps.limits, true) {
 				t.Fatalf("at %s Mia has %+v, want Pro's %+v", expected.instant, held, caps)
 			}
-			if expected.instant.Before(miaEnd) && !slices.Equal(held.markets, expected.markets) {
+			if !slices.Equal(held.markets, expected.markets) {
 				t.Fatalf("at %s Mia's Pro is paid for by %v, want %v", expected.instant, held.markets, expected.markets)
 			}
 		}
