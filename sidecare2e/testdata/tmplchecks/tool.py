@@ -321,7 +321,10 @@ def main():
     elif TOOL == "knip":
         knip()
     elif TOOL == "Vitest":
-        cases = [{"fullName": match[1], "status": "failed" if "FAILS" in match[1] else "passed", "retryCount": 0} for _, _, match in matches(sources(".test.ts"), r'^test\("([^"]+)"')]
+        # a test file fails whole where what it imports is not there, as a build of it does
+        files, there = sources(".test.ts"), {os.path.normpath(name) for name, _ in sources(".ts")}
+        broken = {name for name, _, match in matches(files, r'^import .*"(\.[^"]*)"') if os.path.normpath(os.path.join(os.path.dirname(name), match[1])) + ".ts" not in there}
+        cases = [{"fullName": match[1], "status": "failed" if "FAILS" in match[1] or name in broken else "passed", "retryCount": 0} for name, _, match in matches(files, r'^test\("([^"]+)"')]
         finish({"testResults": [{"name": "suite", "assertionResults": cases}]}, [case for case in cases if case["status"] == "failed"])
     elif TOOL == "Ruff":
         ruff()
