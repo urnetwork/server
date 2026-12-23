@@ -303,8 +303,8 @@ func TestConnectEmbedPlanAllowanceLiftsTheConcurrentLimit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 2)()
+		t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+		t.Cleanup(model.Testing_SetConcurrentClientsLimit(1, 2))
 		defer model.Testing_ClearNetworkClientLimitCache()
 		testServer := newProviderIntentTestServer(t, ctx)
 		userSession := session.Testing_CreateClientSession(ctx, session.NewByJwt(testServer.networkId, testServer.userId, testServer.networkName, false, false))
