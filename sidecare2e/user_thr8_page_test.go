@@ -134,7 +134,8 @@ func runUserThr8Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	capture := closing.currentCapture()
 	closing.Plant(capture, "a question", "the plum bunting")
 	closing.Plant(capture, "a branch", thr8Lamp)
-	self.finish(ctx, t, "sidecar_admit by laptop", "key_register by browser", "repo_create(agents) by phone", "repo_create(agent) by phone")
+	// the browser joins a person who has a vault already, so the device that admits it also confirms it for the vault
+	self.finish(ctx, t, "sidecar_admit by laptop", "owner_confirm by laptop", "key_register by browser", "repo_create(agents) by phone", "repo_create(agent) by phone")
 }
 
 // Waits until the page shows that number and the very rows the phone shows.
@@ -161,6 +162,10 @@ func (self *userSite3) wantPageLeft(ctx context.Context, t testing.TB, questions
 	}); err != nil {
 		t.Fatalf("the page never showed %q as the phone does: %v\nthe page: %s\nthe phone: %q\n%s", badge, err, last, want, self.page.diagnosis())
 	}
-	self.closing.Screens().Showed("browser", "what is left open", badge)
-	self.closing.Screens().Says("browser", "what is left open", badge)
+	self.closing.Screens().Showed("browser", "what is left open", last)
+	for _, group := range view.Groups {
+		for _, row := range group.Rows {
+			self.closing.Screens().Says("browser", "what is left open", row.Title)
+		}
+	}
 }
