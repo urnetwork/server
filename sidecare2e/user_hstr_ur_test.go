@@ -33,12 +33,15 @@ var hstr17SlowAddr = netip.MustParseAddr("203.0.113.72")
 // own reader of its messages.
 func openHstr17Ops(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *sidecar.AgentsClient {
 	t.Helper()
-	enclave := openUserTool4Enclave(ctx, t, world, services).device
+	desk := openUserTool4Enclave(ctx, t, world, services)
+	hstr16Admitted(world, desk)
+	enclave := desk.device
 	const launcher = "launcher"
 	parent, err := userBotAgentsClient(t, world.desk.device).Register(ctx, &sidecar.AgentRegisterArgs{Name: launcher, Harness: "urnetwork", Model: "fixture", Host: "laptop"})
 	if err != nil {
 		t.Fatalf("register the laptop's agent: %v", err)
 	}
+	world.closing.registered(userToolLaptop)
 	guest := &WorldNetwork{T3Network: world.network.T3Network, Clients: []*sidecart3.T3Device{enclave}}
 	for _, network := range []*WorldNetwork{world.network, guest} {
 		awaitWorldRepoKeys(t, ctx, world.World, network, parent.InboxRepoId)
@@ -62,14 +65,16 @@ func TestE2eUserHstr17(t *testing.T) {
 		if screen, err := services.signInAtDesk(ctx, desk, services.browser(&computetest.FakeOauthConsent{User: "dana"}), github...); err != nil {
 			t.Fatalf("connect github: %v\n%s", err, screen)
 		}
+		world.closing.sealed(userToolLaptop)
 		ops := openHstr17Ops(ctx, t, world, services)
+		// all that ops was ever handed, which it is handed once
+		bodies := []string{}
 		received := func() []string {
 			t.Helper()
 			deliveries, refusals := readUserBotAgentDeliveries(ctx, t, ops, hstr17Ops, sidecar.NewAgentWakeLimiter(desk.device.Settings.Skill))
 			if len(refusals) != 0 {
 				t.Fatalf("ops refused %d wakes", len(refusals))
 			}
-			bodies := []string{}
 			for _, delivery := range deliveries {
 				bodies = append(bodies, delivery.Message.Message.Body)
 			}
@@ -123,8 +128,22 @@ func TestE2eUserHstr17(t *testing.T) {
 			t.Errorf("Dana's yes came to %s, and ops has %q", told.ended[0].Outcome, received())
 		}
 
-		// 3 and 4. A search shows no token, no command takes a stand-in, and what is Dana's to run stays hers
-		search := hstr16Ur(`ur rg -n "token" ` + self.values["url"] + "/app")
+		// 3. A search that meets a token nobody has decided on shows nothing. Dana redacts it at her terminal, and the same
+		// search then shows its marker (DESIGN-COMPUTE §37.7)
+		find := `ur rg -n "token" ` + self.values["url"] + "/app"
+		undecided := hstr16Ur(find)
+		turn = agent.runs(ctx, "Which file has the token?", &hstr16Turn{calls: []*hstr16Call{undecided}}, &hstr16Turn{text: "You decide on it first."})
+		if result := turn.call(t, undecided.id); !result.failed || result.text != "the result holds what reads as a credential, so it is withheld" {
+			t.Errorf("a search that meets a new token shows %q", strings.ReplaceAll(result.text, token, "[the token]"))
+		}
+		output, err := answerUserCliPrompt(t, desk.cli.command(ctx, desk.cli.executable, "redact", token), "", "wherever it is met from now on? [y/N] ", "y", nil)
+		if err != nil || !strings.Contains(string(output), "Added to the redaction list") || strings.Contains(string(output), token) {
+			t.Fatalf("ur redact: %v\n%s", err, strings.ReplaceAll(string(output), token, "[the token]"))
+		}
+		world.closing.shows(userToolLaptop, "ur redact", string(output))
+
+		// 3 and 4. No command takes a stand-in, and what is Dana's to run stays hers
+		search := hstr16Ur(find)
 		standIn, inStdin := hstr16Ur("ur rg ⟦secret:github⟧ notes"), hstr16Ur("ur evs write "+self.values["url"]+"/notes/key.md", "⟦secret:github⟧")
 		approve, secret := hstr16Ur("ur approve 42"), hstr16Ur("ur secrets add x")
 		from = room.events.count()
@@ -154,6 +173,13 @@ func TestE2eUserHstr17(t *testing.T) {
 		private := services.secrets()
 		private["the repo's token"], private["a letter's text"], private["a note's text"], private["a message's text"] = token, hstr17Letter, strings.TrimSpace(hstr17Today), hstr17Message
 		world.requirePrivate(t, private)
+		closing := world.closing
+		closing.plant(map[string]string{"a letter's text": hstr17Letter, "a note's text": strings.TrimSpace(hstr17Today), "a message's text": hstr17Message})
+		closing.plantUnshown("a token", token, "it lies in a file of hers, whose search shows its marker")
+		closing.connections(world.phone.app, "github")
+		closing.once("message to ops", received, hstr17Message)
+		closing.costsNothing(0, sidecar.ServiceToolCall)
+		closing.asksThePerson(t)
 	})
 }
 
@@ -235,7 +261,7 @@ func TestE2eUserHstr17WebSearch(t *testing.T) {
 	settings := hstr16Settings("dana-same-search", "HSTR-17")
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		search.open(ctx, world)
-		self := &hstr17World{userToolWorld: world, room: openHstr16Room(t, world.desk, sidecar.HarnessProfileLocal), values: map[string]string{}}
+		self := &hstr17World{userToolWorld: world, room: openHstr16Room(t, world, world.desk, sidecar.HarnessProfileLocal), values: map[string]string{}}
 		// with a provider to search the web, a small typed set has that search too
 		if tools := userBot7Tools(self.room.start(ctx, hstr16Small).greeted(ctx)); !slices.Equal(tools, hstr16Union(hstr16SmallSet)) {
 			t.Errorf("a small window's first request lists %q, want %q", tools, hstr16SmallSet)
@@ -263,6 +289,6 @@ func TestE2eUserHstr17WebSearch(t *testing.T) {
 				t.Errorf("%d searches of the %s runs were paid for %d times", part.count, part.name, paid)
 			}
 		}
-		search.requirePrivate(ctx, world, map[string]string{"a query": userTool1Query, "an objective": userTool1Objective})
+		search.closes(ctx, world, map[string]string{"a query": userTool1Query, "an objective": userTool1Objective})
 	})
 }

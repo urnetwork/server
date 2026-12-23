@@ -33,7 +33,8 @@ type internalGateCommunityTierLoad struct {
 }
 
 // A Community network's gate load ends as a local store, where api's marker failed every load before: api answers
-// the marker for it, and the tier the block's quota reads says Community. A Pro network, whose log api holds, loads
+// the marker for it, and the tier the block's quota reads says Community. So does the load of a Pro network whose store
+// is its own devices' (owner, 2026-12-22), its limits saying log_local. A Pro network whose log api holds loads
 // to its tip as before. With no quota to read the tier the marker fails the load, the closed direction.
 func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
@@ -45,17 +46,19 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 			return networkId == world.networkId, nil
 		}))
 		now := server.NowUtc()
-		model.AddTransferBalance(ctx, &model.TransferBalance{
-			NetworkId:             world.networkId,
-			StartTime:             now.Add(-time.Hour),
-			EndTime:               now.Add(30 * 24 * time.Hour),
-			StartBalanceByteCount: model.Gib,
-			BalanceByteCount:      model.Gib,
-			NetRevenue:            model.UsdToNanoCents(5),
-			Paid:                  true,
-			Pro:                   true,
-		})
-		communityId := sidecar.Id(server.NewId())
+		communityId, localProId := sidecar.Id(server.NewId()), sidecar.Id(server.NewId())
+		for _, networkId := range []server.Id{world.networkId, server.Id(localProId)} {
+			model.AddTransferBalance(ctx, &model.TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             now.Add(-time.Hour),
+				EndTime:               now.Add(30 * 24 * time.Hour),
+				StartBalanceByteCount: model.Gib,
+				BalanceByteCount:      model.Gib,
+				NetRevenue:            model.UsdToNanoCents(5),
+				Paid:                  true,
+				Pro:                   true,
+			})
+		}
 		requireTier := func(networkId server.Id, tier model.NetworkTier) {
 			t.Helper()
 			if got := model.NetworkTierOfFresh(ctx, networkId); got != tier {
@@ -63,6 +66,7 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 			}
 		}
 		requireTier(world.networkId, model.NetworkTierPro)
+		requireTier(server.Id(localProId), model.NetworkTierPro)
 		requireTier(server.Id(communityId), model.NetworkTierFree)
 
 		// api's limits route on the sockets bearer, which the block's quota reads
@@ -120,6 +124,15 @@ func TestGateHostReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		}
 		if snapshot, status := cache.State(communityId); status != sidecar.AclGateLocalStore || snapshot != nil {
 			t.Fatalf("the Community network's state: %v", status)
+		}
+		// a Pro network whose store is its own devices' reads the same, by its limits' log_local
+		if model.GetNetworkStoragePlan(ctx, server.Id(localProId)).PlanRules {
+			if localPro := load(cache, localProId); localPro.err != nil || localPro.pin != nil {
+				t.Fatalf("the load of the Pro network whose store is its own devices': %v, %v", localPro.err, localPro.pin)
+			}
+			if snapshot, status := cache.State(localProId); status != sidecar.AclGateLocalStore || snapshot != nil {
+				t.Fatalf("the state of the Pro network whose store is its own devices': %v", status)
+			}
 		}
 		pro := load(cache, sidecar.Id(world.networkId))
 		if pro.err != nil || pro.pin == nil || pro.pin.GetVersion() != world.tip.GetVersion() || !bytes.Equal(pro.pin.GetChain(), world.tip.GetChain()) {

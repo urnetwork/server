@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -365,7 +366,12 @@ func (self *thr14Work) backlog(ctx context.Context, t testing.TB) {
 // Dana starts ur where two threads are open, asks for something else, and then adds a folder of old repositories.
 func TestE2eUserThr14(t *testing.T) {
 	worker, model := dueNamedModel("thr-starts", &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14"})
-	withDueDesk(t, &dueOptions{Models: []*sidecar.InferManifestModel{worker}, StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	closing := newCaseClose(t, "THR-14", nil)
+	closing.leaveOut("the case reads each thread's state and revision as each step ends, and that no agent changed one", sidecartest.CaseCheckRecord)
+	for _, kind := range []string{"the title of Ben's pull request", "the branch of Ben's pull request"} {
+		closing.settings.Privacy.UnshownKindReasons[kind] = "a colleague's pull request is the agent's context alone, and no review lists it"
+	}
+	withDueDesk(t, &dueOptions{Models: []*sidecar.InferManifestModel{worker}, StepWait: 90 * time.Second, Close: closing}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.clock.advanceTo(t, desk.start)
 		desk.thrFolderServe(ctx, t, model)
 		work := openThr14Work(ctx, t, desk, model)
@@ -376,5 +382,6 @@ func TestE2eUserThr14(t *testing.T) {
 		work.attach(ctx, t)
 		desk.interruptStore(t)
 		work.backlog(ctx, t)
+		desk.closesThr(ctx, t, closing, map[string]string{"a branch": work.rounding})
 	})
 }

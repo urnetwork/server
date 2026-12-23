@@ -40,15 +40,14 @@ type thr11Work struct {
 
 func TestE2eUserThr11(t *testing.T) {
 	openThrSessionPath(t)
-	runThrDesk(t, "THR-11", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-11", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr11Work(ctx, t, desk)
 		work.finishAll(ctx, t)
 		work.standing(ctx, t)
 		work.revoked(ctx, t)
 		desk.host.checkOnlyReads("dana")
-		private := desk.host.secrets()
-		private["a branch"], private["a repository's folder"] = thr11Window, work.app
-		desk.requirePrivate(t, private)
+		// the clerk: the sessions' agents registered as they were set up
+		desk.closes(ctx, t, 1, map[string]string{"a branch": thr11Window, "a repository's folder": work.app})
 	})
 }
 

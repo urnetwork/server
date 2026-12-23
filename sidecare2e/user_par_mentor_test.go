@@ -232,6 +232,8 @@ func par17Steers(events *parDeskEvents, advice string) int {
 // laptop: a stuck worker, a delivery consult that never comes, no mentor, and a mentor turned off mid-run.
 func runPar17Notes(t *testing.T, stock *parDeskStock) {
 	t.Helper()
+	closing := openParClose(t, "PAR-17", "the pair's models are the laptop's own, which nothing charges for",
+		"Sam's phone rebuilds each signed call of the run to the request its model took")
 	executable := parDeskExecutable(t)
 	worker, plain, mentor := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("plain"), computetest.ScriptedManifestModel("mentor")
 	worker.HarnessStrength, worker.Measured, worker.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-11-20"
@@ -243,7 +245,7 @@ func runPar17Notes(t *testing.T, stock *parDeskStock) {
 		laptopRecord, phoneRecord := prepareUserBotFileRecord(ctx, t, laptop.core), prepareUserBotFileRecord(ctx, t, stack.app.Core())
 
 		laptop.pair(t, ctx, "sam-notes", par17Mentor)
-		runPar17Beside(t, ctx, laptop, stock, privacy, authorization, laptopRecord, phoneRecord)
+		runPar17Beside(t, ctx, laptop, stock, closing, authorization, laptopRecord, phoneRecord)
 		laptop.pair(t, ctx, "sam-stuck", par17Mentor)
 		runPar17Stuck(t, ctx, laptop)
 		laptop.pair(t, ctx, "sam-late", par17Mentor)
@@ -267,16 +269,17 @@ func runPar17Notes(t *testing.T, stock *parDeskStock) {
 		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 			t.Fatalf("the privacy captures saw %d objects, %d keys and %d rows: %v", objects, keys, rows, stores.Errors())
 		}
-	})
+		closing.finish(ctx, t)
+	}, closing.join)
 }
 
 // PAR-17's four steps. The mentor's answers and the worker's next requests are both held, so each review is seen open
 // while the step after it is under way.
-func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stock *parDeskStock, privacy, authorization *sidecartest.PrivacyCapture,
+func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stock *parDeskStock, closing *caseClose, authorization *sidecartest.PrivacyCapture,
 	laptopRecord, phoneRecord *sidecar.SidecarRecord) {
 	t.Helper()
 	agent, workspace := laptop.notesAgent(t, "sam-notes", par17Worker)
-	canary := privacy.CanaryText("PAR-17 private Monday note")
+	canary := closing.currentCapture().CanaryText("PAR-17 private Monday note")
 	authorization.Forbid("Monday note", []byte(canary))
 	if err := os.WriteFile(filepath.Join(workspace, "notes", "monday.md"), []byte(par17Notes["monday"]+" "+canary+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -416,7 +419,9 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 		}
 	}
 	userBot4Flush(ctx, t, laptopRecord)
-	par17Reread(t, ctx, phoneRecord, laptop, agent.Run().Id(), laptop.stack.model.Calls()[first:])
+	closing.parRunShown(t, "laptop", "the agent's run", events.seen, canary, par17Finding, par17Checks, par17Answer)
+	closing.Screens().Showed("phone", "the run's history", par17Reread(t, ctx, phoneRecord, laptop, agent.Run().Id(), laptop.stack.model.Calls()[first:]))
+	closing.Screens().Says("phone", "the run's history", par17Goal, par17Answer)
 	laptop.close(t, agent, workspace)
 	t.Log("step 2 worked beside step 1's review, the finding steered once, and the run ended with its delivery consult")
 }
@@ -450,8 +455,9 @@ func par17ToolEnd(id string) func(*sidecar.HarnessEvent) bool {
 	}
 }
 
-// Sam's phone reads the laptop's signed run: each call, the mentor's among them, rebuilt to the request its model took.
-func par17Reread(t testing.TB, ctx context.Context, phone *sidecar.SidecarRecord, laptop *par17Laptop, runId sidecar.Id, calls []*computetest.ScriptedCall) {
+// Sam's phone reads the laptop's signed run, and shows what it returns: each call, the mentor's among them, rebuilt to the
+// request its model took.
+func par17Reread(t testing.TB, ctx context.Context, phone *sidecar.SidecarRecord, laptop *par17Laptop, runId sidecar.Id, calls []*computetest.ScriptedCall) string {
 	t.Helper()
 	reader, vaultId := phone.SessionReader(), laptop.stack.vaultId
 	view, err := reader.Open(ctx, vaultId, runId)
@@ -480,6 +486,7 @@ func par17Reread(t testing.TB, ctx context.Context, phone *sidecar.SidecarRecord
 		}
 		sent[key]--
 	}
+	return sessionRunText(view)
 }
 
 // Also: a worker whose model has step reviews off gets a stuck consult beside its next turn when it repeats a failing

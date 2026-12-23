@@ -75,6 +75,8 @@ type userOvrSettings struct {
 	// a day's failed receipts by hotkey, so with one key for both, two networks' failures at SayGM and a third's at engy
 	// suspend a provider.
 	OwnKeys bool
+	// Ends the case in the shared close (10.3), which the case tells of its networks last of all (userOvrWorld.end).
+	Close bool
 }
 
 // 10.3's five minutes, and a balance no case of one agent empties.
@@ -94,6 +96,10 @@ type userOvrWorld struct {
 	payer *userPay7Payer
 	// the ur command under test
 	executable string
+	// the compute_overrun events of every device, over each start of it
+	notices *userOvrNoticeCounts
+	// nil in a case that does not end in the shared close
+	closing *caseClose
 }
 
 // The models each seller lists, at the same prices.
@@ -158,13 +164,20 @@ func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(c
 	t.Helper()
 	reportUserCase(t, name, "default")
 	requireUserSdkFixture(t)
+	var closing *caseClose
+	if settings.Close {
+		closing = newCaseClose(t, name, nil)
+	}
 	executable, _ := parExecutable(t)
+	notices := &userOvrNoticeCounts{deviceCounts: map[string]int{}}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
+		worldSettings.CaseClose = closing
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(worldSettings, "")
 		// a network's policy changes several times in one case
 		worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		worldSettings.T3.Sidecar.EventTee = notices.hear
 		if settings.World != nil {
 			settings.World(worldSettings)
 		}
@@ -177,7 +190,7 @@ func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(c
 		defer cancel()
 		engine := newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
 		clock := &directFixtureClock{schedule: ledger.clock, scheduleStart: ledger.clock.Now()}
-		world := &userOvrWorld{local: engine, settings: settings, executable: executable}
+		world := &userOvrWorld{local: engine, settings: settings, executable: executable, notices: notices, closing: closing}
 		extension := userOvrExtension(t, clock, engine)
 		if settings.OwnKeys {
 			sellers := extension.sellers
@@ -431,6 +444,7 @@ func (self *userOvrWorld) openDesk(ctx context.Context, name string, memberId si
 		t.Fatalf("open %s's app: %v", name, err)
 	}
 	t.Cleanup(desk.app.Close)
+	hearCaseApp(t, desk.app)
 	desk.compute = desk.app.Compute()
 	listening := desk.app.AddEventListener(userOvrListener(desk.heard))
 	t.Cleanup(listening.Close)

@@ -341,14 +341,18 @@ func (self *userSite3) finish(ctx context.Context, t testing.TB, statements ...s
 	self.closing.finish(ctx, t)
 }
 
-// Sam's network with the laptop, the phone and the vault its chats are recorded in, and the page's settings.
-func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose) (*userSite3, context.Context, *sitePageSettings) {
+// Sam's network with the laptop, the phone and the vault its chats are recorded in, and the page's settings. Another
+// case's world is Sam's with its own changes to the settings.
+func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose, configure ...func(settings *userVariantSettings)) (*userSite3, context.Context, *sitePageSettings) {
 	t.Helper()
 	browser, phoneModel := newUserSite3Models(t)
 	sidecar.UseInferReleaseManifestForTest(t, browser.Manifest())
 	public := newUserPublicNet(t, nil)
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Configure = append(settings.Configure, closing.join, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	for _, change := range configure {
+		change(settings)
+	}
 	pageSettings := DefaultSitePageSettings()
 	pageSettings.Model, pageSettings.Roots = browser, sitePublicNetRoots()
 	self := &userSite3{run: run, closing: closing, public: public, browser: browser, keep: pageSettings.keepCredentials(settings)}
@@ -680,12 +684,4 @@ func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
 	if len(provider.Writes()) != writes || self.calendarDials() != dialed {
 		t.Errorf("a revoked browser reached the calendar: %d writes and %d dials more", len(provider.Writes())-writes, self.calendarDials()-dialed)
 	}
-}
-
-// What SITE-3 asks of ur.io's page on Community: an island of the page's own, and the person's devices reached through a
-// network store alone.
-func TestE2eUserSite3Community(t *testing.T) {
-	t.Skip("not run: on Community ur.io's page holds no island and reaches no network store. The page's build leaves the storage component and " +
-		"the store's dial out (sidecar/storage_component.go and storage_dial.go, !sidecar_page), its js file system is not built " +
-		"(sidecar/storage_fs_other.go), and sdk/js/cmd/sidecarwasm gives it no StorageFs (DESIGN.md 18.8 Islands, D-SDK-36, D-SOCK-18)")
 }

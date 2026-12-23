@@ -39,6 +39,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 	closing.leaveOut("the key's replacement is in the network's admin log, not a device's record", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		fix := newMaildnsFix(t, run, closing, nil, WorldBlockSmtpedge, WorldBlockMxedge)
+		fix.refusesContracts(t, 1)
 		world, shop := fix.world, fix.world.dnssec.sender
 		defer world.Close()
 		defer fix.space.Close()
@@ -171,7 +172,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 		})
 		before = len(shop.Mx().Transactions())
 		const heldSubject = "The rehearsal moves to Friday"
-		held, err := sam.client.Send(ctx, &sidecar.MailSendArgs{From: sam.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: "Friday at six."})
+		held, err := sam.client.Send(ctx, &sidecar.MailSendArgs{From: sam.address, To: []string{shop.Address("support")}, Subject: heldSubject, Text: sam.writes("Friday at six.")})
 		if err != nil {
 			t.Fatalf("queue a message under the planted key: %v", err)
 		}

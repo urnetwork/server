@@ -200,10 +200,10 @@ func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, closi
 	defer cancel()
 	self.SignUp(openCtx, t)
 	self.OpenDevices(openCtx, t)
-	self.openLaptop(ctx, t, home, binary)
-	// ur install files the member's vault where the laptop knows of none, so it has to know the phone's first
+	// ur install files the member's vault where the laptop knows of none, so the phone's stands before the laptop joins
 	var version uint64
 	self.VaultId, version = awaitMemberVault(openCtx, t, self.Owner)
+	self.openLaptop(ctx, t, home, binary)
 	self.Laptop.AwaitConfig(openCtx, t, version)
 	return self
 }
@@ -338,10 +338,12 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	screens.Says("laptop", "ur install", "sealed")
 	self.Closing.transferLedger(self.Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+self.Network.Name, self.Network.Name, int64(byteCount))
 	record := self.Closing.authorityRecord("Dana's network", config, names)
-	for range len(names) - 1 {
+	// the phone joins and makes the vault, and then the laptop and what follows it join
+	record.Holds("sidecar_admit", "by first device")
+	record.Holds("repo_create(vault)", "by phone")
+	for range len(names) - 2 {
 		record.Holds("sidecar_admit", "by first device")
 	}
-	record.Holds("repo_create(vault)", "by phone")
 	for _, statement := range self.statements {
 		record.Holds(statement[0], statement[1])
 	}

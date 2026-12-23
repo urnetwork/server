@@ -297,6 +297,30 @@ func TestProSidecarEnforceSwitchReadsTheFile(t *testing.T) {
 	connect.AssertEqual(t, false, parseProSidecarYml("enforce_sidecar_limits: [true]").EnforceSidecarLimits)
 }
 
+// No store sells a Team until pro.yml names its products, and the shipped file names none (§20.9, owner decision 922).
+func TestTeamStoreProductsAreOffUntilNamed(t *testing.T) {
+	connect.AssertEqual(t, len(Pro().Team.StoreProductIds()), 0)
+	for _, yml := range []string{"", "team: {}", "team: {store_products: {month: 3, year: [a]}}", "team: {store_products: [a]}", `team: {store_products: {month: "", year: ""}}`} {
+		team := &parseProSidecarYml(yml).Team
+		connect.AssertEqual(t, len(team.StoreProductIds()), 0)
+		_, _, ok := team.StoreProduct("")
+		connect.AssertEqual(t, ok, false)
+	}
+
+	team := &parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10}, store_products: {month: team.month, year: team.year}}").Team
+	connect.AssertEqual(t, team.StoreProductIds(), []string{"team.month", "team.year"})
+	for productId, want := range map[string]struct {
+		months   int
+		priceUsd float64
+		ok       bool
+	}{"team.month": {1, 10, true}, "team.year": {12, 80, true}, "supporter_monthly": {}, "": {}} {
+		months, priceUsd, ok := team.StoreProduct(productId)
+		if months != want.months || priceUsd != want.priceUsd || ok != want.ok {
+			t.Errorf("the product %q reads %d months at %v (%t), want %+v", productId, months, priceUsd, ok, want)
+		}
+	}
+}
+
 func TestProSidecarLimitForms(t *testing.T) {
 	c := parseProSidecarYml(`
 free:
@@ -555,6 +579,24 @@ sidecar_abuse: {evs_closure_bytes_floor: 4mib}
 	connect.AssertEqual(t, 10*Tib, c.Team.CreditLine)
 	connect.AssertEqual(t, 4*Mib, c.SidecarAbuse.Limit("evs_closure_bytes_floor"))
 	connect.AssertEqual(t, 4*Mib, c.TierFor(NetworkTierTeam).Sidecar.Limit("evs_closure_bytes_floor"))
+}
+
+// §20.4's Team prices as owner decision 922 has them, and the older name of the included seats' month beside them.
+func TestProTeamSeatPricesParse(t *testing.T) {
+	c := parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10, seat_year: 80}, included_seats: 3}")
+	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 10.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
+
+	c = parseProSidecarYml("team: {price_usd: {base: 100, seat: 20}}")
+	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
+
+	// a value that is no price is none, and never falls back to the older name
+	c = parseProSidecarYml("team: {price_usd: {seats: free, base: 100}}")
+	connect.AssertEqual(t, 0.0, c.Team.PriceBaseUsd)
 }
 
 // Owner decision 146: an unusable value, a low floor or a row cannot take erasure's allowance

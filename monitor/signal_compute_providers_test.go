@@ -117,3 +117,15 @@ func TestComputeGammaUnknownSpendPage(t *testing.T) {
 		t.Fatalf("provider balance procedure %+v", balance)
 	}
 }
+
+// A payment uncredited past its time pages, and the page says how its provider comes back.
+func TestComputeProviderUncreditedPage(t *testing.T) {
+	findings := computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{
+		computeTestLive(), computeTestSample("compute-provider-uncredited", "alarms", 1, nil),
+	})
+	result, ok := computeTestFindings(findings, "compute-provider-uncredited")["compute"]
+	row, listed := pageClassOf("compute-provider-uncredited")
+	if !ok || result.healthy || result.unobservable || !listed || row.action != result.action || !strings.Contains(row.action, "compute provider resume") {
+		t.Fatalf("uncredited page %+v, class %+v", result, row)
+	}
+}

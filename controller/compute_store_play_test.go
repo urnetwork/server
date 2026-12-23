@@ -403,6 +403,7 @@ func TestPlayTierNamesTheAppThatReportedIt(t *testing.T) {
 		phoneId := store.appSidecar(networkId, clientId)
 		start := server.NowUtc().Add(-time.Hour)
 		fake.subscription("token_synthetic_device", testComputeMini, "GPA.7777-7777-7777-77777", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		fake.renewal("token_synthetic_device", "SUBSCRIPTION_STATE_ACTIVE", true)
 		report := func(clientId *server.Id, status string) {
 			tb.Helper()
 			clientSession := session.Testing_CreateClientSession(store.ctx, &session.ByJwt{NetworkId: networkId, UserId: server.NewId(), ClientId: clientId})

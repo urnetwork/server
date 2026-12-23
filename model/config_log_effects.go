@@ -547,6 +547,8 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		// a person left with no network to sign in to is given one (QD-1722)
 		keepNetworkOfLeftUserInTx(ctx, tx, *userId, at)
 	}
+	// the seat it held goes to the join that waits longest (§20.9)
+	SettleTeamSeatsInTx(ctx, tx, networkId, at)
 	return nil
 }
 
@@ -584,7 +586,16 @@ func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId 
 		); err != nil {
 			return err
 		}
+		if server.SidecarTeamSeatLinked() {
+			// the signed role is the one that takes a seat or not from here on
+			if _, err := tx.Exec(ctx, `UPDATE network_member SET invited_role = NULL WHERE network_id = $1 AND member_id = $2 AND invited_role IS NOT NULL`,
+				networkId, memberId); err != nil {
+				return err
+			}
+		}
 	}
+	// a member made an Auditor or a Billing admin frees its seat
+	SettleTeamSeatsInTx(ctx, tx, networkId, server.NowUtc())
 	return nil
 }
 

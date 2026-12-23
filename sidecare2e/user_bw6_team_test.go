@@ -2,13 +2,15 @@
 
 // Dana's home on a Team (INTEGRATION.md's BW-6 and BW-7): the devices of bw_home_test.go, and beside them the network's
 // own mail indexers. An indexer is a sidecar of tag:mail, admitted by Dana's first device and designated for the whole
-// network's mail. One stands for the network's managed enclave too: its attestation belongs to the enclave cases, and a
-// block set treats an incarnation as it treats any device that is not Dana's own.
+// network's mail. One takes the place of the network's enclave among several receivers; the block set of a running
+// enclave is TestE2eUserBw7Enclave's.
 
 package sidecare2e
 
 import (
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -35,6 +37,8 @@ type bw6Indexer struct {
 	Name string
 	mail *sidecar.MailClient
 	id   sidecar.Id
+	// its way onto the network, which a case cuts
+	link *sidecart3.T3DeviceLink
 }
 
 // Dana's Team while a case runs. Owner is her first device, which signs for the Team.
@@ -98,12 +102,22 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	self.deviceNames[self.Owner.Sidecar().Identity().SidecarId] = "first device"
 	self.statements = append(self.statements, "repo_create(directory) by first device")
 
+	// The device that writes the Team's configuration turns its mail on: another of hers would make mail settings of her
+	// own scope, which no indexer of the Team may read.
+	mail, err := world.World.StartMail(ctx, self.Owner, false, home.Mail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.World.EnableMail(ctx, self.Owner, mail, home.Mail); err != nil {
+		t.Fatal(err)
+	}
+	mail.Close()
+	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(vault) by first device", "repo_create(mailbox) by first device")
+
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
 	self.Phone = self.Receiver.userSdkPhone
 	self.Receiver.takeActs(ctx, t)
-	self.Receiver.enableMail(ctx, t)
-	self.statements = append(self.statements, "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop", "repo_create(mailbox) by laptop")
-	self.Address = self.Receiver.MakeAddress(ctx, t, home.LocalPart)
+	self.Address = self.makeAddress(ctx, t, home.LocalPart)
 	if settings.LaptopReceives {
 		self.Receiver.awaitServing(ctx, t)
 	}
@@ -117,6 +131,24 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	self.Handset.takeActs(ctx, t)
 	self.Handset.Mail(ctx, t)
 	return self
+}
+
+// Dana's address, made on her laptop once its mail works on the Team's settings and holds her mailbox's key.
+func (self *bw6Team) makeAddress(ctx context.Context, t testing.TB, localPart string) string {
+	t.Helper()
+	mail, address := self.Receiver.Mail(ctx, t), ""
+	self.await(ctx, t, "Dana's laptop to make her address", func() error {
+		alias, err := mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: localPart})
+		if errors.Is(err, sidecar.ErrMailUnbound) || errors.Is(err, sidecar.ErrGkmUnavailable) {
+			return err
+		}
+		if err != nil || alias == nil || !alias.Known || alias.Address == "" {
+			t.Fatalf("make Dana's address %s: %v (%+v)", localPart, err, alias)
+		}
+		address = alias.Address
+		return nil
+	})
+	return address
 }
 
 // One of Dana's own devices, admitted by her first.
@@ -133,8 +165,12 @@ func (self *bw6Team) addApp(ctx context.Context, t testing.TB, name string, host
 // Another of the network's mail indexers, once it takes the Team's mail.
 func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) *bw6Indexer {
 	t.Helper()
-	device := self.addTagged(ctx, t, "mail", name)
-	indexer := &bw6Indexer{T3Device: device, Name: name, id: device.Sidecar().Identity().SidecarId}
+	link, err := sidecart3.NewT3DeviceLink(nil, name, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := self.addTagged(ctx, t, "mail", name, link.Attach)
+	indexer := &bw6Indexer{T3Device: device, Name: name, id: device.Sidecar().Identity().SidecarId, link: link}
 	if err := self.Owner.Sidecar().DesignateIndexerSidecar(ctx, &sidecar.IndexerDesignation{
 		SidecarId: indexer.id, Scope: protocol.IndexerScope_INDEXER_SCOPE_NETWORK, ConfigKey: self.Owner.Follower().CurrentConfigKey,
 		Services: []protocol.IndexerService{protocol.IndexerService_INDEXER_SERVICE_MAIL},
@@ -146,7 +182,6 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	if _, err := self.World.InstallApprovalGate(ctx, device); err != nil {
 		t.Fatal(err)
 	}
-	var err error
 	if indexer.mail, err = self.World.StartMail(ctx, device, true, self.indexerMail); err != nil {
 		t.Fatalf("start %s's mail: %v", name, err)
 	}
@@ -157,11 +192,25 @@ func (self *bw6Team) addIndexer(ctx context.Context, t testing.TB, name string) 
 	return indexer
 }
 
-// A sidecar of tag's, which is nobody's own device.
-func (self *bw6Team) addTagged(ctx context.Context, t testing.TB, tag string, name string) *sidecart3.T3Device {
+// A sidecar of tag's, which is nobody's own device. adjust, where set, changes its settings before it starts.
+func (self *bw6Team) addTagged(ctx context.Context, t testing.TB, tag string, name string, adjust func(settings *sidecar.SidecarSettings)) *sidecart3.T3Device {
 	t.Helper()
-	devices, err := self.team.AddTagged(ctx, self.Owner, tag, 1)
+	tagId, ok := self.team.TagId(tag)
+	if !ok {
+		t.Fatalf("the Team has no tag %s", tag)
+	}
+	devices, err := self.team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
+		Root: self.team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: 1,
+		Settings: func(_ string, settings *sidecar.SidecarSettings) {
+			if adjust != nil {
+				adjust(settings)
+			}
+		},
+	})
 	if err != nil || len(devices) != 1 {
+		t.Fatalf("enroll %s: %v", name, err)
+	}
+	if err := self.team.AdmitTaggedDevices(ctx, self.Owner, tag, devices); err != nil {
 		t.Fatalf("admit %s: %v", name, err)
 	}
 	self.deviceNames[devices[0].Sidecar().Identity().SidecarId] = name
@@ -181,37 +230,86 @@ func (self *bw6Team) sync(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Waits until the Team's DNS names the key of every device that takes its mail now, which a sender checks by.
+// Waits until the Team's DNS names the key of every device that takes its mail now, which a sender checks by, and each
+// of them knows Dana's address: one that has just joined asks a sender to come again until it can read the Team's
+// addresses, whose key another device hands it.
 func (self *bw6Team) awaitKeys(ctx context.Context, t testing.TB) {
 	t.Helper()
-	spkis := [][]byte{}
-	add := func(core *sidecar.Sidecar) {
+	spkis, waiting := [][]byte{}, map[[32]byte]string{}
+	add := func(name string, core *sidecar.Sidecar) {
 		key, err := core.TlsDeviceKey()
 		if err != nil {
 			t.Fatal(err)
 		}
 		spki := key.SpkiSha256()
+		waiting[spki] = name
 		spkis = append(spkis, spki[:])
 	}
 	if self.Receiver.receives {
-		add(self.Receiver.app.Core())
+		add("laptop", self.Receiver.app.Core())
 	}
 	for _, indexer := range self.indexers {
-		add(indexer.Sidecar())
+		add(indexer.Name, indexer.Sidecar())
 	}
 	_, domain, _ := strings.Cut(self.Address, "@")
 	var err error
 	if self.Dns, err = self.World.AwaitMailDns(ctx, domain, spkis, nil); err != nil {
 		t.Fatal(err)
 	}
+	sources, asked := self.settings.Sender.SourceAddresses, 0
+	self.await(ctx, t, "every receiver to know Dana's address", func() error {
+		// it may read the Team's addresses only once its mail runs, and looks for them again after its long CheckInterval
+		for _, indexer := range self.indexers {
+			indexer.mail.LookForTest()
+		}
+		mta, err := openBwMta(ctx, self.World, self.Dns, sources[asked%len(sources)], self.settings.Sender)
+		if err != nil {
+			return err
+		}
+		defer mta.Close()
+		asked++
+		replies, err := mta.Begin("nobody@mta.sender.example", self.Address)
+		if err != nil {
+			return err
+		}
+		if !replies[0].Is(250) {
+			return fmt.Errorf("%s answered %s", waiting[mta.Receiver], replies[0])
+		}
+		delete(waiting, mta.Receiver)
+		if len(waiting) != 0 {
+			return fmt.Errorf("%v have not answered yet", slices.Sorted(maps.Values(waiting)))
+		}
+		return nil
+	})
 }
 
-// A sender's connection that the network's edge handed to this one receiver. The edge picks, so a few may go by.
+// A sender's connection that the network's edge handed to this one receiver.
 func (self *bw6Team) dial(ctx context.Context, t testing.TB, indexer *bw6Indexer) *bwMta {
 	t.Helper()
-	key, err := indexer.Sidecar().TlsDeviceKey()
+	mta, err := self.tryDial(ctx, indexer)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return mta
+}
+
+// dial, once a receiver that was away stands behind the edge again.
+func (self *bw6Team) awaitDial(ctx context.Context, t testing.TB, indexer *bw6Indexer) *bwMta {
+	t.Helper()
+	var mta *bwMta
+	self.await(ctx, t, "a connection to "+indexer.Name, func() error {
+		var err error
+		mta, err = self.tryDial(ctx, indexer)
+		return err
+	})
+	return mta
+}
+
+// The edge picks a receiver for each connection, so a few may go by.
+func (self *bw6Team) tryDial(ctx context.Context, indexer *bw6Indexer) (*bwMta, error) {
+	key, err := indexer.Sidecar().TlsDeviceKey()
+	if err != nil {
+		return nil, err
 	}
 	want := key.SpkiSha256()
 	sources := self.settings.Sender.SourceAddresses
@@ -220,15 +318,14 @@ func (self *bw6Team) dial(ctx context.Context, t testing.TB, indexer *bw6Indexer
 	for index := range dialMaxCount {
 		mta, err := openBwMta(ctx, self.World, self.Dns, sources[index%len(sources)], self.settings.Sender)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		if mta.Receiver == want {
-			return mta
+			return mta, nil
 		}
 		mta.Close()
 	}
-	t.Fatalf("the edge never handed a connection to %s", indexer.Name)
-	return nil
+	return nil, fmt.Errorf("the edge never handed a connection to %s", indexer.Name)
 }
 
 // The members a repo's owner has shared it with, by the phone's verified state.
@@ -338,7 +435,7 @@ func (self *bw6Team) close(ctx context.Context, t testing.TB) {
 // Files the k-of-n opt-in for an audit reader of repoKind and a policy that names it, and answers the reader.
 func (self *bw6Team) addAuditReader(ctx context.Context, t testing.TB, repoKind string) *sidecart3.T3Device {
 	t.Helper()
-	reader := self.addTagged(ctx, t, "audit", "audit reader")
+	reader := self.addTagged(ctx, t, "audit", "audit reader", nil)
 	tagId, ok := self.team.TagId("audit")
 	if !ok {
 		t.Fatal("the Team has no audit tag")

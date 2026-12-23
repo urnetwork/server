@@ -65,9 +65,13 @@ func worldVerifyNetwork(ctx context.Context, networkId server.Id, pro bool, byte
 // Puts a Community network on a compute plan, or takes the plan back: its row and the marker of its Pro, by which api
 // names the hosted store to the network's devices. It grants no data and no Pro cycle. Taken back, the network is on
 // Community and was never on credits.
-func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) (returnErr error) {
+func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) error {
+	return worldNameHostedStoreOver(ctx, networkId, named, model.NetworkTierFree)
+}
+
+// See worldNameHostedStore: for a network that is on tier without the compute plan.
+func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bool, tier model.NetworkTier) (returnErr error) {
 	reference := "fixture-join-" + networkId.String()
-	tier := model.NetworkTierFree
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			if !named {

@@ -1,9 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// HIMP-13: the bench's one trial of Harness2 itself (DESIGN-COMPUTE §31.14.1, D-HIMP-6). The trial was never built and
-// Harness2's release is no part of this repository, so two things can be held today: nothing of it ships, since neither
-// the image nor ur is made from it, and a harness laid out as Harness2 lays its own out keeps only its text on the
-// surface the bench's release declares. The bench's own search, which took its ideas, is user_himp_pass_test.go's.
+// HIMP-13: the bench's one trial of Harness2 itself (DESIGN-COMPUTE §31.14.1, D-HIMP-6). The trial is closed until the
+// owner provides Harness2's release (QD-1941), so two things can be held today: nothing of it ships, since neither the
+// image nor ur is made from it, and a harness laid out as Harness2 lays its own out keeps only its text on the surface
+// the bench's release declares. The bench's own search, which took its ideas, is user_himp_pass_test.go's.
 package sidecare2e
 
 import (
@@ -107,7 +107,8 @@ func TestE2eUserHimp13(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	t.Skip("not run: the trial needs Harness2's release at commit 6868817, which is not in the repository or its caches and which " +
-		"no test may download, and the bench's adapter of its five methods (surface, materialise, execute, read_trajectory, " +
-		"preflight) for ur harness with a report that names a candidate's source, none of which is built")
+	t.Skip("not run: the trial stays closed until the owner provides Harness2's release at commit 6868817 with its provenance, " +
+		"license and notice files (QD-1941); it is not in the repository or its caches, and no test may download it. The " +
+		"adapter of its five methods stands as a fixture on made-up tasks alone, sidecar's " +
+		"TestSearchComparisonUsesOnlyCheckedFixtureCandidates")
 }

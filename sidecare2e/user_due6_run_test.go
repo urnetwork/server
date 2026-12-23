@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -375,7 +376,8 @@ func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable 
 // command that asks reads answer once its prompt is on the screen.
 func (self *due6Desk) ur(ctx context.Context, t testing.TB, answer string, args ...string) string {
 	t.Helper()
-	terminal, err := pty.Start(self.terminal.command(ctx, self.terminal.executable, args...))
+	command := self.terminal.command(ctx, self.terminal.executable, args...)
+	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatalf("open a terminal for ur %v: %v", args, err)
 	}
@@ -394,6 +396,11 @@ func (self *due6Desk) ur(ctx context.Context, t testing.TB, answer string, args 
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EIO) {
 				t.Fatalf("read ur %v: %v", args, err)
+			}
+			// a command that refuses says so on the terminal, which the case reads
+			var exited *exec.ExitError
+			if err := command.Wait(); err != nil && !errors.As(err, &exited) {
+				t.Fatalf("wait for ur %v: %v", args, err)
 			}
 			return strings.ReplaceAll(shown.String(), "\r\n", "\n")
 		}

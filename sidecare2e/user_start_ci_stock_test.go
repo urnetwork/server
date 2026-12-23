@@ -4,7 +4,8 @@
 // own, with no daemon, state or account, and a key in a file. A job's calls go through its provider's proxy: the first
 // job's lets every host of Sidecar's list through, the second's no WebSocket, a third machine's opens the TLS it carries.
 //
-// A key cannot admit its device by itself yet (ErrSidecarEnrollBundle), so Ana's phone signs each job's admission.
+// The app's key is pre-approved, so the first job signs its own admission. A key an OAuth client makes holds no
+// Delegation, so Ana's phone signs the second job's.
 
 package sidecare2e
 
@@ -48,8 +49,9 @@ const (
 	// The policy lets tag:ci listen under ci/ and nowhere else.
 	userStart3Socket      = "ci/build"
 	userStart3OtherSocket = "studio/build"
-	// Ana's own socket, which her policy opens to no job.
+	// Ana's own socket, which her policy opens to no job, and the one it lets every job reach.
 	userStart3AnasSocket = "studio/notes"
+	userStart3LogSocket  = "log/build"
 	// What the third machine's provider signs its certificates as.
 	userStart3InterceptorName = "synthetic CI provider"
 )
@@ -88,6 +90,7 @@ func TestE2eUserStart3(t *testing.T) {
 		t.Skip("requires stock git")
 	}
 	closing := newCaseClose(t, "START-3", nil)
+	expectUserStartCutSessions(t, closing, "a job that ends closes its device, and a session a device was still opening with it logs so")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
@@ -125,9 +128,8 @@ func TestE2eUserStart3(t *testing.T) {
 		}
 
 		// 1. The keys: one from the app, and an OAuth client the provider makes its own keys with.
-		t.Log("not run: the key is not pre-approved, since the app refuses to make one that is (sdk/sidecar_team_actions.go) and " +
-			"no device admits itself by one (sidecar/identity_enroll.go, ErrSidecarEnrollBundle)")
-		key := world.makeKey(t)
+		key, delegationId := world.makePreApprovedKey(t)
+		_, bundle, _ := strings.Cut(key, "#")
 		secondKey := ""
 		if community {
 			// an OAuth client is a Team's, and a network whose store is a person's own is that person's alone
@@ -138,15 +140,20 @@ func TestE2eUserStart3(t *testing.T) {
 				world.providerTransport(t, "ci provider"), world.tagId)
 		}
 
-		// 2. A key in the environment is refused before anything is sent. The one in the file is spent and unlinked.
+		// 2. A key in the environment is refused before anything is sent. The one in the file is spent and unlinked, and the
+		// job admits itself by it, once and until the key's Delegation ends.
 		first := world.openRunner(t, "first job", world.Ingress.proxyFor(t, "first job"))
 		keyPath := world.writeKey(t, first, key)
 		complaints := world.refuseEnvironmentKey(ctx, t, first, keyPath)
 		world.enroll(ctx, t, first, keyPath, key)
-		if output, err := first.run(ctx, "evs", "ls", journey.repoId.String()); err == nil {
-			t.Errorf("a job nobody admitted lists the project:\n%s", output)
+		expectUserStartGone(t, closing, "the first job, which ended", first.Binding.ClientId.String())
+		row := world.awaitPreApproved(ctx, t, first)
+		if delegation := phone.Core().ConfigFollower().Client().State().Delegation(delegationId); delegation == nil || delegation.GetAdmissions() != 1 ||
+			!bytes.Equal(row.GetDelegationId(), delegationId) || row.GetNotAfter() != delegation.GetNotAfter() {
+			t.Fatalf("the first job's admission %+v is not its key's Delegation's %+v", row, delegation)
 		}
-		world.admit(ctx, t, first)
+		first.AwaitStorage(ctx, t, world.mode())
+		first.AwaitConfig(ctx, t, row.GetAdmittedAt())
 		world.checkScope(ctx, t, first, sidecar.Id(journey.repoId.Bytes()), sidecar.Id(private.Bytes()))
 		if output, err := first.run(ctx, "status"); err != nil || !strings.Contains(output, "rung 2, wss through HTTPS_PROXY: everything") ||
 			strings.Contains(output, userStart3InterceptorName) {
@@ -165,21 +172,13 @@ func TestE2eUserStart3(t *testing.T) {
 			}
 		}
 		world.awaitResult(ctx, t, journey.repoId, "result.txt", built, first)
-		world.checkUnread(ctx, t, first, private)
+		world.checkNothingOf(ctx, t, first, private)
 		world.serve(ctx, t, first)
 		world.checkReach(ctx, t, first)
 
 		// Also: the key was good for one machine.
 		spent := world.openRunner(t, "spent job", world.Ingress.proxyFor(t, "spent job"))
-		spentPath := world.writeKey(t, spent, key)
-		output, err := spent.run(ctx, "connect", "--token-file="+spentPath, "--ephemeral")
-		if err == nil || strings.Contains(output, "enrolled") || strings.Contains(output, key) {
-			t.Errorf("a second machine enrolled with a spent key: %v %s", err, sidecar.RedactAuthKey(output))
-		}
-		if _, err := os.Lstat(spentPath); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the refused job keeps its key's file: %v", err)
-		}
-		spent.EndSpawned(ctx, t)
+		output := world.refusePreApproved(ctx, t, spent, key)
 
 		// 4. The job ends, and its client with it. What it pushed stays.
 		world.end(ctx, t, first)
@@ -191,11 +190,12 @@ func TestE2eUserStart3(t *testing.T) {
 			{repo: evs, path: userStart3InputPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(input)}}},
 			{repo: evs, path: "result.txt", versions: []*caseFileWrite{{deviceName: "first job", byteCount: len(built)}}},
 		}
-		admissions := []string{"sidecar_admit by phone"}
+		admissions := []string{"delegation by phone", "sidecar_admit by " + caseDelegationSigner}
 
 		// The second job's provider lets HTTPS through and no WebSocket.
 		second := world.openRunner(t, "second job", world.startHttpsOnlyProxy(t, world.Ingress.proxyFor(t, "second job")))
 		world.enroll(ctx, t, second, world.writeKey(t, second, secondKey), secondKey)
+		expectUserStartGone(t, closing, "the second job, which has no stream", second.Binding.ClientId.String())
 		status, err := second.run(ctx, "status")
 		if err != nil || !strings.Contains(status, "rung 3, HTTPS only: evs, records and the long-poll; no streams, sockets or mail send") {
 			t.Errorf("ur status does not say what HTTPS alone leaves out: %v\n%s", err, status)
@@ -206,10 +206,10 @@ func TestE2eUserStart3(t *testing.T) {
 			if without, err = world.refused(ctx, second, "storage", "join"); err == nil {
 				t.Errorf("a job without a stream joined the NAS's store:\n%s", without)
 			}
-			if !strings.Contains(without, "no store to join") {
-				t.Errorf("the job does not say why it reaches no store: %q", without)
-			}
 		} else {
+			if output, err := second.run(ctx, "evs", "ls", journey.repoId.String()); err == nil {
+				t.Errorf("a job nobody admitted lists the project:\n%s", output)
+			}
 			world.admit(ctx, t, second)
 			names[second.Binding.SidecarId] = "second job"
 			admissions = append(admissions, "sidecar_admit by phone")
@@ -217,11 +217,13 @@ func TestE2eUserStart3(t *testing.T) {
 			again := world.build(ctx, t, journey, second, "second.txt", input, result, privacy.Capture.CanaryText("second message"))
 			world.awaitResult(ctx, t, journey.repoId, "second.txt", again, second)
 			files = append(files, &caseRepoFile{repo: evs, path: "second.txt", versions: []*caseFileWrite{{deviceName: "second job", byteCount: len(again)}}})
-			if without, err = world.refused(ctx, second, "socket", "dial", userStart3Socket); err == nil {
+			if without, err = world.refused(ctx, second, "socket", "dial", userStart3LogSocket); err == nil {
 				t.Errorf("a job without a stream dialed a socket:\n%s", without)
 			}
 		}
-		t.Logf("without a stream the second job says %q", without)
+		if !strings.Contains(without, sidecar.ErrSocketOffline.Error()) {
+			t.Errorf("the job does not say that only HTTPS gets through: %q", without)
+		}
 		if calls := world.Ingress.Calls(second.Name, "platform", ""); len(calls) != 0 {
 			t.Errorf("the second job opened %d streams past its provider's proxy", len(calls))
 		}
@@ -232,6 +234,8 @@ func TestE2eUserStart3(t *testing.T) {
 
 		privacy.Check(ctx, t)
 		capture := world.World.T3().Net().Capture()
+		closing.settings.Privacy.UnshownKindReasons["auth key's bundle"] = "the app answers a new key once, and the case keeps its bundle out of everything it records"
+		closing.Plant(capture, "auth key's bundle", bundle)
 		closing.Plant(capture, "build input", input)
 		closing.Plant(capture, "build result", result)
 		closing.Screens().Reads("phone", "build result", func(ctx context.Context) (string, error) {
@@ -244,6 +248,8 @@ func TestE2eUserStart3(t *testing.T) {
 		closing.Screens().SaysError("first job", "key in the environment", "an auth key is in the environment", "takes a key from a file")
 		closing.Screens().Showed("spent job", "connect", sidecar.RedactAuthKey(output))
 		closing.Screens().SaysError("spent job", "connect", "the auth key is not valid", "Make a new key")
+		closing.Screens().Showed("second job", "without a stream", without)
+		closing.Screens().SaysError("second job", "without a stream", sidecar.ErrSocketOffline.Error(), "ur status")
 		closing.Effects().Refused("lease", "spent key")
 		closing.Effects().Read("lease", func(ctx context.Context) ([]string, error) { return world.jobs(ctx) })
 		statements, admitter := []string{}, userStore1Owner
@@ -291,7 +297,8 @@ func (self *userStart3World) allowCi(ctx context.Context, t testing.TB) {
 		t.Fatal("the starting policy has another shape")
 	}
 	policy := []byte(strings.Replace(implicit, grants, `{ "tagOwners": { "tag:ci": ["autogroup:admin"] }, "grants": [
-    { "src": ["tag:ci"], "dst": ["sock:ci/*"], "allow": ["listen"] },`, 1))
+    { "src": ["tag:ci"], "dst": ["sock:ci/*"], "allow": ["listen"] },
+    { "src": ["tag:ci"], "dst": ["sock:log/*"], "allow": ["dial"] },`, 1))
 	version := self.savePolicy(ctx, t, policy)
 	self.Laptop.AwaitConfig(ctx, t, version)
 	core := self.Phone.app.Core()
@@ -319,7 +326,7 @@ func (self *userStart3World) allowCi(ctx context.Context, t testing.TB) {
 	t.Fatal("the saved policy names no tag:ci")
 }
 
-// The ephemeral, one-use key for tag:ci that Ana makes in the app.
+// An ephemeral, one-use key for tag:ci that Ana makes in the app without a pre-approval.
 func (self *userStart3World) makeKey(t testing.TB) string {
 	t.Helper()
 	request, err := json.Marshal(map[string]any{"duration_seconds": int64(self.limits.KeyLife / time.Second), "max_uses": 1, "ephemeral": true,
@@ -368,7 +375,8 @@ func (self *userStart3World) refuseOauthClient(t testing.TB) {
 	}
 }
 
-// Puts Ana's network on the Team plan, which an OAuth client takes (§7.5), as its first paid month does.
+// Ana makes her network the team acme, whose first Owner she is, and its first paid month starts, which an OAuth client
+// takes (§7.5). She goes on with the sign-in the conversion answers.
 func (self *userStart3World) buyTeam(ctx context.Context, t testing.TB) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
@@ -376,9 +384,14 @@ func (self *userStart3World) buyTeam(ctx context.Context, t testing.TB) {
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	userVariantCleanup(t, worldInstallTeamData(settings.GrantDataByteCount))
 	userVariantCleanup(t, worldInstallTeamLimits(settings.SidecarLimits))
-	if err := worldGrantTeamTier(ctx, self.Network.NetworkId, settings.GrantPeriod); err != nil {
-		t.Fatalf("put Ana's network on the Team plan: %v", err)
+	team, err := self.World.createTeam(ctx, &WorldPerson{PersonalRoot: "Bearer " + self.Credential}, self.Network.Name, settings.GrantPeriod)
+	if err != nil {
+		t.Fatalf("make Ana's network a team on the Team plan: %v", err)
 	}
+	if *team.NetworkId != self.Network.NetworkId || sidecar.Id(*team.MemberId) != self.Network.MemberId() || team.ByJwt == "" {
+		t.Fatalf("the team is another network or owner than Ana's, or she is signed out of it: %s", team)
+	}
+	self.Credential = team.ByJwt
 }
 
 // The OAuth client Ana makes in the app, which may only make auth keys.
@@ -573,20 +586,6 @@ func (self *userStart3World) awaitResult(ctx context.Context, t testing.TB, repo
 	}
 }
 
-// The job reads nothing of a repo its tag was not given.
-func (self *userStart3World) checkUnread(ctx context.Context, t testing.TB, runner *userVariantNative, private *sdk.Id) {
-	t.Helper()
-	copied := filepath.Join(runner.dir, "copied")
-	for _, arguments := range [][]string{{"evs", "ls", private.String()}, {"evs", "export", private.String(), copied}} {
-		if output, err := self.refused(ctx, runner, arguments...); err == nil {
-			t.Errorf("ur %s ended well on the %s:\n%s", strings.Join(arguments, " "), runner.Name, output)
-		}
-	}
-	if left, err := os.ReadDir(copied); err == nil && len(left) != 0 {
-		t.Errorf("the %s copied %d files of a repo it was not given", runner.Name, len(left))
-	}
-}
-
 // The job's own service, on the one name tag:ci may listen on. Ana's phone reaches it.
 func (self *userStart3World) serve(ctx context.Context, t testing.TB, runner *userVariantNative) {
 	t.Helper()
@@ -610,7 +609,7 @@ func (self *userStart3World) serve(ctx context.Context, t testing.TB, runner *us
 	}
 }
 
-// Ana's own service answers her phone and refuses the job.
+// Ana's own service answers her phone and refuses the job, which reaches the one her policy lets it.
 func (self *userStart3World) checkReach(ctx context.Context, t testing.TB, runner *userVariantNative) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "the laptop's listener", func() (bool, error) {
@@ -623,6 +622,17 @@ func (self *userStart3World) checkReach(ctx context.Context, t testing.TB, runne
 			return false, err
 		}
 		return true, stream.Close()
+	})
+	userRecoveryWait(ctx, t, "the laptop's listener for the jobs' log", func() (bool, error) {
+		_, err := self.Laptop.run(ctx, "socket", "listen", userStart3LogSocket, startUserStart2Echo(t))
+		return err == nil, err
+	})
+	userRecoveryWait(ctx, t, "a stream from the "+runner.Name+" to the laptop", func() (bool, error) {
+		output, err := self.refused(ctx, runner, "socket", "dial", userStart3LogSocket)
+		if err != nil {
+			return false, fmt.Errorf("%w: %s", err, output)
+		}
+		return true, nil
 	})
 	if output, err := self.refused(ctx, runner, "socket", "dial", userStart3AnasSocket); err == nil || !strings.Contains(output, "denied") {
 		t.Errorf("the %s reaches a socket its tag may not: %v %s", runner.Name, err, output)

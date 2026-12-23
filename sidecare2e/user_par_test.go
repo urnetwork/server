@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,47 +174,40 @@ func TestE2eUserPar5(t *testing.T) {
 	})
 }
 
-// PAR-15. Web search, Google and an enclave are out of reach and a disclosure changed with no one there to give it. Only
-// the calls that need them fail, each naming what is missing, and the runs go on to their ends.
+// PAR-15, steps 1 to 4. Web search, Google and an enclave are out of reach. Only the calls that need them fail, each naming
+// what is missing, and the run goes on to its end.
 func TestE2eUserPar15(t *testing.T) {
-	stock := readParDeskStock(t, "PAR-15")
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	runPar15Attended(t, stock)
-	runPar15Scheduled(t)
-	runPar15Remote(t)
-	if stock != nil {
-		stock.completed = !t.Failed()
-	}
+	runParDeskCase(t, "PAR-15", runPar15Attended)
+}
+
+// PAR-15, step 5. A disclosure changed with no one there to give it, and the scheduled run goes on without what needs it.
+func TestE2eUserPar15Scheduled(t *testing.T) {
+	runParDeskCase(t, "PAR-15", runPar15Scheduled)
+}
+
+// PAR-15's remote Harness, whose link drops mid-run and comes back.
+func TestE2eUserPar15Remote(t *testing.T) {
+	runParDeskCase(t, "PAR-15", runPar15Remote)
 }
 
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
 // takes the settings from the signed policy.
 func TestE2eUserPar16(t *testing.T) {
-	stock := readParDeskStock(t, "PAR-16")
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	measured := measurePar16Models(t)
-	runPar16Ship(t, stock, measured, measurePar16Second(t, measured[par16Single].report.Provenance.ModelVersion))
-	if stock != nil {
-		stock.completed = !t.Failed()
-	}
+	runParDeskCase(t, "PAR-16", func(t *testing.T, stock *parDeskStock) {
+		measured := measurePar16Models(t)
+		runPar16Ship(t, stock, measured, measurePar16Second(t, measured[par16Single].report.Provenance.ModelVersion))
+	})
 }
 
 // PAR-17. The mentor works beside the agent and only the delivery consult holds it; the checks of the finished work start
-// at once, and each consult is on the meter's mentor line.
+// at once.
 func TestE2eUserPar17(t *testing.T) {
-	stock := readParDeskStock(t, "PAR-17")
-	if stock != nil {
-		t.Cleanup(func() { stock.report(t) })
-	}
-	runPar17Notes(t, stock)
-	runPar17Charges(t)
-	if stock != nil {
-		stock.completed = !t.Failed()
-	}
+	runParDeskCase(t, "PAR-17", runPar17Notes)
+}
+
+// PAR-17 at a price: each consult is on the meter's mentor line.
+func TestE2eUserPar17Charges(t *testing.T) {
+	runParDeskCase(t, "PAR-17", runPar17Charges)
 }
 
 // A call of one of the evs tools on a repo.
@@ -429,13 +423,14 @@ func TestE2eUserPar11(t *testing.T) {
 		runUserPar11Laptop(t)
 		return
 	}
-	qualification := userParQualificationFor(t, "PAR-11", []string{"hosted", "store"}, userPar11BeforeCut, userPar11AfterRestart, userPar11BeforeSlow)
-	if qualification.variant == "store" {
-		runUserPar11Home(t, qualification)
+	closing := openParWaitCase(t, "PAR-11", []string{"hosted", "store"}, parWaitOnceEntries, parFreeModels, parWaitSignedHistory,
+		userPar11BeforeCut, userPar11AfterRestart, userPar11BeforeSlow)
+	if closing.qualification.variant == "store" {
+		runUserPar11Home(t, closing)
 		return
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		privacy := sidecartest.NewPrivacyCapture()
@@ -474,7 +469,7 @@ func TestE2eUserPar11(t *testing.T) {
 		rig := newUserPar11Rig(ctx, t, world, laptop, phone, vaultId)
 		rig.link = newUserPar11Link(t, world, rig.laptopId, privacy)
 		rig.checkPrivate = func(t testing.TB, private []string) { checkUserParPrivacy(t, privacy, private) }
-		runUserPar11(ctx, t, rig, qualification)
+		runUserPar11(ctx, t, rig, closing)
 	})
 }
 
@@ -482,8 +477,9 @@ func TestE2eUserPar11(t *testing.T) {
 // store alone, becomes a job past the foreground limit, and the turn and the
 // run's other calls go on without it.
 func TestE2eUserPar11StoreRead(t *testing.T) {
-	withUserParStack(t, "dana-par-11-read", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		qualification := userParQualificationFor(t, "PAR-11", []string{"hosted"}, userParBeforeRun)
+	closing := openParWaitCase(t, "PAR-11", []string{"hosted"}, parWaitOnceWaits, parFreeModels, parWaitSignedHistory, userParBeforeRun)
+	qualification := closing.qualification
+	closing.run(t, "dana-par-11-read", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		lead := stack.agent(ctx, t, "par-reader", sidecar.HarnessToolEvsRead, sidecar.HarnessToolJobWait)
 		qualification.at(t, stack.world, userParBeforeRun)
 		stack.meetStoreAndJob(ctx, t, lead)
@@ -494,7 +490,6 @@ func TestE2eUserPar11StoreRead(t *testing.T) {
 			}
 		}
 		stack.waits.check(t)
-		qualification.report(t)
 	})
 }
 
@@ -503,8 +498,9 @@ func TestE2eUserPar11StoreRead(t *testing.T) {
 // every key, takes his steer, answers him in another session and stops the held
 // run; and his phone goes on beside a run that waits for him.
 func TestE2eUserPar12(t *testing.T) {
-	withUserParStack(t, "sam-par-12", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeHolds, userPar12BetweenRuns, userPar12BeforePhone)
+	closing := openParWaitCase(t, "PAR-12", []string{"default"}, parWaitOnceActs, parFreeModels, parWaitSignedHistory, userPar12BeforeHolds, userPar12BetweenRuns, userPar12BeforePhone)
+	qualification := closing.qualification
+	closing.run(t, "sam-par-12", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		link := newUserPar11Link(t, stack.world, stack.core.Identity().SidecarId, stack.privacy)
 		events := newUserPar12Events()
 		defer stack.harness.Subscribe(events.take)()
@@ -523,14 +519,14 @@ func TestE2eUserPar12(t *testing.T) {
 		stack.actBeside(ctx, t, userBot4PhoneView(t, stack.phone.app), "par12-phone")
 		stack.closeAgents()
 		stack.waits.check(t)
-		qualification.report(t)
 	}, userPar12Settings)
 }
 
 // PAR-12's same acts from the desktop app, over the SDK, while its first run is held.
 func TestE2eUserPar12Sdk(t *testing.T) {
-	withUserParStack(t, "sam-par-12-sdk", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userParBeforeRun)
+	closing := openParWaitCase(t, "PAR-12", []string{"default"}, parWaitOnceActs, parFreeModels, parWaitSignedHistory, userParBeforeRun)
+	qualification := closing.qualification
+	closing.run(t, "sam-par-12-sdk", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		view, err := stack.desk.NewHarness(`{}`)
 		if err != nil {
 			t.Fatal(err)
@@ -539,7 +535,6 @@ func TestE2eUserPar12Sdk(t *testing.T) {
 		stack.actBeside(ctx, t, view, "par12-desk")
 		stack.closeAgents()
 		stack.waits.check(t)
-		qualification.report(t)
 	}, userPar12Settings)
 }
 
@@ -549,8 +544,9 @@ func TestE2eUserPar12Sdk(t *testing.T) {
 // goes by, and a queued run is withdrawn before it starts. The busy turn is
 // never handed a run, and the idle session takes each once, in order.
 func TestE2eUserPar12BusySession(t *testing.T) {
+	closing := openParWaitCase(t, "PAR-12", []string{"default"}, parWaitOnceSessions, parWaitSessionPlan, parWaitSessionRecord, userPar12BeforeSessions)
+	qualification := closing.qualification
 	withUserPar12Desk(t, "sam-par-12-busy", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "PAR-12", []string{"default"}, userPar12BeforeSessions)
 		qualification.at(t, desk.world, userPar12BeforeSessions)
 		claude, closeClaude := desk.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
 		defer closeClaude()
@@ -631,17 +627,157 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		if runs := copilot.started(); len(runs) != 3 {
 			t.Fatalf("the session's record names the runs %v", runs)
 		}
-		qualification.report(t)
+		closing.endDesk(ctx, t, desk, []*parWaitRun{
+			{session: "claude", task: tidy, answer: "The index is tidy."},
+			{session: "copilot", task: count, answer: "Forty pages."},
+			{session: "copilot", task: outline, answer: "Three parts."},
+			{session: "copilot", task: sort, answer: "Sorted."},
+		})
 	})
 }
 
 // PAR-12's runs that Auto or Sam starts beside a busy Claude Code session: read
 // only in plan mode, in another folder, the third past two extra sessions, his
-// pick over Auto's and the tap that starts a queued one.
+// pick over Auto's and the tap that starts a queued one. The busy session keeps
+// its turn throughout, and takes what is left for it once it is idle.
 func TestE2eUserPar12NewSession(t *testing.T) {
-	t.Skip("no attached harness's second session is built: AttachedHarnessHost.enqueue never says a harness can start one, " +
-		"nothing starts one for AttachedDelivery.NewSession, a run request carries no program, and checkTask refuses a run for another folder " +
-		"(DESIGN-COMPUTE 34.11 and 7.12; its estimate counts the new sessions on four harnesses' paths with their live conformance runs)")
+	closing := openParWaitCase(t, "PAR-12", []string{"default"}, parWaitOnceSessions, parWaitSessionPlan, parWaitSessionRecord, userPar12BeforeSessions)
+	qualification := closing.qualification
+	withUserPar12Beside(t, "sam-par-12-new", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
+		qualification.at(t, desk.world, userPar12BeforeSessions)
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes, site := filepath.Join(root, "notes"), filepath.Join(root, "site")
+		for _, folder := range []string{notes, site} {
+			if err := os.Mkdir(folder, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		starter := &userPar12Starter{}
+		harness := *userPar12Claude
+		harness.directory, harness.starter = notes, starter
+		claude, closeClaude := desk.open(ctx, t, 73, &harness)
+		defer closeClaude()
+		phone := desk.phone
+
+		// the session is busy with a run of the program weekly
+		weekly := parIdHex(sidecar.NewId())
+		const summary = "Write this week's summary."
+		working := phone.start(ctx, t, map[string]any{"model": claude.model, "task": summary, "program": weekly})
+		phone.awaitQueued(ctx, t, claude, working, 1, userPar12SameWrite)
+		claude.take(ctx, t, working, summary)
+
+		// with the choice left at Auto, each run's card says what became of it and why
+		const follow = "Add last week's numbers to it."
+		following := phone.start(ctx, t, map[string]any{"model": claude.model, "task": follow, "program": weekly})
+		phone.awaitQueued(ctx, t, claude, following, 1, userPar12Continues)
+		const review = "Find the notes nobody reads."
+		reading := phone.start(ctx, t, map[string]any{"model": claude.model, "task": review, "read_only": true})
+		phone.awaitNew(ctx, t, claude, reading, userPar12OnlyReads, true)
+		const rename = "Rename the notes by date."
+		writing := phone.start(ctx, t, map[string]any{"model": claude.model, "task": rename})
+		phone.awaitQueued(ctx, t, claude, writing, 2, userPar12SameWrite)
+		const publish = "Publish the new page."
+		building := phone.start(ctx, t, map[string]any{"model": claude.model, "task": publish, "dir": site})
+		phone.awaitNew(ctx, t, claude, building, userPar12Apart, true)
+		readingSession, buildingSession := starter.await(ctx, t, reading), starter.await(ctx, t, building)
+		readingSession.requireOwn(t, claude, reading, review, notes, true)
+		buildingSession.requireOwn(t, claude, building, publish, site, false)
+
+		// a third waits for one of the two to end
+		const count = "Count the notes."
+		counting := phone.start(ctx, t, map[string]any{"model": claude.model, "task": count, "read_only": true})
+		phone.awaitQueued(ctx, t, claude, counting, 3, userPar12TwoExtra)
+
+		// a prompt holds only the session that raised it, and the phone answers it
+		buildingSession.happens(&sidecar.AttachedNewSessionEvent{Kind: "prompt", Prompt: "ask-1", Tool: "Bash", Text: "Run the site's build?"})
+		asked := phone.await(ctx, t, claude, building, "the new session's prompt", func(card *sidecar.DaemonRunCard) bool { return card.State == "waiting" })
+		if asked.Prompt == nil || asked.Prompt.Text != "Run the site's build?" || !asked.Prompt.Relayed || !asked.Prompt.Local {
+			t.Fatalf("the waiting run's card reads %+v", asked)
+		}
+		readingSession.finish("Six of them.")
+		phone.awaitAnswer(ctx, t, claude, reading, "Six of them.")
+		phone.awaitNew(ctx, t, claude, counting, userPar12OnlyReads, true)
+		countingSession := starter.await(ctx, t, counting)
+		countingSession.requireOwn(t, claude, counting, count, notes, true)
+		if err := phone.runs.Answer(string(userProgramJson(t, map[string]any{"run": building, "prompt": asked.Prompt.Id, "allow": true}))); err != nil {
+			t.Fatalf("answer the new session's prompt: %v", err)
+		}
+		awaitPassiveVaultT3(t, ctx, "Sam's answer in the new session", func(context.Context) (bool, error) {
+			_, _, answers, _ := buildingSession.seen()
+			return slices.Equal(answers, []string{"ask-1 allow"}), nil
+		})
+		buildingSession.finish("It is live.")
+		phone.awaitAnswer(ctx, t, claude, building, "It is live.")
+		countingSession.finish("Ninety.")
+		phone.awaitAnswer(ctx, t, claude, counting, "Ninety.")
+
+		// Sam's pick stands over Auto: a new session for work that writes beside the turn, from his terminal
+		const sort = "Sort the notes by topic."
+		terminal := startUserPar12Command(ctx, t, desk.cli, "--model="+claude.model, "--when-busy=new", sort)
+		sorting := terminal.run(ctx, t)
+		phone.awaitNew(ctx, t, claude, sorting, userPar12Picked, false)
+		terminal.await(ctx, t, userPar12Picked)
+		sortingSession := starter.await(ctx, t, sorting)
+		sortingSession.requireOwn(t, claude, sorting, sort, notes, false)
+		// and the queue for work in another folder, until one tap starts it instead
+		const links = "Fix the page's links."
+		held := phone.start(ctx, t, map[string]any{"model": claude.model, "task": links, "dir": site, "when_busy": "queue"})
+		card := phone.awaitQueued(ctx, t, claude, held, 3, userPar12Waits)
+		if card.SwitchTo != string(sidecar.HarnessWhenBusyNew) {
+			t.Fatalf("the queued run's card offers no start in a new session: %+v", card)
+		}
+		tapped := phone.tap(ctx, t, claude, card)
+		phone.awaitNew(ctx, t, claude, tapped, userPar12Picked, true)
+		tappedSession := starter.await(ctx, t, tapped)
+		tappedSession.requireOwn(t, claude, tapped, links, site, false)
+		// one more he stops, which ends its own session alone
+		if err := phone.runs.Stop(tapped); err != nil {
+			t.Fatalf("stop a run in its own session: %v", err)
+		}
+		if card := phone.await(ctx, t, claude, tapped, "the stopped run", userPar12Over); card.State != "stopped" || card.Stopped != "stopped" {
+			t.Fatalf("the stopped run's card reads %+v", card)
+		}
+		sortingSession.finish("Sorted by topic.")
+		terminal.await(ctx, t, "Sorted by topic.")
+		terminal.wait(ctx, t)
+
+		// the busy session went on with its own turn, and takes what waited for it, each once and in order
+		if runs := claude.started(); !slices.Equal(runs, []string{working}) {
+			t.Fatalf("the busy session's record names the runs %v", runs)
+		}
+		claude.finish(ctx, t, working, "The week went well.")
+		claude.work(ctx, t, following, follow, "The numbers are in.")
+		claude.work(ctx, t, writing, rename, "Renamed.")
+		claude.rest(ctx, t)
+		for run, answer := range map[string]string{working: "The week went well.", following: "The numbers are in.", writing: "Renamed."} {
+			phone.awaitAnswer(ctx, t, claude, run, answer)
+		}
+		if runs := claude.started(); !slices.Equal(runs, []string{working, following, writing}) {
+			t.Fatalf("the busy session's record names the runs %v", runs)
+		}
+		opened := starter.all()
+		if len(opened) != 5 {
+			t.Fatalf("the harness opened %d sessions, want one for each of 5 runs", len(opened))
+		}
+		awaitPassiveVaultT3(t, ctx, "the end of every session a run started", func(context.Context) (bool, error) {
+			return !slices.ContainsFunc(opened, func(session *userPar12OwnSession) bool {
+				_, _, _, closed := session.seen()
+				return !closed
+			}), nil
+		})
+		closing.endDesk(ctx, t, desk, []*parWaitRun{
+			{session: "claude", task: summary, answer: "The week went well."},
+			{session: "claude", task: follow, answer: "The numbers are in."},
+			{session: "claude", task: rename, answer: "Renamed."},
+			{session: "claude", task: review, answer: "Six of them."},
+			{session: "claude", task: publish, answer: "It is live."},
+			{session: "claude", task: count, answer: "Ninety."},
+			{session: "claude", task: sort, answer: "Sorted by topic."},
+		})
+	})
 }
 
 // PAR-13: Every wait is seen, named and timed. Dana's program of two agents
@@ -651,8 +787,9 @@ func TestE2eUserPar12NewSession(t *testing.T) {
 // long, the meter counts it once by cause, and only a long one is in the result.
 func TestE2eUserPar13(t *testing.T) {
 	register := readUserParRegister(t)
-	withUserParStack(t, "dana-par-13", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
+	closing := openParWaitCase(t, "PAR-13", []string{"default"}, parWaitOnceWaits, parFreeModels, parWaitSignedHistory, userParBeforeDecision, userParAfterDecision, userParAfterStore)
+	qualification := closing.qualification
+	closing.run(t, "dana-par-13", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		runs := &userParRunLog{}
 		defer stack.harness.Subscribe(runs.take)()
 		var lead sidecar.HarnessAgent
@@ -736,15 +873,15 @@ func TestE2eUserPar13(t *testing.T) {
 				t.Errorf("no wait event has the cause %s", cause)
 			}
 		}
-		qualification.report(t)
 	})
 }
 
 // PAR-13's run with no waits: nothing in it takes any time on the laptop's
 // clock, and its meter shows how much ran at once and no waits.
 func TestE2eUserPar13NoWaits(t *testing.T) {
-	withUserParStack(t, "dana-par-13-no-waits", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeRun)
+	closing := openParWaitCase(t, "PAR-13", []string{"default"}, parWaitOnceWaits, parFreeModels, parWaitSignedHistory, userParBeforeRun)
+	qualification := closing.qualification
+	closing.run(t, "dana-par-13-no-waits", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		runs := &userParRunLog{}
 		defer stack.harness.Subscribe(runs.take)()
 		const first, second = "Say hello.", "Say it again."
@@ -778,7 +915,6 @@ func TestE2eUserPar13NoWaits(t *testing.T) {
 		}
 		stack.closeAgents()
 		stack.waits.check(t)
-		qualification.report(t)
 	})
 }
 
@@ -788,11 +924,12 @@ func TestE2eUserPar13NoWaits(t *testing.T) {
 // answer and is counted by cause.
 func TestE2eUserPar13BusySession(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := openParWaitCase(t, "PAR-13", []string{"default"}, parWaitOnceSessions, parWaitSessionPlan, parWaitSessionRecord, userParBeforeRun)
+	qualification := closing.qualification
 	register := readUserParRegister(t)
 	model := newUserParModel(t, sidecar.RealClock{})
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	withUserPar12Desk(t, "dana-par-13-session", func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		qualification := userParQualificationFor(t, "PAR-13", []string{"default"}, userParBeforeRun)
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
 		defer model.explain(t)
@@ -853,7 +990,9 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		stack.closeAgents()
 		waits.check(t)
 		register.checkRecords(t, waits.all())
-		qualification.report(t)
+		closing.endDesk(ctx, t, desk, []*parWaitRun{
+			{session: "copilot", task: task, answer: answer},
+		})
 	})
 }
 
@@ -881,8 +1020,9 @@ func TestE2eUserPar14(t *testing.T) {
 		return
 	}
 
-	withUserParStack(t, "dana-par-14", func(t testing.TB, ctx context.Context, stack *userParStack) {
-		qualification := userParQualificationFor(t, "PAR-14", []string{"default"}, userParBeforeDecision, userParAfterDecision, userParAfterStore)
+	closing := openParWaitCase(t, "PAR-14", []string{"default"}, parWaitOnceWaits, parFreeModels, parWaitSignedHistory, userParBeforeDecision, userParAfterDecision, userParAfterStore)
+	qualification := closing.qualification
+	closing.run(t, "dana-par-14", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		lead := stack.meetPerson(ctx, t, func(*userParPersonWait) {}, func(*userParPersonWait) {
 			qualification.at(t, stack.world, userParBeforeDecision)
 		}).lead
@@ -912,7 +1052,6 @@ func TestE2eUserPar14(t *testing.T) {
 		}
 		rows := slices.SortedFunc(maps.Keys(reached), userParCompareRows)
 		t.Logf("PAR-14 ran %d wait events over the rows %v", len(records), rows)
-		qualification.report(t)
 	})
 }
 
@@ -933,5 +1072,8 @@ func TestE2eUserPar14EveryRow(t *testing.T) {
 		return
 	}
 	slices.SortFunc(missing, userParCompareRows)
-	t.Skipf("%d of Appendix K's rows wait their own way and not through Harness.Wait yet: %s", len(missing), strings.Join(missing, ", "))
+	for i, id := range missing {
+		missing[i] = id + " (" + harnesswaits.RowsAwaitingCode[id] + ")"
+	}
+	t.Skipf("%d of Appendix K's rows are named by no code yet: %s", len(missing), strings.Join(missing, ", "))
 }

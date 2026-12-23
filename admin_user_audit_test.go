@@ -172,7 +172,10 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"mailDnsAdmin": {count: 1, class: adminUserIdMember, why: "only a personal network's owner may request repair without a live Owner or Admin membership. A converted team excludes its former personal owner"},
 	},
 	"model/network_client_owner_model.go": {
-		"readNetworkEnrollKey": {count: 1, class: adminUserIdOwner, why: "a team's tagged client is minted on the team's own account, its owner of record (QD-1194), while the mint runs on its sponsor's live membership; the state check takes that credential only as a tagged lineage's client credential"},
+		"readNetworkEnrollKeyWhere": {count: 1, class: adminUserIdOwner, why: "a team's tagged client is minted on the team's own account, its owner of record (QD-1194), while the mint runs on its sponsor's live membership; the state check takes that credential only as a tagged lineage's client credential"},
+	},
+	"model/network_grace_reason_model.go": {
+		"clientPersonPermits": {count: 1, class: adminUserIdMember, why: "a personal network's one person; a team's caller is read by its live membership's role, never as the owner of record"},
 	},
 	"model/network_client_remove_signed.go": {
 		"lockRemoveClientSignedNetworkInTx": {count: 1, class: adminUserIdMember, why: "a signed client removal's caller: a personal network's owner acts as its Owner, and a team answers no owner, its caller's role read from network_member"},
@@ -239,7 +242,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"NetworkEnrollmentFacts": {count: 1, class: adminUserIdOwner, why: "the account's onboarding"},
 	},
 	"model/pro_tier_model.go": {
-		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of a personal Community network's compute; a team's synthetic owner of record is never a payer"},
+		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of the compute of a personal network whose log is its own devices'; a team's synthetic owner of record is never a payer"},
 	},
 	"model/prober_identity_model.go": {
 		"createProberNetwork":   {count: 1, class: adminUserIdOwner, why: "an internal prober network"},

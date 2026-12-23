@@ -179,6 +179,8 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 	}
 	if bound := self.settings.EvsTimeBound; 0 < bound {
 		settings.Evs.PushTimeBound, settings.Evs.SealTimeBound = bound, max(bound, settings.Evs.SealTimeBound)
+		// a resolver holds a statement past the time a push of it is still taken
+		settings.Evs.ResolveStatementLife = max(settings.Evs.ResolveStatementLife, settings.Evs.SealTimeBound+5*time.Minute)
 	}
 	if drain := self.settings.EvsPurgeDrainTimeout; 0 < drain {
 		settings.Purger = evsservice.DefaultPurgerSettings()
