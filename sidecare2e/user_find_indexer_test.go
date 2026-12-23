@@ -593,12 +593,13 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	core := phone.app.Core()
 	vaultRepoId := openUserFindVault(ctx, t, core, core.EvsClient(), core.ConfigFollower().Client(), sam.MemberId)
 	record := prepareUserBotFileRecord(ctx, t, core)
+	settleUserFindRecord(ctx, t, record)
 	refs, err := record.Writer().Append(&sidecar.RecordDraft{
 		Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
 		Body: &protocol.CoordinationBody{Text: "Ask about the orchard lease"},
 	})
 	if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultRepoId || refs[0].Spooled {
-		t.Fatalf("file Sam's note in his vault: %v", err)
+		t.Fatalf("file Sam's note in his vault: %+v, %v", refs, err)
 	}
 	if err := record.Land(ctx, refs); err != nil {
 		t.Fatal(err)

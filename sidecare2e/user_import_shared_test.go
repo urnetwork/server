@@ -196,6 +196,9 @@ func TestE2eUserImp3(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-3")
 	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
 	if !inComputeTlsChild(t) {
+		if !t.Failed() {
+			qualification.ranInChild()
+		}
 		return
 	}
 	settings := defaultUserImportRoomWorldSettings()
