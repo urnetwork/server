@@ -156,6 +156,7 @@ func closeUserMail2(closing *caseClose, world *World, mailbox *worldSmokeMailbox
 	closing.Screens().Says("Sam's phone", "the saved sites", "https://"+shop+"/signup", "https://binder-shop.example/account")
 	order := strings.TrimSpace(checkout.order.Read.Text)
 	closing.Screens().Showed("Sam's laptop", "the order", order)
+	closing.Screens().Says("Sam's laptop", "the order", checkout.orderWord)
 
 	const replaced = "a password the shop no longer takes"
 	closing.settings.Privacy.UnshownKindReasons[replaced] = "the app shows a site's current password, and the earlier ones stay in its entry"

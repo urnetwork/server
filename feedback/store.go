@@ -97,6 +97,19 @@ func feedbackStatusFinal(status string, fixedIn string) bool {
 	return false
 }
 
+// A release's numbers in value, an SQL text expression, as four integers SQL compares in order; null for what names no
+// release. A build's suffix orders nothing.
+func feedbackVersionSql(value string) string {
+	return "(CASE WHEN " + value + " ~ '" + feedbackVersionPattern.String() + "' THEN (string_to_array(substring(" + value +
+		" FROM '[0-9.]+'), '.')::int[] || '{0,0,0}'::int[])[1:4] END)"
+}
+
+// Whether a row of feedback_entry is an enumerated report's that came again from a release at or past the one named as
+// its fix (FB section 6, item 6). It is read off the row, so the item keeps its status, and a developer who reopens
+// it ends it.
+var feedbackRegressedSql = "(status = '" + FeedbackStatusFixed + "' AND body_removed_time IS NULL AND coalesce(" +
+	feedbackVersionSql("client_version") + " >= " + feedbackVersionSql("fixed_in") + ", false))"
+
 // An entry id as FB section 3 writes it on the wire.
 func feedbackEntryText(entryId int64) string {
 	return strconv.FormatInt(entryId, 10)
@@ -183,6 +196,8 @@ type FeedbackEventOut struct {
 	Tier      string    `json:"tier,omitempty"`
 	ClientRef string    `json:"client_ref,omitempty"`
 	At        time.Time `json:"at"`
+	// an enumerated report's own fields, sent as a message's body is
+	Report *sidecar.SupportReportFields `json:"report,omitempty"`
 }
 
 // An attachment a message declares, as its body lists it.
@@ -534,15 +549,21 @@ func (self *FeedbackStore) CreateReport(ctx context.Context, limits *feedbackLim
 				INSERT INTO feedback_coalesced_ref (sender_sidecar_id, client_ref, entry_id, seq, create_time)
 				VALUES ($1, $2, $3, $4, $5)
 			`, caller.SidecarId, report.ClientRef, entryId, seq, now.UTC()))
+			// the item keeps the latest release that reported it, whichever device is last (feedbackRegressedSql)
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 					UPDATE feedback_entry
-					SET occurrence_count = occurrence_count + 1, update_time = $2
+					SET occurrence_count = occurrence_count + 1, update_time = $2,
+						client_version = CASE
+							WHEN coalesce(`+feedbackVersionSql("$3::text")+` > `+feedbackVersionSql("client_version")+`,
+								`+feedbackVersionSql("$3::text")+` IS NOT NULL)
+							THEN $3::text ELSE client_version END
 					WHERE entry_id = $1
 				`,
 				entryId,
 				now.UTC(),
+				report.ClientVersion,
 			))
 			answer = &FeedbackAnswer{
 				Id:        feedbackEntryText(entryId),
@@ -1164,8 +1185,23 @@ func feedbackBodyText(body []byte) string {
 	return parsed.Text
 }
 
+// An enumerated report's own fields out of what the service keeps of it, nil for a message that is no report.
+func feedbackReportFieldsOf(report []byte) *sidecar.SupportReportFields {
+	if len(report) == 0 {
+		return nil
+	}
+	parsed := &struct {
+		Report *sidecar.SupportReportFields `json:"report"`
+	}{}
+	if err := json.Unmarshal(report, parsed); err != nil {
+		return nil
+	}
+	return parsed.Report
+}
+
 // The events of the caller's conversation past cursor, in their places' order, at most limit: with member, its
-// member's whole conversation (scope=member); else its own items' (scope=mine). A body is sent only with includeBody,
+// member's whole conversation (scope=member); else its own items' (scope=mine). A body, or an enumerated report's fields
+// in its place, is sent only with includeBody,
 // and in scope=mine only the caller's own messages' (an agent token never receives a person's body, FB section 12);
 // a note's text only with includeNote.
 func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, member bool, cursor int64, limit int, includeNote bool, includeBody bool) (events []*FeedbackEventOut, returnErr error) {
@@ -1187,6 +1223,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 					feedback_event.final,
 					feedback_event.note,
 					CASE WHEN feedback_event.event_type = $6 THEN feedback_entry.body ELSE feedback_event.body END,
+					CASE WHEN feedback_event.event_type = $6 THEN feedback_entry.report END,
 					feedback_event.by_role,
 					feedback_event.agent,
 					feedback_event.tier,
@@ -1216,7 +1253,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 				event := &FeedbackEventOut{}
 				var entryId int64
 				var fixedIn, note, agent, tier, clientRef *string
-				var body []byte
+				var body, report []byte
 				var senderSidecarId *server.Id
 				server.Raise(result.Scan(
 					&event.ThreadSeq,
@@ -1228,6 +1265,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 					&event.Final,
 					&note,
 					&body,
+					&report,
 					&event.By,
 					&agent,
 					&tier,
@@ -1255,6 +1293,7 @@ func (self *FeedbackStore) Events(ctx context.Context, caller *FeedbackCaller, m
 				own := senderSidecarId != nil && *senderSidecarId == caller.SidecarId
 				if includeBody && (member || own) {
 					event.Body = feedbackBodyText(body)
+					event.Report = feedbackReportFieldsOf(report)
 				}
 				events = append(events, event)
 			}

@@ -31,6 +31,8 @@ type userFileSettings struct {
 	NotesFileCount int
 	ReceiptCount   int
 	PushFileCount  int
+	// The drives of the cluster the notes are pushed to. One drive's writes would hold each push back an interval or two.
+	NotesDriveCount int64
 	// FILE-2's folder: every path, those of its node_modules, and the finds it times.
 	PathCount    int
 	IgnoredCount int
@@ -41,7 +43,7 @@ type userFileSettings struct {
 
 func defaultUserFileSettings() *userFileSettings {
 	return &userFileSettings{
-		NotesFileCount: 120_000, ReceiptCount: 300, PushFileCount: 8_192,
+		NotesFileCount: 120_000, ReceiptCount: 300, PushFileCount: 40_000, NotesDriveCount: 16,
 		PathCount: 1_000_000, IgnoredCount: 40_000, FindCount: 200,
 		ScanFileCount: 20_000,
 	}

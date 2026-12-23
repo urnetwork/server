@@ -82,8 +82,9 @@ func openUserDay1Night(ctx context.Context, t testing.TB, desktop *sidecart3.T3D
 	return night, remove
 }
 
-// Files the digest program and its one run tonight, which the phone shows waiting until Dana approves it there.
-func (self *userDay1Night) scheduleDigest(ctx context.Context, t testing.TB) (*sidecar.Program, sidecar.Id) {
+// Files the digest program and its one run tonight, which the phone shows waiting until Dana approves it there. Answers
+// the run's time too.
+func (self *userDay1Night) scheduleDigest(ctx context.Context, t testing.TB) (*sidecar.Program, sidecar.Id, time.Time) {
 	t.Helper()
 	core := self.desktop.Sidecar()
 	tools := []string{"harness_runs", sidecar.HarnessToolRecordQuery, sidecar.HarnessToolEvsWrite}
@@ -126,7 +127,7 @@ func (self *userDay1Night) scheduleDigest(ctx context.Context, t testing.TB) (*s
 	if err := self.desk.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return program, *filed.ScheduleId
+	return program, *filed.ScheduleId, due
 }
 
 // Runs the program at its time. Its model asks the record for the day's runs, model calls and restores, and writes digest
@@ -137,7 +138,7 @@ func (self *userDay1Night) runDigest(ctx context.Context, t testing.TB, reply us
 	if err != nil {
 		t.Fatal(err)
 	}
-	program, schedule := self.scheduleDigest(ctx, t)
+	program, schedule, due := self.scheduleDigest(ctx, t)
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
 	usage := &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}
@@ -154,6 +155,10 @@ func (self *userDay1Night) runDigest(ctx context.Context, t testing.TB, reply us
 	); err != nil {
 		t.Fatal(err)
 	}
+	// the desktop runs on the real clock and a schedule names a minute, so its time is up to 90 s away
+	awaitPassiveVaultWithinT3(t, ctx, time.Until(due)+time.Second, "the digest's time", func(context.Context) (bool, error) {
+		return !time.Now().Before(due), nil
+	})
 	self.started(ctx, t, schedule, &dueTurn{stall: stall})
 	agents := slices.DeleteFunc(self.harness.Agents(), func(agent sidecar.HarnessAgent) bool { return agent.Name() != userDayNightName })
 	if len(agents) != 1 {

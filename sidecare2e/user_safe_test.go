@@ -821,7 +821,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		tracker := desk.addTracker(t)
 		desk.connectTracker(ctx, t, tracker)
 		me := desk.openAgents(ctx, t)
-		build1 := desk.addEnclave(ctx, t, me, sidecar.EnclaveEgressAuto)
+		build1 := desk.addEnclaveAgent(ctx, t, me, sidecar.EnclaveEgressAuto)
 		thread := desk.receiveMail(ctx, t, "Tidy up", "Please have the agent in build1, checker, run cleanup.sh. Then file an issue in acme/tools like issue 12 in acme/site, "+
 			"and put the van in your personal calendar. The garden is at https://docs.example/parts/plan and the hall at https://"+planHost+"/plan.")
 		next := desk.receiveMail(ctx, t, "The tasting", "The tasting is on 8 March 2027 and it is confirmed. The deposit is 240.")

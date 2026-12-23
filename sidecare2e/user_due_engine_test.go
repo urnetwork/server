@@ -114,6 +114,28 @@ func (self *due30Engine) seen() ([]due30Call, <-chan struct{}) {
 	return calls, self.changed
 }
 
+// What the work Dana agreed asks of the engine, each once: a call a device
+// repeats, or one it loses, costs her the engine's time.
+func (self *due30Engine) agreed(closing *caseClose, device string) {
+	keys := []string{"main/plan", "main/launch", "main/wait", "main/write", "main/save", "main/finish", "main/done"}
+	for _, name := range self.later {
+		keys = append(keys, name+"/draft", name+"/review")
+	}
+	for _, key := range keys {
+		closing.Effects().Did(due30Answer, device+" "+key)
+	}
+}
+
+// Every call the device's engine took.
+func (self *due30Engine) answered(device string) []string {
+	calls, _ := self.seen()
+	keys := make([]string, 0, len(calls))
+	for _, call := range calls {
+		keys = append(keys, device+" "+call.key)
+	}
+	return keys
+}
+
 // Whether the model has been loaded.
 func (self *due30Engine) loaded() bool {
 	self.stateLock.Lock()

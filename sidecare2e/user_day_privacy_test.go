@@ -295,7 +295,7 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 		mailingSubject := "The seed shelf's next mailing " + private("resumed burner subject")
 		mailRetry := deferUserDay3Mail(ctx, t, world, mailbox, nas, oldMail, nasMail, keeperRoute, mxDialer,
 			keeper.Address, mailingSubject, schedule.reviews[1].body, mailSettings)
-		schedule.away(ctx, t)
+		schedule.away(ctx, t, false)
 		requireUserHomeStoreOffline(ctx, t, phoneSocket, second)
 		mailRetry.restartReceiver(ctx, t, world, mailbox, nas, keeper.Info)
 		laptopSocket.CloseIdleConnections()
@@ -471,6 +471,10 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 
 		fleetKeyNames := map[string]struct{}{}
 		fleetKeyMatches := 0
+		// the sockets service keeps the NAS listener's lease key in its lease, and nowhere else (D-SOCK-23)
+		if err := capture.ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
+			t.Fatal(err)
+		}
 		findings := capture.Scan()
 		mxScannedAt := time.Now()
 		for _, finding := range findings {
@@ -479,7 +483,7 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 				fleetKeyMatches++
 				continue
 			}
-			t.Error(userDayPrivacyFindingText(finding))
+			t.Error(life2PrivacyFindingText(finding))
 		}
 		objects, keys, rows := stores.Counts()
 		readErrors := len(stores.Errors())
