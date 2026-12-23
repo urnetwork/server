@@ -197,7 +197,7 @@ type userImportRoomWorld struct {
 
 func defaultUserImportRoomWorldSettings() *userImportRoomWorldSettings {
 	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute,
-		GetTimeout: 3 * time.Minute, DeliveryRequestMaxCount: 600}
+		GetTimeout: 3 * time.Minute, DeliveryRequestMaxCount: 300}
 }
 
 // Runs a case in its world.
