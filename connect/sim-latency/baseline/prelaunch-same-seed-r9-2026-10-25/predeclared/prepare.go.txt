@@ -1,7 +1,7 @@
 // Prepares five ordered offline A/A fixtures; never executes an evaluator.
 package main
 
-import("os";"fmt";"encoding/json";"crypto/rand";"crypto/sha256";"reflect";"github.com/urnetwork/server/model")
+import("os";"fmt";"encoding/json";"crypto/rand";"crypto/sha256";"reflect";"github.com/urnetwork/server/v2026/model")
 func must(e error){if e!=nil{panic(e)}}
 func check(b bool,s string){if !b{panic(s)}}
 func read(p string)[]byte{b,e:=os.ReadFile(p);must(e);return b}
