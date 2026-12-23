@@ -61,6 +61,11 @@ type sitePageSettings struct {
 	// authorities that build trusts beyond the exits. Nil opens the page as a release builds it.
 	Model *computetest.ScriptedModel
 	Roots []byte
+	// The release that build stands for, whose policy and featured skills it reads; nil for one that carries neither.
+	Release *sitePageRelease
+	// Whether the key origin's frame can draw, so the person can answer its private input dialog there. A frame that
+	// cannot declines each one.
+	Draws bool
 	// How long one request may take, a tab's opening among them: it compiles the page's whole build.
 	ReplyTimeout time.Duration
 	// How long a state the page polls for may take, and how often it asks, as MemberProvider does while it waits.
@@ -241,7 +246,14 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 		if err != nil {
 			t.Fatal(err)
 		}
-		host["test"] = map[string]any{"device": device, "roots": string(settings.Roots)}
+		test := map[string]any{"device": device, "roots": string(settings.Roots)}
+		if settings.Release != nil {
+			test["release"] = settings.Release
+		}
+		host["test"] = test
+	}
+	if settings.Draws {
+		host["draws"] = true
 	}
 	chosen, err := json.Marshal(host)
 	if err != nil {

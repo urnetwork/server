@@ -172,6 +172,8 @@ TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
 TestE2eUserSite5	host-table	store5
 TestE2eUserSite6	host-table	store5
+TestE2eUserHuman10Page	host-table	store5
+TestE2eUserImp1Page	host-table	store5
 TestE2eUserSite7	host-table	store5
 TestE2eUserSite7	release-ur	store5
 TestE2eUserDay3	host-table	store5
