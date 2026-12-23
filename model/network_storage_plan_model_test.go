@@ -349,6 +349,7 @@ func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
+		defer Testing_SetEnforceSidecarLimits(true)()
 		start := server.NowUtc().Truncate(time.Millisecond)
 		deps := &testingGraceDeps{mode: server.SidecarDowngradeGraceOn}
 		for _, takesPlan := range []bool{false, true} {
@@ -363,7 +364,13 @@ func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
 				connect.AssertEqual(t, testingGraceStep(ctx, end.Add(-time.Duration(lead)*testGraceDay), networkId, deps).warned, 1)
 			}
 			if takesPlan {
+				// its count is over Pro's limit of no hosted bytes, and the plan takes it off the list before the next count
+				refusal := testingOverLimit(t, ctx).StorageNetworkIdRefusals[connect.Id(networkId)]
+				connect.AssertEqual(t, *refusal, sidecar.QuotaRefusal{LimitKey: quotaStorageLimitKey, Used: testStoragePlanHostedByteCount, Upgrade: true})
 				testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+				connect.AssertEqual(t, testingNetworkQuotaState(t, ctx, networkId).StorageOver, true)
+				_, listed := testingOverLimit(t, ctx).StorageNetworkIdRefusals[connect.Id(networkId)]
+				connect.AssertEqual(t, listed, false)
 			} else {
 				connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 0), nil)
 			}
