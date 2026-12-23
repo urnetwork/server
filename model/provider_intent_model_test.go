@@ -181,9 +181,9 @@ func TestProviderIntentGraceExtendsUntilProbeAttempted(t *testing.T) {
 	connect.AssertEqual(t, started, false)
 }
 
-// At the end of the grace, after a probe was attempted, the provider qualifies
-// with a registered public provide key and a passing probe in the grace.
-// Anything else fails it into a normal slot decision.
+// At the end of the grace, after enough probes were attempted to judge it, the
+// provider qualifies with a registered public provide key and a passing probe
+// in the grace. Anything else fails it into a normal slot decision.
 func TestProviderIntentGraceEndJudgesPublicProviderAndPassingProbe(t *testing.T) {
 	attemptTime := providerIntentTestStart
 	now := attemptTime.Add(providerIntentGraceTimeout)
@@ -197,10 +197,10 @@ func TestProviderIntentGraceEndJudgesPublicProviderAndPassingProbe(t *testing.T)
 		evidence  providerIntentEvidence
 		qualifies bool
 	}{
-		{providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: true}, true},
-		{providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: false}, false},
-		{providerIntentEvidence{PublicProvider: false, ProbeAttempted: true, ProbePassed: true}, false},
-		{providerIntentEvidence{PublicProvider: false, ProbeAttempted: true, ProbePassed: false}, false},
+		{providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: true}, true},
+		{providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: false}, false},
+		{providerIntentEvidence{PublicProvider: false, ProbeAttemptCount: 2, ProbePassed: true}, false},
+		{providerIntentEvidence{PublicProvider: false, ProbeAttemptCount: 2, ProbePassed: false}, false},
 	}
 	for _, c := range cases {
 		next, event, decideSlot := providerIntentCheckState(state, &c.evidence, now)
@@ -218,6 +218,74 @@ func TestProviderIntentGraceEndJudgesPublicProviderAndPassingProbe(t *testing.T)
 			connect.AssertEqual(t, next.CheckTime, attemptTime.Add(DefaultProviderIntentSettings().AttemptAllowance))
 		}
 	}
+}
+
+// A trial does not fail on one failed probe: while a pass would still qualify
+// the client, its grace is extended until it has the settings' fewest probes.
+// The first pass qualifies at once, and a client that no pass could qualify is
+// not kept waiting for one. A re-check judges on one probe, as before.
+func TestProviderIntentTrialNeedsItsProbeMinimumToFail(t *testing.T) {
+	attemptTime := providerIntentTestStart
+	now := attemptTime.Add(providerIntentGraceTimeout)
+	state := &ProviderIntentState{
+		Status:       ProviderIntentStatusPending,
+		AttemptTime:  attemptTime,
+		GraceEndTime: now,
+		CheckTime:    now,
+	}
+	low := 0.2
+	underFloor := func(probeAttemptCount int) *providerIntentEvidence {
+		return &providerIntentEvidence{
+			PublicProvider:     true,
+			ProbeAttemptCount:  probeAttemptCount,
+			ClientCreateTime:   now.Add(-30 * 24 * time.Hour),
+			ReliabilityWeight:  &low,
+			ReliabilityMinimum: 0.7,
+		}
+	}
+	cases := []struct {
+		probeMinimum int
+		evidence     *providerIntentEvidence
+		event        string
+		reasonText   string
+	}{
+		{2, &providerIntentEvidence{PublicProvider: true}, providerIntentEventGraceExtended, "no probe"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventGraceExtended, "one failed probe"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1, ProbeDnsFailureOnly: true}, providerIntentEventGraceExtended, "one probe failed at the DNS step"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventFailed, "two failed probes"},
+		{2, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1, ProbePassed: true}, providerIntentEventQualified, "one passing probe"},
+		{2, &providerIntentEvidence{PublicProvider: false, ProbeAttemptCount: 1}, providerIntentEventFailed, "no public provider"},
+		{2, underFloor(1), providerIntentEventFailed, "under the reliability floor"},
+		{3, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2}, providerIntentEventGraceExtended, "two failed probes of three"},
+		{1, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, providerIntentEventFailed, "a minimum of one"},
+		{0, &providerIntentEvidence{PublicProvider: true}, providerIntentEventGraceExtended, "no probe without a minimum"},
+	}
+	for _, c := range cases {
+		settings := DefaultProviderIntentSettings()
+		settings.TrialProbeMinimum = c.probeMinimum
+		next, event, decideSlot := nextProviderIntentCheckState(state, c.evidence, now, settings)
+		if event != c.event {
+			t.Fatalf("%s: event = %s, want %s", c.reasonText, event, c.event)
+		}
+		connect.AssertEqual(t, decideSlot, c.event == providerIntentEventFailed)
+		if c.event == providerIntentEventGraceExtended {
+			// still pending and exempt, and judged over the whole trial next time
+			connect.AssertEqual(t, next.Status, ProviderIntentStatusPending)
+			connect.AssertEqual(t, next.AttemptTime, attemptTime)
+			connect.AssertEqual(t, next.CheckTime, now.Add(ProviderIntentGraceExtendTimeout))
+		}
+	}
+	connect.AssertEqual(t, DefaultProviderIntentSettings().TrialProbeMinimum, 2)
+
+	// a qualified provider's re-check reads no minimum
+	qualified := &ProviderIntentState{
+		Status:       ProviderIntentStatusQualified,
+		AttemptTime:  attemptTime,
+		GraceEndTime: now,
+		CheckTime:    now,
+	}
+	_, event, _ := providerIntentCheckState(qualified, &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1}, now)
+	connect.AssertEqual(t, event, providerIntentEventRecheckFailed)
 }
 
 // The 12 hour reliability floor applies only once the client has that much
@@ -242,7 +310,7 @@ func TestProviderIntentReliabilityFloorNeedsHistory(t *testing.T) {
 	for _, c := range cases {
 		evidence := &providerIntentEvidence{
 			PublicProvider:     true,
-			ProbeAttempted:     true,
+			ProbeAttemptCount:  1,
 			ProbePassed:        true,
 			ClientCreateTime:   now.Add(-c.clientAge),
 			ReliabilityWeight:  c.weight,
@@ -281,9 +349,9 @@ func TestProviderIntentRecheckEveryProbeRefresh(t *testing.T) {
 	connect.AssertEqual(t, since, now.Add(-providerIntentRecheckTimeout))
 
 	passed, event, decideSlot := providerIntentCheckState(state, &providerIntentEvidence{
-		PublicProvider: true,
-		ProbeAttempted: true,
-		ProbePassed:    true,
+		PublicProvider:    true,
+		ProbeAttemptCount: 1,
+		ProbePassed:       true,
 	}, now)
 	connect.AssertEqual(t, passed.Status, ProviderIntentStatusQualified)
 	connect.AssertEqual(t, event, providerIntentEventRecheckPassed)
@@ -299,9 +367,9 @@ func TestProviderIntentRecheckEveryProbeRefresh(t *testing.T) {
 
 	for _, evidence := range []*providerIntentEvidence{
 		// probes attempted and none passed
-		{PublicProvider: true, ProbeAttempted: true, ProbePassed: false},
+		{PublicProvider: true, ProbeAttemptCount: 1, ProbePassed: false},
 		// no longer a registered public provider
-		{PublicProvider: false, ProbeAttempted: true, ProbePassed: true},
+		{PublicProvider: false, ProbeAttemptCount: 1, ProbePassed: true},
 	} {
 		failed, event, decideSlot := providerIntentCheckState(state, evidence, now)
 		connect.AssertEqual(t, failed.Status, ProviderIntentStatusNormal)
@@ -716,7 +784,7 @@ func TestProviderIntentEvidenceWindow(t *testing.T) {
 
 		evidence := getProviderIntentEvidence(ctx, clientId, since, now)
 		connect.AssertEqual(t, evidence.PublicProvider, false)
-		connect.AssertEqual(t, evidence.ProbeAttempted, false)
+		connect.AssertEqual(t, evidence.ProbeAttemptCount, 0)
 		connect.AssertEqual(t, evidence.ProbePassed, false)
 		if evidence.ClientCreateTime.IsZero() {
 			t.Fatal("missing client create time")
@@ -731,12 +799,12 @@ func TestProviderIntentEvidenceWindow(t *testing.T) {
 		testingProviderIntentUrlProbe(ctx, clientId, now.Add(time.Second), true)
 		evidence = getProviderIntentEvidence(ctx, clientId, since, now)
 		connect.AssertEqual(t, evidence.PublicProvider, true)
-		connect.AssertEqual(t, evidence.ProbeAttempted, false)
+		connect.AssertEqual(t, evidence.ProbeAttemptCount, 0)
 		connect.AssertEqual(t, evidence.ProbePassed, false)
 
 		testingProviderIntentCompletedRun(ctx, clientId, since.Add(time.Minute))
 		evidence = getProviderIntentEvidence(ctx, clientId, since, now)
-		connect.AssertEqual(t, evidence.ProbeAttempted, true)
+		connect.AssertEqual(t, evidence.ProbeAttemptCount, 1)
 		connect.AssertEqual(t, evidence.ProbePassed, false)
 
 		testingProviderIntentUrlProbe(ctx, clientId, since.Add(2*time.Minute), false)
@@ -811,7 +879,7 @@ func TestProviderIntentCheckChain(t *testing.T) {
 	})
 }
 
-// A provider whose probes are attempted and fail at the end of the grace fails
+// A provider whose probes were attempted and failed by the end of the grace fails
 // into a normal slot decision, and leaves no probe priority behind.
 func TestProviderIntentCheckFailsWithoutPassingProbe(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -832,6 +900,7 @@ func TestProviderIntentCheckFailsWithoutPassingProbe(t *testing.T) {
 			checkTime = checkProviderIntentAt(ctx, networkId, clientId, *checkTime)
 		}
 		testingProviderIntentUrlProbe(ctx, clientId, start.Add(10*time.Minute), false)
+		testingProviderIntentUrlProbe(ctx, clientId, start.Add(40*time.Minute), false)
 
 		failedCheckTime := checkProviderIntentAt(ctx, networkId, clientId, *checkTime)
 		connect.AssertEqual(t, failedCheckTime.Equal(start.Add(DefaultProviderIntentSettings().AttemptAllowance)), true)

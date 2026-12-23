@@ -6,7 +6,11 @@
 // Each client gets one qualification attempt per allowance. An attempt starts
 // with a grace in which the client is exempt from the limit. The grace closes
 // only once at least one egress probe has been attempted, so a broken probe
-// system extends it rather than failing providers. A turn the probe itself
+// system extends it rather than failing providers. One failed probe does not
+// fail a trial either (ProviderIntentSettings.TrialProbeMinimum): a good
+// provider fails a single probe often enough, and one the prober reaches late
+// has had no other, so its grace is extended for the next. The first pass
+// qualifies. A turn the probe itself
 // missed (providerUrlProbeMissClasses: its run never started, nothing could
 // be measured on the local path, its ingest failed, or a run guard held it
 // back) is no attempt, so a probe fault on one prober host neither closes a
@@ -96,10 +100,18 @@ func (self ProviderIntentStatus) Failed() bool {
 	return self == ProviderIntentStatusNormal || self == ProviderIntentStatusOverLimit
 }
 
-// How long a client that failed qualification waits before it may start its
-// next attempt. Every decision of one call reads one instance, which is never
+// How many probes a trial needs before it may fail for want of a pass, and how
+// long a client that failed qualification waits before it may start its next
+// attempt. Every decision of one call reads one instance, which is never
 // changed once made.
 type ProviderIntentSettings struct {
+	// The fewest attempted egress probes on which a trial may fail because none
+	// passed. A trial with fewer is extended (ProviderIntentGraceExtendTimeout)
+	// until it has them, unless a pass could not qualify the client anyway: it
+	// is no public provider, or it is under the reliability floor. One or less
+	// judges a trial on its first probe; a trial without any is always
+	// extended. A re-check of a qualified provider does not read it.
+	TrialProbeMinimum int
 	// The wait from the start of a failed attempt, or of a failed re-check, to
 	// the client's next attempt: one qualification attempt per allowance. A
 	// record is kept at least this long past its last write. Must be positive.
@@ -124,10 +136,12 @@ type ProviderIntentSettings struct {
 	DnsFailureBackoffSpread float64
 }
 
-// The allowance of eight hours, then 24 and 72 hours after DNS-only trials in a
-// row, each spread over its last quarter.
+// Two probes before a trial may fail for want of a pass. The allowance of eight
+// hours, then 24 and 72 hours after DNS-only trials in a row, each spread over
+// its last quarter.
 func DefaultProviderIntentSettings() *ProviderIntentSettings {
 	return &ProviderIntentSettings{
+		TrialProbeMinimum:       2,
 		AttemptAllowance:        8 * time.Hour,
 		DnsFailureBackoffs:      []time.Duration{24 * time.Hour, 72 * time.Hour},
 		DnsFailureBackoffSpread: 0.25,
@@ -168,8 +182,9 @@ const providerIntentRecheckTimeout = ProviderEgressProbeRefreshAge
 
 // How often a pending attempt is checked while it waits: in the grace until its
 // probe cycle is admitted (each check renews the probe priority, which admits
-// the cycle once the provider's location is ready), and after the grace until a
-// probe was attempted.
+// the cycle once the provider's location is ready), and after the grace until
+// enough probes were attempted to judge it. Each check makes the probe cycle
+// due again, so the next probe normally comes within one timeout.
 const ProviderIntentGraceExtendTimeout = 15 * time.Minute
 
 // The reliability floor applies once a client has existed this long, so the
@@ -518,10 +533,10 @@ func nextProviderIntentConnectState(
 type providerIntentEvidence struct {
 	// provide mode public with provide keys registered
 	PublicProvider bool
-	// an egress probe of the client completed in the window, pass or fail:
-	// a measured outcome, or a turn that ended other than as a probe miss
-	// (providerUrlProbeMissClasses)
-	ProbeAttempted bool
+	// how many egress probes of the client completed in the window, pass or
+	// fail: measured outcomes, and turns that ended other than as a probe miss
+	// (providerUrlProbeMissClasses). A measured turn counts once.
+	ProbeAttemptCount int
 	// an egress probe of the client passed in the window
 	ProbePassed bool
 	// Every measured URL probe outcome of the client in the window, and at
@@ -605,10 +620,19 @@ func (self *providerIntentEvidence) qualifies(now time.Time) bool {
 	return self.PublicProvider && self.ProbePassed && self.reliabilityPasses(now)
 }
 
+// Whether a trial past its grace waits for another probe: a pass would still
+// qualify the client, and the trial has fewer probes than it may fail on.
+func (self *providerIntentEvidence) needsAnotherProbe(now time.Time, settings *ProviderIntentSettings) bool {
+	return self.PublicProvider &&
+		!self.ProbePassed &&
+		self.ProbeAttemptCount < settings.TrialProbeMinimum &&
+		self.reliabilityPasses(now)
+}
+
 // A re-check with no probe attempted in its window keeps the earlier judgment
 // on probes, so a broken probe system does not fail qualified providers.
 func (self *providerIntentEvidence) requalifies(now time.Time) bool {
-	return self.PublicProvider && (!self.ProbeAttempted || self.ProbePassed) && self.reliabilityPasses(now)
+	return self.PublicProvider && (self.ProbeAttemptCount == 0 || self.ProbePassed) && self.reliabilityPasses(now)
 }
 
 // The trial failed at the DNS step alone: every measured URL probe outcome in
@@ -673,8 +697,9 @@ func nextProviderIntentCheckState(
 			}
 			return &next, "", false
 		}
-		if !evidence.ProbeAttempted {
-			// the grace does not close before a probe was attempted
+		if evidence.ProbeAttemptCount == 0 || evidence.needsAnotherProbe(now, settings) {
+			// the grace does not close before a probe was attempted, nor on
+			// fewer failed probes than a trial may fail on
 			next := *state
 			next.CheckTime = now.Add(ProviderIntentGraceExtendTimeout)
 			return &next, providerIntentEventGraceExtended, false
@@ -1414,7 +1439,10 @@ func checkProviderIntent(ctx context.Context, networkId server.Id, clientId serv
 // Reads what qualifies a provider: a registered public provide key, egress
 // probes since `since`, its creation time and its 12 hour reliability score
 // with the score's valid blocks and window. A completed URL turn the probe
-// missed is not read as an attempt. Whether every measured URL outcome failed
+// missed is not read as an attempt. A measured turn leaves both an outcome and a
+// completed run, and a turn that measured nothing leaves a run alone, so the
+// attempts are the larger of the two counts, never their sum. Whether every
+// measured URL outcome failed
 // at the DNS step is read back from each outcome's stored URL evidence: its
 // one load's final stage is a DNS step stage and nothing answered through the
 // tunnel first, the fields egresshealth.CheckResult.NoContactFailure reads (as
@@ -1437,23 +1465,26 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 						SELECT 1 FROM provide_key
 						WHERE client_id = $1 AND provide_mode = $2
 					) AS public_provider,
-					EXISTS (
-						SELECT 1 FROM provider_egress_health_history
-						WHERE
-							client_id = $1 AND
-							url_probe AND
-							0 < total_count AND
-							$3 <= measured_at AND
-							measured_at <= $4
-					) OR EXISTS (
-						SELECT 1 FROM provider_url_probe_run
-						WHERE
-							client_id = $1 AND
-							$3 <= claimed_at AND
-							completed_at IS NOT NULL AND
-							completed_at <= $4 AND
-							probe_failure <> ALL($6::text[])
-					) AS probe_attempted,
+					GREATEST(
+						(
+							SELECT COUNT(*) FROM provider_egress_health_history
+							WHERE
+								client_id = $1 AND
+								url_probe AND
+								0 < total_count AND
+								$3 <= measured_at AND
+								measured_at <= $4
+						),
+						(
+							SELECT COUNT(*) FROM provider_url_probe_run
+							WHERE
+								client_id = $1 AND
+								$3 <= claimed_at AND
+								completed_at IS NOT NULL AND
+								completed_at <= $4 AND
+								probe_failure <> ALL($6::text[])
+						)
+					) AS probe_attempt_count,
 					EXISTS (
 						SELECT 1 FROM provider_egress_health_history
 						WHERE
@@ -1513,7 +1544,7 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 			egresshealth.DnsFailureStages(),
 		).Scan(
 			&evidence.PublicProvider,
-			&evidence.ProbeAttempted,
+			&evidence.ProbeAttemptCount,
 			&evidence.ProbePassed,
 			&evidence.ProbeDnsFailureOnly,
 			&clientCreateTime,
