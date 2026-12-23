@@ -132,6 +132,10 @@ type ConfigLogSettings struct {
 	// site loss, the base past a network's adopted run sets its resumed marker (§7.9, QD-724;
 	// config_log_reseed_redis.go). Best effort. nil tells nothing.
 	BaseLanded func(ctx context.Context, networkId server.Id, pin *bridge.AuthPin)
+	// Whether a site loss's adopted run waits for the base that resumes it (§7.9's site loss resume row): until then api
+	// has not checked the run by descent and may discard it, so a statement or a tick is answered 503 and its signer
+	// sends it again. nil is never.
+	ResumeDue func(ctx context.Context, networkId server.Id) (bool, error)
 	// The core's barriers (sidecar.ConfigSequencerHooks.Barrier): called at each durable step of an append,
 	// "verified", "put.before", "put.after" and "appended", and of an adopted run's write, with the network and
 	// the position, where T2 and T3 schedules hold or stop it. An error stops the step. nil in production.
@@ -842,10 +846,29 @@ func (self *ConfigLogSequencer) AppendStatement(ctx context.Context, networkId s
 	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
 		return nil, err
 	}
+	if err := self.resumeCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
 	pin, err := self.Core().AppendStatement(ctx, sidecar.Id(networkId), signed)
 	err = configLogCoreError(err)
 	configLogCount(bridge.AuthEntryKindStatement, err)
 	return pin, err
+}
+
+// Refuses an entry other than a base while the network's restored log waits for
+// the base that resumes it (ResumeDue), and while that is not known.
+func (self *ConfigLogSequencer) resumeCheck(ctx context.Context, networkId server.Id) error {
+	if self.settings.ResumeDue == nil {
+		return nil
+	}
+	due, err := self.settings.ResumeDue(ctx, networkId)
+	if err == nil && due {
+		err = errors.New("the restored log waits for its resume base")
+	}
+	if err != nil {
+		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	}
+	return nil
 }
 
 // Whether the network is on the team tier: the settings' check, else
@@ -907,6 +930,9 @@ func (self *ConfigLogSequencer) AppendTick(ctx context.Context, networkId server
 // non-positive interval spaces nothing.
 func (self *ConfigLogSequencer) AppendTickSpaced(ctx context.Context, networkId server.Id, tick *bridge.ApiTick, interval time.Duration) (*bridge.AuthPin, error) {
 	if err := configLogHandbackAppendCheck(ctx, networkId); err != nil {
+		return nil, err
+	}
+	if err := self.resumeCheck(ctx, networkId); err != nil {
 		return nil, err
 	}
 	pin, err := self.Core().AppendTickSpaced(ctx, sidecar.Id(networkId), tick, interval)
