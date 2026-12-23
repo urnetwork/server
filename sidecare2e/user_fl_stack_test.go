@@ -391,13 +391,18 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 	t.Helper()
 	member := &userFlMember{devices: devices}
 	first := devices[0]
-	vault, err := first.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &first.MemberId, Confirmed: true,
-	})
-	if err != nil {
-		t.Fatalf("create the member's vault: %v", err)
+	if first.t3 == nil {
+		// her app makes her vault by itself, and her devices write her record to that one alone
+		member.vaultId = awaitWorldMemberVault(ctx, t, first.Sidecar().ConfigFollower(), first.MemberId)
+	} else {
+		vault, err := first.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &first.MemberId, Confirmed: true,
+		})
+		if err != nil {
+			t.Fatalf("create the member's vault: %v", err)
+		}
+		member.vaultId = vault.RepoId()
 	}
-	member.vaultId = vault.RepoId()
 	awaitUserFlKeys(t, ctx, devices, member.vaultId)
 	for _, device := range devices {
 		if device.t3 != nil {
