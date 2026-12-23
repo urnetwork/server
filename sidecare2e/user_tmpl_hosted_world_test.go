@@ -290,6 +290,14 @@ func (self *tmplHostedWorld) parked(ctx context.Context, t testing.TB, line stri
 		if err := self.roomRecord.Flush(step); err != nil && churnLoadTransient(err) == "" {
 			return false, err
 		}
+		// her phone lists what waits once it read what the runs wrote, and hundreds of runs write more than its own look
+		// has the time for
+		if err := self.answers.Reader().Sync(step, self.vault); err != nil {
+			if churnLoadTransient(err) == "" {
+				return false, err
+			}
+			return false, nil
+		}
 		self.reports.stateLock.Lock()
 		defer self.reports.stateLock.Unlock()
 		for _, notice := range self.reports.notices {
