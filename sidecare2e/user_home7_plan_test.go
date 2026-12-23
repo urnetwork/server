@@ -280,13 +280,3 @@ func userHome7HostedByteCount(ctx context.Context, t testing.TB, world *userVari
 	}
 	return stored
 }
-
-// HOME-7's move: the NAS's store first, whose signed log the hosted service verifies and goes on with, then the phone's
-// island, whose settings are a clash.
-func TestE2eUserHome7Move(t *testing.T) {
-	t.Skip("HOME-7's move to the hosted store is not built: sidecar/storage_migrate_whole.go refuses a whole move " +
-		"(errStorageMigrateWholeIncomplete: its log handover, config and repo copy are not wired), nothing proposes an upgrade's migration, so ST13 " +
-		"has no \"Your hosted storage is ready\" to show (sidecar/storage_migrate_designate.go proposes a designation's and a join's alone), and the sdk " +
-		"answers Migrate as not built (sdk/sidecar_storage_migrations.go). With it wait the cost and the reserve check, the interrupted move, the refund " +
-		"during a move, and the hosted plan restored after a move down")
-}
