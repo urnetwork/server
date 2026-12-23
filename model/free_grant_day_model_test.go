@@ -85,3 +85,45 @@ func TestFreeGrantKindIsNamedOnlyWhereListed(t *testing.T) {
 		t.Errorf("the free grant kind is named in\n%s\nwant\n%s", strings.Join(files, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// Early in the day the walk rests after a page for as long as the page took, so
+// a slow database gets longer rests without being asked. It never rests past its
+// window, and never at all on a day it is late for: then the day must complete
+// before the previous day's grants end. Before 2026-12-24 the pages followed each
+// other without a rest.
+func TestFreeGrantRestsAsLongAsThePageTook(t *testing.T) {
+	startTime := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		after        time.Duration
+		pageDuration time.Duration
+		want         time.Duration
+	}{
+		{time.Second, 600 * time.Millisecond, 600 * time.Millisecond},
+		{6 * time.Minute, 2800 * time.Millisecond, 2800 * time.Millisecond},
+		// a page that waited for a lock
+		{6 * time.Minute, 30 * time.Second, 5 * time.Second},
+		{15*time.Minute - 200*time.Millisecond, 600 * time.Millisecond, 200 * time.Millisecond},
+		{15 * time.Minute, 600 * time.Millisecond, 0},
+		// a day granted by hand in the afternoon
+		{16 * time.Hour, 600 * time.Millisecond, 0},
+		// a clock that stepped back
+		{time.Minute, -time.Second, 0},
+	}
+	for _, c := range cases {
+		rest := DefaultFreeGrantSettings().restAfterPage(startTime, startTime.Add(c.after), c.pageDuration)
+		if rest != c.want {
+			t.Errorf("%s after the day's start a page of %s is followed by a rest of %s, want %s", c.after, c.pageDuration, rest, c.want)
+		}
+	}
+
+	// each of the three turns the rests off
+	for _, off := range []func(settings *FreeGrantSettings){
+		func(settings *FreeGrantSettings) { settings.RestFactor = 0 },
+		func(settings *FreeGrantSettings) { settings.MaxRest = 0 },
+		func(settings *FreeGrantSettings) { settings.RestWindow = 0 },
+	} {
+		settings := DefaultFreeGrantSettings()
+		off(settings)
+		connect.AssertEqual(t, settings.restAfterPage(startTime, startTime.Add(time.Second), time.Second), time.Duration(0))
+	}
+}
