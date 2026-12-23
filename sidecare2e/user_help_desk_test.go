@@ -141,6 +141,8 @@ func withHelp1Desk(t *testing.T, args *help1DeskArgs, run func(t testing.TB, ctx
 			t.Cleanup(ring.Close)
 			settings.SupportLog, desk.rings[name] = ring, ring
 			settings.Skill.MaxWakesPerSender = help1WakeMaxCount
+			// what an agent waits for shows in its status at once, not a minute after the last
+			settings.Skill.StatusMinInterval = time.Second
 		},
 	}, func(t testing.TB, ctx context.Context, opened *safeDesk) {
 		desk.safeDesk = opened
@@ -400,7 +402,7 @@ func (self *help1Desk) decide(ctx context.Context, t testing.TB, place *help1Pla
 		t.Fatalf("Sam's phone was given another message than the agent wrote: %q", draft.GetText())
 	}
 	if withheld := len(draft.GetFiles()) != 0; withheld == shown.Decisions.Contains(sdk.SidecarDecisionApprove) {
-		// a file's bytes are not on the phone, so its card can only refuse the message
+		// a file's bytes are on the computer that asks alone, so the phone's card can only refuse the message
 		t.Fatalf("a message with %d files offers Sam %+v", len(draft.GetFiles()), shown.Decisions)
 	}
 	approveUserRecordAction(ctx, t, approvals, self.phoneRecord, place.record, place.gate, approvalId, verdict,

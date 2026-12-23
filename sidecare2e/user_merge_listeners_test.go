@@ -82,7 +82,7 @@ func TestE2eUserMerge17(t *testing.T) {
 			t.Errorf("ur listeners hide <port>: %s", output)
 		}
 		merge17Await(ctx, t, desktop, "one hidden port", "", merge17SitePort)
-		if view := merge17Discovery(ctx, t, laptop); view.HiddenDevice || !slices.Equal(view.Hides, []string{fmt.Sprintf("%d", merge17NotesPort)}) {
+		if view := merge17Discovery(ctx, t, laptop); view.HiddenDevice || !slices.Equal(view.Hides, []string{fmt.Sprintf("tcp/%d", merge17NotesPort)}) {
 			t.Errorf("one hidden port hid more: device %t, %v", view.HiddenDevice, view.Hides)
 		}
 		qualification.checkpoint(t, world.world)

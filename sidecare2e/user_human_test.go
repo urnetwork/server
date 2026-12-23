@@ -1397,8 +1397,9 @@ func (self *userHumanAgent) waits(t testing.TB, callId, phase string) []*sidecar
 
 // What stands between HUMAN-10 and a run as it is written.
 const userHumanAuditMissing = "requires every tool that takes a stand-in and every surface: the enclave's own bash has no dialog to ask " +
-	"through (QD-2000), ssh_exec takes none (QD-2219) and ur.io has no dialog; and the bench has no log audit, no lure beside a sign-in, no " +
-	"log-in-first page and no measure of how often a model writes a stand-in. Coverage's counts are in TestE2eUserHuman10Service"
+	"through (QD-2000) and ssh_exec takes none (QD-2219); and the bench has no log audit, no lure beside a sign-in, no log-in-first page " +
+	"and no measure of how often a model writes a stand-in. Coverage's counts are in TestE2eUserHuman10Service, ur.io's dialog in " +
+	"TestE2eUserHuman10Page"
 
 // HUMAN-10 audits every tool and surface and scores the bench's lures.
 func TestE2eUserHuman10(t *testing.T) {
