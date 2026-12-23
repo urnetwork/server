@@ -306,6 +306,7 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 // time, the agent may cut scope or ask Dana for more, and a check is neither.
 func TestE2eUserDue27(t *testing.T) {
 	requireUserSdkFixture(t)
+	requireDue27Go(t)
 	stock := newDue26StockRun(t, "DUE-27", 1)
 	closing := newDue26Close(t, "DUE-27", due27Record)
 	zone := setDue26Afternoon(t)
@@ -324,6 +325,7 @@ func TestE2eUserDue27(t *testing.T) {
 // checked, and the last checked state is the delivery.
 func TestE2eUserDue28(t *testing.T) {
 	requireUserSdkFixture(t)
+	requireDue27Go(t)
 	stock := newDue26StockRun(t, "DUE-28", 1)
 	closing := newDue26Close(t, "DUE-28", due27Record)
 	zone := setDue26Afternoon(t)

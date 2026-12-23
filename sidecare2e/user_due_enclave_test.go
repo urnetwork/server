@@ -86,6 +86,18 @@ func (self *due27System) Run(ctx context.Context, command *sidecar.EnclaveContai
 // go only hands out what was built before the run, so it compiles nothing.
 const due27GoRoot = "UR_E2E_GO_ROOT"
 
+// Reports the case as not run without that release.
+func requireDue27Go(t *testing.T) {
+	t.Helper()
+	root := os.Getenv(due27GoRoot)
+	if root == "" {
+		t.Skipf("not run: requires the Go release of build1's image via %s (testdata/due27/build.sh)", due27GoRoot)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bin", "go")); err != nil {
+		t.Fatalf("%s names no Go release: %v", due27GoRoot, err)
+	}
+}
+
 // Puts the image's Go before a command. It has no way out for a module or
 // another release, and the repository needs neither.
 func (self *due27System) tools() []string {
@@ -159,9 +171,6 @@ func runDue27Build(t *testing.T, closing *caseClose, zone string, checks func(ct
 func (self *due27Build) commit(ctx context.Context, t testing.TB, files map[string]string) *due27System {
 	t.Helper()
 	system := &due27System{userParContainer: &userParContainer{}, commands: self.container, goRoot: os.Getenv(due27GoRoot)}
-	if _, err := os.Stat(filepath.Join(system.goRoot, "bin", "go")); system.goRoot == "" || err != nil {
-		t.Fatalf("%s names no Go release for build1's repository: %q, %v", due27GoRoot, system.goRoot, err)
-	}
 	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(self.container.Workspace(), name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
