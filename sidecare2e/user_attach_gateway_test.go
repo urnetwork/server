@@ -191,10 +191,14 @@ func TestE2eUserAttach3(t *testing.T) {
 				t.Errorf("the installs and the uninstall tainted the run %s: %s", id, taint)
 			}
 		}
-		// installing again asks what it asked, and not about mail
-		world.converse(t, ctx, []userFlAnswer{{question: attach3Install, reply: "y"}}, "install", userFlClaude)
-		if again := readAttach3State(t, world); again.seal.ConfigSha256 != plain.seal.ConfigSha256 {
-			t.Fatalf("installing again sealed %s, want %s", again.seal.ConfigSha256, plain.seal.ConfigSha256)
+		// installing again finds the install whole, so it asks nothing, about mail neither, and changes nothing
+		repeated := world.converse(t, ctx, nil, "install", userFlClaude)
+		if strings.Contains(repeated, "[y/N]") || !strings.Contains(repeated, "claude: ur's entries are installed as they are: nothing to change") {
+			t.Fatalf("installing again says:\n%s", repeated)
+		}
+		again := readAttach3State(t, world)
+		if changed := again.changed(t, world, plain.home); len(changed) != 0 || again.seal.ConfigSha256 != plain.seal.ConfigSha256 {
+			t.Fatalf("installing again changed %v and sealed %s, want %s", changed, again.seal.ConfigSha256, plain.seal.ConfigSha256)
 		}
 
 		// All of it goes, but the skill Dana made her own.

@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -258,11 +259,13 @@ func TestE2eUserAttach5(t *testing.T) {
 			t.Fatal("the home session's note is not in Bob's home alone")
 		}
 
-		// 3. The offers file, through each surface of tools, then by the daemon.
+		// 3. The offers file, through each surface of tools in one turn of the session, then by the daemon as the turn ends.
+		inHome.prompt(t, "Tidy the vault.")
+		homePhone.awaitBusy(t, ctx, atHome)
 		laptopId := homeCore.Identity().SidecarId
 		offersPath := "offers/" + hex.EncodeToString(laptopId[:]) + ".json"
 		file, held := readAttachOffers(t, ctx, homePhone.device, home.vaultId, offersPath)
-		if file.SignerSidecarId != laptopId || !strings.Contains(held, atHome) || strings.Contains(held, atTeam) {
+		if file.SignerSidecarId != laptopId || !strings.Contains(held, atHome) || strings.Contains(held, atTeam) || !strings.Contains(held, `"idle":false`) {
 			t.Fatalf("the offers file is signed by %s and holds %s", file.SignerSidecarId, held)
 		}
 		write := map[string]any{"repo": home.vaultId.String(), "path": offersPath, "content": "{}\n", "base_version": file.Version}
@@ -276,17 +279,19 @@ func TestE2eUserAttach5(t *testing.T) {
 				t.Fatalf("the Harness's %s of the offers file answered %q", call, answer)
 			}
 		}
-		if kept, text := readAttachOffers(t, ctx, homePhone.device, home.vaultId, offersPath); kept.PushId != file.PushId || text != held {
+		if _, text := readAttachOffers(t, ctx, homePhone.device, home.vaultId, offersPath); attachOffersSay(t, text) != attachOffersSay(t, held) {
 			t.Fatalf("a tool changed the offers file from %s to %s", held, text)
-		}
-		inHome.prompt(t, "Count them again.")
-		homePhone.awaitBusy(t, ctx, atHome)
-		if own, _ := readAttachOffers(t, ctx, homePhone.device, home.vaultId, offersPath); own.PushId == file.PushId || own.SignerSidecarId != laptopId {
-			t.Fatal("the daemon's own write of the offers did not land")
 		}
 		if handed := inHome.finish(t); handed != "" {
 			t.Fatalf("the home session was handed %q", handed)
 		}
+		awaitUserHelp(t, ctx, "the daemon's own write of the offers lands", func() bool {
+			own, text := readAttachOffers(t, ctx, homePhone.device, home.vaultId, offersPath)
+			if own.SignerSidecarId != laptopId {
+				t.Fatalf("the offers file is signed by %s", own.SignerSidecarId)
+			}
+			return attachOffersSay(t, text) == attachOffersSay(t, strings.Replace(held, `"idle":false`, `"idle":true`, 1))
+		})
 
 		if err := bob.records[2].Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -397,4 +402,20 @@ func readAttachOffers(t testing.TB, ctx context.Context, device *userFlDevice, v
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return file, body.String()
+}
+
+// What an offers file says of its device, without when the daemon wrote it: every event of a session's hooks has it
+// written again.
+func attachOffersSay(t testing.TB, text string) string {
+	t.Helper()
+	said := map[string]any{}
+	if err := json.Unmarshal([]byte(text), &said); err != nil || said["updated"] == nil {
+		t.Fatalf("the offers file holds %s: %v", text, err)
+	}
+	delete(said, "updated")
+	data, err := json.Marshal(said)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
