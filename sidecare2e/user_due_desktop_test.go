@@ -154,6 +154,7 @@ func (self *dueDesktop) terminal(ctx context.Context, t testing.TB, prompt, answ
 	if err := command.Wait(); err != nil || !answered {
 		t.Fatalf("ur %s asked=%t and ended with %v:\n%s", strings.Join(args, " "), answered, err, text)
 	}
+	self.stack.keepsText(self.stack.deviceName(self.core), due26TerminalView, text)
 	return text
 }
 

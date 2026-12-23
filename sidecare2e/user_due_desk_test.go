@@ -44,6 +44,17 @@ func newDueDeskEvents(timeout time.Duration) *dueDeskEvents {
 	return &dueDeskEvents{changed: make(chan struct{}), timeout: timeout}
 }
 
+// What the app showed of it all.
+func (self *dueDeskEvents) shown() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	events := []*sidecar.HarnessEvent{}
+	for i := range self.events {
+		events = append(events, &self.events[i])
+	}
+	return dueShownLines(events)
+}
+
 // The last events before a wait failed, short enough to read.
 func dueEventTail(events []sidecar.HarnessEvent) string {
 	lines := []string{}
@@ -297,6 +308,7 @@ func (self *dueStack) openDesk(ctx context.Context, t testing.TB, executable str
 		t.Fatal(err)
 	}
 	t.Cleanup(desk.view.AddListener(desk.events).Close)
+	self.keeps(due26Laptop, due26RunView, desk.events.shown)
 	return desk
 }
 
@@ -456,7 +468,9 @@ func (self *dueDesk) ur(ctx context.Context, t testing.TB, args ...string) strin
 	t.Helper()
 	window, cancel := context.WithTimeout(ctx, self.settings.TerminalTimeout)
 	defer cancel()
-	return dueTyped(window, t, self.terminal, args...)
+	shown := dueTyped(window, t, self.terminal, args...)
+	self.keepsText(due26Laptop, due26TerminalView, shown)
+	return shown
 }
 
 // Runs ur in a terminal of its own and returns what it printed.
@@ -581,6 +595,7 @@ func (self *dueDesk) card(t testing.TB, id string) sidecar.HarnessRunCard {
 	if err := json.Unmarshal([]byte(raw), &card); err != nil {
 		t.Fatal(err)
 	}
+	self.keepsText(due26Laptop, dueCardView, strings.Join(card.Lines(), "\n"))
 	return card
 }
 
