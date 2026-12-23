@@ -347,8 +347,8 @@ func (self *scrubAgent) question(ctx context.Context, t testing.TB) *sidecar.Har
 	}
 }
 
-// The app and ur redactions list count strings of Dana's own, the newest value's, and no question, and both of her
-// computers have rewritten the history behind each.
+// The app and ur redactions list count strings of Dana's own, the newest value's, and no question, and every
+// device of hers has rewritten the history behind each.
 func (self *scrubDesk) checkRedacted(ctx context.Context, t testing.TB, terminal *scrubTerminal, value string, count int) {
 	t.Helper()
 	encoded, err := self.desktop.Redactions().Preview([]byte(value))
@@ -371,7 +371,7 @@ func (self *scrubDesk) checkRedacted(ctx context.Context, t testing.TB, terminal
 		t.Fatalf("ur redactions: %v\n%s", err, listed)
 	}
 	for _, entry := range list.Entries {
-		if entry.State != sidecar.RedactionStateRedact || entry.DecidedBy != sidecar.RedactionDeciderYou || !strings.Contains(string(listed), entry.Id[:12]+"  redact (redact)  redact by redact, ") {
+		if entry.State != sidecar.RedactionStateRedact || entry.DecidedBy != sidecar.RedactionDeciderYou || !strings.Contains(string(listed), entry.Id[:12]+"  redact (redact)  redact by redact, ") || !strings.Contains(string(listed), "Redacted from ") {
 			t.Fatalf("an entry of Dana's reads %+v and in ur redactions:\n%s", entry, listed)
 		}
 	}
