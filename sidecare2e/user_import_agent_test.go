@@ -184,6 +184,8 @@ func TestE2eUserImp8(t *testing.T) {
 	settings.ConfigureWorld = closing.join
 	// her network allows automatic approvals; she turns them on herself, last
 	settings.Auto = true
+	// the import's driven harness runs as the container's own user, which is not its root
+	settings.Private = true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
 		const declined, broadcast, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "The rate limits are in the notes, marigold."
