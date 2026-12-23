@@ -76,6 +76,12 @@ test_loopback_redis_guard() {
 }
 test_loopback_redis_guard || exit $?
 
+# A whole run needs programs that its tests ask for only hours in. A filtered
+# one, ./test.sh -run 'pattern', needs those of its own tests and is not checked.
+if [[ $# -eq 0 ]]; then
+    bash "$script_dir/local/suite-tools.sh" || exit $?
+fi
+
 source "$script_dir/test-env.sh" || exit $?
 
 # Dashboard expressions use the official evaluator against synthetic series.
