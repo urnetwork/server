@@ -252,6 +252,8 @@ func (self *prog3World) openDevices(ctx context.Context, t testing.TB, directory
 	self.NameDevice(ctx, t, laptop.Identity().SidecarId, prog3LaptopName)
 	self.NameDevice(ctx, t, build.Identity().SidecarId, prog3BuildName)
 	if self.run.Variant == userVariantHosted {
+		// every look at a program is answered its entries again, and the scan still reads each answer whole
+		self.privacy.Capture.HoldChunks()
 		userFindCaptureEvs(t, self.World, self.privacy.Capture)
 	}
 
