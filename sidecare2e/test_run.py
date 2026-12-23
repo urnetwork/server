@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import SEED_LIMIT, SUITE_GROUP_TESTS, USER_TESTS, WALL_MINUTES, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
+from run import SEED_LIMIT, SUITE_GROUP_TESTS, USER_TESTS, WALL_MINUTES, WITHOUT_FAULTS, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
 from run import source_revisions, source_tips
 from run import test_selection as select_tests
 from run import planned_test, user_inventory, user_plan, verify_events
@@ -111,8 +111,8 @@ class UserQualificationTest(unittest.TestCase):
 
         shards = [shard_plan(plan, (index, 17)) for index in range(1, 18)]
         phases = [phase for shard in shards for phase in shard]
-        expected = {(name, variant, str(seed))
-                    for name, variant in variants for seed in (last_seed, 0, 1)}
+        expected = {(name, variant, str(seed)) for name, variant in variants
+                    for seed in ((last_seed,) if name in WITHOUT_FAULTS else (last_seed, 0, 1))}
         observed = {(phase["required"][0], phase["variant"], phase["seed"]) for phase in phases}
         self.assertEqual(expected, observed)
         self.assertEqual(len(expected), len(phases))
@@ -122,7 +122,7 @@ class UserQualificationTest(unittest.TestCase):
                 "SIDECAR_E2E_LEG": "stack",
                 "SIDECAR_E2E_VARIANT": phase["variant"],
                 "SIDECAR_E2E_SEED": phase["seed"],
-                "SIDECAR_E2E_CHAOS": "1",
+                "SIDECAR_E2E_CHAOS": "0" if phase["required"][0] in WITHOUT_FAULTS else "1",
             }, phase["environment"])
 
     def test_tagged_user_qualifier_affects_only_its_variant(self):
