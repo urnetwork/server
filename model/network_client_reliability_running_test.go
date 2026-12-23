@@ -450,6 +450,7 @@ func TestReliabilityRunningVersionGuardDetectsLegacyWriter(t *testing.T) {
 			legacy,
 			minBlock,
 			maxBlock,
+			0,
 			false,
 		)
 		if !recompute || deferred {
