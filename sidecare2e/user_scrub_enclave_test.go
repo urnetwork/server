@@ -155,7 +155,7 @@ func TestE2eUserScrub4Enclave(t *testing.T) {
 		}
 
 		// and what the enclave reads next
-		second, read := reads("read-again", "night porter", "Read how the side door opens tonight.")
+		second, read := reads("read-again", "night-porter", "Read how the side door opens tonight.")
 		if !strings.Contains(read, marker) || len(forms.in(read)) != 0 {
 			t.Errorf("the enclave's model read %q after the redaction, want %s", read, marker)
 		}
