@@ -197,9 +197,12 @@ func (self *userScope4) takeReports(ctx context.Context, t testing.TB) {
 func userScope4Profile(id string) string { return "cathedral-" + id }
 
 // Moves the room to a machine that gives reports, with the desk's record as a
-// create that verified one there leaves it.
-func (self *userScope4) report(ctx context.Context, t testing.TB, room *userImportRoom) *userScope4Quoter {
+// create that verified one there would leave it. No Cathedral room gives one
+// yet, so the desk removes none by such a record: the answer has it back as the
+// room's own create left it.
+func (self *userScope4) report(ctx context.Context, t testing.TB, room *userImportRoom) (*userScope4Quoter, func()) {
 	t.Helper()
+	restore := self.edit(ctx, t, room, func(*sidecar.EnclaveSettingsFile, *sidecar.EnclaveProvisionState) {})
 	measured := self.settings.Measured
 	measured.measure(ctx, t, self.userImportRoomWorld, room)
 	self.edit(ctx, t, room, func(file *sidecar.EnclaveSettingsFile, state *sidecar.EnclaveProvisionState) {
@@ -223,7 +226,7 @@ func (self *userScope4) report(ctx context.Context, t testing.TB, room *userImpo
 	}
 	quoter := &userScope4Quoter{EnclaveGuestQuoter: userTeeEnclaveQuoter{machine: machine}}
 	room.room.booted.UseQuoterForTest(quoter)
-	return quoter
+	return quoter, restore
 }
 
 // Has the desk's record say the room is a machine in Dana's Google Cloud, as
@@ -407,7 +410,7 @@ func TestE2eUserScope4(t *testing.T) {
 		// each on a fresh one, and one that stops giving them opens none.
 		self.takeReports(ctx, t)
 		self.requireRefuses(ctx, t, "a room made before reports", name, userScope4NoEvidence, userScope4Connect())
-		quoter := self.report(ctx, t, first)
+		quoter, unreport := self.report(ctx, t, first)
 		for opened := range int64(2) {
 			self.requireOpens(ctx, t, "Dana's command in a room that reports", name)
 			visits += 1
@@ -420,6 +423,7 @@ func TestE2eUserScope4(t *testing.T) {
 		if asked := quoter.asked.Load(); asked != 3 {
 			t.Errorf("the room that stopped reporting was asked %d times in all, wanted 3", asked)
 		}
+		unreport()
 
 		// A machine in her own cloud is asked for none under that same policy: this one has none to give.
 		self.requireRefuses(ctx, t, "the second room before reports", second, userScope4NoEvidence, userScope4Connect())

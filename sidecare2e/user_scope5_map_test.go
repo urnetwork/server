@@ -248,7 +248,7 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 		const name = "harbor-bench"
 		desk := world.desk
 		world.public.expectImportWindows(closing)
-		room, _ := world.create(ctx, t, name, true)
+		room, _ := world.create(ctx, t, name, false)
 		world.expectRoomEnds(closing, room)
 		userEncShowed(closing, "phone", "the create's card", world.takeCards(t, userImportCreateCard)[0].Text, map[string]string{"enclave's name": name})
 		world.requireHostKey(ctx, t, room)
