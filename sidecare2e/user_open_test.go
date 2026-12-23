@@ -865,7 +865,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
-			name   = "build1"
+			name   = "build1-fennel" // the scan of what the hosted side holds needs eight bytes
 			ask    = "Leave what the build said beside its output."
 			path   = "out/report.txt"
 			report = "The fennel canary build passed.\nNothing else to do.\n"
@@ -1001,6 +1001,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		qualification.hold()
 		closing.Screens().Showed(open6Phone, "the enclave's run", world.historyText(ctx, t, built.Id()))
 		closing.Screens().Says(open6Phone, "the enclave's run", "The report is there.")
+		closing.Screens().Says(open6Laptop, open6TerminalShown, "--host="+host, "Saved "+path+" · +1 −1")
 		world.finishClose(ctx, t, closing, room)
 	})
 }
