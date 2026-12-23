@@ -31,6 +31,9 @@ type caseComputeAccount struct {
 	balance     int64
 	// operations that no charge and no release has ended, which hold part of the balance
 	openCount int
+	// its network is deleted and the ledger's daily pass took its balance and its charges' sums with it: only its lots
+	// stay, which are financial records of their own
+	retired bool
 }
 
 // What the balance comes to by the account's lots and charges.
@@ -60,6 +63,11 @@ func caseComputeAccounts(ctx context.Context) (accounts map[server.Id]*caseCompu
 				SELECT network_id, 'charged', kind, SUM(amount_nano_usd)::bigint FROM compute_charge_total GROUP BY network_id, kind
 				UNION ALL
 				SELECT network_id, 'open', 0::smallint, COUNT(*) FROM compute_op WHERE state = ANY($1) GROUP BY network_id
+				UNION ALL
+				SELECT DISTINCT network_id, 'retired', 0::smallint, 1::bigint FROM compute_lot
+					WHERE NOT EXISTS (SELECT 1 FROM network WHERE network.network_id = compute_lot.network_id)
+						AND NOT EXISTS (SELECT 1 FROM compute_account WHERE compute_account.network_id = compute_lot.network_id)
+						AND NOT EXISTS (SELECT 1 FROM compute_charge_total WHERE compute_charge_total.network_id = compute_lot.network_id)
 			`, []int16{int16(computemodel.ComputeOpStateOpen), int16(computemodel.ComputeOpStateSettled)})
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
@@ -84,6 +92,8 @@ func caseComputeAccounts(ctx context.Context) (accounts map[server.Id]*caseCompu
 						account.kindCharged[computemodel.ComputeChargeKind(kind).String()] = amount
 					case "open":
 						account.openCount = int(amount)
+					case "retired":
+						account.retired = true
 					}
 				}
 			})
@@ -150,14 +160,19 @@ func (self *caseClose) readComputeBooks(ctx context.Context) (*sidecartest.CaseR
 		return nil, err
 	}
 	reading.Note("compute accounts", fmt.Sprint(len(accounts)))
-	wrong, open := []string{}, 0
+	wrong, open, retired := []string{}, 0, 0
 	for networkId, account := range accounts {
 		open += account.openCount
+		if account.retired {
+			retired += 1
+			continue
+		}
 		if want := account.want(); account.balance != want {
 			wrong = append(wrong, fmt.Sprintf("network %s holds %d nanodollars, and its lots and charges come to %d", networkId, account.balance, want))
 		}
 	}
 	reading.Note("compute operations left open", fmt.Sprint(open))
+	reading.Note("compute accounts that went with their networks", fmt.Sprint(retired))
 	slices.Sort(wrong)
 	for _, each := range wrong {
 		reading.Findf("%s", each)

@@ -33,6 +33,9 @@ const (
 	userPay6PaidWrite        = "a compute plan took the hosted write and signed bytes were readable"
 	userPay6PendingDowngrade = "signed downgrade preference kept Pro active"
 	userPay6RefundRead       = "signed refund replay restored Community caps and retained signed bytes"
+	userPay6TeamInvoice      = "stripe invoice replay"
+	userPay6TeamGrowth       = "the Team bought its fourth and fifth seat, each for one waiting person"
+	userPay6StoreTeam        = "the App Store's Team bought two seats on the web, which kept it a Team after the store's refund"
 	userPay6ChildResult      = "SIDECAR_PAY6_COMPANION_CHILD "
 	userPay6QuotaSetupRuns   = 3 // Initial EVS plus the two quota refreshes, all before the first checkpoint.
 )
@@ -254,7 +257,7 @@ func (self *userPay6Companion) report(t *testing.T, child []byte, ranChild bool)
 			evidence.Faults == faults && evidence.DuringHTTP == status && evidence.EvsBefore == before &&
 			evidence.EvsAfter == before+faults && evidence.EvsTotal == userPay6QuotaSetupRuns+faults &&
 			slices.Equal(evidence.Stages, []string{userPay6CommunityRefusal, userPay6ProRefund, userPay6PaidWrite,
-				userPay6PendingDowngrade, userPay6RefundRead, "stripe invoice replay", "UTC meter 3/5/4, then zero recent seats"})
+				userPay6PendingDowngrade, userPay6RefundRead, userPay6TeamInvoice, userPay6TeamGrowth, userPay6StoreTeam})
 	}
 	if !ranChild {
 		if !valid(self.evidence) {

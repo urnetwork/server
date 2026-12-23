@@ -18,7 +18,7 @@ import (
 	"github.com/creack/pty"
 )
 
-// One attached ur harness and everything it has shown.
+// One ur command in a terminal and everything it has shown.
 type due26Terminal struct {
 	cmd      *exec.Cmd
 	file     *os.File
@@ -32,10 +32,18 @@ type due26Terminal struct {
 // Attaches ur harness to a named agent and waits until it takes a prompt.
 func openDue26Terminal(ctx context.Context, t testing.TB, cli *userGatewayCli, name string) *due26Terminal {
 	t.Helper()
-	cmd := cli.command(ctx, cli.executable, "harness", "--agent="+name)
+	self := startDue26Terminal(ctx, t, cli, "harness", "--agent="+name)
+	self.awaitText(ctx, t, "Type to prompt")
+	return self
+}
+
+// Starts one ur command in a terminal of its own.
+func startDue26Terminal(ctx context.Context, t testing.TB, cli *userGatewayCli, args ...string) *due26Terminal {
+	t.Helper()
+	cmd := cli.command(ctx, cli.executable, args...)
 	file, err := pty.Start(cmd)
 	if err != nil {
-		t.Fatalf("open a terminal on %s: %v", name, err)
+		t.Fatalf("open a terminal for ur %v: %v", args, err)
 	}
 	self := &due26Terminal{cmd: cmd, file: file, finished: make(chan error, 1)}
 	read := make(chan struct{})
@@ -56,14 +64,13 @@ func openDue26Terminal(ctx context.Context, t testing.TB, cli *userGatewayCli, n
 		<-read
 		self.finished <- cmd.Wait()
 	}()
-	t.Cleanup(func() {
+	userVariantCleanup(t, func() {
 		if !self.quitting {
 			cmd.Process.Kill()
 			<-self.finished
 		}
 		file.Close()
 	})
-	self.awaitText(ctx, t, "Type to prompt")
 	return self
 }
 

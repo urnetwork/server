@@ -102,7 +102,7 @@ func TestAbuseReportUrlHostDropsEverythingButTheHost(t *testing.T) {
 // enforcement and staff act through their own routes.
 func TestAbuseReportValidate(t *testing.T) {
 	for _, class := range []AbuseReporterClass{
-		AbuseReporterClassPublic, AbuseReporterClassRoleMail, AbuseReporterClassMailReport, AbuseReporterClassWebRisk,
+		AbuseReporterClassPublic, AbuseReporterClassRoleMail, AbuseReporterClassMailReport, AbuseReporterClassBurner, AbuseReporterClassWebRisk,
 		AbuseReporterClassFeed, AbuseReporterClassCtWatch, AbuseReporterClassSearchConsole, AbuseReporterClassTrustedFlagger,
 	} {
 		if err := (&AbuseReport{Category: AbuseCategoryPhishing, ReporterClass: class}).Validate(); err != nil {

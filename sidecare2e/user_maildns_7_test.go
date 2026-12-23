@@ -353,7 +353,7 @@ func maildns7Versions(ctx context.Context, t testing.TB, root string) map[server
 	versions := map[server.Id]uint64{}
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
-			result, err := conn.Query(ctx, `SELECT network_id, version FROM network_dns_zone WHERE root = $1`, strings.TrimSuffix(root, "."))
+			result, err := conn.Query(ctx, `SELECT network_id, version FROM network_dns_zone WHERE root = $1`, dns.Fqdn(root))
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var networkId server.Id

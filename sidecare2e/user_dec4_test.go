@@ -2,8 +2,8 @@
 
 // DEC-4 (QD-1727, QD-1753, QD-1765, QD-1768, QD-1819): Ana names one of her inboxes on her phone and her laptop follows
 // it, where neither Ben, on her team, nor a server can read it. Her Unsubscribe sends one fixed request, through her
-// network's exit, and only where the list signed both of its fields. Her spam stays with her: no report leaves before
-// the report route is built.
+// network's exit, and only where the list signed both of its fields. Marking spam tells nobody. Report spam is a tap of
+// its own, and tells URnetwork's spam controls the headers of a message URnetwork carried, once she has read the notice.
 
 package sidecare2e
 
@@ -11,11 +11,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	netmail "net/mail"
 	"net/netip"
 	"slices"
 	"strings"
@@ -25,9 +31,12 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
 // One request the list's server took.
@@ -552,10 +561,499 @@ func TestE2eUserDec4(t *testing.T) {
 	})
 }
 
-// DEC-4's step 3 with the report route: the notice before the first report, a report of the headers alone, and a case
-// that keeps the sending network, the join keys and reporter class burner. There is no route to send one to yet.
+// One request to a report route, as api took it.
+type userDecReportRequest struct {
+	route string
+	body  []byte
+}
+
+// Keeps every request that tells api something of abuse whole, and passes it on. A GET asks for a network's own standing
+// or cases, as its devices do before they send.
+type userDecReportBodies struct {
+	stateLock sync.Mutex
+	taken     []*userDecReportRequest
+}
+
+func (self *userDecReportBodies) hook(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+	if request.Method != http.MethodGet && strings.HasPrefix(request.URL.Path, "/abuse/") {
+		taken := &userDecReportRequest{route: request.Method + " " + request.URL.Path}
+		if request.Body != nil {
+			body, err := io.ReadAll(request.Body)
+			if err != nil {
+				return nil, err
+			}
+			taken.body, request.Body = body, io.NopCloser(bytes.NewReader(body))
+		}
+		self.stateLock.Lock()
+		self.taken = append(self.taken, taken)
+		self.stateLock.Unlock()
+	}
+	return serve()
+}
+
+func (self *userDecReportBodies) all() []*userDecReportRequest {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.taken)
+}
+
+// Sends a plain message from one network's address to another's, through the edge that carries hosted mail, and waits
+// until the other's receiver took it.
+func sendUserDecMail(ctx context.Context, t testing.TB, mail *life2ReportWorld, from *mailNetwork, to *mailNetwork, subject string, body string) {
+	t.Helper()
+	queued, err := mailSend(ctx, from.ReaderMail, &sidecar.MailSendArgs{
+		From: from.Addresses[0], To: []string{to.Addresses[0]}, Subject: subject, Text: body,
+	}, mail.settings.Mail.Mail)
+	if err != nil || queued == nil || len(queued.EffectKey) == 0 {
+		t.Fatalf("send %q: %v", subject, err)
+	}
+	from.WakeProver()
+	if _, err := mail.world.AwaitMailSendResult(ctx, from.Prover(), from.ReaderMail, queued.SendId, func(result *sidecar.SmtpSendResult) bool {
+		return len(result.Domains) == 1 && result.Domains[0].Outcome == sidecar.SmtpOutcomeSent
+	}, mail.settings.Mail.Mail); err != nil {
+		t.Fatalf("Ana's receiver did not take %q: %v", subject, err)
+	}
+}
+
+// The rows of table as JSON, one text a row.
+func userDecRows(ctx context.Context, table string) (rows []string) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT row_to_json(kept)::text FROM `+table+` kept`)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var row string
+				server.Raise(result.Scan(&row))
+				rows = append(rows, row)
+			}
+		})
+	})
+	return
+}
+
+// DEC-4's step 3 with the report route: another network writes to Ana through URnetwork, and she taps Report spam. She
+// reads the notice before anything leaves. Then URnetwork gets the message's headers and nothing else, once, however
+// often and on whichever device she taps, and keeps the sending network, its join keys and reporter class burner. A
+// message that never passed through URnetwork, and one she reports with the switch off, reach nobody.
 func TestE2eUserDec4SpamReport(t *testing.T) {
-	t.Skip("no spam mark can be reported yet: api has no report route for a member's mail, the abuse case model has no reporter class burner, the sdk has no report call or notice, and the metadata guard has no api-14 row for one")
+	requireUserSdkFixture(t)
+	run := newUserVariantRun(t, "DEC-4", "default")
+	closing := newCaseClose(t, "DEC-4", nil)
+	closing.leaveOut("the case counts each report's requests, cases and complaints itself", sidecartest.CaseCheckOnce)
+	closing.leaveOut("a report buys nothing and is charged nothing", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a report signs nothing into Ana's log: its record is the case, whose row the test reads whole", sidecartest.CaseCheckRecord)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		mail := newLife2ReportWorld(t, closing.join)
+		ctx, world := mail.ctx, mail.world
+		spammer, ana := mail.networks[0], mail.networks[1]
+		phone := openUserSdkPhone(ctx, t, mail.space, ana.NetworkId, ana.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		userVariantCleanup(t, func() { phone.close(t) })
+		userFindAdmitPhone(ctx, t, ana.Owner(), phone.app)
+		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
+		inbox := phone.app.GetMail().Inbox()
+		reports := &userDecReportBodies{}
+		world.T3().Api().SetApiHook(reports.hook)
+		userVariantCleanup(t, func() { world.T3().Api().SetApiHook(nil) })
+
+		type spamReport struct {
+			Ok     bool                          `json:"ok"`
+			Code   string                        `json:"code"`
+			Report *sidecar.MailSpamReportResult `json:"report"`
+		}
+		report := func(what string, messageId string, noticeSeen bool) *sidecar.MailSpamReportResult {
+			t.Helper()
+			answer, err := inbox.ReportSpam(messageId, noticeSeen)
+			decoded := &spamReport{}
+			if err != nil || json.Unmarshal([]byte(answer), decoded) != nil || !decoded.Ok || decoded.Report == nil {
+				t.Fatalf("%s was answered %q: %v", what, answer, err)
+			}
+			return decoded.Report
+		}
+		requireReports := func(what string, count int) []*userDecReportRequest {
+			t.Helper()
+			taken := reports.all()
+			if len(taken) != count {
+				t.Fatalf("%s: api took %d reports, want %d", what, len(taken), count)
+			}
+			if cases := len(userDecRows(ctx, "abuse_case")); cases != min(count, 1) {
+				t.Fatalf("%s: %d cases, want %d", what, cases, min(count, 1))
+			}
+			return taken
+		}
+
+		const firstSubject, firstBody = "Your parcel waits at the depot", "Pay the small fee today to have it sent on."
+		const secondSubject, secondBody = "A prize drawn for you", "Answer this week to claim the prize."
+		const outsideSubject, outsideBody = "Cheap ink for every printer", "Our ink costs half of what you pay now."
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "reported message", firstBody)
+		sendUserDecMail(ctx, t, mail, spammer, ana, firstSubject, firstBody)
+		sendUserDecMail(ctx, t, mail, spammer, ana, secondSubject, secondBody)
+		internet := world.dnssec.sender
+		source := *mail.settings.Mail.Mail
+		source.SenderAddress, source.SenderHelo = internet.Source(worldSenderAligned), internet.settings.MtaHost
+		deliverOfflineMailBeforeDataRetries(t, ctx, world, &WorldMailDelivery{
+			Dns: ana.MailDns, From: internet.Address("ink"), To: []string{ana.Addresses[0]},
+			Message: mailTriageSign(t, ctx, internet, "ink", ana.Addresses[0], outsideSubject, "ink-offer",
+				[]string{"Content-Type: text/plain; charset=utf-8"}, nil, outsideBody),
+		}, &source)
+		first := awaitUserDecMessage(ctx, t, phone.app, "inbox", firstSubject)
+		second := awaitUserDecMessage(ctx, t, phone.app, "inbox", secondSubject)
+		outside := awaitUserDecMessage(ctx, t, phone.app, "inbox", outsideSubject)
+		closing.Screens().Reads("phone", "reported message", func(ctx context.Context) (string, error) {
+			return inbox.Read(first.Id)
+		})
+		closing.Screens().Says("phone", "reported message", firstBody)
+
+		// The first tap answers the notice and sends nothing. The message is her spam all the same.
+		if told := report("the first report", first.Id, false); told.Network != sidecar.MailSpamReportStateNotice || told.Notice != sidecar.MailSpamReportNotice || told.Provider != sidecar.MailSpamReportStateOff {
+			t.Fatalf("the first report was answered %+v, not the notice", told)
+		}
+		requireReports("before Ana read the notice", 0)
+		awaitUserDecMessage(ctx, t, phone.app, "spam", firstSubject)
+
+		// She read it and taps again.
+		life1Cut(t, run, world, WorldBlockEvs)
+		if sent := report("the report after the notice", first.Id, true); sent.Network != sidecar.MailSpamReportStateReported || sent.Provider != sidecar.MailSpamReportStateOff {
+			t.Fatalf("the report after the notice was answered %+v", sent)
+		}
+		taken := requireReports("after Ana read the notice", 1)[0]
+		fields := map[string][]byte{}
+		if err := json.Unmarshal(taken.body, &fields); err != nil || taken.route != "POST /abuse/mail-report" || len(fields) != 1 {
+			t.Fatalf("api took %s with %d fields: %v", taken.route, len(fields), err)
+		}
+		headers := string(fields["headers"])
+		if strings.Index(headers, "\r\n\r\n") != len(headers)-4 || !strings.HasPrefix(headers, "Received: ") || !strings.Contains(headers, "\r\nSubject: "+firstSubject+"\r\n") {
+			t.Errorf("the report is not one header section with the receiver's own hop first: %d bytes", len(headers))
+		}
+		if strings.Contains(headers, firstBody) || strings.Contains(strings.ToLower(headers), "authentication-results:") {
+			t.Error("the report carries the message's text or its receiver's verdicts")
+		}
+
+		// The case names who sent it and how it was joined. Nothing kept says who reported, or what the headers said.
+		sends := userDecRows(ctx, "smtp_send")
+		cases, complaints := userDecRows(ctx, "abuse_case"), userDecRows(ctx, "smtp_complaint")
+		if len(cases) != 1 || len(complaints) != 1 {
+			t.Fatalf("the report left %d cases and %d complaints", len(cases), len(complaints))
+		}
+		kept := &struct {
+			NetworkId     string `json:"network_id"`
+			ReporterClass string `json:"reporter_class"`
+			JoinKind      string `json:"join_kind"`
+			JoinKey       string `json:"join_key"`
+			Target        string `json:"target"`
+		}{}
+		if err := json.Unmarshal([]byte(cases[0]), kept); err != nil {
+			t.Fatal(err)
+		}
+		_, messageIdLine, _ := strings.Cut(headers, "\r\nMessage-ID: ")
+		messageId, _, _ := strings.Cut(messageIdLine, "\r\n")
+		messageId = strings.Trim(messageId, "<>")
+		if messageId == "" {
+			t.Fatal("the report carries no Message-ID to join by")
+		}
+		if kept.NetworkId != spammer.NetworkId.String() || kept.Target != spammer.Domain || kept.ReporterClass != string(model.AbuseReporterClassBurner) ||
+			kept.JoinKind != string(model.AbuseJoinKindHeaders) || kept.JoinKey != hex.EncodeToString(smtpedgeservice.SmtpMessageIdHash(messageId)) {
+			t.Errorf("the case holds %+v", kept)
+		}
+		for what, secret := range map[string]string{
+			"Ana's address": ana.Addresses[0], "Ana's domain": ana.Domain, "Ana's network": ana.NetworkId.String(), "Ana's account": ana.OwnerUserId.String(),
+			"Ana's phone": phone.app.Core().Identity().SidecarId.String(), "the sender's address": spammer.Addresses[0], "the subject": firstSubject, "the Message-ID": messageId,
+		} {
+			for _, row := range append(slices.Clone(cases), complaints...) {
+				if strings.Contains(row, secret) {
+					t.Errorf("a row the report left holds %s", what)
+				}
+			}
+		}
+		if len(sends) == 0 {
+			t.Error("the edge kept no send to join")
+		}
+
+		// Tapped again, on the phone and on her laptop, the message is reported already.
+		if again := report("the same report again", first.Id, true); again.Network != sidecar.MailSpamReportStateReported {
+			t.Errorf("the same report again was answered %+v", again)
+		}
+		ref, err := sidecar.ParseMailMessageRef(first.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		userRecoveryWait(ctx, t, "the reported message on the laptop", func() (bool, error) {
+			page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSpam, Limit: 10})
+			return err == nil && len(page.Entries) == 1, err
+		})
+		again, err := ana.ReaderMail.ReportSpam(ctx, ref, &sidecar.MailSpamReportArgs{Confirmed: true})
+		if err != nil || again.Network != sidecar.MailSpamReportStateReported {
+			t.Errorf("the laptop's report of the same message was answered %+v: %v", again, err)
+		}
+		requireReports("after the message was reported again", 1)
+
+		// Mail from outside is nothing URnetwork carried, and its sender is told nothing.
+		received := len(internet.Mx().Transactions())
+		if told := report("an outside message's report", outside.Id, true); told.Network != sidecar.MailSpamReportStateNotCarried || told.Provider != sidecar.MailSpamReportStateOff {
+			t.Errorf("an outside message's report was answered %+v", told)
+		}
+		// With the switch off, a message URnetwork did carry stays with her too.
+		if answer, err := inbox.SetSpamReportSettings(`{"to_network":false}`); err != nil || !strings.Contains(answer, `"ok":true`) {
+			t.Fatalf("turn reporting off: %s, %v", answer, err)
+		}
+		if told := report("a report with the switch off", second.Id, true); told.Network != sidecar.MailSpamReportStateOff || told.Provider != sidecar.MailSpamReportStateOff {
+			t.Errorf("a report with the switch off was answered %+v", told)
+		}
+		requireReports("after an outside message and one with the switch off", 1)
+		if after := len(internet.Mx().Transactions()); after != received {
+			t.Errorf("the reports sent the outside sender's domain %d messages", after-received)
+		}
+		if status := life2Status(ctx, t, world, spammer); len(status.Halts) != 0 {
+			t.Errorf("one person's report alone stopped the sender: %+v", status.Halts[0])
+		}
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
+
+// DEC-4's step 3 with her other switch, reports to the sender's provider, off until she turns it on. A shop writes to Ana
+// through a sending service. With the switch on, a tap asks her first and sends nothing. Her no keeps it that way. Her yes
+// sends the service's abuse@ one report with the whole message from the address it reached, once, however often and on
+// whichever device she taps. Mail that only its own sender's domain signed names no provider, and URnetwork is told of
+// none of it.
+func TestE2eUserDec4ProviderReport(t *testing.T) {
+	requireUserSdkFixture(t)
+	run := newUserVariantRun(t, "DEC-4", "default")
+	closing := newCaseClose(t, "DEC-4", nil)
+	closing.leaveOut("the case counts each report the provider's server took itself", sidecartest.CaseCheckOnce)
+	closing.leaveOut("three short messages in and one out; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case reads the report whole, and Ana's own card and answer, in the step that made them", sidecartest.CaseCheckRecord)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		mail := newLife2ReportWorld(t, closing.join)
+		ctx, world, ana := mail.ctx, mail.world, mail.networks[1]
+		service := world.dnssec.sender
+		const shopDomain = "shop-by-post.example"
+		shopSettings := sidecartest.DefaultFakeDnsInternetSettings()
+		shopSettings.ResolverNames = append(slices.Clone(shopSettings.ResolverNames), worldDnsDeviceResolver)
+		shops, err := sidecartest.NewFakeDnsInternet(shopSettings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		userVariantCleanup(t, shops.Close)
+		if err := shops.AddDomain(shopDomain, "plainhost", sidecartest.FakeDnsHostZoneSettings{NoConnect: true}); err != nil {
+			t.Fatal(err)
+		}
+		world.dnssec.attached.internet.Store(shops)
+		userVariantCleanup(t, func() { world.dnssec.attached.internet.Store(nil) })
+
+		// the phone answers its own request, so it asks for her face or fingerprint
+		face := newUserHumanAuthenticator(t)
+		phone := openUserSdkPhoneWithApp(ctx, t, mail.space, userMailRoot(ana.WorldNetwork), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+			phone.presence = face
+			return openUserSdkApp(t, phone)
+		}, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		userVariantCleanup(t, func() { phone.close(t) })
+		userFindAdmitPhone(ctx, t, ana.Owner(), phone.app)
+		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
+		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+		userVariantCleanup(t, ungate)
+		(&userHumanWorld{phone: phone, owner: ana.Owner(), person: face}).registerPresence(ctx, t)
+		person := newCasePerson(closing, "ana", nil)
+		inbox := phone.app.GetMail().Inbox()
+		reports := &userDecReportBodies{}
+		world.T3().Api().SetApiHook(reports.hook)
+		userVariantCleanup(t, func() { world.T3().Api().SetApiHook(nil) })
+
+		source := *mail.settings.Mail.Mail
+		source.SenderAddress, source.SenderHelo = service.Source(worldSenderAligned), service.settings.MtaHost
+		deliver := func(from string, subject string, messageId string, body string) (*sidecar.MailInboxMessage, []byte) {
+			t.Helper()
+			signed, err := service.sign(ctx, worldSenderAligned, service.Address("bounce"),
+				worldMailMessageBytesAt(from, ana.Addresses[0], subject, messageId, body, time.Now()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliverOfflineMailBeforeDataRetries(t, ctx, world, &WorldMailDelivery{
+				Dns: ana.MailDns, From: service.Address("bounce"), To: []string{ana.Addresses[0]}, Message: signed,
+			}, &source)
+			return awaitUserDecMessage(ctx, t, phone.app, "inbox", subject), signed
+		}
+		const body = "Every lamp in the shop is half price until Sunday."
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "reported message", body)
+		first, original := deliver("lamps@"+shopDomain, "Half price lamps", "lamps-1@"+shopDomain, body)
+		second, _ := deliver("lamps@"+shopDomain, "The last lamps", "lamps-2@"+shopDomain, body)
+		own, _ := deliver(service.Address("offers"), "Send more mail with us", "offers-1@"+service.Domain(), "Our plans start at one coin a month.")
+		closing.Screens().Reads("phone", "reported message", func(ctx context.Context) (string, error) { return inbox.Read(first.Id) })
+		closing.Screens().Says("phone", "reported message", body)
+
+		report := func(what string, message *sidecar.MailInboxMessage, provider string) *sidecar.MailSpamReportResult {
+			t.Helper()
+			answer, err := inbox.ReportSpam(message.Id, true)
+			decoded := &struct {
+				Ok     bool                          `json:"ok"`
+				Report *sidecar.MailSpamReportResult `json:"report"`
+			}{}
+			if err != nil || json.Unmarshal([]byte(answer), decoded) != nil || !decoded.Ok || decoded.Report == nil {
+				t.Fatalf("%s was answered %q: %v", what, answer, err)
+			}
+			if decoded.Report.Provider != provider || decoded.Report.Network != sidecar.MailSpamReportStateNotCarried {
+				t.Fatalf("%s was answered %+v, want the provider's %s", what, decoded.Report, provider)
+			}
+			return decoded.Report
+		}
+		// what the service's server took, once the prover host has looked at Ana's outgoing mail
+		requireTaken := func(what string, count int) []*sidecartest.MxTransaction {
+			t.Helper()
+			ana.WakeProver()
+			if count != 0 {
+				awaitPassiveVaultWithinT3(t, ctx, mail.settings.Mail.Mail.Timeout, what, func(ctx context.Context) (bool, error) {
+					ana.WakeProver()
+					return count <= len(service.Mx().Transactions()), nil
+				})
+			}
+			taken := service.Mx().Transactions()
+			if len(taken) != count {
+				t.Fatalf("%s: the provider took %d messages, want %d", what, len(taken), count)
+			}
+			if told := reports.all(); len(told) != 0 || userDecAbuseCaseCount(ctx) != 0 {
+				t.Fatalf("%s: URnetwork was told of a message it did not carry: %d requests", what, len(told))
+			}
+			return taken
+		}
+		requireSent := func(what string, count int) {
+			t.Helper()
+			copies := func() (int, error) {
+				page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSent, Limit: 10})
+				if err != nil {
+					return 0, err
+				}
+				return len(page.Entries), nil
+			}
+			if count != 0 {
+				userRecoveryWait(ctx, t, what, func() (bool, error) {
+					held, err := copies()
+					return count <= held, err
+				})
+			}
+			if held, err := copies(); err != nil || held != count {
+				t.Fatalf("%s: Ana's Sent holds %d copies, want %d: %v", what, held, count, err)
+			}
+		}
+
+		// The switch is off at first, and she has read the notice.
+		report("a report with the provider's switch off", second, sidecar.MailSpamReportStateOff)
+		if answer, err := inbox.SetSpamReportSettings(`{"to_provider":true}`); err != nil || !strings.Contains(answer, `"ok":true`) {
+			t.Fatalf("turn reports to providers on: %s, %v", answer, err)
+		}
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
+			t.Errorf("before a report to a provider %d requests wait for Ana", pending.Len())
+		}
+
+		// A tap asks her. The card names who gets it, and until she answers nothing leaves her devices.
+		abuse := service.Address("abuse")
+		card := &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "mail_send", Reads: []string{abuse}}
+		answered := func(what string, waiting *sidecar.MailSpamReportResult, item *sdk.SidecarApprovalItem) {
+			t.Helper()
+			if waiting.ApprovalId == nil || item.ApprovalId.String() != waiting.ApprovalId.String() {
+				t.Fatalf("%s: Ana answered %s, not the request %v her tap made", what, item.ApprovalId, waiting.ApprovalId)
+			}
+			if err := gate.Inbox().Poll(ctx); err != nil {
+				t.Fatalf("%s: read Ana's answer on the phone: %v", what, err)
+			}
+		}
+		waiting := report("the report she declines", second, sidecar.MailSpamReportStatePending)
+		requireSent("before Ana answered", 0)
+		answered("the report she declines", waiting, person.decline(ctx, t, "phone", phone.app, card))
+		report("the declined report again", second, sidecar.MailSpamReportStateRefused)
+		requireSent("after Ana's no", 0)
+
+		waiting = report("the report she approves", first, sidecar.MailSpamReportStatePending)
+		if again := report("the waiting report again", first, sidecar.MailSpamReportStatePending); again.ApprovalId == nil || *again.ApprovalId != *waiting.ApprovalId {
+			t.Errorf("the same tap made a second request: %v and %v", waiting.ApprovalId, again.ApprovalId)
+		}
+		asked := face.askedCount()
+		answered("the report she approves", waiting, person.approve(ctx, t, "phone", phone.app, card))
+		if face.askedCount() <= asked {
+			t.Error("the report was approved without asking for Ana's face or fingerprint")
+		}
+		requireSent("after the yes alone", 0)
+		requireTaken("before the approved tap", 0)
+		life1Cut(t, run, world, WorldBlockEvs)
+		report("the approved report", first, sidecar.MailSpamReportStateReported)
+		taken := requireTaken("the report at the sender's provider", 1)[0]
+
+		// The report: from the address the message reached to abuse@ alone, in RFC 5965's three parts, the last the
+		// message as it came.
+		if bounces := strings.ToLower(strings.Trim(taken.Sender, "<>")); !taken.Secure || !strings.HasSuffix(bounces, "@b."+ana.Domain) || !slices.Equal(taken.Recipients, []string{"<" + abuse + ">"}) {
+			t.Errorf("the report went from %s to %v, over TLS %t", taken.Sender, taken.Recipients, taken.Secure)
+		}
+		requireUserDecProviderReport(t, taken.Message, original, ana.Addresses[0], abuse)
+
+		// Tapped again, on the phone and on her laptop, it is reported already.
+		report("the same report again", first, sidecar.MailSpamReportStateReported)
+		ref, err := sidecar.ParseMailMessageRef(first.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// the laptop's own gate would let a second report go, so nothing but the note on the message stops it there
+		userRecoveryWait(ctx, t, "the report noted on the laptop", func() (bool, error) {
+			page, err := ana.ReaderMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderSpam, Limit: 10})
+			if err != nil {
+				return false, err
+			}
+			return slices.ContainsFunc(page.Entries, func(entry *sidecar.MailViewEntry) bool {
+				return entry.Flags != nil && entry.Flags.HasLabel(sidecar.MailLabelReportedProvider)
+			}), nil
+		})
+		if again, err := ana.ReaderMail.ReportSpam(ctx, ref, &sidecar.MailSpamReportArgs{Confirmed: true}); err != nil || again.Provider != sidecar.MailSpamReportStateReported {
+			t.Errorf("the laptop's report of the same message was answered %+v: %v", again, err)
+		}
+		// a mailing service writing for itself is its own sender, and a spammer's own abuse@ tells it that she reads
+		report("mail its own sender's domain signed", own, sidecar.MailSpamReportStateNoProvider)
+		requireSent("after every report", 1)
+		requireTaken("after every report", 1)
+		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
+			t.Errorf("after the reports %d requests wait for Ana", pending.Len())
+		}
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
+
+// Requires that message is one RFC 5965 report from an address to a provider's abuse@, whose third part is original byte
+// for byte under the Received field Ana's own receiver wrote, and which carries none of that receiver's verdicts.
+func requireUserDecProviderReport(t testing.TB, message []byte, original []byte, from string, to string) {
+	t.Helper()
+	parsed, err := netmail.ReadMessage(bytes.NewReader(message))
+	if err != nil {
+		t.Fatalf("read the report: %v", err)
+	}
+	mediaType, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/report" || params["report-type"] != "feedback-report" || parsed.Header.Get("To") != to || parsed.Header.Get("From") != from {
+		t.Fatalf("the report is a %s %v from %s to %s: %v", mediaType, params, parsed.Header.Get("From"), parsed.Header.Get("To"), err)
+	}
+	parts := multipart.NewReader(parsed.Body, params["boundary"])
+	kinds, contents := []string{}, []string{}
+	for {
+		part, err := parts.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read the report's parts: %v", err)
+		}
+		content, err := io.ReadAll(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind, _, _ := strings.Cut(part.Header.Get("Content-Type"), ";")
+		kinds, contents = append(kinds, kind), append(contents, string(content))
+	}
+	if !slices.Equal(kinds, []string{"text/plain", "message/feedback-report", "message/rfc822"}) {
+		t.Fatalf("the report's parts are %v", kinds)
+	}
+	if !strings.Contains(contents[1], "Feedback-Type: abuse\r\n") || !strings.Contains(contents[1], "\r\nVersion: 1\r\n") {
+		t.Errorf("the machine's part says %q", contents[1])
+	}
+	received, carried := strings.CutSuffix(contents[2], string(original))
+	if !carried || !strings.HasPrefix(received, "Received: ") || strings.Count(received, "\r\nReceived: ") != 0 || strings.Contains(strings.ToLower(received), "authentication-results:") {
+		t.Errorf("the reported message is not the one that came under one Received field: %d bytes over %d", len(received), len(original))
+	}
 }
 
 func userDecAbuseCaseCount(ctx context.Context) (count int) {

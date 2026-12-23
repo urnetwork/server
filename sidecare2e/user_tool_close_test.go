@@ -12,11 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -51,7 +53,8 @@ func openUserToolClose(t *testing.T, caseId string) *userToolClose {
 
 // Joins the case once its devices and desk stand. mail says that the network receives mail, whose setup makes the
 // mailbox's two repos before the phone joins.
-func (self *userToolClose) begin(world *userToolWorld, mail bool) {
+func (self *userToolClose) begin(t testing.TB, world *userToolWorld, mail bool) {
+	t.Helper()
 	self.world = world
 	for index, device := range world.network.Devices() {
 		name := userToolLaptop
@@ -66,7 +69,20 @@ func (self *userToolClose) begin(world *userToolWorld, mail bool) {
 		self.draws[sidecar.QuotaMeterMx] = 1
 		self.signed("repo_create(mailcfg) by "+userToolLaptop, "repo_create(mailbox) by "+userToolLaptop)
 	}
-	self.signed("sidecar_admit by "+userToolLaptop, "repo_create(vault) by "+userToolLaptop)
+	self.signed("sidecar_admit by " + userToolLaptop)
+	state, err := world.network.Owner().Follower().Client().State().Acl()
+	if err != nil {
+		t.Fatalf("read the network's repos: %v", err)
+	}
+	if slices.ContainsFunc(state.RepoIds(), func(repoId sidecar.Id) bool {
+		repo := state.Repo(repoId)
+		return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && repo.GetDeletion() != nil
+	}) {
+		// the phone filed the person's vault a moment before the laptop did, whose own went at once (createUserToolVault)
+		self.signed("repo_create(vault) by "+userToolPhone, "repo_create(vault) by "+userToolLaptop, "repo_delete by "+userToolLaptop)
+	} else {
+		self.signed("repo_create(vault) by " + userToolLaptop)
+	}
 	world.desk.printed = func(text string) { self.shows(userToolLaptop, userToolTerminalShown, text) }
 	world.desk.carded = func(text string) { self.shows(userToolPhone, userToolCardShown, text) }
 	world.desk.decided = self.decided

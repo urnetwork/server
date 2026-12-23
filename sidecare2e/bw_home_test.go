@@ -56,6 +56,9 @@ type bwHomeSettings struct {
 	AdjustMail func(name string, settings *sidecar.MailSettings)
 	// Changes to a device's other settings, by its name, as the prover hardware a computer sends mail with.
 	AdjustCore func(name string, settings *sidecar.SidecarSettings)
+	// What a device's app tells its core each time it opens, by the device's name, as an app reports its network and its
+	// screen; nil for an app that tells nothing.
+	Opened func(name string, app *sdk.Sidecar)
 	// The address Dana makes, less its domain.
 	LocalPart string
 	// How long the case has from its world's start to its close.
@@ -182,6 +185,9 @@ func newBwWorld(t testing.TB, settings *bwHomeSettings) *userVariantWorld {
 func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, hostClass string, receives bool) *bwApp {
 	t.Helper()
 	device := &bwApp{Name: name, home: self, receives: receives, ungate: func() {}}
+	if self.Receiver == nil && self.settings.Variant == userVariantStore {
+		self.hearAppsLog(t)
+	}
 	if receives && self.settings.Variant == userVariantStore {
 		device.disk = newBwStoreDisk(t)
 	}
@@ -190,6 +196,15 @@ func (self *bwHome) openApp(ctx context.Context, t testing.TB, name string, host
 		phone.presence = newUserHumanAuthenticator(t)
 		return device.openCore(t, phone)
 	}, sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() {
+			closing.readHeldStores("the "+name, device.settings.StateDir)
+			if device.disk != nil {
+				closing.readHeldStores("the "+name+"'s disk", device.disk.folder)
+			}
+		})
+	}
 	userVariantCleanup(t, func() {
 		device.ungate()
 		device.close(t)
@@ -218,6 +233,9 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		t.Fatalf("open the %s's app: %v", self.Name, err)
 	}
 	hearCaseApp(t, app)
+	if self.home.settings.Opened != nil {
+		self.home.settings.Opened(self.Name, app)
+	}
 	return app
 }
 
@@ -225,6 +243,11 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 func (self *bwApp) adjustCore(settings *sidecar.SidecarSettings) {
 	if self.disk != nil {
 		settings.Connect.StorageFs = self.disk
+	}
+	if self.home.settings.Variant == userVariantStore {
+		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
+		// until she turns it on
+		settings.Storage.Format2 = true
 	}
 	if self.home.settings.AdjustCore != nil {
 		self.home.settings.AdjustCore(self.Name, settings)
@@ -414,6 +437,15 @@ func (self *bwApp) Start(ctx context.Context, t testing.TB) {
 		}
 		return nil
 	})
+	if self.home.settings.Variant == userVariantStore {
+		// the device knows the network's store again once it has read its log up to the entry that names the holder
+		self.home.await(ctx, t, "the network's store on the "+self.Name+" that started again", func() error {
+			if mode := self.app.Core().StorageMode(); mode != sidecar.StorageModeNetwork {
+				return fmt.Errorf("its storage is %s", mode)
+			}
+			return nil
+		})
+	}
 	self.home.standApp(ctx, t, self.userSdkPhone)
 	self.takeActs(ctx, t)
 	self.Mail(ctx, t)
@@ -730,6 +762,7 @@ type bwRecord struct {
 
 // One repo the network's log makes.
 type bwRepoCreate struct {
+	RepoId sidecar.Id
 	Kind   protocol.RepoKind
 	Signer sidecar.Id
 }
@@ -765,9 +798,31 @@ func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
 		if err != nil {
 			t.Fatal(err)
 		}
-		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer})
+		repoId, err := sidecar.IdFromBytes(create.GetRepoId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		creates = append(creates, &bwRepoCreate{RepoId: repoId, Kind: create.GetKind(), Signer: signer})
 	}
 	return creates
+}
+
+// Waits until this device holds the keys of the vault and the mailbox. A device just admitted answers MAIL_UNAVAILABLE
+// until they reach it, moments later.
+func (self *bwApp) awaitMailKeys(ctx context.Context, t testing.TB) {
+	t.Helper()
+	core := self.app.Core()
+	self.home.await(ctx, t, "the keys of the "+self.Name+"'s mail", func() error {
+		for _, create := range self.repoCreates(t) {
+			switch create.Kind {
+			case protocol.RepoKind_REPO_KIND_VAULT, protocol.RepoKind_REPO_KIND_MAILBOX:
+				if !core.GkmRepoKeyHeld(create.RepoId) {
+					return fmt.Errorf("it holds no key of the %s", create.Kind)
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // Who signed the network's one block set into its log.
@@ -947,18 +1002,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop")
-	// the laptop makes her vault and her mailbox side by side, so either may come first in the log
-	mailRepos := []string{"repo_create(vault) by laptop", "repo_create(mailbox) by laptop"}
-	for _, create := range self.Receiver.repoCreates(t) {
-		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX {
-			slices.Reverse(mailRepos)
-		}
-		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX || create.Kind == protocol.RepoKind_REPO_KIND_VAULT {
-			break
-		}
-	}
-	statements = append(statements, mailRepos...)
+	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"

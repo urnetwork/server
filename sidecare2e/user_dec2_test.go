@@ -314,8 +314,87 @@ func TestE2eUserDec2OnlyCopy(t *testing.T) {
 	})
 }
 
-// DEC-2's step 3: Dana takes the offer, moves her only copy to another device's store, signs the phone out, and the
-// moved copy opens there. The offer names the move and the move cannot run yet, so this reports that it did not run.
+// DEC-2's step 3: Dana takes the offer. She picks her NAS as the store indexer, the phone joins it, and her only copy
+// moves there in the app. The phone's row then has nothing to name, she signs it out for good, and the note and its
+// history open on her laptop, whose log no longer admits the phone.
 func TestE2eUserDec2MovedCopy(t *testing.T) {
-	t.Skip("an island's repo cannot move to another store yet: sidecar/storage_migrate_whole.go refuses a whole move before anything moves (errStorageMigrateWholeIncomplete), a move between two Genesis has no MergeAccess, and the app's own migrations backend refuses Start (sidecarStorageMigrationActsNotBuilt)")
+	qualification := qualifyUserReview(t, "DEC-2", 1)
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		world := newUserVariantBase(t, home3Settings())
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		openHome3Islands(ctx, t, world)
+		laptop, phone := world.Laptop, world.Phone
+		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+			phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		store := &home3Store{world: world, laptop: laptop, repoId: repoId}
+		first := privacy.Capture.CanaryText("the phone's first note") + "\n"
+		store.save(ctx, t, userDecNotePath, first)
+		second := privacy.Capture.CanaryText("the phone's second note") + "\n"
+		store.save(ctx, t, userDecNotePath, second)
+
+		// the row names the only copy and offers the move, which she takes
+		before := reviewUserDecSignOut(ctx, t, phone.app)
+		if !before.OfferMove || !before.names(repoId.String()) {
+			t.Fatalf("the phone's row says %+v would go with it, not its repo alone", before)
+		}
+		designateHome3Nas(ctx, t, world)
+		world.JoinNative(ctx, t, laptop)
+		joinHome3Phone(ctx, t, world)
+		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas"))
+		awaitHome3Waiting(ctx, t, phone.app, "phone")
+		// joined, with the copy not moved yet, the row still names it, so her yes to the old one is no yes
+		if waiting := reviewUserDecSignOut(ctx, t, phone.app); !waiting.names(repoId.String()) {
+			t.Fatalf("the row names %+v while the only copy waits to move", waiting)
+		}
+		if migration := moveFeatApp(ctx, t, phone.app, "phone"); !featMoved(migration, repoId) {
+			t.Fatalf("the phone's move ended as %+v", migration)
+		}
+		store.awaitOpen(ctx, t, phone.app, userDecNotePath, second)
+		store.awaitRead(ctx, t, laptop, userDecNotePath, second)
+
+		qualification.checkpoint(t, world.World)
+
+		// nothing is only here any more, and she signs the phone out
+		after := reviewUserDecSignOut(ctx, t, phone.app)
+		if after.OfferMove || len(after.OnlyCopies) != 0 || after.Review == before.Review {
+			t.Fatalf("after the move the phone's row says %+v would go with it", after)
+		}
+		phoneId := phone.app.Core().Identity().SidecarId
+		if result := userDecAnswer(ctx, t, "the sign-out", func(callback sdk.SidecarResultCallback) {
+			phone.app.SignOutDevice(after.Review, callback)
+		}); !result.Ok {
+			t.Fatalf("the phone's sign-out answered %+v", result)
+		}
+		if phone.app.Core().Identity() != nil {
+			t.Fatal("the signed-out phone still holds its device")
+		}
+
+		// the moved copy opens, with both versions, and the network's log names the phone no more
+		if file := store.awaitRead(ctx, t, laptop, userDecNotePath, second); file.Version != 2 {
+			t.Errorf("the moved note is at version %d", file.Version)
+		}
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to list the phone as signed out", func(ctx context.Context) (bool, error) {
+			words, err := laptop.run(ctx, "devices")
+			return err == nil && slices.ContainsFunc(strings.Split(words, "\n"), func(line string) bool {
+				return strings.Contains(line, phoneId.String()) && strings.Contains(line, sdk.SidecarDeviceRevoked)
+			}), nil
+		})
+		third := "from the laptop\n"
+		if answer := store.write(ctx, t, laptop, userDecNotePath, third, 2); answer != "written" {
+			t.Errorf("a change on the laptop answered %q", answer)
+		}
+		store.awaitRead(ctx, t, laptop, userDecNotePath, third)
+		store.serversHoldNothing(ctx, t)
+		privacy.Check(ctx, t)
+		qualification.finish(t)
+	})
 }

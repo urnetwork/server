@@ -1434,12 +1434,6 @@ func TestE2eUserTier19Team(t *testing.T) {
 	qualification.report(t)
 }
 
-// TIER-19, the wizard. A network moves its hosted store to its own islands, and the charges stop. The wizard names the
-// move and cannot make it yet, so this reports that it did not run.
-func TestE2eUserTier19Wizard(t *testing.T) {
-	t.Skip("no hosted store can move to local islands yet: sidecar/storage_migrate_whole.go refuses a whole move before anything moves (errStorageMigrateWholeIncomplete), since its log handover, config and repo copy are not wired")
-}
-
 // TIER-22's routing: Sam's home server routes his LAN on his Community network exactly as on his Pro one, each route
 // after his approval and for the device his policy names alone, and the Pro network's route outlives its plan.
 func TestE2eUserTier22Routes(t *testing.T) {

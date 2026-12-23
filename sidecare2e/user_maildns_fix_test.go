@@ -577,13 +577,20 @@ func (self *maildnsFixNetwork) selector(ctx context.Context, t testing.TB, domai
 	return found[0]
 }
 
+// text as the person types it on the laptop, with words of its own that no server may hold.
+func (self *maildnsFixNetwork) writes(text string) string {
+	text += "\n" + self.fix.world.T3().Net().Capture().CanaryText("the text of a message")
+	self.fix.closing.Screens().Showed("laptop", "a message as it is written", text)
+	return text
+}
+
 // Sends one message from the person's own address and waits until the shop outside URnetwork takes it.
 func (self *maildnsFixNetwork) send(ctx context.Context, t testing.TB, subject string) *sidecartest.MxTransaction {
 	t.Helper()
 	shop := self.fix.world.dnssec.sender
 	before := len(shop.Mx().Transactions())
 	sent, err := self.client.Send(ctx, &sidecar.MailSendArgs{
-		From: self.address, To: []string{shop.Address("support")}, Subject: subject, Text: "The rehearsal room is free on Thursday.",
+		From: self.address, To: []string{shop.Address("support")}, Subject: subject, Text: self.writes("The rehearsal room is free on Thursday."),
 	})
 	if err != nil || sent == nil || sent.SendId == (sidecar.Id{}) {
 		t.Fatalf("send %q: %+v, %v", subject, sent, err)
@@ -597,7 +604,7 @@ func (self *maildnsFixNetwork) reply(ctx context.Context, t testing.TB, from str
 	shop := self.fix.world.dnssec.sender
 	before := len(shop.Mx().Transactions())
 	sent, err := self.client.Reply(ctx, &sidecar.MailReplyArgs{
-		From: from, To: []string{shop.Address("support")}, Subject: subject, Text: "Is it still for sale?",
+		From: from, To: []string{shop.Address("support")}, Subject: subject, Text: self.writes("Is it still for sale?"),
 	})
 	if err != nil || sent == nil || sent.SendId == (sidecar.Id{}) {
 		t.Fatalf("reply %q: %+v, %v", subject, sent, err)
@@ -605,7 +612,7 @@ func (self *maildnsFixNetwork) reply(ctx context.Context, t testing.TB, from str
 	return self.taken(ctx, t, sent.SendId, subject, before)
 }
 
-// Waits until the shop took the message of sendId, the only one since it had taken before of them.
+// Waits until the shop took the message of sendId, the only one since it had taken before of them, and the laptop says so.
 func (self *maildnsFixNetwork) taken(ctx context.Context, t testing.TB, sendId sidecar.Id, subject string, before int) *sidecartest.MxTransaction {
 	t.Helper()
 	shop := self.fix.world.dnssec.sender
@@ -614,7 +621,23 @@ func (self *maildnsFixNetwork) taken(ctx context.Context, t testing.TB, sendId s
 	if len(transactions) != 1 || !transactions[0].Secure || !strings.Contains(string(transactions[0].Message), subject) {
 		t.Fatalf("the shop took %q in %d transactions", subject, len(transactions))
 	}
+	self.saysStatus(ctx, t, sendId, sidecar.SmtpOutcomeSent)
 	return transactions[0]
+}
+
+// The laptop shows what became of the message of sendId, which is want at the shop.
+func (self *maildnsFixNetwork) saysStatus(ctx context.Context, t testing.TB, sendId sidecar.Id, want sidecar.SmtpOutcomeKind) {
+	t.Helper()
+	result, err := self.client.SendResult(ctx, sendId)
+	if err != nil {
+		t.Fatalf("read what became of a message: %v", err)
+	}
+	const status = "a message's status"
+	screens := self.fix.closing.Screens()
+	for _, domain := range result.Domains {
+		screens.Showed("laptop", status, fmt.Sprintf("%s: outcome %d", domain.Domain, domain.Outcome))
+	}
+	screens.Says("laptop", status, fmt.Sprintf("%s: outcome %d", self.fix.world.dnssec.sender.Domain(), want))
 }
 
 // The shop's own judgement of a message it took: signed by the author's domain, and passing DMARC.

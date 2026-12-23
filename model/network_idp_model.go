@@ -603,6 +603,9 @@ func ResolveNetworkSsoLoginInTx(
 			event.RequestId = &requestId
 		}
 		AddAdminEventInTx(ctx, tx, event)
+		// with every seat taken, the Team's Owners and Billing admins see that
+		// this join needs one more (§20.9)
+		noteIdpTeamSeatWaitInTx(ctx, tx, idp.NetworkId, member.MemberId, now)
 	}
 	login.MemberId, login.Pending = member.MemberId, member.Pending
 	server.RaisePgResult(tx.Exec(

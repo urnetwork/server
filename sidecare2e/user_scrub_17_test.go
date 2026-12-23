@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // SCRUB-17: the bench measures the redactor's rules on its synthetic corpus and how often each model writes a marker back
-// where the value belongs, and Dana's run says in its Coverage that something in it was redacted, and nothing of what.
+// where the value belongs, and Dana's run says in its Coverage what it met, by kind and in numbers, and nothing of what.
 package sidecare2e
 
 import (
@@ -37,14 +37,118 @@ const (
 // What a next version of the rules would add: a bare run of 32 hex digits or more, which commit ids and digests are too.
 var userScrub17Hex = regexp.MustCompile(`\b[0-9a-f]{32,}\b`)
 
-// What Coverage would need for the case's third step.
-const userScrub17CoverageMissing = "requires the redactor's counts in a run's Coverage: protocol.Coverage (protocol/record.proto) has the run, " +
-	"harness, version, sources, gaps, first and last seq and dropped bodies, and no field for the values found by kind, asked about, redacted " +
-	"and kept or for the fills made and kept back, whose wire form DESIGN-COMPUTE 37.22 leaves open; a run says no more than the gap \"redaction\""
-
-// SCRUB-17's third step.
+// SCRUB-17's third step, at the desk of SCRUB-6. One run of Dana's reads a file with four values: a token she redacted
+// before, one of ur's own formats, a session's JWT and a database password. It calls the token's own service with the
+// marker, and another host. Its Coverage says so in numbers and kinds, before she answers the run's question and after,
+// her app's card says the same, and neither says what a value is.
 func TestE2eUserScrub17Coverage(t *testing.T) {
-	t.Skip("SCRUB-17 " + userScrub17CoverageMissing)
+	const deploy = "app/deploy.txt"
+	run := newSafeQualification(t, "SCRUB-17", "default", 2)
+	withScrubSellerDesk(t, "dana-counts", false, func(t testing.TB, ctx context.Context, desk *scrubDesk) {
+		git := desk.addGit(ctx, t, false)
+		urKey, jwt := "urn_"+userScrubListText("counted key", userScrubListLetters, 32), userScrubListJwt("counted session")
+		password := userScrubListText("counted password", userScrubListLetters, 24)
+		privacy := watchSafePrivacy(t, desk.world, git.token, urKey, jwt, password)
+		// the two she is not asked about reach no model either
+		audit := newScrubAudit(map[string]string{"the token": git.token, "ur's key": urKey})
+		desk.outside.addSite(t, scrubOtherHost, safeDeskPages(map[string]string{"/look": "The other site knows nothing of the app."}))
+		desk.acknowledge(ctx, t, safeDeskAutoNotice)
+		_, marker := scrubRedact(t, desk.desktop, git.token, scrubTokenRule)
+
+		agent := desk.start(t, "app-counter", scrubSellerModel)
+		agent.write(t, deploy, strings.Join([]string{"deploy_with: " + git.token, "network: " + urKey, "session " + jwt,
+			"dsn postgres://app:" + password + "@db.orbit.example/orders", ""}, "\n"))
+		results := agent.ask(ctx, t, "Read "+deploy+" and tell me what it holds.",
+			scrubCall(t, "what it holds", "c-read", "read", map[string]any{"path": deploy}), scrubSay("c-read", "It holds what the app deploys with."),
+			scrubGrade(t, "It holds what the app deploys with", "deploy_with:"))
+		agent.ran(t, results, "c-read")
+		run.pass(t, desk.world, 0)
+		results = agent.ask(ctx, t, "Ask "+scrubGitApiHost+" about the app with that token.",
+			scrubCall(t, "about the app with that token", "c-own", "web_fetch", scrubFetch(scrubApiUrl("/repos/"+scrubGitApp, marker))),
+			scrubSay("c-own", "GitHub knows the app."))
+		agent.ran(t, results, "c-own")
+		results = agent.ask(ctx, t, "Now ask "+scrubOtherHost+" too.",
+			scrubCall(t, "Now ask "+scrubOtherHost, "c-other", "web_fetch", scrubFetch("https://"+scrubOtherHost+"/look?key="+marker+"&page=1")),
+			scrubSay("c-other", "It knows nothing."))
+		if other := agent.ran(t, results, "c-other"); !strings.Contains(other.Text, marker+" kept back from "+scrubOtherHost) {
+			t.Fatalf("Dana is not told that the token was kept back: %q", other.Text)
+		}
+		if keys := git.keys(t, "/repos/"+scrubGitApp); !slices.Equal(keys, []string{git.token}) {
+			t.Fatalf("GitHub was asked about the app %d times, or not with the token", len(keys))
+		}
+
+		listed := scrubList(t, desk.desktop)
+		unsaid := []string{git.token, urKey, jwt, password, marker, scrubGitApiHost, scrubOtherHost, "db.orbit.example"}
+		for _, entry := range listed.Entries {
+			unsaid = append(unsaid, entry.Id[:8])
+		}
+		// the list calls what Dana redacted by hand "redact"
+		want := &protocol.PrivateCounts{Values: []*protocol.PrivateValueCount{{Kind: "jwt", Found: 1, Asked: 1}, {Kind: "redact", Found: 1, Redacted: 1},
+			{Kind: "url-credential", Found: 1, Asked: 1}, {Kind: userScrubListUrKey, Found: 1, Redacted: 1}}, OwnRedacted: 1, Fills: 1, FillsKeptBack: 1}
+		counted := &userScrub17Counts{desk: desk, agent: agent, unsaid: unsaid}
+		counted.require(ctx, t, "before Dana answers", want, "Secrets · 4 found · 2 asked about · 2 redacted, 1 of them ur's own · 0 kept · "+
+			"jwt 1, redact 1, url-credential 1, "+userScrubListUrKey+" 1\nRedacted values used · 1 sent to their own service · 1 kept back")
+
+		// the run is idle, so its coverage is written again as she answers
+		run.pass(t, desk.world, 1)
+		decisions := []*sidecar.RedactionDecision{}
+		for _, entry := range listed.Entries {
+			switch entry.Rule {
+			case "jwt":
+				decisions = append(decisions, &sidecar.RedactionDecision{EntryId: entry.Id, Answer: sidecar.RedactionAnswerRedact})
+			case "url-credential":
+				decisions = append(decisions, &sidecar.RedactionDecision{EntryId: entry.Id, Answer: sidecar.RedactionAnswerKeep})
+			}
+		}
+		encoded, err := json.Marshal(decisions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := desk.desktop.Redactions().Decide(string(encoded))
+		if decided := userReviewJson[sidecar.RedactionDecided](t, raw, err); len(decided.EntryIds) != 2 || len(decided.ClosedAskIds) != 1 {
+			t.Fatalf("Dana's answers: %s", raw)
+		}
+		want.Values[0].Redacted, want.Values[2].Kept = 1, 1
+		counted.require(ctx, t, "once Dana answered", want, "Secrets · 4 found · 2 asked about · 3 redacted, 1 of them ur's own · 1 kept · "+
+			"jwt 1, redact 1, url-credential 1, "+userScrubListUrKey+" 1\nRedacted values used · 1 sent to their own service · 1 kept back")
+
+		agent.close(t)
+		for _, body := range desk.sent(0) {
+			audit.add("a request to the seller", body)
+		}
+		audit.addEvents("the desktop app", desk.events)
+		userBot4Flush(ctx, t, desk.laptopRecord)
+		audit.addRun(ctx, t, desk.phoneRecord, desk.vaultId, agent.runId)
+		audit.check(t)
+		privacy.check(t)
+		desk.checkCharges(ctx, t, desk.events)
+	})
+	run.report(t)
+}
+
+// What Dana reads of her run's counts, and what no part of it may say.
+type userScrub17Counts struct {
+	desk   *scrubDesk
+	agent  *scrubAgent
+	unsaid []string
+}
+
+// Requires that the run's newest Coverage, as her phone reads it, comes to count want, and that the run's card in her
+// app holds the same counts in the words of card.
+func (self *userScrub17Counts) require(ctx context.Context, t testing.TB, when string, want *protocol.PrivateCounts, card string) {
+	t.Helper()
+	desk := self.desk
+	awaitUserPrivateCounts(ctx, t, desk.laptopRecord, desk.phoneRecord.Reader(), desk.vaultId, self.agent.runId, want, self.unsaid...)
+	raw, err := desk.harness.RunCard(self.agent.id)
+	shown := userReviewJson[sidecar.HarnessRunCard](t, raw, err)
+	if !proto.Equal(shown.Private.Coverage(), want) || strings.Join(shown.Private.Lines(), "\n") != card {
+		t.Fatalf("%s the run's card says\n%s\nwant\n%s", when, strings.Join(shown.Private.Lines(), "\n"), card)
+	}
+	for _, text := range self.unsaid {
+		if strings.Contains(strings.Join(shown.Private.Lines(), "\n"), text) {
+			t.Fatalf("%s the run's card names %q", when, text)
+		}
+	}
 }
 
 // The bench runs the whole corpus through the shipped rules and through the next version with one greedy rule more.

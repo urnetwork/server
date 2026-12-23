@@ -6,26 +6,28 @@ package sidecare2e
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// A tagged machine's taint bit is its own word (D-CTXH-9). Its agent's run reaches Dana's vault as the product files
-// it, reads as untrusted in what she is shown before she continues, and taints the run that continues it, while its
-// text reaches her model whole.
+// A tagged machine's taint bit is its own word (D-CTXH-9). What Dana's CI machine deposits in her vault as a conversation
+// reads as untrusted in what she is shown before she continues it, and taints the run that takes it, while its text
+// reaches her model whole. The machine files the conversation itself, as one somebody broke into can: its own Harness
+// opens no run, whose claim only the vault's own devices can write (DESIGN-COMPUTE QD-2094).
 func TestE2eUserBot4OtherWriter(t *testing.T) {
 	reportUserCase(t, "BOT-4", "hosted")
 	closing := newCaseClose(t, "BOT-4", nil)
 	closing.leaveOut("the case reads the machine's run and Dana's continuation back from her vault call by call", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		machineModel := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot4FirstPrompt, bot4FirstAnswer))
 		deskModel := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot4SecondPrompt, bot4SecondAnswer))
-		sidecar.UseInferReleaseManifestForTest(t, machineModel.Manifest())
+		sidecar.UseInferReleaseManifestForTest(t, deskModel.Manifest())
 		worldSettings := DefaultWorldSettings()
 		worldSettings.CaseClose = closing
 		world := NewWorld(t, worldSettings)
@@ -55,23 +57,7 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		if err := machineRecord.BindMemberReplica(machine.Follower().Client(), machine.Sidecar().EvsClient()); err != nil {
 			t.Fatal(err)
 		}
-		agent, err := userBot4Harness(t, machine.Sidecar(), machineModel).NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "ci-review", Model: bot4DeskModel})
-		if errors.Is(err, sidecar.ErrSessionClaimUnavailable) {
-			// the claim every run takes first is a file in the owner's vault, which a tagged machine only deposits to
-			t.Skip("requires a session claim a tagged machine can hold (DESIGN-COMPUTE QD-2094): its Harness opens no run, so no other writer's node reaches Dana's vault")
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer agent.Close()
-		userBot4Prompt(ctx, t, agent, bot4FirstPrompt)
-		userBot4ModelCalls(t, "the CI machine's conversation", machineModel, 1)
-		if agent.Run().Tainted() {
-			t.Fatal("the machine calls its own conversation tainted")
-		}
-		agent.Close()
-		userBot4Flush(ctx, t, machineRecord)
-		runId, machineId := agent.Run().Id(), machine.Sidecar().Identity().SidecarId
+		runId, machineId := depositUserBot4Conversation(ctx, t, machine.Sidecar(), machineRecord), machine.Sidecar().Identity().SidecarId
 
 		deskCore := desk.Sidecar()
 		deskRecord := userBot4Record(t, deskCore)
@@ -84,18 +70,18 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		deskHarness := userBot4Harness(t, deskCore, deskModel)
 		awaitPassiveVaultT3(t, ctx, "the CI machine's run in Dana's vault", func(ctx context.Context) (bool, error) {
 			view, err := deskRecord.SessionReader().Open(ctx, vaultId, runId)
-			return err == nil && len(view.Calls) == 1, nil
+			return err == nil && len(view.Nodes) == 2, nil
 		})
 		continues, err := deskCore.SessionContinue()
 		if err != nil {
 			t.Fatal(err)
 		}
-		spec := &sidecar.SessionContinueSpec{RunId: runId, Name: "dana-takes-over"}
+		spec := &sidecar.SessionContinueSpec{RunId: runId, Name: "dana-takes-over", Model: bot4DeskModel}
 		plan, err := continues.Plan(ctx, spec)
 		if err != nil {
 			t.Fatalf("read what the CI machine's run carries: %v", err)
 		}
-		if plan.WriterSidecarId != machineId || plan.NodeCount == 0 || plan.UntrustedCount != plan.NodeCount || plan.FlaggedCount != 0 || !plan.Tainted {
+		if plan.WriterSidecarId != machineId || plan.NodeCount != 2 || plan.UntrustedCount != 2 || plan.FlaggedCount != 0 || !plan.Tainted {
 			t.Fatalf("Dana is not told that another machine wrote this conversation: %+v", plan)
 		}
 		continued, err := continues.Continue(ctx, spec)
@@ -134,4 +120,43 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 		plantUserBotWords(closing, map[string][]string{"an answer": {bot4FirstAnswer, bot4SecondAnswer}})
 		closing.finish(ctx, t)
 	})
+}
+
+// Files a prompt and its answer as a run of core's own, each chained to the one before and with its taint bit clear, and
+// publishes them to the vault of the member the machine stands for. Answers the run.
+func depositUserBot4Conversation(ctx context.Context, t testing.TB, core *sidecar.Sidecar, record *sidecar.SidecarRecord) sidecar.Id {
+	t.Helper()
+	runs, err := core.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runId := sidecar.NewId()
+	if err := runs.Create(ctx, &sidecar.RunFile{RunId: runId, Harness: "ci-review"}); err != nil {
+		t.Fatalf("open the CI machine's run: %v", err)
+	}
+	now := time.Now().UTC()
+	// a first node's parent counts as 32 zero bytes
+	parentNodeId, parentChain, parentEntryId := []byte(nil), make([]byte, sha256.Size), "null"
+	for index, message := range []string{
+		fmt.Sprintf(`{"content":%q,"role":"user","timestamp":%d}`, bot4FirstPrompt, now.UnixMilli()),
+		fmt.Sprintf(`{"content":[{"text":%q,"type":"text"}],"role":"assistant","stopReason":"stop","timestamp":%d}`, bot4FirstAnswer, now.UnixMilli()),
+	} {
+		entryId := fmt.Sprintf("0000000%d", index+1)
+		item, err := sidecar.CanonicalJson(fmt.Appendf(nil, `{"id":%q,"message":%s,"parentId":%s,"timestamp":%q,"type":"message"}`,
+			entryId, message, parentEntryId, now.Format("2006-01-02T15:04:05.000Z")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		itemSha256 := sha256.Sum256(item)
+		chainSha256 := sha256.Sum256(append(append([]byte{}, parentChain...), itemSha256[:]...))
+		nodeId := sidecar.NewId()
+		if _, err := record.Writer().Append(&sidecar.RecordDraft{Kind: sidecar.RecordKindSessionEntry, Source: sidecar.RecordSourceObserved, RunId: &runId,
+			Body: &protocol.SessionEntryBody{NodeId: nodeId.Bytes(), ParentNodeId: parentNodeId, Type: uint32(sidecar.SessionNodeMessage),
+				Item: item, ItemSha256: itemSha256[:], ChainSha256: chainSha256[:]}}); err != nil {
+			t.Fatalf("file a node of the CI machine's conversation: %v", err)
+		}
+		parentNodeId, parentChain, parentEntryId = nodeId.Bytes(), chainSha256[:], fmt.Sprintf("%q", entryId)
+	}
+	userBot4Flush(ctx, t, record)
+	return runId
 }

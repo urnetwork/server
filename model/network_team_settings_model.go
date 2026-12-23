@@ -16,14 +16,12 @@ package model
 //	domains  every domain the team added (network_domain_model.go), verified
 //	         or still waiting, each with the TXT record that proves it, as
 //	         POST /network/domain-add answers it to the Owner
-//	seats    paid: the seats the team's live subscription includes, pro.yml's
-//	         team.included_seats while a team_subscription row is live, 0
-//	         while none is; used: the seats the server bills as built,
-//	         CountTeamSeatsInTx's members active within 30 days, Auditor and
-//	         Billing admin aside. Owner decision 929's seats, bought up front
-//	         and kept until removed, are decided ahead of their code (§20.5);
-//	         until they land both numbers read the billing as built, and 929's
-//	         track changes this read with the billing (QD-1786)
+//	seats    paid: the seats every market bills together, the bases'
+//	         included ones and the further ones, 0 for a team granted by hand;
+//	         used: the members holding one, Auditor and Billing admin aside
+//	         (team_seat_model.go; owner decision 929). In a binary that does
+//	         not link the seats' group, the included seats of a live
+//	         subscription and the members active within 30 days
 //
 // The caller is the team's Owner or Admin, the roles RolePermissionMembers
 // holds, which the route's role gate asks too, signed in as a person
@@ -101,11 +99,9 @@ type NetworkTeamScimState struct {
 
 // The team's seats.
 type NetworkTeamSeats struct {
-	// the seats the team's live subscription includes, or its live x402 month's
-	// with every live x402 seat's (team_x402_model.go); 0 while neither is live
+	// the seats bought, paid now, in every market together; 0 for none
 	Paid int64 `json:"paid"`
-	// the seats the server bills now: members active within the seat
-	// window, Auditor and Billing admin aside
+	// the members holding one, Auditor and Billing admin aside
 	Used int64 `json:"used"`
 }
 
@@ -257,6 +253,10 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			// a Team bought by x402: its month's seats and every live seat's
 			// month (team_x402_model.go)
 			seats.Paid = int64(plan.Seats)
+		}
+		if server.SidecarTeamSeatLinked() {
+			bought := GetTeamSeatsWithQuery(ctx, tx, networkId, now)
+			seats.Paid, seats.Used = bought.PaidCount(), bought.UsedCount
 		}
 
 		result = &GetNetworkTeamSettingsResult{
