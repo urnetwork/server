@@ -53,7 +53,8 @@ func openUserToolClose(t *testing.T, caseId string) *userToolClose {
 
 // Joins the case once its devices and desk stand. mail says that the network receives mail, whose setup makes the
 // mailbox's two repos before the phone joins.
-func (self *userToolClose) begin(world *userToolWorld, mail bool) {
+func (self *userToolClose) begin(t testing.TB, world *userToolWorld, mail bool) {
+	t.Helper()
 	self.world = world
 	for index, device := range world.network.Devices() {
 		name := userToolLaptop
@@ -71,7 +72,7 @@ func (self *userToolClose) begin(world *userToolWorld, mail bool) {
 	self.signed("sidecar_admit by " + userToolLaptop)
 	state, err := world.network.Owner().Follower().Client().State().Acl()
 	if err != nil {
-		self.t.Fatalf("read the network's repos: %v", err)
+		t.Fatalf("read the network's repos: %v", err)
 	}
 	if slices.ContainsFunc(state.RepoIds(), func(repoId sidecar.Id) bool {
 		repo := state.Repo(repoId)
