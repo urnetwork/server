@@ -35,6 +35,7 @@ const (
 
 func runUserFind4(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	closing := newCaseClose(t, "FIND-4", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
@@ -66,6 +67,9 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 			}
 		}
 		world.privacy.Check(ctx, t)
+		closing.Screens().Says(userVariantPhone, "its agent's work", userFindLaunch)
+		closing.Screens().Says(userFindDeskName, "its agent's work", userFindLaunch)
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs}, statements: userFindStatements(run, "docs", "code")})
 		run.Complete()
 	})
 }
@@ -91,7 +95,7 @@ func userFindGuide(index int) (string, string) {
 // The repo before Dana's agents work, indexed on both devices.
 func (self *userFind4Journey) seed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.planTail = " opens at nine.\nAsk " + self.privacy.Canary("plan") + " first.\n"
+	self.planTail = " opens at nine, says " + self.privacy.Canary("plan") + ".\nAsk her first.\n"
 	for index := range userFindGuideCount {
 		path, content := userFindGuide(index)
 		self.docs.write(ctx, t, path, content)
@@ -108,8 +112,10 @@ func (self *userFind4Journey) seed(ctx context.Context, t testing.TB) {
 func (self *userFind4Journey) change(ctx context.Context, t testing.TB, repo *userFindRepo, writes []*userFindCall, landed func([]*userToolCall),
 	changed []string, searches ...[]string) {
 	t.Helper()
-	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
+	// The phone hears of the push while the laptop's agent still searches, and its index's round may open the changed
+	// file before the phone's own search asks for it.
 	mark := self.opened.mark()
+	repo.searchOn(ctx, t, self.desk, writes, landed, searches...)
 	if notices := repo.searchOn(ctx, t, self.phone, nil, nil, searches...); len(notices) != 0 {
 		t.Fatalf("the phone's search held something back: %q", notices)
 	}
@@ -294,7 +300,7 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	readUserRecordMcp(ctx, t, session, sidecar.HarnessToolEvsWrite, map[string]any{
 		"repo": docs.id.String(), "path": userFindTodayPath, "content": today, "base_version": docs.versions[userFindTodayPath],
 	}, &written)
-	docs.files[userFindTodayPath], docs.versions[userFindTodayPath] = today, written.Version
+	docs.took(userVariantLaptop, userFindTodayPath, today, written.Version)
 
 	for _, repo := range []*userFindRepo{docs, code} {
 		repo.searchAway(ctx, t, older[repo], search...)

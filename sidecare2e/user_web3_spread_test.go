@@ -2,7 +2,7 @@
 
 // WEB-3's Holds that TestE2eUserWeb3 leaves open, on the same blog: new streams go to its servers by weight and by the
 // streams each holds, the network's transfer balance is debited for exactly the bytes tlsedge carried, and a server
-// whose clock is an hour wrong serves as the others do.
+// whose clock is ten minutes wrong serves as the others do.
 
 package sidecare2e
 
@@ -310,8 +310,9 @@ func TestE2eUserWeb3Spread(t *testing.T) {
 	})
 }
 
-// One server's clock is an hour ahead from its first start. It enrolls, listens, takes the edge's tickets, renews its
-// lease and hears the editor as the others do.
+// One server's clock is ten minutes ahead from its first start, §22.8's bound on a clock: past it gkm refuses the
+// device's reader key (GkmClockSkew), so it never receives the config repo's key. It enrolls, listens, takes the edge's
+// tickets, renews its lease and hears the editor as the others do.
 func TestE2eUserWeb3WrongClock(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-3", userVariantHosted)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -319,7 +320,7 @@ func TestE2eUserWeb3WrongClock(t *testing.T) {
 		const wrongName = "harbor-2"
 		blog, ctx := openUserWeb3Blog(t, func(name string, settings *sidecar.SidecarSettings) {
 			if name == wrongName {
-				settings.Clock = clock.Skewed(name, time.Hour)
+				settings.Clock = clock.Skewed(name, sidecar.GkmClockSkew)
 			}
 		})
 		var wrong *bloggerWriter

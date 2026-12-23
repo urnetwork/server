@@ -857,7 +857,17 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 	// what is left passes in one step, within her laptop's claim on its run
 	const left = 30 * time.Minute
 	treasury := &userTeepTreasury{behind: unresolved - left}
-	runUserTeeCaseOf(t, "TEEP-11", treasury.args(t, answer, "Credited at last."), func(ctx context.Context, world *userTeeWorld) {
+	args := treasury.args(t, answer, "Credited at last.")
+	closes := args.Close
+	args.Close = func(closing *caseClose) {
+		closes(closing)
+		// the broker checks at its start, and at the turn of an hour where the last step of time crosses one
+		if err := closing.Surprises().Expect("Chutes never credits a spend", sidecartest.CaseSurpriseAlarm,
+			`\{kind=`+computeservice.ComputeAlarmProviderUncredited+`\} rose by [12]$`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runUserTeeCaseOf(t, "TEEP-11", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		ptest := world.addBeside(userTeePublishedText(t, userTeeDisclosure))

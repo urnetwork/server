@@ -87,7 +87,7 @@ func newUserNetTeam(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	self := &userNetTeam{team: team, world: world, settings: defaultUserNetSettings(), closing: closing, deviceNames: map[sidecar.Id]string{}}
 	self.deviceNames[self.desk().Sidecar().Identity().SidecarId] = "desk"
 	self.recordId = createUserDayTeamRepo(ctx, t, team, self.desk(), protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
-	self.statements = append(self.statements, "repo_create(team_record) by desk")
+	self.statements = append(self.statements, "repo_create(directory) by desk", "repo_create(team_record) by desk")
 	return self
 }
 
@@ -239,6 +239,8 @@ func (self *userNetTeam) nameDevices(ctx context.Context, t testing.TB, natives 
 // Saves the Team's policy from the desk and waits until each of these devices follows it.
 func (self *userNetTeam) savePolicy(ctx context.Context, t testing.TB, policy string, natives ...*userVariantNative) {
 	t.Helper()
+	// the policy is the Team's own: no service reads what its admin notes in it
+	policy = "// " + self.world.World.T3().Net().Capture().CanaryText("net policy note") + "\n" + policy
 	pin, err := self.team.SaveAclPolicy(ctx, self.desk(), policy)
 	if err != nil {
 		t.Fatalf("save the Team's policy: %v", err)

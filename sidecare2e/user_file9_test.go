@@ -75,6 +75,7 @@ func TestE2eUserFile9(t *testing.T) {
 		app := addUserFile9Repo(ctx, t, desk, writer, phone, "app", userFile9Launch)
 		docs := addUserFile9Repo(ctx, t, desk, writer, phone, "docs", userFile9Handover)
 		archive := addUserFile9Repo(ctx, t, desk, writer, phone, "archive", userFile9Invoice)
+		closing.Plant(closing.currentCapture(), "a file's name", userFile9Path(userFile9Handover, 0))
 		launch, handover, invoice := app.url(userFile9Path(userFile9Launch, 0)), docs.url(userFile9Path(userFile9Handover, 0)), archive.url(userFile9Path(userFile9Invoice, 0))
 		userFindRead(ctx, t, phone.app.GetEvs(), docs.appId, userFile9Path(userFile9Handover, 0), 0)
 		userFindRead(ctx, t, phone.app.GetEvs(), app.appId, userFile9Path(userFile9Launch, 0), 0)
@@ -135,6 +136,7 @@ func TestE2eUserFile9(t *testing.T) {
 		if _, err := phone.link.Move(phone.settings.Link.Start); err != nil {
 			t.Fatal(err)
 		}
+		agent.closeFeed()
 		closing.finish(ctx, t)
 	})
 }

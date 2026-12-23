@@ -144,7 +144,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		world.public.expectImportWindows(closing)
 		desk, client := world.desk, world.registerAgents(ctx, t)
 		// the broker sells it as a deployment does: from its configuration, under the product's own authority
-		world.enclaves.installDeployment()
+		world.installDeployment(ctx)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		if refusals := world.enclaves.authority.refusals; len(refusals) != 0 {
 			t.Fatalf("the stand-in authority was asked: %v", refusals)
@@ -224,7 +224,13 @@ func TestE2eUserEnc2(t *testing.T) {
 		if turn.answer != told || len(turn.parked) != 0 || len(world.pending(t)) != 0 {
 			t.Errorf("the bot answered %q with %d calls and %d requests waiting", turn.answer, len(turn.parked), len(world.pending(t)))
 		}
-		awaitPassiveVaultT3(t, ctx, "the suite to run in the enclave", func(step context.Context) (bool, error) { return 0 < ran("suite"), step.Err() })
+		// the enclave's own watch of its agents' inboxes hands it over, which tries again a while after a pass that failed
+		awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the suite to run in the enclave", func(step context.Context) (bool, error) {
+			if faults := phone.modelFaults(); len(faults) != 0 {
+				return false, fmt.Errorf("the enclave's agent never ran the suite: %q", faults)
+			}
+			return 0 < ran("suite"), step.Err()
+		})
 
 		// While it runs, the link drops and comes back, and the other agent's command stops at the limit it has.
 		before := phone.relay.count()

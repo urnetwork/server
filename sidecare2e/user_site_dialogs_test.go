@@ -51,16 +51,22 @@ type sitePageRelease struct {
 }
 
 // The window of the page's model in a release of its own. An agent gets the profile's whole set of tools only where a
-// quarter of its model's window holds them (DESIGN-COMPUTE 7.4), and service_call is not in the small set that a bot on
-// the script's usual 32k-token model gets.
+// quarter of its model's window holds them (DESIGN-COMPUTE 7.4), and neither service_call nor the calendar's tools are in
+// the small set that a bot on the script's usual 32k-token model gets.
 const sitePageWideWindow = 256 * 1024
+
+// The page's model as a release lists it, with that window.
+func newSitePageWideManifest(model *computetest.ScriptedModel) *sidecar.InferManifest {
+	manifest := model.Manifest()
+	for _, listed := range manifest.Models {
+		listed.ContextWindow = sitePageWideWindow
+	}
+	return manifest
+}
 
 func newSitePageRelease(model *computetest.ScriptedModel, policies *computetest.FakeComputePolicy, signed *computetest.FakeSignedPolicy, featured *computetest.FakeFeaturedRelease) *sitePageRelease {
 	release := &sitePageRelease{Key: policies.Keys().Release.PublicKey().Marshal(), Policy: signed.Document, Signature: signed.Signature,
-		Manifest: model.Manifest()}
-	for _, listed := range release.Manifest.Models {
-		listed.ContextWindow = sitePageWideWindow
-	}
+		Manifest: newSitePageWideManifest(model)}
 	if featured != nil {
 		release.Featured, release.Identities = featured.Json, featured.Identities
 	}

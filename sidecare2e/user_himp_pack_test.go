@@ -238,7 +238,13 @@ type himp10Dana struct {
 	plans  *userPlanWorld
 	laptop *userPlanDevice
 	app    *sdk.Sidecar
+	// The case's shared close, and the text of a prompt that Dana's own devices and the model alone may read.
+	closing *caseClose
+	canary  string
 }
+
+// What the close calls the runs as the app on Dana's laptop was told them.
+const himp10Shown = "the app's view of the runs"
 
 // Opens an agent on a model of engy's, its workspace holding files.
 func (self *himp10Dana) open(ctx context.Context, t testing.TB, name, model string, files map[string]string) *userPlanChat {
@@ -255,6 +261,16 @@ func (self *himp10Dana) open(ctx context.Context, t testing.TB, name, model stri
 	}
 	events, stop := watchUserBotFileEvents(ctx, view)
 	t.Cleanup(stop)
+	shown := view.AddListener(userBotFileListener(func(line string) {
+		event := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal([]byte(line), event); err != nil {
+			t.Errorf("the app was given an event that does not decode: %v", err)
+		} else if message := event.Message(); message != nil {
+			line += "\n" + message.Text()
+		}
+		self.closing.Screens().Showed("laptop", himp10Shown, line)
+	}))
+	t.Cleanup(shown.Close)
 	tools := []string{"read", "edit", sidecar.HarnessToolSkillRead, sidecar.AgentToolWorkPlan}
 	if model != himp10Strong {
 		// a weak agent reads a skill by a command
@@ -363,7 +379,7 @@ func (self *himp10Dana) checkCatalog(t testing.TB) {
 // model asked for it, and HB-6 is done with the one that fits.
 func (self *himp10Dana) testTaught(ctx context.Context, t testing.TB) {
 	t.Helper()
-	bodies := self.ask(ctx, t, self.open(ctx, t, "dana-jars", himp10Strong, nil), "Count the jars.", "There are 31 jars.")
+	bodies := self.ask(ctx, t, self.open(ctx, t, "dana-jars", himp10Strong, nil), "Count the jars. "+self.canary, "There are 31 jars.")
 	checkHimp10Request(t, "the first request of a run that asks for no skill", bodies[0], true)
 
 	const prompt, answer = "Find where we log request bodies, and stop it.", "Request bodies no longer reach the log."
@@ -407,6 +423,8 @@ func (self *himp10Dana) testWeak(ctx context.Context, t testing.TB) {
 func testHimp10(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "HIMP-10", 1, "default")
+	closing := openParClose(t, "HIMP-10", "the case is about what each request holds, and the close holds the compute accounts to their own lots and charges",
+		"its runs are the Harness's ordinary ones, whose requests the case reads at the provider")
 	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newComputeLedgerWorld(t)
@@ -419,7 +437,9 @@ func testHimp10(t *testing.T) {
 		laptop := plans.enrollAlone(t, ctx, "dana-packs", 1, nil).devices[0]
 		plans.paidLot(ctx, laptop.Sidecar().Identity().NetworkId, directFixtureFunding)
 		terminal := laptop.terminal(t, ctx, executable)
-		dana := &himp10Dana{plans: plans, laptop: laptop, app: laptop.app(t, ctx)}
+		dana := &himp10Dana{plans: plans, laptop: laptop, app: laptop.app(t, ctx), closing: closing, canary: closing.currentCapture().CanaryText("HIMP-10 private prompt")}
+		hearCaseApp(t, dana.app)
+		closing.Screens().Says("laptop", himp10Shown, dana.canary, "There are 31 jars.")
 		dana.checkCatalog(t)
 		acknowledgeUserModel9(t, ctx, terminal)
 		dana.testTaught(ctx, t)
@@ -428,6 +448,9 @@ func testHimp10(t *testing.T) {
 		if refusals := plans.provider.Refusals(); len(refusals) != 0 {
 			t.Errorf("the provider refused %d requests: %+v", len(refusals), refusals[0])
 		}
-		qualification.complete()
+		closing.finish(ctx, t)
+		if !t.Failed() {
+			qualification.complete()
+		}
 	})
 }

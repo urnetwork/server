@@ -80,6 +80,8 @@ type inst1World struct {
 	devices map[sidecar.Id]string
 	// Those of them whose runs in the vault the case reads beside the laptop's.
 	writers map[sidecar.Id]bool
+	// How many of them a pre-approved auth key admitted, and not the first device.
+	selfAdmitted int
 	// The entries Dana erased, which no longer say anything of their run.
 	erased map[sidecar.Id]bool
 }
@@ -341,8 +343,11 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	// the phone joins and makes the vault, and then the laptop and what follows it join
 	record.Holds("sidecar_admit", "by first device")
 	record.Holds("repo_create(vault)", "by phone")
-	for range len(names) - 2 {
+	for range len(names) - 2 - self.selfAdmitted {
 		record.Holds("sidecar_admit", "by first device")
+	}
+	for range self.selfAdmitted {
+		record.Holds("sidecar_admit", "by "+caseDelegationSigner)
 	}
 	for _, statement := range self.statements {
 		record.Holds(statement[0], statement[1])

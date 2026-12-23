@@ -310,9 +310,7 @@ type notice13Sight struct {
 // A new session of the desk's agent searches for the ordinary words, for each secret and for a plain number. Meanwhile
 // the desk reads no message from the store.
 //
-// The search tool refuses a whole result that shows mail from outside: a hit's document key reads as a token, and
-// QD-2160 excuses the key only on a member's own hit. So the agent sees her mail by its shell's ur search, which shapes
-// a hit the same way, and asks the tool for the secrets and for what is left once her mail is kept from it.
+// The agent asks both ways it has: with the search tool, and by its shell's ur search. A hit is shaped alike in both.
 func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
 	t.Helper()
 	self.settleDesk(ctx, t)
@@ -337,29 +335,25 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 			want[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
 		}
 	}
-	ask := agent.askMcp
-	if sight.Mail {
-		ask = agent.askShell
-	}
-	found := agent.search(ctx, t, ask, notice13Ordinary)
-	if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
-		t.Errorf("%s, a search for %s shows %q and the files %q", when, notice13Ordinary, found.SubjectSnippets, found.Paths)
-	}
-	for subject, words := range want {
-		if snippet, shown := found.SubjectSnippets[subject]; !shown || !strings.HasPrefix(snippet, words) || words == "" && snippet != "" {
-			t.Errorf("%s, the hit of %q reads %q, want %q", when, subject, snippet, words)
-		}
-	}
 	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
+		found := agent.search(ctx, t, ask, notice13Ordinary)
+		if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
+			t.Errorf("%s, %s for %s shows %q and the files %q", when, way, notice13Ordinary, found.SubjectSnippets, found.Paths)
+		}
+		for subject, words := range want {
+			if snippet, shown := found.SubjectSnippets[subject]; !shown || !strings.HasPrefix(snippet, words) || words == "" && snippet != "" {
+				t.Errorf("%s, the hit of %q by %s reads %q, want %q", when, subject, way, snippet, words)
+			}
+		}
 		for _, query := range notice13SecretQueries() {
 			if found := agent.search(ctx, t, ask, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
 				t.Errorf("%s, %s for %s finds %q and %q", when, way, query, found.SubjectSnippets, found.Paths)
 			}
 		}
-	}
-	numbered := agent.search(ctx, t, ask, notice13Number)
-	if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != sight.Mail || (sight.Mail && len(numbered.SubjectSnippets) != 1) {
-		t.Errorf("%s, a search for %s shows %q", when, notice13Number, numbered.SubjectSnippets)
+		numbered := agent.search(ctx, t, ask, notice13Number)
+		if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != sight.Mail || (sight.Mail && len(numbered.SubjectSnippets) != 1) {
+			t.Errorf("%s, %s for %s shows %q", when, way, notice13Number, numbered.SubjectSnippets)
+		}
 	}
 	if read := self.reads.count.Load() - before; read != 0 {
 		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched", when, read)
@@ -566,6 +560,13 @@ func TestE2eUserNotice13(t *testing.T) {
 			codeSubject:  codeSubject, linkSubject: linkSubject, walkSubject: walkSubject,
 		}
 
+		// each switch she sets saves her network's settings, after which the laptop lets go of its log's older entries
+		hear := func() {
+			if err := closing.hearLog(ctx, laptop.Follower().Client()); err != nil {
+				t.Fatalf("read the network's log before a switch: %v", err)
+			}
+		}
+
 		// 1. Nobody has listed the mail on the desk, so a hit is its subject alone and goes by that. Then the agent lists
 		// it, and the entries that leaves name what the hits do not, and show how each message starts.
 		dana.checkAgent(ctx, t, "before a list", &notice13Sight{Mail: true})
@@ -583,6 +584,7 @@ func TestE2eUserNotice13(t *testing.T) {
 
 		// 2. She lets models read her sign-in mail: an agent's list then shows the link whole, and still no search finds
 		// it by its secret.
+		hear()
 		dana.set(ctx, t, `{"sign_in_mail":"allow"}`, func(key *sidecar.HarnessModelsKey) bool {
 			return key.SignInMailMode() == sidecar.HarnessSignInMailAllow
 		})
@@ -595,6 +597,7 @@ func TestE2eUserNotice13(t *testing.T) {
 		dana.checkPhone(ctx, t, "with sign-in mail allowed")
 
 		// She keeps her mail from every agent. Files are still found, and her own codes are still hers to see.
+		hear()
 		dana.set(ctx, t, `{"mcp_mail":false}`, func(key *sidecar.HarnessModelsKey) bool { return !key.McpMailOn() })
 		dana.checkAgent(ctx, t, "with mail kept from agents", &notice13Sight{})
 		refused := openNotice13Agent(ctx, t, desk)

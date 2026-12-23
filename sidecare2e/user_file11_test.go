@@ -37,6 +37,8 @@ func TestE2eUserFile11(t *testing.T) {
 		sidecartest.CaseCheckRecord: "the case reads the run's signed session and its links on the phone, and the save each index file came with",
 	}}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
+		// ur daemon pushes the vault's index files beside its record
+		desk.core.PushRecordIndexForTest(t, desk.record, reach.writer)
 		capture := closing.currentCapture()
 		const nameKind, folderKind, wordsKind = "a file's name", "a name in the laptop's own folder", "a turn's words"
 		for index := 1; index <= userFile11Count; index++ {
