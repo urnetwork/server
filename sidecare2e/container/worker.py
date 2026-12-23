@@ -40,6 +40,8 @@ PAGE_PLATFORM = {"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"}
 GO_FLAGS = "-mod=readonly -trimpath"
 LINK_FLAGS = "-s -w"
 # These take most of a build's time and memory, which --unoptimized trades for slower tests.
+# They take -N alone. With -l their copy of a generic function (crypto/hkdf.Expand) lets an argument escape that the other
+# packages keep on their stack; the linker keeps one copy for all, and a grown stack then leaves it a stale pointer.
 LARGE_PACKAGES = ("sidecar", "sdk", "server/controller", "server/model", "server/monitor", "server/sidecare2e")
 # A build tag whose files import a module inside a sibling checkout that the server's go.mod does not require.
 NESTED_MODULES = {"sidecar_page_console": "sdk/js"}
@@ -228,7 +230,7 @@ class Build:
     def __init__(self, go, folder, module, paths, needs, inputs=None, unoptimized=False):
         self.go, self.folder, self.module, self.paths, self.needs = go, folder, module, paths, needs
         self.given = inputs or {}
-        self.go_flags = " ".join([GO_FLAGS, *(f"'-gcflags=github.com/urnetwork/{name}=-N -l'" for name in LARGE_PACKAGES
+        self.go_flags = " ".join([GO_FLAGS, *(f"'-gcflags=github.com/urnetwork/{name}=-N'" for name in LARGE_PACKAGES
                                               if unoptimized)])
         self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": self.go_flags,
                          "link_flags": LINK_FLAGS, "tests": [], "inputs": {}}

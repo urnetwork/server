@@ -206,6 +206,12 @@ class BuildTest(unittest.TestCase):
             self.build.add(one)
         return phases
 
+    def test_the_unoptimized_packages_inline_as_the_others_do(self):
+        self.assertNotIn("gcflags", self.build.go_flags)
+        flags = worker.Build(self.build.go, self.folder / "binaries", self.build.module, self.build.paths, {}, unoptimized=True).go_flags
+        self.assertEqual(len(worker.LARGE_PACKAGES), flags.count("=-N'"), flags)
+        self.assertNotRegex(flags, r"-l\b")
+
     def test_a_site_is_built_once_for_the_shards_that_open_it(self):
         self.build.needs |= {name: [("site", "mmm/site", "")] for name in ("TestE2eUserTier18", "TestE2eUserTier20Page")}
         bundle = self.folder / worker.SITE_BUNDLE
