@@ -118,11 +118,34 @@ func userRedactWaits(names ...string) func(progress *sidecar.RedactionProgress) 
 	}
 }
 
+// Every entry of the vault with its body opened, but for the redaction's own: what they hold no reader shows, and it goes
+// to the list or shows as the body of the entry it replaces.
+func userRedactEntries(ctx context.Context, t testing.TB, reader *sidecar.RecordReader, vaultId sidecar.Id) []*userScrubEntry {
+	t.Helper()
+	kinds := []sidecar.RecordKind{}
+	if err := reader.Sync(ctx, vaultId); err != nil {
+		t.Fatalf("read the vault: %v", err)
+	}
+	for _, entry := range reader.Entries(vaultId) {
+		switch kind := entry.Kind(); kind {
+		case sidecar.RecordKindRedaction, sidecar.RecordKindRedacted, sidecar.RecordKindRedactionConfirm:
+			if len(entry.BodyBytes()) != 0 {
+				t.Errorf("a %s shows its body to a reader of the vault", kind)
+			}
+		default:
+			if !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	return userScrubEntries(ctx, t, reader, vaultId, kinds...)
+}
+
 // The signed bytes of every entry of the vault that holds the value, by the entry's id, as record's device reads them.
 func (self *userRedactForms) held(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId sidecar.Id) map[sidecar.Id][]byte {
 	t.Helper()
 	signed := map[sidecar.Id][]byte{}
-	for _, entry := range userScrubEntries(ctx, t, record.Reader(), vaultId) {
+	for _, entry := range userRedactEntries(ctx, t, record.Reader(), vaultId) {
 		if len(self.in(string(entry.Opened))) != 0 {
 			signed[entry.EntryId] = bytes.Clone(entry.SignedBytes)
 		}
@@ -136,7 +159,7 @@ func (self *userRedactForms) checkReplaced(ctx context.Context, t testing.TB, wh
 	signed map[sidecar.Id][]byte, marker string, files ...string) {
 	t.Helper()
 	erased, found := map[sidecar.Id]bool{}, 0
-	for _, entry := range userScrubEntries(ctx, t, record.Reader(), vaultId) {
+	for _, entry := range userRedactEntries(ctx, t, record.Reader(), vaultId) {
 		if held := self.in(string(entry.Opened)); len(held) != 0 {
 			t.Errorf("a %s on %s still holds the value %v", entry.Kind(), where, held)
 		}

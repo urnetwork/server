@@ -219,6 +219,14 @@ func (self *thrDesk) closesSigned(ctx context.Context, t testing.TB, written map
 	closing.asksThePerson(t)
 }
 
+// The laptop dropped its first branch, whose bundle it erases once its time has passed. Where the phone made the person's
+// vault, the laptop became an admin of it for that, by the Drop the person confirmed (DESIGN-COMPUTE 36.13).
+func (self *thrDesk) keepsBundles() {
+	if slices.Contains(self.closing.statements, "repo_create(vault) by "+userToolPhone) {
+		self.closing.signed("repo_admin by " + userToolLaptop)
+	}
+}
+
 // The person names their laptop and their phone, in the config both follow.
 func (self *thrDesk) nameDevices(ctx context.Context, laptop string, phone string) {
 	self.t.Helper()
