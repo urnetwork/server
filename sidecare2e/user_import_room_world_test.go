@@ -195,6 +195,10 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	logToolFailures(t)
 	self.newGitHost(t)
 	tool := defaultUserToolWorldSettings()
+	if deadline, ok := t.Deadline(); ok {
+		// a case that can't end in time says where it stands, before the process is stopped
+		settings.Timeout = min(settings.Timeout, time.Until(deadline)-45*time.Second)
+	}
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
 	tool.Mail, tool.MailGrants, tool.Person, tool.Models = settings.Mail, settings.MailGrants, settings.Person, settings.Models
