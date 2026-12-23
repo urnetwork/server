@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -71,16 +72,21 @@ func (self *userFindWorld) finish(ctx context.Context, t testing.TB, closing *ca
 	closing.finish(ctx, t)
 }
 
-// The log of Dana's network as every FIND case leaves it: her devices, the phone's key among them, an agent on each app,
-// then each repo her phone made and shared with her.
-func userFindStatements(run *userVariantRun, repos ...string) []string {
-	admitted := "sidecar_admit by " + userStore1Owner
-	statements := []string{admitted, admitted, "key_register by phone", admitted}
-	if run.Variant == userVariantStore {
+// The log of Dana's network as every FIND case leaves it: her devices, the phone's mail key among them where she reads
+// mail there, an agent on each app, then each repo her phone made and shared with her.
+func (self *userFindWorld) statements(repos ...string) []string {
+	admitted, statements := "sidecar_admit by "+userStore1Owner, []string{}
+	if self.Settings.Variant == userVariantStore {
 		// her NAS began the network, and says that it holds the store
-		statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone", "sidecar_admit by nas"}
+		admitted = "sidecar_admit by nas"
+		statements = append(statements, "indexer_set by nas")
 	}
-	statements = append(statements, "repo_create(agents) by "+userFindDeskName, "repo_create(agent) by "+userFindDeskName, "repo_create(agent) by phone")
+	statements = append(statements, admitted, admitted)
+	if slices.Contains(self.Settings.PhoneComponents, sdk.SidecarComponentMail) {
+		statements = append(statements, "key_register by phone")
+	}
+	statements = append(statements, admitted,
+		"repo_create(agents) by "+userFindDeskName, "repo_create(agent) by "+userFindDeskName, "repo_create(agent) by phone")
 	for range repos {
 		statements = append(statements, "repo_create by phone", "repo_grant by phone")
 	}

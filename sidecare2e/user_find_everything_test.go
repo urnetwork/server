@@ -71,7 +71,7 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		}
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: userFindStatements(run, "docs", "code")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: world.statements("docs", "code")})
 		run.Complete()
 	})
 }

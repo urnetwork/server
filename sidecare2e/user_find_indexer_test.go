@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -97,7 +98,7 @@ func runUserFind2(t *testing.T, run *userVariantRun) {
 		world.finish(ctx, t, closing, &userFindClose{
 			repos: []*userFindRepo{journey.farm}, natives: slices.Collect(maps.Values(journey.indexers)), reached: true,
 			others: []*caseNetwork{journey.acme},
-			statements: append(userFindStatements(run, "farm"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
+			statements: append(world.statements("farm"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
 				"sidecar_admit by "+userStore1Owner, "repo_admin by laptop", "indexer_set by laptop", "repo_admin by attic", "indexer_set by attic"),
 		})
 		run.Complete()
@@ -779,7 +780,13 @@ func runUserFind2Lies(t *testing.T, run *userVariantRun) {
 		indexer.checkSizes(t)
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The orchard gate sticks")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{farm}, statements: userFindStatements(run, "farm")})
+		// the two lies, each named once
+		if err := closing.Surprises().Expect("the indexer hides a match and then invents one", sidecartest.CaseSurpriseAlarm, "^search_alarm\\b", 2, 2); err != nil {
+			t.Fatal(err)
+		}
+		world.finish(ctx, t, closing, &userFindClose{
+			repos: []*userFindRepo{farm}, reached: true, statements: append(world.statements("farm"), "indexer_set by "+userFindDeskName),
+		})
 		run.Complete()
 	})
 }

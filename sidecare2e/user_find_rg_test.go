@@ -74,7 +74,7 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "its agent's work", "fn parse_quiet() {}")
 		closing.Screens().Says(userFindDeskName, "its agent's work", "fn parse_quiet() {}")
-		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.core}, statements: userFindStatements(run, "core")})
+		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.core}, statements: world.statements("core")})
 		run.Complete()
 	})
 }
