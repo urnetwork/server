@@ -199,9 +199,10 @@ func checkPar16Report(t testing.TB, style par16Style, report *harnessbench.Paral
 // Dana's laptop on the signed policy.
 type par16Dana struct {
 	*parDesk
-	world  *directComputeWorld
-	caller *directComputeCaller
-	model  *computetest.ScriptedModel
+	closing *caseClose
+	world   *directComputeWorld
+	caller  *directComputeCaller
+	model   *computetest.ScriptedModel
 	// what the stores hold of her runs, and the words of her notes they may not
 	privacy *sidecartest.PrivacyCapture
 	canary  string
@@ -338,6 +339,7 @@ func (self *par16Dana) asks(t testing.TB, ctx context.Context, style string, wai
 	if limit, _ := par16Limits(t, events); !par16Near(limit, foreground) {
 		t.Fatalf("%s held its agent %s for a call, want %s", style, limit, foreground)
 	}
+	self.closing.parRunShown(t, "laptop", agent.Name()+"'s run", events.seen, "Practice is on Thursday.")
 	self.close(t, agent, workspace)
 }
 
@@ -366,6 +368,7 @@ func (self *par16Dana) reads(t testing.TB, ctx context.Context, name, style stri
 	if reason, message := events.settled(t); reason != sidecar.HarnessStopEnded || self.model.Remaining() != 0 {
 		t.Fatalf("%s ended as %q with %d turns unplayed: %s", name, reason, self.model.Remaining(), message)
 	}
+	self.closing.parRunShown(t, "laptop", name+"'s run", events.seen, self.canary, "Read them.")
 	self.close(t, agent, workspace)
 	return events
 }
@@ -440,6 +443,8 @@ func (self *par16Dana) catalog(t testing.TB, ctx context.Context, measuredOn str
 			t.Fatalf("ur models show: %v: %s", err, output)
 		}
 		shown := string(output)
+		self.closing.Screens().Showed("laptop", "ur models show", shown)
+		self.closing.Screens().Says("laptop", "ur models show", "settings measured "+measuredOn)
 		lines := []string{fmt.Sprintf("harness: %s (measured %s)", want.HarnessStrength, measuredOn), "settings measured " + measuredOn + ":",
 			fmt.Sprintf("job_foreground_ms=%d", want.HarnessSettings.JobForegroundMs)}
 		for name, on := range one.report.Enabled {
@@ -494,7 +499,7 @@ func (self *par16Dana) taught(t testing.TB) {
 }
 
 // Dana's laptop on a policy that lists the three models before the bench measured them, and that policy.
-func newPar16Dana(t testing.TB, ctx context.Context, world *directComputeWorld, executable string, first map[par16Style]*par16Measured) (*par16Dana, *computetest.FakeSignedPolicy) {
+func newPar16Dana(t testing.TB, ctx context.Context, world *directComputeWorld, closing *caseClose, executable string, first map[par16Style]*par16Measured) (*par16Dana, *computetest.FakeSignedPolicy) {
 	t.Helper()
 	installBotHiringTee(t, ctx, world)
 	signed := parSignTeePolicy(t, world, 1, func(*sidecar.ComputePolicyModel) []*sidecar.ComputePolicyModel {
@@ -518,7 +523,7 @@ func newPar16Dana(t testing.TB, ctx context.Context, world *directComputeWorld, 
 	// a run takes its session's claim in the member's own vault before it starts
 	prepareUserBotFileRecord(ctx, t, caller.device.Sidecar())
 	privacy := world.T3().Net().Capture()
-	return &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model,
+	return &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), closing: closing, world: world, caller: caller, model: model,
 		privacy: privacy, canary: privacy.CanaryText("PAR-16 private practice note")}, signed
 }
 
@@ -526,20 +531,16 @@ func newPar16Dana(t testing.TB, ctx context.Context, world *directComputeWorld, 
 // release changes the next run again.
 func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16Measured, second *par16Measured) {
 	t.Helper()
+	closing := openParClose(t, "PAR-16", "the case is about how its runs wait, and the close holds the compute accounts to their own lots and charges",
+		"its runs are the Harness's ordinary ones, whose signed record PAR-15 and PAR-17 read back")
 	executable := parDeskExecutable(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		dana, signed := newPar16Dana(t, ctx, world, executable, first)
-		caller := dana.caller
+		dana, signed := newPar16Dana(t, ctx, world, closing, executable, first)
 		checkpoint := func(index uint64) {
 			if stock.cutsAt(index, 3) {
 				// the broker restarts between two runs: the settings are the policy's, which the laptop holds
-				if err := world.Restart(worldBlockComputeLedger); err != nil {
-					t.Fatal(err)
-				}
-				world.awaitBroker(ctx)
-				world.awaitCaller(ctx, caller.device)
-				stock.faults++
+				restartParBroker(t, ctx, world, dana.caller.device, stock)
 			}
 		}
 
@@ -585,6 +586,7 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 		if left := dana.folders(t); len(left) != 0 {
 			t.Fatalf("Dana's closed agents left %v", left)
 		}
+		closing.finish(ctx, t)
 	})
 }
 
