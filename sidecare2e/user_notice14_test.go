@@ -642,8 +642,11 @@ func TestE2eUserNotice14(t *testing.T) {
 			refs, err := laptopRecord.Writer().Append(&sidecar.RecordDraft{
 				Kind: sidecar.RecordKindContext, Source: sidecar.RecordSourceObserved, RunId: &runId, Body: &protocol.ContextBody{Stage: 1, Harness: "codex", Title: title},
 			})
-			if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultId || refs[0].Spooled {
-				t.Fatalf("record a run in the vault %s: %d refs, the first %+v, %v", vaultId, len(refs), slices.Concat(refs, []*sidecar.RecordEntryRef{nil})[0], err)
+			// the run itself is the vault's, and its line in the team record is the second (§8.8's team_record row)
+			if err != nil || len(refs) != 2 || refs[0] == nil || refs[1] == nil || refs[0].LogId != vaultId || refs[1].LogId != team.RecordId() ||
+				refs[0].Spooled || refs[1].Spooled {
+				t.Fatalf("record a run in the vault %s and the team record %s: %d refs, the first %+v, %v", vaultId, team.RecordId(), len(refs),
+					slices.Concat(refs, []*sidecar.RecordEntryRef{nil})[0], err)
 			}
 			if err := laptopRecord.Land(ctx, refs); err != nil {
 				t.Fatal(err)

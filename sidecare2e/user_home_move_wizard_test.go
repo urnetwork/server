@@ -27,7 +27,6 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 const (
@@ -266,36 +265,27 @@ func (self *home4Walk) clash(repoId *sdk.Id) *sdk.SidecarMigrationClash {
 	return nil
 }
 
-// The wizard's question about each repo the store's holder is no admin of, which its other devices made: Sam lets the
-// holder in and has the wizard try again, or leaves the repo where it is, as she does with a list of what listens, which
-// takes no other admin. No screen lets the holder in yet, so her phone signs that statement here. Answers what she left.
-func (self *home4Walk) letHolderIn(ctx context.Context, t testing.TB, world *userVariantWorld, holderId sidecar.Id, answer func(clashId *sdk.Id, choice sidecar.SidecarMigrationResolution)) int64 {
-	t.Helper()
-	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to reach the store's holder", func(ctx context.Context) (bool, error) {
-		return home4Migrations(ctx, t, world.Phone.app).Len() == 1, nil
-	})
-	left := int64(0)
-	clashes := self.settles(ctx, t, "the question about her other devices' repos", sidecar.SidecarMigrationClashed).Clashes
-	for i := range clashes.Len() {
-		clash := clashes.Get(i)
-		repoId := sidecar.Id(clash.RepoId.Bytes())
-		row := world.Phone.app.Core().ConfigFollower().Client().State().Repo(repoId)
-		if !clash.Open || clash.Reason != sidecar.SidecarMigrationClashNoAdmin || row == nil {
-			self.log(t)
-			t.Fatalf("the wizard asks about %+v of %s", clash, row.GetKind())
+// The repos the wizard says, before the move starts, that the store's holder joins the admins of: Sam made them on another
+// device.
+func home4HolderJoins(migration *sdk.SidecarMigration) []*sdk.SidecarMigrationRepo {
+	joins := []*sdk.SidecarMigrationRepo{}
+	for i := range migration.Repos.Len() {
+		if repo := migration.Repos.Get(i); repo.JoinsAdmins {
+			joins = append(joins, repo)
 		}
-		choice := sidecar.SidecarMigrationRetry
-		if row.GetKind() == protocol.RepoKind_REPO_KIND_LISTENERS {
-			choice, left = sidecar.SidecarMigrationSkip, left+1
-		} else {
-			world.FileStatement(ctx, t, bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
-				RepoId: repoId.Bytes(), SidecarId: holderId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
-			})
-		}
-		t.Logf("the %s's wizard asks about a %s: %s", self.device, row.GetKind(), choice)
-		answer(clash.ClashId, choice)
 	}
-	return left
+	return joins
+}
+
+// Requires the review of a move that asked nothing: the holder is an admin of every repo by then.
+func (self *home4Walk) requireNoQuestion(t testing.TB, review *sdk.SidecarMigration) {
+	t.Helper()
+	for i := range review.Repos.Len() {
+		if repo := review.Repos.Get(i); !repo.Admin || repo.JoinsAdmins || review.Clashes.Len() != 0 {
+			self.log(t)
+			t.Fatalf("the review lists %+v, with %d questions", repo, review.Clashes.Len())
+		}
+	}
 }
 
 // The phone's app is killed and opened again, and stands on the store its NAS holds.
@@ -831,19 +821,22 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun) {
 			t.Fatalf("api holds a log to %d that nobody moved", tip)
 		}
 
+		// the wizard says that the NAS joins the admins of her vault, which her phone made
+		if joins := home4HolderJoins(walk.last); len(joins) != 1 || joins[0].Kind != protocol.RepoKind_REPO_KIND_VAULT.String() {
+			walk.log(t)
+			t.Errorf("the wizard says that the NAS joins the admins of %d repos", len(joins))
+		}
+
 		// she starts it on the phone, whose app is killed: the NAS goes on, and the laptop pushes to it meanwhile
 		walk.start(ctx, t, "start the NAS's move on the phone")
-		left := walk.letHolderIn(ctx, t, world, nas.Binding.SidecarId, func(clashId *sdk.Id, choice sidecar.SidecarMigrationResolution) {
-			if answer := walk.resolve(ctx, t, clashId, choice); !answer.Ok {
-				t.Fatalf("answer %s: %+v", choice, answer)
-			}
-		})
 		// the wizard shows what moves, and she starts it again with that read
-		if review := walk.settles(ctx, t, "the review of what moves", sidecar.SidecarMigrationPaused); !review.NeedsReview || review.Reviewed || review.MovedByteCount != 0 ||
+		review := walk.settles(ctx, t, "the review of what moves", sidecar.SidecarMigrationPaused)
+		if !review.NeedsReview || review.Reviewed || review.MovedByteCount != 0 ||
 			walk.repo(t, photos.repoId).ByteCount < 12*home4FileByteCount {
 			walk.log(t)
 			t.Fatalf("the wizard's review reads %+v", review)
 		}
+		walk.requireNoQuestion(t, review)
 		walk.start(ctx, t, "start the reviewed move")
 		if err := world.Phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the app: %v", err)
@@ -910,13 +903,9 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun) {
 		if held := userHome7HostedByteCount(ctx, t, world); held < 12*home4FileByteCount {
 			t.Errorf("the hosted store holds %d bytes of the moved store", held)
 		}
-		userRecoveryWait(ctx, t, "no line on any device but what she left on the NAS", func() (bool, error) {
+		userRecoveryWait(ctx, t, "no line on any device", func() (bool, error) {
 			lines := bars()
-			kind := "none"
-			if 0 < left {
-				kind = "skipped"
-			}
-			return lines["nas"].Kind == kind && lines["nas"].RepoCount == left && lines["phone"].Kind == "none" && lines["laptop"].Kind == "none",
+			return lines["nas"].Kind == "none" && lines["phone"].Kind == "none" && lines["laptop"].Kind == "none",
 				fmt.Errorf("the bars read %+v on the NAS, %+v on the phone, %+v on the laptop", lines["nas"], lines["phone"], lines["laptop"])
 		})
 		awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
