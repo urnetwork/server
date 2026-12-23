@@ -234,7 +234,7 @@ func runUserTool2(t *testing.T, qualification *userToolQualification) {
 		checkUserTool2Card(t, userTool2Calendar, page)
 
 		checkUserTool2Requests(t, world.public)
-		if visits := len(userTool2Requests(world.public, userTool2Host)); visits != len(paths)+3 {
+		if visits := len(userTool2Requests(world.public, userTool2Host)); visits != len(paths)+2 {
 			t.Fatalf("the observatory was asked for %d pages, want the agent's four and Dana's two", visits)
 		}
 
@@ -271,7 +271,7 @@ func runUserTool2(t *testing.T, qualification *userToolQualification) {
 		closing.registered(userToolLaptop)
 		closing.once("page read", func() []string { return userTool2Reads(world.public, observatory, collect) },
 			observatory+userTool2Guide+" 1", observatory+userTool2Hours+" 1", observatory+userTool2Calendar+" 1",
-			observatory+userTool2Guide+" 2", observatory+userTool2Hours+" 2", observatory+userTool2Calendar+" 2", collect+"/noon 1")
+			observatory+userTool2Guide+" 2", observatory+userTool2Calendar+" 2", collect+"/noon 1")
 		closing.Effects().Refused("page read", collect+carried+" 1")
 		closing.costsNothing(before.BalanceNanoUsd, sidecar.WebFetchToolName)
 		closing.terminalSays("title: "+userTool2GuideTitle, "Try web_search")

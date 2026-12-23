@@ -341,7 +341,11 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 	mixed := services.browser(&computetest.FakeOauthConsent{User: "dana", Iss: services.employer.Issuer()})
 	forged := services.browser(&computetest.FakeOauthConsent{User: "dana"})
 	forged.state = "another-sign-in"
-	injected := services.browser(&computetest.FakeOauthConsent{User: "dana", IdTokenClaims: map[string]any{"nonce": "another-sign-in"}})
+	// a code of someone else's sign-in, whose tokens the phone only drops (DESIGN-COMPUTE 25.5)
+	if err := services.google.AddUser(&computetest.FakeOauthUserArgs{Name: "mallory"}); err != nil {
+		t.Fatal(err)
+	}
+	injected := services.browser(&computetest.FakeOauthConsent{User: "mallory", IdTokenClaims: map[string]any{"nonce": "another-sign-in"}})
 	disclosure := "connect:google"
 	for _, attempt := range []struct {
 		what     string
