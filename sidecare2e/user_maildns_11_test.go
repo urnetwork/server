@@ -376,17 +376,26 @@ type maildns11Dials struct {
 func (self *maildns11Dials) open(ctx context.Context, network string, address string) (net.Conn, error) {
 	conn, err := self.dial(ctx, network, address)
 	_, port, _ := net.SplitHostPort(address)
+	// to a mail host or its policy host; what asks DNS tells a datagram socket by its type, so it keeps its own
+	noted := port == "25" || port == "443"
 	if err != nil {
-		self.note(port, "was not opened: %v", err)
+		if noted {
+			self.note(port, "was not opened: %v", err)
+		}
 		return nil, err
 	}
-	self.note(port, "opened")
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.counts == nil {
-		self.counts = map[string]int{}
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if self.counts == nil {
+			self.counts = map[string]int{}
+		}
+		self.counts[port]++
+	}()
+	if !noted {
+		return conn, nil
 	}
-	self.counts[port]++
+	self.note(port, "opened")
 	return &maildns11Conn{Conn: conn, dials: self, port: port}, nil
 }
 
