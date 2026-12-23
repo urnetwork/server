@@ -95,6 +95,7 @@ func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam
 	phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(ben.Root, "Bearer "), sdk.SidecarComponentEvs)
 	t.Cleanup(func() { phone.close(t) })
 	userFindAdmitPhone(ctx, t, benDevices[0], phone.app)
+	awaitMemberVaultOfApp(ctx, t, "Ben's phone", phone.app)
 	sam, _ := invited("sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	side := *world.userVariantWorld
 	side.Network, side.Credential, side.Phone = team.WorldNetwork.T3Network, strings.TrimPrefix(sam.Root, "Bearer "), nil
@@ -207,7 +208,7 @@ func TestE2eUserInst9(t *testing.T) {
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
-				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "member_admit by acme's first device", "sidecar_admit by Ben's phone",
+				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone", "member_admit by acme's first device", "sidecar_admit by Ben's phone",
 			},
 		})
 

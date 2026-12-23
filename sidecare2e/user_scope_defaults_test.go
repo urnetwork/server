@@ -87,6 +87,7 @@ func TestE2eUserScope12(t *testing.T) {
 		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("Sam's phone does not stand: %v", err)
 		}
+		awaitMemberVaultOfApp(ctx, t, "Sam's phone", phone.app)
 		desktop := side.openNative(ctx, t, "desktop")
 		sams := *side
 		sams.Phone = phone
@@ -128,8 +129,8 @@ func TestE2eUserScope12(t *testing.T) {
 		screens.Showed(userScope12Desk, "its listeners", shown)
 		screens.Says(userScope12Desk, "its listeners", waits)
 		notes, plan := userScope12Notes(ctx, t, world.World, team, ana, sam)
-		requireUserScope12Asks(ctx, t, screens, desktop, phone, notes, plan, sam.MemberId)
-		requireUserScope12Notices(ctx, t, screens, team, benComputer)
+		requireUserScope12Asks(ctx, t, screens, desktop, phone, notes, plan)
+		requireUserScope12Notices(ctx, t, screens, benComputer)
 
 		// 3. The later format was in no first head. Ben turns it on from his phone, which names who will pause. api lists
 		// them to a device as it comes online and then hourly, and Sam's desktop is newer than what Ben's phone last read.
@@ -206,10 +207,10 @@ func TestE2eUserScope12(t *testing.T) {
 			},
 			statements: []string{
 				"repo_create(directory) by " + userScope12Ana, "member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana,
-				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben, "member_admit by " + userScope12Ana,
-				"sidecar_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Sam,
+				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben,
+				"repo_create(vault) by " + userScope12Phone, "member_admit by " + userScope12Ana,
+				"sidecar_admit by " + userScope12Ana, "repo_create(vault) by " + userScope12Sam, "sidecar_admit by " + userScope12Sam,
 				"repo_create by " + userScope12Ana, "repo_grant by " + userScope12Ana,
-				"repo_create(vault) by " + userScope12Sam, "repo_create(vault) by " + userScope12Ben,
 			},
 		})
 		qualification.finish(t)
@@ -313,12 +314,8 @@ func userScope12Notes(ctx context.Context, t testing.TB, world *World, team *Wor
 }
 
 // Sam's agent on the new desktop: it writes a plain file at once, and its own instructions only once Sam has said so.
-func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, desktop *userVariantNative, phone *userSdkPhone, notes *sidecar.EvsRepo, plan string, memberId sidecar.Id) {
+func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, desktop *userVariantNative, phone *userSdkPhone, notes *sidecar.EvsRepo, plan string) {
 	t.Helper()
-	// his vault, where his devices keep what waits for him
-	if _, err := phone.app.Core().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true}); err != nil {
-		t.Fatalf("make Sam's vault: %v", err)
-	}
 	written := &userRecordHarnessWriteReply{}
 	if err := s5Wait(ctx, func() error {
 		// the repo's key reaches a new device a moment after its grant
@@ -370,11 +367,8 @@ func requireUserScope12Asks(ctx context.Context, t testing.TB, screens *sidecart
 
 // What a provider sees is each person's to accept: with the release's policy on Ben's computer his app lists every
 // notice unaccepted, a use of a provider is refused by its name, and his yes to one opens that one alone.
-func requireUserScope12Notices(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, team *WorldTeam, computer *sidecart3.T3Device) {
+func requireUserScope12Notices(ctx context.Context, t testing.TB, screens *sidecartest.CaseScreens, computer *sidecart3.T3Device) {
 	t.Helper()
-	if _, err := createWorldMemberVault(ctx, &WorldNetwork{T3Network: team.WorldNetwork.T3Network, Clients: []*sidecart3.T3Device{computer}}); err != nil {
-		t.Fatalf("make Ben's vault: %v", err)
-	}
 	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "scope-12", Clock: sidecar.RealClock{}})
 	if err != nil {
 		t.Fatal(err)
