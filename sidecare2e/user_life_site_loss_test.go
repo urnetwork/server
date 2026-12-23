@@ -386,6 +386,12 @@ func (self *life5Device) reseedWhole(ctx context.Context, t testing.TB, site *li
 		if result != nil {
 			for _, repo := range result.Repos {
 				t.Logf("repo %s: placed %+v, re-seeded %+v, %v", repo.RepoId, repo.Placed, repo.Reseeded, repo.Err)
+				if repo.Reseeded == nil {
+					continue
+				}
+				for _, ref := range repo.Reseeded.Refs {
+					t.Logf("ref %s at %d of %d: stopped %v, its statement %v", ref.RefId, ref.Version, ref.MirrorVersion, ref.Stopped, ref.FileError)
+				}
 			}
 		}
 		t.Fatalf("%s re-seeds its network: %+v, %v", self.Name, result, err)
