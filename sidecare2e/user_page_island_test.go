@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -527,10 +528,9 @@ func TestE2eUserSite3Community(t *testing.T) {
 
 		// its chat is the store's, where the laptop reads it, and stands with the browser gone
 		chat := self.chat(ctx, t, "first", "sam-plans")
-		reader := &home1Laptop{userStore1Journey: &userStore1Journey{world: world}}
 		userRecoveryWait(ctx, t, "the browser's chat on the laptop", func() (bool, error) {
-			shown := reader.record(ctx, t)
-			return strings.Contains(shown, self.asked) && strings.Contains(shown, self.said), errors.New("not there yet")
+			shown, err := world.Laptop.Terminal(ctx, t, "harness", "show", chat).End()
+			return err == nil && strings.Contains(shown, self.asked) && strings.Contains(shown, self.said), fmt.Errorf("ur harness show: %w: %s", err, shown)
 		})
 		if refused := self.export(ctx, t, "first", "export", false); refused.Ok || refused.Code != sidecar.StorageRefusalNotDriver {
 			t.Errorf("a browser exports the store the NAS holds: %s", refused.raw)
