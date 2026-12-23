@@ -11,10 +11,12 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -26,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 )
@@ -170,6 +173,8 @@ type userImportRoomSystem struct {
 	guest string
 	// What root's sessions find in their environment beside the guest's own (giveRoot).
 	rootEnv []string
+	// What those commands print, which the daemon's own errors leave out.
+	rootSaid userImportRoomSaid
 	// The commands of root sessions, under the container's lock.
 	outside []string
 	// See userImportRoomWorldSettings.Workers.
@@ -232,6 +237,7 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 			if self.rootEnv != nil {
 				own := *command
 				own.Env = slices.Concat(command.Env, self.rootEnv)
+				own.Stdout, own.Stderr = self.rootSaid.beside(command.Stdout), self.rootSaid.beside(command.Stderr)
 				command = &own
 			}
 		}()
@@ -275,6 +281,12 @@ func (self *userImportRoomSystem) start(command *sidecar.EnclaveContainerCommand
 	cmd.Dir, cmd.Env = dir, slices.Clone(command.Env)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = command.Stdin, command.Stdout, command.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if terminal, held := command.Stdin.(*os.File); held {
+		if _, err := pty.GetsizeFull(terminal); err == nil {
+			// a person's shell leads a session with its terminal, as the image starts one, or no interrupt reaches what it runs
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+		}
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if err := cmd.Start(); err != nil {
@@ -290,6 +302,32 @@ func (self *userImportRoomSystem) giveRoot(env []string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.rootEnv = env
+}
+
+// What the commands of root's sessions printed, each stream of each beside the others.
+type userImportRoomSaid struct {
+	stateLock sync.Mutex
+	printed   bytes.Buffer
+}
+
+func (self *userImportRoomSaid) Write(data []byte) (int, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.printed.Write(data)
+}
+
+func (self *userImportRoomSaid) String() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.printed.String()
+}
+
+// A command's stream that is kept here too.
+func (self *userImportRoomSaid) beside(stream io.Writer) io.Writer {
+	if stream == nil {
+		return self
+	}
+	return io.MultiWriter(stream, self)
 }
 
 // The commands root sessions ran in the guest itself.
