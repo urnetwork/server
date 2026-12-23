@@ -345,10 +345,12 @@ type s5NativeUr struct {
 	firstPort int
 	// the daemon may not ask the kernel for its clock's state (startUserVariantClockGuarded)
 	clockGuarded bool
-	process      *os.Process
-	done         chan struct{}
-	stop         context.CancelFunc
-	err          error
+	// the daemon logs each collection of its memory (userVariantSettings.CollectorTraced)
+	collectorTraced bool
+	process         *os.Process
+	done            chan struct{}
+	stop            context.CancelFunc
+	err             error
 }
 
 func (self *s5NativeUr) close() {
