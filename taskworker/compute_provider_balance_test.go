@@ -66,6 +66,14 @@ func TestComputeProviderBalanceInstallsOnlyForAnAccount(t *testing.T) {
 			t.Fatalf("a binary without %s installed the check", unlinked)
 		}
 	}
+	// its forecast counts the running enclaves where this binary links their rows, and a rate given to it stands
+	for _, linked := range []bool{false, true} {
+		run := NewComputeProviderBalanceRun(testComputeProviderBalanceArgs(t, engy, computeservice.ComputeProviderIdEngy))
+		installComputeProviderBalanceRun(&work.ComputeJobDeps{}, func(group string) bool { return linked || group != work.ComputeJobGroupEnclaves }, run)
+		if (run.args.Rates != nil) != linked {
+			t.Fatalf("the enclaves' rows linked %v: rates %v", linked, run.args.Rates)
+		}
+	}
 	broken := testComputeProviderBalanceArgs(t, engy, computeservice.ComputeProviderIdEngy)
 	broken.Config = func() (*computeservice.GammaTreasuryConfig, error) { return nil, errors.New("synthetic") }
 	if !installed(testComputeGroupsLinked, broken) {
