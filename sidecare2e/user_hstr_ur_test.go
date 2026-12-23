@@ -16,7 +16,6 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -296,8 +295,6 @@ func TestE2eUserHstr17WebSearch(t *testing.T) {
 			t.Errorf("%d searches were paid for as %+v", searches, counts)
 		}
 		search.book(ctx, world.network.NetworkId, searches)
-		world.closing.causes(sidecartest.CaseSurpriseError, "the world gives the signer no refill account, so its hourly refill has none to draw on",
-			`compute_search_float's pass failed`, 1, 1)
 		search.closes(ctx, world, map[string]string{"a query": userTool1Query, "an objective": userTool1Objective})
 	})
 }
