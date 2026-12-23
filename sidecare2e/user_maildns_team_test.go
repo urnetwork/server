@@ -87,6 +87,8 @@ type userMaildnsWorld struct {
 	// nil without Certificates
 	stack *dnsCertsStack
 	hosts *WorldDnsHosts
+	// nil for a case without the shared close
+	closing *caseClose
 }
 
 func newUserMaildnsWorld(t testing.TB, closing *caseClose, settings *userMaildnsSettings) *userMaildnsWorld {
@@ -126,7 +128,7 @@ func newUserMaildnsWorld(t testing.TB, closing *caseClose, settings *userMaildns
 		}
 	})
 	world, space := newUserSdkWorld(t, adjusts...)
-	self := &userMaildnsWorld{World: world, settings: settings, space: space}
+	self := &userMaildnsWorld{World: world, settings: settings, space: space, closing: closing}
 	hostsSettings := DefaultWorldDnsHostsSettings()
 	if settings.Certificates {
 		self.stack = startDnsCertsOnWorld(t, certs, world)
@@ -242,8 +244,12 @@ func (self *userMaildnsWorld) addTeam(ctx context.Context, t testing.TB, name st
 	}
 	result.mail, err = self.StartMail(ctx, result.laptop, false, smoke.Mail)
 	check(err)
+	// Turning the mail on saves the configuration of a Team whose document names tag:mail once more, and with that save
+	// the laptop lets go of the log before the one it has, which the close reads.
+	check(result.hearLog(ctx))
 	_, err = self.EnableMail(ctx, result.laptop, result.mail, smoke.Mail)
 	check(err)
+	check(result.hearLog(ctx))
 	check(worldAgeMailEnable(ctx, team.NetworkId, smoke.SenderMailAge))
 	zone, err := worldDeviceZone(ctx, result.laptop)
 	check(err)
@@ -253,6 +259,14 @@ func (self *userMaildnsWorld) addTeam(ctx context.Context, t testing.TB, name st
 		t.Fatalf("%s's zone is %q under label %q", name, result.apex, result.label)
 	}
 	return result
+}
+
+// Keeps what the Team's laptop holds of its log for the close, if the case has one.
+func (self *userMaildnsTeam) hearLog(ctx context.Context) error {
+	if self.world.closing == nil {
+		return nil
+	}
+	return self.world.closing.hearLog(ctx, self.laptop.Follower().Client())
 }
 
 // A person who joins the Team with a laptop, on which they turn their mail on, and as an Admin where admin is set.
