@@ -92,6 +92,8 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, networkId, "compute-community-payer", ownerId)
 		restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})
 		defer restore()
+		// the rules before entry 23, by which every paid network's log is api's
+		defer model.Testing_SetNetworkStoragePlanRules(false)()
 		mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 		login := session.NewByJwt(networkId, ownerId, "compute-community-payer", false, false)
 		personal := func() *handler.ComputeApiCaller {
@@ -129,8 +131,19 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 		})
 		paid := mount.networkCaller(retryCtx, login, true)
 		stop()
-		if !aborted.Load() || paid.Community || paid.CommunityOwnerSignedIn || paid.MemberId != nil || !paid.MayBuy() {
+		if !aborted.Load() || paid.Community || paid.LocalLog || paid.CommunityOwnerSignedIn || paid.MemberId != nil || !paid.MayBuy() {
 			tb.Fatalf("paid network with a warm free-tier cache: %+v", paid)
+		}
+		// Without a compute plan its log is on its own devices, and its owner's own sign-in is the payer as on Community.
+		if server.SidecarMgC1Linked() {
+			withoutPlan := model.Testing_SetNetworkStoragePlanRules(true)
+			local := mount.networkCaller(ctx, login, true)
+			apiKey := mount.networkCaller(ctx, login, false)
+			withoutPlan()
+			if local.Community || !local.LocalLog || !local.CommunityOwnerSignedIn || local.MemberId == nil || *local.MemberId != ownerId || !local.MayBuy() ||
+				!apiKey.LocalLog || apiKey.CommunityOwnerSignedIn {
+				tb.Fatalf("a Pro network with its log on its own devices: %+v, and by an API key %+v", local, apiKey)
+			}
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, "UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1", balance.BalanceId, now.Add(-time.Minute)))

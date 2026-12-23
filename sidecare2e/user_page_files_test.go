@@ -44,6 +44,8 @@ const (
 	sitePageFilesNote = "notes/123.md"
 	sitePageFilesLog  = "notes/measures.txt"
 	sitePageFilesBig  = "notes/ledger.txt"
+	// An image, which ur's editor can't take: its card alone shows it (DESIGN-COMPUTE 39.14).
+	sitePageFilesChart = "notes/chart.png"
 	// A record's destination of a file a browser downloaded.
 	sitePageToDownload = 3
 	// What a Worker's memory may grow by while it saves one file: its whole heap's budget (DESIGN 18.4), which the
@@ -211,9 +213,10 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	self.openPage(ctx, t, pageSettings)
 
 	self.texts = map[string]string{
-		sitePageFilesNote: strings.Join([]string{"# This week", "Buy oats and coffee", "Water the plants", "Call the printer on Friday.", "Fix the gate", "Oil the hinge"}, "\r\n") + "\r\n",
-		sitePageFilesBig:  strings.Repeat("Paid the ferry, one crossing.\n", 4*1024*1024/30-40),
-		sitePageFilesLog:  strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1),
+		sitePageFilesNote:  strings.Join([]string{"# This week", "Buy oats and coffee", "Water the plants", "Call the printer on Friday.", "Fix the gate", "Oil the hinge"}, "\r\n") + "\r\n",
+		sitePageFilesBig:   strings.Repeat("Paid the ferry, one crossing.\n", 4*1024*1024/30-40),
+		sitePageFilesLog:   strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1),
+		sitePageFilesChart: "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01",
 	}
 	self.app = self.repo(ctx, t, userFile9Launch, nil)
 	self.docs = self.repo(ctx, t, userFile9Handover, nil)
@@ -567,6 +570,22 @@ func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
 	checkSitePageKept(t, "Export of the log", page.Files(ctx, t, "chat", "export", false), "download", "measures.txt", log)
 	self.awaitTold(ctx, t, self.notes, sitePageFilesLog, log, held.Version, sitePageToDownload)
 	page.Files(ctx, t, "chat", "back")
+
+	chart, picture := self.notes.url+"/"+sitePageFilesChart, self.texts[sitePageFilesChart]
+	_, drawn := self.read(ctx, t, self.notes, sitePageFilesChart)
+	shown := page.Files(ctx, t, "chat", "show", chart)
+	if len(shown.Cards.Cards) != 1 || shown.Cards.Cards[0].Path != chart || !shown.Cards.Cards[0].HandOver || shown.Cards.Cards[0].Kind != "image/png" ||
+		shown.Cards.Cards[0].ReadOnly != userOpenNotHere {
+		t.Fatalf("the image's card is %s", shown)
+	}
+	page.ShareSheet(ctx, t, "chat", "share")
+	checkSitePageKept(t, "Share from the card", page.Files(ctx, t, "chat", "handOver", chart, true), "share", "chart.png", picture)
+	left := page.Files(ctx, t, "chat", "handOver", chart, false)
+	checkSitePageKept(t, "Export from the card", left, "download", "chart.png", picture)
+	if left.Revision != nil || left.Handoff {
+		t.Errorf("the image left an editor behind: %s", left)
+	}
+	self.awaitTold(ctx, t, self.notes, sitePageFilesChart, picture, drawn.Version, open10ToSheet, sitePageToDownload)
 }
 
 // ur.io's Worker saves a file as large as its editor takes within its heap's budget (owner decision 815).

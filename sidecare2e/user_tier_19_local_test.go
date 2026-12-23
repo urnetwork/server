@@ -25,7 +25,8 @@ import (
 
 // TIER-19, Pro. Sam's Pro network keeps its repos on his own devices. His NAS holds the network's store. His phone
 // makes a repo there and writes to it, his laptop reads the file, the plan sheet says "local islands", and the hosted
-// store holds nothing of his. In a fault run the NAS goes away and comes back between the write and the read.
+// store holds nothing of his. He redeems a code, reads his statement and buys credits there with his own sign-in, one yes
+// for each. In a fault run the NAS goes away and comes back between the write and the read.
 func TestE2eUserTier19Local(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "TIER-19", nil)
@@ -38,6 +39,8 @@ func TestE2eUserTier19Local(t *testing.T) {
 			closing.join(worldSettings)
 		})
 		world := newUserVariantBase(t, settings)
+		defer installSite1DeviceGrant(t)()
+		stripe := installTier19Money(t)
 		ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
 		defer cancel()
 		// api's environment, as its main sets it, and what its plan sheet prices from: a seller's shapes and a catalog.
@@ -151,6 +154,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if app := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err); app.NetworkPlan != "network_pro" {
 			t.Fatalf("the app puts Sam's network on %q", app.NetworkPlan)
 		}
+
+		// What his money does takes his own sign-in, since api knows none of his devices.
+		checkTier19OwnersMoney(ctx, t, world, env, stripe)
 
 		// Each device was admitted once, the write is one version, his log holds what his devices signed and no more, his
 		// balance paid for no transfer, and URnetwork's stores hold no object, log, repo or key of his.
