@@ -200,6 +200,10 @@ refusal is the ordinary `Insufficient balance (0).`, which the client sees as
   characters.
 - **Storage**: `services_lead (lead_id, create_time, name, email, company,
   monthly_active_users, monthly_data_budget_byte_count, message, notify_time)`.
+  A daily task deletes a lead 12 months after it was sent
+  (model/services_retention_model.go; owner, 2026-12-23), and `bringyourctl
+  services remove-requests --email=<email>` deletes what one address sent. Neither
+  reaches the Slack channel's copy.
 - **Slack**: posted asynchronously (the response never waits) to the incoming
   webhook in `vault/main/sales.yml`:
 

@@ -163,6 +163,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the durable idempotency records past their expiry
 		// (model/http_idempotency_record_retention.go)
 		work.ScheduleRemoveExpiredHttpIdempotencyRecords(clientSession, tx)
+		// the Services form's requests past their 12 months
+		// (model/services_retention_model.go)
+		work.ScheduleRemoveExpiredServicesRequests(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
 		// the location, latency and speed rows of closed connections, every
 		// 30 s (owner decision 65; model/network_client_connection_dependents_sweep.go)
@@ -713,6 +716,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveExpiredHttpIdempotencyRecords,
 			work.RemoveExpiredHttpIdempotencyRecordsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredServicesRequests,
+			work.RemoveExpiredServicesRequestsPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.SweepOrphanNetworkClientData,
