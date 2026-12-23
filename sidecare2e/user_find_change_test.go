@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -437,23 +438,28 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 	t.Helper()
 	docs := self.docs
 	repo := self.phone.core.EvsClient().Repo(docs.id)
-	keys, err := repo.SlotKeysOf(ctx, nil, []string{userFindPlanPath, userFindOldPath})
-	if err != nil || len(keys) == 0 {
-		t.Fatalf("name the keys of the plan's old versions: %d, %v", len(keys), err)
-	}
-	args := &sidecar.EvsEraseArgs{ErasureId: sidecar.NewId(), Keys: keys, Note: []byte("Dana's old plan")}
-	if _, err := repo.Erase(ctx, args); err != nil {
-		t.Fatalf("erase the plan's old versions: %v", err)
-	}
-	args.Complete, args.Completion = true, true
-	if _, err := repo.Erase(ctx, args); err != nil {
-		t.Fatalf("complete the erasure: %v", err)
+	// each file is gone since the plan was renamed, and its kept versions go now as the app erases them
+	for _, path := range []string{userFindPlanPath, userFindOldPath} {
+		var preview *sidecar.EvsFileErasePreview
+		var err error
+		self.withDryRuns(ctx, t, func() { preview, err = repo.PreviewFileErase(ctx, &sidecar.EvsFileErasePreviewArgs{Path: path}) })
+		if err != nil || !preview.Removed || preview.Route != sidecar.EvsFileEraseHistory || preview.VersionCount == 0 {
+			t.Fatalf("preview the erasure of %s: %+v, %v", path, preview, err)
+		}
+		var erased *sidecar.EvsFileErased
+		self.withDryRuns(ctx, t, func() {
+			erased, err = repo.EraseFile(ctx, &sidecar.EvsFileEraseArgs{PreviewId: preview.PreviewId, ConfirmPath: path, ConfirmWord: sidecar.EvsFileEraseConfirmWord})
+		})
+		// the store serves none of the versions from now on, and deletes their segments a day later
+		if err != nil || erased.State != sidecar.SidecarErasureRewriting {
+			t.Fatalf("erase %s: %+v, %v", path, erased, err)
+		}
 	}
 	docs.erased = true
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
 		if err := waitUserFind(ctx, t, func() error {
 			_, err := agent.core.EvsClient().Repo(docs.id).ReadVersion(ctx, &sidecar.EvsReadArgs{Path: userFindPlanPath, Version: self.rolloutVersion}, io.Discard)
-			if !errors.Is(err, sidecar.ErrEvsErased) {
+			if !errors.Is(err, sidecar.ErrEvsDropped) {
 				return fmt.Errorf("it answers %v", err)
 			}
 			return nil
@@ -467,6 +473,31 @@ func (self *userFind4Journey) erase(ctx context.Context, t testing.TB) {
 		if found := docs.searched(t, agent.ask(ctx, t, older)[0]); len(found.paths) != 0 {
 			t.Fatalf("the %s's search of its whole index still finds %q", agent.name, found.paths)
 		}
+	}
+}
+
+// Runs act while the store answers the dry runs it files for the docs repo: taskworker's job for the hosted store, and
+// the NAS's own.
+func (self *userFind4Journey) withDryRuns(ctx context.Context, t testing.TB, act func()) {
+	t.Helper()
+	if self.Nas != nil {
+		act()
+		return
+	}
+	worker, err := newEvsConcurrencyWorker(self.World)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.close()
+	done, finished := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := worker.runDryRuns(ctx, self.docs.id, 50*time.Millisecond, done)
+		finished <- err
+	}()
+	act()
+	close(done)
+	if err := <-finished; err != nil {
+		t.Fatalf("run the dry runs: %v", err)
 	}
 }
 
