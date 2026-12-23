@@ -757,13 +757,19 @@ func (self *userVariantNative) recentLogs() string {
 	return strings.Join(lines, "\n")
 }
 
-// The last lines its daemon logged, for a failure's message.
+// The last lines its daemon logged, or where it crashed, for a failure's message.
 func (self *userVariantNative) recentLog() string {
 	kept, err := os.ReadFile(self.profile.log)
 	if err != nil {
 		return err.Error()
 	}
 	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
+	// a crash says what it is at its head, above every goroutine's stack
+	if crash := slices.IndexFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ")
+	}); 0 <= crash {
+		return strings.Join(lines[max(0, crash-20):min(len(lines), crash+60)], "\n")
+	}
 	return strings.Join(lines[max(0, len(lines)-60):], "\n")
 }
 
