@@ -639,6 +639,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §21.16's customer routes: a report from the form, the network's own cases, an Owner's or Admin's appeal and
 		// the network's standing (ABUSE-M5-11)
 		router.NewRoute("POST", "/abuse/report", handlers.AbuseReport),
+		router.NewRoute("POST", "/abuse/mail-report", handlers.AbuseMailReport),
 		router.NewRoute("GET", "/abuse/cases", handlers.AbuseCases),
 		router.NewRoute("POST", "/abuse/appeal", handlers.AbuseAppeal),
 		router.NewRoute("GET", "/abuse/status", handlers.AbuseStatus),
