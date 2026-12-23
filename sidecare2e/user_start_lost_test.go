@@ -68,14 +68,7 @@ func TestE2eUserStart4(t *testing.T) {
 		stolen := world.stolen.app
 		allowUserSdkPresence(ctx, t, world.stolen, memberId)
 		if community {
-			for _, end := range [][2]string{
-				{"the NAS still had something to send the phone that was removed", `\[s\]` + caseRedisId + `->\[\]\.\.\.` + world.identity.ClientId.String() + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
-				{"the NAS waits its minute for the phone that was removed", `\[tls\]` + caseRedisId + ` client c=false ` + world.identity.ClientId.String() + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
-			} {
-				if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
-					t.Fatal(err)
-				}
-			}
+			expectUserStartGone(t, closing, "the phone that was removed", world.identity.ClientId.String())
 		}
 
 		// what the phone holds before it is taken: her notes, her address, her laptop, a wake token and her say on new devices

@@ -610,6 +610,19 @@ type userRevokeCli struct {
 	done   <-chan error
 }
 
+// Lets connect log that a device still had something for who, a device that is gone or takes no stream, by its client.
+func expectUserStartGone(t testing.TB, closing *caseClose, who string, clientId string) {
+	t.Helper()
+	for _, end := range [][2]string{
+		{"a device still had something to send ", `\[s\]` + caseRedisId + `->\[\]\.\.\.` + clientId + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+		{"a device waits its minute for ", `\[tls\]` + caseRedisId + ` client c=false ` + clientId + ` completeHandshake failed: tls handshake timeout after 1m0s$`},
+	} {
+		if err := closing.Surprises().Expect(end[0]+who, sidecartest.CaseSurpriseError, end[1], 0, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Lets connect log, for reason, that sessions which were still opening were cut.
 func expectUserStartCutSessions(t testing.TB, closing *caseClose, reason string) {
 	t.Helper()
