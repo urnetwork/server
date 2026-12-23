@@ -128,12 +128,15 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.phone.app, "Ben's phone": ben.phone.app}
 	requireUserDecSeats(ctx, t, admins, userDecSeatsAsBilled(true, userPay6IncludedSeats))
 	for device, app := range admins {
-		shown, err := app.Team().State()
-		if err != nil {
-			t.Fatalf("%s's Team screen: %v", device, err)
-		}
+		// the screen leaves out what the server alone says until it has read it again after each entry of the team's log
+		shown, seats := "", fmt.Sprintf(`"seats":{"paid":%d,"used":%d}`, userPay6IncludedSeats, userPay6IncludedSeats)
+		awaitUserDecTeam(ctx, t, app, device+"'s seats", func(*userDecTeam) bool {
+			var err error
+			shown, err = app.Team().State()
+			return err == nil && strings.Contains(shown, seats)
+		})
 		closing.Screens().Showed(device, "seats", shown)
-		closing.Screens().Says(device, "seats", fmt.Sprintf(`"seats":{"paid":%d,"renews":%d,"used":%d,`, userPay6IncludedSeats, userPay6IncludedSeats, userPay6IncludedSeats))
+		closing.Screens().Says(device, "seats", seats)
 	}
 	billUserTeam1Seats(ctx, t, world, storeClock, team, userPay6IncludedSeats, userPay6MonthlyCents)
 

@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -304,7 +303,7 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *WorldT
 	}
 	back := &controller.NetworkSwitchResult{}
 	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", member.Root, &controller.NetworkSwitchArgs{NetworkId: person.PersonalNetworkId})
-	if err != nil || status == http.StatusOK && (json.Unmarshal(answer, back) != nil || back.ByJwt != "") {
+	if err != nil || status != http.StatusOK || json.Unmarshal(answer, back) != nil || back.ByJwt != "" || back.Error == nil {
 		t.Errorf("the team's provider opened Dee's own network: %d, %v", status, err)
 	}
 	return member
@@ -496,8 +495,8 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *Wo
 	// The directory's removal ended his laptop's client before Ana signed, so it cannot read her signature: once connect's
 	// lease lapses it says by itself that it is out, and never that a signature it did not read says so (§5.6)
 	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "Ed's laptop to say that it is out", func(context.Context) (bool, error) {
-		status := ed.device.Sidecar().Status()
-		return status.State == sidecar.SidecarStateUnenrolled || status.State == sidecar.SidecarStateRevoked, fmt.Errorf("it stands at %s (%s)", status.State, status.Reason)
+		state := ed.device.Sidecar().Status().State
+		return state == sidecar.SidecarStateUnenrolled || state == sidecar.SidecarStateRevoked, nil
 	})
 	verified, err := ed.device.Sidecar().VerifyRevocationClaim(ctx)
 	status := ed.device.Sidecar().Status()
