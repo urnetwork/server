@@ -10,6 +10,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -116,7 +117,7 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
 	self.Phone = self.Receiver.userSdkPhone
 	self.Receiver.takeActs(ctx, t)
-	self.Address = self.Receiver.MakeAddress(ctx, t, home.LocalPart)
+	self.Address = self.makeAddress(ctx, t, home.LocalPart)
 	if settings.LaptopReceives {
 		self.Receiver.awaitServing(ctx, t)
 	}
@@ -130,6 +131,24 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	self.Handset.takeActs(ctx, t)
 	self.Handset.Mail(ctx, t)
 	return self
+}
+
+// Dana's address, made on her laptop once its mail works on the Team's settings and holds her mailbox's key.
+func (self *bw6Team) makeAddress(ctx context.Context, t testing.TB, localPart string) string {
+	t.Helper()
+	mail, address := self.Receiver.Mail(ctx, t), ""
+	self.await(ctx, t, "Dana's laptop to make her address", func() error {
+		alias, err := mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: localPart})
+		if errors.Is(err, sidecar.ErrMailUnbound) || errors.Is(err, sidecar.ErrGkmUnavailable) {
+			return err
+		}
+		if err != nil || alias == nil || !alias.Known || alias.Address == "" {
+			t.Fatalf("make Dana's address %s: %v (%+v)", localPart, err, alias)
+		}
+		address = alias.Address
+		return nil
+	})
+	return address
 }
 
 // One of Dana's own devices, admitted by her first.

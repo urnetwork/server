@@ -153,6 +153,10 @@ func TestE2eUserBw7Enclave(t *testing.T) {
 		}
 
 		// Also: it runs again as another incarnation, with a disk of its own.
+		if err := closing.Surprises().Expect("a service still tries to tell a device that has gone, the first incarnation among them, as the services stop",
+			sidecartest.CaseSurpriseError, `\[tls\][0-9a-f-]{36} client c=false [0-9a-f-]{36} completeHandshake failed: context canceled$`, 0, 4); err != nil {
+			t.Fatal(err)
+		}
 		if stopped := desk.cli.converse(ctx, []userFlAnswer{{question: "Stop " + name, reply: "y"}}, "enclave", "stop", name); stopped.err != nil {
 			t.Fatalf("stop the indexer: %v\n%s", stopped.err, stopped.output)
 		}

@@ -147,11 +147,19 @@ func TestE2eUserBw6(t *testing.T) {
 		var mailboxHead, secretHead bw6Head
 		var first *sidecar.MailBlockPublicationForTest
 		var logVersion uint64
+		// the version the network's log is at, read from its service: the device's own follower may be a statement behind
+		readLogVersion := func() uint64 {
+			client := phone.app.Core().ConfigFollower().Client()
+			if err := client.CatchUp(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return client.Pin().GetVersion()
+		}
 		blocked := finishBw6Cleanup(ctx, t, phone, func(batch int) {
 			if batch == 1 {
 				first = readBw5Publication(ctx, t, phone.Mail(ctx, t))
 				mailboxHead, secretHead = readBw6Head(ctx, t, phone, mailboxId), readBw6Head(ctx, t, phone, first.Repo)
-				logVersion = phone.app.Core().ConfigFollower().Client().Pin().GetVersion()
+				logVersion = readLogVersion()
 			}
 		})
 		if len(blocked) != senderCount || first == nil {
@@ -162,7 +170,7 @@ func TestE2eUserBw6(t *testing.T) {
 		if mailboxId2 != mailboxId || !slices.Equal(secrets, []sidecar.Id{last.Repo}) || first.Repo != last.Repo || last.Version != first.Version+1 {
 			t.Errorf("Dana has the secret repos %v; her block set moved from version %d to %d", secrets, first.Version, last.Version)
 		}
-		if version := phone.app.Core().ConfigFollower().Client().Pin().GetVersion(); version != logVersion {
+		if version := readLogVersion(); version != logVersion {
 			t.Errorf("a Done with no new receiver filed %d statements", version-logVersion)
 		}
 		// bw/<shard>/<name>: eight records, each named by tokens alone, and the block key's and its receipt's family
@@ -410,6 +418,10 @@ func TestE2eUserBw6Limits(t *testing.T) {
 	runBwCase(t, "BW-6", adjustBw5Home("BW-6", nil), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop := bw.Handset, bw.Receiver
 		domain := bw.Domains.Get(t, domainName)
+		// the sender whose block is refused, whom only her own card names
+		bw.closing.Plant(bw.World.T3().Net().Capture(), "sender", "late2@"+domainName)
+		// each of the 5,000 is a record of its own, and on Community the relay carries them to the store and back
+		bw.closing.settings.RelayMostByteCount = 1 << 30
 		subjects := []string{"One sender more", "One sender too many"}
 		for index, subject := range subjects {
 			delivery := newBw5Delivery(domain, fmt.Sprintf("late%d", index+1), "", bw.Address, subject, "What the message says.")
@@ -484,6 +496,8 @@ func TestE2eUserBw6Limits(t *testing.T) {
 			t.Fatalf("the sender of %q has no one card: %+v", subjects[1], review)
 		}
 		key := review.Cards.Get(0).Key
+		bw.closing.Screens().Showed("phone", "refused sender", review.Cards.Get(0).Name+" "+key)
+		bw.closing.Screens().Says("phone", "refused sender", "late2@"+domainName)
 		phone.Decide(ctx, t, key, "block")
 		refused := phone.TryDone(ctx, t, phone.Batch(ctx, t).Review)
 		if refused == nil || refused.Ok || refused.Done || refused.Code != "MAIL_BLOCK_FULL" || refused.Message == "" {
@@ -502,6 +516,7 @@ func TestE2eUserBw6Limits(t *testing.T) {
 			names = append(names, card.Name)
 		}
 		bw.closing.Screens().Showed("phone", "block sender", strings.Join(names, "\n"))
+		bw.closing.Screens().Says("phone", "block sender", refused.Message)
 		if entry := bwEntries(t, history)[key]; entry != nil {
 			t.Errorf("the refused sender stands in the history as %+v", entry)
 		}

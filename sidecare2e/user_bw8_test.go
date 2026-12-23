@@ -113,8 +113,28 @@ func awaitBw8Job(ctx context.Context, t testing.TB, device *bwApp, key string, w
 func approveBw8(ctx context.Context, t testing.TB, person *casePerson, device *bwApp, lists ...*bw8List) {
 	t.Helper()
 	for _, list := range lists {
-		person.approve(ctx, t, device.Name, device.app, &casePersonCard{
+		item := person.approve(ctx, t, device.Name, device.app, &casePersonCard{
 			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{list.host},
+		})
+		approvalId, err := sidecar.IdFromBytes(item.ApprovalId.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Her yes reaches the vault in the device's next push, a moment after the tap, and the gate at its next look
+		// there. A test that moves the clock a minute on at once would bring the job's next try before both, as no
+		// person's minute does.
+		device.home.await(ctx, t, "the "+device.Name+"'s record to hold the yes to "+list.Name, func() error {
+			if err := device.stock.Inbox().Poll(ctx); err != nil {
+				return err
+			}
+			status, err := device.stock.Inbox().Status(approvalId)
+			if err != nil {
+				return err
+			}
+			if status.State == sidecar.ApprovalStatusPending {
+				return errors.New("the request still waits")
+			}
+			return nil
 		})
 	}
 }
