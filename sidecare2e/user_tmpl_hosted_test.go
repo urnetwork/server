@@ -19,7 +19,8 @@ import (
 // terminal read through her own connection to the git host. Reading it writes nothing anywhere and calls no model.
 func TestE2eUserTmpl1(t *testing.T) {
 	variant := newUserVariantRun(t, "TMPL-1", userVariantHosted)
-	withTmplHostedWorld(t, "dana-hosted-preview", tmplInstallPreviews(), nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	closing := closeTmpl(t, "TMPL-1", nil)
+	withTmplHostedWorld(t, closing, "dana-hosted-preview", tmplInstallPreviews(), nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for surface, programs := range map[string]*sdk.SidecarPrograms{"the desktop app": world.laptop.app.Programs(), "the phone": world.phone.app.Programs()} {
 			raw, err := programs.Templates()
 			if err != nil {
@@ -35,6 +36,9 @@ func TestE2eUserTmpl1(t *testing.T) {
 		if fetched := world.own.web.Requests(); len(fetched) != 0 {
 			t.Fatalf("a preview fetched a tool: %+v", fetched)
 		}
+		closing.Effects().Refused(tmplDelivery, tmplInstallApi+": Install Guardrails 1.0")
+		closing.settings.Privacy.UnshownKindReasons["the source"] = tmplHostedUnshown
+		world.closes(ctx, t, 0, nil, map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi})
 	})
 	variant.Complete()
 }
@@ -46,10 +50,11 @@ func TestE2eUserTmpl1(t *testing.T) {
 func TestE2eUserTmpl2(t *testing.T) {
 	const jobs, edge = "acme/jobs", "acme/edge"
 	qualification := qualifyUserReview(t, "TMPL-2", 3)
+	closing := closeTmpl(t, "TMPL-2", nil)
 	generated := tmplInstallGo(0)
 	generated[tmplHostedMarker] = "a generator reads this\n"
 	repositories := map[string]map[string]string{"api": tmplInstallOld(), "jobs": generated, "edge": tmplInstallGo(0)}
-	withTmplHostedWorld(t, "dana-hosted-install", repositories, tmplHostedArtifact, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedWorld(t, closing, "dana-hosted-install", repositories, tmplHostedArtifact, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		programs, before := world.laptop.app.Programs(), world.installCounts(ctx, t)
 		preview := world.preview(t, "guardrails", tmplInstallApi)
 		request, card := world.ask(ctx, t, &sidecar.ProgramTemplateRequest{Template: "guardrails", Repository: tmplInstallApi}, preview)
@@ -112,9 +117,12 @@ func TestE2eUserTmpl2(t *testing.T) {
 		}
 		world.allow(ctx, t, world.card(ctx, t, approvalId, edge, "Guardrails"))
 		requireTmplInstallSays(t, "ur program new", world.laptop.confirm(t, ctx, "File this template, its schedule and first run for approval?", "y", command...), "branch ur/guardrails/install\n", "Pull request #1\n")
+		closing.Effects().Did(tmplDelivery, edge+": Install Guardrails 1.0")
 		refuseTmplInstallAgent(ctx, t, world.tmplChecksWorld, edge)
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplInstallCanary, "repository": tmplInstallApi, "finding": "is not checked", "branch": "ur/guardrails/install"})
 		qualification.checkpoint(t, world.World)
+		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, progApproval(tmplChecksRunner), tmplApproved),
+			map[string]string{"the source": tmplInstallCanary, "the repository": tmplInstallApi, "a finding": "is not checked"})
 		qualification.finish(t)
 	})
 }

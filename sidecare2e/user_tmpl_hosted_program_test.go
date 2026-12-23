@@ -28,11 +28,12 @@ import (
 func TestE2eUserTmpl7(t *testing.T) {
 	const web, engine = "acme/web", "acme/engine"
 	qualification := qualifyUserReview(t, "TMPL-7", 2)
+	closing := closeTmpl(t, "TMPL-7", nil)
 	repositories := map[string]map[string]string{"web": tmplChecksWeb(), "engine": {
 		"Cargo.toml": "[package]\nname = \"engine\"\n", "Cargo.lock": "version = 4\n",
 		"src/lib.rs": "// " + tmplChecksCanary + "\npub fn double(value: u32) -> u32 {\n    value * 2\n}\n\n#[test]\nfn doubles() {}\n",
 	}}
-	withTmplHostedWorld(t, "dana-hosted-pins", repositories, tmplHostedQuiet, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedWorld(t, closing, "dana-hosted-pins", repositories, tmplHostedQuiet, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		preview := world.preview(t, "guardrails", web)
 		index := slices.IndexFunc(preview.Checks, func(check sidecar.ProgramTemplateCheck) bool { return check.Tool == "Biome" })
 		if index < 0 {
@@ -93,8 +94,9 @@ func TestE2eUserTmpl7(t *testing.T) {
 		if calls := len(world.model.Calls()); calls != 0 {
 			t.Fatalf("the first runs called a model %d times", calls)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": engine, "finding": "Unexpected any. Specify", "command": "cargo clippy --locked"})
 		qualification.checkpoint(t, world.World)
+		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, 4), map[string]string{"the source": tmplChecksCanary, "the repository": engine, "a finding": "Unexpected any. Specify"})
 		qualification.finish(t)
 	})
 }
@@ -103,11 +105,12 @@ func TestE2eUserTmpl7(t *testing.T) {
 // recorded once by build1, and a change's own findings are noted on its lines, an export nothing uses among them.
 func TestE2eUserTmpl10(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-10", 2)
+	closing := closeTmpl(t, "TMPL-10", nil)
 	guarded, repositories := tmplChecksGuardedRepositories(), map[string]map[string]string{}
 	for _, row := range guarded {
 		repositories[row.name] = row.files
 	}
-	withTmplHostedWorld(t, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedWorld(t, closing, "dana-hosted-guard", repositories, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		for i, row := range guarded {
 			if i == len(guarded)/2 {
 				qualification.checkpoint(t, world.World)
@@ -119,8 +122,9 @@ func TestE2eUserTmpl10(t *testing.T) {
 		if len(world.git.Pushes()) != len(guarded) || len(world.model.Calls()) != 0 {
 			t.Fatalf("six first runs made %d pushes and %d model calls", len(world.git.Pushes()), len(world.model.Calls()))
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"source": tmplChecksCanary, "repository": "acme/engine", "finding": "This expression contains a magic number"})
 		qualification.checkpoint(t, world.World)
+		closing.settings.Privacy.UnshownKindReasons["the source"], closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown, tmplHostedUnshown
+		world.closes(ctx, t, 0, slices.Repeat(tmplApproved, len(guarded)), map[string]string{"the source": tmplChecksCanary, "the repository": "acme/engine", "a finding": "This expression contains a magic number"})
 		qualification.finish(t)
 	})
 }
@@ -137,9 +141,10 @@ func TestE2eUserTmpl16(t *testing.T) {
 func TestE2eUserTmpl17(t *testing.T) {
 	const web = "acme/web"
 	qualification := qualifyUserReview(t, "TMPL-17", 2)
+	closing := closeTmpl(t, "TMPL-17", nil)
 	api := tmplInstallGo(0)
 	api["api/client.go"] = "package api\n\nimport \"net/http\"\n\nfunc Ping() {\n\tresponse, _ := http.Get(\"https://api.example\")\n\t_ = response\n}\n"
-	withTmplHostedWorld(t, "dana-hosted-update", map[string]map[string]string{"api": api, "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	withTmplHostedWorld(t, closing, "dana-hosted-update", map[string]map[string]string{"api": api, "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		installed := world.installs(ctx, t, world.preview(t, "guardrails", tmplInstallApi))
 		hers := world.installs(ctx, t, world.preview(t, "guardrails", web))
 		dana := world.programs(t)
@@ -170,6 +175,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if dry.PreviewSha256 != preview.PreviewSha256 || !proposal.Proposal || proposal.CanInstall || merged == nil || merged.Action != "merge" || !strings.Contains(merged.After, tmpl17Done) || !strings.HasSuffix(merged.After, tmpl17Hers) {
 			t.Fatalf("the terminal's dry run is of %s, and the copy she changed gets %+v", dry.PreviewSha256, proposal.Changes)
 		}
+		world.shows(tmplLaptop, "the app's update of the copy she changed", merged.After, strings.TrimSpace(tmpl17Hers))
 		mine.PreviewSha256 = proposal.PreviewSha256
 		if answer, err := world.laptop.app.Programs().Install(tmplRequest(t, mine)); err == nil {
 			t.Fatalf("a proposal was installed over her changes: %s", answer)
@@ -228,8 +234,10 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if version := dana.version(ctx, t, installed.Program); version.Program.Template.Version != "1.1" || dana.page(t, installed.Program).TemplateUpdate != nil {
 			t.Fatalf("the updated program is at %s", version.Program.Template.Version)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"repository": tmplInstallApi, "her words": strings.TrimSpace(tmpl17Hers), "finding": "response body must be closed"})
 		qualification.checkpoint(t, world.World)
+		closing.settings.Privacy.UnshownKindReasons["a finding"] = tmplHostedUnshown
+		world.closes(ctx, t, 0, slices.Concat(tmplApproved, tmplApproved, tmplApproved, progApproval(tmplChecksRunner)),
+			map[string]string{"the repository": tmplInstallApi, "her words": strings.TrimSpace(tmpl17Hers), "a finding": "response body must be closed"})
 		qualification.finish(t)
 	})
 }
@@ -240,7 +248,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 func TestE2eUserTmpl18(t *testing.T) {
 	const web = "acme/web"
 	qualification := qualifyUserReview(t, "TMPL-18", 2)
-	withTmplHostedWorld(t, "dana-hosted-share", map[string]map[string]string{"api": tmplInstallGo(0), "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
+	closing := closeTmpl(t, "TMPL-18", nil)
+	withTmplHostedWorld(t, closing, "dana-hosted-share", map[string]map[string]string{"api": tmplInstallGo(0), "web": tmplInstallGo(0)}, nil, func(ctx context.Context, t testing.TB, world *tmplHostedWorld) {
 		installed := world.installs(ctx, t, world.preview(t, "guardrails", tmplInstallApi))
 		dana := world.programs(t)
 		dana.laptop.serve(t, sidecar.ProgramExportDaemonMethods(dana.laptop.daemon))
@@ -253,6 +262,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 			t.Fatal(err)
 		}
 		sam := tmpl18Sam(ctx, t, world.World, world.model, userReviewRuntimeDirectory(t))
+		sam.closing = closing
 		tmpl18Copy(ctx, t, sam, path, fmt.Sprintf("%x", sha256.Sum256(data)), program)
 		if row := dana.page(t, program.Id).Program; row.TemplateOrigin != tmpl18Unchanged {
 			t.Fatalf("Sam's edit changed Dana's program to %q", row.TemplateOrigin)
@@ -274,8 +284,12 @@ func TestE2eUserTmpl18(t *testing.T) {
 		if len(world.git.Pushes()) != pushes || len(tmplChecksPulls(t, world.tmplChecksWorld, web)) != 0 {
 			t.Fatalf("a request Dana turned down reached %s", web)
 		}
-		checkUserReviewPrivate(t, world.World, map[string]string{"repository": web, "her words": strings.TrimSpace(tmpl18Sams)})
+		closing.Effects().Refused(tmplDelivery, web+": Install Guardrails 1.0")
 		qualification.checkpoint(t, world.World)
+		const words = "Sam's own words"
+		closing.settings.Privacy.UnshownKindReasons[words] = "a program's page shows whose it is, and the words stand in its signed definition"
+		tmplRecord(closing, "Sam's vault", sam.vault, nil, nil, sam.writer)
+		world.closes(ctx, t, 1, slices.Concat(tmplApproved, []tmplEntry{tmplAsked, tmplAnswered}), map[string]string{"the repository": web, words: strings.TrimSpace(tmpl18Sams)})
 		qualification.finish(t)
 	})
 }
