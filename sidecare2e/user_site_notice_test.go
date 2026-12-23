@@ -52,7 +52,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	services, repoId := self.connectNotes(ctx, t)
 	notes := services.microsoftNotes
 	notes.keep("Boiler", siteNoticeNote)
-	pageSettings.Release = newSitePageRelease(services.policies, services.signed, nil)
+	pageSettings.Release = newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	self.openPage(ctx, t, pageSettings)
 	page := self.page
 	self.sealToPage(ctx, t, repoId)
@@ -94,7 +94,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self.reviseNotes(ctx, t, services, func(text *sidecar.ComputePolicyDisclosure) {
 		text.Revision, text.Locales[0].Summary = text.Revision+1, siteNoticeReworded
 	})
-	bot = self.reopenOn(ctx, t, newSitePageRelease(services.policies, services.signed, nil), bot)
+	bot = self.reopenOn(ctx, t, newSitePageRelease(self.browser, services.policies, services.signed, nil), bot)
 	if item := self.sameText(ctx, t); !item.Covered || item.Version != 2 || item.Revision != 1 || item.Summary != siteNoticeReworded {
 		t.Fatalf("the page shows other words as %+v", item.ComputeDisclosureView)
 	}
@@ -111,7 +111,7 @@ func runUserSafe2Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		text.Version, text.Revision, text.GraceDays = text.Version+1, 0, 0
 		text.Locales[0].Exposed = append(text.Locales[0].Exposed, siteNoticeFact)
 	})
-	newest := newSitePageRelease(services.policies, services.signed, nil)
+	newest := newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	bot = self.reopenOn(ctx, t, newest, bot)
 	if item := self.sameText(ctx, t); item.Covered || !slices.Contains(item.Exposed, siteNoticeFact) {
 		t.Fatalf("the page shows the changed fact as %+v", item.ComputeDisclosureView)

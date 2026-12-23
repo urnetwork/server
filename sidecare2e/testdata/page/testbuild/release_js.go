@@ -2,8 +2,8 @@
 
 // Added to sidecarwasm in the page a case opens (build.sh). A release carries the compute policy and the featured skills
 // its signers passed, and this checkout carries neither. Where a case gives the page a release of its own, the page
-// verifies that policy under the case's release key and reads that list, as every other device of the world does through
-// the same seams. A page with none given is as the build without this file.
+// verifies that policy under the case's release key, reads that list and offers the models that release lists, as every
+// other device of the world does through the same seams. A page with none given is as the build without this file.
 
 package main
 
@@ -25,6 +25,8 @@ type testPageRelease struct {
 	// featured.json, and what its names are reserved for.
 	Featured   []byte                                            `json:"featured"`
 	Identities map[string]sidecar.ProgramFeaturedIdentityForTest `json:"identities"`
+	// infer_manifest.json; none leaves the one this build embeds.
+	Manifest json.RawMessage `json:"manifest"`
 }
 
 func init() {
@@ -39,6 +41,11 @@ func init() {
 	if release.Featured != nil {
 		if _, err := sidecar.SetProgramFeaturedReleaseForTest(release.Featured, release.Identities); err != nil {
 			panic("the case's featured skills: " + err.Error())
+		}
+	}
+	if release.Manifest != nil {
+		if err := sidecar.SetInferReleaseManifestForTest(release.Manifest); err != nil {
+			panic("the case's models: " + err.Error())
 		}
 	}
 	if release.Policy != nil {
