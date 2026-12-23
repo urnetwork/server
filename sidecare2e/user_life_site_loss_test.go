@@ -748,6 +748,15 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		if err := team.Sync(ctx, revoked.GetVersion()); err != nil {
 			t.Fatal(err)
 		}
+		// The keys the revocation turned have long reached everybody by the time the site is lost. A group re-formed from
+		// an older key than another device holds is refused there.
+		for _, device := range []*life5Device{laptop, desktop, ben} {
+			for _, repoId := range []sidecar.Id{configRepoId, planRepoId} {
+				if _, err := worldKeysAwaitGeneration(ctx, device.T3Device, repoId, 2, defaultWorldKeysSettings()); err != nil {
+					t.Fatalf("%s's key after the revocation: %v", device.Name, err)
+				}
+			}
+		}
 		if err := worldNameHostedStore(ctx, closet.NetworkId, false); err != nil {
 			t.Fatal(err)
 		}
@@ -825,6 +834,10 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			t.Fatalf("the log goes on at %d, want %d", result.Resumed.GetVersion(), before.GetVersion()+1)
 		}
 		if err := team.Sync(ctx, result.Resumed.GetVersion()); err != nil {
+			for _, device := range []*life5Device{laptop, desktop, ben} {
+				client := device.Follower().Client()
+				t.Logf("%s follows the log at %d: %v", device.Name, client.Pin().GetVersion(), client.FollowError())
+			}
 			t.Fatal(err)
 		}
 		if err := laptop.newToken(ctx, site, "sockets"); err != nil {
