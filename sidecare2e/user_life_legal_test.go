@@ -156,7 +156,8 @@ func TestE2eUserLife3(t *testing.T) {
 		clientKey := capture.Canary("stored binding public key")
 		signatures := capture.Canary("stored binding signatures")
 		clientId := server.NewId()
-		earlyBindingTime := clock.Now().Add(-time.Minute)
+		// within the plan, which begins a minute before its grant: a device enrolled before it keeps the network's store at home
+		earlyBindingTime := clock.Now().Add(-time.Second)
 		otherDeviceId, otherClientId := server.NewId(), server.NewId()
 		otherKey := capture.Canary("out-of-scope binding public key")
 		otherSignatures := capture.Canary("out-of-scope binding signatures")
@@ -701,7 +702,7 @@ func requireUserLife3Production(t testing.TB, file model.AbuseProduction, reques
 		}
 		if unavailableNames[name] {
 			if section.State != "unavailable" || section.Reason == "" || len(section.Records) != 0 {
-				t.Fatalf("section %s did not disclose its missing source", name)
+				t.Fatalf("section %s says %s of its missing source, with the reason %q and %d records", name, section.State, section.Reason, len(section.Records))
 			}
 			continue
 		}
