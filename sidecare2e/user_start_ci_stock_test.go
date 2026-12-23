@@ -549,10 +549,10 @@ func (self *userStart3World) checkScope(ctx context.Context, t testing.TB, runne
 		if err != nil {
 			t.Fatal(err)
 		}
-		if held := slices.ContainsFunc(holders, func(holder sidecar.GkmHolder) bool {
-			return holder.Kind == sidecar.GkmHolderAgent && bytes.Equal(holder.Id, runner.Binding.SidecarId.Bytes())
-		}); held != want {
-			t.Errorf("the %s holds a wrap of the key of %s: %t", runner.Name, repoId, held)
+		// DESIGN 10.5: while the key's Delegation lives, its wrap is the one that a job it admitted reads by
+		_, delegated := holders.DelegationRecipient(row.GetDelegationId())
+		if own := holders.Contains(sidecar.GkmHolderAgent, runner.Binding.SidecarId.Bytes()); own || delegated != want {
+			t.Errorf("a wrap of the key of %s is held by the %s's Delegation: %t, by the job itself: %t", repoId, runner.Name, delegated, own)
 		}
 	}
 }
