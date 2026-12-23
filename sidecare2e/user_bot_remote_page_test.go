@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -140,6 +141,28 @@ func (self *userBot5Page) hear(ctx context.Context, t testing.TB, what string, f
 	}); err != nil {
 		t.Fatalf("the page did not hear %s in %d events: %v\n%s\n%s", what, len(self.heard), err, self.page.diagnosis(), self.Laptop.recentLogs())
 	}
+}
+
+// Waits for the laptop's model to reach a turn, and says what the laptop did instead.
+func (self *userBot5Page) awaitStall(ctx context.Context, t testing.TB, terminal *userVariantTerminal, desk *computetest.ScriptedModel, stall *computetest.ScriptedStall, label string) {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	select {
+	case <-stall.Reached():
+		return
+	case <-waitCtx.Done():
+	}
+	lines := []string{}
+	for _, call := range desk.Calls() {
+		last := userBot4LastModelMessage(call)
+		lines = append(lines, fmt.Sprintf("the model read %s: %.300q", last.Role, last.Text()))
+	}
+	for _, event := range self.desktopEvents(ctx, t).Events {
+		lines = append(lines, fmt.Sprintf("the laptop's event: %.500s", event))
+	}
+	t.Fatalf("%s did not reach its fixture pause, %d turns left: %v\n%s\nthe terminal:\n%s\n%s",
+		label, desk.Remaining(), waitCtx.Err(), strings.Join(lines, "\n"), terminal.screen(), self.Laptop.recentLogs())
 }
 
 // The desktop's own events of its agent, from its daemon.
@@ -290,7 +313,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		droppedAt = self.heard[len(self.heard)-1].Seq
 	}
 	first.Release()
-	waitUserBot5Stall(ctx, t, follow, "the follow-up, past the change that waits")
+	self.awaitStall(ctx, t, terminal, desk, follow, "the follow-up, past the change that waits")
 	resumeAt := userBot5LastShown(t, self.desktopEvents(ctx, t))
 	if resumeAt <= droppedAt {
 		t.Fatalf("the laptop's agent did nothing while the page was away: its events end at %d", resumeAt)
