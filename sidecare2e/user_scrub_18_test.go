@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -194,21 +195,27 @@ func userScrub18Rewritten(placeCount int, computers ...sidecar.Id) func(progress
 	}
 }
 
-// Ben's copy of the Team's record, which he made and reads as an Admin.
+// Ben's copy of the Team's record, which he administers and reads as an Admin.
 type userScrub18Audit struct {
 	logId  sidecar.Id
 	record *sidecar.SidecarRecord
 }
 
-// Ben makes the Team's record before Dana's run, and her laptop learns of it.
+// Ben takes the Team's record on before Dana's run, and her laptop learns of it: the Owner's device that filed the record makes
+// his its admin.
 func newUserScrub18Audit(ctx context.Context, t testing.TB, desk *userParDesk) *userScrub18Audit {
 	t.Helper()
 	ben, team := desk.team.admin, desk.team.team
-	log, err := team.RecordRepo(ben)
+	audit := &userScrub18Audit{logId: team.RecordId()}
+	pin, err := team.FileStatement(ctx, team.Owner.Devices()[0], bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
+		RepoId: audit.logId.Bytes(), SidecarId: ben.Sidecar().Identity().SidecarId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
+	})
 	if err != nil {
-		t.Fatalf("Ben makes the Team's record: %v", err)
+		t.Fatalf("make Ben's device an admin of the Team's record: %v", err)
 	}
-	audit := &userScrub18Audit{logId: log.RepoId()}
+	if _, err := ben.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatalf("Ben's device does not learn that it is one: %v", err)
+	}
 	if _, err := team.Grant(ctx, ben, audit.logId, desk.team.ben.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
 		t.Fatalf("Ben takes the Team's record in: %v", err)
 	}
