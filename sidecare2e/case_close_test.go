@@ -447,7 +447,7 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	sidecarSettings.EventTee = func(name string, event sidecar.SidecarEvent) {
 		surprises.Listen(name, true)
 		if self.alarms(event.Kind) {
-			surprises.Alarm(name, string(event.Kind), string(event.Reason))
+			surprises.Alarm(name, string(event.Kind), strings.TrimSpace(string(event.Reason)+" "+string(event.HeadAlarm)+string(event.RecordAlarm)))
 		}
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {

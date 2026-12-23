@@ -231,6 +231,10 @@ func runUserHome10Store(t *testing.T, run *userVariantRun) {
 					t.Fatalf("a phone follows Sam's policy: %v", err)
 				}
 			}
+			// what the close reads of the log at the end, past the bases a client lets go of
+			if err := closing.hearLog(ctx, sam.app.Core().ConfigFollower().Client()); err != nil {
+				t.Fatalf("Sam's phone reads its log: %v", err)
+			}
 			return version
 		}
 
