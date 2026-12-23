@@ -259,6 +259,7 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 			statements: []string{
 				"sidecar_admit by writer", "repo_create by writer", "repo_grant by writer", "repo_create by writer", "repo_grant by writer",
 			},
+			uncounted: life6EvsUncounted,
 		})
 		closing.finish(ctx, t)
 		if err := world.Stop(WorldBlockEvs); err != nil {

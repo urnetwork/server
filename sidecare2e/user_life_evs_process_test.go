@@ -124,6 +124,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{writer.SidecarId: "writer", network.Clients[1].Sidecar().Identity().SidecarId: "reader"},
 			files:       []*caseRepoFile{{repo: writerRepo, path: acks[0].path, versions: versions}},
 			statements:  []string{"sidecar_admit by writer", "repo_create by writer", "repo_grant by writer"},
+			uncounted:   life6EvsUncounted,
 		})
 		closing.finish(ctx, t)
 		// The last successful child must drain cleanly too.
@@ -170,6 +171,9 @@ func openLife6EvsRepos(ctx context.Context, t testing.TB, world *World) (network
 	}
 	return network, writerEvs.Repo(repoId), readerEvs.Repo(repoId), writer
 }
+
+// Why the close has no count of what crossed such an evs.
+const life6EvsUncounted = "evs is an older release's own process, which reports its usage to the world's quota and counts nothing in this one"
 
 // The close of a case whose evs is a separate process, stopped and started under the world's devices.
 func newLife6EvsClose(t *testing.T) *caseClose {
