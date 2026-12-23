@@ -589,10 +589,6 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 		world.addRoom(ctx, t)
 		api, web := world.install(ctx, t, "guardrails", "acme/api"), world.install(ctx, t, "guardrails", "acme/web")
 		installed := world.version(ctx, t, api.Program)
-		store, err := world.laptop.core.ProgramStore()
-		if err != nil {
-			t.Fatal(err)
-		}
 		changed := tmplEdits(t, world.laptop, web.Program, tmpl17Hers)
 		if !changed.Reapprove {
 			t.Fatalf("the app does not say that acme/web's schedule waits for her: %+v", changed)
