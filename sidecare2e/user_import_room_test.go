@@ -4,10 +4,9 @@
 // during setup, and what it answers of the import while it runs. No deployment supplies this provider yet, so the
 // product's side of it is the seam of sidecar/program_import_rooms_testhooks.go and nothing here is evidence of one.
 //
-// The broker refuses every call of an agents' enclave but the read of its own row (computeservice/engine.go), so no
-// room can list or pay for a remote model yet. A room here therefore runs the local model of its own host, which its
-// sponsor's settings name for each tier. The owner still demands the approved model's name in what it observes, so
-// that one field says what was approved and not what ran.
+// A room here runs the local model of its own host, which its sponsor's settings name for each tier, unless its case
+// asks for the approved model itself (user_import_room_remote_test.go). The owner still demands the approved model's
+// name in what it observes, so over a local model that one field says what was approved and not what ran.
 package sidecare2e
 
 import (
@@ -46,6 +45,8 @@ type userImportRoom struct {
 	binding   *sidecar.EnclaveSshBinding
 	served    chan struct{}
 	model     *userImportRoomModel
+	// The room's own way to the approved model, nil where it runs its host's local one. Set with model.
+	remote *sidecar.EnrolledDirectInferTest
 
 	stateLock sync.Mutex
 	claim     sidecar.ProgramImportClaimForTest

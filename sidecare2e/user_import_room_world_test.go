@@ -98,6 +98,10 @@ type userImportRoomWorldSettings struct {
 	SignsAgents bool
 	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
 	Models []*sidecar.InferManifestModel
+	// Lets the rooms' containers take a command with a person's private values (user_import_room_private_test.go).
+	Private bool
+	// What signs for the person's presence on their phone; nil for a phone with no such check.
+	Presence sdk.SidecarPresenceSigner
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// Answers what the desk fetches its policy and tickets from in place of the world's host. Nil for that host.
@@ -106,6 +110,9 @@ type userImportRoomWorldSettings struct {
 	ComputerCount int
 	// Adjusts each computer before it enrolls, after the world's own.
 	Computer func(*sidecar.SidecarSettings)
+	// The rooms run the approved model itself, a direct one of the compute fixture that Dana's settings name, on her
+	// credits (user_import_room_remote_test.go), and not their host's local one.
+	RemoteModel bool
 }
 
 type userImportRoomWorld struct {
@@ -171,6 +178,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
 	tool.Mail, tool.MailGrants, tool.Person, tool.Models = settings.Mail, settings.MailGrants, settings.Person, settings.Models
+	tool.Presence = settings.Presence
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -335,7 +343,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	if self.settings.Measured != nil {
 		self.enclaves.image.PayloadRootSha256 = self.settings.Measured.image.PayloadRootSha256()
 	}
-	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
+	extension := &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			self.enclaves.pinRooms(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
@@ -365,7 +373,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			}
 		},
 		deps: self.installEnclaveRoutes,
-	})
+	}
+	self.widenRemoteModel(extension)
+	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, extension)
 	self.enclaves.policy, self.enclaves.signed, self.enclaves.tickets = self.compute.fakePolicy, self.compute.policy, self.compute.tickets
 	self.enclaves.providers = self.compute.settings.Providers
 	self.enclaves.admitProvider()
@@ -476,6 +486,9 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 				if _, err := core.OpenMemberReplica(ctx); err != nil {
 					return fmt.Errorf("the guest's member replica: %w", err)
 				}
+			}
+			if self.settings.RemoteModel {
+				return self.openRemoteModel(ctx, made, core)
 			}
 			return core.SetInferLocalEngine(model)
 		},
@@ -591,11 +604,11 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 	if err := self.desk.core.SetInferLocalEngine(self.desk.model); err != nil {
 		t.Fatal(err)
 	}
-	model := userPolicyTee
+	model, tierModel := self.importModels()
 	changes := []*sidecar.InferModelsChange{{Default: &model}}
 	for harness, tiers := range map[string][]string{"claude": {"opus", "sonnet", "haiku"}, "codex": {"model"}} {
 		for _, tier := range tiers {
-			changes = append(changes, &sidecar.InferModelsChange{Harness: harness, Tier: tier, Model: userImportRoomModelName})
+			changes = append(changes, &sidecar.InferModelsChange{Harness: harness, Tier: tier, Model: tierModel})
 		}
 	}
 	for _, change := range changes {
@@ -1006,7 +1019,10 @@ func (self *userImportRoomWorld) BindImportPayments(ctx context.Context, binding
 }
 
 func (self *userImportRoomWorld) BindImportRuntime(ctx context.Context, binding sidecar.ProgramImportBindingForTest, settings *sidecar.ProgramSettings) error {
-	return self.bind(ctx, binding, func(room *userImportRoom) { room.runtime = settings })
+	if err := self.bind(ctx, binding, func(room *userImportRoom) { room.runtime = settings }); err != nil {
+		return err
+	}
+	return self.bindRemoteBilling(binding)
 }
 
 func (self *userImportRoomWorld) bind(ctx context.Context, binding sidecar.ProgramImportBindingForTest, set func(*userImportRoom)) error {

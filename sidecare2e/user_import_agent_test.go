@@ -59,13 +59,15 @@ func (self *caseClose) showsImportCard(card *sdk.SidecarApprovalItem, texts ...s
 func TestE2eUserImp6(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	closing, reporter := newUserImportPartClose(t, "IMP-6", settings)
-	settings.Packs, settings.Plan = []string{computetest.FakePackDocs}, true
+	settings.Packs, settings.Plan, settings.RemoteModel = []string{computetest.FakePackDocs}, true, true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
-		const source, price = "docskills/docskills", "Per million tokens $2.125 input, $2.62109375 output"
+		const source, price = "docskills/docskills", "Per million tokens $1.00 input, $1.00 output"
+		model, _ := world.importModels()
+		world.readsNotice(t, directFixtureDisclosure)
 		made := []*userImportRoom{}
 		world.requirePlanAtDesk(ctx, t)
-		label := "Claude Code on " + userPolicyTee + ": not supported by Anthropic; sidecar tests it each release."
+		label := "Claude Code on " + model + ": not supported by Anthropic; sidecar tests it each release."
 		for _, run := range []struct {
 			harness, name string
 			// where the harness's install wrote its gateway, and what that names
@@ -82,8 +84,8 @@ func TestE2eUserImp6(t *testing.T) {
 			if err := json.Unmarshal([]byte(world.desk.mustRun(ctx, append([]string{"import", source, "--dry-run", "--json"}, flags...)...)), review); err != nil {
 				t.Fatalf("read the review: %v", err)
 			}
-			if review.Reference == nil || review.Reference.Fields.Harness != run.harness || review.Reference.Fields.Model != userPolicyTee || review.Offer == nil ||
-				review.Offer.ModelPrice != (sidecar.ProgramImportModelPrice{Model: userPolicyTee, InputNanoUsdPerMillion: 2_125_000_000, OutputNanoUsdPerMillion: 2_621_093_750}) {
+			if review.Reference == nil || review.Reference.Fields.Harness != run.harness || review.Reference.Fields.Model != model || review.Offer == nil ||
+				review.Offer.ModelPrice != (sidecar.ProgramImportModelPrice{Model: model, InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000}) {
 				t.Fatalf("the review on %s: %+v, offer %+v", run.harness, review.Reference, review.Offer)
 			}
 			if slices.Contains(review.Notices, label) != (run.harness == "claude") {
@@ -94,7 +96,7 @@ func TestE2eUserImp6(t *testing.T) {
 			room := world.get(ctx, t, run.name, source, flags...)
 			made = append(made, room)
 			got := strings.Join(strings.Fields(world.gotOutput), " ")
-			for _, words := range []string{userPolicyTee, price} {
+			for _, words := range []string{model, price} {
 				if !strings.Contains(got, words) {
 					t.Errorf("Get on %s doesn't show %q:\n%s", run.harness, words, world.gotOutput)
 				}
@@ -105,7 +107,7 @@ func TestE2eUserImp6(t *testing.T) {
 			world.showsImport(ctx, t, closing, run.name, room)
 
 			// its turns reach the container's own loopback gateway by the harness's front, on a token of an hour that no
-			// file keeps
+			// file keeps, and the gateway asks the broker for the approved model with the enclave's own key
 			data, err := os.ReadFile(run.settings(room.path("home")))
 			if err != nil {
 				t.Fatalf("the installed settings of %s: %v", run.harness, err)
@@ -151,8 +153,7 @@ func TestE2eUserImp6(t *testing.T) {
 		reporter.checked = true
 	})
 	endUserImportPart(t, "IMP-6", "no release has a gateway installer or a conformance run for Grok Build, GitHub Copilot CLI or Antigravity "+
-		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run; and the broker refuses an agents' "+
-		"enclave its model calls (computeservice/engine.go), so the turns here ran on the room host's local model in place of the approved one")
+		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run")
 }
 
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.

@@ -617,9 +617,10 @@ func init() {
 // and for a paid network whether api holds no head for it. An ephemeral client's enrollment waits for base 1 at api
 // unless the network's log is local (enrollNetworkClientWithSettings), and an adoption writes the head, so a paid
 // network with an ephemeral client and no head is one whose log its upgrade has not yet adopted (NetworkLogLocal's
-// paid case). Without MG2 the free tier alone answers.
-func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
+// paid case). Without MG2 the free tier alone answers. While the process does not know the switch, the answer is as if
+// it were on, for the caller to refuse on.
+func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, settings *NetworkLogLocalSettings) bool {
+	if !settings.CommunityLocal && !settings.Unknown {
 		return false
 	}
 	_, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId)
@@ -637,9 +638,11 @@ func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId se
 // A reap's callback (reapEphemeralClientInTx), in its transaction after the client's deactivation: on a network whose
 // log is in a local store, a sidecar whose last live client was reaped is revoked with reason deactivated, as a
 // reap's tick and its effects revoke it on Pro and Team. Reaping uses read committed. The next query sees binds or
-// other reaps that committed while it waited for the identity lock.
+// other reaps that committed while it waited for the identity lock. While the process does not know whether the network's
+// log is local, the reap that would revoke is undone and tried again at a later pass, so no sidecar is left standing.
 func revokeReapedLocalSidecarInTx(ctx context.Context, tx server.PgTx, networkId server.Id, clientId server.Id) {
-	if !server.SidecarMg1Linked() || !reapedNetworkLogLocalInTx(ctx, tx, networkId) {
+	settings := GetNetworkLogLocalSettings()
+	if !server.SidecarMg1Linked() || !reapedNetworkLogLocalInTx(ctx, tx, networkId, settings) {
 		return
 	}
 	var sidecarId server.Id
@@ -684,6 +687,9 @@ func revokeReapedLocalSidecarInTx(ctx context.Context, tx server.PgTx, networkId
 	).Scan(&liveClient))
 	if liveClient {
 		return
+	}
+	if settings.Unknown {
+		server.Raise(ErrNetworkLogLocalUnknown)
 	}
 	server.Raise(removeConfigSidecarInTx(ctx, tx, networkId, sidecarId, sidecar.RevocationReasonDeactivated, server.NowUtc()))
 }

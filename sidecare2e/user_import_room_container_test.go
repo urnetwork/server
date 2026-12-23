@@ -168,6 +168,8 @@ type userImportRoomSystem struct {
 	// paths. Setup is its setup's container, which has no socket.
 	room  *userImportRoom
 	setup bool
+	// The commands with a person's private values, under the container's lock (user_import_room_private_test.go).
+	private []*userImportRoomPrivate
 }
 
 var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
@@ -362,6 +364,10 @@ func (self *userImportRoom) containerSettings() *sidecar.EnclaveContainerSetting
 	settings := sidecar.DefaultEnclaveContainerSettings()
 	// no user namespace here: the container's root is the runner's own user
 	settings.Agents.UidBase, settings.Agents.UidCount = uint32(os.Getuid()), 1
+	if self.world.settings.Private {
+		// the guest's own count, so the plan has the private commands' user
+		settings.Agents.UidCount = sidecar.DefaultEnclaveContainerSettings().Agents.UidCount
+	}
 	settings.ExecSearchPath = self.path("bin") + ":/usr/local/bin:/usr/bin:/bin"
 	socketSettings := *settings.Socket
 	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
@@ -492,7 +498,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	}
 	self.container, self.binding = container, binding
 	closes = append(closes, func() {
-		for _, run := range self.system.started() {
+		for _, run := range slices.Concat(self.system.started(), self.system.privateRuns()) {
 			select {
 			case <-run.done:
 			default:
