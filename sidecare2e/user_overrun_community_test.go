@@ -125,9 +125,10 @@ func (self *userOvrSam) checkQuestion(ctx context.Context, label, state string, 
 	}
 }
 
-// newUserVariantBase and runUserOvrSam: Sam's phone takes in his NAS and his laptop, whose app makes the agents.
+// newUserVariantBase: the NAS founds the network, serves its index and takes in the phone and the laptop, whose app makes
+// the agents.
 func userOvrSamLog(agents int) []string {
-	return append([]string{"sidecar_admit by Sam's phone", "sidecar_admit by Sam's phone"}, userOvrAgentsLog("Sam", agents)...)
+	return append([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas"}, userOvrAgentsLog("Sam", agents)...)
 }
 
 // How a case on Sam's network ends. URnetwork's services hold none of what was said, and no object of Sam's at all: his
