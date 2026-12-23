@@ -78,7 +78,7 @@ func runServerComputePayoutCommand(tb testing.TB, now time.Time, config *compute
 		if err != nil {
 			return nil, err
 		}
-		return readComputePayoutStatus(ctx, env, now, paymentLimit, config, computeservice.DefaultGammaTreasurySettings())
+		return readComputePayoutStatus(ctx, env, computeTreasuryEnclaveRates(), now, paymentLimit, config, computeservice.DefaultGammaTreasurySettings())
 	}
 	commands := newSidecarctlCommandSet()
 	for _, words := range []string{computePayoutRecordWords, computePayoutStatusWords} {

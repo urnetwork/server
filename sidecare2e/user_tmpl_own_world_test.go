@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"maps"
 	"net/netip"
-	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -107,15 +106,39 @@ func (self *tmplOwnWorld) admit(ctx context.Context, t testing.TB, repository si
 	}
 }
 
+// The command a check's tool brings: the repository's own wrapper starts the installed Gradle, and what a check runs in
+// a shell is the tool's own command, never the shell.
+func tmplOwnCommand(check sidecar.ProgramTemplateCheck) string {
+	switch check.Command[0] {
+	case "./gradlew":
+		return "gradle"
+	case "sh":
+		return strings.ToLower(strings.ReplaceAll(check.Tool, " ", "-"))
+	}
+	return check.Command[0]
+}
+
 // The shipped release with every tool of the world's language pinned at the tools' host, which serves it. One program
-// answers for the checks that name its command at its version, as a linter's own rules do. A CI runner has them too.
+// answers for all the checks that name its command, as a linter's own rules and a toolchain's subcommands do: the
+// enclave takes no two artifacts with one command. A CI runner has them too.
 func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateArchive)) fs.FS {
 	t.Helper()
 	release := newTemplateRelease(t, func(archives map[string]*templateArchive) {
 		if edit != nil {
 			edit(archives)
 		}
-		served := map[string]*sidecar.ProgramTemplateTool{}
+		owners := map[string]string{"gradle": "Gradle", "swift": "Swift", "uv": "pytest"}
+		for tool, command := range tmplChecksPrograms {
+			owners[command] = tool
+		}
+		programs, served := map[string]sidecar.ProgramTemplateCheck{}, map[string]*sidecar.ProgramTemplateTool{}
+		for _, id := range slices.Sorted(maps.Keys(archives)) {
+			for _, check := range archives[id].checks(t) {
+				if command := tmplOwnCommand(check); check.Tool == owners[command] {
+					programs[command] = check
+				}
+			}
+		}
 		for _, id := range slices.Sorted(maps.Keys(archives)) {
 			tools, seen := []*sidecar.ProgramTemplateTool{}, map[string]bool{}
 			for _, check := range archives[id].checks(t) {
@@ -124,12 +147,14 @@ func (self *tmplOwnWorld) release(t testing.TB, edit func(map[string]*templateAr
 				}
 				seen[check.Tool+"@"+check.Version] = true
 				self.host.release(check.Tool + "@" + check.Version)
-				// a wrapper that the repository keeps, as ./gradlew, is a command by its own name alone
-				command := path.Base(check.Command[0])
-				key := command + "-" + check.Version
+				command, program := tmplOwnCommand(check), check
+				if owner, ok := programs[command]; ok {
+					program = owner
+				}
+				key := command + "-" + program.Version
 				artifact := served[key]
 				if artifact == nil {
-					body := self.artifact(check.Tool, check.Version)
+					body := self.artifact(program.Tool, program.Version)
 					if !self.web.SetPage(tmplOwnTools, "/"+key, &computetest.FakeWebPage{ContentType: "application/octet-stream", Body: body}) {
 						t.Fatal("the tools' host took no artifact")
 					}

@@ -57,6 +57,23 @@ func InstalledComputePolicy() *sidecar.ComputePolicy {
 	return installed.Policy()
 }
 
+// The policy installed here with the reason where it answers none: sidecar.ErrComputePolicyUnconfirmed where this process
+// does not know the newest, sidecar.ErrComputePolicyNotCurrent where none stands.
+func installedComputePolicyCurrent() (*sidecar.ComputePolicy, error) {
+	installed := computeTierPolicy.Load()
+	switch {
+	case installed == nil:
+		return nil, fmt.Errorf("%w: this process follows none", sidecar.ErrComputePolicyUnconfirmed)
+	case installed.Current != nil:
+		return installed.Current()
+	case installed.Policy != nil:
+		if policy := installed.Policy(); policy != nil {
+			return policy, nil
+		}
+	}
+	return nil, sidecar.ErrComputePolicyNotCurrent
+}
+
 // Until when the gate installed here passes provider under policy, the zero time for none.
 func installedComputeTeeEligibility(ctx context.Context, policy *sidecar.ComputePolicy, provider *sidecar.ComputePolicyProvider) time.Time {
 	installed := computeTierPolicy.Load()
@@ -69,14 +86,7 @@ func installedComputeTeeEligibility(ctx context.Context, policy *sidecar.Compute
 // Why this process does not know the newest policy, or nil where it does, one that has ended included: a writer of the
 // catalog takes a model out for a policy that ended, and for one it has not read yet it writes nothing.
 func computePolicyKnown() error {
-	installed := computeTierPolicy.Load()
-	if installed == nil {
-		return fmt.Errorf("%w: this process follows none", sidecar.ErrComputePolicyUnconfirmed)
-	}
-	if installed.Current == nil {
-		return nil
-	}
-	if _, err := installed.Current(); errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {
+	if _, err := installedComputePolicyCurrent(); errors.Is(err, sidecar.ErrComputePolicyUnconfirmed) {
 		return err
 	}
 	return nil

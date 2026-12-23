@@ -33,6 +33,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -176,7 +177,7 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	t.Helper()
 	browser, _ := newUserSite3Models(t)
 	settings, pageSettings := DefaultUserVariantSettings(userVariantHosted), DefaultSitePageSettings()
-	settings.Configure = append(settings.Configure, configure...)
+	settings.Configure = append(append(settings.Configure, admitSitePageOrigin), configure...)
 	pageSettings.Model = browser
 	// room for two of her three repos' names, as 600,000 paths would leave
 	pageSettings.NamesByteCount = int64(userFile9RowByteCount(t) * userFile9Count * 5 / 2)
@@ -227,9 +228,30 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 		}
 		return true
 	}); err != nil {
-		t.Fatalf("the page does not find a file of each repo: %v\n%s", err, self.page.diagnosis())
+		said := []string{}
+		for _, asked := range []map[string]any{{"pattern": "*-000.md"}, {"pattern": "*-000.md", "path": self.app.url}, {"pattern": "*-000.md", "path": self.docs.url},
+			{"pattern": "*-000.md", "path": self.notes.url}} {
+			answer := self.page.Request(ctx, t, "chat", sidecar.FilePageOpFind, asked)
+			said = append(said, fmt.Sprintf("%v: %.600s", asked, answer.raw))
+		}
+		t.Fatalf("the page does not find a file of each repo: %v\n%s\n%s", err, strings.Join(said, "\n"), self.page.diagnosis())
 	}
 	return self, ctx
+}
+
+// Has the world's own connect service take ur.io's key origin, as connect.yml's browser_origins does in an environment
+// that opened its page Worker's socket (DESIGN 18.8's carrier row). It is off by default, and a page that is refused
+// there hears no hint: it learns of a repo another device made at its hourly read of the network's log.
+func admitSitePageOrigin(settings *WorldSettings) {
+	exchange := sidecart3.DefaultExchangeSettings()
+	if settings.T3.Exchange != nil {
+		copied := *settings.T3.Exchange
+		exchange = &copied
+	}
+	handler := *exchange.Handler
+	handler.SessionAdmissionOrigin.BrowserOrigins = []string{sitePageKeyOrigin}
+	exchange.Handler = &handler
+	settings.T3.Exchange = exchange
 }
 
 // Makes a repo on the phone, shares it with all her devices, and fills it in one save.

@@ -97,6 +97,19 @@ func feedbackStatusFinal(status string, fixedIn string) bool {
 	return false
 }
 
+// A release's numbers in value, an SQL text expression, as four integers SQL compares in order; null for what names no
+// release. A build's suffix orders nothing.
+func feedbackVersionSql(value string) string {
+	return "(CASE WHEN " + value + " ~ '" + feedbackVersionPattern.String() + "' THEN (string_to_array(substring(" + value +
+		" FROM '[0-9.]+'), '.')::int[] || '{0,0,0}'::int[])[1:4] END)"
+}
+
+// Whether a row of feedback_entry is an enumerated report's that came again from a release at or past the one named as
+// its fix (FB section 6, item 6). It is read off the row, so the item keeps its status, and a developer who reopens
+// it ends it.
+var feedbackRegressedSql = "(status = '" + FeedbackStatusFixed + "' AND body_removed_time IS NULL AND coalesce(" +
+	feedbackVersionSql("client_version") + " >= " + feedbackVersionSql("fixed_in") + ", false))"
+
 // An entry id as FB section 3 writes it on the wire.
 func feedbackEntryText(entryId int64) string {
 	return strconv.FormatInt(entryId, 10)
@@ -536,15 +549,21 @@ func (self *FeedbackStore) CreateReport(ctx context.Context, limits *feedbackLim
 				INSERT INTO feedback_coalesced_ref (sender_sidecar_id, client_ref, entry_id, seq, create_time)
 				VALUES ($1, $2, $3, $4, $5)
 			`, caller.SidecarId, report.ClientRef, entryId, seq, now.UTC()))
+			// the item keeps the latest release that reported it, whichever device is last (feedbackRegressedSql)
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
 					UPDATE feedback_entry
-					SET occurrence_count = occurrence_count + 1, update_time = $2
+					SET occurrence_count = occurrence_count + 1, update_time = $2,
+						client_version = CASE
+							WHEN coalesce(`+feedbackVersionSql("$3::text")+` > `+feedbackVersionSql("client_version")+`,
+								`+feedbackVersionSql("$3::text")+` IS NOT NULL)
+							THEN $3::text ELSE client_version END
 					WHERE entry_id = $1
 				`,
 				entryId,
 				now.UTC(),
+				report.ClientVersion,
 			))
 			answer = &FeedbackAnswer{
 				Id:        feedbackEntryText(entryId),

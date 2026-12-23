@@ -12,8 +12,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -45,9 +47,6 @@ func TestE2eUserStart3PreApprovedKeyAdmitsItsDevice(t *testing.T) {
 		defer cancel()
 		world.SignUp(ctx, t)
 		community := run.Variant == userVariantStore
-		if !community {
-			world.buyTeam(ctx, t)
-		}
 		world.OpenDevices(ctx, t)
 		world.openTeam(t)
 		world.allowCi(ctx, t)
@@ -101,7 +100,7 @@ func TestE2eUserStart3PreApprovedKeyAdmitsItsDevice(t *testing.T) {
 		journey.awaitRepo(ctx, t, job)
 		built := world.build(ctx, t, journey, job, "result.txt", input, result, privacy.Capture.CanaryText("build message"))
 		world.awaitResult(ctx, t, journey.repoId, "result.txt", built, job)
-		world.checkUnread(ctx, t, job, private)
+		world.checkNothingOf(ctx, t, job, private)
 
 		// the key was good for one machine, though a copy of it keeps the bundle
 		spent := world.openRunner(t, "spent job", world.Ingress.proxyFor(t, "spent job"))
@@ -124,11 +123,14 @@ func TestE2eUserStart3PreApprovedKeyAdmitsItsDevice(t *testing.T) {
 			}
 			statements = append(statements, "delegation by phone", "delegation_revoke by phone")
 			_, endedBundle, _ := strings.Cut(ended, "#")
+			closing.settings.Privacy.UnshownKindReasons["ended key's bundle"] = "as the first key's"
 			closing.Plant(world.World.T3().Net().Capture(), "ended key's bundle", endedBundle)
 		}
 
 		privacy.Check(ctx, t)
 		capture := world.World.T3().Net().Capture()
+		const unshown = "the app answers a new key once, and the case keeps its bundle out of everything it records"
+		closing.settings.Privacy.UnshownKindReasons["auth key's bundle"] = unshown
 		closing.Plant(capture, "auth key's bundle", bundle)
 		closing.Plant(capture, "build input", input)
 		closing.Plant(capture, "build result", result)
@@ -208,6 +210,32 @@ func (self *userStart3World) awaitPreApproved(ctx context.Context, t testing.TB,
 		return row != nil, nil
 	})
 	return row
+}
+
+// The job reads nothing of a repo its tag was not given: `ur evs ls` and `ur evs export` fail, and the bare repository
+// an export begins holds no object and no ref.
+func (self *userStart3World) checkNothingOf(ctx context.Context, t testing.TB, runner *userVariantNative, private *sdk.Id) {
+	t.Helper()
+	copied := filepath.Join(runner.dir, "copied")
+	for _, arguments := range [][]string{{"evs", "ls", private.String()}, {"evs", "export", private.String(), copied}} {
+		if output, err := self.refused(ctx, runner, arguments...); err == nil {
+			t.Errorf("ur %s ended well on the %s:\n%s", strings.Join(arguments, " "), runner.Name, output)
+		}
+	}
+	for _, folder := range []string{"objects", "refs"} {
+		err := filepath.WalkDir(filepath.Join(copied, folder), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.IsDir() {
+				t.Errorf("the %s copied %s of a repo it was not given", runner.Name, strings.TrimPrefix(path, copied))
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Error(err)
+		}
+	}
 }
 
 // `ur connect` with a key that admits nothing: it fails, unlinks the key's file, says none of the key and leaves the

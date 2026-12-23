@@ -148,6 +148,8 @@ func TestE2eUserTmpl17(t *testing.T) {
 		installed := world.installs(ctx, t, world.preview(t, "guardrails", tmplInstallApi))
 		hers := world.installs(ctx, t, world.preview(t, "guardrails", web))
 		dana := world.programs(t)
+		// the edit of a program's instructions stands among the import's methods, as in ur
+		world.laptop.serve(t, sidecar.ProgramImportDaemonMethods(world.laptop.daemon))
 		if changed := tmplEdits(t, world.laptop, hers.Program, tmpl17Hers); !changed.Reapprove {
 			t.Fatalf("the app does not say that %s's schedule waits for her: %+v", web, changed)
 		}

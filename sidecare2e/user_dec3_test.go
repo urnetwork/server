@@ -166,6 +166,14 @@ type userDecSeatScreen struct {
 	LetInCount  int    `json:"let_in_count"`
 }
 
+// A quote of seats, which counts them where the screen describes them.
+type userDecSeatQuote struct {
+	userDecTeamAnswer
+	OrderId     string `json:"order_id"`
+	Seats       int64  `json:"seats"`
+	AmountCents int64  `json:"amount_cents"`
+}
+
 func readUserDecSeatScreen(t testing.TB, what string, answer string, err error) *userDecSeatScreen {
 	t.Helper()
 	screen := &userDecSeatScreen{}
@@ -491,7 +499,10 @@ func addUserDec3SeatBuyer(ctx context.Context, world *computeLedgerStripeFixture
 		t.Fatalf("an Admin was quoted a seat: %s", answer)
 	}
 	answer, err = anaApp.Team().QuoteSeats(`{"seats":1}`)
-	quote := readUserDecSeatScreen(t, "Ana's quote", answer, err)
+	quote := &userDecSeatQuote{}
+	if err != nil || json.Unmarshal([]byte(answer), quote) != nil {
+		t.Fatalf("Ana's quote: %s, %v", answer, err)
+	}
 	if !quote.Ok || quote.OrderId == "" || quote.AmountCents <= 0 || userPay6MonthlyCents < quote.AmountCents || len(store.charged()) != 0 {
 		t.Fatalf("Ana's quote of a seat: %s, with %d charges", answer, len(store.charged()))
 	}
