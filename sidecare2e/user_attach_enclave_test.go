@@ -118,7 +118,11 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if started, err := phone.app.HarnessRuns().Start(string(toContainer)); err == nil || !strings.Contains(err.Error(), "no_such_offer") {
+		if offered := phone.offers(t); len(offered) != 1 || offered[0].Session != desk.sessionId {
+			t.Fatalf("Dana's phone offers %+v beside the session at the desk", offered)
+		}
+		// the app starts by an offer's id, and one that names no offer is stale to it
+		if started, err := phone.app.HarnessRuns().Start(string(toContainer)); err == nil || err.Error() != "stale" {
 			t.Fatalf("the phone sent the container's session a task: %s, %v", started, err)
 		}
 

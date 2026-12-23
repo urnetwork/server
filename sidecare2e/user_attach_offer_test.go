@@ -397,7 +397,7 @@ func attachThreadHolds(t testing.TB, ctx context.Context, device *userFlDevice, 
 func readAttachOffers(t testing.TB, ctx context.Context, device *userFlDevice, vaultId sidecar.Id, path string) (*sidecar.EvsFileInfo, string) {
 	t.Helper()
 	var body strings.Builder
-	file, err := device.Sidecar().EvsClient().Repo(vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
+	file, err := device.Sidecar().EvsClient().Repo(vaultId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Provenance: true, Fresh: true}, &body)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
