@@ -10,6 +10,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"regexp"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -393,6 +394,19 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		})
 		closing.Screens().Showed("laptop", "storage status", words)
 		closing.Screens().Says("laptop", "storage status", "Storage full on nas")
+		// his laptop's cache has no cap until he gives it one, and none again at the default
+		for _, cache := range []struct{ size, says, shows string }{
+			{size: "1GiB", says: "cache capped at 1 GiB", shows: " of 1 GiB"},
+			{size: "default", says: "cache at this device's default", shows: ", unbounded"},
+		} {
+			if output, err := laptop.run(ctx, "storage", "cache", cache.size); err != nil || !strings.Contains(output, cache.says) {
+				t.Fatalf("ur storage cache %s: %v\n%s", cache.size, err, output)
+			}
+			output, err := laptop.run(ctx, "storage", "status")
+			if err != nil || !regexp.MustCompile(`(?m)^cache: .*`+regexp.QuoteMeta(cache.shows)+`$`).MatchString(output) {
+				t.Fatalf("with its cache at %s the laptop's ur storage status does not show %q: %v\n%s", cache.size, cache.shows, err, output)
+			}
+		}
 
 		// the phone keeps one repo offline, and its cache fills while the NAS is off: what was used longest ago goes, never
 		// the repo it keeps, nor a change that waits for the NAS
