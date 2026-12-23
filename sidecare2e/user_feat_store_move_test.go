@@ -518,7 +518,7 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 			awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to use the "+holder.Name+"'s store", func(ctx context.Context) (bool, error) {
 				words, err := native.run(ctx, "storage", "status")
 				named := featStoreHolderLine.FindStringSubmatch(words)
-				return named != nil && strings.Contains(named[1], holder.Binding.SidecarId.String()), err
+				return named != nil && strings.Contains(named[1], holder.Binding.SidecarId.String()) && (native == holder || strings.HasSuffix(named[1], ", online")), err
 			})
 			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
