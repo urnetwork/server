@@ -32,11 +32,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// What stands between the enclave legs of HUMAN-1 to HUMAN-5 and a run: the product has the prompt, its approval, the
-// filled command text and the redacted output (sidecar/human_bash.go), and nothing that runs the command.
-const userHumanEnclaveRunnerMissing = "requires the enclave's runner for a command with a stand-in: no production type implements " +
-	"sidecar.HumanEnclaveHost, so nothing seals the value to the enclave's ReaderKey, hands it over on an fd or runs the command " +
-	"as its own sandbox user (DESIGN-COMPUTE 37.16)"
+// What stands between the agent's own bash in HUMAN-1 to HUMAN-4 and HUMAN-9 and a run. The runner behind it is there:
+// user_human_room_test.go runs it by ur bash and by MCP's enclave_exec, and HUMAN-5 waits on nothing more.
+const userHumanEnclaveRunnerMissing = "requires a dialog for a call the enclave's own Harness makes: build1 has no person at it, and a " +
+	"stand-in's prompt stays on the device whose Harness runs the call (QD-2000), so its agent's bash with a stand-in is refused as " +
+	"unavailable (sidecar/harness_tool_bash.go, DESIGN-COMPUTE 37.16)"
 
 // HUMAN-1 asks for a command in Dana's enclave build1.
 func TestE2eUserHuman1(t *testing.T) {
@@ -713,19 +713,10 @@ type userHumanStep struct {
 	refused string
 }
 
-// HUMAN-5 runs ur bash in Dana's enclave.
-func TestE2eUserHuman5(t *testing.T) {
-	t.Skip("HUMAN-5 " + userHumanEnclaveRunnerMissing)
-}
-
-// An agent's enclave_exec has the same runner to wait for.
-func TestE2eUserHuman5EnclaveExec(t *testing.T) {
-	t.Skip("HUMAN-5 " + userHumanEnclaveRunnerMissing + "; MCP's enclave_exec refuses a command with a stand-in until it has one")
-}
-
 // HUMAN-6 has the session's agent publish from build1 through ur bash, with the code typed on Sam's phone.
+// TestE2eUserHuman6UrBash types it on the device the session runs on.
 func TestE2eUserHuman6(t *testing.T) {
-	t.Skip("HUMAN-6 " + userHumanEnclaveRunnerMissing + ". Its dialog also " + userHumanRoutingMissing)
+	t.Skip("HUMAN-6 " + userHumanRoutingMissing)
 }
 
 // The npm of the outside registry: it publishes with a six digit code and refuses anything else, keeping what it was
@@ -852,7 +843,7 @@ const userHumanRoutingMissing = "requires the dialog to follow Dana between her 
 
 // HUMAN-7 follows Dana from her phone to her laptop and into a console over SSH.
 func TestE2eUserHuman7(t *testing.T) {
-	t.Skip("HUMAN-7 " + userHumanRoutingMissing + "; its ur bash " + userHumanEnclaveRunnerMissing)
+	t.Skip("HUMAN-7 " + userHumanRoutingMissing)
 }
 
 // Every id in text.
