@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -354,6 +355,10 @@ func TestE2eUserNotice6(t *testing.T) {
 		cydBefore := notice6Rows(ctx, cyd.networkId)
 		staff := session.NewLocalClientSession(ctx, "", nil)
 		defer staff.Cancel()
+		if err := closing.Surprises().Expect("the deletion's transaction refuses Cyd's open account, whose caller recovers the refusal and logs it",
+			sidecartest.CaseSurpriseError, regexp.QuoteMeta(computemodel.ErrComputeNetworkOpen.Error()), 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		var refused error
 		server.HandleError(func() {
 			controller.RemoveNetworkAndContacts(staff, cyd.PersonalNetworkId, &cyd.UserId, nil)
